@@ -7,6 +7,15 @@ export function qaWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
     const fail = (): never => { throw new Error('DEV_STANDARD_QA_WORKER_CONFIG_REJECTED'); };
     const role = env.ANALYSIS_WORKLOAD_ROLE;
     if (role !== 'paid' && role !== 'preflight') return fail();
+    const plan = env.DEV_STANDARD_QA_PLAN ?? 'standard';
+    if (plan !== 'standard' && plan !== 'plus') return fail();
+    const singleOwner = env.DEV_STANDARD_QA_SINGLE_OWNER === 'true';
+    if (env.DEV_STANDARD_QA_SINGLE_OWNER !== undefined
+        && (!singleOwner || plan !== 'plus' || env.DEV_STANDARD_QA_PAID_SEATS !== '2')) return fail();
+    const expandPlus = env.DEV_STANDARD_QA_PLUS_EXPANDED === 'true' && role === 'paid' && plan === 'plus';
+    if (env.DEV_STANDARD_QA_PLUS_EXPANDED !== undefined && !expandPlus) return fail();
+    const expanded = role === 'paid' && (plan === 'standard' || expandPlus);
+    if (!expanded && (env.PAID_STANDARD_VERTEX_CAPACITY_MODE || env.PAID_STANDARD_PROCESS_FEATURE_SLOTS)) return fail();
     if (env.K_SERVICE !== service(role) || !env.K_REVISION?.startsWith(service(role) + '-') || env.NODE_ENV !== 'production'
         || env.GOOGLE_CLOUD_PROJECT !== project || env.DEV_STANDARD_QA_PROJECT_NUMBER !== number || env.CLOUD_RUN_JOB
         || env.VERCEL_PROJECT_ID || env.DEV_LIVE_WORKLOAD || env.DEPLOYMENT_ROLE === 'production'
@@ -22,8 +31,11 @@ export function qaWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
         ANALYSIS_V2_RESULT_IMAGE_R2_BUCKET: project + '-dev-live-results',
     };
     if (role === 'paid') Object.assign(envFlags, {
-        PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128', PAID_STANDARD_PROCESS_FEATURE_SLOTS: env.PAID_STANDARD_PROCESS_FEATURE_SLOTS === '4' ? '4' : '5',
         ANALYSIS_V2_WORKER_ENABLED: 'true', ANALYSIS_V2_RESULT_IMAGES_ENABLED: 'true',
+    });
+    if (expanded) Object.assign(envFlags, {
+        PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128',
+        PAID_STANDARD_PROCESS_FEATURE_SLOTS: plan === 'standard' && env.PAID_STANDARD_PROCESS_FEATURE_SLOTS === '4' ? '4' : '5',
     });
     for (const r of ['preflight', 'paid'] as const) {
         const p = r === 'paid' ? 'ANALYSIS_V2_TASKS_' : 'PREFLIGHT_TASKS_';
@@ -40,7 +52,7 @@ export function qaWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
         && env[key])) return fail();
     for (const key of [...Object.values(APIFY_CREDENTIAL_TOKEN_ENV), 'APIFY_API_TOKEN'])
         if (env[key] !== undefined && env[key] !== placeholder) return fail();
-    return { role: role as QaRole, wave: env.DEV_STANDARD_QA_WAVE!, r2Host: new URL(endpoint).hostname };
+    return { role: role as QaRole, wave: env.DEV_STANDARD_QA_WAVE!, singleOwner, r2Host: new URL(endpoint).hostname };
 }
 
 /** Check current Cloud Run metadata; only project and machine identity are read. */

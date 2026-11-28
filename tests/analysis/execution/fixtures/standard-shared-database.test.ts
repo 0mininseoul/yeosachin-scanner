@@ -173,13 +173,29 @@ it.runIf(process.env.RUN_SHARED_STANDARD_POSTGRES_TEST === '1').each(sharedStand
                 WHERE logical_provider='gemini' AND workload_role='paid'`);
             // A single ungated-by-stage operation type exercises every physical slot with the same model schema.
             const resultStore = createAnalysisV2AiResultStore({ rpc });
+            const preparation = 'public.load_analysis_v2_ai_preparation(uuid,text)';
+            expect((await db.query(`SELECT
+                has_function_privilege('service_role', $1, 'execute') AS service,
+                has_function_privilege('authenticated', $1, 'execute') AS authenticated,
+                has_function_privilege('anon', $1, 'execute') AS anon`, [preparation])).rows)
+                .toEqual([{ service: true, authenticated: false, anon: false }]);
             const publishing = await acquireStage('partnerSafety', slots);
             for (const lease of publishing) {
                 const renewed = await store.renew(lease);
                 expect(renewed.providerAdmissionLease?.credentialSlot).toBe('gemini-' + lease.slot);
                 const identity = identities.get(lease.operationKey!)!;
                 const input = metadata(identity);
+                const lookup = { requestId: job.requestId, resultIdentity: identity };
+                await expect(resultStore.loadPreparation!(lookup, partnerSafetyModelResponseSchema))
+                    .resolves.toEqual({ checkpoint: null, attempts: [] });
                 const reservation = await attempts.reserve(input);
+                await expect(resultStore.loadPreparation!(lookup, partnerSafetyModelResponseSchema))
+                    .resolves.toEqual({
+                        checkpoint: null,
+                        attempts: await attempts.loadOperation({
+                            requestId: input.requestId, operationKey: input.operationKey,
+                        }),
+                    });
                 expect(reservation.created).toBe(true);
                 expect(await wireGate(job.jobClaimToken)).toEqual({ data: true, error: null });
                 const response = syntheticGeneration({
@@ -204,6 +220,8 @@ it.runIf(process.env.RUN_SHARED_STANDARD_POSTGRES_TEST === '1').each(sharedStand
                 };
                 const checkpoint = await resultStore.terminalizeSuccess(terminal, partnerSafetyModelResponseSchema);
                 expect(checkpoint.chargeStatus).toBe('generated_complete');
+                await expect(resultStore.loadPreparation!(lookup, partnerSafetyModelResponseSchema))
+                    .resolves.toEqual({ checkpoint, attempts: null });
                 const duplicate = await resultStore.terminalizeSuccess(terminal, partnerSafetyModelResponseSchema);
                 expect(duplicate.resultHash).toBe(checkpoint.resultHash);
                 await store.release(lease);

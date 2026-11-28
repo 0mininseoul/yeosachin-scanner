@@ -37,13 +37,23 @@ export async function assertReaderRegion() {
 export async function createOwnerCookies(admin, wave, slot, requestId, anon) {
     const lookup = await admin.rpc('dev_cloud_six_scope_v1', { p_wave: wave, p_request_id: requestId });
     requireReader(!lookup.error && lookup.data === slot, 'NOT_REGISTERED');
+    return createRegisteredCookies(admin, wave, slot, requestId, anon);
+}
+
+export function createControlCookies(admin, wave, anon) {
+    return createRegisteredCookies(admin, wave, 2, null, anon);
+}
+
+async function createRegisteredCookies(admin, wave, slot, requestId, anon) {
     const { email } = buyerIdentity(wave, slot);
     const link = await admin.auth.admin.generateLink({ type: 'magiclink', email });
     const member = link.data.user;
     requireReader(!link.error && member?.email === email && member.email_confirmed_at
         && member.app_metadata?.dev_cloud_six_v1 === wave && member.app_metadata.dev_cloud_six_slot === slot
         && link.data.properties?.verification_type === 'magiclink', 'LINK');
-    const principal = await admin.rpc('dev_cloud_six_scope_v1', { p_wave: wave, p_owner_id: member.id, p_request_id: requestId });
+    const principal = await admin.rpc('dev_cloud_six_scope_v1', {
+        p_wave: wave, p_owner_id: member.id, ...(requestId ? { p_request_id: requestId } : {}),
+    });
     requireReader(!principal.error && principal.data === slot, 'LINK_OWNER');
     const jar = new Map();
     const client = createServerClient(supabase, anon, {

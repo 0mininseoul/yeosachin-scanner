@@ -516,6 +516,37 @@ describe('analysis V2 AI result store', () => {
         );
     });
 
+    it('uses one combined request for a cold result and prefers a valid warm checkpoint', async () => {
+        const requestIdentity = identity({ cacheScope: 'request' });
+        const checkpoint = generatedCheckpoint(requestIdentity);
+        const fake = rpcClient(
+            { data: { checkpoint: null, attempts: [] }, error: null },
+            { data: { checkpoint, attempts: null }, error: null },
+            { data: { checkpoint: null, attempts: null }, error: null },
+        );
+        const makeAdapter = () => createAnalysisV2AiAuditAdapter({
+            requestId,
+            jobKey,
+            claimToken,
+            resultIdentity: requestIdentity,
+            resultSchema,
+            resultStore: createAnalysisV2AiResultStore(fake.client),
+        });
+
+        await expect(makeAdapter().prepare()).resolves.toEqual({
+            result: null, source: null, startingAttempt: 1,
+        });
+        expect(fake.rpc).toHaveBeenCalledExactlyOnceWith(
+            ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.loadPreparationRpc,
+            { p_request_id: requestId, p_operation_key: requestIdentity.operationKey },
+        );
+        await expect(makeAdapter().prepare()).resolves.toMatchObject({
+            source: 'request', result: checkpoint.result,
+        });
+        await expect(makeAdapter().prepare()).rejects.toThrow('invalid preparation response');
+        expect(fake.rpc).toHaveBeenCalledTimes(3);
+    });
+
     it('fails closed on response metadata drift and maps durable RPC fences', async () => {
         const drift = generatedCheckpoint({ modelName: 'gemini-wrong-model' });
         const fake = rpcClient(

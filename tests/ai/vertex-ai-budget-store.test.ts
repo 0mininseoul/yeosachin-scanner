@@ -126,4 +126,38 @@ describe('Supabase Vertex AI budget store adapter', () => {
         await expect(run).rejects.toBeInstanceOf(pending ? VertexAiBudgetCapacityPendingError : VertexAiBudgetExceededError);
         if (pending) await expect(run).rejects.toThrow(/^VERTEX_AI_BUDGET_CAPACITY_PENDING$/);
     });
+
+    it.each(['exact', 'recovered', 'generic-lock', 'different-run'] as const)(
+        'retries only the exact approved Dev lock rollback with the same reservation (%s)', async mode => {
+            const rpc = vi.fn<VertexAiBudgetRpcClient['rpc']>()
+                .mockResolvedValue({
+                    data: null,
+                    error: {
+                        code: '55P03',
+                        message: mode === 'generic-lock'
+                            ? 'could not obtain lock'
+                            : 'DEV_CLOUD_SIX_VERTEX_BUDGET_BUSY',
+                    },
+                });
+            if (mode === 'recovered') {
+                rpc.mockImplementationOnce(async () => ({
+                    data: null, error: { code: '55P03', message: 'DEV_CLOUD_SIX_VERTEX_BUDGET_BUSY' },
+                })).mockResolvedValue({ data: [row], error: null });
+            }
+            const store = createSupabaseVertexAiBudgetStore({ rpc });
+            const reservation = withPaidStandardCapacityJob(
+                { requestId: mode === 'different-run' ? 'another-run' : input.runId, jobKey: 'job', claimToken: 'test-claim' },
+                async () => true,
+                () => store.reserve(input),
+                { NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+                    PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128', ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true' },
+            );
+            if (mode === 'recovered') {
+                await expect(reservation).resolves.toMatchObject({ reservationKey: input.reservationKey });
+            } else if (mode === 'exact') await expect(reservation).rejects.toBeInstanceOf(VertexAiBudgetCapacityPendingError);
+            else await expect(reservation).rejects.toThrow(/^VERTEX_AI_BUDGET_RPC_FAILED:/);
+            expect(rpc).toHaveBeenCalledTimes(mode === 'exact' || mode === 'recovered' ? 2 : 1);
+            if (rpc.mock.calls.length === 2) expect(rpc.mock.calls[1]).toEqual(rpc.mock.calls[0]);
+        },
+    );
 });

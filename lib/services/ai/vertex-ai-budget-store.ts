@@ -11,6 +11,8 @@ import {
 } from './vertex-ai-cost-policy';
 import { paidStandardBudgetWaitEnabled } from '../analysis/paid-standard-capacity';
 
+const DEV_BUDGET_LOCK_RETRY_MS = 100;
+
 /** Minimal structural interface so this adapter works with Supabase without importing its client. */
 export interface VertexAiBudgetRpcResponse {
     data: unknown;
@@ -100,20 +102,33 @@ function throwRpcError(error: { message?: string; code?: string }): never {
     throw new Error(`VERTEX_AI_BUDGET_RPC_FAILED:${message}`);
 }
 
+function isDevBudgetLockBusy(error: VertexAiBudgetRpcResponse['error']): boolean {
+    return error?.code === '55P03' && error.message === 'DEV_CLOUD_SIX_VERTEX_BUDGET_BUSY';
+}
+
 async function callRpc(
     client: VertexAiBudgetRpcClient,
     functionName: string,
     args: Readonly<Record<string, unknown>>,
     reservationRunId?: string,
 ): Promise<unknown> {
-    const response = await client.rpc(functionName, args);
-    if (reservationRunId && response.error?.code === 'P0001'
-        && response.error.hint === 'VERTEX_AI_BUDGET_CAPACITY_PENDING'
-        && /^VERTEX_AI_BUDGET_EXCEEDED:(run|order|day):/.test(response.error.message ?? '')
+    let response = await client.rpc(functionName, args);
+    if (reservationRunId && isDevBudgetLockBusy(response.error)
         && await paidStandardBudgetWaitEnabled(reservationRunId)) {
+        // The Dev RPC reported a rollback before reserving. Retry the same identity
+        // once here rather than immediately requeueing the entire profile batch.
+        await new Promise<void>(resolve => setTimeout(resolve, DEV_BUDGET_LOCK_RETRY_MS));
+        response = await client.rpc(functionName, args);
+        if (isDevBudgetLockBusy(response.error)) throw new VertexAiBudgetCapacityPendingError();
+    }
+    const error = response.error;
+    const pendingHold = error?.code === 'P0001'
+        && error.hint === 'VERTEX_AI_BUDGET_CAPACITY_PENDING'
+        && /^VERTEX_AI_BUDGET_EXCEEDED:(run|order|day):/.test(error.message ?? '');
+    if (reservationRunId && pendingHold && await paidStandardBudgetWaitEnabled(reservationRunId)) {
         throw new VertexAiBudgetCapacityPendingError();
     }
-    if (response.error) throwRpcError(response.error);
+    if (error) throwRpcError(error);
     return response.data;
 }
 
