@@ -7,10 +7,10 @@ export function cherryJson(body: unknown, status = 200): NextResponse {
     return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 }
 
-export async function cherryUser(): Promise<{ id: string; email: string | null } | null> {
+export async function cherryUser(): Promise<{ id: string; email: string | null; created_at: string | null } | null> {
     const supabase = await createClient();
     const { data: { user }, error } = await supabase.auth.getUser();
-    return error || !user ? null : { id: user.id, email: user.email ?? null };
+    return error || !user ? null : { id: user.id, email: user.email ?? null, created_at: user.created_at ?? null };
 }
 
 /** A signed-in member with an active account row; first-time Kakao members get theirs here. */

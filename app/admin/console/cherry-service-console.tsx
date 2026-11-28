@@ -7,11 +7,16 @@ import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { loadCherryAdminOverview, CherryAdminAction } from '@/lib/services/cherry/admin';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import { Card, Chip, EmptyRow, ErrorNotice, Loading } from './console-ui';
+import { CherryMembersView, CherrySubscriptionsView } from './cherry-records-console';
 
 type Overview = Awaited<ReturnType<typeof loadCherryAdminOverview>>;
 const DATE_TIME = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const WON = new Intl.NumberFormat('ko-KR');
 export const CHERRY_SERVICE_CONSOLE_PATH = `${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`;
+export type CherryConsoleView = 'service' | 'members' | 'subscriptions';
+const VIEWS: readonly { view: CherryConsoleView; label: string }[] = [
+    { view: 'service', label: '서비스 운영' }, { view: 'members', label: '회원' }, { view: 'subscriptions', label: '구독 기록' },
+];
 
 const OUTCOMES: Record<string, string> = {
     done: '반영했습니다.', queued: '다시 확인하도록 예약했습니다.', running: '지금 확인 중입니다.', not_allowed: '지금 상태에서는 할 수 없습니다.',
@@ -38,7 +43,7 @@ function Table({ label, head, children, empty }: { label: string; head: string[]
     </table></div>;
 }
 
-export function CherryServiceConsole() {
+export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsoleView }) {
     const [overview, setOverview] = useState<Overview | null>(null);
     const [failed, setFailed] = useState(false);
     const [message, setMessage] = useState<string | null>(null);
@@ -58,10 +63,11 @@ export function CherryServiceConsole() {
         }
     }, []);
     useEffect(() => {
+        if (view !== 'service') return;
         // The first load also sets state from an external system.
         const timer = setTimeout(() => void load(), 0);
         return () => clearTimeout(timer);
-    }, [load]);
+    }, [load, view]);
 
     const act = async (action: CherryAdminAction, confirmText?: string) => {
         if (busy || (confirmText && !window.confirm(confirmText))) return;
@@ -87,7 +93,8 @@ export function CherryServiceConsole() {
             </Link>
             <nav className="ac-nav" aria-label="콘솔 메뉴">
                 <div className="ac-nav-label">운영</div>
-                <Link className="ac-nav-btn is-active" href={CHERRY_SERVICE_CONSOLE_PATH} aria-current="page">서비스 운영</Link>
+                {VIEWS.map(item => <Link key={item.view} className={`ac-nav-btn${item.view === view ? ' is-active' : ''}`}
+                    href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=${item.view}`} aria-current={item.view === view ? 'page' : undefined}>{item.label}</Link>)}
                 <Link className="ac-nav-btn" href={NAMCHIN_ADMIN_CONSOLE_PATH}>사전 예약 명단</Link>
             </nav>
             <div className="ac-side-bottom"><ConsoleWorkspaceSwitch active="namchin" /></div>
@@ -96,11 +103,15 @@ export function CherryServiceConsole() {
             <header className="ac-top">
                 <div>
                     <div className="ac-crumb"><span>운영 콘솔</span><span aria-hidden="true">/</span><span>체리(남친 맞팔 알리미)</span></div>
-                    <h1>서비스 운영</h1>
-                    <p>판매와 감시를 켜고 끄며 구독, 수집, 알림, 환불을 처리합니다.</p>
+                    <h1>{VIEWS.find(item => item.view === view)?.label}</h1>
+                    <p>{view === 'service' ? '판매와 감시를 켜고 끄며 구독, 수집, 알림, 환불을 처리합니다.'
+                        : view === 'members' ? '체리에서 로그인한 회원을 판독기 회원과 따로 봅니다.' : '구독과 회차별 결제를 변형·유입 경로와 함께 봅니다.'}</p>
                 </div>
-                <button type="button" className="ac-btn" onClick={() => void load()}>새로고침</button>
+                {view === 'service' ? <button type="button" className="ac-btn" onClick={() => void load()}>새로고침</button> : null}
             </header>
+            {view === 'members' ? <CherryMembersView /> : null}
+            {view === 'subscriptions' ? <CherrySubscriptionsView /> : null}
+            {view === 'service' ? <>
             <ErrorNotice message={failed ? '운영 정보를 불러오지 못했습니다.' : null} onRetry={() => void load()} />
             {message ? <p className="ac-alert" role="status">{message}</p> : null}
             {!overview || !settings ? (failed ? null : <Loading label="불러오는 중…" />) : <>
@@ -127,6 +138,14 @@ export function CherryServiceConsole() {
                             ['알림 채널', `알림톡 ${overview.channels.alimtalk ? '가능' : '없음'}, 문자 ${overview.channels.sms ? '가능' : '없음'}, 이메일 ${overview.channels.email ? '가능' : '없음'}, 토스 ${overview.channels.toss ? '설정됨' : '없음'}`],
                             ['예산 부족으로 기다리는 회원', `${overview.capacityWaiting}명`],
                         ].map(([name, value]) => <tr key={name}><td><b>{name}</b></td><td>{value}</td></tr>)}
+                    </Table>
+                </Card>
+                <Card title="변형·유입 경로별 결제" description="광고 변형(v=)이나 유입 경로가 있으면 그 값, 없으면 사전 예약 때 남은 값입니다. 신규는 첫 결제 수, 순매출은 환불을 뺀 금액입니다.">
+                    <Table label="변형·유입 경로별 결제" head={['변형·유입', '기준', '신규', '결제', '순매출']} empty="아직 결제가 없습니다.">
+                        {overview.paidByArm.map(row => <tr key={`${row.arm}-${row.basis}`}>
+                            <td><b>{row.arm}</b></td><td>{row.basis}</td><td className="ac-tabular">{row.members}</td>
+                            <td className="ac-tabular">{row.payments}</td><td className="ac-tabular">{WON.format(row.netKrw)}원</td>
+                        </tr>)}
                     </Table>
                 </Card>
                 <Card title="요금과 혜택" description="새 혜택은 코드와 그로블 상품을 등록한 뒤 켭니다. 회원에게는 쓸 수 있는 요금 중 가장 낮은 요금이 적용됩니다.">
@@ -223,6 +242,7 @@ export function CherryServiceConsole() {
                     </Table>
                 </Card>
             </>}
+            </> : null}
         </div></main>
     </div>;
 }

@@ -37,6 +37,8 @@ import {
 import { devUiRequestBoundary } from '@/lib/services/dev-ui/deployment';
 import { devUiLoginUrl, devUiPostLoginUrl, getDevUiSiteAccess } from '@/lib/services/dev-ui/site-access';
 import { readAdminConsoleDestination } from '@/lib/contracts/admin-console';
+import { isCherryPath, noteCherryMember } from '@/lib/services/cherry/members';
+import { CHERRY_ATTRIBUTION_COOKIE } from '@/public/cherry/attribution.mjs';
 
 const SIGNUP_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000;
 
@@ -168,9 +170,11 @@ function redirectAndClearOAuthIntent(url: URL): NextResponse {
 async function redirectUnavailableAccount(
     signOut: () => Promise<unknown>,
     appOrigin: string,
+    cherry = false,
 ): Promise<NextResponse> {
     await signOut().catch(() => undefined);
-    const loginUrl = new URL('/login', appOrigin);
+    // A Cherry sign-in stays on Cherry's own screens.
+    const loginUrl = new URL(cherry ? '/cherry/login' : '/login', appOrigin);
     loginUrl.searchParams.set('error', 'account_unavailable');
     return redirectAndClearOAuthIntent(loginUrl);
 }
@@ -325,8 +329,10 @@ async function handleGET(
             response.headers.set('Cache-Control', 'private, no-store');
             return response;
         }
-        const loginUrl = new URL(adminDestination ?? '/login', appOrigin);
+        const cherry = !adminDestination && isCherryPath(rawDestination);
+        const loginUrl = new URL(adminDestination ?? (cherry ? '/cherry/login' : '/login'), appOrigin);
         loginUrl.searchParams.set('error', error);
+        if (cherry && rawDestination) loginUrl.searchParams.set('redirectTo', rawDestination);
         return redirectAndClearOAuthIntent(loginUrl);
     };
 
@@ -409,6 +415,7 @@ async function handleGET(
                 return redirectUnavailableAccount(
                     () => supabase.auth.signOut({ scope: 'local' }),
                     appOrigin,
+                    isCherryPath(rawDestination),
                 );
             }
         } catch {
@@ -416,6 +423,7 @@ async function handleGET(
             return redirectUnavailableAccount(
                 () => supabase.auth.signOut({ scope: 'local' }),
                 appOrigin,
+                isCherryPath(rawDestination),
             );
         }
     }
@@ -512,6 +520,7 @@ async function handleGET(
                 return redirectUnavailableAccount(
                     () => supabase.auth.signOut({ scope: 'local' }),
                     appOrigin,
+                    isCherryPath(rawDestination),
                 );
             }
             operationalLogger.emit({
@@ -530,6 +539,12 @@ async function handleGET(
         // The first-signup DB trigger is the only enqueue authority. Delivery runs
         // asynchronously so Discord cannot delay or fail a completed login.
         scheduleKakaoSignupDiscordDelivery(authedUser.id);
+        // Cherry keeps its own member list, so the analyzer's lists can leave Cherry-only accounts out.
+        if (isCherryPath(rawDestination)) {
+            const attributionCookie = typeof getAttributionCookie === 'function'
+                ? getAttributionCookie(CHERRY_ATTRIBUTION_COOKIE)?.value : undefined;
+            await noteCherryMember(authedUser, attributionCookie);
+        }
         const deleteAttributionCookie = (cookieStore as { delete?: (name: string) => void }).delete;
         if (typeof deleteAttributionCookie === 'function') deleteAttributionCookie(KAKAO_ATTRIBUTION_COOKIE);
     }

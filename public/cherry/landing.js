@@ -1,5 +1,6 @@
 import { campaignClosesAt } from './campaign.mjs';
 import { parseReservationSource, sourceFromReferrer } from './reservation-source.mjs';
+import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -230,6 +231,19 @@ function getReservationSource() {
     // Storage may be unavailable in in-app or private browsers.
   }
   return source;
+}
+
+// Remember where this visit came from for a later subscription, using the reservation's rules.
+// A visit that says nothing leaves an earlier one in place.
+{
+  const attribution = cherryAttribution({ source: getReservationSource(), variant: adVariant });
+  if (attribution) {
+    try {
+      document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
+    } catch {
+      // A blocked cookie only loses the attribution, never the page.
+    }
+  }
 }
 
 // Floating reservation button: visible after the hero buttons scroll away, hidden near the form.
