@@ -113,15 +113,15 @@ function recoveryOrderRow(overrides: Record<string, unknown> = {}) {
         preflight_id: PREFLIGHT_ID,
         target_instagram_id: 'target.account',
         plan_id: 'basic',
-        pricing_version: 'earlybird-2026-07-v1',
-        expected_amount_krw: 14_900,
+        pricing_version: 'earlybird-2026-11-v6',
+        expected_amount_krw: 3_900,
         expected_groble_product_id: 'basic_product-01',
         buyer_match_policy: 'verified_kakao_phone',
         expected_buyer_phone_number_normalized: '+821012345678',
         expected_buyer_phone_verification_source: 'kakao_rest_api',
-        disclosure_version: 'earlybird-24h-v1',
+        disclosure_version: 'earlybird-manual-email-v3',
         disclosure_text:
-            '현재 얼리버드 기간에는 즉시 자동 판독이 아닌, 결제 완료 후 24시간 이내 판독 결과를 제공합니다.',
+            '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.',
         disclosure_accepted_at: '2026-07-24T12:00:00.000Z',
         groble_seller_reference: SELLER_REFERENCE,
         seller_reference_confirmed_at: null,
@@ -358,9 +358,9 @@ describe('earlybird checkout and waitlist routes', () => {
             p_preflight_id: PREFLIGHT_ID,
             p_plan_id: 'basic',
             p_expected_product_id: 'basic_product-01',
-            p_expected_amount_krw: 9_900,
-            p_pricing_version: 'earlybird-2026-08-v5',
-            p_disclosure_version: 'earlybird-auto-start-v2',
+            p_expected_amount_krw: 3_900,
+            p_pricing_version: 'earlybird-2026-11-v6',
+            p_disclosure_version: 'earlybird-manual-email-v3',
         }));
         expect(mocks.rpc).toHaveBeenCalledWith(
             'issue_earlybird_groble_seller_reference',
@@ -384,7 +384,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 order_id: ORDER_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'accepted',
             },
@@ -423,7 +423,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 order_id: ORDER_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'standard',
-                amount_krw: 19_900,
+                amount_krw: 6_900,
                 operation: 'checkout',
                 disposition: 'exists',
             }),
@@ -557,7 +557,7 @@ describe('earlybird checkout and waitlist routes', () => {
         expect(lineageOrderQuery.eq).toHaveBeenCalledWith('status', 'payment_pending');
     });
 
-    it('rejects a v2 pending checkout below the current price', async () => {
+    it('rejects a v2 pending checkout with a different current price', async () => {
         installRecoveryOrder(recoveryOrderRow({
             pricing_version: 'earlybird-2026-07-v2',
             expected_amount_krw: 6_900,
@@ -736,7 +736,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 preflight_id: PREFLIGHT_ID,
                 order_id: ORDER_ID,
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'accepted',
             }),
@@ -916,7 +916,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 preflight_id: PREFLIGHT_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'rejected',
                 error_code: 'VALIDATION_ERROR',

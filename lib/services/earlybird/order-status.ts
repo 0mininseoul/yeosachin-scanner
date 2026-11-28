@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { EARLYBIRD_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
 import {
     isEarlybirdAutoAdmissionEligible,
@@ -30,7 +31,7 @@ const orderRowSchema = z.object({
     user_id: z.string().uuid(),
     preflight_id: z.string().uuid(),
     target_instagram_id: z.string().min(1).max(30),
-    plan_id: z.enum(['basic', 'standard']),
+    plan_id: z.enum(['basic', 'standard', 'plus']),
     pricing_version: z.string().min(1).max(64),
     expected_amount_krw: z.number().int().positive(),
     expected_groble_product_id: z.string().min(1).max(128),
@@ -96,14 +97,14 @@ const DISPLAY_STATUS: Readonly<Record<EarlybirdOrderSystemStatus, string>> = {
     refunded: '환불 완료',
 };
 
-const PLAN_NAMES = { basic: 'Basic', standard: 'Standard' } as const;
+const PLAN_NAMES = { basic: 'Basic', standard: 'Standard', plus: 'Plus' } as const;
 
 export interface EarlybirdOrderStatusDto {
     orderId: string;
     preflightId: string;
     targetInstagramId: string;
-    planId: 'basic' | 'standard';
-    planName: 'Basic' | 'Standard';
+    planId: PaidEarlybirdPlanId;
+    planName: 'Basic' | 'Standard' | 'Plus';
     actualAmountKrw: number | null;
     acceptedAt: string | null;
     dueAt: string | null;
@@ -126,7 +127,7 @@ export class EarlybirdOrderLookupError extends Error {
 
 export async function loadLatestEarlybirdOrder(
     userId: string,
-    planId?: 'basic' | 'standard'
+    planId?: PaidEarlybirdPlanId
 ): Promise<EarlybirdOrderStatusDto | null> {
     let query = supabaseAdmin
         .from('earlybird_orders')
@@ -201,6 +202,7 @@ export async function loadLatestEarlybirdOrder(
         }
     }
 
+    const manualEmailDelivery = order.disclosure_version === EARLYBIRD_DISCLOSURE_VERSION;
     let requiresSupport = false;
     let deliveryMode: EarlybirdDeliveryMode = 'concierge';
     let publicationLag = false;
@@ -226,15 +228,16 @@ export async function loadLatestEarlybirdOrder(
                 requiresSupport = true;
                 deliveryMode = 'support';
             } else if (
-                AUTOMATIC_FULFILLMENT_STATUSES.has(parsedFulfillmentStatus.data)
+                !manualEmailDelivery
+                && AUTOMATIC_FULFILLMENT_STATUSES.has(parsedFulfillmentStatus.data)
             ) {
                 deliveryMode = 'automatic';
-            } else if (parsedFulfillmentStatus.data === 'completed') {
+            } else if (!manualEmailDelivery && parsedFulfillmentStatus.data === 'completed') {
                 // The completion publisher can commit fulfillment before the
                 // order projection catches up. Keep that observable lag in
                 // the owner-scoped automatic progress UX.
                 deliveryMode = 'automatic';
-            } else if (parsedFulfillmentStatus.data === 'awaiting_operator') {
+            } else if (!manualEmailDelivery && parsedFulfillmentStatus.data === 'awaiting_operator') {
                 try {
                     const autoAdmissionConfig = readEarlybirdAutoAdmissionConfig();
                     if (isEarlybirdAutoAdmissionEligible(
@@ -286,7 +289,8 @@ export async function loadLatestEarlybirdOrder(
         }
     }
 
-    const progressUrl = (deliveryMode === 'automatic' || publicationLag)
+    const progressUrl = !manualEmailDelivery
+        && (deliveryMode === 'automatic' || publicationLag)
         && !requiresSupport
         && (effectiveStatus === 'paid' || effectiveStatus === 'analysis_in_progress')
         && order.result_request_id

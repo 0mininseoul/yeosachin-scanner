@@ -19,7 +19,7 @@ import {
     readGrobleConfig,
     type GrobleConfig,
 } from '@/lib/services/groble/config';
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { EARLYBIRD_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { parseGrobleSellerReference } from '@/lib/services/earlybird/seller-reference';
 import {
@@ -148,6 +148,7 @@ function safeWebhookEventType(value: string): WebhookEventType {
 function planForProduct(productId: string, config: GrobleConfig): PaidEarlybirdPlanId | undefined {
     if (productId === config.productIds.basic) return 'basic';
     if (productId === config.productIds.standard) return 'standard';
+    if (productId === config.productIds.plus) return 'plus';
     return undefined;
 }
 
@@ -601,13 +602,21 @@ async function handlePOST(
     > | null = null;
     if (shouldAdmit) {
         try {
-            if (finalization.status === 'paid') {
-                await supabaseEarlybirdFulfillmentOperator.bindCredentialSlot(
-                    orderId,
-                    'secondary'
-                );
+            const { data: order, error } = await supabaseAdmin
+                .from('earlybird_orders')
+                .select('disclosure_version')
+                .eq('id', orderId)
+                .single();
+            if (error || !order) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
+            if (order.disclosure_version !== EARLYBIRD_DISCLOSURE_VERSION) {
+                if (finalization.status === 'paid') {
+                    await supabaseEarlybirdFulfillmentOperator.bindCredentialSlot(
+                        orderId,
+                        'secondary'
+                    );
+                }
+                admittedIdentity = await earlybirdFulfillmentStore.admit(orderId);
             }
-            admittedIdentity = await earlybirdFulfillmentStore.admit(orderId);
         } catch {
             return reject(
                 500,

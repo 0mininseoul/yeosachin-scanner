@@ -34,7 +34,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 }
 
 const CONCIERGE_ANALYSIS_COPY =
-    '판독 결과가 완성되면 2일 이내에 가입하신 이메일로 결과 링크를 보내드릴게요.';
+    '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드릴게요.';
 const SUPPORT_COPY =
     '결제 확인이 지연되고 있어요. 같은 화면이 계속되면 고객센터로 문의해주세요.';
 
@@ -302,7 +302,7 @@ export function EarlybirdStatus({
             <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
                 위장여사친 판독기를 이용해주셔서 감사합니다.
                 <br />
-                결제가 확정되면 판독이 자동으로 시작됩니다.
+                결제가 확인되면 결과 전달 일정을 안내해 드려요.
             </p>
 
             <CaseCard className="mt-8 p-5">

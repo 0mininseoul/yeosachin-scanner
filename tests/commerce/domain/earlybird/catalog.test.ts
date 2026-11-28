@@ -13,37 +13,37 @@ import {
 
 describe('earlybird presale catalog', () => {
     it('owns immutable prices and independent plan limits on the server', () => {
-        expect(EARLYBIRD_PRICING_VERSION).toBe('earlybird-2026-08-v5');
+        expect(EARLYBIRD_PRICING_VERSION).toBe('earlybird-2026-11-v6');
         expect(EARLYBIRD_PLAN_CATALOG.basic).toEqual({
             planId: 'basic',
-            referenceAmountKrw: 19_900,
-            earlybirdAmountKrw: 9_900,
-            displayDiscountPercent: 50,
+            referenceAmountKrw: 10_900,
+            earlybirdAmountKrw: 3_900,
+            displayDiscountPercent: 64,
             serverLimit: 10,
             fulfillment: 'groble_payment',
         });
         expect(EARLYBIRD_PLAN_CATALOG.standard).toEqual({
             planId: 'standard',
-            referenceAmountKrw: 39_900,
-            earlybirdAmountKrw: 19_900,
-            displayDiscountPercent: 50,
+            referenceAmountKrw: 20_900,
+            earlybirdAmountKrw: 6_900,
+            displayDiscountPercent: 67,
             serverLimit: 10,
             fulfillment: 'groble_payment',
         });
         expect(EARLYBIRD_PLAN_CATALOG.plus).toEqual({
             planId: 'plus',
-            referenceAmountKrw: null,
-            earlybirdAmountKrw: null,
-            displayDiscountPercent: null,
-            serverLimit: null,
-            fulfillment: 'waitlist',
+            referenceAmountKrw: 34_900,
+            earlybirdAmountKrw: 10_900,
+            displayDiscountPercent: 69,
+            serverLimit: 10,
+            fulfillment: 'groble_payment',
         });
     });
 
     it('keeps the exact disclosure and version that must be persisted', () => {
-        expect(EARLYBIRD_DISCLOSURE_VERSION).toBe('earlybird-auto-start-v2');
+        expect(EARLYBIRD_DISCLOSURE_VERSION).toBe('earlybird-manual-email-v3');
         expect(EARLYBIRD_DISCLOSURE_TEXT).toBe(
-            '결제 확인 후 판독이 자동으로 시작됩니다.'
+            '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.'
         );
     });
 
@@ -57,9 +57,9 @@ describe('earlybird presale catalog', () => {
         );
     });
 
-    it('treats Plus as waitlist-only', () => {
+    it('supports checkout for all three plans', () => {
         expect(isPaidEarlybirdPlanId('basic')).toBe(true);
         expect(isPaidEarlybirdPlanId('standard')).toBe(true);
-        expect(isPaidEarlybirdPlanId('plus')).toBe(false);
+        expect(isPaidEarlybirdPlanId('plus')).toBe(true);
     });
 });

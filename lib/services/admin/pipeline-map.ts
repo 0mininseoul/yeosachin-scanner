@@ -166,6 +166,7 @@ const PAYMENT: Record<string, NodeSpec> = {
         col: 1, row: 0, kind: 'infra', title: '결제 웹훅 확정', subtitle: 'paid · 결제 증거',
         does: [
             'Groble 웹훅으로 결제를 확정하고 결제 증거를 기록합니다.',
+            '수동 전달 주문은 결제만 확정하고 운영자 승인을 기다립니다.',
             '취소·환불 이벤트도 여기서 처리하고 Discord로 알립니다.',
         ],
         services: 'Groble · Discord',
