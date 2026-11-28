@@ -42,6 +42,7 @@ const migrationVersions = [
     '20261127103000',
     '20261128013000',
     '20261128095000',
+    '20261129161000',
 ];
 
 export interface StandardConnection {

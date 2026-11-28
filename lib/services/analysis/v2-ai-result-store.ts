@@ -19,6 +19,7 @@ import {
 } from '@/lib/services/ai/stage-policy';
 import {
     analysisV2AiAttemptStore,
+    parseAnalysisV2AiOperationAttempts,
     PaidStandardReservationUnconfirmedError,
     PaidStandardReservationRolledBackError,
     type AnalysisV2AiAttemptRecord,
@@ -58,6 +59,7 @@ export const ANALYSIS_V2_AI_RESULT_DATABASE_NAMES = Object.freeze({
     terminalizeNarrativeRepairRpc: 'terminalize_analysis_v2_repaired_narrative',
     checkpointGlobalHitRpc: 'checkpoint_analysis_v2_ai_global_cache_hit',
     loadRequestRpc: 'load_analysis_v2_ai_result_checkpoint',
+    loadPreparationRpc: 'load_analysis_v2_ai_preparation',
     purgeRequestRpc: 'purge_analysis_v2_ai_result_checkpoints',
     maintainGlobalCacheRpc: 'maintain_analysis_v2_ai_global_result_cache',
 });
@@ -325,6 +327,20 @@ export interface AnalysisV2AiResultSupabaseClient {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult>;
 }
 
+interface AnalysisV2AiPreparationLookup {
+    requestId: string;
+    resultIdentity: AnalysisV2AiResultIdentity;
+}
+
+type AnalysisV2AiPreparation<T> =
+    | { checkpoint: AnalysisV2AiResultCheckpoint<T>; attempts: null }
+    | { checkpoint: null; attempts: AnalysisV2AiAttemptRecord[] };
+
+const rawPreparationSchema = z.union([
+    z.object({ checkpoint: z.record(z.string(), z.unknown()), attempts: z.null() }).strict(),
+    z.object({ checkpoint: z.null(), attempts: z.array(z.unknown()) }).strict(),
+]);
+
 export interface AnalysisV2AiResultStore {
     terminalizeSuccess<T>(
         input: AnalysisV2AiResultTerminalInput<T>,
@@ -350,6 +366,10 @@ export interface AnalysisV2AiResultStore {
         },
         resultSchema: z.ZodType<T>
     ): Promise<AnalysisV2AiResultCheckpoint<T> | null>;
+    loadPreparation?<T>(
+        input: AnalysisV2AiPreparationLookup,
+        resultSchema: z.ZodType<T>
+    ): Promise<AnalysisV2AiPreparation<T>>;
     purgeRequestResults(requestId: string): Promise<number>;
     maintainGlobalCache(deleteLimit?: number): Promise<{
         acquired: boolean;
@@ -1008,6 +1028,44 @@ export function createAnalysisV2AiResultStore(
             }, resultSchema, 'request result lookup');
         },
 
+        async loadPreparation(input, resultSchema) {
+            const parsed = loadIdentitySchema.safeParse({
+                ...input,
+                resultIdentity: assertComputedIdentity(input.resultIdentity),
+            });
+            if (!parsed.success) {
+                throw new Error('ANALYSIS_V2_AI_RESULT_VALIDATION_ERROR: invalid preparation lookup.');
+            }
+            const { requestId, resultIdentity } = parsed.data;
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.loadPreparationRpc,
+                {
+                    p_request_id: requestId.toLowerCase(),
+                    p_operation_key: resultIdentity.operationKey,
+                }
+            );
+            if (error) throwRpcError(error, 'preparation lookup');
+            const response = rawPreparationSchema.safeParse(data);
+            if (!response.success) {
+                throw new Error('ANALYSIS_V2_AI_RESULT_PERSISTENCE_ERROR: invalid preparation response.');
+            }
+            if (response.data.checkpoint !== null) {
+                return {
+                    checkpoint: parseCheckpoint(
+                        response.data.checkpoint, parsed.data, resultSchema, 'preparation lookup'
+                    ),
+                    attempts: null,
+                };
+            }
+            return {
+                checkpoint: null,
+                attempts: parseAnalysisV2AiOperationAttempts(response.data.attempts, {
+                    requestId,
+                    operationKey: resultIdentity.operationKey,
+                }),
+            };
+        },
+
         async purgeRequestResults(requestId) {
             const parsedRequestId = z.string().regex(UUID_PATTERN).safeParse(requestId);
             if (!parsedRequestId.success) {
@@ -1229,10 +1287,14 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         startingAttempt: 1,
                     };
                 }
-                const checkpoint = await resultStore!.loadRequest({
-                    requestId: request.data.requestId,
-                    resultIdentity,
-                }, options.resultSchema);
+                const lookup = { requestId: request.data.requestId, resultIdentity };
+                // Custom stores can implement their own attempt lookup.
+                const combined = !options.attemptStore && resultStore!.loadPreparation
+                    ? await resultStore!.loadPreparation(lookup, options.resultSchema)
+                    : null;
+                const checkpoint = combined
+                    ? combined.checkpoint
+                    : await resultStore!.loadRequest(lookup, options.resultSchema);
                 if (checkpoint) {
                     terminal = true;
                     return {
@@ -1242,7 +1304,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     };
                 }
 
-                const attempts = await attemptStore.loadOperation({
+                const attempts = combined?.attempts ?? await attemptStore.loadOperation({
                     requestId: request.data.requestId,
                     operationKey: resultIdentity.operationKey,
                 });

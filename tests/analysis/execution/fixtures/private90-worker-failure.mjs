@@ -23,6 +23,7 @@ const rpcNames = [
     'load_analysis_v2_profile_fetch_for_consumer','load_analysis_v2_profile_media_inputs','pin_analysis_v2_profile_media_inputs',
     'pin_analysis_v2_profile_gender_plan','load_analysis_v2_ai_scoring_stage','checkpoint_analysis_v2_ai_scoring_stage',
     'load_analysis_v2_ai_result_checkpoint','load_analysis_v2_ai_operation','reserve_analysis_v2_ai_attempt',
+    'load_analysis_v2_ai_preparation',
     'claim_analysis_v2_scheduler_operation','load_analysis_v2_ai_stage_policy_version','load_analysis_v2_policy_versions_snapshot',
     'checkpoint_analysis_v2_feature_batch','load_analysis_v2_profile_ai_stage_batches',
 ];

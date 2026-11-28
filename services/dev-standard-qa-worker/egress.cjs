@@ -37,11 +37,19 @@ globalThis.fetch = function (input, init) {
         || !url.pathname.startsWith('/rest/v1/')) return actualFetch(input, init);
     const bucket = url.pathname.startsWith('/rest/v1/rpc/') ? 'db_rpc' : 'db_relation';
     const started = performance.now();
+    const recordTiming = ok => {
+        const record = globalThis[Symbol.for('dev-standard-qa-timing')];
+        const elapsed = performance.now() - started;
+        record?.(bucket, elapsed, ok);
+        if (url.pathname === '/rest/v1/rpc/load_analysis_v2_ai_preparation') {
+            record?.('db_ai_preparation', elapsed, ok);
+        }
+    };
     return actualFetch(input, init).then(response => {
-        globalThis[Symbol.for('dev-standard-qa-timing')]?.(bucket, performance.now() - started, response.ok);
+        recordTiming(response.ok);
         return response;
     }, error => {
-        globalThis[Symbol.for('dev-standard-qa-timing')]?.(bucket, performance.now() - started, false);
+        recordTiming(false);
         throw error;
     });
 };
