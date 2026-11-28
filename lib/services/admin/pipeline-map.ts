@@ -219,12 +219,13 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 0, row: 1, kind: 'collect', title: '공개 프로필 수집', subtitle: 'profile_fetch', batched: true,
         does: [
             `공개 맞팔의 프로필과 게시물을 ${people(ANALYSIS_V2_PROFILE_BATCH_LIMIT)}씩 수집합니다.`,
-            '캐시 → 자체 크롤러 → 남은 계정만 Apify 순서로 찾습니다.',
+            '유료 Apify 경로는 공개 프로필을 배치마다 직접 수집합니다.',
+            '자체 크롤러 경로는 캐시를 먼저 확인하고 허용된 경우 Apify로 보완합니다.',
         ],
         services: '자체 크롤러 · Apify',
         numbers: [{ label: '배치 크기', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) }],
-        failure: '배치 단위로 재시도합니다.',
-        code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/profile-cache.ts'],
+        failure: 'Apify 실행 자리가 부족하면 현재 배치를 대기열에서 다시 시도합니다.',
+        code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/profile-cache.ts', 'lib/services/instagram/scraper.ts'],
     },
     profile_ai: {
         col: 0, row: 2, kind: 'ai', title: '프로필 AI', subtitle: 'profile_ai', batched: true,

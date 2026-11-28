@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 
 const observabilityMocks = vi.hoisted(() => ({ emit: vi.fn() }));
 
@@ -105,6 +106,29 @@ describe('getProfilesBatchV2', () => {
         });
         expect(result.primaryResults.every(item => item.outcome.source === 'apify')).toBe(true);
         expect(result.fallbackResults).toEqual([]);
+    });
+
+    it('retries a fresh Apify admission wait before persisting any profile outcomes', async () => {
+        const pending = new AnalysisProviderAdmissionCapacityPendingError();
+        const apify = vi.fn()
+            .mockRejectedValueOnce(pending)
+            .mockResolvedValueOnce([profile('alice')]);
+        const persistAttemptOutcomes = vi.fn();
+        __setProvidersForTest({}, {
+            apify: provider({ name: 'apify', paid: true, getProfilesBatch: apify }),
+        });
+        const options = {
+            freshApifyOnly: true,
+            providerRun: durablePaidStart(),
+            persistAttemptOutcomes,
+        };
+
+        await expect(getProfilesBatchV2(['alice'], options)).rejects.toBe(pending);
+        expect(persistAttemptOutcomes).not.toHaveBeenCalled();
+
+        await expect(getProfilesBatchV2(['alice'], options)).resolves.toMatchObject({ profiles: [profile('alice')] });
+        expect(apify).toHaveBeenCalledTimes(2);
+        expect(persistAttemptOutcomes).toHaveBeenCalledOnce();
     });
 
     it('forwards definitive rejection and ambiguity callbacks to a direct Apify attempt', async () => {
