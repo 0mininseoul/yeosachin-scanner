@@ -102,10 +102,9 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                                     )}
                                 </div>
                                 <p className="mt-1 text-[12px] text-fg-dim">
-                                    {relationshipCapacityLabel(
-                                        plan.relationshipCapacity,
-                                        lowerBound
-                                    )}
+                                    {plan.planId === 'plus' && lowerBound
+                                        ? `팔로워·팔로잉 중 하나 ${lowerBound.followers.toLocaleString('ko-KR')}명 초과 · 둘 다 ${plan.relationshipCapacity.followers.toLocaleString('ko-KR')}명 이하`
+                                        : relationshipCapacityLabel(plan.relationshipCapacity, lowerBound)}
                                 </p>
                             </div>
                             <span className={`mt-1 block h-[18px] w-[18px] shrink-0 rounded-full border ${
