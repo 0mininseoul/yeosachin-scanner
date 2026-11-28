@@ -55,6 +55,9 @@ describe('earlybird presale catalog', () => {
         expect(EARLYBIRD_PLAN_CATALOG.standard.earlybirdAmountKrw).toBe(
             ANALYSIS_PLAN_CATALOG.standard.price.amountKrw
         );
+        expect(EARLYBIRD_PLAN_CATALOG.plus.earlybirdAmountKrw).toBe(
+            ANALYSIS_PLAN_CATALOG.plus.price.amountKrw
+        );
     });
 
     it('supports checkout for all three plans', () => {

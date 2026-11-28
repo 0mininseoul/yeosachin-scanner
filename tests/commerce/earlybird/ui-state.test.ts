@@ -227,7 +227,7 @@ describe('earlybird analyze UI state', () => {
         });
     });
 
-    it('allows browser navigation only to a server-owned Basic or Standard continuation', () => {
+    it('accepts a server-owned checkout continuation for each paid plan', () => {
         expect(isSafeEarlybirdCheckoutContinuationUrl(buildEarlybirdCheckoutContinuationUrl({
             orderId: '10000000-0000-4000-8000-000000000001',
             planId: 'basic',
@@ -235,6 +235,10 @@ describe('earlybird analyze UI state', () => {
         expect(isSafeEarlybirdCheckoutContinuationUrl(buildEarlybirdCheckoutContinuationUrl({
             orderId: '20000000-0000-4000-8000-000000000001',
             planId: 'standard',
+        }))).toBe(true);
+        expect(isSafeEarlybirdCheckoutContinuationUrl(buildEarlybirdCheckoutContinuationUrl({
+            orderId: '30000000-0000-4000-8000-000000000001',
+            planId: 'plus',
         }))).toBe(true);
     });
 

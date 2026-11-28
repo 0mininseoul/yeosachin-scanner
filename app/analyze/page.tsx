@@ -13,6 +13,7 @@ import {
 } from '@/hooks/useHydrationSafePlanQuery';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
     EARLYBIRD_DISCLOSURE_TEXT,
     isPaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
@@ -1026,7 +1027,9 @@ const DISCLOSURE_ACCEPTED = true;
                                         && effectiveSelectedCard
                                         && isPaidEarlybirdPlanId(effectiveSelectedCard.planId) && (
                                         <p className="mt-4 text-[11.5px] leading-relaxed text-fg-dim">
-                                            {EARLYBIRD_DISCLOSURE_TEXT}
+                                            {process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true'
+                                                ? EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT
+                                                : EARLYBIRD_DISCLOSURE_TEXT}
                                         </p>
                                     )}
 

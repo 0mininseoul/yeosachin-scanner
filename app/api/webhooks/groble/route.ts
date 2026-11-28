@@ -19,9 +19,10 @@ import {
     readGrobleConfig,
     type GrobleConfig,
 } from '@/lib/services/groble/config';
-import { EARLYBIRD_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { parseGrobleSellerReference } from '@/lib/services/earlybird/seller-reference';
+import { paidResultEmailEnabled, sealResultEmailRecipient } from '@/lib/services/earlybird/result-email-recipient';
 import {
     parseGrobleEventEnvelope,
     parseGroblePaymentCancelRequestedEvent,
@@ -409,18 +410,36 @@ async function handlePOST(
             const internalSellerReference = parseGrobleSellerReference(
                 payment.sellerReference
             );
-            persistence = internalSellerReference
-                ? await supabaseAdmin.rpc(
-                    'finalize_earlybird_groble_payment_by_reference',
-                    {
-                        p_seller_reference: internalSellerReference,
-                        ...params,
+            if (autoAdmissionEligible) {
+                let sealed: string | null = null;
+                if (internalSellerReference && process.env.VERCEL_ENV === 'production'
+                    && paidResultEmailEnabled(process.env)) {
+                    try {
+                        sealed = sealResultEmailRecipient(payment.buyerEmail, internalSellerReference, process.env);
+                    } catch {
+                        console.error('Paid result delivery encryption is unavailable.');
                     }
-                )
-                : await supabaseAdmin.rpc(
-                    'finalize_earlybird_groble_payment',
-                    params
-                );
+                }
+                const automaticParams = { ...params, p_seller_reference: internalSellerReference };
+                persistence = sealed
+                    ? await supabaseAdmin.rpc('finalize_paid_analysis_with_result_email_v1', {
+                        ...automaticParams, p_sealed_recipient: sealed,
+                    })
+                    : await supabaseAdmin.rpc('finalize_automatic_paid_analysis_v1', automaticParams);
+            } else {
+                persistence = internalSellerReference
+                    ? await supabaseAdmin.rpc(
+                        'finalize_earlybird_groble_payment_by_reference',
+                        {
+                            p_seller_reference: internalSellerReference,
+                            ...params,
+                        }
+                    )
+                    : await supabaseAdmin.rpc(
+                        'finalize_earlybird_groble_payment',
+                        params
+                    );
+            }
         } catch {
             return reject(
                 500,
@@ -604,11 +623,13 @@ async function handlePOST(
         try {
             const { data: order, error } = await supabaseAdmin
                 .from('earlybird_orders')
-                .select('disclosure_version')
+                .select('disclosure_version,seller_reference_confirmed_at')
                 .eq('id', orderId)
                 .single();
             if (error || !order) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
-            if (order.disclosure_version !== EARLYBIRD_DISCLOSURE_VERSION) {
+            if (order.disclosure_version === 'earlybird-auto-start-v2'
+                || (order.disclosure_version === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+                    && order.seller_reference_confirmed_at)) {
                 if (finalization.status === 'paid') {
                     await supabaseEarlybirdFulfillmentOperator.bindCredentialSlot(
                         orderId,

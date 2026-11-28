@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
 import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
     EARLYBIRD_DISCLOSURE_TEXT,
     EARLYBIRD_DISCLOSURE_VERSION,
     EARLYBIRD_PLAN_CATALOG,
     EARLYBIRD_PRICING_VERSION,
     isPaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
+import { isEarlybirdAutoAdmissionEligible, readEarlybirdAutoAdmissionConfig } from './auto-admission-config';
+import { paidResultEmailEnabled, readResultEmailKey } from './result-email-recipient';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { readGrobleConfig } from '@/lib/services/groble/config';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
@@ -79,7 +84,25 @@ function isRecoverableDisclosure(record: {
     ) || (
         record.disclosureVersion === 'earlybird-auto-start-v2'
         && record.disclosureText === PREVIOUS_AUTOMATIC_DISCLOSURE_TEXT
+    ) || (
+        record.disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+        && record.disclosureText === EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT
     );
+}
+
+function isAutomaticCheckoutEnabledForOwner(userId: string, now: string): boolean {
+    if (process.env.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(process.env)) return false;
+    const pilotOwner = process.env.EARLYBIRD_AUTO_CHECKOUT_PILOT_OWNER_SHA256;
+    const publicEnabled = process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true';
+    if (!publicEnabled && (!pilotOwner || createHash('sha256').update(userId).digest('hex') !== pilotOwner)) {
+        return false;
+    }
+    try {
+        readResultEmailKey(process.env);
+        return isEarlybirdAutoAdmissionEligible(now, readEarlybirdAutoAdmissionConfig());
+    } catch {
+        return false;
+    }
 }
 
 export function isEarlybirdCheckoutRecordRecoverable(
@@ -179,6 +202,8 @@ export async function createEarlybirdCheckout(input: {
     const productId = config.productIds[input.planId];
     if (!productId) throw new EarlybirdWaitlistRequiredError();
     const plan = EARLYBIRD_PLAN_CATALOG[input.planId];
+    const now = new Date().toISOString();
+    const automatic = isAutomaticCheckoutEnabledForOwner(input.userId, now);
     const record = await earlybirdStore.createCheckout({
         userId: input.userId,
         preflightId: input.preflightId,
@@ -186,9 +211,9 @@ export async function createEarlybirdCheckout(input: {
         productId,
         amountKrw: plan.earlybirdAmountKrw,
         pricingVersion: EARLYBIRD_PRICING_VERSION,
-        disclosureVersion: EARLYBIRD_DISCLOSURE_VERSION,
-        disclosureText: EARLYBIRD_DISCLOSURE_TEXT,
-        disclosureAcceptedAt: new Date().toISOString(),
+        disclosureVersion: automatic ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION,
+        disclosureText: automatic ? EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT : EARLYBIRD_DISCLOSURE_TEXT,
+        disclosureAcceptedAt: now,
     });
     return Object.freeze({
         orderId: record.orderId,

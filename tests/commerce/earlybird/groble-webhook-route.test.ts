@@ -57,6 +57,7 @@ vi.mock('@/lib/observability/server', () => ({
 }));
 
 import { POST } from '@/app/api/webhooks/groble/route';
+import { openResultEmailRecipient, readResultEmailKey } from '@/lib/services/earlybird/result-email-recipient';
 
 const SECRET = 'webhook-secret';
 const SELLER_REFERENCE = 'ord.0123456789abcdef0123456789abcdef';
@@ -193,6 +194,7 @@ describe('signed Groble webhook route', () => {
     });
 
     afterEach(() => {
+        vi.unstubAllEnvs();
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED;
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE;
         delete process.env.COMMERCE_CANONICAL_DUAL_WRITE;
@@ -216,7 +218,7 @@ describe('signed Groble webhook route', () => {
 
             expect(response.status).toBe(200);
             expect(mocks.rpc).toHaveBeenCalledWith(
-                'finalize_earlybird_groble_payment_by_reference',
+                'finalize_automatic_paid_analysis_v1',
                 expect.objectContaining({ p_product_id: 'plus_product-01', p_amount_krw: 10_900 }),
             );
             expect(mocks.bindCredentialSlot).not.toHaveBeenCalled();
@@ -388,7 +390,7 @@ describe('signed Groble webhook route', () => {
     it('mirrors signed payment evidence only when the dual-write flag is explicit', async () => {
         process.env.COMMERCE_CANONICAL_PAYMENT_WRITE = 'true';
         mocks.rpc.mockImplementation(async (name: string) => {
-            if (name === 'finalize_earlybird_groble_payment') {
+            if (name === 'finalize_automatic_paid_analysis_v1') {
                 return {
                     data: [{
                         disposition: 'accepted',
@@ -946,6 +948,33 @@ describe('signed Groble webhook route', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it.each(['production', 'preview'])('captures the checkout email only on %s', async environment => {
+        vi.stubEnv('NODE_ENV', 'production');
+        vi.stubEnv('VERCEL_ENV', environment);
+        vi.stubEnv('PAID_RESULT_EMAIL_ENABLED', 'true');
+        vi.stubEnv('PAID_RESULT_EMAIL_KEY', Buffer.alloc(32, 19).toString('base64url'));
+        const buyerEmail = 'checkout-address@example.test';
+        const body = JSON.stringify(payload({
+            sellerReference: SELLER_REFERENCE,
+            buyer: { ...payload().data.object.buyer, email: buyerEmail },
+        }));
+        const response = await POST(request(body));
+        expect(response.status).toBe(200);
+        const call = mocks.rpc.mock.calls.find(([name]) => name === 'finalize_paid_analysis_with_result_email_v1');
+        if (environment === 'preview') {
+            expect(call).toBeUndefined();
+            expect(mocks.rpc).toHaveBeenCalledWith('finalize_automatic_paid_analysis_v1', expect.anything());
+            return;
+        }
+        expect(call).toBeDefined();
+        const sealed = call?.[1].p_sealed_recipient;
+        const key = readResultEmailKey(process.env);
+        expect(sealed).not.toContain(buyerEmail);
+        expect(openResultEmailRecipient(sealed, SELLER_REFERENCE, key)).toBe(buyerEmail);
+        expect(() => openResultEmailRecipient(sealed, `ord.${'b'.repeat(32)}`, key)).toThrow();
+        expect(await response.text()).not.toContain(buyerEmail);
+    });
+
     it('matches with normalized contact inputs without forwarding raw buyer evidence', async () => {
         const body = JSON.stringify(payload({
             buyer: {
@@ -958,7 +987,8 @@ describe('signed Groble webhook route', () => {
         const response = await POST(request(body));
 
         expect(response.status).toBe(200);
-        expect(mocks.rpc).toHaveBeenCalledWith('finalize_earlybird_groble_payment', {
+        expect(mocks.rpc).toHaveBeenCalledWith('finalize_automatic_paid_analysis_v1', {
+            p_seller_reference: null,
             p_event_id: 'evt_test_a1b2c3d4e5f60718293a4b5c',
             p_idempotency_key: 'delivery_0001',
             p_event_type: 'payment.completed',
@@ -1022,7 +1052,7 @@ describe('signed Groble webhook route', () => {
 
         expect(response.status).toBe(200);
         expect(mocks.rpc).toHaveBeenCalledWith(
-            'finalize_earlybird_groble_payment_by_reference',
+            'finalize_automatic_paid_analysis_v1',
             expect.objectContaining({
                 p_seller_reference: SELLER_REFERENCE,
                 p_event_id: 'evt_test_a1b2c3d4e5f60718293a4b5c',
@@ -1052,7 +1082,7 @@ describe('signed Groble webhook route', () => {
 
         expect(response.status).toBe(200);
         expect(mocks.rpc).toHaveBeenCalledWith(
-            'finalize_earlybird_groble_payment',
+            'finalize_automatic_paid_analysis_v1',
             expect.objectContaining({
                 p_event_id: 'evt_test_a1b2c3d4e5f60718293a4b5c',
                 p_product_id: 'basic_product-01',
@@ -1089,7 +1119,7 @@ describe('signed Groble webhook route', () => {
 
         expect(response.status).toBe(200);
         expect(mocks.rpc).toHaveBeenCalledWith(
-            'finalize_earlybird_groble_payment',
+            'finalize_automatic_paid_analysis_v1',
             expect.objectContaining({ p_buyer_display_name: null })
         );
         const observedOutput = JSON.stringify({
@@ -1120,7 +1150,7 @@ describe('signed Groble webhook route', () => {
 
         expect(response.status).toBe(200);
         expect(mocks.rpc).toHaveBeenCalledWith(
-            'finalize_earlybird_groble_payment',
+            'finalize_automatic_paid_analysis_v1',
             expect.objectContaining({
                 p_buyer_phone_normalized: null,
                 p_buyer_phone_raw: null,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -397,6 +398,59 @@ describe('earlybird checkout and waitlist routes', () => {
         );
         expect(mocks.flush).toHaveBeenCalledOnce();
         expect(mocks.suppressOperationalObservation).not.toHaveBeenCalled();
+    });
+
+    it('routes a configured Plus checkout at the server-owned sale price', async () => {
+        vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-03');
+        vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');
+        try {
+            mockCheckoutRecord(true);
+            const response = await checkout(request('/api/earlybird/checkout', {
+                preflightId: PREFLIGHT_ID,
+                planId: 'plus',
+                disclosureAccepted: true,
+            }));
+            expect(response.status).toBe(201);
+            await expect(response.json()).resolves.toEqual({
+                orderId: ORDER_ID,
+                nextUrl: `/api/earlybird/checkout/redirect?orderId=${ORDER_ID}&planId=plus`,
+            });
+            expect(mocks.rpc).toHaveBeenCalledWith('create_earlybird_checkout_with_lineage_marker', expect.objectContaining({
+                p_plan_id: 'plus',
+                p_expected_product_id: 'plus_product-03',
+                p_expected_amount_krw: 10_900,
+                p_pricing_version: 'earlybird-2026-11-v6',
+            }));
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        ['the pilot owner', USER_ID, 'earlybird-auto-email-v4'],
+        ['another owner', '123e4567-e89b-42d3-a456-426614174099', 'earlybird-manual-email-v3'],
+    ])('selects the correct checkout disclosure for %s', async (_case, pilotOwner, version) => {
+        vi.stubEnv('VERCEL_ENV', 'production');
+        vi.stubEnv('NODE_ENV', 'production');
+        vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
+        vi.stubEnv('PAID_RESULT_EMAIL_ENABLED', 'true');
+        vi.stubEnv('PAID_RESULT_EMAIL_KEY', Buffer.alloc(32).toString('base64url'));
+        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED', 'true');
+        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE', '2020-01-01T00:00:00Z');
+        vi.stubEnv('EARLYBIRD_AUTO_CHECKOUT_PILOT_OWNER_SHA256', createHash('sha256').update(pilotOwner).digest('hex'));
+        try {
+            mockCheckoutRecord(true);
+            const response = await checkout(request('/api/earlybird/checkout', {
+                preflightId: PREFLIGHT_ID,
+                planId: 'basic',
+                disclosureAccepted: true,
+            }));
+            expect(response.status).toBe(201);
+            expect(mocks.rpc).toHaveBeenCalledWith('create_earlybird_checkout_with_lineage_marker',
+                expect.objectContaining({ p_disclosure_version: version }));
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('restores the same pending order on idempotent checkout replay', async () => {

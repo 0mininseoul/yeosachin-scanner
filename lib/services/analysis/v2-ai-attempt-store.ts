@@ -545,6 +545,44 @@ function throwRpcError(error: RpcError, operation: string): never {
     );
 }
 
+export function parseAnalysisV2AiOperationAttempts(
+    data: unknown,
+    input: { requestId: string; operationKey: string }
+): AnalysisV2AiAttemptRecord[] {
+    if (!Array.isArray(data)) {
+        throw new Error(
+            'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation lookup response.'
+        );
+    }
+    const attempts = data.map((row, index) => parseAttemptRecord(
+        row,
+        `operation attempt ${index + 1}`
+    ));
+    if (attempts.some((attempt, index) => attempt.attempt !== index + 1)) {
+        throw new Error(
+            'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation attempt order.'
+        );
+    }
+    if (attempts.some(attempt => (
+        attempt.requestId !== input.requestId.toLowerCase()
+        || attempt.operationKey !== input.operationKey
+    ))) {
+        throw new Error(
+            'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation identity.'
+        );
+    }
+    const first = attempts[0];
+    if (first && attempts.some(attempt => (
+        attempt.jobKey !== first.jobKey
+        || !sameImmutableMetadata(attempt, first)
+    ))) {
+        throw new Error(
+            'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: operation metadata drift.'
+        );
+    }
+    return attempts;
+}
+
 export function createAnalysisV2AiAttemptStore(
     client: AnalysisV2AiAttemptSupabaseClient = supabaseAdmin
 ): AnalysisV2AiAttemptStore {
@@ -644,38 +682,7 @@ export function createAnalysisV2AiAttemptStore(
                 }
             );
             if (error) throwRpcError(error, 'operation lookup');
-            if (!Array.isArray(data)) {
-                throw new Error(
-                    'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation lookup response.'
-                );
-            }
-            const attempts = data.map((row, index) => parseAttemptRecord(
-                row,
-                `operation attempt ${index + 1}`
-            ));
-            if (attempts.some((attempt, index) => attempt.attempt !== index + 1)) {
-                throw new Error(
-                    'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation attempt order.'
-                );
-            }
-            if (attempts.some(attempt => (
-                attempt.requestId !== parsed.requestId.toLowerCase()
-                || attempt.operationKey !== parsed.operationKey
-            ))) {
-                throw new Error(
-                    'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: invalid operation identity.'
-                );
-            }
-            const first = attempts[0];
-            if (first && attempts.some(attempt => (
-                attempt.jobKey !== first.jobKey
-                || !sameImmutableMetadata(attempt, first)
-            ))) {
-                throw new Error(
-                    'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR: operation metadata drift.'
-                );
-            }
-            return attempts;
+            return parseAnalysisV2AiOperationAttempts(data, parsed);
         },
     };
 }

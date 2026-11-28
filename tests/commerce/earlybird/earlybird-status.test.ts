@@ -491,7 +491,9 @@ describe('earlybird mounted payment return recovery', () => {
         act(() => vi.advanceTimersByTime(60_000));
 
         expect(fetchMock).toHaveBeenCalledOnce();
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/earlybird/orders/latest?plan=standard');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe(
+            `/api/earlybird/orders/latest?plan=standard&orderId=${automaticPendingOrder().orderId}`
+        );
 
         await act(async () => {
             resolveRequest?.(new Response(JSON.stringify({
