@@ -12,6 +12,7 @@ import { devUiLoginUrl, devUiPostLoginUrl, getDevUiSiteAccess } from '@/lib/serv
 import { KAKAO_ATTRIBUTION_COOKIE, classifyKakaoSignupAttribution, encodeKakaoSignupAttribution, normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
 import { ADMIN_CONSOLE_PATH, readAdminConsoleDestination } from '@/lib/contracts/admin-console';
 import { AUTH_REDIRECT_INTENT_COOKIE, readOAuthRedirectIntent } from '@/lib/services/auth/oauth-redirect-intent';
+import { isCherryPath } from '@/lib/services/cherry/paths';
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
 import { isKnownAiFetcher, isLegalPagePath } from '@/lib/services/seo/legal-page-crawlers';
 
@@ -77,6 +78,16 @@ export async function proxy(request: NextRequest) {
     const oauthRedirectIntent = isRootOAuthStateError
         ? readOAuthRedirectIntent(request.headers.get('cookie'))
         : null;
+    if (isRootOAuthStateError && deploymentBoundary === 'production' && isCherryPath(oauthRedirectIntent)) {
+        // A failed Cherry sign-in goes back to Cherry's own sign-in screen.
+        const url = appRedirectUrlForRequest(request.url, '/cherry/login');
+        url.searchParams.set('error', 'bad_oauth_state');
+        url.searchParams.set('redirectTo', oauthRedirectIntent ?? '/cherry/home');
+        const response = NextResponse.redirect(url);
+        response.cookies.delete(AUTH_REDIRECT_INTENT_COOKIE);
+        response.headers.set('Cache-Control', 'private, no-store');
+        return withDevHeaders(response);
+    }
     if (isRootOAuthStateError && deploymentBoundary === 'production') {
         const destination = readAdminConsoleDestination(oauthRedirectIntent);
         if (destination) {
@@ -238,6 +249,14 @@ export async function proxy(request: NextRequest) {
         const url = appRedirectUrlForRequest(request.url, '/login');
         const redirectTo = `${request.nextUrl.pathname}${request.nextUrl.search}`;
         url.searchParams.set('redirectTo', redirectTo);
+        return redirectWithAuthCookies(url);
+    }
+
+    // A Cherry destination signs in on Cherry's own screen.
+    if (request.nextUrl.pathname === '/login' && !user && deploymentBoundary === 'production'
+        && isCherryPath(request.nextUrl.searchParams.get('redirectTo'))) {
+        const url = appRedirectUrlForRequest(request.url, '/cherry/login');
+        url.search = request.nextUrl.search;
         return redirectWithAuthCookies(url);
     }
 

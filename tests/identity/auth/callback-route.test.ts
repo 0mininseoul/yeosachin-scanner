@@ -422,6 +422,13 @@ describe('OAuth callback redirects', () => {
         );
     });
 
+    it('keeps a failed Cherry sign-in on Cherry\'s own screen', async () => {
+        const response = await GET(new Request('https://preview.example/auth/callback?next=%2Fcherry%2Fstart%3Fcheck%3Dabc'));
+        expect(response.headers.get('location')).toBe(
+            `${CANONICAL_APP_ORIGIN}/cherry/login?error=no_code&redirectTo=%2Fcherry%2Fstart%3Fcheck%3Dabc`
+        );
+    });
+
     it('lands a missing-code callback on a bounded terminal error', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const response = await GET(new Request(

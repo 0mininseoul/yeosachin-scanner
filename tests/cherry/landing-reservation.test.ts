@@ -114,3 +114,13 @@ it('keeps a Meta ad visit on its ad arm even inside Instagram', async () => {
     const submission = fetchReservation.mock.calls.find(([, init]) => init?.method === 'POST');
     expect(JSON.parse(String(submission?.[1]?.body)).source).toBeUndefined();
 });
+
+it('remembers where a visit came from for a later subscription, and keeps it when a later visit says nothing', async () => {
+    document.cookie = 'cherry_attr=; Max-Age=0; Path=/';
+    await openPage('?v=bf');
+    await openPage('?utm_source=threads');
+    expect(document.cookie).toContain('cherry_attr=s-threads');
+    sessionStorage.clear();
+    await openPage('');
+    expect(document.cookie).toContain('cherry_attr=s-threads');
+});

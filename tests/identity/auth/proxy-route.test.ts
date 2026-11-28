@@ -104,6 +104,9 @@ describe('Cherry public domain', () => {
         expect((await proxy(new NextRequest(oldUrl + '/cherry-public-landing'))).status).toBe(404);
         expect((await proxy(new NextRequest(newUrl + '/api/cherry/checkout', { method: 'POST' }))).status).toBe(404);
         expect((await proxy(new NextRequest(newUrl + '/cherry/home'))).headers.get('location')).toBe(oldUrl + '/cherry/home');
+        expect((await proxy(new NextRequest(newUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome'))).headers.get('location'))
+            .toBe(oldUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome');
+        expect((await proxy(new NextRequest(newUrl + '/cherry/attribution.mjs'))).headers.get('x-middleware-next')).toBe('1');
         expect(unstable_doesMiddlewareMatch({
             config, nextConfig: {}, url: newUrl + '/favicon.ico', headers: { host: 'cherry.yeosachin.com' },
         })).toBe(true);
@@ -123,6 +126,14 @@ describe('authentication proxy redirects', () => {
     afterEach(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
+    });
+
+    it('signs a Cherry visitor in on Cherry\'s own screen', async () => {
+        mockAuthenticatedUser(null);
+        const response = await proxy(new NextRequest('https://yeosachin.com/login?redirectTo=%2Fcherry%2Fhome'));
+        expect(response.headers.get('location')).toBe('https://yeosachin.com/cherry/login?redirectTo=%2Fcherry%2Fhome');
+        const analyzer = await proxy(new NextRequest('https://yeosachin.com/login?redirectTo=%2Fanalyze'));
+        expect(analyzer.headers.get('location')).toBeNull();
     });
 
     it('preserves a protected path query through the login redirect', async () => {
