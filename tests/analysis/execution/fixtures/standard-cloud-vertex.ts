@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { ApiErrorInfo } from '@google/genai';
 export type { GenerateContentConfig, Part } from '@google/genai';
 import { vertexDispatchFetch } from '@/lib/services/ai/vertex-dispatch-window';
+import { recordQaTiming } from '../../../../services/dev-standard-qa-worker/scope';
 import { standardModelStage } from './standard-model-stage.mjs';
 import { standardObservedModelMs, standardRecoveryDelayScale, syntheticGeneration } from './standard-vertex';
 
@@ -66,10 +67,19 @@ export class GoogleGenAI {
                 const response = await transport('data:,standard-cloud-six-vertex', { signal });
                 if (!response.ok) throw new Error('CLOUD_SYNTHETIC_VERTEX_TRANSPORT_FAILED');
                 await response.arrayBuffer();
-                if (delayMs > 0) await sleep(delayMs, undefined, { signal });
-                signal?.throwIfAborted();
-                try { return syntheticGeneration(input, 'female', 'female', true); }
-                catch { throw new Error('CLOUD_SYNTHETIC_VERTEX_FIXTURE_INPUT_INVALID'); }
+                const started = performance.now();
+                let ok = false;
+                try {
+                    if (delayMs > 0) await sleep(delayMs, undefined, { signal });
+                    signal?.throwIfAborted();
+                    let result;
+                    try { result = syntheticGeneration(input, 'female', 'female', true); }
+                    catch { throw new Error('CLOUD_SYNTHETIC_VERTEX_FIXTURE_INPUT_INVALID'); }
+                    ok = true;
+                    return result;
+                } finally {
+                    recordQaTiming('model_' + standardModelStage(input), performance.now() - started, ok);
+                }
             },
         };
     }

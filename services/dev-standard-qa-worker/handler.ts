@@ -6,7 +6,7 @@ import { verifyPreflightTaskAuthorization } from '@/lib/services/analysis/prefli
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { qaWorkerConfig } from './config';
 import { queueName } from './queue-name.mjs';
-import { origin, runQaDelivery, taskPath, type QaRole } from './scope';
+import { origin, recordQaTiming, runQaDelivery, taskPath, type QaRole } from './scope';
 
 const preflight = z.object({
     workloadRole: z.literal('preflight'), preflightId: z.uuid(), kind: z.literal('precheckout_blite').optional(),
@@ -27,7 +27,8 @@ function resource(role: QaRole, body: unknown) {
         : { requestId: task.requestId, logicalStage: task.jobKey };
 }
 export async function handleQaWorker(request: Request) {
-    const { role, wave } = qaWorkerConfig();
+    const receivedAt = Date.now();
+    const { role, wave, singleOwner } = qaWorkerConfig();
     if (request.method !== 'POST' || request.url !== origin(role) + taskPath(role)
         || request.headers.get('host') !== new URL(origin(role)).host
         || request.headers.get('x-cloudtasks-queuename') !== queueName(role, wave)) return new Response(null, { status: 403 });
@@ -38,10 +39,24 @@ export async function handleQaWorker(request: Request) {
     catch { return new Response(null, { status: 400 }); }
     // Verify sealed cohort lineage before setting the provider context. The unchanged
     // route checks OIDC again and claims the exact current DB dispatch generation/token.
+    const scopeStarted = performance.now();
     const { data: slot, error } = await supabaseAdmin.rpc('dev_cloud_six_scope_v1', {
         p_wave: wave, ...('preflightId' in selected ? { p_preflight_id: selected.preflightId } : { p_request_id: selected.requestId }),
     });
-    if (error) return new Response(null, { status: 503 });
-    if (!Number.isInteger(slot) || slot < 1 || slot > 6) return new Response(null, { status: 403 });
-    return runQaDelivery({ role, wave, slot, ...selected }, () => role === 'paid' ? paidWorker(request) : preflightWorker(request));
+    const scopeMs = performance.now() - scopeStarted;
+    if (error) {
+        if (singleOwner) console.log(JSON.stringify({ event: 'qa_scope_db_failure', role, elapsedMs: Math.round(scopeMs) }));
+        return new Response(null, { status: 503 });
+    }
+    if (!Number.isInteger(slot) || slot < 1 || slot > 6 || (singleOwner && slot !== 1)) {
+        return new Response(null, { status: 403 });
+    }
+    const retryCount = request.headers.get('x-cloudtasks-taskretrycount');
+    const eta = request.headers.get('x-cloudtasks-tasketa');
+    const sinceEta = eta && /^\d{1,12}$/.test(eta) ? receivedAt - Number(eta) * 1000 : NaN;
+    const queueWaitMs = retryCount === '0' && sinceEta >= 0 ? sinceEta : undefined;
+    return runQaDelivery({ role, wave, slot, ...selected, queueWaitMs, retry: retryCount !== null && retryCount !== '0' }, () => {
+        recordQaTiming('db_rpc', scopeMs, true);
+        return role === 'paid' ? paidWorker(request) : preflightWorker(request);
+    });
 }

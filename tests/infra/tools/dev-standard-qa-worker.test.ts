@@ -121,6 +121,14 @@ it('requires the canonical queue, OIDC and DB wave membership before passing a f
     expect((await handleQaWorker(req(payload))).status).toBe(200);
     expect(mocks.rpc).toHaveBeenLastCalledWith('dev_cloud_six_scope_v1', { p_wave: wave, p_preflight_id: id });
     expect(mocks.paid).not.toHaveBeenCalled();
+
+    vi.stubEnv('DEV_STANDARD_QA_PLAN', 'plus');
+    vi.stubEnv('DEV_STANDARD_QA_PAID_SEATS', '2');
+    vi.stubEnv('DEV_STANDARD_QA_SINGLE_OWNER', 'true');
+    expect((await handleQaWorker(req(payload))).status).toBe(403);
+    expect(mocks.preflight).toHaveBeenCalledTimes(1);
+    expect(() => qaWorkerConfig({ ...settings(role, 'plus'), DEV_STANDARD_QA_SINGLE_OWNER: 'true' }))
+        .toThrow('CONFIG_REJECTED');
 });
 
 it('sends all model cost transitions only to the private six-seat ledger for the active request', async () => {

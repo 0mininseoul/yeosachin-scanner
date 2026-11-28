@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { readCloudOwnerImages } from '../../tests/analysis/execution/fixtures/standard-cloud-owner-http.ts';
 import { verifyCloudOwnerPage } from '../../tests/analysis/execution/fixtures/standard-cloud-owner-browser.mjs';
-import { ReaderError, assertReaderRegion, contextGet, createOwnerCookies, readerAdmin, readerContext, requireReader } from './session.mjs';
+import { ReaderError, assertReaderRegion, contextGet, createControlCookies, createOwnerCookies, readerAdmin, readerContext, requireReader } from './session.mjs';
 import { resolveDevPublicKey } from './public-key.mjs';
 import { monitorReaders, safeCode } from './monitor.mjs';
 
@@ -19,8 +19,10 @@ async function main() {
     const wave = env.DEV_STANDARD_QA_WAVE;
     const plus = env.DEV_STANDARD_QA_PLAN === 'plus';
     const plusTwoSeats = plus && env.DEV_STANDARD_QA_PAID_SEATS === '2';
+    const singleOwner = env.DEV_STANDARD_QA_SINGLE_OWNER === 'true';
+    requireReader(env.DEV_STANDARD_QA_SINGLE_OWNER === undefined || (singleOwner && plusTwoSeats), 'SINGLE_OWNER_SCOPE');
     const participantCount = plusTwoSeats ? 3 : plus ? 4 : 6;
-    const ownerResultCount = plusTwoSeats ? 2 : participantCount;
+    const ownerResultCount = singleOwner ? 1 : plusTwoSeats ? 2 : participantCount;
     const rows = async () => {
         const poll = () => admin.rpc('dev_cloud_six_order_state_v1', { p_wave: wave })
             .select('slot,request_id,request_status,preflight_status,order_status,seat_at,published_at');
@@ -33,6 +35,8 @@ async function main() {
             result = await poll();
         }
         requireReader(!result.error && Array.isArray(result.data), 'ROSTER_READ');
+        requireReader(!singleOwner || result.data.every(row => row.slot === 1
+            || (!row.request_id && !row.preflight_status && !row.order_status)), 'SINGLE_OWNER_SCOPE');
         const terminal = ['failed', 'expired', 'cancelled', 'refunded', 'upgrade_required', 'refund_required'];
         return result.data.map(row => ({
             slot: row.slot, requestId: row.request_id, startedAt: row.seat_at, publishedAt: row.published_at,
@@ -61,9 +65,11 @@ async function main() {
         await Promise.all(slots.map(async slot => {
             if (!slot.http) return;
             try {
-                const other = slots.find(other => other.slot !== slot.slot && other.get);
+                const other = singleOwner
+                    ? contextGet(await readerContext(browser, await createControlCookies(admin, wave, anon)))
+                    : slots.find(other => other.slot !== slot.slot && other.get)?.get;
                 requireReader(other, 'OTHER_SESSION_MISSING');
-                const counts = await slot.http.checkOtherSessions(other.get, anonymous);
+                const counts = await slot.http.checkOtherSessions(other, anonymous);
                 emit({ event: 'access_controls', slot: slot.slot, ...counts });
             } catch (error) {
                 slot.failure = safeCode(error);

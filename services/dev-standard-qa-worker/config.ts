@@ -9,6 +9,9 @@ export function qaWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
     if (role !== 'paid' && role !== 'preflight') return fail();
     const plan = env.DEV_STANDARD_QA_PLAN ?? 'standard';
     if (plan !== 'standard' && plan !== 'plus') return fail();
+    const singleOwner = env.DEV_STANDARD_QA_SINGLE_OWNER === 'true';
+    if (env.DEV_STANDARD_QA_SINGLE_OWNER !== undefined
+        && (!singleOwner || plan !== 'plus' || env.DEV_STANDARD_QA_PAID_SEATS !== '2')) return fail();
     const expandPlus = env.DEV_STANDARD_QA_PLUS_EXPANDED === 'true' && role === 'paid' && plan === 'plus';
     if (env.DEV_STANDARD_QA_PLUS_EXPANDED !== undefined && !expandPlus) return fail();
     const expanded = role === 'paid' && (plan === 'standard' || expandPlus);
@@ -49,7 +52,7 @@ export function qaWorkerConfig(env: NodeJS.ProcessEnv = process.env) {
         && env[key])) return fail();
     for (const key of [...Object.values(APIFY_CREDENTIAL_TOKEN_ENV), 'APIFY_API_TOKEN'])
         if (env[key] !== undefined && env[key] !== placeholder) return fail();
-    return { role: role as QaRole, wave: env.DEV_STANDARD_QA_WAVE!, r2Host: new URL(endpoint).hostname };
+    return { role: role as QaRole, wave: env.DEV_STANDARD_QA_WAVE!, singleOwner, r2Host: new URL(endpoint).hostname };
 }
 
 /** Check current Cloud Run metadata; only project and machine identity are read. */

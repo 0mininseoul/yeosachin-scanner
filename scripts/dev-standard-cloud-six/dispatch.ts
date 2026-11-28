@@ -18,6 +18,7 @@ import { buyerIdentity } from './identity.mjs';
 
 const plusRehearsal = process.env.DEV_STANDARD_QA_PLAN === 'plus';
 const plusTwoSeats = plusRehearsal && process.env.DEV_STANDARD_QA_PAID_SEATS === '2';
+const singleOwner = process.env.DEV_STANDARD_QA_SINGLE_OWNER === 'true';
 const participantCount = plusTwoSeats ? 3 : plusRehearsal ? 4 : 6;
 const buyers = z.array(z.object({ slot: z.number().int().min(1).max(6), owner_id: z.uuid(),
     preflight_id: z.uuid().nullable(), order_id: z.uuid().nullable(), request_id: z.uuid().nullable(),
@@ -53,12 +54,21 @@ async function participants(wave: string) {
         throw new Error('SIX_DRIVER_PARTICIPANTS_INVALID');
     return rows;
 }
+async function orderParticipants(wave: string) {
+    const rows = await participants(wave);
+    if (!singleOwner) return rows;
+    const owner = rows.find(row => row.slot === 1);
+    if (!owner || rows.some(row => row.slot !== 1 && (row.preflight_id || row.order_id || row.request_id))) {
+        throw new Error('SIX_DRIVER_SINGLE_OWNER_SCOPE');
+    }
+    return [owner];
+}
 async function prepare(wave: string) {
     const openWaveRpc = plusTwoSeats ? 'dev_cloud_six_open_plus_two_v1'
         : plusRehearsal ? 'dev_cloud_six_open_plus_v1' : 'dev_cloud_six_open_v1';
     const enrolled = await rpc(openWaveRpc, { p_wave: wave });
     if (enrolled!==participantCount) throw new Error('SIX_DRIVER_ENROLLMENT_FAILED');
-    const rows = await participants(wave);
+    const rows = await orderParticipants(wave);
     await allSlots(rows,async row=>{
         const scope = await rpc('dev_cloud_six_scope_v1',{p_wave:wave,p_owner_id:row.owner_id});
         if (scope!==row.slot) throw new Error('SIX_DRIVER_SCOPE');
@@ -143,7 +153,7 @@ async function resumeWaitingOrder(wave: string) {
 }
 
 async function begin(wave: string) {
-    const rows=await participants(wave);
+    const rows=await orderParticipants(wave);
     if (!rows.every(r=>r.preflight_id && (r.preflight_status==='ready' || (r.order_id && r.preflight_status==='consumed'))))
         throw new Error('SIX_DRIVER_WAITING_FOR_PREFLIGHT');
     const publicKey = await resolveDevPublicKey(undefined);
@@ -156,17 +166,20 @@ async function begin(wave: string) {
     if (plusRehearsal) {
         for (const row of rows) await recordOrder(row);
     } else await allSlots(rows, recordOrder);
-    const ordered=await participants(wave);
+    const ordered=await orderParticipants(wave);
     if (!ordered.every(r=>r.order_id)) throw new Error('SIX_DRIVER_ORDERS_INCOMPLETE');
     await allSlots(ordered, row => advanceOrder(wave, row));
 }
 async function run() {
     const role=process.env.ANALYSIS_WORKLOAD_ROLE;
     if (role!=='preflight' && role!=='paid') throw new Error('SIX_DRIVER_ROLE_REJECTED');
+    if (process.env.DEV_STANDARD_QA_SINGLE_OWNER !== undefined && (!singleOwner || !plusTwoSeats)) {
+        throw new Error('SIX_DRIVER_SINGLE_OWNER_SCOPE');
+    }
     const wave=checkEnvironment(role);
     const resumeSlot = process.env.DEV_STANDARD_QA_RESUME_WAITING_SLOT;
     if (resumeSlot !== undefined) {
-        if (role !== 'paid' || !plusTwoSeats || resumeSlot !== '3') throw new Error('SIX_DRIVER_WAITING_RESUME_SCOPE');
+        if (role !== 'paid' || !plusTwoSeats || singleOwner || resumeSlot !== '3') throw new Error('SIX_DRIVER_WAITING_RESUME_SCOPE');
         await resumeWaitingOrder(wave);
     } else if (role==='preflight') await prepare(wave);
     else await begin(wave);

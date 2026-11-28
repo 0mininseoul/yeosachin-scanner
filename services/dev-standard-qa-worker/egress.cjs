@@ -33,7 +33,17 @@ globalThis.fetch = function (input, init) {
     if (url.href !== 'data:,standard-cloud-six-vertex' && (url.username || url.password ||
         !(url.protocol === 'https:' && !url.port && allowed.has(url.hostname) ||
           url.protocol === 'http:' && !url.port && metadata.has(url.hostname)))) return denied();
-    return actualFetch(input, init);
+    if (process.env.DEV_STANDARD_QA_SINGLE_OWNER !== 'true' || url.hostname !== 'bgamojfpkxnnumfvkron.supabase.co'
+        || !url.pathname.startsWith('/rest/v1/')) return actualFetch(input, init);
+    const bucket = url.pathname.startsWith('/rest/v1/rpc/') ? 'db_rpc' : 'db_relation';
+    const started = performance.now();
+    return actualFetch(input, init).then(response => {
+        globalThis[Symbol.for('dev-standard-qa-timing')]?.(bucket, performance.now() - started, response.ok);
+        return response;
+    }, error => {
+        globalThis[Symbol.for('dev-standard-qa-timing')]?.(bucket, performance.now() - started, false);
+        throw error;
+    });
 };
 syncBuiltinESMExports();
 globalThis[Symbol.for('dev-standard-qa-egress')] = true;
