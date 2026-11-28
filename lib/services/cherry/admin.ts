@@ -51,7 +51,7 @@ function tally(list: Record<string, unknown>[], key: string): Record<string, num
 
 export interface CherryArmRow { arm: string; basis: string; members: number; payments: number; netKrw: number }
 
-/** Payments split by ad arm or channel and by where that came from, the way reservations are split. */
+/** Rows from cherry_paid_by_arm, labeled the way reservations are split. */
 export function paidByArm(payments: readonly Record<string, unknown>[]): CherryArmRow[] {
     const rows = new Map<string, CherryArmRow>();
     for (const payment of payments) {
@@ -59,9 +59,9 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
         const basis = payment.attribution === 'reservation' ? '사전 예약' : payment.attribution === 'visit' ? '방문' : '-';
         const key = `${arm}|${basis}`;
         const row = rows.get(key) ?? { arm, basis, members: 0, payments: 0, netKrw: 0 };
-        row.payments += 1;
-        if (Number(payment.cycle) === 1) row.members += 1;
-        row.netKrw += Number(payment.amount_krw) - Number(payment.refunded_krw ?? 0);
+        row.members += Number(payment.members ?? 0);
+        row.payments += Number(payment.payments ?? 0);
+        row.netKrw += Number(payment.net_krw ?? 0);
         rows.set(key, row);
     }
     return [...rows.values()].sort((a, b) => b.netKrw - a.netKrw);
@@ -83,7 +83,7 @@ export async function loadCherryAdminOverview() {
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested']).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
-        rows('cherry_payments', table => table.select('variant, source, attribution, amount_krw, refunded_krw, cycle').eq('granted', true).limit(10000)),
+        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
     ]);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },

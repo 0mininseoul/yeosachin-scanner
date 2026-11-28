@@ -543,7 +543,7 @@ async function handleGET(
         if (isCherryPath(rawDestination)) {
             const attributionCookie = typeof getAttributionCookie === 'function'
                 ? getAttributionCookie(CHERRY_ATTRIBUTION_COOKIE)?.value : undefined;
-            await noteCherryMember(authedUser, attributionCookie);
+            after(() => noteCherryMember(authedUser, attributionCookie, { signedUpHere: true }));
         }
         const deleteAttributionCookie = (cookieStore as { delete?: (name: string) => void }).delete;
         if (typeof deleteAttributionCookie === 'function') deleteAttributionCookie(KAKAO_ATTRIBUTION_COOKIE);

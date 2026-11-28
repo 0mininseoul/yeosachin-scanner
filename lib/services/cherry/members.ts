@@ -5,9 +5,15 @@ export { isCherryPath } from './paths';
 /** A sign-in this close to account creation means the account was made through Cherry. */
 const SIGNUP_WINDOW_MS = 10 * 60 * 1000;
 
-/** Best effort: the member list is bookkeeping and must never block a sign-in or a page. */
-export async function noteCherryMember(user: { id: string; created_at?: string | null }, attributionCookie?: string | null): Promise<void> {
-    const created = user.created_at ? Date.parse(user.created_at) : Number.NaN;
+/**
+ * Best effort: the member list is bookkeeping and must never block a sign-in or a page.
+ * Only a sign-in that started on a Cherry screen may mark the account as made through Cherry; a page
+ * visit just records membership, so an analyzer member who opens Cherry soon after signing up is not relabeled.
+ */
+export async function noteCherryMember(
+    user: { id: string; created_at?: string | null }, attributionCookie?: string | null, options: { signedUpHere?: boolean } = {},
+): Promise<void> {
+    const created = user.created_at && options.signedUpHere ? Date.parse(user.created_at) : Number.NaN;
     const attribution = decodeCherryAttribution(attributionCookie) ?? {};
     try {
         await supabaseAdmin.rpc('cherry_note_member', {

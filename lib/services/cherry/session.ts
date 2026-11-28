@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { isJsonRequest, isSameOriginMutation } from '@/lib/services/earlybird/contracts';
 import { requireActiveAccountSession } from '@/lib/services/identity/account-principal-store';
 import { createClient } from '@/lib/supabase/server';
+import { noteCherryMember } from './members';
 
 export function cherryJson(body: unknown, status = 200): NextResponse {
     return NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
@@ -23,6 +24,8 @@ export async function requireCherryMember(): Promise<{ ok: true; userId: string 
     } catch {
         return { ok: false, response: cherryJson({ code: 'ACCOUNT_UNAVAILABLE' }, 403) };
     }
+    // The account row may have been created just now, after the sign-in could record membership.
+    await noteCherryMember(user);
     return { ok: true, userId: user.id };
 }
 

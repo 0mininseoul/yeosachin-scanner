@@ -31,6 +31,7 @@ beforeAll(async () => {
             phone_number_normalized text, phone_number_verification_source text
         );
         create table public.analysis_requests (id uuid primary key default gen_random_uuid(), user_id uuid);
+        create table public.analysis_preflights (id uuid primary key default gen_random_uuid(), user_id uuid);
         create table public.earlybird_orders (id uuid primary key default gen_random_uuid(), user_id uuid);
         create table public.namchin_launch_reservations (
             email text primary key, phone text not null unique, consented_at timestamptz not null default now()
@@ -47,7 +48,7 @@ beforeEach(async () => {
             public.cherry_checks, public.cherry_refunds, public.cherry_payments, public.cherry_payment_events,
             public.cherry_provider_runs, public.cherry_subscriptions, public.cherry_target_checks,
             public.cherry_reservation_claims, public.cherry_target_blocks, public.cherry_capacity_waitlist,
-            public.cherry_billing_keys, public.cherry_members, public.analysis_requests, public.earlybird_orders,
+            public.cherry_billing_keys, public.cherry_members, public.analysis_requests, public.analysis_preflights, public.earlybird_orders,
             public.users, public.namchin_launch_reservations cascade;
         insert into public.users (id, email, provider, phone_number_normalized, phone_number_verification_source) values
             ('${USER}', 'me@example.com', 'kakao', '+821011112222', 'kakao_rest_api'),
@@ -146,7 +147,8 @@ describe('cherry checkout and payment', () => {
         expect(await one('select variant, source, attribution from public.cherry_payments where order_ref = $1', [fromReservation.orderRef]))
             .toEqual({ variant: 'crush', source: null, attribution: 'reservation' });
         const fromVisit = await checkout(USER, { variant: 'ex' });
-        expect(fromVisit.orderRef).not.toBe(fromReservation.orderRef);
+        // A newer visit relabels the open order instead of replacing it.
+        expect(fromVisit.orderRef).toBe(fromReservation.orderRef);
         expect(await one('select variant, attribution from public.cherry_payments where order_ref = $1', [fromVisit.orderRef]))
             .toEqual({ variant: 'ex', attribution: 'visit' });
         await pay(fromVisit, 'evt_v', 'pay_v', { offer: 'reservation' });
@@ -156,11 +158,13 @@ describe('cherry checkout and payment', () => {
             .toEqual({ variant: 'ex', attribution: 'visit' });
         const other = await checkout(OTHER, { source: 'threads', variant: 'bf' });
         expect(await one('select variant, source, attribution from public.cherry_subscriptions where id = $1', [other.subscriptionId]))
-            .toEqual({ variant: 'bf', source: 'threads', attribution: 'visit' });
+            .toEqual({ variant: null, source: 'threads', attribution: 'visit' });
         await expect(rpc('cherry_begin_checkout($1,$2,$3,$4,$5,$6)', [OTHER, await targetCheck(), 'v1', 9900, 'unknown', 'nowhere']))
             .resolves.toMatchObject({ outcome: 'ready' });
         expect(await one('select variant, source, attribution from public.cherry_subscriptions where id = $1', [other.subscriptionId]))
             .toEqual({ variant: null, source: null, attribution: null });
+        expect(await db.query('select * from public.cherry_paid_by_arm()').then(result => result.rows))
+            .toEqual([{ variant: 'ex', source: null, attribution: 'visit', members: 1, payments: 1, net_krw: 4900 }]);
     });
 
     it('never charges a price the member did not see', async () => {
@@ -477,7 +481,7 @@ describe('cherry members', () => {
         expect(await rpc('cherry_is_cherry_only($1)', [USER])).toBe(true);
         await rpc('cherry_note_member($1,$2,$3,$4)', [OTHER, false, null, 'ig']);
         expect(await rpc('cherry_is_cherry_only($1)', [OTHER])).toBe(false);
-        await db.query('insert into public.analysis_requests (user_id) values ($1)', [USER]);
+        await db.query('insert into public.analysis_preflights (user_id) values ($1)', [USER]);
         expect(await rpc('cherry_is_cherry_only($1)', [USER])).toBe(false);
         await rpc('cherry_note_member($1,$2,$3,$4)', ['33333333-3333-4333-8333-333333333333', true, null, null]);
         expect((await one<{ n: number }>('select count(*)::int as n from public.cherry_members')).n).toBe(2);

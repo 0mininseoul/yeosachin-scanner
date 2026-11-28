@@ -24,10 +24,12 @@ language sql security definer set search_path = '' as $$
     on conflict (user_id) do update set last_seen_at = pg_catalog.now()
 $$;
 
--- Cherry-only: created through Cherry and never used the analyzer.
+-- Cherry-only: created through Cherry and never used the analyzer (no preflight, request, or order).
+-- The analyzer console functions below inline the same test so the planner can use an anti-join.
 create function public.cherry_is_cherry_only(p_user uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
     select exists (select 1 from public.cherry_members as member where member.user_id = p_user and member.signed_up_via_cherry)
+        and not exists (select 1 from public.analysis_preflights as preflight where preflight.user_id = p_user)
         and not exists (select 1 from public.analysis_requests as request where request.user_id = p_user)
         and not exists (select 1 from public.earlybird_orders as orders where orders.user_id = p_user)
 $$;
@@ -53,7 +55,10 @@ create function public.cherry_attribution_for(p_user uuid, p_variant text, p_sou
 returns table (variant text, source text, basis text)
 language sql stable security definer set search_path = '' as $$
     select visit.variant, visit.source, 'visit'
-    from (select case when p_variant in ('bf', 'crush', 'ex') then p_variant end as variant,
+    -- A recognized channel wins and the arm is then left out, the same rule as pre-reservations.
+    from (select case when p_variant in ('bf', 'crush', 'ex')
+                     and p_source is distinct from 'threads' and p_source is distinct from 'everytime'
+                     and p_source is distinct from 'x' and p_source is distinct from 'ig' then p_variant end as variant,
                  case when p_source in ('threads', 'everytime', 'x', 'ig') then p_source end as source) as visit
     where visit.variant is not null or visit.source is not null
     union all
@@ -177,8 +182,15 @@ begin
     if found and v_payment.status = 'processing' then
         return pg_catalog.jsonb_build_object('outcome', 'payment_in_progress');
     end if;
-    if found and (v_payment.amount_krw <> v_offer.price_krw
-        or v_payment.variant is distinct from v_subscription.variant or v_payment.source is distinct from v_subscription.source or v_payment.provider <> v_settings.payment_provider
+    -- A newer visit only relabels the open order, so a payment page already open stays valid.
+    if found and (v_payment.variant, v_payment.source, v_payment.attribution)
+        is distinct from (v_subscription.variant, v_subscription.source, v_subscription.attribution) then
+        update public.cherry_payments set variant = v_subscription.variant, source = v_subscription.source,
+            attribution = v_subscription.attribution, updated_at = v_now
+        where id = v_payment.id
+        returning * into v_payment;
+    end if;
+    if found and (v_payment.amount_krw <> v_offer.price_krw or v_payment.provider <> v_settings.payment_provider
         or v_payment.groble_product_id is distinct from
             case when v_settings.payment_provider = 'groble' then v_offer.groble_product_id end) then
         update public.cherry_payments set status = 'canceled', failure_code = 'superseded', updated_at = v_now
@@ -341,7 +353,13 @@ BEGIN
                COALESCE(account.created_at, '-infinity'::TIMESTAMPTZ) AS sort_at
         FROM public.users AS account
         -- Members who only ever used Cherry are listed in the Cherry console instead.
-        WHERE NOT public.cherry_is_cherry_only(account.id) AND (
+        WHERE NOT EXISTS (
+            SELECT 1 FROM public.cherry_members AS member
+            WHERE member.user_id = account.id AND member.signed_up_via_cherry
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_preflights AS preflight WHERE preflight.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_requests AS request WHERE request.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.earlybird_orders AS orders WHERE orders.user_id = account.id)
+        ) AND (
             v_pattern IS NULL
             OR account.name ILIKE v_pattern
             OR account.nickname ILIKE v_pattern
@@ -427,7 +445,13 @@ BEGIN
                ) AS paid,
                (account.created_at AT TIME ZONE v_tz)::DATE AS signup_day
         FROM public.users AS account
-        WHERE NOT public.cherry_is_cherry_only(account.id)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM public.cherry_members AS member
+            WHERE member.user_id = account.id AND member.signed_up_via_cherry
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_preflights AS preflight WHERE preflight.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_requests AS request WHERE request.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.earlybird_orders AS orders WHERE orders.user_id = account.id)
+        )
     ), days AS (
         SELECT series.day::DATE AS day
         FROM pg_catalog.generate_series(v_today - (p_days - 1), v_today, INTERVAL '1 day') AS series(day)
@@ -620,7 +644,13 @@ BEGIN
                     WHERE (account.created_at AT TIME ZONE v_tz)::DATE > v_today - 7)
             )
             FROM public.users AS account
-            WHERE NOT public.cherry_is_cherry_only(account.id)
+            WHERE NOT EXISTS (
+            SELECT 1 FROM public.cherry_members AS member
+            WHERE member.user_id = account.id AND member.signed_up_via_cherry
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_preflights AS preflight WHERE preflight.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.analysis_requests AS request WHERE request.user_id = account.id)
+              AND NOT EXISTS (SELECT 1 FROM public.earlybird_orders AS orders WHERE orders.user_id = account.id)
+        )
         ),
         'payersSinceConversion', (
             SELECT pg_catalog.count(DISTINCT orders.user_id)
@@ -649,6 +679,20 @@ BEGIN
     RETURN v_result;
 END;
 $$;
+
+-- Paid periods by ad arm or channel and by where that came from, aggregated in the database.
+create function public.cherry_paid_by_arm()
+returns table (variant text, source text, attribution text, members bigint, payments bigint, net_krw bigint)
+language sql stable security definer set search_path = '' as $$
+    select payment.variant, payment.source, payment.attribution,
+        pg_catalog.count(*) filter (where payment.cycle = 1), pg_catalog.count(*),
+        pg_catalog.sum(payment.amount_krw - payment.refunded_krw)::bigint
+    from public.cherry_payments as payment
+    where payment.granted
+    group by payment.variant, payment.source, payment.attribution
+$$;
+revoke all on function public.cherry_paid_by_arm() from public, anon, authenticated, service_role;
+grant execute on function public.cherry_paid_by_arm() to service_role;
 
 revoke all on function public.cherry_note_member(uuid, boolean, text, text) from public, anon, authenticated, service_role;
 grant execute on function public.cherry_note_member(uuid, boolean, text, text) to service_role;
