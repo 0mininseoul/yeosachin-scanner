@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     bindCredentialSlot: vi.fn(),
     deliverPayment: vi.fn(),
     rpc: vi.fn(),
+    orderDisclosure: vi.fn(),
     emit: vi.fn(),
     observeRoute: vi.fn((
         _request: Request,
@@ -30,7 +31,14 @@ vi.mock('@/lib/supabase/admin', () => ({
     supabaseAdmin: {
         rpc: mocks.rpc,
         // Cherry asks whether an unknown product is one of its own; here none is.
-        from: () => ({ select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }) }),
+        from: () => ({
+            select: () => ({
+                eq: () => ({
+                    limit: async () => ({ data: [], error: null }),
+                    single: mocks.orderDisclosure,
+                }),
+            }),
+        }),
     },
 }));
 vi.mock('@/lib/services/earlybird/payment-discord', () => ({
@@ -153,6 +161,10 @@ describe('signed Groble webhook route', () => {
         mocks.after.mockImplementation(() => undefined);
         mocks.admitFulfillment.mockResolvedValue(ADMITTED_IDENTITY);
         mocks.bindCredentialSlot.mockResolvedValue(undefined);
+        mocks.orderDisclosure.mockResolvedValue({
+            data: { disclosure_version: 'earlybird-auto-start-v2' },
+            error: null,
+        });
         mocks.advanceAdmittedFulfillment.mockResolvedValue({
             orderId: ORDER_ID,
             status: 'analysis_in_progress',
@@ -185,6 +197,36 @@ describe('signed Groble webhook route', () => {
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE;
         delete process.env.COMMERCE_CANONICAL_DUAL_WRITE;
         delete process.env.COMMERCE_CANONICAL_PAYMENT_WRITE;
+    });
+
+    it('finalizes a signed Plus manual order without starting analysis even if the automatic gate is enabled', async () => {
+        vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-01');
+        vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');
+        mocks.orderDisclosure.mockResolvedValue({
+            data: { disclosure_version: 'earlybird-manual-email-v3' },
+            error: null,
+        });
+        const original = payload().data.object;
+        try {
+            const response = await POST(request(JSON.stringify(payload({
+                sellerReference: SELLER_REFERENCE,
+                content: { ...original.content, id: 'plus_product-01' },
+                pricing: { ...original.pricing, finalAmount: 10_900 },
+            }))));
+
+            expect(response.status).toBe(200);
+            expect(mocks.rpc).toHaveBeenCalledWith(
+                'finalize_earlybird_groble_payment_by_reference',
+                expect.objectContaining({ p_product_id: 'plus_product-01', p_amount_krw: 10_900 }),
+            );
+            expect(mocks.bindCredentialSlot).not.toHaveBeenCalled();
+            expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+            const [drain] = mocks.after.mock.calls[0] as [() => Promise<unknown>];
+            await drain();
+            expect(mocks.advanceAdmittedFulfillment).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('keeps an accepted payment disabled when webhook auto-admission is unset', async () => {

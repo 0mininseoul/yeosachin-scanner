@@ -2,17 +2,17 @@
 
 ## Groble 대시보드 입력값
 
-기존에 생성된 Basic/Standard 결제창을 그대로 사용한다. 새 상품을 만들거나 이 저장소에서 Groble 재고를 수정하지 않는다.
+기존에 등록된 Basic·Standard·Plus 결제창을 사용한다.
 
-| 설정 | Basic | Standard |
-|---|---|---|
-| 기준가 | 19,900원 | 39,900원 |
-| 얼리버드 결제액 | 9,900원 | 19,900원 |
-| 표시 할인율 | 50% | 50% |
-| 진입 페이지 | `https://yeosachin.com/analyze?plan=basic` | `https://yeosachin.com/analyze?plan=standard` |
-| 이동 페이지 | `https://yeosachin.com/earlybird?plan=basic` | `https://yeosachin.com/earlybird?plan=standard` |
-| 이동 버튼 문구 | `사전 구매 현황 확인` | `사전 구매 현황 확인` |
-| Groble 상품 재고 | 10건 유지 | 10건 유지 |
+| 설정 | Basic | Standard | Plus |
+|---|---|---|---|
+| 정가 | 10,900원 | 20,900원 | 34,900원 |
+| 얼리버드 결제액 | 3,900원 | 6,900원 | 10,900원 |
+| 표시 할인율 | 64% | 67% | 69% |
+| 진입 페이지 | `https://yeosachin.com/analyze?plan=basic` | `https://yeosachin.com/analyze?plan=standard` | `https://yeosachin.com/analyze?plan=plus` |
+| 이동 페이지 | `https://yeosachin.com/earlybird?plan=basic` | `https://yeosachin.com/earlybird?plan=standard` | `https://yeosachin.com/earlybird?plan=plus` |
+
+Plus는 팔로워·팔로잉 중 하나가 800명을 넘고 둘 다 1,200명 이하인 계정에 판매한다. 서버의 Plus 결제 수락 한도는 10건이다. 판매 설정도 같은 한도로 설정한다.
 
 Webhook URL은 `https://yeosachin.com/api/webhooks/groble`이며 `payment.completed`, `payment.cancel_requested`, `payment.refunded`를 구독한다.
 
@@ -31,6 +31,8 @@ GROBLE_BASIC_PRODUCT_ID=<Basic webhook content.id>
 GROBLE_STANDARD_PRODUCT_ID=<Standard webhook content.id>
 GROBLE_BASIC_PAYMENT_ADDRESS=<Basic 결제 URL의 payment/ 뒤 주소>
 GROBLE_STANDARD_PAYMENT_ADDRESS=<Standard 결제 URL의 payment/ 뒤 주소>
+GROBLE_PLUS_PRODUCT_ID=<Plus webhook content.id>
+GROBLE_PLUS_PAYMENT_ADDRESS=<Plus 결제 URL의 payment/ 뒤 주소>
 GROBLE_WEBHOOK_SECRET=<Groble webhook secret>
 GROBLE_WEBHOOK_PREVIOUS_SECRET=<키 교체 기간에만 이전 secret>
 ```
@@ -202,6 +204,8 @@ npm run report:earlybird-demand -- --start 2026-07-24 --end 2026-08-01
 ### 유료 주문 이행 gate
 
 reference가 확인된 `paid` 주문은 webhook transaction에서 먼저 `earlybird_fulfillments.awaiting_operator` 행을 만든다. 이 결제 transaction 자체는 `analysis_requests`, provider run, Gemini attempt, Cloud Task를 만들지 않는다.
+
+수동 이메일 전달 버전의 주문은 결제 확정 후 운영자의 명시적 승인을 기다린다. 운영자는 결제 기록에서 주문과 결제할 때 입력한 이메일을 대조한다. 결과가 공개되면 결제 확인 시점부터 1일 이내에 소유자 전용 결과 링크를 그 주소로 보낸다.
 
 신규 자동 분석의 승인 경계는 Vercel webhook의 두 변수다.
 

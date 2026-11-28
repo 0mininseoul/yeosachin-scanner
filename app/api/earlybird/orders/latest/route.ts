@@ -42,7 +42,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     }
 
     const requestedPlan = new URL(request.url).searchParams.get('plan');
-    if (requestedPlan !== null && requestedPlan !== 'basic' && requestedPlan !== 'standard') {
+    if (requestedPlan !== null && requestedPlan !== 'basic' && requestedPlan !== 'standard' && requestedPlan !== 'plus') {
         return response(400, { code: 'INVALID_PLAN', error: '플랜을 확인해주세요.' });
     }
 

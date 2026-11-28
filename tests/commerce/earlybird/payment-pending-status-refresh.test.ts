@@ -41,6 +41,38 @@ describe('earlybird payment-pending status refresh', () => {
         expect(request.mock.calls[0]?.[1]).not.toEqual(expect.objectContaining({ method: 'POST' }));
     });
 
+    it('accepts a paid Plus owner snapshot and stops polling without redirecting', async () => {
+        const order = {
+            orderId: '10000000-0000-4000-8000-000000000001',
+            preflightId: '20000000-0000-4000-8000-000000000001',
+            targetInstagramId: 'paid_plus_fixture',
+            planId: 'plus',
+            planName: 'Plus',
+            actualAmountKrw: 10_900,
+            acceptedAt: '2026-11-29T00:00:00Z',
+            dueAt: '2026-11-30T00:00:00Z',
+            planSequence: 1,
+            systemStatus: 'paid',
+            displayStatus: '판독 대기',
+            requiresSupport: false,
+            deliveryMode: 'concierge',
+            checkoutRecoverable: false,
+            progressUrl: null,
+            resultUrl: null,
+        } as const;
+        const request = vi.fn(async () => Response.json({ order }));
+        const onSnapshot = vi.fn();
+        const refresh = createSingleFlightEarlybirdStatusRefresh('plus', onSnapshot, request);
+
+        await refresh.refresh();
+
+        expect(request).toHaveBeenCalledWith('/api/earlybird/orders/latest?plan=plus', expect.anything());
+        expect(onSnapshot).toHaveBeenCalledWith(order);
+        expect(earlybirdStatusRefreshMode(order)).toBeNull();
+        expect(shouldAutomaticallyRedirectEarlybirdStatus(order)).toBe(false);
+        refresh.stop();
+    });
+
     it('refreshes a pending payment through the full burst', () => {
         vi.useFakeTimers();
         const refresh = vi.fn();

@@ -37,8 +37,8 @@ function isOwnerStatusSnapshot(value: unknown): value is EarlybirdOrderStatusDto
     return typeof order.orderId === 'string'
         && typeof order.preflightId === 'string'
         && typeof order.targetInstagramId === 'string'
-        && (order.planId === 'basic' || order.planId === 'standard')
-        && (order.planName === 'Basic' || order.planName === 'Standard')
+        && (order.planId === 'basic' || order.planId === 'standard' || order.planId === 'plus')
+        && (order.planName === 'Basic' || order.planName === 'Standard' || order.planName === 'Plus')
         && (order.actualAmountKrw === null || typeof order.actualAmountKrw === 'number')
         && (order.acceptedAt === null || typeof order.acceptedAt === 'string')
         && (order.dueAt === null || typeof order.dueAt === 'string')
@@ -65,7 +65,7 @@ export interface SingleFlightEarlybirdStatusRefresh {
  * replaces the local DTO and never starts or mutates fulfillment.
  */
 export function createSingleFlightEarlybirdStatusRefresh(
-    planId: 'basic' | 'standard',
+    planId: EarlybirdOrderStatusDto['planId'],
     onSnapshot: OwnerStatusSnapshotHandler,
     request: OwnerStatusRequest = (input, init) => fetch(input, init),
 ): SingleFlightEarlybirdStatusRefresh {

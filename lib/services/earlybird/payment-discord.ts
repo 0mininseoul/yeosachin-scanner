@@ -44,6 +44,7 @@ function displayGender(value: unknown): string {
 function productName(value: unknown): string {
     if (value === 'basic') return 'Basic';
     if (value === 'standard') return 'Standard';
+    if (value === 'plus') return 'Plus';
     return '미제공';
 }
 

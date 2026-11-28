@@ -172,7 +172,7 @@ describe('earlybird paid delivery notice', () => {
         expect(markup).not.toContain('판독 결과 확인하기');
     });
 
-    it('keeps a pre-cutoff concierge order on its existing delivery expectation', () => {
+    it('shows the one-day order email delivery expectation for a paid concierge order', () => {
         const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
             order: {
                 ...cancelledOrder(),
@@ -185,7 +185,7 @@ describe('earlybird paid delivery notice', () => {
         }));
 
         expect(markup).toContain('결제가 완료되었어요');
-        expect(markup).toContain('판독 결과가 완성되면 2일 이내에 가입하신 이메일로 결과 링크를 보내드릴게요.');
+        expect(markup).toContain('결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드릴게요.');
         expect(markup).not.toContain('결제 확인 후 판독이 자동으로 시작됩니다');
     });
 
