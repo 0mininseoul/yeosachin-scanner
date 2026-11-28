@@ -1,3 +1,4 @@
+import { isPaidWorkerService } from '@/lib/services/analysis/paid-worker-service';
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 import { getApprovedDevLiveDelivery, type DevLiveApproval } from '@/lib/services/dev-ui/live-analysis';
@@ -314,7 +315,7 @@ async function handlePOST(
                     { status: 503 },
                 );
             }
-            if (!approval && process.env.NODE_ENV === 'production' && process.env.K_SERVICE === 'analysis-paid-worker'
+            if (!approval && process.env.NODE_ENV === 'production' && isPaidWorkerService(process.env)
                 && (outcome === 'ready' || outcome === 'noop')) {
                 // A redelivery after commit may observe noop. The exact delivery fence and
                 // deterministic bootstrap also recover a lost response without another collection.
@@ -406,7 +407,7 @@ async function handlePOST(
             });
             return NextResponse.json({ status: 'failed', errorCode });
         }
-        if (!approval && process.env.NODE_ENV === 'production' && process.env.K_SERVICE === 'analysis-paid-worker'
+        if (!approval && process.env.NODE_ENV === 'production' && isPaidWorkerService(process.env)
             && paidDelivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
             && (outcome.status === 'completed' || outcome.status === 'already_terminal')) {
             try {
@@ -432,8 +433,15 @@ async function handlePOST(
                 try {
                     if (await runWithApproval(() => resumeAnalysisV2CapacityHandoff(
                         paidDelivery, { config, store: analysisV2JobStore },
-                    ))) return NextResponse.json({ status: 'capacity_handoff' });
+                    ))) {
+                        emitWorkerOutcome({ context, analysisRequestId, jobKey,
+                            event: 'analysis_v2.worker_completed', disposition: 'capacity_handoff' });
+                        return NextResponse.json({ status: 'capacity_handoff' });
+                    }
                 } catch {
+                    emitWorkerOutcome({ context, analysisRequestId, jobKey,
+                        event: 'analysis_v2.worker_retry', disposition: 'transient', retryable: true,
+                        errorCode: 'JOB_DISPATCH_NOT_READY' });
                     return NextResponse.json({ code: 'JOB_DISPATCH_NOT_READY' }, { status: 503 });
                 }
             }

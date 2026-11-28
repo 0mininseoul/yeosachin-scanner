@@ -167,12 +167,12 @@ const PAYMENT: Record<string, NodeSpec> = {
         does: [
             'Groble 웹훅으로 결제를 확정하고 결제 증거를 기록합니다.',
             '수동 전달 주문은 결제만 확정하고 운영자 승인을 기다립니다.',
-            '결과 안내를 켠 운영 결제는 발송용 이메일 주소를 암호화해 별도로 보관합니다.',
+            '자동 결과 안내 주문은 서명된 결제와 암호화한 이메일 주소를 함께 저장합니다.',
             '취소·환불 이벤트도 여기서 처리하고 Discord로 알립니다.',
         ],
         services: 'Groble · Discord',
         numbers: [{ label: 'API', value: 'POST /api/webhooks/groble' }],
-        failure: '같은 이벤트가 다시 와도 한 번만 반영합니다.',
+        failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다.',
         code: ['app/api/webhooks/groble/route.ts'],
     },
     admission: {
@@ -231,11 +231,12 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         does: [
             '맞팔 계정의 성별을 판정합니다 (1차 → 트리아지 → 해결).',
             'Standard 1차 판독은 호출 전에 후보 묶음을 저장합니다. 작업이 재전달되면 처음 사용한 이미지와 같은 묶음의 호출 기록을 복구합니다.',
+            '모델 호출 전 결과 저장 여부와 이전 호출 기록을 한 번에 조회합니다.',
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
         ],
         services: 'Gemini',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
-        failure: '일시적인 DB 저장 오류는 재시도합니다. 이전 묶음의 호출 기록과 입력을 일치시킬 수 없으면 새 호출 전에 중단합니다. 종료된 분석의 만료 작업권을 회수할 때도 미결 호출과 비용 기록을 보존합니다.',
+        failure: '일시적인 DB 저장 오류는 재시도합니다. 승인된 확장 작업에서 임시 예산 예약이 막히면 같은 후보 묶음으로 다시 시도합니다. 미결 호출과 비용 기록은 보존합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-ai-result-store.ts'],
     },
     private_names: {
