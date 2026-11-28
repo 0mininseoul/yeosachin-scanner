@@ -282,9 +282,13 @@ DECLARE
     fn regprocedure := 'public.rebind_expired_paid_earlybird_preflight(uuid)'::regprocedure;
     marker text := 'IF v_generation >= c_max_generations THEN';
     body text := pg_get_functiondef(fn);
+    source_hash text := (SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc WHERE oid=fn);
 BEGIN
-    IF (SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') FROM pg_proc WHERE oid=fn)
-        <> 'ea93a53b69f5dd74772dfd0642869f2e943c121e39d58431239d9d146c8e6d0d'
+    -- Production already has the reviewed manual Plus predicate and rank.
+    IF source_hash NOT IN (
+        'ea93a53b69f5dd74772dfd0642869f2e943c121e39d58431239d9d146c8e6d0d',
+        'e38b8dae091e744b62c426d01ef3cfa79a63c2f0ee0d71c32f65cbdefae14258'
+    ) OR (length(body)-length(replace(body,marker,''))) <> length(marker)
     THEN RAISE EXCEPTION 'PAID_CAPACITY_REBIND_DEFINITION_CHANGED'; END IF;
     EXECUTE replace(body, marker, marker || $guard$
         IF v_fulfillment.capacity_queued_at IS NOT NULL AND v_fulfillment.request_id IS NULL
