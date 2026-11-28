@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import type { EarlybirdCheckoutDisclosureVersion, PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
     EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    EARLYBIRD_CHECKOUT_DISCLOSURES,
     EARLYBIRD_DISCLOSURE_TEXT,
     EARLYBIRD_DISCLOSURE_VERSION,
     EARLYBIRD_PLAN_CATALOG,
@@ -51,6 +52,12 @@ const LEGACY_EARLYBIRD_DISCLOSURE_VERSION = 'earlybird-24h-v1';
 const LEGACY_EARLYBIRD_DISCLOSURE_TEXT =
     '현재 얼리버드 기간에는 즉시 자동 판독이 아닌, 결제 완료 후 24시간 이내 판독 결과를 제공합니다.';
 const PREVIOUS_AUTOMATIC_DISCLOSURE_TEXT = '결제 확인 후 판독이 자동으로 시작됩니다.';
+
+export class EarlybirdCheckoutDisclosureChangedError extends Error {
+    constructor(readonly version: EarlybirdCheckoutDisclosureVersion) {
+        super('EARLYBIRD_DISCLOSURE_REFRESH_REQUIRED');
+    }
+}
 const HISTORICAL_EARLYBIRD_AMOUNTS: Readonly<Record<string, Readonly<Partial<Record<PaidEarlybirdPlanId, number>>>>> = Object.freeze({
     'earlybird-2026-07-v1': Object.freeze({ basic: 14_900, standard: 19_900 }),
     'earlybird-2026-07-v2': Object.freeze({ basic: 6_900, standard: 9_900 }),
@@ -90,12 +97,13 @@ function isRecoverableDisclosure(record: {
     );
 }
 
-function isAutomaticCheckoutEnabledForOwner(userId: string, now: string): boolean {
+function isAutomaticCheckoutEnabled(input: { userId: string; preflightId: string; planId: PlanId }, now: string): boolean {
     if (process.env.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(process.env)) return false;
-    const pilotOwner = process.env.EARLYBIRD_AUTO_CHECKOUT_PILOT_OWNER_SHA256;
     const publicEnabled = process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true';
-    if (!publicEnabled && (!pilotOwner || createHash('sha256').update(userId).digest('hex') !== pilotOwner)) {
-        return false;
+    if (!publicEnabled) {
+        const pilot = process.env.EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256;
+        if (input.planId !== 'plus' || !pilot
+            || createHash('sha256').update(`${input.userId}:${input.preflightId}`).digest('hex') !== pilot) return false;
     }
     try {
         readResultEmailKey(process.env);
@@ -194,6 +202,7 @@ export async function createEarlybirdCheckout(input: {
     userId: string;
     preflightId: string;
     planId: PlanId;
+    disclosureVersion?: EarlybirdCheckoutDisclosureVersion;
 }) {
     if (!isPaidEarlybirdPlanId(input.planId)) {
         throw new EarlybirdWaitlistRequiredError();
@@ -203,7 +212,11 @@ export async function createEarlybirdCheckout(input: {
     if (!productId) throw new EarlybirdWaitlistRequiredError();
     const plan = EARLYBIRD_PLAN_CATALOG[input.planId];
     const now = new Date().toISOString();
-    const automatic = isAutomaticCheckoutEnabledForOwner(input.userId, now);
+    const disclosureVersion = isAutomaticCheckoutEnabled(input, now)
+        ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION;
+    if ((input.disclosureVersion ?? EARLYBIRD_DISCLOSURE_VERSION) !== disclosureVersion) {
+        throw new EarlybirdCheckoutDisclosureChangedError(disclosureVersion);
+    }
     const record = await earlybirdStore.createCheckout({
         userId: input.userId,
         preflightId: input.preflightId,
@@ -211,8 +224,8 @@ export async function createEarlybirdCheckout(input: {
         productId,
         amountKrw: plan.earlybirdAmountKrw,
         pricingVersion: EARLYBIRD_PRICING_VERSION,
-        disclosureVersion: automatic ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION,
-        disclosureText: automatic ? EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT : EARLYBIRD_DISCLOSURE_TEXT,
+        disclosureVersion,
+        disclosureText: EARLYBIRD_CHECKOUT_DISCLOSURES[disclosureVersion],
         disclosureAcceptedAt: now,
     });
     return Object.freeze({

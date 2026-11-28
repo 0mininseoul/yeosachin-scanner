@@ -437,14 +437,27 @@ describe('earlybird checkout and waitlist routes', () => {
         vi.stubEnv('PAID_RESULT_EMAIL_KEY', Buffer.alloc(32).toString('base64url'));
         vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED', 'true');
         vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE', '2020-01-01T00:00:00Z');
-        vi.stubEnv('EARLYBIRD_AUTO_CHECKOUT_PILOT_OWNER_SHA256', createHash('sha256').update(pilotOwner).digest('hex'));
+        vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-03');
+        vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');
+        vi.stubEnv('EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256',
+            createHash('sha256').update(`${pilotOwner}:${PREFLIGHT_ID}`).digest('hex'));
         try {
             mockCheckoutRecord(true);
-            const response = await checkout(request('/api/earlybird/checkout', {
+            const draft = {
                 preflightId: PREFLIGHT_ID,
-                planId: 'basic',
+                planId: 'plus',
                 disclosureAccepted: true,
-            }));
+            };
+            if (version === 'earlybird-auto-email-v4') {
+                const changed = await checkout(request('/api/earlybird/checkout', draft));
+                expect(changed.status).toBe(409);
+                await expect(changed.json()).resolves.toMatchObject({
+                    code: 'EARLYBIRD_DISCLOSURE_REFRESH_REQUIRED',
+                    disclosureVersion: version,
+                });
+                expect(mocks.rpc).not.toHaveBeenCalled();
+            }
+            const response = await checkout(request('/api/earlybird/checkout', { ...draft, disclosureVersion: version }));
             expect(response.status).toBe(201);
             expect(mocks.rpc).toHaveBeenCalledWith('create_earlybird_checkout_with_lineage_marker',
                 expect.objectContaining({ p_disclosure_version: version }));

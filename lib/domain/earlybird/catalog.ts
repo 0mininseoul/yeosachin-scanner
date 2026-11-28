@@ -8,6 +8,12 @@ export const EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION = 'earlybird-auto-email-v4' 
 export const EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT =
     '결제 확인 후 순서대로 판독을 시작하고, 결과가 준비되면 결제할 때 입력한 이메일로 알려드려요.' as const;
 
+export const EARLYBIRD_CHECKOUT_DISCLOSURES = {
+    [EARLYBIRD_DISCLOSURE_VERSION]: EARLYBIRD_DISCLOSURE_TEXT,
+    [EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION]: EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
+} as const;
+export type EarlybirdCheckoutDisclosureVersion = keyof typeof EARLYBIRD_CHECKOUT_DISCLOSURES;
+
 export const PAID_EARLYBIRD_PLAN_IDS = ['basic', 'standard', 'plus'] as const;
 export type PaidEarlybirdPlanId = (typeof PAID_EARLYBIRD_PLAN_IDS)[number];
 

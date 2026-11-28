@@ -14,8 +14,11 @@ import {
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
     EARLYBIRD_DISCLOSURE_TEXT,
+    EARLYBIRD_DISCLOSURE_VERSION,
     isPaidEarlybirdPlanId,
+    type EarlybirdCheckoutDisclosureVersion,
 } from '@/lib/domain/earlybird/catalog';
 import {
     buildEarlybirdPlanPresentation,
@@ -98,10 +101,11 @@ export default function AnalyzePage() {
     const [instagramId, setInstagramId] = useState('');
     const [girlfriendInstagramId, setGirlfriendInstagramId] = useState('');
     const [selectedPlan, setSelectedPlan] = useState<PlanId | null>(null);
-/* Auto-analysis is live, so there is no longer a delay to disclose and no
-   checkbox in front of the button. The checkout contract still records a
-   disclosure, and the recorded text now matches what the screen actually says. */
-const DISCLOSURE_ACCEPTED = true;
+    const DISCLOSURE_ACCEPTED = true;
+    const [checkoutDisclosure, setCheckoutDisclosure] = useState<{
+        ownerId: string | undefined;
+        version: EarlybirdCheckoutDisclosureVersion;
+    }>();
 
     const [purchaseSubmitting, setPurchaseSubmitting] = useState(false);
     const [waitlistComplete, setWaitlistComplete] = useState(false);
@@ -131,6 +135,10 @@ const DISCLOSURE_ACCEPTED = true;
     const queryCheckoutPlan = useHydrationSafeCheckoutPlanQuery();
     const router = useRouter();
     const { user, loading: authLoading } = useAuth();
+    const checkoutDisclosureVersion = checkoutDisclosure && checkoutDisclosure.ownerId === user?.id
+        ? checkoutDisclosure.version
+        : process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true'
+            ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION;
     const initializedRef = useRef(false);
     const planViewsTrackedRef = useRef(new Set<string>());
     const planSelectionsTrackedRef = useRef(new Set<string>());
@@ -604,6 +612,7 @@ const DISCLOSURE_ACCEPTED = true;
                         preflightId: readyPreflight.preflightId,
                         planId: effectiveSelectedPlan,
                         disclosureAccepted: DISCLOSURE_ACCEPTED,
+                        disclosureVersion: checkoutDisclosureVersion,
                     } : {
                         preflightId: readyPreflight.preflightId,
                         planId: 'plus',
@@ -612,6 +621,15 @@ const DISCLOSURE_ACCEPTED = true;
             );
             const payload: unknown = await response.json().catch(() => null);
             if (!response.ok) {
+                if (response.status === 409 && payload && typeof payload === 'object'
+                    && 'code' in payload && payload.code === 'EARLYBIRD_DISCLOSURE_REFRESH_REQUIRED'
+                    && 'disclosureVersion' in payload
+                    && (payload.disclosureVersion === EARLYBIRD_DISCLOSURE_VERSION
+                        || payload.disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION)) {
+                    setCheckoutDisclosure({ ownerId: user?.id, version: payload.disclosureVersion });
+                    setError('결제 후 안내가 바뀌었어요. 아래 내용을 확인한 뒤 결제 버튼을 다시 눌러주세요.');
+                    return;
+                }
                 const lineageStatusAction = earlybirdCheckoutLineageStatusAction(
                     response.status,
                     payload,
@@ -733,6 +751,7 @@ const DISCLOSURE_ACCEPTED = true;
         }
     }, [
         DISCLOSURE_ACCEPTED,
+        checkoutDisclosureVersion,
         devPresentation,
         analyticsEligible,
         effectiveSelectedCard,
@@ -1027,7 +1046,7 @@ const DISCLOSURE_ACCEPTED = true;
                                         && effectiveSelectedCard
                                         && isPaidEarlybirdPlanId(effectiveSelectedCard.planId) && (
                                         <p className="mt-4 text-[11.5px] leading-relaxed text-fg-dim">
-                                            {process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true'
+                                            {checkoutDisclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
                                                 ? EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT
                                                 : EARLYBIRD_DISCLOSURE_TEXT}
                                         </p>

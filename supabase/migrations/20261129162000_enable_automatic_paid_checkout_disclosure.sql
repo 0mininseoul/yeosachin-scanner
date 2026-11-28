@@ -60,10 +60,31 @@ BEGIN
             OR (o.disclosure_version='earlybird-auto-email-v4' AND p_seller_reference IS NOT NULL
                 AND o.seller_reference_confirmed_at IS NOT NULL));$new$
         ), (
+            'public.finalize_automatic_paid_analysis_v1(text,text,text,timestamptz,text,text,text,text,text,text,integer,timestamptz,text)',
+            $old$SELECT max_active INTO STRICT v_limit FROM public.paid_analysis_capacity_policy WHERE singleton;$old$,
+            $new$IF p_seller_reference IS NULL AND EXISTS (
+        SELECT FROM public.earlybird_orders o WHERE o.id=payment.order_id
+          AND o.disclosure_version='earlybird-auto-email-v4'
+    ) THEN
+        RAISE EXCEPTION 'AUTOMATIC_PAID_CHECKOUT_REFERENCE_REQUIRED';
+    END IF;
+    SELECT max_active INTO STRICT v_limit FROM public.paid_analysis_capacity_policy WHERE singleton;$new$
+        ), (
             'public.finalize_paid_analysis_with_result_email_v1(text,text,text,timestamptz,text,text,text,text,text,text,integer,timestamptz,text,text)',
             $old$WHERE o.id=payment.order_id AND o.groble_seller_reference=p_seller_reference$old$,
             $new$WHERE o.id=payment.order_id AND o.groble_seller_reference=p_seller_reference
           AND o.disclosure_version='earlybird-auto-email-v4'$new$
+        ), (
+            'public.finalize_paid_analysis_with_result_email_v1(text,text,text,timestamptz,text,text,text,text,text,text,integer,timestamptz,text,text)',
+            $old$ON CONFLICT DO NOTHING;
+    END IF;$old$,
+            $new$ON CONFLICT DO NOTHING;
+        IF EXISTS (SELECT FROM public.earlybird_orders o WHERE o.id=payment.order_id
+            AND o.disclosure_version='earlybird-auto-email-v4')
+          AND NOT EXISTS (SELECT FROM public.paid_result_email_recipients r WHERE r.order_id=payment.order_id) THEN
+            RAISE EXCEPTION 'PAID_RESULT_EMAIL_CAPTURE_UNAVAILABLE';
+        END IF;
+    END IF;$new$
         )
     ) AS changes(signature, before_text, after_text) LOOP
         definition := pg_get_functiondef(routine.signature::regprocedure);
