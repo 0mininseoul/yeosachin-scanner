@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import type { loadCherryMembers, loadCherrySubscriptionHistory } from '@/lib/services/cherry/admin';
 import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
 
 type Members = Awaited<ReturnType<typeof loadCherryMembers>>;
 type Subscriptions = Awaited<ReturnType<typeof loadCherrySubscriptionHistory>>;
 const DATE = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: '2-digit', month: 'numeric', day: 'numeric' });
+const DATE_TIME = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'medium' });
 const WON = new Intl.NumberFormat('ko-KR');
 const STATUS: Record<string, string> = {
     preparing: '준비 중', active: '이용 중', paused: '멈춤', past_due: '결제 대기', ended: '종료',
@@ -55,28 +56,63 @@ function Pager({ page, hasNext, onPage }: { page: number; hasNext: boolean; onPa
     </div>;
 }
 
+function memberDetails(row: Members['rows'][number]) {
+    const dateTime = (value: unknown) => typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
+    const subscription = row.subscription;
+    return [
+        ['이름', row.name ?? '-'],
+        ['이메일', row.email],
+        ['휴대폰', phone(row.phone)],
+        ['가입 경로', row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'],
+        ['변형·유입', row.arm ?? '-'],
+        ['계정 가입 시각', dateTime(row.createdAt)],
+        ['체리 처음 방문', dateTime(row.joinedAt)],
+        ['체리 최근 방문', dateTime(row.lastSeenAt)],
+        ['구독 상태', subscription ? STATUS[String(subscription.status)] ?? String(subscription.status) : '없음'],
+        ...(subscription ? [
+            ['등록 계정', subscription.target_username ? '@' + String(subscription.target_username) : '-'],
+            ['구독 요금', typeof subscription.price_krw === 'number' ? WON.format(subscription.price_krw) + '원' : '-'],
+            ['구독 등록 시각', dateTime(subscription.created_at)],
+            ['현재 이용 기간 종료', dateTime(subscription.current_period_end)],
+        ] : []),
+    ];
+}
+
 /** People who signed in through Cherry. Those who only ever used Cherry are not in the analyzer's member list. */
 export function CherryMembersView() {
     const [filter, setFilter] = useState({ query: '', page: 1 });
+    const [open, setOpen] = useState<string | null>(null);
     const state = useRecords<Members>('members', filter);
     const data = state?.data;
     return <Card title="체리 회원" description="체리에서 로그인한 회원입니다. 체리로 가입했고 판독기를 쓴 적이 없는 회원은 판독기 회원 목록과 통계에서 빠집니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}명` : ''}</span>
-            <Search label="체리 회원 검색" onSearch={query => setFilter({ query, page: 1 })} />
+            <Search label="체리 회원 검색" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
         </div>
         {state && !data ? <ErrorNotice message="체리 회원을 불러오지 못했습니다." /> : null}
         <div className="ac-table-box"><table className="ac-table" aria-label="체리 회원">
-            <thead><tr>{['회원', '휴대폰', '가입 경로', '변형·유입', '처음 방문', '최근 방문', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
-            <tbody>{data?.rows.length ? data.rows.map(row => <tr key={row.userId}>
-                <td><b>{row.email}</b>{row.name ? <><br />{row.name}</> : null}</td>
-                <td className="ac-tabular">{phone(row.phone)}</td>
-                <td>{row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'}</td>
-                <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
-                <td>{row.subscription ? <><Chip tone={row.subscription.status === 'active' ? 'ok' : row.subscription.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.subscription.status)] ?? String(row.subscription.status)}</Chip> @{String(row.subscription.target_username)}</> : '없음'}</td>
-            </tr>) : <EmptyRow colSpan={7}>{state ? (data ? '체리 회원이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+            <thead><tr>{['회원', '휴대폰', '가입 경로', '변형·유입', '처음 방문', '최근 방문', '구독'].map(name => <th key={name} scope="col">{name}</th>)}<th scope="col"><span className="ac-sr">상세 보기</span></th></tr></thead>
+            <tbody>{data?.rows.length ? data.rows.map(row => {
+                const expanded = open === row.userId;
+                const panelId = `cherry-member-${row.userId}`;
+                return <Fragment key={row.userId}>
+                    <tr>
+                        <td><b>{row.email}</b>{row.name ? <><br />{row.name}</> : null}</td>
+                        <td className="ac-tabular">{phone(row.phone)}</td>
+                        <td>{row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'}</td>
+                        <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
+                        <td>{row.subscription ? <><Chip tone={row.subscription.status === 'active' ? 'ok' : row.subscription.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.subscription.status)] ?? String(row.subscription.status)}</Chip> @{String(row.subscription.target_username)}</> : '없음'}</td>
+                        <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={() => setOpen(expanded ? null : row.userId)}>{expanded ? '접기' : '상세 보기'}</button></td>
+                    </tr>
+                    {expanded ? <tr id={panelId}><td colSpan={8} className="ac-ledger-cell">
+                        <dl className="ac-user-fields">
+                            {memberDetails(row).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+                        </dl>
+                    </td></tr> : null}
+                </Fragment>;
+            }) : <EmptyRow colSpan={8}>{state ? (data ? '체리 회원이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
-        <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => setFilter({ ...filter, page })} />
+        <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => { setOpen(null); setFilter({ ...filter, page }); }} />
     </Card>;
 }
 
