@@ -1433,7 +1433,7 @@ describe('apifyProvider', () => {
         expect(call).toHaveBeenCalledWith(
             { Account: ['target'], resultsLimit: 25, dataToScrape: 'Followings' },
             expect.objectContaining({
-                build: '0.0.71',
+                build: '0.0.98',
                 maxItems: 25,
                 maxTotalChargeUsd: 0.02125,
                 timeout: 900,
