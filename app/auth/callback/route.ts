@@ -28,6 +28,7 @@ import {
     type AnonymousPreflightClient,
 } from '@/lib/services/analysis/anonymous-preflight';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { resolveOAuthCallbackProvider } from '@/lib/services/auth/oauth-callback-provider';
 import {
     AUTH_REDIRECT_INTENT_COOKIE,
     readAnonymousPreflightOAuthContinuation,
@@ -87,6 +88,7 @@ async function syncKakaoProfile(
     userId: string,
     email: string | undefined,
     providerToken: string,
+    kakaoIdentityIds: readonly string[],
     signedUpAt: Date,
     attribution: { label: string | null; origin: string | null },
 ): Promise<'PROVIDER_ERROR' | 'INTERNAL_ERROR' | 'ACCOUNT_RETIRED' | null> {
@@ -99,8 +101,15 @@ async function syncKakaoProfile(
         await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
         return 'PROVIDER_ERROR';
     }
-    const data: unknown = await res.json();
-    const account = asRecord(asRecord(data).kakao_account);
+    const data = asRecord(await res.json());
+    const subject = typeof data.id === 'number' && Number.isSafeInteger(data.id)
+        ? String(data.id)
+        : data.id;
+    if (typeof subject !== 'string' || !kakaoIdentityIds.includes(subject)) {
+        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
+        return 'PROVIDER_ERROR';
+    }
+    const account = asRecord(data.kakao_account);
     const profile = asRecord(account.profile);
     const profilePatch = buildAuthProfilePatch({
         name: [account.name, profile.nickname],
@@ -155,10 +164,6 @@ async function syncKakaoProfile(
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
     });
     return null;
-}
-
-function authProvider(value: unknown): 'google' | 'kakao' | undefined {
-    return value === 'google' || value === 'kakao' ? value : undefined;
 }
 
 function redirectAndClearOAuthIntent(url: URL): NextResponse {
@@ -370,7 +375,9 @@ async function handleGET(
         }
     );
 
-    // 코드 교환 실행
+    // GoTrue consumes the flow during exchange. The account's primary
+    // provider stays unchanged when another sign-in identity is linked.
+    const provider = deploymentBoundary === 'dev' ? undefined : await resolveOAuthCallbackProvider(code);
     const exchangeResult = await supabase.auth.exchangeCodeForSession(code).catch(() => null);
 
     if (!exchangeResult || exchangeResult.error) {
@@ -467,8 +474,10 @@ async function handleGET(
         : supabase;
 
     // 카카오: REST API로 성별·출생연도·전화번호 등 보강 저장
-    const provider = authProvider(authedUser?.app_metadata?.provider);
     if (authedUser && provider === 'kakao') {
+        const kakaoIdentityIds = (authedUser.identities ?? [])
+            .filter(identity => identity.provider === 'kakao')
+            .map(identity => identity.id);
         const signedUpAt = new Date(authedUser.created_at ?? Date.now());
         // Some supported test/runtime cookie adapters expose only the Supabase
         // getAll/setAll surface; absence simply means no attribution label.
@@ -497,7 +506,7 @@ async function handleGET(
             | 'INTERNAL_ERROR'
             | 'ACCOUNT_RETIRED'
             | null;
-        if (!session?.provider_token) {
+        if (!session?.provider_token || kakaoIdentityIds.length === 0) {
             await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution);
             errorCode = 'PROVIDER_ERROR';
         } else {
@@ -506,6 +515,7 @@ async function handleGET(
                     authedUser.id,
                     authedUser.email ?? undefined,
                     session.provider_token,
+                    kakaoIdentityIds,
                     signedUpAt,
                     attribution,
                 );

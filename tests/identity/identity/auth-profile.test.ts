@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -21,6 +22,7 @@ const routeMocks = vi.hoisted(() => ({
     insert: vi.fn(),
     update: vi.fn(),
     rpc: vi.fn(),
+    callbackProvider: vi.fn(),
     emit: vi.fn(),
     after: vi.fn(),
     stageKakaoSignupDiscordProfile: vi.fn(),
@@ -52,7 +54,14 @@ vi.mock('@/lib/supabase/client', () => ({
     createClient: routeMocks.createBrowserClient,
 }));
 vi.mock('@/lib/supabase/admin', () => ({
-    supabaseAdmin: { from: routeMocks.from, rpc: routeMocks.rpc },
+    supabaseAdmin: {
+        from: routeMocks.from,
+        rpc: (name: string, args: Record<string, unknown>) => (
+            name === 'resolve_oauth_callback_provider_v1'
+                ? { abortSignal: () => routeMocks.callbackProvider(args) }
+                : routeMocks.rpc(name, args)
+        ),
+    },
 }));
 vi.mock('@/lib/services/identity/kakao-signup-discord', () => ({
     stageKakaoSignupDiscordProfile: routeMocks.stageKakaoSignupDiscordProfile,
@@ -74,6 +83,7 @@ import { GET as getCurrentUser } from '@/app/api/user/me/route';
 import { AuthButtons } from '@/components/auth-buttons';
 
 const USER_ID = '123e4567-e89b-42d3-a456-426614174000';
+const KAKAO_SUBJECT = '11223344';
 const SAFE_USER_DTO = {
     id: USER_ID,
     email: 'user@example.com',
@@ -107,8 +117,10 @@ function privateUserRow(overrides: Record<string, unknown> = {}) {
 
 function installCallbackSession(
     provider: 'kakao' | 'google',
-    providerToken: string
+    providerToken: string,
+    flowProvider: 'kakao' | 'google' = provider,
 ) {
+    routeMocks.callbackProvider.mockResolvedValue({ data: flowProvider, error: null });
     routeMocks.exchangeCodeForSession.mockResolvedValue({
         data: {
             session: { provider_token: providerToken },
@@ -116,6 +128,7 @@ function installCallbackSession(
                 id: USER_ID,
                 email: 'user@example.com',
                 app_metadata: { provider },
+                identities: [{ id: KAKAO_SUBJECT, provider: 'kakao' }],
             },
         },
         error: null,
@@ -136,6 +149,7 @@ function installCallbackSession(
 function installCallbackProfileFetch(options: {
     phoneNumber?: unknown;
     omitPhone?: boolean;
+    subject?: number;
 } = {}) {
     const account: Record<string, unknown> = {
             name: '  Account Name  ',
@@ -152,6 +166,7 @@ function installCallbackProfileFetch(options: {
             : '  +82 10-1234-5678  ';
     }
     routeMocks.fetch.mockImplementation(async () => new Response(JSON.stringify({
+        id: options.subject ?? Number(KAKAO_SUBJECT),
         kakao_account: account,
     }), {
         status: 200,
@@ -159,9 +174,14 @@ function installCallbackProfileFetch(options: {
     }));
 }
 
-function callbackRequest(code: string) {
+function callbackCode(label: string): string {
+    const digest = createHash('sha256').update(label).digest('hex');
+    return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+}
+
+function callbackRequest(label: string) {
     return new Request(
-        `http://localhost:3000/auth/callback?code=${code}&next=%2Fanalyze`
+        `http://localhost:3000/auth/callback?code=${callbackCode(label)}&next=%2Fanalyze`
     );
 }
 
@@ -243,8 +263,8 @@ describe('OAuth callback profile persistence', () => {
             phone_number_verification_source: 'kakao_rest_api',
             phone_number_verified_at: expect.any(String),
         };
-        expect(routeMocks.exchangeCodeForSession).toHaveBeenNthCalledWith(1, 'first-code');
-        expect(routeMocks.exchangeCodeForSession).toHaveBeenNthCalledWith(2, 'second-code');
+        expect(routeMocks.exchangeCodeForSession).toHaveBeenNthCalledWith(1, callbackCode('first-code'));
+        expect(routeMocks.exchangeCodeForSession).toHaveBeenNthCalledWith(2, callbackCode('second-code'));
         expect(routeMocks.fetch).toHaveBeenCalledTimes(2);
         expect(routeMocks.fetch).toHaveBeenNthCalledWith(
             1,
@@ -284,6 +304,47 @@ describe('OAuth callback profile persistence', () => {
         expect(routeMocks.stageKakaoSignupDiscordProfile).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
             name: '  Account Name  ', birthyear: 1997, gender: '  female  ',
         }));
+    });
+
+    it('synchronizes only a matched Kakao flow and identity on a Google-primary account', async () => {
+        installCallbackSession('google', 'kakao-test-token', 'kakao');
+        installCallbackProfileFetch();
+        const code = 'linked-kakao-code';
+
+        const response = await authCallback(callbackRequest(code));
+
+        expect(response.status).toBe(307);
+        expect(routeMocks.callbackProvider).toHaveBeenCalledWith({
+            p_code_sha256: createHash('sha256').update(callbackCode(code)).digest('hex'),
+        });
+        expect(routeMocks.callbackProvider.mock.invocationCallOrder[0])
+            .toBeLessThan(routeMocks.exchangeCodeForSession.mock.invocationCallOrder[0]!);
+        expect(routeMocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
+            id: USER_ID,
+            phone_number_verification_source: 'kakao_rest_api',
+            phone_number_normalized: '+821012345678',
+        }), { onConflict: 'id' });
+    });
+
+    it.each(['google', 'missing', 'error'] as const)(
+        'keeps a Kakao-primary login without calling Kakao when current provider proof is %s',
+        async outcome => {
+            installCallbackSession('kakao', 'not-kakao', 'google');
+            if (outcome === 'missing') routeMocks.callbackProvider.mockResolvedValue({ data: null, error: null });
+            if (outcome === 'error') routeMocks.callbackProvider.mockRejectedValue(new Error('lookup unavailable'));
+
+            expect((await authCallback(callbackRequest('non-kakao-code'))).status).toBe(307);
+            expect(routeMocks.fetch).not.toHaveBeenCalled();
+            expect(routeMocks.upsert).not.toHaveBeenCalled();
+        },
+    );
+
+    it('does not save a phone returned for a different Kakao subject', async () => {
+        installCallbackSession('google', 'kakao-test-token', 'kakao');
+        installCallbackProfileFetch({ subject: 88776655 });
+
+        expect((await authCallback(callbackRequest('wrong-kakao-subject'))).status).toBe(307);
+        expect(routeMocks.upsert).not.toHaveBeenCalled();
     });
 
     it('does not stage or deliver Discord notifications for a non-Kakao provider', async () => {
@@ -412,7 +473,7 @@ describe('OAuth callback profile persistence', () => {
         expect(response.headers.get('location')).toBe(
             'http://localhost:3000/analyze?verified=true'
         );
-        expect(routeMocks.exchangeCodeForSession).toHaveBeenCalledWith('google-code');
+        expect(routeMocks.exchangeCodeForSession).toHaveBeenCalledWith(callbackCode('google-code'));
         expect(routeMocks.getCallbackUser).toHaveBeenCalledOnce();
         expect(routeMocks.fetch).not.toHaveBeenCalled();
         expect(routeMocks.from).not.toHaveBeenCalled();
