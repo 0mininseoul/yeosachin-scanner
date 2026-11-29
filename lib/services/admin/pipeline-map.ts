@@ -204,7 +204,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '작업 단위로 재시도합니다. 지정 Plus 파일럿은 수집 시작 거절과 앞선 수집의 종료·정산을 확인한 뒤 같은 주문으로 복구할 수 있습니다.',
+        failure: '작업 단위로 재시도합니다. 지정 Plus 파일럿은 실패 원인과 수집 종료·정산을 확인한 뒤 같은 주문에서 복구하고, 입력이 같은 성공 수집 결과를 재사용할 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {
