@@ -14,7 +14,7 @@ const claimSchema = z.array(z.object({
     target: z.string().regex(/^[a-z0-9._]{1,30}$/),
     send_before: z.string().datetime({ offset: true }),
 })).max(1);
-const senderAddress = /^[a-z0-9._+-]{1,64}@notify\.yeosachin\.com$/i;
+const senderAddress = /^[a-z0-9._+-]{1,64}@(?:notify\.yeosachin\.com|send\.ascentum\.co\.kr)$/i;
 const deadlineSchema = z.string().datetime({ offset: true });
 
 /** Caller already authenticated this order owner. The UI receives only a boolean. */
