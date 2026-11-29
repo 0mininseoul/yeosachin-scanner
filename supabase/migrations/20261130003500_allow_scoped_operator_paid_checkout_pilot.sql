@@ -68,6 +68,11 @@ BEGIN
         CREATE TRIGGER paid_operator_pilot_capacity_delete AFTER DELETE ON public.users
         FOR EACH ROW WHEN (OLD.account_class='production' AND OLD.traffic_class='operator' AND OLD.lifecycle='active')
         EXECUTE FUNCTION paid_standard_capacity.serialize_revocation();
+        CREATE TRIGGER paid_operator_pilot_order_revocation AFTER UPDATE OF operator_paid_checkout_pilot
+        ON public.earlybird_orders FOR EACH ROW WHEN (OLD.operator_paid_checkout_pilot
+            AND NOT NEW.operator_paid_checkout_pilot AND OLD.status='analysis_in_progress'
+            AND OLD.result_request_id IS NOT NULL)
+        EXECUTE FUNCTION paid_standard_capacity.serialize_revocation();
     END IF;
 END;
 $pilot$;
