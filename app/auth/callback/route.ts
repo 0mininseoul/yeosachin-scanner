@@ -54,7 +54,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 async function stageUnavailableKakaoSignupProfile(
     userId: string,
     signedUpAt: Date,
-    attribution: { label: string | null; origin: string | null },
+    attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
 ): Promise<void> {
     await stageKakaoSignupDiscordProfile(userId, {
         name: null,
@@ -62,6 +62,7 @@ async function stageUnavailableKakaoSignupProfile(
         gender: null,
         signedUpAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
+        cherrySignup: attribution.cherrySignup,
     });
 }
 
@@ -90,7 +91,7 @@ async function syncKakaoProfile(
     providerToken: string,
     kakaoIdentityIds: readonly string[],
     signedUpAt: Date,
-    attribution: { label: string | null; origin: string | null },
+    attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
 ): Promise<'PROVIDER_ERROR' | 'INTERNAL_ERROR' | 'ACCOUNT_RETIRED' | null> {
     const res = await fetch('https://kapi.kakao.com/v2/user/me', {
         headers: { Authorization: `Bearer ${providerToken}` },
@@ -162,6 +163,7 @@ async function syncKakaoProfile(
         gender: account.gender,
         signedUpAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
+        cherrySignup: attribution.cherrySignup,
     });
     return null;
 }
@@ -482,9 +484,12 @@ async function handleGET(
         // Some supported test/runtime cookie adapters expose only the Supabase
         // getAll/setAll surface; absence simply means no attribution label.
         const getAttributionCookie = (cookieStore as { get?: (name: string) => { value?: string } | undefined }).get;
-        const attribution = readKakaoSignupAttribution(
-            typeof getAttributionCookie === 'function' ? getAttributionCookie(KAKAO_ATTRIBUTION_COOKIE)?.value : undefined,
-        );
+        const attribution = {
+            ...readKakaoSignupAttribution(
+                typeof getAttributionCookie === 'function' ? getAttributionCookie(KAKAO_ATTRIBUTION_COOKIE)?.value : undefined,
+            ),
+            cherrySignup: isCherryPath(rawDestination),
+        };
         // Keep the signup-time acquisition label on the user for the operator
         // console. Only a fresh signup qualifies; later logins carry a newer
         // visit's cookie. The RPC fills the column only when it is still NULL.
@@ -550,7 +555,7 @@ async function handleGET(
         // asynchronously so Discord cannot delay or fail a completed login.
         scheduleKakaoSignupDiscordDelivery(authedUser.id);
         // Cherry keeps its own member list, so the analyzer's lists can leave Cherry-only accounts out.
-        if (isCherryPath(rawDestination)) {
+        if (attribution.cherrySignup) {
             const attributionCookie = typeof getAttributionCookie === 'function'
                 ? getAttributionCookie(CHERRY_ATTRIBUTION_COOKIE)?.value : undefined;
             after(() => noteCherryMember(authedUser, attributionCookie, { signedUpHere: true }));

@@ -5,6 +5,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DISCORD_TIMEOUT_MS = 10_000;
+const CHERRY_SIGNUP_DISCORD_THREAD_ID = '1576629037353279628';
 
 export interface KakaoSignupProfile {
     name: unknown;
@@ -13,6 +14,7 @@ export interface KakaoSignupProfile {
     signedUpAt: Date;
     attributionLabel?: string | null;
     attributionOrigin?: string | null;
+    cherrySignup?: boolean;
 }
 
 interface ClaimedOutboxItem {
@@ -25,6 +27,7 @@ interface ClaimedOutboxItem {
     attribution_label?: string | null;
     attribution_origin?: string | null;
     attempts: number;
+    cherry_signup: boolean;
 }
 
 interface DiscordConfig {
@@ -199,8 +202,9 @@ async function sendClaimedItem(
     const controller = new AbortController();
     try {
         timeout = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS);
+        const threadId = item.cherry_signup ? CHERRY_SIGNUP_DISCORD_THREAD_ID : config.threadId;
         const response = await fetcher(
-            `https://discord.com/api/v10/channels/${encodeURIComponent(config.threadId)}/messages`,
+            `https://discord.com/api/v10/channels/${encodeURIComponent(threadId)}/messages`,
             {
                 method: 'POST',
                 headers: {
@@ -241,7 +245,7 @@ export async function deliverKakaoSignupDiscordNotifications(options: {
     if (!config) return 0;
     let data: unknown;
     try {
-        const result = await supabaseAdmin.rpc('claim_kakao_signup_discord_outbox', {
+        const result = await supabaseAdmin.rpc('claim_kakao_signup_discord_outbox_v2', {
             p_user_id: options.userId ?? null,
             p_limit: Math.max(1, Math.min(options.limit ?? 1, 10)),
         });
@@ -277,7 +281,7 @@ export async function stageKakaoSignupDiscordProfile(
 ): Promise<void> {
     const payload = kakaoSignupProfileForOutbox(profile);
     try {
-        const { error } = await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile', {
+        const { error } = await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v2', {
             p_user_id: userId,
             p_masked_name: payload.masked_name,
             p_birthyear: payload.birthyear,
@@ -285,6 +289,7 @@ export async function stageKakaoSignupDiscordProfile(
             p_signed_up_at: payload.signed_up_at,
             p_attribution_label: payload.attribution_label,
             p_attribution_origin: payload.attribution_origin,
+            p_cherry_signup: profile.cherrySignup ?? false,
         });
         if (error) {
             operationalFailure('OUTBOX_PROFILE_STAGE_FAILED');

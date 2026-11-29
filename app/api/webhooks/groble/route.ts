@@ -4,7 +4,7 @@ import { after, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
 import { isJsonRequest } from '@/lib/services/earlybird/contracts';
-import { deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
+import { deliverCherryPaymentDiscordNotifications, deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import {
     advanceAdmittedEarlybirdFulfillment,
     earlybirdFulfillmentStore,
@@ -316,6 +316,14 @@ async function handlePOST(
                 disposition: `cherry_${cherryDisposition}`,
             },
         });
+        if (cherryDisposition === 'activated' || cherryDisposition === 'renewed') {
+            const deliver = () => deliverCherryPaymentDiscordNotifications({ limit: 10 }).then(() => undefined).catch(() => undefined);
+            try {
+                after(deliver);
+            } catch {
+                void deliver();
+            }
+        }
         return response(200, { received: true, disposition: cherryDisposition });
     }
 

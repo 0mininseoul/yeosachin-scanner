@@ -30,6 +30,10 @@ const corpOrigin = readFileSync(new URL(
     '../../../supabase/migrations/20260729130000_reject_corp_kakao_signup_attribution_origin.sql',
     import.meta.url,
 ), 'utf8');
+const cherryRouting = readFileSync(new URL(
+    '../../../supabase/migrations/20261130110000_route_cherry_signup_discord.sql',
+    import.meta.url,
+), 'utf8');
 const KAKAO_ID = '123e4567-e89b-42d3-a456-426614174000';
 let db: PGlite;
 
@@ -56,6 +60,7 @@ beforeAll(async () => {
     await db.exec(attributionOrigin);
     await db.exec(hardenedAttributionOrigin);
     await db.exec(corpOrigin);
+    await db.exec(cherryRouting);
 }, 30_000);
 
 afterAll(async () => db.close());
@@ -79,12 +84,33 @@ describe('Kakao signup Discord durable outbox', () => {
             "SELECT public.set_kakao_signup_discord_outbox_profile($1, NULL, NULL, NULL, clock_timestamp(), $2)",
             [KAKAO_ID, 'UTM: 카카오'],
         );
-        const afterStage = await db.query<{ id: string }>(
-            'SELECT id FROM public.claim_kakao_signup_discord_outbox($1, 1)', [KAKAO_ID],
+        const afterStage = await db.query<{ cherry_signup: boolean }>(
+            'SELECT cherry_signup FROM public.claim_kakao_signup_discord_outbox_v2($1, 1)', [KAKAO_ID],
         );
         await db.exec('RESET ROLE');
-        expect(afterStage.rows).toHaveLength(1);
+        expect(afterStage.rows).toEqual([{ cherry_signup: false }]);
     }, 30_000);
+
+    it('keeps the original Cherry destination on a subsequent staging attempt', async () => {
+        const userId = '923e4567-e89b-42d3-a456-426614174000';
+        await db.query(`INSERT INTO auth.users (id, raw_app_meta_data) VALUES ($1, '{"provider":"kakao"}')`, [userId]);
+        await db.exec('SET ROLE service_role');
+        try {
+            const stage = `SELECT public.set_kakao_signup_discord_outbox_profile_v2(
+                $1, NULL, NULL, NULL, clock_timestamp(), NULL, NULL, $2
+            ) AS staged`;
+            expect((await db.query(stage, [userId, true])).rows).toEqual([{ staged: true }]);
+            expect((await db.query(stage, [userId, false])).rows).toEqual([{ staged: false }]);
+            const legacy = await db.query('SELECT id FROM public.claim_kakao_signup_discord_outbox($1, 1)', [userId]);
+            expect(legacy.rows).toEqual([]);
+            const claimed = await db.query(
+                'SELECT cherry_signup FROM public.claim_kakao_signup_discord_outbox_v2($1, 1)', [userId],
+            );
+            expect(claimed.rows).toEqual([{ cherry_signup: true }]);
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+    });
 
     it('concurrent claims produce one sender and stale senders terminalize without another claim', async () => {
         await db.exec(`
@@ -124,7 +150,7 @@ describe('Kakao signup Discord durable outbox', () => {
         });
     }, 30_000);
 
-    it('recovers a callback profile-stage failure only after its grace period, then claims once', async () => {
+    it('expires an unclassified signup without sending it to either thread', async () => {
         const userId = '423e4567-e89b-42d3-a456-426614174000';
         await db.exec(`
             INSERT INTO auth.users (id, raw_app_meta_data) VALUES
@@ -143,7 +169,11 @@ describe('Kakao signup Discord durable outbox', () => {
         await db.exec('RESET ROLE');
 
         expect(recovered.rows[0]?.recover_unstaged_kakao_signup_discord_outbox).toBe(1);
-        expect(claimed.rows).toHaveLength(1);
+        expect(claimed.rows).toHaveLength(0);
+        const state = await db.query(
+            'SELECT status, failure_code FROM public.kakao_signup_discord_outbox WHERE user_id = $1', [userId],
+        );
+        expect(state.rows).toEqual([{ status: 'failed', failure_code: 'SIGNUP_SOURCE_UNAVAILABLE' }]);
     }, 30_000);
     });
 

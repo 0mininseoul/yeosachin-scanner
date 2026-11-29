@@ -179,9 +179,9 @@ function callbackCode(label: string): string {
     return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 
-function callbackRequest(label: string) {
+function callbackRequest(label: string, destination = '/analyze') {
     return new Request(
-        `http://localhost:3000/auth/callback?code=${callbackCode(label)}&next=%2Fanalyze`
+        `http://localhost:3000/auth/callback?code=${callbackCode(label)}&next=${encodeURIComponent(destination)}`
     );
 }
 
@@ -304,6 +304,21 @@ describe('OAuth callback profile persistence', () => {
         expect(routeMocks.stageKakaoSignupDiscordProfile).toHaveBeenCalledWith(USER_ID, expect.objectContaining({
             name: '  Account Name  ', birthyear: 1997, gender: '  female  ',
         }));
+    });
+
+    it.each([
+        ['/cherry/home', true],
+        ['/analyze', false],
+    ])('stages the signup product for callback destination %s', async (destination, cherrySignup) => {
+        installCallbackSession('kakao', 'provider-token');
+        installCallbackProfileFetch();
+
+        const response = await authCallback(callbackRequest('signup-product', destination));
+
+        expect(response.status).toBe(307);
+        expect(routeMocks.stageKakaoSignupDiscordProfile).toHaveBeenCalledWith(
+            USER_ID, expect.objectContaining({ cherrySignup }),
+        );
     });
 
     it('synchronizes only a matched Kakao flow and identity on a Google-primary account', async () => {
