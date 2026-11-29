@@ -176,23 +176,18 @@ describe('BliteResultScreen', () => {
         expect(container.textContent).toContain('28~64명');
         expect(container.textContent).not.toContain('28-64명');
         expect(container.textContent).not.toContain('28 – 64명');
-        expect(container.textContent).toContain('분석 후보 예상 범위');
+        expect(container.textContent).toContain('위장여사친 판독 후보 예상 인원');
         expect(container.textContent).toContain('전체 판독에서 후보별 관계 신호를 확인할 수 있어요.');
     });
 
-    it('states the range provenance without naming an evidence source the sheet may not have', () => {
-        // The old wording was `공개 피드와 계정 규모를 바탕으로 한 1차 범위예요`, which tells the
-        // reader the number came from public posts and account scale. The sheet renders from
-        // persona/signals/range alone, so that is a source claim it cannot keep for every DTO.
+    it('attributes the estimate to account counts without claiming it uses media', () => {
         for (const dto of [richDto(), mediaFreeDto()]) {
             render({ dto });
             const text = container.textContent ?? '';
 
-            expect(text).toContain('이번 판독에서 확인한 내용을 바탕으로 좁힌 1차 범위예요.');
+            expect(text).toContain('팔로워·팔로잉 규모를 바탕으로 추정했어요.');
             expect(text).not.toContain('공개 피드와 계정 규모');
-            // No static copy on the screen names a post, a feed, a follower count, or a picture
-            // as the evidence. (Signal claims are model output about the target, not the
-            // screen's own provenance statement, so they are excluded from this sweep.)
+            // Exclude the model's text so this only checks the screen's own claims.
             const staticCopy = text
                 .split(dto.persona.summary).join('')
                 .split(dto.persona.headline).join('');
@@ -200,7 +195,7 @@ describe('BliteResultScreen', () => {
                 (acc, signal) => acc.split(signal.claim).join('').split(signal.category).join(''),
                 staticCopy,
             );
-            for (const sourceWord of ['공개 피드', '게시물', '프로필 사진', '팔로워', '계정 규모']) {
+            for (const sourceWord of ['공개 피드', '게시물', '프로필 사진']) {
                 expect(withoutClaims).not.toContain(sourceWord);
             }
         }

@@ -185,7 +185,7 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
                 style={{ animationDelay: `${REVEAL_VERDICT_MS}ms` }}
             >
                 <Eyebrow>관계 판독 범위</Eyebrow>
-                <p className="label-ko mt-3.5">분석 후보 예상 범위</p>
+                <p className="label-ko mt-3.5">위장여사친 판독 후보 예상 인원</p>
                 <p className="sr-only">
                     {dto.candidateRange.min}~{dto.candidateRange.max}명
                 </p>
@@ -211,14 +211,8 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
                     <span className="mb-[3px] shrink-0 text-[14px] font-bold text-fg-dim">명</span>
                 </div>
 
-                {/* Source-agnostic on purpose. This line used to read
-                    `공개 피드와 계정 규모를 바탕으로 한 1차 범위예요`, which names public posts and
-                    account scale as the evidence. The screen itself is built to stand up without
-                    any media-backed field, so naming one would be a claim the sheet cannot keep
-                    for every DTO it renders. It now points at what is demonstrably above it —
-                    the signals in the ledger — which is true of every valid `PrecheckoutBliteV1`. */}
                 <p className="mt-4 text-[12px] leading-relaxed text-fg-mute">
-                    이번 판독에서 확인한 내용을 바탕으로 좁힌 1차 범위예요. 전체 판독에서 후보별 관계 신호를 확인할 수 있어요.
+                    팔로워·팔로잉 규모를 바탕으로 추정했어요. 전체 판독에서 후보별 관계 신호를 확인할 수 있어요.
                 </p>
                 <PrimaryButton size="lg" onClick={onContinue} className="mt-5">
                     상세 분석 보기
