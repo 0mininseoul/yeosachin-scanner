@@ -9,7 +9,10 @@ const TOKEN = '10000000-0000-4000-8000-000000000004';
 const PREFLIGHT = '10000000-0000-4000-8000-000000000005';
 const REFERENCE = 'ord.' + 'a'.repeat(32);
 
-it.each(['external', 'operator'] as const)('keeps the first signed %s checkout recipient through sending', async (trafficClass) => {
+it.each([
+    ['external', 10900], ['external', 0],
+    ['operator', 10900], ['operator', 0],
+] as const)('keeps the first signed %s checkout recipient through sending at %i won', async (trafficClass, paidAmount) => {
     const db = new PGlite();
     try {
         await db.exec(`
@@ -29,6 +32,16 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
                 event_id text PRIMARY KEY, idempotency_key text, payment_id text, order_id uuid,
                 event_type text, disposition text, amount_krw integer, product_id text
             );
+            CREATE TABLE public.earlybird_payment_discord_outbox(order_id uuid PRIMARY KEY);
+            CREATE FUNCTION public.enqueue_earlybird_payment_discord_outbox() RETURNS trigger LANGUAGE plpgsql AS $fn$
+            BEGIN
+                IF NEW.status = 'paid' AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'paid') THEN
+                    INSERT INTO public.earlybird_payment_discord_outbox VALUES (NEW.id) ON CONFLICT DO NOTHING;
+                END IF;
+                RETURN NEW;
+            END; $fn$;
+            CREATE TRIGGER automatic_payment_discord AFTER INSERT OR UPDATE OF status ON public.earlybird_orders
+                FOR EACH ROW EXECUTE FUNCTION public.enqueue_earlybird_payment_discord_outbox();
             CREATE TABLE public.analysis_requests(
                 id uuid PRIMARY KEY, user_id uuid, pipeline_version text, published boolean,
                 status text, target_instagram_id text, completed_at timestamptz
@@ -74,22 +87,25 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
         await db.exec(emailBody);
         await db.exec(readFileSync('supabase/migrations/20261130003500_allow_scoped_operator_paid_checkout_pilot.sql', 'utf8'));
         await db.exec(readFileSync('supabase/migrations/20261130004000_require_exact_operator_pilot_price.sql', 'utf8'));
+        await db.exec(readFileSync('supabase/migrations/20261130010500_fulfill_confirmed_groble_coupon_orders.sql', 'utf8'));
         await db.exec(`
             INSERT INTO auth.users VALUES ('${OWNER}','login@example.test',NULL,now());
             INSERT INTO public.users VALUES ('${OWNER}','login@example.test','production','${trafficClass}','active');
-            INSERT INTO public.earlybird_orders VALUES ('${ORDER}','${OWNER}','paid','fixture-payment',now(),now(),10900,10900,
+            INSERT INTO public.earlybird_orders VALUES ('${ORDER}','${OWNER}','paid','fixture-payment',now(),now(),${paidAmount},10900,
                 'fixture-plus','fixture-plus','${REFERENCE}','${REQUEST}','sample_target','${PREFLIGHT}','plus','earlybird-auto-email-v4',false);
             INSERT INTO public.analysis_requests VALUES ('${REQUEST}','${OWNER}','v2',false,'completed','sample_target',now());
             INSERT INTO public.earlybird_fulfillments VALUES ('${ORDER}','${REQUEST}','completed',now());
             INSERT INTO public.analysis_v2_result_summaries VALUES ('${REQUEST}','sample_target');
         `);
-        const capture = (sealed: string, amount = 10900) => db.query(`SELECT disposition FROM public.finalize_paid_analysis_with_result_email_v1(
+        const capture = (sealed: string, amount: number = paidAmount) => db.query(`SELECT disposition FROM public.finalize_paid_analysis_with_result_email_v1(
             'event','delivery','payment.completed',now(),'fixture-payment','checkout@example.test',NULL,NULL,NULL,
             'fixture-plus',$3,now(),$1,$2)`, [REFERENCE, sealed, amount]);
         const available = (user: string) => db.query('SELECT public.paid_result_email_available($1,$2) AS ok', [ORDER, user]);
         const claim = () => db.query('SELECT recipient, target FROM public.claim_paid_result_email($1)', [TOKEN]);
         const sendDeadline = () => db.query('SELECT public.paid_result_email_send_deadline_v1($1,$2) AS deadline', [ORDER, TOKEN]);
         const firstSealed = 'c'.repeat(260);
+        expect((await db.query('SELECT count(*)::int AS count FROM public.earlybird_payment_discord_outbox')).rows)
+            .toEqual([{ count: paidAmount > 0 ? 1 : 0 }]);
         expect((await available(OWNER)).rows).toEqual([{ ok: false }]);
         if (trafficClass === 'operator') {
             await db.query(`UPDATE public.paid_result_email_rollout
@@ -99,8 +115,8 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
             await db.query(`UPDATE public.paid_result_email_rollout
                 SET operator_pilot_checkout_sha256=encode(sha256(convert_to($1,'UTF8')),'hex')`, [`${OWNER}:${PREFLIGHT}`]);
             await db.exec("UPDATE public.earlybird_orders SET actual_amount_krw=10000");
-            await expect(capture(firstSealed, 10000)).rejects.toThrow('operator_paid_checkout_pilot_exact_price');
-            await db.exec("UPDATE public.earlybird_orders SET actual_amount_krw=10900");
+            await expect(capture(firstSealed, 10000)).rejects.toThrow('operator_paid_checkout_pilot_price');
+            await db.query('UPDATE public.earlybird_orders SET actual_amount_krw=$1', [paidAmount]);
         }
         expect((await capture(firstSealed)).rows).toEqual([{ disposition: 'accepted' }]);
         if (trafficClass === 'operator') {
