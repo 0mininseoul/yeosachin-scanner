@@ -398,7 +398,9 @@ async function finishAdmittedResolvers(
 ): Promise<void> {
     const pending = handles.filter(handle => handle.peek().status === 'pending');
     if (!pending.length) return;
-    const remaining = deadline - performance.now() - ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS;
+    // Plus needs time for a fenced cutoff and then the required batch commit.
+    const cutoffMargin = startedOnly ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
+    const remaining = deadline - performance.now() - ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS - cutoffMargin;
     if (remaining <= 0) {
         await drainResolverCleanup(pending.map(handle => settleOptionalGenderResolution(handle, 'resolver_handler_deadline')));
         return;
@@ -2316,8 +2318,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             };
             // The first error returned by bounded workers can hide a later sibling fence failure.
             // On observing any other failure, fence all current handles before waiting for siblings.
-            const stopOnOtherError = graceMs === 50_000 || admittedResolver ? (error: unknown) => {
-                const continuation = admittedResolver && resolverContinuationReason(error);
+            const stopOnOtherError = graceMs === 50_000 || admittedResolver || drainStartedPlusResolver ? (error: unknown) => {
+                const continuation = drainStartedPlusResolver ? 'resolver_required_error'
+                    : admittedResolver && resolverContinuationReason(error);
                 if (continuation) {
                     if (!deferringAdmitted) {
                         deferringAdmitted = true;

@@ -853,9 +853,10 @@ export function createDurableAnalysisV2AiStageRuntime(
                         controller.abort(reason);
                         const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedPlusResolver;
                         try {
+                            const commitMargin = fence.drainStartedPlusResolver ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
                             const maxWaitMs = waitForFencedCutoff
                                 ? Math.min(ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS, Math.max(0,
-                                    (fence.handlerDeadlineAtMs ?? Infinity) - performance.now()))
+                                    (fence.handlerDeadlineAtMs ?? Infinity) - performance.now() - commitMargin))
                                 : GENDER_RESOLUTION_CUTOFF_BOOKKEEPING_WAIT_MS;
                             await waitForCutoffBookkeeping(() => audit.cutoff?.(), maxWaitMs);
                         } catch (error) {
