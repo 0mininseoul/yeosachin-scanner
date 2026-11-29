@@ -549,6 +549,16 @@ describe('Apify interaction adapter', () => {
         );
     });
 
+    it('retains the identity of comments with an empty text body', async () => {
+        const post = 'https://www.instagram.com/p/PostA/';
+        const row = { ...comment('1', post), text: '' };
+        const { client } = mockClient([row]);
+        await expect(makeApifyInteractionAdapter({ client, env: BASE_ENV })
+            .getPostComments([post], 1)).resolves.toMatchObject([
+            { id: row.id, ownerUsername: row.ownerUsername, postUrl: post, text: '' },
+        ]);
+    });
+
     it('rejects comment error rows, nested replies, schema drift, and wrong post attribution', async () => {
         const post = 'https://www.instagram.com/p/PostA/';
         const cases: Array<[Record<string, unknown>, string]> = [

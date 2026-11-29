@@ -119,7 +119,8 @@ const commentCoreSchema = z.strictObject({
     commentUrl: z.string().url().nullable().optional(),
     parentCommentUrl: z.string().url().nullable().optional(),
     id: z.string().trim().min(1),
-    text: z.string().min(1),
+    // A comment can have a valid author and post without a text body.
+    text: z.string(),
     ownerUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
     ownerProfilePicUrl: z.string().url().nullable().optional(),
     timestamp: z.string().datetime({ offset: true }),
