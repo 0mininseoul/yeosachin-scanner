@@ -103,6 +103,7 @@ export interface AnalysisV2AiJobFence {
     /** Internal terminal safe-fallback fence; production callers must not set it. */
     schedulerTerminalUnavailable?: boolean;
     admittedStandardResolver?: true;
+    drainStartedPlusResolver?: true;
     /** The exact candidate's feature checkpoint was reused without a new reservation. */
     cachedFeatureForResolver?: true;
     /**
@@ -850,14 +851,15 @@ export function createDurableAnalysisV2AiStageRuntime(
                         if (state.status !== 'pending') return;
                         state = { status: 'cutoff' };
                         controller.abort(reason);
+                        const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedPlusResolver;
                         try {
-                            const maxWaitMs = fence.admittedStandardResolver
+                            const maxWaitMs = waitForFencedCutoff
                                 ? Math.min(ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS, Math.max(0,
                                     (fence.handlerDeadlineAtMs ?? Infinity) - performance.now()))
                                 : GENDER_RESOLUTION_CUTOFF_BOOKKEEPING_WAIT_MS;
                             await waitForCutoffBookkeeping(() => audit.cutoff?.(), maxWaitMs);
                         } catch (error) {
-                            if (fence.admittedStandardResolver && error instanceof AnalysisV2GenderResolutionCutoffPersistenceError) {
+                            if (waitForFencedCutoff && error instanceof AnalysisV2GenderResolutionCutoffPersistenceError) {
                                 // The write may still commit. Only a fenced recovery can decide the outcome.
                                 state = { status: 'recovery_pending' };
                                 return;

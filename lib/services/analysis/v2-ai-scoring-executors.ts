@@ -388,13 +388,13 @@ function resolverContinuationReason(error: unknown): ResolverCutoffReason | unde
     if (error.reason === 'ANALYSIS_V2_AI_DEADLINE_TOO_SHORT') return 'resolver_deadline_continuation';
 }
 
-/** The delivery still owns its claim until it returns. During a continuation, only
- * the already reserved attempts from this delivery may finish; on the normal path
- * queued candidates may also finish their first attempt. Never issue a new retry. */
+/** Wait under the current claim. A continuation or a Plus batch drains only
+ * attempts already in setup or reserved. Do not issue a new retry. */
 async function finishAdmittedResolvers(
     handles: readonly AnalysisV2GenderResolutionHandle[],
     deadline: number,
     continuation?: ResolverCutoffReason,
+    startedOnly = false,
 ): Promise<void> {
     const pending = handles.filter(handle => handle.peek().status === 'pending');
     if (!pending.length) return;
@@ -404,7 +404,9 @@ async function finishAdmittedResolvers(
         return;
     }
     const completions = pending.map(handle => {
-        if (continuation && !handle.holdActiveAttempt?.(true)) return settleOptionalGenderResolution(handle, continuation);
+        if ((continuation || startedOnly) && !handle.holdActiveAttempt?.(true)) {
+            return settleOptionalGenderResolution(handle, continuation ?? 'resolver_batch_barrier');
+        }
         handle.finishCurrentOrFirstAttempt?.();
         return handle.completion;
     });
@@ -2296,7 +2298,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if (admittedResolver && !Number.isFinite(context.handlerDeadlineAtMs)) {
                 throw new Error('ANALYSIS_V2_AI_HANDLER_DEADLINE_INVALID');
             }
-            const resolverFence = admittedResolver ? { ...aiFence, admittedStandardResolver: true as const } : aiFence;
+            const drainStartedPlusResolver = context.state.planId === 'plus'
+                && aiFence.schedulerCapability === 'scheduler-v1' && Number.isFinite(context.handlerDeadlineAtMs);
+            const resolverFence = admittedResolver ? { ...aiFence, admittedStandardResolver: true as const }
+                : drainStartedPlusResolver ? { ...aiFence, drainStartedPlusResolver: true as const } : aiFence;
             const startedResolverHandles: AnalysisV2GenderResolutionHandle[] = [];
             let requiredFallbackOrFailure = false;
             const graceMs = context.state.planId === 'standard' ? localStandardResolverGraceMs() : 0;
@@ -2763,6 +2768,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             };
                         }
                         stopOnOtherError?.(error);
+                        if (drainStartedPlusResolver) throw error;
                         try {
                             const state = await settleOptionalGenderResolution(
                                 resolverHandle, admittedResolver ? 'resolver_required_error' : undefined,
@@ -3010,6 +3016,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 if (earlyCleanup) await earlyCleanup;
                 if (admittedResolver && !blockedCapacityTrial) {
                     await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!);
+                } else if (drainStartedPlusResolver) {
+                    await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, undefined, true);
                 } else if (graceMs && !requiredFallbackOrFailure && !blockedCapacityTrial && startedResolverHandles.length) {
                     await waitForLocalResolverTrial(startedResolverHandles, context.handlerDeadlineAtMs, graceMs);
                 }
@@ -3019,6 +3027,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 try {
                     if (continuation && !blockedCapacityTrial) {
                         await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, continuation);
+                    } else if (drainStartedPlusResolver) {
+                        await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, 'resolver_required_error', true);
                     } else if (graceMs === 50_000 && error instanceof AnalysisV2ConfirmedCapacityContinuation
                         && !requiredFallbackOrFailure && !blockedCapacityTrial) {
                         await waitForLocalResolverTrial(startedResolverHandles, context.handlerDeadlineAtMs, graceMs);
