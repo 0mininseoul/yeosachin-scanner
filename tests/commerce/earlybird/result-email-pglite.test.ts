@@ -6,9 +6,10 @@ const OWNER = '10000000-0000-4000-8000-000000000001';
 const ORDER = '10000000-0000-4000-8000-000000000002';
 const REQUEST = '10000000-0000-4000-8000-000000000003';
 const TOKEN = '10000000-0000-4000-8000-000000000004';
+const PREFLIGHT = '10000000-0000-4000-8000-000000000005';
 const REFERENCE = 'ord.' + 'a'.repeat(32);
 
-it('keeps the first signed checkout recipient through result publication and deletes it after sending', async () => {
+it.each(['external', 'operator'] as const)('keeps the first signed %s checkout recipient through sending', async (trafficClass) => {
     const db = new PGlite();
     try {
         await db.exec(`
@@ -21,7 +22,8 @@ it('keeps the first signed checkout recipient through result publication and del
                 id uuid PRIMARY KEY, user_id uuid, status text, payment_id text, paid_at timestamptz,
                 seller_reference_confirmed_at timestamptz, actual_amount_krw integer, expected_amount_krw integer,
                 actual_groble_product_id text, expected_groble_product_id text, groble_seller_reference text,
-                result_request_id uuid, target_instagram_id text
+                result_request_id uuid, target_instagram_id text, preflight_id uuid,
+                plan_id text, disclosure_version text
             );
             CREATE TABLE public.earlybird_webhook_events(
                 event_id text PRIMARY KEY, idempotency_key text, payment_id text, order_id uuid,
@@ -52,15 +54,30 @@ it('keeps the first signed checkout recipient through result publication and del
         `);
         for (const name of [
             '20261126100001_add_paid_result_email_outbox.sql',
+            '20261126100002_handoff_ready_signed_paid_fulfillment.sql',
+            '20261126100003_complete_published_capacity_order.sql',
             '20261128104500_use_checkout_address_for_paid_result_email.sql',
         ]) {
             await db.exec(readFileSync(`supabase/migrations/${name}`, 'utf8'));
         }
+        // This fixture installs the email-specific part of the v4 rollout.
+        const v4Rollout = readFileSync('supabase/migrations/20261129162000_enable_automatic_paid_checkout_disclosure.sql', 'utf8');
+        const emailPatches = [...v4Rollout.matchAll(/'public\.finalize_paid_analysis_with_result_email_v1\([^']+\)',\s*\$old\$([^]*?)\$old\$,\s*\$new\$([^]*?)\$new\$/g)];
+        expect(emailPatches).toHaveLength(2);
+        const emailRoutine = await db.query<{ body: string }>(`SELECT pg_get_functiondef(
+            'public.finalize_paid_analysis_with_result_email_v1(text,text,text,timestamptz,text,text,text,text,text,text,integer,timestamptz,text,text)'::regprocedure) AS body`);
+        let emailBody = emailRoutine.rows[0].body;
+        for (const [, before, after] of emailPatches) {
+            expect(emailBody).toContain(before);
+            emailBody = emailBody.replace(before, after);
+        }
+        await db.exec(emailBody);
+        await db.exec(readFileSync('supabase/migrations/20261130003500_allow_scoped_operator_paid_checkout_pilot.sql', 'utf8'));
         await db.exec(`
             INSERT INTO auth.users VALUES ('${OWNER}','login@example.test',NULL,now());
-            INSERT INTO public.users VALUES ('${OWNER}','login@example.test','production','external','active');
+            INSERT INTO public.users VALUES ('${OWNER}','login@example.test','production','${trafficClass}','active');
             INSERT INTO public.earlybird_orders VALUES ('${ORDER}','${OWNER}','paid','fixture-payment',now(),now(),10900,10900,
-                'fixture-plus','fixture-plus','${REFERENCE}','${REQUEST}','sample_target');
+                'fixture-plus','fixture-plus','${REFERENCE}','${REQUEST}','sample_target','${PREFLIGHT}','plus','earlybird-auto-email-v4',false);
             INSERT INTO public.analysis_requests VALUES ('${REQUEST}','${OWNER}','v2',false,'completed','sample_target',now());
             INSERT INTO public.earlybird_fulfillments VALUES ('${ORDER}','${REQUEST}','completed',now());
             INSERT INTO public.analysis_v2_result_summaries VALUES ('${REQUEST}','sample_target');
@@ -73,7 +90,20 @@ it('keeps the first signed checkout recipient through result publication and del
         const sendDeadline = () => db.query('SELECT public.paid_result_email_send_deadline_v1($1,$2) AS deadline', [ORDER, TOKEN]);
         const firstSealed = 'c'.repeat(260);
         expect((await available(OWNER)).rows).toEqual([{ ok: false }]);
+        if (trafficClass === 'operator') {
+            await db.query(`UPDATE public.paid_result_email_rollout
+                SET operator_pilot_checkout_sha256=encode(sha256(convert_to($1,'UTF8')),'hex')`, [`${OWNER}:${TOKEN}`]);
+            await expect(capture(firstSealed)).rejects.toThrow('PAID_RESULT_EMAIL_CAPTURE_UNAVAILABLE');
+            expect((await available(OWNER)).rows).toEqual([{ ok: false }]);
+            await db.query(`UPDATE public.paid_result_email_rollout
+                SET operator_pilot_checkout_sha256=encode(sha256(convert_to($1,'UTF8')),'hex')`, [`${OWNER}:${PREFLIGHT}`]);
+        }
         expect((await capture(firstSealed)).rows).toEqual([{ disposition: 'accepted' }]);
+        if (trafficClass === 'operator') {
+            expect((await db.query('SELECT operator_pilot_checkout_sha256 IS NULL AS consumed FROM public.paid_result_email_rollout')).rows)
+                .toEqual([{ consumed: true }]);
+            await db.query('UPDATE public.earlybird_orders SET preflight_id=$1', [TOKEN]);
+        }
         expect((await capture('d'.repeat(60))).rows).toEqual([{ disposition: 'duplicate_event' }]);
         expect((await available(OWNER)).rows).toEqual([{ ok: true }]);
         expect((await available(TOKEN)).rows).toEqual([{ ok: false }]);
