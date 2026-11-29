@@ -180,6 +180,7 @@ const PAYMENT: Record<string, NodeSpec> = {
         col: 0, row: 0, kind: 'infra', title: '실행 승인', subtitle: '크레딧 예약 · Cloud Tasks',
         does: [
             '결제된 주문에 Apify 자격을 연결합니다. Basic·Standard·Plus는 같은 분석 자리 한도를 쓰며 빈자리가 나면 결제 순서대로 시작합니다.',
+            '자리 대기 중에는 구매자에게 순번과 예상 대기 시간을 표시합니다. 분석이 시작되면 구매 내역에서 진행 화면으로 이어집니다.',
             '사전 확인이 끝나면 자리를 배정받은 주문에 분석 요청을 만들고 첫 작업을 Cloud Tasks에 등록합니다.',
         ],
         services: 'Cloud Tasks · Apify 크레딧 풀',

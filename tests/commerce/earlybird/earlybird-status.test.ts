@@ -534,6 +534,44 @@ describe('earlybird mounted payment return recovery', () => {
         expect(routerMock.replace).toHaveBeenCalledOnce();
     });
 
+    it('updates the shared queue estimate and opens the started order on browser restore', async () => {
+        const requestId = '123e4567-e89b-42d3-a456-426614174000';
+        const waiting = automaticPendingOrder({
+            systemStatus: 'paid',
+            capacityWaitStatus: 'waiting',
+            capacityQueuePosition: 2,
+            capacityPeopleAhead: 2,
+        });
+        const firstInQueue = { ...waiting, capacityQueuePosition: 1, capacityPeopleAhead: 1 };
+        const started = automaticPendingOrder({
+            systemStatus: 'analysis_in_progress',
+            progressUrl: `/progress/${requestId}`,
+        });
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(Response.json({ order: firstInQueue }))
+            .mockResolvedValueOnce(Response.json({ order: started }));
+
+        render(waiting);
+        expect(container.textContent).toContain('현재 대기 순번 2번');
+        expect(container.textContent).toContain('예상 대기 시간 약 60분');
+        expect(container.textContent).toContain('화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.');
+        await act(async () => { await Promise.resolve(); });
+        expect(container.textContent).toContain('현재 대기 순번 1번');
+        expect(container.textContent).toContain('예상 대기 시간 약 30분');
+
+        await act(async () => {
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1]?.[0]).toBe(
+            `/api/earlybird/orders/latest?plan=standard&orderId=${waiting.orderId}`
+        );
+        expect(routerMock.replace).toHaveBeenCalledExactlyOnceWith(`/progress/${requestId}`);
+        expect(container.textContent).not.toContain('현재 대기 순번');
+    });
+
     it('waits for the bounded analytics flush before navigating to a request-scoped progress URL', async () => {
         const requestId = '123e4567-e89b-42d3-a456-426614174000';
         analyticsMocks.flushAnalytics.mockImplementation(

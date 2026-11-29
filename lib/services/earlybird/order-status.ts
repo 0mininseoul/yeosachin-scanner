@@ -104,10 +104,14 @@ const capacitySchema = z.object({
     waiting: z.boolean(),
     startedAt: z.string().datetime({ offset: true }).nullable(),
     expectedMaxMinutes: z.number().int().positive().nullable(),
+    queuePosition: z.number().int().positive().nullish(),
+    peopleAhead: z.number().int().nonnegative().nullish(),
 });
 
 export interface EarlybirdOrderStatusDto {
     capacityWaitStatus?: 'waiting';
+    capacityQueuePosition?: number;
+    capacityPeopleAhead?: number;
     analysisStartedAt?: string;
     expectedAnalysisMaxMinutes?: number;
     resultEmailNotificationAvailable?: true;
@@ -322,6 +326,10 @@ export async function loadLatestEarlybirdOrder(
 
     return Object.freeze({
         ...(waiting ? { capacityWaitStatus: 'waiting' as const } : {}),
+        ...(waiting && capacity?.queuePosition != null && capacity.peopleAhead != null ? {
+            capacityQueuePosition: capacity.queuePosition,
+            capacityPeopleAhead: capacity.peopleAhead,
+        } : {}),
         ...(capacity?.startedAt ? { analysisStartedAt: capacity.startedAt } : {}),
         ...(capacity?.startedAt && capacity.expectedMaxMinutes
             ? { expectedAnalysisMaxMinutes: capacity.expectedMaxMinutes } : {}),

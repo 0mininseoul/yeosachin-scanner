@@ -55,6 +55,12 @@ function isOwnerStatusSnapshot(value: unknown): value is EarlybirdOrderStatusDto
         && (order.capacityWaitStatus === undefined || (order.capacityWaitStatus === 'waiting'
             && order.systemStatus === 'paid' && order.deliveryMode === 'automatic' && !order.requiresSupport
             && order.progressUrl === null && order.resultUrl === null))
+        && ((order.capacityQueuePosition === undefined && order.capacityPeopleAhead === undefined)
+            || (order.capacityWaitStatus === 'waiting'
+                && typeof order.capacityQueuePosition === 'number'
+                && Number.isSafeInteger(order.capacityQueuePosition) && order.capacityQueuePosition > 0
+                && typeof order.capacityPeopleAhead === 'number'
+                && Number.isSafeInteger(order.capacityPeopleAhead) && order.capacityPeopleAhead >= 0))
         && (order.progressUrl === null || typeof order.progressUrl === 'string')
         && (order.resultUrl === null || typeof order.resultUrl === 'string');
 }
