@@ -5,6 +5,7 @@ import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, type PaidStand
 import type { AiSchedulerCapability } from '@/lib/services/ai/scheduler-policy';
 import { AI_GEMINI_SDK_TIMEOUT_MS } from '@/lib/services/ai/stage-policy';
 import { AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
+import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 
 export const ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS = 15_000;
 
@@ -406,6 +407,7 @@ export async function runAnalysisV2FairAiScheduler<T>(
     let cursor = 0;
     const active = new Set<Promise<void>>();
     let fatalError: unknown;
+    let paidCapacityNotBeforeAtMs = Number.POSITIVE_INFINITY;
     let onlyRequiredCapacity = localStandardResolverGraceMs() === 50_000;
     const fail = (error: unknown, requiredCapacity = false) => {
         if (!requiredCapacity) onlyRequiredCapacity = false;
@@ -519,6 +521,12 @@ export async function runAnalysisV2FairAiScheduler<T>(
                             });
                             // Keep this typed rollback until the parent has drained its paid siblings.
                             // The durable operation already has the five-second capacity not-before.
+                            if (!onlyRequiredCapacity && paidSlots && error instanceof AnalysisV2AiCapacityPendingError) {
+                                // The defer RPC proved there is no unresolved attempt. Finish other
+                                // admissible work before the batch yields its unchanged capacity retry.
+                                paidCapacityNotBeforeAtMs = Math.min(paidCapacityNotBeforeAtMs, notBeforeAtMs);
+                                return;
+                            }
                             if (error instanceof VertexAiBudgetCapacityPendingError) fail(error);
                             else fail(new AnalysisV2SchedulerAdmissionDeferredError(reason, notBeforeAtMs), requiredOperationCapacity);
                         } catch (deferralError) {
@@ -573,6 +581,10 @@ export async function runAnalysisV2FairAiScheduler<T>(
         }
     } finally {
         arbiterWaiters.forEach(waiter => arbiter.cancel(waiter));
+    }
+
+    if (Number.isFinite(paidCapacityNotBeforeAtMs)) {
+        throw new AnalysisV2SchedulerAdmissionDeferredError('ANALYSIS_V2_AI_CAPACITY_PENDING', paidCapacityNotBeforeAtMs);
     }
 
     const completed = input.tasks
