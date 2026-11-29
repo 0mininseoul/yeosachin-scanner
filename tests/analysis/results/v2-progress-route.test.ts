@@ -5,6 +5,9 @@ const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
     getUser: vi.fn(),
     loadForOwner: vi.fn(),
+    loadQueuedRequest: vi.fn(),
+    queuedRequestEquals: vi.fn(),
+    queuedRequestStatus: vi.fn(),
     loadDagState: vi.fn(),
     demoFindForOwner: vi.fn(),
     loadFixture: vi.fn(),
@@ -13,6 +16,11 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
+vi.mock('@/lib/supabase/admin', () => ({
+    supabaseAdmin: {
+        from: () => ({ select: () => ({ eq: mocks.queuedRequestEquals }) }),
+    },
+}));
 vi.mock('@/lib/services/analysis/v2-progress-store', () => ({
     analysisV2ProgressStore: { loadForOwner: mocks.loadForOwner },
 }));
@@ -145,6 +153,9 @@ describe('analysis V2 owner progress route', () => {
         vi.clearAllMocks();
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
+        mocks.loadQueuedRequest.mockResolvedValue({ data: null, error: null });
+        mocks.queuedRequestEquals.mockReturnValue({ eq: mocks.queuedRequestEquals, in: mocks.queuedRequestStatus });
+        mocks.queuedRequestStatus.mockReturnValue({ maybeSingle: mocks.loadQueuedRequest });
         mocks.loadForOwner.mockResolvedValue({
             snapshot: snapshot(),
             events: [{
@@ -463,6 +474,22 @@ describe('analysis V2 owner progress route', () => {
         );
         expect(response.status).toBe(404);
         expect(mocks.loadDagState).not.toHaveBeenCalled();
+    });
+
+    it('shows queued progress to the owner before the first worker snapshot', async () => {
+        mocks.loadForOwner.mockResolvedValue(null);
+        mocks.loadQueuedRequest.mockResolvedValue({ data: { id: requestId }, error: null });
+        const response = await GET(new Request(`https://example.com/api/analysis/progress/${requestId}`), context());
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toContain('no-store');
+        expect(await response.json()).toMatchObject({
+            snapshot: { requestId, revision: 0, status: 'queued', progressBp: 0 },
+            events: [],
+        });
+        expect(mocks.queuedRequestEquals).toHaveBeenCalledWith('id', requestId);
+        expect(mocks.queuedRequestEquals).toHaveBeenCalledWith('user_id', userId);
+        expect(mocks.queuedRequestEquals).toHaveBeenCalledWith('pipeline_version', 'v2');
+        expect(mocks.queuedRequestStatus).toHaveBeenCalledWith('status', ['pending', 'processing']);
     });
 
     it('serves a failed owner snapshot with retained track and aggregate progress', async () => {

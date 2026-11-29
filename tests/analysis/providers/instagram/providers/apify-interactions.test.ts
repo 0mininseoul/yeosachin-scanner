@@ -365,7 +365,7 @@ describe('Apify interaction adapter', () => {
     });
 
     it.each([
-        { env: BASE_ENV, build: '0.0.588' },
+        { env: BASE_ENV, build: '0.0.699' },
         { env: { ...BASE_ENV, APIFY_COMMENTS_BUILD: '0.0.682' }, build: '0.0.682' },
     ])('batches official comments, disables replies, and caps the charge on $build', async ({ env, build }) => {
         const postA = 'https://www.instagram.com/p/PostA/';

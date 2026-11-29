@@ -2,6 +2,7 @@ import type { User } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isDevLiveAnalysisRequest, withDevLiveRead } from '@/lib/services/dev-ui/live-analysis';
 import { shouldHandleDevUiRequest } from '@/lib/services/dev-ui/routes';
 import {
@@ -26,6 +27,8 @@ const sequenceSchema = z.string().regex(/^\d{1,16}$/).transform(Number)
 const limitSchema = z.string().regex(/^\d{1,3}$/).transform(Number)
     .pipe(z.number().int().min(1).max(200));
 const reviewStampSchema = z.union([z.literal('-1').transform(() => -1), sequenceSchema]);
+const pendingTrack = { state: 'pending', stageCode: 'PENDING', done: 0, total: 0, progressBp: 0 } as const;
+const pendingTracks = { relationshipAi: pendingTrack, interactions: pendingTrack, finalization: pendingTrack };
 
 const PRIVATE_NO_STORE_HEADERS = {
     'Cache-Control': 'private, no-store, max-age=0',
@@ -130,7 +133,36 @@ async function handleGET(
             includeCandidateMedia: true,
         });
         if (!progress) {
-            return json({ error: 'Analysis progress not found.' }, 404);
+            // A paid order can navigate here as soon as its request exists.
+            // The worker creates the first progress snapshot after dispatch.
+            const { data: queued, error: lookupError } = await supabaseAdmin
+                .from('analysis_requests')
+                .select('id')
+                .eq('id', requestId.data)
+                .eq('user_id', user.id)
+                .eq('pipeline_version', 'v2')
+                .eq('background_processing', true)
+                .in('status', ['pending', 'processing'])
+                .maybeSingle();
+            if (lookupError) throw lookupError;
+            if (!queued) return json({ error: 'Analysis progress not found.' }, 404);
+            return json(progressReadV1Schema.parse({
+                schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
+                snapshot: {
+                    schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
+                    requestId: requestId.data,
+                    revision: 0,
+                    status: 'queued',
+                    progressBp: 0,
+                    backgroundProcessing: true,
+                    tracks: pendingTracks,
+                    activeProfile: null,
+                    candidateMedia: [],
+                    etaRange: null,
+                    lastEventSeq: 0,
+                },
+                events: [],
+            }), 200);
         }
 
         const publicationAuthorized = progress.snapshot.status !== 'completed'
@@ -143,29 +175,7 @@ async function handleGET(
                     status: 'queued' as const,
                     progressBp: 0,
                     backgroundProcessing: true,
-                    tracks: {
-                        relationshipAi: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                        interactions: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                        finalization: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                    },
+                    tracks: pendingTracks,
                     activeProfile: null,
                     candidateMedia: [],
                     etaRange: null,
