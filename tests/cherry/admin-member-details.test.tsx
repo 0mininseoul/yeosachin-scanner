@@ -13,8 +13,8 @@ it('expands only the selected Cherry member and shows subscription details when 
         json: async () => ({
             count: 2, hasNext: false,
             rows: [
-                { ...member, userId: 'first', email: 'first@example.test', subscription: { status: 'active', target_username: 'example', price_krw: 9900 } },
-                { ...member, userId: 'second', email: 'second@example.test', subscription: null },
+                { ...member, userId: 'first', gender: 'female', birthyear: '1997', email: 'first@example.test', subscription: { status: 'active', target_username: 'example', price_krw: 9900 } },
+                { ...member, userId: 'second', gender: null, birthyear: null, email: 'second@example.test', subscription: null },
             ],
         }),
     }));
@@ -28,9 +28,12 @@ it('expands only the selected Cherry member and shows subscription details when 
         expect(container.querySelector('#cherry-member-first')?.textContent).toContain('9,900원');
         expect(container.querySelector('#cherry-member-first')?.textContent).toContain('계정 가입 시각');
 
+        expect(container.querySelector('#cherry-member-first')?.textContent).toContain('성별여성출생연도1997');
+
         act(() => second.click());
         expect(container.querySelector('#cherry-member-first')).toBeNull();
         expect(container.querySelector('#cherry-member-second')?.textContent).toContain('구독 상태없음');
+        expect(container.querySelector('#cherry-member-second')?.textContent).toContain('성별-출생연도-');
 
         act(() => second.click());
         expect(second.getAttribute('aria-expanded')).toBe('false');
