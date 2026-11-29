@@ -256,7 +256,7 @@ export async function loadCherryMembers(input: unknown) {
     assertNoDatabaseError('admin_members', error);
     const members = (data ?? []) as unknown as {
         user_id: string; signed_up_via_cherry: boolean; variant: string | null; source: string | null; joined_at: string; last_seen_at: string;
-        users: { email: string; name: string | null; phone_number_normalized: string | null; created_at: string };
+        users: { email: string; name: string | null; phone_number_normalized: string | null; created_at: string | null };
     }[];
     const ids = members.map(member => member.user_id);
     const subscriptions = ids.length === 0 ? [] : await rows('cherry_subscriptions', table => table
@@ -269,7 +269,7 @@ export async function loadCherryMembers(input: unknown) {
         rows: members.map(member => ({
             userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
             signedUpViaCherry: member.signed_up_via_cherry, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
-            joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
+            createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
             subscription: latest.get(member.user_id) ?? null,
         })),
     };
