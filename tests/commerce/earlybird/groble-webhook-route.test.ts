@@ -982,10 +982,11 @@ describe('signed Groble webhook route', () => {
     });
 
     it.each([
-        { label: 'the matching pilot', match: true, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
-        { label: 'a different automatic order', match: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
-        { label: 'a legacy automatic order', match: true, disclosureVersion: 'earlybird-auto-start-v2', admitted: false, http: 200 },
-    ])('isolates signed pilot admission from $label when shared admission is off', async ({ match, disclosureVersion, admitted, http }) => {
+        { label: 'the matching pilot', match: true, replay: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
+        { label: 'a different automatic order', match: false, replay: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
+        { label: 'the confirmed payment after preflight recovery', match: false, replay: true, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
+        { label: 'a legacy automatic order', match: true, replay: false, disclosureVersion: 'earlybird-auto-start-v2', admitted: false, http: 200 },
+    ])('isolates signed pilot admission from $label when shared admission is off', async ({ match, replay, disclosureVersion, admitted, http }) => {
         vi.stubEnv('NODE_ENV', 'production');
         vi.stubEnv('VERCEL_ENV', 'production');
         vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
@@ -996,6 +997,7 @@ describe('signed Groble webhook route', () => {
         vi.stubEnv('EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256', createHash('sha256')
             .update(`${ADMITTED_IDENTITY.userId}:${ADMITTED_IDENTITY.preflightId}`).digest('hex'));
         try {
+            const event = payload({ sellerReference: SELLER_REFERENCE });
             mocks.orderDisclosure.mockResolvedValue({
                 data: {
                     disclosure_version: disclosureVersion,
@@ -1003,10 +1005,11 @@ describe('signed Groble webhook route', () => {
                     user_id: ADMITTED_IDENTITY.userId,
                     preflight_id: match ? ADMITTED_IDENTITY.preflightId : '123e4567-e89b-42d3-a456-426614174099',
                     plan_id: 'plus',
+                    payment_id: replay ? event.data.object.merchantUid : null,
                 },
                 error: null,
             });
-            const response = await POST(request(JSON.stringify(payload({ sellerReference: SELLER_REFERENCE }))));
+            const response = await POST(request(JSON.stringify(event)));
             expect(response.status).toBe(http);
             expect(mocks.admitFulfillment.mock.calls).toHaveLength(admitted ? 1 : 0);
             expect(mocks.rpc.mock.calls.some(([name]) => name === 'finalize_paid_analysis_with_result_email_v1')).toBe(admitted);

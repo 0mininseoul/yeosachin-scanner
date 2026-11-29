@@ -419,7 +419,7 @@ async function handlePOST(
             if (internalSellerReference) {
                 const { data, error } = await supabaseAdmin
                     .from('earlybird_orders')
-                    .select('disclosure_version,user_id,preflight_id,plan_id')
+                    .select('disclosure_version,user_id,preflight_id,plan_id,payment_id,seller_reference_confirmed_at')
                     .eq('groble_seller_reference', internalSellerReference)
                     .maybeSingle();
                 if (error) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
@@ -427,6 +427,9 @@ async function handlePOST(
                 if (data && disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION && !autoAdmissionEligible) {
                     const pilot = readEarlybirdPilotAutoAdmissionConfig({
                         userId: data.user_id, preflightId: data.preflight_id, planId: data.plan_id,
+                        // Recovery can replace the preflight after payment was signed and linked.
+                        confirmedPaymentReplay: Boolean(data.seller_reference_confirmed_at)
+                            && data.payment_id === payment.paymentId,
                     });
                     autoAdmissionEligible = pilot !== null && isEarlybirdAutoAdmissionEligible(payment.paidAt, pilot);
                 }
