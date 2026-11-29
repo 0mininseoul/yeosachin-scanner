@@ -58,9 +58,14 @@ function Pager({ page, hasNext, onPage }: { page: number; hasNext: boolean; onPa
 
 function memberDetails(row: Members['rows'][number]) {
     const dateTime = (value: unknown) => typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
+    const gender = row.gender === 'female' ? '여성' : row.gender === 'male' ? '남성' : row.gender;
     const subscription = row.subscription;
     return [
         ['이름', row.name ?? '-'],
+        ['닉네임', row.nickname || '-'],
+        ['로그인 수단', row.provider || '-'],
+        ['성별', gender || '-'],
+        ['출생연도', row.birthyear || '-'],
         ['이메일', row.email],
         ['휴대폰', phone(row.phone)],
         ['가입 경로', row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'],

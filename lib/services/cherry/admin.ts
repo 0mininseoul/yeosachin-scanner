@@ -249,14 +249,17 @@ export async function loadCherryMembers(input: unknown) {
     const { query, page } = recordQuery.parse(input ?? {});
     const from = (page - 1) * PAGE_SIZE;
     let list = supabaseAdmin.from('cherry_members')
-        .select('user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(email, name, phone_number_normalized, created_at)', { count: 'exact' });
+        .select('user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(email, name, nickname, provider, gender, birthyear, phone_number_normalized, created_at)', { count: 'exact' });
     const filter = contactFilter(query);
     if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
     const { data, error, count } = await list.order('joined_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
     assertNoDatabaseError('admin_members', error);
     const members = (data ?? []) as unknown as {
         user_id: string; signed_up_via_cherry: boolean; variant: string | null; source: string | null; joined_at: string; last_seen_at: string;
-        users: { email: string; name: string | null; phone_number_normalized: string | null; created_at: string | null };
+        users: {
+            email: string; name: string | null; nickname: string | null; provider: string | null;
+            gender: string | null; birthyear: string | null; phone_number_normalized: string | null; created_at: string | null;
+        };
     }[];
     const ids = members.map(member => member.user_id);
     const subscriptions = ids.length === 0 ? [] : await rows('cherry_subscriptions', table => table
@@ -268,6 +271,7 @@ export async function loadCherryMembers(input: unknown) {
         count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
         rows: members.map(member => ({
             userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
+            nickname: member.users.nickname, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
             signedUpViaCherry: member.signed_up_via_cherry, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
             createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
             subscription: latest.get(member.user_id) ?? null,
