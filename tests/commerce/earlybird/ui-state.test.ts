@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { AnalysisPlanCards } from '@/components/analysis-plan-selection';
 import {
     applyEarlybirdPricingRefreshBoundary,
     buildEarlybirdPlanPresentation,
@@ -278,6 +281,21 @@ describe('earlybird analyze UI state', () => {
         expect(source).not.toContain('setDisclosureAccepted');
         expect(source).not.toContain('disclosureModalOpen');
         expect(source).not.toContain('{presentation.discountLabel}↓');
+    });
+
+    it('shows the Standard minimum range separately from the Basic upgrade limit', () => {
+        const { plans } = readyPreflight('pricing-fixture', 3900, 6900, 10900);
+        const renderPlans = (requiredPlan: 'basic' | 'standard') => renderToStaticMarkup(createElement(AnalysisPlanCards, {
+            plans: requiredPlan === 'basic' ? plans : plans.map(plan => plan.planId === 'standard'
+                ? { ...plan, selectionState: 'required' as const } : plan),
+            requiredPlan,
+            selectedPlan: 'standard',
+        }));
+
+        expect(renderPlans('basic')).toContain('팔로워·팔로잉 각 800명 이하');
+        expect(renderPlans('basic')).not.toContain('하나가 400명 초과');
+        expect(renderPlans('standard')).toContain('팔로워·팔로잉 중 하나가 400명 초과이고 둘 다 800명 이하');
+        expect(renderPlans('standard')).toContain('팔로워·팔로잉 중 하나가 800명 초과이고 둘 다 1,200명 이하');
     });
 
     it('orders the plan card ternary so the sold-out copy branch precedes the not-yet-open branch', () => {

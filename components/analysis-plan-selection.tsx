@@ -68,7 +68,8 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                 const outsidePlusRange = plan.planId === 'plus' && requiredPlan !== 'plus';
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
-                const lowerBound = index > 0
+                const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
+                const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity
                     : null;
                 return (
