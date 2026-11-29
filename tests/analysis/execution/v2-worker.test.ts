@@ -1738,8 +1738,9 @@ describe('analysis V2 durable DAG worker', () => {
                 stateStore: stateStore(initial),
                 executors: {
                     relationships: async () => {
-                        const error = new TypeError('secret-fixture-marker');
-                        error.stack = 'TypeError: secret-fixture-marker\n'
+                        const error = new TypeError('secret-fixture-marker\n'
+                            + '    at spoof (/private/.next/server/chunks/111.js:1:111)');
+                        error.stack = `${error.name}: ${error.message}\n`
                             + '    at execute (/private/customer-dir/.next/server/chunks/311.js:4:789)';
                         throw error;
                     },
@@ -1749,6 +1750,7 @@ describe('analysis V2 durable DAG worker', () => {
             const [json] = write.mock.calls[0]!;
             expect(json).not.toContain('secret-fixture-marker');
             expect(json).not.toContain('customer-dir');
+            expect(json).not.toContain('111.js');
             expect(JSON.parse(json)).toMatchObject({
                 event: 'analysis_v2.worker_executor_failed',
                 job_key: claim.jobKey,
@@ -1768,18 +1770,20 @@ describe('analysis V2 durable DAG worker', () => {
     it('records a failed dependency rejection as a type and SQLSTATE only', async () => {
         const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         try {
-            await expect(processAnalysisV2TaskDelivery(delivery, {
-                store: store(bootstrapClaim),
-                handler: async () => { throw { code: 'P0001', detail: 'private-fixture' }; },
-                terminalFailureFinalizer: async () => undefined,
-                terminalMediaCleanup: async () => undefined,
-            })).resolves.toEqual({ status: 'failed', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' });
-            const [json] = write.mock.calls[0]!;
-            expect(json).not.toContain('private-fixture');
-            expect(JSON.parse(json)).toMatchObject({
-                error_name: 'NonErrorRejection',
-                database_code: 'P0001',
-            });
+            for (const code of ['P0001', '12345']) {
+                write.mockClear();
+                await expect(processAnalysisV2TaskDelivery(delivery, {
+                    store: store(bootstrapClaim),
+                    handler: async () => { throw { code, detail: 'private-fixture' }; },
+                    terminalFailureFinalizer: async () => undefined,
+                    terminalMediaCleanup: async () => undefined,
+                })).resolves.toEqual({ status: 'failed', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' });
+                const [json] = write.mock.calls[0]!;
+                expect(json).not.toContain('private-fixture');
+                const event = JSON.parse(json);
+                expect(event.error_name).toBe('NonErrorRejection');
+                expect(event.database_code).toBe(code === 'P0001' ? code : undefined);
+            }
         } finally {
             write.mockRestore();
         }

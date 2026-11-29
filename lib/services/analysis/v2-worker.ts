@@ -1104,10 +1104,20 @@ const DATABASE_WORKER_FAILURE_CODES = new Set([
     'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_STATEMENT_TIMEOUT',
 ]);
 
+const GENERIC_EXECUTOR_DATABASE_CODES = new Set([
+    '08003', '08006', '08P01', '22001', '22023',
+    '23502', '23503', '23505', '23514', '40001', '40P01', '42501',
+    '53100', '53200', '53300', '54000', '55P03', '57014', '57P01', '57P03',
+    'P0001', 'PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', 'PGRST202', 'PGRST204',
+    'XX000',
+]);
+
 /** Keep one application location and omit the message, arguments and full stack. */
 function executorErrorSite(error: unknown): string | undefined {
     if (!(error instanceof Error) || !error.stack) return;
-    for (const frame of error.stack.split('\n').slice(1, 12)) {
+    const header = Error.prototype.toString.call(error);
+    if (!error.stack.startsWith(`${header}\n`)) return;
+    for (const frame of error.stack.slice(header.length + 1).split('\n', 11)) {
         if (!/^\s+at\s/.test(frame)) continue;
         const site = frame.match(/(?:^|\/)((?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8})\)?$/)?.[1];
         if (site) return site;
@@ -1129,7 +1139,8 @@ function emitAnalysisV2ExecutorFailure(
             : undefined;
         const databaseCode = sourceCode && DATABASE_WORKER_FAILURE_CODES.has(sourceCode)
             ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}))\)\.$/)?.[1]
-            : typeof rejectedCode === 'string' ? rejectedCode : undefined;
+            : typeof rejectedCode === 'string' && GENERIC_EXECUTOR_DATABASE_CODES.has(rejectedCode)
+                ? rejectedCode : undefined;
         const vertexRateLimited = sourceCode === 'AI_RATE_LIMIT_ERROR';
         const { fields } = sanitizeOperationalEvent({
             event: 'analysis_v2.worker_executor_failed',
