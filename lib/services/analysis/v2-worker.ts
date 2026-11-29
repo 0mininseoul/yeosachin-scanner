@@ -1104,6 +1104,16 @@ const DATABASE_WORKER_FAILURE_CODES = new Set([
     'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_STATEMENT_TIMEOUT',
 ]);
 
+/** Keep one application location and omit the message, arguments and full stack. */
+function executorErrorSite(error: unknown): string | undefined {
+    if (!(error instanceof Error) || !error.stack) return;
+    for (const frame of error.stack.split('\n').slice(1, 12)) {
+        if (!/^\s+at\s/.test(frame)) continue;
+        const site = frame.match(/(?:^|\/)((?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8})\)?$/)?.[1];
+        if (site) return site;
+    }
+}
+
 function emitAnalysisV2ExecutorFailure(
     claim: ClaimedAnalysisV2Job,
     phase: AnalysisV2ExecutionPhase,
@@ -1113,9 +1123,13 @@ function emitAnalysisV2ExecutorFailure(
     try {
         const source = error instanceof Error ? error.message : '';
         const sourceCode = failureMessageCode(source);
+        const generic = failure.code === ANALYSIS_V2_GENERIC_JOB_FAILURE_CODE;
+        const rejectedCode = generic && error !== null && typeof error === 'object' && 'code' in error
+            ? error.code
+            : undefined;
         const databaseCode = sourceCode && DATABASE_WORKER_FAILURE_CODES.has(sourceCode)
             ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}))\)\.$/)?.[1]
-            : undefined;
+            : typeof rejectedCode === 'string' ? rejectedCode : undefined;
         const vertexRateLimited = sourceCode === 'AI_RATE_LIMIT_ERROR';
         const { fields } = sanitizeOperationalEvent({
             event: 'analysis_v2.worker_executor_failed',
@@ -1129,7 +1143,8 @@ function emitAnalysisV2ExecutorFailure(
                 disposition: failure.disposition,
                 retryable: failure.retryable,
                 error_code: failure.code,
-                error_name: error instanceof Error ? error.name : undefined,
+                error_name: error instanceof Error ? error.name : 'NonErrorRejection',
+                error_site: generic ? executorErrorSite(error) : undefined,
                 database_code: databaseCode,
                 failure_reason: sourceCode,
                 ...(vertexRateLimited ? { provider: 'gemini', status: 429 } : {}),

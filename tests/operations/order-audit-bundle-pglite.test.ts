@@ -15,6 +15,10 @@ const deferredFailureMigration = readFileSync(new URL(
     '../../supabase/migrations/20261123211000_defer_failed_analysis_v2_order_audit.sql',
     import.meta.url,
 ), 'utf8');
+const pilotRetentionMigration = readFileSync(new URL(
+    '../../supabase/migrations/20261130110500_hold_failed_paid_coupon_pilot_checkpoints.sql',
+    import.meta.url,
+), 'utf8');
 
 function readMigrationFunction(filename: string, name: string): string {
     const sql = readFileSync(new URL(`../../supabase/migrations/${filename}`, import.meta.url), 'utf8');
@@ -567,6 +571,37 @@ describe('permanent order audit bundle SQL behavior', () => {
             'fail_analysis_v2_request_from_job',
         ));
         await db.exec(deferredFailureMigration);
+        await db.exec(`
+            ALTER TABLE public.analysis_requests ADD COLUMN user_id UUID;
+            ALTER TABLE public.earlybird_orders
+                ADD COLUMN user_id UUID, ADD COLUMN operator_paid_checkout_pilot BOOLEAN,
+                ADD COLUMN plan_id TEXT, ADD COLUMN disclosure_version TEXT,
+                ADD COLUMN expected_amount_krw INTEGER, ADD COLUMN actual_amount_krw INTEGER,
+                ADD COLUMN status TEXT, ADD COLUMN payment_id TEXT,
+                ADD COLUMN expected_groble_product_id TEXT;
+            CREATE TABLE public.earlybird_first15_canary_provider_rearms (
+                order_id UUID, source_request_id UUID
+            );
+            CREATE TABLE public.earlybird_webhook_events (
+                order_id UUID, payment_id TEXT, product_id TEXT, event_type TEXT,
+                disposition TEXT, amount_krw INTEGER
+            );
+            CREATE TABLE public.analysis_v2_media_artifacts (
+                request_id UUID, artifact_key TEXT, artifact_kind TEXT, content_sha256 TEXT,
+                content_type TEXT, object_name TEXT, object_generation TEXT, byte_size INTEGER,
+                expires_at TIMESTAMPTZ, cleanup_token UUID, cleanup_lease_expires_at TIMESTAMPTZ,
+                deleted_at TIMESTAMPTZ
+            );
+        `);
+        await db.exec(readMigrationFunction(
+            '20260713180254_add_analysis_v2_media_artifacts.sql',
+            'claim_analysis_v2_media_artifact_cleanup',
+        ));
+        await db.exec(readMigrationFunction(
+            '20260713142811_add_analysis_v2_preflight.sql',
+            'scrub_terminal_analysis_v2_preflights',
+        ));
+        await db.exec(pilotRetentionMigration);
     });
 
     afterAll(async () => {
@@ -1625,10 +1660,12 @@ describe('permanent order audit bundle SQL behavior', () => {
         expect(completedFence.rows[0]?.purge_fenced_at).toBeNull();
     });
 
-    it('commits fenced job failure before audit assembly and purges only after recovery', async () => {
-        const requestId = '80000000-0000-4000-8000-000000000018';
-        const preflightId = '81000000-0000-4000-8000-000000000018';
-        const claimToken = '83000000-0000-4000-8000-000000000018';
+    it.each([false, true])('commits fenced failure and honors an exact coupon hold (%s)', async pilotHold => {
+        const suffix = pilotHold ? '19' : '18';
+        const requestId = `80000000-0000-4000-8000-0000000000${suffix}`;
+        const preflightId = `81000000-0000-4000-8000-0000000000${suffix}`;
+        const orderId = `82000000-0000-4000-8000-0000000000${suffix}`;
+        const claimToken = `83000000-0000-4000-8000-0000000000${suffix}`;
         const failedJobKey = 'profile-ai:0';
         const errorCode = 'ANALYSIS_V2_JOB_HANDLER_FAILED';
         await db.query(`
@@ -1657,6 +1694,29 @@ describe('permanent order audit bundle SQL behavior', () => {
             INSERT INTO public.analysis_v2_result_summaries(request_id, target_instagram_id, plan_id)
             VALUES ($1, 'fixture.audit.failure', 'standard')
         `, [requestId]);
+        if (pilotHold) {
+            await db.query(`UPDATE public.analysis_requests SET user_id = $2 WHERE id = $1`, [requestId, claimToken]);
+            await db.query(`
+                INSERT INTO public.earlybird_orders(
+                    id, user_id, result_request_id, operator_paid_checkout_pilot, plan_id,
+                    disclosure_version, expected_amount_krw, actual_amount_krw, status, payment_id,
+                    expected_groble_product_id
+                ) VALUES ($1, $2, $3, true, 'plus', 'earlybird-auto-email-v4', 10900, 0,
+                          'analysis_in_progress', 'test-payment', 'test-product')
+            `, [orderId, claimToken, requestId]);
+            await db.query(`
+                INSERT INTO public.earlybird_webhook_events VALUES
+                    ($1, 'test-payment', 'test-product', 'payment.completed', 'accepted', 0)
+            `, [orderId]);
+            await db.query(`
+                INSERT INTO public.paid_coupon_pilot_recovery_holds(order_id, expires_at)
+                VALUES ($1, clock_timestamp() + INTERVAL '1 hour')
+            `, [orderId]);
+            await db.query(`
+                INSERT INTO public.analysis_v2_media_artifacts(request_id, artifact_key, expires_at)
+                VALUES ($1, 'pilot-media', clock_timestamp() + INTERVAL '6 hours')
+            `, [requestId]);
+        }
 
         await db.exec(`
             CREATE FUNCTION public.test_interrupt_failed_audit_assembly() RETURNS trigger
@@ -1720,6 +1780,46 @@ describe('permanent order audit bundle SQL behavior', () => {
         expect(claim.rows[0]?.claim.attemptCount).toBe(1);
         await db.query('SELECT public.assemble_analysis_order_audit_bundle($1)', [requestId]);
 
+        if (pilotHold) {
+            expect((await readFailure()).rows[0]).toMatchObject({
+                status: 'failed', pii_scrubbed_at: null, audit_status: 'failed',
+                purged: false, working_set: true, audited: true,
+            });
+            await db.query(`
+                INSERT INTO public.earlybird_first15_canary_provider_rearms VALUES ($1, $2)
+            `, [orderId, requestId]);
+            await db.query(`
+                UPDATE public.earlybird_orders SET result_request_id = NULL WHERE id = $1
+            `, [orderId]);
+            await db.query('SELECT public.scrub_terminal_analysis_v2_preflights()');
+            expect((await readFailure()).rows[0]).toMatchObject({ pii_scrubbed_at: null });
+            const claimMedia = () => db.query<{ media: { requestId: string }[] }>(
+                'SELECT public.claim_analysis_v2_media_artifact_cleanup() AS media',
+            );
+            expect((await claimMedia()).rows[0]?.media).toEqual([]);
+            expect((await db.query('SELECT public.claim_analysis_order_audit_bundle($1) AS claim',
+                [requestId])).rows[0]).toEqual({ claim: null });
+            await db.query(`
+                UPDATE public.earlybird_orders SET result_request_id = $2 WHERE id = $1
+            `, [orderId, requestId]);
+            await db.query(`
+                UPDATE public.paid_coupon_pilot_recovery_holds
+                SET created_at = statement_timestamp() - INTERVAL '2 hours',
+                    expires_at = statement_timestamp() - INTERVAL '1 hour'
+                WHERE order_id = $1
+            `, [orderId]);
+            await db.query(`
+                UPDATE public.analysis_order_audit_assembly_queue SET next_attempt_at = statement_timestamp()
+                WHERE request_id = $1
+            `, [requestId]);
+            expect((await claimMedia()).rows[0]?.media[0]?.requestId).toBe(requestId);
+            const afterExpiry = await db.query<{ claim: { attemptCount: number } }>(
+                'SELECT public.claim_analysis_order_audit_bundle($1) AS claim', [requestId],
+            );
+            expect(afterExpiry.rows[0]?.claim.attemptCount).toBe(2);
+            await db.query('SELECT public.assemble_analysis_order_audit_bundle($1)', [requestId]);
+        }
+
         expect((await readFailure()).rows[0]).toMatchObject({
             status: 'failed', error_message: errorCode, pii_scrubbed_at: expect.any(Date),
             audit_status: 'completed', purge_fence_reason: null,
@@ -1728,6 +1828,7 @@ describe('permanent order audit bundle SQL behavior', () => {
         const audit = await db.query(`
             SELECT target_instagram_id, stage_status->>'finalized' AS finalized
             FROM public.analysis_order_audit_bundles WHERE request_id = $1
+            ORDER BY version DESC LIMIT 1
         `, [requestId]);
         expect(audit.rows).toEqual([{ target_instagram_id: 'fixture.audit.failure', finalized: 'true' }]);
     });

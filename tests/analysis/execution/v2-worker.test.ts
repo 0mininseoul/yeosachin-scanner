@@ -1738,13 +1738,17 @@ describe('analysis V2 durable DAG worker', () => {
                 stateStore: stateStore(initial),
                 executors: {
                     relationships: async () => {
-                        throw new TypeError('secret-fixture-marker');
+                        const error = new TypeError('secret-fixture-marker');
+                        error.stack = 'TypeError: secret-fixture-marker\n'
+                            + '    at execute (/private/customer-dir/.next/server/chunks/311.js:4:789)';
+                        throw error;
                     },
                 },
                 terminalFailureFinalizer,
             })).rejects.toBe(cleanupError);
             const [json] = write.mock.calls[0]!;
             expect(json).not.toContain('secret-fixture-marker');
+            expect(json).not.toContain('customer-dir');
             expect(JSON.parse(json)).toMatchObject({
                 event: 'analysis_v2.worker_executor_failed',
                 job_key: claim.jobKey,
@@ -1753,10 +1757,31 @@ describe('analysis V2 durable DAG worker', () => {
                 disposition: 'permanent',
                 error_name: 'TypeError',
                 error_code: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                error_site: '.next/server/chunks/311.js:4:789',
             });
         } finally {
             write.mockRestore();
             vi.unstubAllEnvs();
+        }
+    });
+
+    it('records a failed dependency rejection as a type and SQLSTATE only', async () => {
+        const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            await expect(processAnalysisV2TaskDelivery(delivery, {
+                store: store(bootstrapClaim),
+                handler: async () => { throw { code: 'P0001', detail: 'private-fixture' }; },
+                terminalFailureFinalizer: async () => undefined,
+                terminalMediaCleanup: async () => undefined,
+            })).resolves.toEqual({ status: 'failed', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' });
+            const [json] = write.mock.calls[0]!;
+            expect(json).not.toContain('private-fixture');
+            expect(JSON.parse(json)).toMatchObject({
+                error_name: 'NonErrorRejection',
+                database_code: 'P0001',
+            });
+        } finally {
+            write.mockRestore();
         }
     });
 
