@@ -435,7 +435,7 @@ describe('earlybird checkout and waitlist routes', () => {
         vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
         vi.stubEnv('PAID_RESULT_EMAIL_ENABLED', 'true');
         vi.stubEnv('PAID_RESULT_EMAIL_KEY', Buffer.alloc(32).toString('base64url'));
-        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED', 'true');
+        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED', 'false');
         vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE', '2020-01-01T00:00:00Z');
         vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-03');
         vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');

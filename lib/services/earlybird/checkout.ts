@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { EarlybirdCheckoutDisclosureVersion, PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT,
@@ -10,7 +9,11 @@ import {
     EARLYBIRD_PRICING_VERSION,
     isPaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
-import { isEarlybirdAutoAdmissionEligible, readEarlybirdAutoAdmissionConfig } from './auto-admission-config';
+import {
+    isEarlybirdAutoAdmissionEligible,
+    readEarlybirdAutoAdmissionConfig,
+    readEarlybirdPilotAutoAdmissionConfig,
+} from './auto-admission-config';
 import { paidResultEmailEnabled, readResultEmailKey } from './result-email-recipient';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { readGrobleConfig } from '@/lib/services/groble/config';
@@ -100,14 +103,11 @@ function isRecoverableDisclosure(record: {
 function isAutomaticCheckoutEnabled(input: { userId: string; preflightId: string; planId: PlanId }, now: string): boolean {
     if (process.env.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(process.env)) return false;
     const publicEnabled = process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true';
-    if (!publicEnabled) {
-        const pilot = process.env.EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256;
-        if (input.planId !== 'plus' || !pilot
-            || createHash('sha256').update(`${input.userId}:${input.preflightId}`).digest('hex') !== pilot) return false;
-    }
     try {
+        const config = publicEnabled ? readEarlybirdAutoAdmissionConfig() : readEarlybirdPilotAutoAdmissionConfig(input);
+        if (!config) return false;
         readResultEmailKey(process.env);
-        return isEarlybirdAutoAdmissionEligible(now, readEarlybirdAutoAdmissionConfig());
+        return isEarlybirdAutoAdmissionEligible(now, config);
     } catch {
         return false;
     }

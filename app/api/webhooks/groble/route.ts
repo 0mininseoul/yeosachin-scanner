@@ -13,6 +13,7 @@ import {
 import {
     isEarlybirdAutoAdmissionEligible,
     readEarlybirdAutoAdmissionConfig,
+    readEarlybirdPilotAutoAdmissionConfig,
     type EarlybirdAutoAdmissionConfig,
 } from '@/lib/services/earlybird/auto-admission-config';
 import {
@@ -418,11 +419,17 @@ async function handlePOST(
             if (internalSellerReference) {
                 const { data, error } = await supabaseAdmin
                     .from('earlybird_orders')
-                    .select('disclosure_version')
+                    .select('disclosure_version,user_id,preflight_id,plan_id')
                     .eq('groble_seller_reference', internalSellerReference)
                     .maybeSingle();
                 if (error) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
                 disclosureVersion = data?.disclosure_version ?? null;
+                if (data && disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION && !autoAdmissionEligible) {
+                    const pilot = readEarlybirdPilotAutoAdmissionConfig({
+                        userId: data.user_id, preflightId: data.preflight_id, planId: data.plan_id,
+                    });
+                    autoAdmissionEligible = pilot !== null && isEarlybirdAutoAdmissionEligible(payment.paidAt, pilot);
+                }
             }
             if (disclosureVersion === EARLYBIRD_DISCLOSURE_VERSION) autoAdmissionEligible = false;
             if (disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION) {
