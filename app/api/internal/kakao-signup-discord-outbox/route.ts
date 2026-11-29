@@ -5,6 +5,7 @@ import {
     reconcileStaleKakaoSignupDiscordClaims,
 } from '@/lib/services/identity/kakao-signup-discord';
 import {
+    deliverCherryPaymentDiscordNotifications,
     deliverEarlybirdPaymentDiscordNotifications,
     reconcileStaleEarlybirdPaymentDiscordClaims,
 } from '@/lib/services/earlybird/payment-discord';
@@ -24,7 +25,9 @@ export async function GET(request: Request): Promise<NextResponse> {
     const claimed = await deliverKakaoSignupDiscordNotifications({ limit: 10 });
     const paymentReconciled = await reconcileStaleEarlybirdPaymentDiscordClaims();
     const paymentClaimed = await deliverEarlybirdPaymentDiscordNotifications({ limit: 10 });
+    const cherryPaymentClaimed = await deliverCherryPaymentDiscordNotifications({ limit: 10 });
     return NextResponse.json({
+        cherryPaymentClaimed,
         claimed,
         reconciled,
         recovered,
