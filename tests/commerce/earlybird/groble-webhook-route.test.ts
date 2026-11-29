@@ -982,12 +982,12 @@ describe('signed Groble webhook route', () => {
     });
 
     it.each([
-        { label: 'the matching pilot', match: true, replay: false, queued: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
-        { label: 'a different automatic order', match: false, replay: false, queued: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
-        { label: 'a confirmed but unqueued payment', match: false, replay: true, queued: false, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
-        { label: 'the queued payment after preflight recovery', match: false, replay: true, queued: true, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
-        { label: 'a legacy automatic order', match: true, replay: false, queued: false, disclosureVersion: 'earlybird-auto-start-v2', admitted: false, http: 200 },
-    ])('isolates signed pilot admission from $label when shared admission is off', async ({ match, replay, queued, disclosureVersion, admitted, http }) => {
+        { label: 'the matching pilot', match: true, replayAmount: null, disclosureVersion: 'earlybird-auto-email-v4', admitted: true, http: 200 },
+        { label: 'a different automatic order', match: false, replayAmount: null, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
+        { label: 'the same signed payment after preflight recovery', match: false, replayAmount: 14900, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 200 },
+        { label: 'a replay with a different amount', match: false, replayAmount: 10900, disclosureVersion: 'earlybird-auto-email-v4', admitted: false, http: 503 },
+        { label: 'a legacy automatic order', match: true, replayAmount: null, disclosureVersion: 'earlybird-auto-start-v2', admitted: false, http: 200 },
+    ])('isolates signed pilot admission from $label when shared admission is off', async ({ match, replayAmount, disclosureVersion, admitted, http }) => {
         vi.stubEnv('NODE_ENV', 'production');
         vi.stubEnv('VERCEL_ENV', 'production');
         vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
@@ -1006,8 +1006,9 @@ describe('signed Groble webhook route', () => {
                     user_id: ADMITTED_IDENTITY.userId,
                     preflight_id: match ? ADMITTED_IDENTITY.preflightId : '123e4567-e89b-42d3-a456-426614174099',
                     plan_id: 'plus',
-                    payment_id: replay ? event.data.object.merchantUid : null,
-                    earlybird_fulfillments: { capacity_queued_at: queued ? '2026-07-17T12:00:00Z' : null },
+                    payment_id: replayAmount === null ? null : event.data.object.merchantUid,
+                    actual_groble_product_id: event.data.object.content.id,
+                    actual_amount_krw: replayAmount,
                 },
                 error: null,
             });
@@ -1015,6 +1016,10 @@ describe('signed Groble webhook route', () => {
             expect(response.status).toBe(http);
             expect(mocks.admitFulfillment.mock.calls).toHaveLength(admitted ? 1 : 0);
             expect(mocks.rpc.mock.calls.some(([name]) => name === 'finalize_paid_analysis_with_result_email_v1')).toBe(admitted);
+            if (replayAmount !== null) {
+                expect(mocks.rpc).not.toHaveBeenCalled();
+                if (http === 200) await expect(response.json()).resolves.toMatchObject({ disposition: 'duplicate_payment' });
+            }
         } finally {
             vi.unstubAllEnvs();
         }

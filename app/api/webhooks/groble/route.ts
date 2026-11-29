@@ -419,21 +419,23 @@ async function handlePOST(
             if (internalSellerReference) {
                 const { data, error } = await supabaseAdmin
                     .from('earlybird_orders')
-                    .select('disclosure_version,user_id,preflight_id,plan_id,payment_id,seller_reference_confirmed_at,earlybird_fulfillments(capacity_queued_at)')
+                    .select('disclosure_version,user_id,preflight_id,plan_id,payment_id,seller_reference_confirmed_at,actual_groble_product_id,actual_amount_krw')
                     .eq('groble_seller_reference', internalSellerReference)
                     .maybeSingle();
                 if (error) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
                 disclosureVersion = data?.disclosure_version ?? null;
                 if (data && disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION && !autoAdmissionEligible) {
-                    const capacity = data.earlybird_fulfillments;
-                    const queueEntry = Array.isArray(capacity) ? capacity[0] : capacity;
                     const pilot = readEarlybirdPilotAutoAdmissionConfig({
                         userId: data.user_id, preflightId: data.preflight_id, planId: data.plan_id,
-                        // Recovery can rebind a payment already admitted into the shared queue.
-                        queuedPaymentReplay: Boolean(data.seller_reference_confirmed_at)
-                            && data.payment_id === payment.paymentId && Boolean(queueEntry?.capacity_queued_at),
                     });
                     autoAdmissionEligible = pilot !== null && isEarlybirdAutoAdmissionEligible(payment.paidAt, pilot);
+                    if (!autoAdmissionEligible && process.env.VERCEL_ENV === 'production'
+                        && data.seller_reference_confirmed_at && data.payment_id === payment.paymentId
+                        && data.actual_groble_product_id === payment.productId && data.actual_amount_krw === payment.amountKrw) {
+                        // Recovery can replace the preflight. Acknowledge the same confirmed payment
+                        // without enrolling an order or replaying the email recipient write.
+                        return response(200, { received: true, disposition: 'duplicate_payment' });
+                    }
                 }
             }
             if (disclosureVersion === EARLYBIRD_DISCLOSURE_VERSION) autoAdmissionEligible = false;
