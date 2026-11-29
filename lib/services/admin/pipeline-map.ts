@@ -169,6 +169,7 @@ const PAYMENT: Record<string, NodeSpec> = {
             'Plus 파일럿은 지정한 구매자와 사전 점검에 연결된 서명 결제만 자동 입장시킵니다.',
             '수동 전달 주문은 결제만 확정하고 운영자 승인을 기다립니다.',
             '자동 결과 안내 주문은 서명된 결제와 암호화한 이메일 주소를 함께 저장합니다.',
+            '그로블이 승인한 0원 쿠폰 주문도 같은 기준으로 판독을 접수합니다.',
             '취소·환불 이벤트도 여기서 처리하고 Discord로 알립니다.',
         ],
         services: 'Groble · Discord',
@@ -203,7 +204,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '작업 단위로 재시도합니다.',
+        failure: '작업 단위로 재시도합니다. 지정 Plus 파일럿은 수집 두 건 모두 미시작·무과금임을 확인하면 같은 주문에서 한 번 복구할 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {
