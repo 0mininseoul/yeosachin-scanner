@@ -73,6 +73,7 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
         }
         await db.exec(emailBody);
         await db.exec(readFileSync('supabase/migrations/20261130003500_allow_scoped_operator_paid_checkout_pilot.sql', 'utf8'));
+        await db.exec(readFileSync('supabase/migrations/20261130004000_require_exact_operator_pilot_price.sql', 'utf8'));
         await db.exec(`
             INSERT INTO auth.users VALUES ('${OWNER}','login@example.test',NULL,now());
             INSERT INTO public.users VALUES ('${OWNER}','login@example.test','production','${trafficClass}','active');
@@ -82,9 +83,9 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
             INSERT INTO public.earlybird_fulfillments VALUES ('${ORDER}','${REQUEST}','completed',now());
             INSERT INTO public.analysis_v2_result_summaries VALUES ('${REQUEST}','sample_target');
         `);
-        const capture = (sealed: string) => db.query(`SELECT disposition FROM public.finalize_paid_analysis_with_result_email_v1(
+        const capture = (sealed: string, amount = 10900) => db.query(`SELECT disposition FROM public.finalize_paid_analysis_with_result_email_v1(
             'event','delivery','payment.completed',now(),'fixture-payment','checkout@example.test',NULL,NULL,NULL,
-            'fixture-plus',10900,now(),$1,$2)`, [REFERENCE, sealed]);
+            'fixture-plus',$3,now(),$1,$2)`, [REFERENCE, sealed, amount]);
         const available = (user: string) => db.query('SELECT public.paid_result_email_available($1,$2) AS ok', [ORDER, user]);
         const claim = () => db.query('SELECT recipient, target FROM public.claim_paid_result_email($1)', [TOKEN]);
         const sendDeadline = () => db.query('SELECT public.paid_result_email_send_deadline_v1($1,$2) AS deadline', [ORDER, TOKEN]);
@@ -97,6 +98,9 @@ it.each(['external', 'operator'] as const)('keeps the first signed %s checkout r
             expect((await available(OWNER)).rows).toEqual([{ ok: false }]);
             await db.query(`UPDATE public.paid_result_email_rollout
                 SET operator_pilot_checkout_sha256=encode(sha256(convert_to($1,'UTF8')),'hex')`, [`${OWNER}:${PREFLIGHT}`]);
+            await db.exec("UPDATE public.earlybird_orders SET actual_amount_krw=10000");
+            await expect(capture(firstSealed, 10000)).rejects.toThrow('operator_paid_checkout_pilot_exact_price');
+            await db.exec("UPDATE public.earlybird_orders SET actual_amount_krw=10900");
         }
         expect((await capture(firstSealed)).rows).toEqual([{ disposition: 'accepted' }]);
         if (trafficClass === 'operator') {
