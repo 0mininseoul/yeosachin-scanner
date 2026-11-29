@@ -110,6 +110,7 @@ describe('BliteResultScreen', () => {
 
     function render(props: {
         targetUsername?: string | null;
+        targetProfileImage?: string | null;
         dto?: PrecheckoutBliteV1;
         onContinue?: () => void;
     } = {}) {
@@ -117,6 +118,7 @@ describe('BliteResultScreen', () => {
             root.render(createElement(BliteResultScreen, {
                 // `?? ` would swallow the explicit null the fallback test needs to pass in.
                 targetUsername: 'targetUsername' in props ? props.targetUsername ?? null : 'n__yuha',
+                targetProfileImage: props.targetProfileImage,
                 dto: props.dto ?? richDto(),
                 onContinue: props.onContinue ?? (() => {}),
             }));
@@ -151,6 +153,21 @@ describe('BliteResultScreen', () => {
         for (const value of ['0.94', '0.91', '0.58', '0.42']) {
             expect(container.textContent).toContain(value);
         }
+    });
+
+    it('shows the preflight profile image beside the handle and removes it on load failure', () => {
+        const imagePath = '/api/image-proxy?target=synthetic';
+        render({ targetProfileImage: imagePath });
+
+        const image = container.querySelector('img');
+        expect(image?.src).toBe(new URL(imagePath, window.location.origin).href);
+        expect(image?.getAttribute('alt')).toBe('@n__yuha 프로필');
+        expect(image?.closest('[data-amp-block]')?.textContent).toContain('@n__yuha');
+
+        act(() => image?.dispatchEvent(new Event('error')));
+
+        expect(container.querySelector('img')).toBeNull();
+        expect(container.textContent).toContain('@n__yuha');
     });
 
     it('renders the candidate range as a tilde reading with a visible interval', () => {

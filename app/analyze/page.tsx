@@ -1017,6 +1017,9 @@ export default function AnalyzePage() {
                                 claimToken={claimToken}
                                 submittedAtMs={preflightStartedAt}
                                 targetUsername={targetInstagramId}
+                                targetProfileImage={immersivePreflight.status === 'ready'
+                                    ? immersivePreflight.target.profileImage
+                                    : null}
                                 onGoToPlans={handleGoToPlans}
                                 onRetry={handleRetryPreflight}
                                 onBliteResultShown={handleBliteResultShown}

@@ -1,6 +1,7 @@
 'use client';
 
-import type { CSSProperties } from 'react';
+import Image from 'next/image';
+import { useState, type CSSProperties } from 'react';
 import { CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
 import type {
     PrecheckoutBliteSignalBand,
@@ -21,16 +22,8 @@ import type {
  * per-row measure without drawing a shared axis, a scale, or any derived summary statistic —
  * all of which were explicitly rejected for this screen.
  *
- * Nothing here is bound to a post, a thumbnail, or a profile picture. Every element is driven by
- * `persona`, `signals`, `candidateRange` and `targetUsername` — the fields
- * `precheckoutBliteV1Schema` always requires — so there is no element that could render as an
- * empty frame if a media-backed field were absent, and no copy that names one as its evidence.
- *
- * That is a property of this component, and the tests prove it at this level only. It is not a
- * claim that a zero-post target reaches this screen: `blite-inference.ts` returns null for a
- * digest with `postCount === 0`, so today the backend never produces such a DTO at all. The
- * guard is here so the screen cannot acquire a media dependency that the contract does not
- * actually promise — not because that path is currently reachable.
+ * The optional profile image identifies the subject and comes from the ready preflight,
+ * alongside the handle. The result remains readable if the image is absent or unavailable.
  *
  * Presentation only: the parent owns fetching, deadlines, the gender gate, and every analytics
  * emission. `onContinue` is the sole outward edge.
@@ -66,12 +59,14 @@ const REVEAL_VERDICT_MS = 420;
 export interface BliteResultScreenProps {
     /** Normalized safe handle. Null/blank falls back to the neutral subject wording. */
     targetUsername: string | null;
+    targetProfileImage?: string | null;
     dto: PrecheckoutBliteV1;
     onContinue: () => void;
 }
 
-export function BliteResultScreen({ targetUsername, dto, onContinue }: BliteResultScreenProps) {
+export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onContinue }: BliteResultScreenProps) {
     const target = targetUsername?.trim() || '판독 대상';
+    const [failedImage, setFailedImage] = useState<string | null>(null);
 
     return (
         <section
@@ -83,12 +78,23 @@ export function BliteResultScreen({ targetUsername, dto, onContinue }: BliteResu
                 confirmed, so the handle needs a rail and a size, not a second label. The rail
                 sits in a 14px gutter that the persona and the ledger then share, so the whole
                 sheet reads down one text column with a single mark in its margin. */}
-            <div className="reveal flex gap-3" style={{ animationDelay: `${REVEAL_SUBJECT_MS}ms` }}>
+            <div className="reveal flex items-center gap-3" style={{ animationDelay: `${REVEAL_SUBJECT_MS}ms` }} data-amp-block>
                 <span
                     aria-hidden="true"
                     className="reveal-rail w-0.5 shrink-0 self-stretch bg-blood"
                     style={{ animationDelay: `${REVEAL_SUBJECT_MS}ms` }}
                 />
+                {targetProfileImage && targetProfileImage !== failedImage && (
+                    <Image
+                        src={targetProfileImage}
+                        alt={`@${target} 프로필`}
+                        width={44}
+                        height={44}
+                        unoptimized
+                        onError={() => setFailedImage(targetProfileImage)}
+                        className="h-11 w-11 shrink-0 rounded-full border border-line-2 object-cover"
+                    />
+                )}
                 <p className="min-w-0 break-all text-[22px] font-extrabold leading-tight text-fg">
                     @{target}
                 </p>
