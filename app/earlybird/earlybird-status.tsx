@@ -23,6 +23,7 @@ import {
 } from '@/lib/services/earlybird/payment-pending-status-refresh';
 import { recoverPendingEarlybirdCheckout } from '@/lib/services/earlybird/ui-state';
 import { formatKstDateTime } from '@/lib/services/date-time-presentation';
+import { analysisDurationProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
 
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
@@ -280,6 +281,11 @@ export function EarlybirdStatus({
                     <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
                         {isResultNavigation ? '분석이 완료되었어요.' : '잠시만 기다리면 진행 화면으로 이어집니다.'}
                     </p>
+                    {!isResultNavigation && isAutomaticFulfillmentBridge && currentOrder.expectedAnalysisMaxMinutes && (
+                        <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
+                            {analysisDurationProgressCopy(false, currentOrder.expectedAnalysisMaxMinutes)}
+                        </p>
+                    )}
                 </CaseCard>
             </div>
         );

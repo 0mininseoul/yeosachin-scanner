@@ -124,7 +124,7 @@ export function analysisDurationProgressCopy(isDevPresentation: boolean, expecte
     if (isDevPresentation) return '테스트 분석은 약 45초 동안 진행돼요';
     if (expectedMaxMinutes === 60) return '분석 시작 후 완료까지 최대 1시간이 걸릴 수 있어요.';
     if (typeof expectedMaxMinutes === 'number' && Number.isSafeInteger(expectedMaxMinutes) && expectedMaxMinutes > 0) {
-        return `분석 시작 후 완료까지 최대 ${expectedMaxMinutes}분 정도 걸릴 수 있어요.`;
+        return `분석 시작 후 완료까지 최대 ${expectedMaxMinutes}분이 걸릴 수 있어요.`;
     }
     return '계정 규모와 수집 상황에 따라 판독 시간이 달라질 수 있어요';
 }

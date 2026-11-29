@@ -125,7 +125,7 @@ describe('earlybird paid delivery notice', () => {
         }
     );
 
-    it('keeps the return shell navigation-only when a validated progress path is available', () => {
+    it('shows the analysis duration when automatically moving to a validated progress path', () => {
         const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
             order: {
                 ...cancelledOrder(),
@@ -133,11 +133,13 @@ describe('earlybird paid delivery notice', () => {
                 displayStatus: '판독 중',
                 deliveryMode: 'automatic',
                 progressUrl: '/progress/123e4567-e89b-42d3-a456-426614174000',
+                expectedAnalysisMaxMinutes: 40,
             },
         }));
 
         expect(markup).toContain('판독을 자동으로 시작하고 있어요');
         expect(markup).toContain('잠시만 기다리면 진행 화면으로 이어집니다');
+        expect(markup).toContain('분석 시작 후 완료까지 최대 40분이 걸릴 수 있어요.');
         expect(markup).not.toContain('2일 이내');
     });
 
