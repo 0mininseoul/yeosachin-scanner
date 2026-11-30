@@ -1,9 +1,6 @@
 import Link from 'next/link';
 import { CaseCard, Eyebrow, ghostCls, primaryCls } from '@/components/case-ui';
 
-const FAILURE_MESSAGE = '죄송합니다. 판독을 완료하지 못했어요. 이 남자 어려운 남자네요.';
-const REFUND_MESSAGE = '결제해 주신 분석 건은 3영업일 이내에 환불해 드릴게요.';
-
 export function PaidAnalysisFailure({
     outcome,
     orderUrl,
@@ -22,7 +19,11 @@ export function PaidAnalysisFailure({
             <p className="mt-3 text-[14px] leading-relaxed text-fg-dim">
                 {outcome === null
                     ? '이 주문의 상태와 결제 안내는 구매 현황에서 확인해 주세요.'
-                    : outcome === 'refund_required' ? `${FAILURE_MESSAGE} ${REFUND_MESSAGE}` : FAILURE_MESSAGE}
+                    : <>
+                        죄송합니다 ㅠㅠ 이 남자 어려운 남자네요..<br />
+                        열심히 분석해봤지만 위장여사친을 판독하지 못했어요.
+                        {outcome === 'refund_required' && <><br />결제해 주신 건은 3영업일 이내에 환불해드릴게요.</>}
+                    </>}
             </p>
             <div className="mt-6 grid gap-2">
                 {orderUrl && <Link href={orderUrl} className={primaryCls}>구매 현황 보기</Link>}

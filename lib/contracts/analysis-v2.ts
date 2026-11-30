@@ -873,6 +873,10 @@ export const analysisResultSummaryV1Schema = z.object({
 });
 
 export const femaleResultRowV1Schema = z.object({
+    ownerEvidence: z.object({
+        commented: z.boolean(), quote: z.string().min(1).refine(value => [...value].length <= 40).nullable(),
+        liked: z.boolean(), likedBack: z.boolean(),
+    }).strict().optional(),
     instagramId: usernameSchema,
     fullName: z.string().max(200).nullable(),
     profileImage: boundedImageUrlSchema,
