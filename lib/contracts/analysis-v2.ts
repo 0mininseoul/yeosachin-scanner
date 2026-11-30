@@ -873,6 +873,13 @@ export const analysisResultSummaryV1Schema = z.object({
 });
 
 export const femaleResultRowV1Schema = z.object({
+    ownerActivity: z.object({
+        comments: z.array(z.string().max(3000).nullable()).max(90),
+        commentPosts: z.number().int().nonnegative().max(6),
+        spanDays: z.number().int().nonnegative().nullable(),
+        likedPosts: z.number().int().nonnegative().max(4),
+        likeScope: z.number().int().nonnegative().max(4).nullable(),
+    }).strict().optional(),
     ownerEvidence: z.object({
         commented: z.boolean(), quote: z.string().min(1).refine(value => [...value].length <= 40).nullable(),
         liked: z.boolean(), likedBack: z.boolean(),

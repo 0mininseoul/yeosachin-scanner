@@ -383,12 +383,11 @@ export default function LandingPage({
             <Link href="/privacy" className="transition-colors hover:text-fg">
               개인정보처리방침
             </Link>
-            <a href="mailto:contact@ascentum.co.kr" className="transition-colors hover:text-fg">
-              contact@ascentum.co.kr
-            </a>
           </div>
           <p className="mt-5 text-[12px] leading-relaxed text-fg-mute">
             Company: Ascentum · BRN: 478-59-01063
+            <br />
+            <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
           </p>
         </footer>
       </main>

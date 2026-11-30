@@ -22,6 +22,7 @@ export interface SuspectRowAccount {
   recentMutualRank?: 1 | 2 | 3 | 4 | 5;
   riskAnalysis: string[];
   oneLineOverview?: string;
+  capturedComments?: (string | null)[];
   displayScore?: number;
   instagramUrl?: string;
 }
@@ -146,7 +147,7 @@ export function SuspectRow({
 
       {account.recentMutualRank && <RecentMutualBadge rank={account.recentMutualRank} />}
 
-      {account.oneLineOverview && (
+      {account.oneLineOverview && !account.riskAnalysis.includes(account.oneLineOverview) && (
         <p className="text-[12.5px] leading-[1.7] text-fg-dim">
           {maskHandle
             ? maskIdentifiersInOverview(account.oneLineOverview, [account.instagramId, targetInstagramId])
@@ -156,6 +157,19 @@ export function SuspectRow({
 
       {isHighRisk && account.riskAnalysis.length > 0 && (
         <DeepRiskAnalysis lines={account.riskAnalysis} />
+      )}
+
+      {isHighRisk && !maskHandle && Boolean(account.capturedComments?.length) && (
+        <section aria-label="포착된 댓글" className="border-l-2 border-blood/70 bg-blood/5 px-3 py-2.5">
+          <h3 className="text-[11px] font-bold text-blood-2">포착된 댓글</h3>
+          <ul className="mt-1.5 space-y-1.5 text-[13px] leading-relaxed text-fg">
+            {account.capturedComments?.map((comment, index) => (
+              <li key={index} className="whitespace-pre-wrap break-words">
+                {comment === null ? <span className="text-fg-dim">본문이 없는 댓글</span> : <blockquote>{comment}</blockquote>}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* The meter and its readout are one unit, so they sit close together and

@@ -362,7 +362,7 @@ const RESULT: Record<string, NodeSpec> = {
     },
     result: {
         col: 1, row: 0, kind: 'infra', title: '결과 화면', subtitle: '/result · 이미지 보관',
-        does: ['진행 화면이 끝나면 결과 화면으로 넘어갑니다.', '후보는 페이지 단위로 불러옵니다.', '구매자 리포트에는 대상 프로필 이름과 고위험 후보가 대상 게시물에 남긴 짧은 댓글을 함께 보여줍니다.'],
+        does: ['진행 화면이 끝나면 결과 화면으로 넘어갑니다.', '후보는 페이지 단위로 불러옵니다.', '구매자 리포트에는 대상 프로필 이름과 고위험 후보의 확인된 댓글과 좋아요 방향을 함께 보여줍니다.'],
         services: 'Cloudflare R2 (이미지)',
         numbers: [{ label: '결과 이미지 보관', value: `${n(RESULT_IMAGE_RETENTION_MS / 86_400_000)}일` }],
         failure: '이미지가 만료되면 기본 아바타로 보입니다.',
