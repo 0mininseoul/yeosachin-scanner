@@ -315,8 +315,9 @@ export interface AnalyzeWithGeminiOptions<T> {
     schemaVersion?: number;
     /** v2.9 gender microbatches are the sole staged caller allowed above one-account media. */
     maxImages?: number;
-    /** Resume only after a durably terminalized explicit 429. Attempts are globally bounded at 4. */
+    /** Start at the attempt number authorized by the durable audit. The absolute bound is four. */
     startingAttempt?: number;
+    disableSdkRetries?: boolean;
     /** Optional caller budget; counts attempts from startingAttempt and never exceeds four. */
     maxAttempts?: number;
     /** Allows a stateless feature replay to retry a strict response rejection. */
@@ -841,6 +842,7 @@ export async function analyzeWithGemini<T>(
         schemaVersion,
         maxImages,
         startingAttempt = 1,
+        disableSdkRetries = false,
         maxAttempts,
         retryResponseRejections = false,
         onTelemetry,
@@ -1116,7 +1118,7 @@ export async function analyzeWithGemini<T>(
                     responseJsonSchema,
                     httpOptions: {
                         timeout: AI_GEMINI_SDK_TIMEOUT_MS,
-                        ...(devLiveBudget ? { retryOptions: { attempts: 1 } } : {}),
+                        ...(devLiveBudget || disableSdkRetries ? { retryOptions: { attempts: 1 } } : {}),
                     },
                     ...(devLiveBudget ? { candidateCount: 1 } : {}),
                     ...(abortSignal ? { abortSignal } : {}),

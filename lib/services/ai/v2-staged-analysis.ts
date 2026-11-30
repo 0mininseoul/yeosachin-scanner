@@ -1397,11 +1397,12 @@ function featureEscalationReason(
 async function prepareStagedResult<T>(
     audit: StagedAiAuditContext,
     schema: z.ZodType<T>
-): Promise<{ cached: T | null; startingAttempt: number }> {
+): Promise<{ cached: T | null; startingAttempt: number; singleProviderCall?: true }> {
     const prepared = await audit.prepare();
     return {
         cached: prepared.result === null ? null : schema.parse(prepared.result),
         startingAttempt: prepared.startingAttempt,
+        ...(prepared.singleProviderCall ? { singleProviderCall: true as const } : {}),
     };
 }
 
@@ -4125,6 +4126,7 @@ export async function highRiskNarrative(
                         },
                     } : {}),
                     ...costRouteGenerationOptions(costRoute),
+                    ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                     ...stagedTelemetryOptions(audit, costRoute),
                 }
             ));

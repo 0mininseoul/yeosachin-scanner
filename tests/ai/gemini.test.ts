@@ -1639,6 +1639,32 @@ describe('analyzeWithGemini stage request policy', () => {
         },
     );
 
+    it('uses one SDK request when resuming a settled narrative at attempt two', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        mocks.generateContent.mockRejectedValue(new ApiError({ message: 'provider quota', status: 429 }));
+        const audit = stageAuditOptions();
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema,
+            stage: 'highRiskNarrative',
+            analysisType: 'v2_high_risk_narrative',
+            startingAttempt: 2,
+            maxAttempts: 1,
+            disableSdkRetries: true,
+            ...audit,
+        })).rejects.toThrow('AI_RATE_LIMIT_ERROR');
+
+        expect(mocks.generateContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            config: expect.objectContaining({
+                httpOptions: expect.objectContaining({ retryOptions: { attempts: 1 } }),
+            }),
+        }));
+        expect(audit.onBeforeAttempt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attempt: 2 }));
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            attempt: 2, disposition: 'rate_limited',
+        }));
+    });
+
     it('resumes a durable stage at the supplied absolute attempt and keeps retries contiguous', async () => {
         vi.useFakeTimers();
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
