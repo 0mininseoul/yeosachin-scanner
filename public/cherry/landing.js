@@ -208,6 +208,7 @@ const waitlistTitle = document.querySelector('#waitlist-title');
 const pass = document.querySelector('[data-pass]');
 const passEmail = pass.querySelector('[data-pass-email]');
 const passPhone = pass.querySelector('[data-pass-phone]');
+const passOffer = pass.querySelector('[data-pass-offer]');
 const dock = document.querySelector('[data-dock]');
 const dockTimer = document.querySelector('[data-dock-timer]');
 const completionKey = 'cherry:pre-reservation:2026-11:completed';
@@ -291,6 +292,7 @@ function showReservationSuccess({ restored = false } = {}) {
   submit.disabled = true;
   updateDock();
   pass.classList.add('is-registered');
+  updateOffer(2);
   if (restored) pass.querySelector('.pass-owner').hidden = true;
   for (const item of document.querySelectorAll('[data-until-registered]')) item.hidden = true;
   for (const cta of document.querySelectorAll('[data-reservation-cta]')) cta.textContent = '예약 완료 확인';
@@ -431,6 +433,15 @@ function fillPass() {
     field.textContent = text || '등록 전';
     field.classList.toggle('is-filled', Boolean(text));
   }
+  // The 51% discount opens one step per finished contact.
+  const done = [emailInput.validity.valid && at > 0, /^01\d{8,9}$/.test(digits)].filter(Boolean).length;
+  updateOffer(reservationDone ? 2 : done);
+}
+
+function updateOffer(done) {
+  pass.classList.toggle('is-half', done === 1);
+  pass.classList.toggle('is-open', done === 2);
+  passOffer.textContent = ['잠김', '하나 남았어요', '확정'][done];
 }
 
 form.addEventListener('input', fillPass);

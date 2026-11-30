@@ -668,6 +668,32 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .pass-owner dd.is-filled { opacity: 1; }
 .pass-stamp { position: absolute; right: 20px; top: 66px; padding: 7px 13px 6px; border: 3px solid #fff4f2; border-radius: 10px; font-size: 20px; font-weight: 900; letter-spacing: -0.04em; opacity: 0; transform: rotate(-9deg); }
 .pass.is-registered .pass-stamp { animation: stamp 420ms cubic-bezier(0.2, 1.5, 0.4, 1) 150ms both; }
+/* 51% pre-reservation discount: locked until both contacts are filled in, then it opens */
+.pass { position: relative; }
+.waitlist .pass { margin-top: 38px; }
+@media (max-width: 767px) { .waitlist .pass { margin-top: 32px; } }
+.pass-offer {
+  position: absolute; z-index: 2; right: 16px; top: -17px; display: flex; align-items: center; gap: 7px; max-width: calc(100% - 24px); padding: 8px 14px 8px 10px;
+  border-radius: 99px; background: #2a0712; color: #ffd9dd; font-size: 14px; font-weight: 900; letter-spacing: -0.03em; white-space: nowrap;
+  box-shadow: 0 0 0 2px #ffffff33, 0 12px 22px -10px #000; transition: background 300ms, color 300ms, box-shadow 300ms;
+}
+.pass-offer .icon { flex: none; width: 17px; height: 17px; stroke-width: 2.4; }
+.pass-offer em { color: #ff8fa0; font-style: normal; }
+.pass-lock-open, .pass.is-open .pass-lock-closed { display: none; }
+.pass.is-open .pass-lock-open { display: block; }
+.pass-meter { flex: none; width: 46px; height: 6px; border-radius: 99px; background: #ffffff26; overflow: hidden; }
+.pass-meter i { display: block; width: 0; height: 100%; border-radius: inherit; background: #ff8fa0; transition: width 400ms var(--ease-out); }
+.pass.is-half .pass-meter i { width: 50%; }
+.pass.is-open .pass-meter { display: none; }
+.pass.is-open .pass-offer { background: #ffe34d; color: #3b0612; box-shadow: 0 0 0 3px #ffffff66, 0 0 34px #ffe34d99, 0 12px 22px -10px #000; animation: offer-open 620ms cubic-bezier(0.2, 1.6, 0.4, 1) both; }
+.pass.is-open .pass-offer em { color: #c3112f; }
+@keyframes offer-open { from { transform: scale(0.6) rotate(-8deg); } to { transform: none; } }
+.pass-number::after { content: '51% 할인'; margin-left: auto; align-self: center; padding: 6px 10px; border-radius: 8px; background: #ffffff1f; color: #ffffffa6; font-size: 15px; font-weight: 900; letter-spacing: -0.03em; filter: blur(3px); transition: filter 400ms, background 300ms, color 300ms; }
+.pass.is-half .pass-number::after { filter: blur(1.5px); }
+.pass.is-open .pass-number::after { filter: none; background: #ffe34d; color: #3b0612; }
+.pass.is-open .pass-stamp { display: none; }
+@media (max-width: 380px) { .pass-offer { right: 10px; gap: 5px; padding: 7px 11px 7px 8px; font-size: 12.5px; } .pass-meter { width: 32px; } .pass-number::after { padding: 5px 7px; font-size: 12px; } }
+.pass-number > *, .pass-number::after { white-space: nowrap; }
 @keyframes stamp { from { opacity: 0; transform: rotate(-22deg) scale(2.4); } to { opacity: 1; transform: rotate(-9deg); } }
 
 /* Two people, one morning */
