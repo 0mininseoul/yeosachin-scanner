@@ -52,6 +52,73 @@ afterEach(async () => {
 });
 
 describe('landing lead journey database contract', () => {
+    it('keeps original preflight failure details when retention clears the source row', async () => {
+        const db = await createDatabase();
+        await db.exec(`
+            CREATE TABLE public.analysis_preflights (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                status TEXT NOT NULL DEFAULT 'pending',
+                error_code TEXT,
+                ready_at TIMESTAMPTZ,
+                blocked_at TIMESTAMPTZ,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT '2026-12-01 00:00:00Z',
+                target_followers_count INTEGER,
+                target_following_count INTEGER,
+                target_is_private BOOLEAN,
+                required_plan_id TEXT
+            );
+        `);
+        await db.exec(migration('20260805091000_add_preflight_failure_ledger.sql'));
+        const consoleMigration = migration('20261120120000_admin_console_preflight_outcomes_and_filters.sql');
+        await db.exec(consoleMigration.slice(
+            consoleMigration.indexOf('ALTER TABLE public.landing_leads'),
+            consoleMigration.indexOf('-- Backfill what can still be proven'),
+        ));
+        await db.exec(migration('20261201000100_preserve_admin_preflight_failure_reasons.sql'));
+        await db.exec(`
+            INSERT INTO public.landing_leads (instagram_id, input_context, source_preflight_id)
+            SELECT handle, 'target', gen_random_uuid()
+            FROM unnest(ARRAY['private.account', 'missing.account', 'over.capacity', 'pending.account', 'ready.account']) AS handle;
+
+            INSERT INTO public.analysis_preflights (id)
+            SELECT source_preflight_id FROM public.landing_leads;
+
+            UPDATE public.analysis_preflights AS preflight
+            SET status = 'blocked', blocked_at = preflight.updated_at, error_code = block.code
+            FROM public.landing_leads AS lead,
+                 (VALUES ('private.account', 'TARGET_PRIVATE'), ('missing.account', 'TARGET_NOT_FOUND'),
+                         ('over.capacity', 'OVER_PLUS_CAPACITY')) AS block(handle, code)
+            WHERE lead.instagram_id = block.handle AND lead.source_preflight_id = preflight.id;
+
+            INSERT INTO public.analysis_preflight_failures (preflight_id, stage, error_code, occurred_at)
+            SELECT source_preflight_id, 'profile', 'PLAN_CAPACITY_EXCEEDED', '2026-12-01 00:00:01Z'
+            FROM public.landing_leads WHERE instagram_id = 'over.capacity';
+
+            UPDATE public.analysis_preflights AS preflight
+            SET status = 'ready', ready_at = preflight.updated_at
+            FROM public.landing_leads AS lead
+            WHERE lead.instagram_id = 'ready.account' AND lead.source_preflight_id = preflight.id;
+
+            UPDATE public.analysis_preflights
+            SET status = 'expired', error_code = NULL, blocked_at = NULL, ready_at = NULL,
+                updated_at = '2026-12-01 00:30:00Z';
+            DELETE FROM public.analysis_preflights;
+        `);
+
+        const { rows } = await db.query(`
+            SELECT instagram_id, preflight_status, preflight_stage, preflight_error_code,
+                   to_char(preflight_outcome_at AT TIME ZONE 'UTC', 'HH24:MI:SS') AS outcome_time
+            FROM public.landing_leads ORDER BY instagram_id
+        `);
+        expect(rows).toEqual([
+            { instagram_id: 'missing.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'TARGET_NOT_FOUND', outcome_time: '00:00:00' },
+            { instagram_id: 'over.capacity', preflight_status: 'failed', preflight_stage: 'profile', preflight_error_code: 'PLAN_CAPACITY_EXCEEDED', outcome_time: '00:00:01' },
+            { instagram_id: 'pending.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'PREFLIGHT_EXPIRED', outcome_time: '00:30:00' },
+            { instagram_id: 'private.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'TARGET_PRIVATE', outcome_time: '00:00:00' },
+            { instagram_id: 'ready.account', preflight_status: 'completed', preflight_stage: null, preflight_error_code: null, outcome_time: '00:00:00' },
+        ]);
+    }, 30_000);
+
     it('keeps the legacy INSERT through Wave A and revokes it in Wave B while RPC writes remain available', async () => {
         const db = await createDatabase();
         const waveBJourneyId = '823e4567-e89b-42d3-a456-426614174000';
