@@ -29,6 +29,7 @@ AS $$
           AND paid_order.disclosure_version = 'earlybird-auto-email-v4'
           AND paid_order.expected_amount_krw = 10900 AND paid_order.actual_amount_krw = 0
           AND paid_order.status = 'analysis_in_progress'
+          AND fulfillment.request_id = request.id
           AND fulfillment.status = 'analysis_in_progress' AND fulfillment.capacity_acquired_at IS NOT NULL
           AND hold.expires_at > pg_catalog.statement_timestamp()
           AND rearm.rearm_generation = 2 AND rearm.source_failure_code = 'SCRAPING_INCOMPLETE_ERROR'
