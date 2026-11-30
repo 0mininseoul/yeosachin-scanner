@@ -26,6 +26,7 @@ type First15CanaryProviderFailureCode =
 const first15FailureCodeSchema = z.enum(FIRST15_CANARY_PROVIDER_FAILURE_CODES);
 const first15RearmSourceFailureCodeSchema = z.enum([
     ...FIRST15_CANARY_PROVIDER_FAILURE_CODES,
+    'ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED',
     'ANALYSIS_V2_JOB_HANDLER_FAILED',
     'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR',
     'JOB_ATTEMPTS_EXHAUSTED',
@@ -110,7 +111,7 @@ const rawCandidateSchema = z.object({
 const rawRearmSchema = z.object({
     order_id: uuidSchema,
     rearmed_preflight_id: uuidSchema,
-    rearm_generation: z.number().int().min(1).max(5),
+    rearm_generation: z.number().int().min(1).max(6),
     source_failure_code: first15RearmSourceFailureCodeSchema,
 }).strict();
 
