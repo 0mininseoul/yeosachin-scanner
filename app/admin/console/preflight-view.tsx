@@ -84,7 +84,7 @@ function ResultCell({ row }: { row: LeadInputRow }) {
         </>;
     }
     if (row.preflightStatus === 'processing') return <span className="ac-muted">사전 점검 진행 중</span>;
-    if (row.preflightId) return <span className="ac-muted">preflight 기록이 정리돼 결과를 알 수 없습니다</span>;
+    if (row.preflightId) return <span className="ac-muted">사전 점검 결과 기록 없음</span>;
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;
 }
 
