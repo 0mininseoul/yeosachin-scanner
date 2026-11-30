@@ -341,7 +341,7 @@ function collectionProviderForRequest(
     request: AnalysisV2CollectionRequestContext,
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
-    return isBetaFreePoolRequest(request)
+    return request.paidCouponProfileReplay || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
 }
@@ -1128,9 +1128,9 @@ async function durableFreshApifyProfiles(input: {
     ) {
         throw new Error('FRESH_PROVENANCE_PROFILE_REPAIR_UNAUTHORIZED');
     }
-    // The exact provider row is the only permitted retained state. This bind
-    // reasserts its source lineage and will never select target reuse, a cache,
-    // or an adopted Dataset for the trusted cohort.
+    // The signed coupon replay can also bind an exact, settled Dataset from
+    // its own order. The adoption resolver and reservation RPC enforce the
+    // approved scope independently of the executor.
     const binding = await bindApifyRun({
         dependencies,
         claim,
@@ -1140,11 +1140,11 @@ async function durableFreshApifyProfiles(input: {
         inputHash: providerInputHash,
         actorId: PROFILE_ACTOR_ID,
         maxChargeUsd: profileMaximumCharge(usernames.length, dependencies.env),
-        requireCurrentProviderRun: true,
+        requireCurrentProviderRun: request.paidCouponProfileReplay !== true,
     });
     if (resume) {
         if (
-            binding.stored === null
+            (binding.stored === null && binding.evidenceRun === null)
             || !binding.checkpoint.resumeRunId
         ) {
             throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_UNPROVEN');

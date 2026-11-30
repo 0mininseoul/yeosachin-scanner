@@ -187,6 +187,9 @@ export function createAnalysisV2SchedulerOperationStore<T>(input: {
             if (isPostgresStatementTimeout(error)) {
                 throw new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5);
             }
+            if (error?.message === 'ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED') {
+                throw new Error(error.message);
+            }
             if (error) {
                 throw new Error(
                     'ANALYSIS_V2_SCHEDULER_OPERATION_PERSISTENCE_ERROR: '
