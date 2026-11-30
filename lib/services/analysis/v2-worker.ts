@@ -1398,7 +1398,8 @@ export async function processAnalysisV2TaskDelivery(
                 errorCode: exhausted ? 'JOB_ATTEMPTS_EXHAUSTED' : failure.code,
             });
         }
-        if (failure.code === 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR') {
+        if (failure.code === 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR'
+            || failure.code === 'ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR') {
             emitAnalysisV2ExecutorFailure(claim, phase, failure, error, true);
         }
         const released = await store.releaseClaim(claim, {

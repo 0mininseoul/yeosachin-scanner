@@ -1154,34 +1154,29 @@ async function durableFreshApifyProfiles(input: {
     }
 
     let stored: AnalysisV2ProfileFetchResume | undefined;
-    try {
-        await dependencies.getProfilesBatchV2(usernames, {
-            requestId: claim.requestId,
-            freshApifyOnly: true,
-            allowApifyFallback: false,
-            providerRun: binding.checkpoint,
-            onProfileStart,
-            onProfileResolved,
-            persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
-                if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
-                    throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
-                }
-                stored = await dependencies.profileCheckpointStore.checkpointFreshApify({
-                    ...identity,
-                    requestedUsernames: snapshot.requestedUsernames,
-                    results: checkpointAttemptResults(snapshot.results),
-                    operationKey,
-                    providerInputHash,
-                    freshAdmission: isRevenueCostLedgerRequest(request)
-                        ? 'strict_test_entitlement'
-                        : 'paid_earlybird',
-                });
-            },
-        });
-    } catch (error) {
-        if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
-        throw error;
-    }
+    await dependencies.getProfilesBatchV2(usernames, {
+        requestId: claim.requestId,
+        freshApifyOnly: true,
+        allowApifyFallback: false,
+        providerRun: binding.checkpoint,
+        onProfileStart,
+        onProfileResolved,
+        persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
+            if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
+                throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
+            }
+            stored = await dependencies.profileCheckpointStore.checkpointFreshApify({
+                ...identity,
+                requestedUsernames: snapshot.requestedUsernames,
+                results: checkpointAttemptResults(snapshot.results),
+                operationKey,
+                providerInputHash,
+                freshAdmission: isRevenueCostLedgerRequest(request)
+                    ? 'strict_test_entitlement'
+                    : 'paid_earlybird',
+            });
+        },
+    });
 
     // The write RPC returns the committed, validated checkpoint under the current claim.
     if (!stored || !isDirectApifyProfileResume(stored)) {
