@@ -55,10 +55,10 @@ function publishedObservations(text: string): string[] {
         if (method < 0) return [conversationalOverview(sentence)];
         // Only keep a complete, independently grounded clause before the caveat.
         const lead = sentence.slice(0, method).trim().replace(/[,，]$/u, '').trim();
-        const clause = /^(.*?)(확인되|보이|읽히|남아 있|있|없|남겼|이어지|띄|눌렀|드러나|하)(?:지만|며|는데|고)$/u.exec(lead);
+        const clause = /^(.*?)(확인되|보여주|보이|읽히|남아 있|있|없|남겼|이어지|띄|눌렀|드러나|하)(?:지만|며|는데|고|나)$/u.exec(lead);
         if (!clause) return [];
         const finishes: Record<string, string> = {
-            확인되: '보여요', 보이: '보여요', 읽히: '읽혀요', '남아 있': '남아 있어요',
+            확인되: '보여요', 보여주: '보여줘요', 보이: '보여요', 읽히: '읽혀요', '남아 있': '남아 있어요',
             있: '있어요', 없: '없어요', 남겼: '남겼어요', 이어지: '이어져요',
             띄: '띄어요', 눌렀: '눌렀어요', 드러나: '드러나요', 하: '해요',
         };
@@ -71,39 +71,71 @@ function subject(name: string | null | undefined, handle: string) {
     return label.endsWith('님') ? label : `${label}님`;
 }
 
+export function ownerCardComments(account: Account): (string | null)[] {
+    return account.ownerActivity?.comments
+        ?? (account.ownerEvidence?.quote ? [account.ownerEvidence.quote] : []);
+}
+
+function commentObservations(account: Account, candidate: string, target: string): string[] {
+    const activity = account.ownerActivity;
+    if (!activity?.comments.length) return account.ownerEvidence?.commented
+        ? [`${candidate}이 ${target}의 게시물에 직접 댓글을 남겼어요.`] : [];
+    const { comments, commentPosts, spanDays } = activity;
+    const place = commentPosts > 1 ? `서로 다른 게시물 ${commentPosts}개에` : '게시물에';
+    const lines = [`${candidate}이 ${target}의 ${place} 댓글을 ${comments.length}번 남겼어요.`];
+    if (spanDays !== null && spanDays >= 180) {
+        lines.push(`두 댓글 사이가 무려 ${spanDays}일이에요. 그만큼 시간이 흐른 뒤에도 다시 말을 걸었다는 대목이 눈에 띄어요.`);
+    } else if (spanDays !== null && spanDays > 0) {
+        lines.push(`한 번으로 끝났을까요? 댓글을 남기고 ${spanDays}일 뒤, ${target}의 댓글창에 ${candidate}이 다시 등장해요.`);
+    }
+    const question = comments.some(text => text && /[?？]/u.test(text));
+    const exclamation = comments.some(text => text && /[!！]/u.test(text));
+    if (question && exclamation) lines.push('물음표로 말을 걸고 느낌표로 반응했어요. 댓글창에서 두 말투가 어떻게 다른지 보세요.');
+    else if (question) lines.push('눈에 띄는 건 물음표예요. 그냥 보고 지나가는 대신, 답을 건넬 여지를 남겼어요.');
+    return lines;
+}
+
+function likeObservation(account: Account, candidate: string, target: string): string | undefined {
+    const { likedPosts = 0, likeScope = null } = account.ownerActivity ?? {};
+    const forward = likedPosts > 0 || account.ownerEvidence?.liked === true;
+    const reverse = account.ownerEvidence?.likedBack === true;
+    const most = likeScope !== null && likeScope >= 2 && likedPosts > likeScope / 2;
+    const scope = most ? `최근 게시물 ${likeScope}개 중 ${likedPosts}개` : likedPosts > 0 ? `게시물 ${likedPosts}개` : '게시물';
+    if (forward && reverse) {
+        const detail = most ? ` ${target}의 ${scope}에 반응했으니, 최근 게시물 대부분이에요.` : '';
+        return `${candidate}과 ${target}은 서로의 게시물에 좋아요를 눌렀어요.${detail}`;
+    }
+    if (forward) return most
+        ? `${candidate}이 ${target}의 최근 게시물 대부분에 좋아요를 눌렀어요. 확인한 ${likeScope}개 중 ${likedPosts}개예요.`
+        : `${candidate}이 ${target}의 ${scope}에 좋아요를 눌렀어요.`;
+    if (reverse) return `${target}이 ${candidate}의 게시물에 좋아요를 눌렀어요.`;
+}
+
 export function ownerRiskLines(account: Account, summary: AnalysisResultPageV1['summary']): string[] {
     if (!account.highRiskNarrative) return [];
-    const [style, interaction] = account.highRiskNarrative;
-    const evidence = account.ownerEvidence;
     const candidate = subject(account.fullName, account.instagramId);
     const target = subject(summary.targetFullName, summary.targetInstagramId);
-    const lines = publishedObservations(style);
-    const observations = publishedObservations(interaction);
-    const extraDirections = observations.filter(line => /태그|멘션/u.test(line));
-    if (evidence?.commented) {
-        lines.push(evidence.quote
-            ? `${candidate}이 ${target} 게시물에 남긴 댓글을 보세요. “${evidence.quote}”`
-            : `${candidate}이 ${target} 게시물에 직접 댓글을 남겼어요.`);
-        if (evidence.liked && evidence.likedBack) {
-            lines.push('댓글에서 끝나지 않았어요. 서로의 게시물에 좋아요도 눌렀어요.');
-        } else if (evidence.likedBack) {
-            lines.push(`${target}도 ${candidate} 게시물에 좋아요를 눌렀어요. 한쪽만 반응한 게 아니네요.`);
-        } else if (evidence.liked) {
-            lines.push('좋아요만 누르고 지나갈 수도 있었는데, 댓글까지 남겼네요.');
-        }
-        if (!evidence.liked && !evidence.likedBack && evidence.quote) lines.push('그냥 지나치기엔 눈에 밟히는 한마디예요.');
-        if (extraDirections.length) lines.push(...extraDirections);
-    } else if (evidence?.liked && evidence.likedBack) {
-        lines.push(`${candidate}과 ${target}, 서로의 게시물에 좋아요를 남겼어요.`);
-    } else if (evidence?.liked || evidence?.likedBack) {
-        const [from, to] = evidence.liked ? [candidate, target] : [target, candidate];
-        lines.push(`${from}이 ${to} 게시물에 좋아요를 눌렀어요.`);
-    } else {
-        // Historical reports may have only the published narrative. Retain any
-        // independent observation; never reconstruct a quote from a keyword.
-        if (observations.length) lines.push(conversationalOverview(observations.join(' ')));
-        else lines.push(`${candidate}과 ${target}은 서로 팔로우하고 있어요.`);
-    }
-    if (evidence && !evidence.commented && (evidence.liked || evidence.likedBack)) lines.push(...extraDirections);
-    return lines.length <= 2 ? lines : [lines[0]!, lines.slice(1).join(' ')];
+    const [feed, interaction] = account.highRiskNarrative;
+    // Old published narratives sometimes embed a comment. Only the owner-only
+    // evidence list renders its text, once per recorded interaction.
+    const comments = ownerCardComments(account);
+    const citesComment = (line: string) => /댓글/u.test(line)
+        || comments.some(comment => comment !== null && line.includes(comment));
+    const profile = publishedObservations(feed).filter(line => !citesComment(line));
+    const overview = conversationalOverview(account.oneLineOverview);
+    const hasDetails = Boolean(account.ownerEvidence || account.ownerActivity);
+    const publishedInteractions = publishedObservations(interaction).filter(line => {
+        if (/[“”"'‘’「」『』]/u.test(line) || comments.some(comment => comment && line.includes(comment))) return false;
+        return hasDetails ? /태그|멘션/u.test(line) && !/댓글|좋아요/u.test(line) : true;
+    });
+    const lines = [...new Set([
+        ...profile,
+        ...commentObservations(account, candidate, target),
+        likeObservation(account, candidate, target),
+        ...publishedInteractions,
+    ].filter((line): line is string => Boolean(line)))];
+    if ((!profile.length || lines.length < 3) && overview && !citesComment(overview) && !lines.includes(overview)) lines.unshift(overview);
+    if (lines.length < 3) lines.push(`${candidate}과 ${target}은 서로 팔로우하고 있어요.`);
+    if (lines.length < 3 && account.featuredRank) lines.push(`이번 판독에서 ${candidate}은 고위험 후보 ${account.featuredRank}위에 올랐어요.`);
+    return lines;
 }

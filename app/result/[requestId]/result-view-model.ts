@@ -1,4 +1,4 @@
-import { conversationalOverview, ownerRiskLines } from '@/lib/services/analysis/owner-report-copy';
+import { conversationalOverview, ownerCardComments, ownerRiskLines } from '@/lib/services/analysis/owner-report-copy';
 import type { AnalysisResultPageV1 } from '@/lib/contracts/analysis-v2';
 import {
     boundedOwnerResultPage,
@@ -22,6 +22,7 @@ export interface FemaleAccount {
     recentMutualRank?: 1 | 2 | 3 | 4 | 5;
     riskAnalysis: string[];
     oneLineOverview?: string;
+    capturedComments?: (string | null)[];
     displayScore?: number;
 }
 
@@ -98,6 +99,7 @@ export function mapV2Result(result: AnalysisResultPageV1, externalProfileLinks =
             recentMutualRank: account.recentMutualRank !== null && account.recentMutualRank <= 5
                 ? account.recentMutualRank as 1 | 2 | 3 | 4 | 5
                 : undefined,
+            capturedComments: ownerCardComments(account),
             riskAnalysis: ownerRiskLines(account, result.summary),
             oneLineOverview: conversationalOverview(account.oneLineOverview),
             displayScore: account.displayScore,

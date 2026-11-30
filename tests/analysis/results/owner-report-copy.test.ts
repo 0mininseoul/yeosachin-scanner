@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalysisResultPageV1 } from '@/lib/contracts/analysis-v2';
-import { conversationalOverview, ownerRiskLines } from '@/lib/services/analysis/owner-report-copy';
+import { conversationalOverview, ownerCardComments, ownerRiskLines } from '@/lib/services/analysis/owner-report-copy';
 import { demoResultPage } from '@/lib/services/demo-analysis/demo-analysis';
 
 const report = demoResultPage({ requestId: '123e4567-e89b-42d3-a456-426614174000', femaleCursor: null, privateCursor: null, pageSize: 1 });
@@ -23,15 +23,50 @@ describe('owner report copy', () => {
     ])('%s', (text, expected) => expect(conversationalOverview(text)).toBe(expected));
 
     it('preserves a verified tag and feed observation when hiding boilerplate', () => {
-        expect(ownerRiskLines(account, summary)).toEqual(['피드에서 여행 사진이 눈에 띄어요.', '민지님이 준호님을 태그한 흔적은 보여요.']);
+        const lines = ownerRiskLines(account, summary);
+        expect(lines.length).toBeGreaterThanOrEqual(3);
+        expect(lines).toEqual(expect.arrayContaining(['피드에서 여행 사진이 눈에 띄어요.', '민지님이 준호님을 태그한 흔적은 보여요.']));
     });
 
-    it('quotes the supplied comment verbatim and preserves other observed directions', () => {
-        const copy = ownerRiskLines({ ...account, ownerEvidence: { commented: true, quote: '사진 느낌 좋다!', liked: true, likedBack: true } }, summary).join(' ');
-        expect(copy).toContain('민지님이 준호님 게시물에 남긴 댓글');
-        expect(copy).toContain('“사진 느낌 좋다!”');
+    it('keeps a distinct feed observation joined to an old caveat', () => {
+        for (const [phrase, expected] of [
+            ['바닷가에서 보낸 하루를 보여주나', '바닷가에서 보낸 하루를 보여줘요.'],
+            ['무대 의상으로 연출하나', '무대 의상으로 연출해요.'],
+        ]) {
+            const lines = ownerRiskLines({ ...account, highRiskNarrative: [phrase + ', 이미지 인상만으로 관계를 판단할 수는 없습니다.', ''] }, summary);
+            expect(lines).toContain(expected);
+        }
+        expect(ownerCardComments({ ...account, ownerEvidence: { commented: true, quote: null, liked: false, likedBack: false } })).toEqual([]);
+    });
+
+    const observed = {
+        ...account,
+        ownerEvidence: { commented: true, quote: '사진 느낌 좋다!', liked: true, likedBack: true },
+        ownerActivity: { comments: ['사진 느낌 좋다!', '사진 느낌 좋다!', null], commentPosts: 2, spanDays: 276, likedPosts: 3, likeScope: 4 },
+    };
+
+    it('keeps every recorded comment separate from the narrative, including repeat and empty bodies', () => {
+        expect(ownerCardComments(observed)).toEqual(['사진 느낌 좋다!', '사진 느낌 좋다!', null]);
+        const lines = ownerRiskLines(observed, summary);
+        expect(lines.length).toBeGreaterThanOrEqual(3);
+        const copy = lines.join(' ');
+        expect(copy).toContain('게시물 2개에 댓글을 3번');
+        expect(copy).toContain('276일');
         expect(copy).toContain('서로의 게시물에 좋아요');
+        expect(copy).toContain('최근 게시물 대부분');
         expect(copy).toContain('민지님이 준호님을 태그');
-        expect(copy).not.toMatch(/표본|누락|이미지 인상만/);
+        expect(copy).not.toMatch(/사진 느낌|표본|누락|이미지 인상만/);
+    });
+
+    it('requires a known majority and independently observed directions', () => {
+        const account = { ...observed, ownerEvidence: { ...observed.ownerEvidence, likedBack: false } };
+        for (const likeScope of [4, null]) {
+            const copy = ownerRiskLines({ ...account, ownerActivity: { ...account.ownerActivity, likedPosts: 2, likeScope } }, summary).join(' ');
+            expect(copy).toContain('게시물 2개에 좋아요');
+            expect(copy).not.toMatch(/대부분|서로의 게시물/);
+        }
+        const reverse = { ...account, ownerActivity: { ...account.ownerActivity, likedPosts: 0 }, ownerEvidence: { ...account.ownerEvidence, liked: false, likedBack: true } };
+        expect(ownerRiskLines(reverse, summary).join(' ')).toContain('준호님이 민지님의 게시물에 좋아요');
+        expect(ownerCardComments({ ...account, ownerActivity: undefined })).toEqual(['사진 느낌 좋다!']);
     });
 });
