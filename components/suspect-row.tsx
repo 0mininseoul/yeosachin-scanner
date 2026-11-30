@@ -89,6 +89,7 @@ export function SuspectRow({
   targetInstagramId?: string;
 }) {
   const isHighRisk = account.riskGrade === "high_risk";
+  const fullName = account.fullName?.trim();
   // A masked handle plus a link whose href *is* that handle would cancel out, so
   // the profile action goes away with it.
   const showProfileLink = Boolean(account.instagramUrl) && externalProfileLinks && !maskHandle;
@@ -129,14 +130,14 @@ export function SuspectRow({
             )}
             <RiskTag grade={account.riskGrade} className="ml-auto shrink-0" />
           </div>
-          {(account.fullName || account.bio) && (
+          {(fullName || account.bio) && (
             <p className="mt-0.5 truncate text-[12px] text-fg-dim">
               {/* A real name identifies far more directly than a handle does, so
                   on a shared report none of it is left legible. */}
-              {account.fullName && (maskHandle
-                ? <MaskedText value={account.fullName} />
-                : <span>{account.fullName}</span>)}
-              {account.fullName && account.bio && " · "}
+              {fullName && (maskHandle
+                ? <MaskedText value={fullName} />
+                : <span>{fullName}</span>)}
+              {fullName && account.bio && " · "}
               {account.bio}
             </p>
           )}
