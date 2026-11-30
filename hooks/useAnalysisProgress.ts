@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import {
     progressReadV1Schema,
     type ProgressEventV1,
+    type ProgressReadV1,
     type ProgressSnapshotV1,
 } from '@/lib/contracts/analysis-v2';
 import { analysisV2ProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
@@ -40,6 +41,7 @@ interface AnalysisProgress {
     etaRange: ProgressSnapshotV1['etaRange'];
     publicationLagReset: boolean;
     events: ProgressEventV1[];
+    paidFailureOrder?: ProgressReadV1['paidFailureOrder'];
 }
 
 function mapV2Status(status: ProgressSnapshotV1['status']): AnalysisProgress['status'] {
@@ -187,7 +189,8 @@ export function useAnalysisProgress(requestId: string, devLive = false) {
             try {
                 const progressUrl = v2ProgressUrlRef.current;
                 const pagination = `afterSeq=${v2LastEventSeqRef.current}&limit=200`;
-                const reviewCursor = `&reviewAfterDone=${v2MutualReviewRef.current?.done ?? -1}`;
+                const reviewCursor = `&reviewAfterDone=${v2MutualReviewRef.current?.done ?? -1}`
+                    + (devLive ? '' : '&includePaidFailure=1');
                 let response = await fetch(
                     progressUrl
                         ? `${progressUrl}${devLive ? '?devAnalysis=live&' : '?'}${pagination}${
@@ -308,6 +311,7 @@ export function useAnalysisProgress(requestId: string, devLive = false) {
                         etaRange: progress.snapshot.etaRange,
                         publicationLagReset: progress.snapshot.publicationLagReset === true,
                         events: retainedEvents,
+                        paidFailureOrder: progress.paidFailureOrder,
                     });
                     return;
                 }

@@ -101,6 +101,33 @@ describe('earlybird support fallback', () => {
     });
 });
 
+describe('earlybird final analysis failure', () => {
+    it.each([['refund_required', 3900], ['no_charge', 0]] as const)(
+        'shows the terminal failure copy for %s',
+        (analysisFailure, actualAmountKrw) => {
+            const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
+                order: {
+                    ...cancelledOrder(),
+                    systemStatus: 'analysis_in_progress',
+                    requiresSupport: true,
+                    deliveryMode: 'support',
+                    analysisFailure,
+                    actualAmountKrw,
+                },
+            }));
+
+            expect(markup).toContain('죄송합니다. 판독을 완료하지 못했어요. 이 남자 어려운 남자네요.');
+            expect(markup).toContain('고객센터 문의');
+            if (actualAmountKrw > 0) {
+                expect(markup).toContain('결제해 주신 분석 건은 3영업일 이내에 환불해 드릴게요.');
+            } else {
+                expect(markup).not.toContain('환불해 드릴게요.');
+            }
+            expect(markup).not.toContain('새 분석 시작하기');
+        }
+    );
+});
+
 describe('earlybird paid delivery notice', () => {
     it.each(['paid', 'analysis_in_progress'] as const)(
         'shows the same progress shell for %s while the request is materializing',

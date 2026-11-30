@@ -1,5 +1,7 @@
 'use client';
 
+import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
+
 import { useEffect, use, useRef, useCallback, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
@@ -65,6 +67,12 @@ export default function ProgressPage({ params }: PageProps) {
     const devLive = isDevUiPresentation() && searchParams.get('devAnalysis') === 'live';
     const { data, loading, error, errorKind, refreshing, refetch } = useAnalysisProgress(requestId, devLive);
     const router = useRouter();
+    const awaitingPaidFailureReview = data?.status === 'failed' && data.paidFailureOrder?.outcome === null;
+    useEffect(() => {
+        if (!awaitingPaidFailureReview) return;
+        const timers = [15_000, 35_000, 65_000].map(delay => setTimeout(() => { void refetch(); }, delay));
+        return () => timers.forEach(timer => clearTimeout(timer));
+    }, [awaitingPaidFailureReview, refetch]);
     const isRunningStep = useRef(false);
     const abortControllerRef = useRef<AbortController | null>(null);
     const retryCountRef = useRef(0);
@@ -326,6 +334,15 @@ export default function ProgressPage({ params }: PageProps) {
     }
 
     if (data.status === 'failed') {
+        if (data.paidFailureOrder) {
+            const { orderId, planId, outcome } = data.paidFailureOrder;
+            const orderUrl = `/earlybird?plan=${encodeURIComponent(planId)}&orderId=${encodeURIComponent(orderId)}`;
+            return (
+                <div className="flex min-h-dvh flex-col items-center justify-center px-5">
+                    <PaidAnalysisFailure outcome={outcome} orderUrl={orderUrl} className="w-full max-w-[400px]" />
+                </div>
+            );
+        }
         return (
             <div className="flex min-h-dvh flex-col items-center justify-center px-5">
                 <CaseCard bracket="var(--color-blood)" className="w-full max-w-[400px] p-8 text-center">

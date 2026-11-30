@@ -47,6 +47,11 @@ function isOwnerStatusSnapshot(value: unknown): value is EarlybirdOrderStatusDto
         && typeof order.systemStatus === 'string'
         && OWNER_STATUS_SYSTEM_STATUSES.has(order.systemStatus)
         && typeof order.displayStatus === 'string'
+        && (order.analysisFailure === undefined
+            || (order.requiresSupport === true && order.systemStatus === 'analysis_in_progress'
+                && ((order.analysisFailure === 'refund_required'
+                    && typeof order.actualAmountKrw === 'number' && order.actualAmountKrw > 0)
+                    || (order.analysisFailure === 'no_charge' && order.actualAmountKrw === 0))))
         && typeof order.requiresSupport === 'boolean'
         && typeof order.deliveryMode === 'string'
         && OWNER_STATUS_DELIVERY_MODES.has(order.deliveryMode)

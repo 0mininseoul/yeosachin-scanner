@@ -135,6 +135,7 @@ export const adminOrdersSchema = z.object({
             'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
             'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
         ]),
+        refundAttention: z.literal(true).optional(),
         preflightId: z.string().uuid().nullable(),
         preflightScreenArchived: z.boolean(),
         planId: z.string(),
@@ -208,6 +209,13 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     if (refund) {
         const actionable = row.orderStatus === 'overflow_refund_required' || row.orderStatus === 'refund_pending';
         return { tone: actionable ? 'warn' : 'none', label: refund, reason: actionable ? '환불 처리가 남아 있습니다' : '환불·취소된 주문' };
+    }
+    if (row.orderStatus === 'analysis_in_progress' && row.refundAttention) {
+        return {
+            tone: 'warn',
+            label: '판독 실패 · 환불 확인',
+            reason: '최종 실패와 결제 금액을 확인하고 판매자센터에서 3영업일 이내에 환불을 처리해 주세요.',
+        };
     }
     if (row.orderStatus === 'paid' || row.orderStatus === 'analysis_in_progress') {
         const hours = Math.max(0, (now - Date.parse(row.paidAt)) / 3_600_000);

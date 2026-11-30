@@ -20,6 +20,7 @@ import {
     requireActiveAccountClassification,
 } from '@/lib/services/identity/account-principal-store';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
+import { loadLatestEarlybirdOrder } from '@/lib/services/earlybird/order-status';
 
 const requestIdSchema = z.string().uuid();
 const sequenceSchema = z.string().regex(/^\d{1,16}$/).transform(Number)
@@ -61,6 +62,15 @@ async function loadMutualReview(requestId: string) {
     }
 }
 
+async function loadPaidFailureOrder(userId: string, requestId: string) {
+    const order = await loadLatestEarlybirdOrder(userId, undefined, undefined, requestId).catch(() => null);
+    return order?.acceptedAt ? {
+        orderId: order.orderId,
+        planId: order.planId,
+        outcome: order.analysisFailure ?? null,
+    } : undefined;
+}
+
 async function handleGET(
     request: Request,
     { params }: { params: Promise<{ requestId: string }> },
@@ -73,6 +83,7 @@ async function handleGET(
             return json({ error: 'Invalid progress request.' }, 400);
         }
         const url = new URL(request.url);
+        const includePaidFailure = !verifiedDevUser && url.searchParams.get('includePaidFailure') === '1';
 
         const { data: { user }, error } = verifiedDevUser
             ? { data: { user: verifiedDevUser }, error: null }
@@ -135,26 +146,30 @@ async function handleGET(
         if (!progress) {
             // A paid order can navigate here as soon as its request exists.
             // The worker creates the first progress snapshot after dispatch.
-            const { data: queued, error: lookupError } = await supabaseAdmin
-                .from('analysis_requests')
-                .select('id')
+            const ownerRequest = supabaseAdmin.from('analysis_requests')
+                .select('id, status')
                 .eq('id', requestId.data)
                 .eq('user_id', user.id)
-                .eq('pipeline_version', 'v2')
-                .eq('background_processing', true)
-                .in('status', ['pending', 'processing'])
-                .maybeSingle();
+                .eq('pipeline_version', 'v2');
+            const { data: queued, error: lookupError } = await (includePaidFailure
+                ? ownerRequest.or('and(background_processing.eq.true,status.in.(pending,processing)),status.eq.failed')
+                : ownerRequest.eq('background_processing', true).in('status', ['pending', 'processing'])
+            ).maybeSingle();
             if (lookupError) throw lookupError;
             if (!queued) return json({ error: 'Analysis progress not found.' }, 404);
+            const status = queued.status === 'failed' ? 'failed' : 'queued';
+            const paidFailureOrder = status === 'failed' && includePaidFailure
+                ? await loadPaidFailureOrder(user.id, requestId.data)
+                : undefined;
             return json(progressReadV1Schema.parse({
                 schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
                 snapshot: {
                     schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
                     requestId: requestId.data,
                     revision: 0,
-                    status: 'queued',
+                    status,
                     progressBp: 0,
-                    backgroundProcessing: true,
+                    backgroundProcessing: status === 'queued',
                     tracks: pendingTracks,
                     activeProfile: null,
                     candidateMedia: [],
@@ -162,6 +177,7 @@ async function handleGET(
                     lastEventSeq: 0,
                 },
                 events: [],
+                ...(paidFailureOrder ? { paidFailureOrder } : {}),
             }), 200);
         }
 
@@ -185,9 +201,13 @@ async function handleGET(
                 events: [],
             }
             : progress;
+        const paidFailureOrder = pendingProgress.snapshot.status === 'failed' && includePaidFailure
+            ? await loadPaidFailureOrder(user.id, requestId.data)
+            : undefined;
         const response = progressReadV1Schema.parse({
             schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
             ...pendingProgress,
+            ...(paidFailureOrder ? { paidFailureOrder } : {}),
         });
         const done = response.snapshot.tracks.relationshipAi.done;
         if (reviewStamp.data !== null && response.snapshot.status === 'processing'

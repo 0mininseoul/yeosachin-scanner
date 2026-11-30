@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { EARLYBIRD_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    EARLYBIRD_DISCLOSURE_VERSION,
+    type PaidEarlybirdPlanId,
+} from '@/lib/domain/earlybird/catalog';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
 import {
     isEarlybirdAutoAdmissionEligible,
@@ -127,10 +131,37 @@ export interface EarlybirdOrderStatusDto {
     systemStatus: EarlybirdOrderSystemStatus;
     displayStatus: string;
     requiresSupport: boolean;
+    analysisFailure?: 'refund_required' | 'no_charge';
     deliveryMode: EarlybirdDeliveryMode;
     checkoutRecoverable: boolean;
     progressUrl: string | null;
     resultUrl: string | null;
+}
+
+const finalAnalysisFailureRows = z.array(z.object({
+    order_id: z.string().uuid(),
+    outcome: z.enum(['refund_required', 'no_charge']),
+})).max(50);
+
+export async function loadEarlybirdFinalAnalysisFailures(
+    orderIds: readonly string[],
+    userId: string | null,
+    requestId: string | null = null,
+): Promise<ReadonlyMap<string, 'refund_required' | 'no_charge'>> {
+    if (orderIds.length === 0) return new Map();
+    const { data, error } = await supabaseAdmin.rpc('load_earlybird_final_analysis_failures', {
+        p_order_ids: [...orderIds],
+        p_user_id: userId,
+        p_request_id: requestId,
+    });
+    const parsed = finalAnalysisFailureRows.safeParse(data);
+    if (error || !parsed.success) {
+        console.error('[earlybird-order] final analysis failure state could not be loaded');
+        return new Map();
+    }
+    const requested = new Set(orderIds);
+    return new Map(parsed.data.filter(row => requested.has(row.order_id))
+        .map(row => [row.order_id, row.outcome]));
 }
 
 export class EarlybirdOrderLookupError extends Error {
@@ -143,7 +174,8 @@ export class EarlybirdOrderLookupError extends Error {
 export async function loadLatestEarlybirdOrder(
     userId: string,
     planId?: PaidEarlybirdPlanId,
-    orderId?: string
+    orderId?: string,
+    resultRequestId?: string,
 ): Promise<EarlybirdOrderStatusDto | null> {
     let query = supabaseAdmin
         .from('earlybird_orders')
@@ -151,6 +183,7 @@ export async function loadLatestEarlybirdOrder(
         .eq('user_id', userId);
     if (planId) query = query.eq('plan_id', planId);
     if (orderId) query = query.eq('id', orderId);
+    if (resultRequestId) query = query.eq('result_request_id', resultRequestId);
     const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(1)
@@ -159,7 +192,8 @@ export async function loadLatestEarlybirdOrder(
     if (!data) return null;
 
     const parsed = orderRowSchema.safeParse(data);
-    if (!parsed.success || parsed.data.user_id !== userId) {
+    if (!parsed.success || parsed.data.user_id !== userId
+        || (resultRequestId && parsed.data.result_request_id !== resultRequestId)) {
         throw new EarlybirdOrderLookupError();
     }
     const order = parsed.data;
@@ -221,6 +255,7 @@ export async function loadLatestEarlybirdOrder(
 
     const manualEmailDelivery = order.disclosure_version === EARLYBIRD_DISCLOSURE_VERSION;
     let requiresSupport = false;
+    let analysisFailure: EarlybirdOrderStatusDto['analysisFailure'];
     let deliveryMode: EarlybirdDeliveryMode = 'concierge';
     let publicationLag = false;
     if (order.status === 'paid' || order.status === 'analysis_in_progress') {
@@ -244,6 +279,19 @@ export async function loadLatestEarlybirdOrder(
             } else if (parsedFulfillmentStatus.data === 'manual_review') {
                 requiresSupport = true;
                 deliveryMode = 'support';
+                if (
+                    order.status === 'analysis_in_progress'
+                    && order.disclosure_version === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+                    && order.result_request_id && order.payment_id && order.paid_at
+                    && order.seller_reference_confirmed_at
+                    && order.actual_groble_product_id === order.expected_groble_product_id
+                    && order.actual_amount_krw !== null
+                ) {
+                    const failure = await loadEarlybirdFinalAnalysisFailures(
+                        [order.id], userId, order.result_request_id
+                    );
+                    analysisFailure = failure.get(order.id);
+                }
             } else if (
                 !manualEmailDelivery
                 && AUTOMATIC_FULFILLMENT_STATUSES.has(parsedFulfillmentStatus.data)
@@ -346,6 +394,7 @@ export async function loadLatestEarlybirdOrder(
         systemStatus: effectiveStatus,
         displayStatus: DISPLAY_STATUS[effectiveStatus],
         requiresSupport,
+        ...(analysisFailure ? { analysisFailure } : {}),
         deliveryMode,
         checkoutRecoverable,
         progressUrl,

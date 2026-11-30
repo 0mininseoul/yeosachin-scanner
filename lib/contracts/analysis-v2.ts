@@ -699,7 +699,19 @@ export const progressReadV1Schema = z.object({
     schemaVersion: z.literal(ANALYSIS_V2_SCHEMA_VERSION),
     snapshot: progressSnapshotV1Schema,
     events: z.array(progressEventV1Schema).max(200),
+    paidFailureOrder: z.object({
+        orderId: uuidSchema,
+        planId: z.enum(['basic', 'standard', 'plus']),
+        outcome: z.enum(['refund_required', 'no_charge']).nullable(),
+    }).strict().optional(),
 }).strict().superRefine((value, context) => {
+    if (value.paidFailureOrder && value.snapshot.status !== 'failed') {
+        context.addIssue({
+            code: 'custom',
+            message: 'A paid failure order must belong to failed progress.',
+            path: ['paidFailureOrder'],
+        });
+    }
     if (value.events.some(event => event.requestId !== value.snapshot.requestId)) {
         context.addIssue({
             code: 'custom',

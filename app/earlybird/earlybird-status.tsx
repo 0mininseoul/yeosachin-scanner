@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { BrandMark, CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
+import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
 import { useAuth } from '@/hooks/useAuth';
 import type { EarlybirdOrderStatusDto } from '@/lib/services/earlybird/order-status';
 import { EVENTS, flushAnalytics as flushAnalyticsNow, trackEvent } from '@/lib/services/analytics';
@@ -251,6 +252,10 @@ export function EarlybirdStatus({
         );
     };
 
+    if (currentOrder.analysisFailure) {
+        return <PaidAnalysisFailure outcome={currentOrder.analysisFailure} className="mt-8" />;
+    }
+
     if (currentOrder.requiresSupport) {
         return (
             <CaseCard className="mt-8 p-7 text-center" bracket="var(--color-amber)">
@@ -259,8 +264,15 @@ export function EarlybirdStatus({
                     판독 상태를 확인하고 있어요
                 </h1>
                 <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
-                    {SUPPORT_COPY}
+                    {currentOrder.acceptedAt
+                        ? '결제는 확인됐어요. 판독 상태는 고객센터에서 확인해 드립니다.'
+                        : SUPPORT_COPY}
                 </p>
+                {currentOrder.acceptedAt && (
+                    <a className="mt-4 inline-block text-[13px] font-bold text-fg underline" href="mailto:contact@ascentum.co.kr">
+                        고객센터 문의
+                    </a>
+                )}
             </CaseCard>
         );
     }
