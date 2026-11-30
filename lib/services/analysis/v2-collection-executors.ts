@@ -1874,51 +1874,54 @@ export function createAnalysisV2ProfileFetchExecutor(
         if (context.job.batch === null || context.job.batch < 0) {
             throw new Error('ANALYSIS_V2_PROFILE_BATCH_MISMATCH');
         }
-        const relationshipStaging = await dependencies.evidenceStore.loadRelationshipStaging({
-            requestId: claim.requestId,
-            jobKey: 'track:relationships:collect',
-        });
-        if (!relationshipStaging) throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
         const offset = context.job.batch * ANALYSIS_V2_PROFILE_BATCH_LIMIT;
-        let allSelectedUsernames = relationshipStaging.detailedPublicUsernames;
-        if (isRevenueGenderRoutingRequest(request)) {
-            const relationship = context.state.relationships;
-            if (!relationship) {
-                throw new Error('ANALYSIS_V2_GENDER_ROUTING_MANIFEST_MISSING');
-            }
-            const cap = GENDER_ROUTING_CAPS[request.planId];
-            const publicMutualRows = relationshipStaging.mutualRows
-                .filter(row => !row.isPrivate)
-                .sort((left, right) => left.mutualOrdinal - right.mutualOrdinal);
-            if (
-                publicMutualRows.length !== relationship.publicCount
-                || publicMutualRows.length > cap.population
-                || new Set(publicMutualRows.map(row => row.mutualOrdinal)).size !== publicMutualRows.length
-            ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_POPULATION_DRIFT');
-            const selectedRows = await dependencies.genderRoutingManifestStore.loadSelectedUsernames({
+        const routedRequest = isRevenueGenderRoutingRequest(request);
+        const loadBatchUsernames = dependencies.evidenceStore.loadProfileBatchUsernames;
+        let usernames: readonly string[];
+        if (!routedRequest && loadBatchUsernames) {
+            usernames = await loadBatchUsernames(claim);
+        } else {
+            const staging = await dependencies.evidenceStore.loadRelationshipStaging({
                 requestId: claim.requestId,
-                relationshipCheckpointId: relationship.resultHash,
-                policyVersion: 'gender-routing-v1',
-                planId: request.planId,
+                jobKey: 'track:relationships:collect',
             });
-            const publicByOrdinal = new Map(publicMutualRows.map(row => [row.mutualOrdinal, row]));
-            if (
-                selectedRows.length !== relationship.detailedSelectedPublicCount
-                || selectedRows.length > cap.detailed
-                || selectedRows.some((row, index) => (
-                    row.ordinal !== index + 1
-                    || row.candidateKey !== `mutual:${row.mutualOrdinal}`
-                    || publicByOrdinal.get(row.mutualOrdinal)?.username !== row.username
-                ))
-                || relationship.profileBatches.reduce((total, batch) => total + batch.itemCount, 0)
-                    !== selectedRows.length
-            ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_SELECTION_DRIFT');
-            allSelectedUsernames = selectedRows.map(row => row.username);
+            if (!staging) throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
+            usernames = staging.detailedPublicUsernames.slice(offset, offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT);
+            if (routedRequest) {
+                const relationship = context.state.relationships;
+                if (!relationship) {
+                    throw new Error('ANALYSIS_V2_GENDER_ROUTING_MANIFEST_MISSING');
+                }
+                const cap = GENDER_ROUTING_CAPS[request.planId];
+                const publicMutualRows = staging.mutualRows
+                    .filter(row => !row.isPrivate)
+                    .sort((left, right) => left.mutualOrdinal - right.mutualOrdinal);
+                if (
+                    publicMutualRows.length !== relationship.publicCount
+                    || publicMutualRows.length > cap.population
+                    || new Set(publicMutualRows.map(row => row.mutualOrdinal)).size !== publicMutualRows.length
+                ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_POPULATION_DRIFT');
+                const selectedRows = await dependencies.genderRoutingManifestStore.loadSelectedUsernames({
+                    requestId: claim.requestId,
+                    relationshipCheckpointId: relationship.resultHash,
+                    policyVersion: 'gender-routing-v1',
+                    planId: request.planId,
+                });
+                const publicByOrdinal = new Map(publicMutualRows.map(row => [row.mutualOrdinal, row]));
+                if (
+                    selectedRows.length !== relationship.detailedSelectedPublicCount
+                    || selectedRows.length > cap.detailed
+                    || selectedRows.some((row, index) => (
+                        row.ordinal !== index + 1
+                        || row.candidateKey !== `mutual:${row.mutualOrdinal}`
+                        || publicByOrdinal.get(row.mutualOrdinal)?.username !== row.username
+                    ))
+                    || relationship.profileBatches.reduce((total, batch) => total + batch.itemCount, 0)
+                        !== selectedRows.length
+                ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_SELECTION_DRIFT');
+                usernames = selectedRows.slice(offset, offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT).map(row => row.username);
+            }
         }
-        const usernames = allSelectedUsernames.slice(
-            offset,
-            offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT
-        );
         const topology = context.state.relationships?.profileBatches.find(
             batch => batch.batch === context.job.batch
         );

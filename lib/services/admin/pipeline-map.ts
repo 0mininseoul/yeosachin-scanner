@@ -222,6 +222,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 0, row: 1, kind: 'collect', title: '공개 프로필 수집', subtitle: 'profile_fetch', batched: true,
         does: [
             `공개 맞팔의 프로필과 게시물을 ${people(ANALYSIS_V2_PROFILE_BATCH_LIMIT)}씩 수집합니다.`,
+            '일반 판독은 현재 배치에 배정된 계정 목록만 DB에서 읽습니다.',
             '유료 Apify 경로는 공개 프로필을 배치마다 직접 수집합니다.',
             '자체 크롤러 경로는 캐시를 먼저 확인하고 허용된 경우 Apify로 보완합니다.',
         ],

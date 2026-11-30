@@ -1094,6 +1094,7 @@ export function classifyAnalysisV2JobFailure(error: unknown): AnalysisV2JobExecu
 }
 
 const DATABASE_WORKER_FAILURE_CODES = new Set([
+    'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR',
     'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR',
     'ANALYSIS_V2_AI_RESULT_PERSISTENCE_ERROR',
     'ANALYSIS_V2_DAG_STATE_PERSISTENCE_ERROR',
@@ -1129,6 +1130,7 @@ function emitAnalysisV2ExecutorFailure(
     phase: AnalysisV2ExecutionPhase,
     failure: AnalysisV2JobExecutionError,
     error: unknown,
+    willRetry = false,
 ): void {
     try {
         const source = error instanceof Error ? error.message : '';
@@ -1138,13 +1140,13 @@ function emitAnalysisV2ExecutorFailure(
             ? error.code
             : undefined;
         const databaseCode = sourceCode && DATABASE_WORKER_FAILURE_CODES.has(sourceCode)
-            ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}))\)\.$/)?.[1]
+            ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|(?:F0|HV|P0|XX)[0-9A-Z]{3}))\)\.$/)?.[1]
             : typeof rejectedCode === 'string' && GENERIC_EXECUTOR_DATABASE_CODES.has(rejectedCode)
                 ? rejectedCode : undefined;
         const vertexRateLimited = sourceCode === 'AI_RATE_LIMIT_ERROR';
         const { fields } = sanitizeOperationalEvent({
             event: 'analysis_v2.worker_executor_failed',
-            severity: 'error',
+            severity: willRetry ? 'warn' : 'error',
             fields: {
                 analysis_request_id: claim.requestId,
                 job_key: observableAnalysisV2JobKey(claim.jobKey) ?? undefined,
@@ -1155,14 +1157,15 @@ function emitAnalysisV2ExecutorFailure(
                 retryable: failure.retryable,
                 error_code: failure.code,
                 error_name: error instanceof Error ? error.name : 'NonErrorRejection',
-                error_site: generic ? executorErrorSite(error) : undefined,
+                error_site: generic || willRetry ? executorErrorSite(error) : undefined,
                 database_code: databaseCode,
                 failure_reason: sourceCode,
                 ...(vertexRateLimited ? { provider: 'gemini', status: 429 } : {}),
             },
         });
         // Dev disables external telemetry. Write sanitized fields to the worker log.
-        console.error(JSON.stringify(fields));
+        if (willRetry) console.warn(JSON.stringify(fields));
+        else console.error(JSON.stringify(fields));
     } catch {
         // Logging must not change failure handling, even if an error accessor throws.
     }
@@ -1394,6 +1397,9 @@ export async function processAnalysisV2TaskDelivery(
                 status: 'failed',
                 errorCode: exhausted ? 'JOB_ATTEMPTS_EXHAUSTED' : failure.code,
             });
+        }
+        if (failure.code === 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR') {
+            emitAnalysisV2ExecutorFailure(claim, phase, failure, error, true);
         }
         const released = await store.releaseClaim(claim, {
             errorCode: failure.code,

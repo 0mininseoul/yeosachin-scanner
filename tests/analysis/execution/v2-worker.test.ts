@@ -1789,6 +1789,23 @@ describe('analysis V2 durable DAG worker', () => {
         }
     });
 
+    it('records an evidence read timeout when the execution will retry', async () => {
+        const write = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(processAnalysisV2TaskDelivery(delivery, {
+                store: store(bootstrapClaim),
+                handler: async () => {
+                    throw new Error('ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship staging load failed (57014).');
+                },
+            })).resolves.toEqual({ status: 'retry', errorCode: 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR' });
+            expect(JSON.parse(write.mock.calls[0]![0])).toMatchObject({
+                severity: 'warn', retryable: true, database_code: '57014',
+            });
+        } finally {
+            write.mockRestore();
+        }
+    });
+
     it('keeps the trusted DB or Vertex cause at the last worker attempt without logging raw details', async () => {
         const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         // A rejected delivery can fail before validating its key against the DAG.

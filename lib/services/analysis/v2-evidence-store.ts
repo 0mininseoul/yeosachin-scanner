@@ -256,6 +256,7 @@ export interface AnalysisV2EvidenceStore {
     }): Promise<AnalysisV2RelationshipDagManifest>;
     loadRelationshipStaging(input: Pick<AnalysisV2EvidenceJobClaim, 'requestId' | 'jobKey'>):
         Promise<AnalysisV2RelationshipStagingSnapshot | null>;
+    loadProfileBatchUsernames?(input: AnalysisV2EvidenceJobClaim): Promise<readonly string[]>;
     checkpointTargetEvidence(input: AnalysisV2TargetEvidenceCheckpointInput):
         Promise<AnalysisV2TargetEvidenceDagManifest>;
     loadTargetEvidence(input: Pick<AnalysisV2EvidenceJobClaim, 'requestId' | 'jobKey'>):
@@ -288,6 +289,7 @@ export const ANALYSIS_V2_EVIDENCE_DATABASE_NAMES = Object.freeze({
         'checkpoint_analysis_v2_relationship_side_not_applicable',
     freezeRelationshipsRpc: 'freeze_analysis_v2_relationships',
     loadRelationshipStagingRpc: 'load_analysis_v2_relationship_staging',
+    loadProfileBatchUsernamesRpc: 'load_analysis_v2_profile_batch_usernames',
     checkpointTargetEvidenceRpc: 'checkpoint_analysis_v2_target_evidence',
     loadTargetEvidenceRpc: 'load_analysis_v2_target_evidence',
 });
@@ -1288,6 +1290,25 @@ export function createAnalysisV2EvidenceStore(
             );
             assertRelationshipSnapshotIntegrity(snapshot);
             return snapshot;
+        },
+
+        async loadProfileBatchUsernames(input) {
+            validateIdentity(input);
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.loadProfileBatchUsernamesRpc,
+                {
+                    p_request_id: input.requestId.toLowerCase(),
+                    p_job_key: input.jobKey,
+                    p_claim_token: input.claimToken.toLowerCase(),
+                    p_job_input_hash: input.jobInputHash,
+                }
+            );
+            if (error) throwRpcError(error, 'profile batch usernames load');
+            const parsed = z.array(usernameSchema).min(1).max(30).safeParse(data);
+            if (!parsed.success) {
+                throw new Error('ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: invalid profile batch usernames response.');
+            }
+            return parsed.data;
         },
 
         async checkpointTargetEvidence(input) {
