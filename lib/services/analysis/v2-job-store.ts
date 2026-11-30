@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
+import { isPostgresStatementTimeout, retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
 import {
     PROFILE_CONSUMER_READ_TIMEOUT,
     type AnalysisV2SchedulerContinuationReason,
@@ -195,6 +195,7 @@ interface RpcError {
 interface RpcResult {
     data: unknown;
     error: RpcError | null;
+    status?: number;
 }
 
 export interface AnalysisV2JobSupabaseClient {
@@ -212,6 +213,13 @@ export class AnalysisV2JobDispatchNotReadyError extends Error {
     constructor() {
         super('ANALYSIS_V2_JOB_DISPATCH_NOT_READY');
         this.name = 'AnalysisV2JobDispatchNotReadyError';
+    }
+}
+
+export class AnalysisV2DispatchScanUnavailableError extends Error {
+    constructor() {
+        super('ANALYSIS_V2_DISPATCH_SCAN_UNAVAILABLE');
+        this.name = 'AnalysisV2DispatchScanUnavailableError';
     }
 }
 
@@ -952,7 +960,7 @@ export function createSupabaseAnalysisV2JobStore(
             if (!Number.isSafeInteger(limit) || limit < 1 || limit > 500) {
                 throw new Error('ANALYSIS_V2_JOB_VALIDATION_ERROR: invalid recovery limit.');
             }
-            const { data, error } = await client.rpc(
+            const { data, error, status } = await client.rpc(
                 input.scope === 'dev-live-standard'
                     ? ANALYSIS_V2_DATABASE_NAMES.listDevStandardDispatchableRpc
                     : ANALYSIS_V2_DATABASE_NAMES.listDispatchableRpc,
@@ -960,7 +968,16 @@ export function createSupabaseAnalysisV2JobStore(
                     p_limit: limit,
                 }
             );
-            if (error) throwRpcError(error, 'dispatchable list');
+            if (error) {
+                const code = safeRpcCode(error);
+                if (isPostgresStatementTimeout(error)
+                    || /^(?:08[A-Z0-9]{3}|53[A-Z0-9]{3}|57P0[123]|PGRST00[0-3])$/.test(code)
+                    || (code === 'unknown' && status === 0)
+                    || (status !== undefined && status >= 502 && status <= 599)) {
+                    throw new AnalysisV2DispatchScanUnavailableError();
+                }
+                throwRpcError(error, 'dispatchable list');
+            }
             return rpcRows(data, 'dispatchable list').map(dispatchableFromRow);
         },
     };

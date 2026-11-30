@@ -1,6 +1,11 @@
 import { NextResponse } from 'next/server';
 import { isAnalysisV2RecoveryAvailable } from '@/lib/services/analysis/v2-execution-gate';
-import { recoverAnalysisV2Jobs, recoverDevLiveStandard } from '@/lib/services/analysis/v2-recovery';
+import {
+    ANALYSIS_V2_RECOVERY_MAX_JOBS,
+    recoverAnalysisV2Jobs,
+    recoverDevLiveStandard,
+} from '@/lib/services/analysis/v2-recovery';
+import { AnalysisV2DispatchScanUnavailableError, analysisV2JobStore } from '@/lib/services/analysis/v2-job-store';
 import {
     recoverExpiredProfileProviderCanaries,
 } from '@/lib/services/analysis/profile-provider-canary-recovery';
@@ -49,9 +54,21 @@ async function handlePOST(request: Request) {
         return NextResponse.json({ code: 'V2_PIPELINE_UNAVAILABLE' }, { status: 503 });
     }
 
+    let generalRecovery: ReturnType<typeof recoverAnalysisV2Jobs>;
+    try {
+        // Use the existing scan before starting the other DB-backed sweeps.
+        const jobs = await analysisV2JobStore.listDispatchable({ limit: ANALYSIS_V2_RECOVERY_MAX_JOBS });
+        generalRecovery = recoverAnalysisV2Jobs({ dispatchableJobs: jobs });
+    } catch (error) {
+        if (error instanceof AnalysisV2DispatchScanUnavailableError) {
+            return NextResponse.json({ code: error.message }, { status: 503 });
+        }
+        generalRecovery = Promise.reject(error);
+    }
+
     const [generalResult, canaryResult, resultImagePurgeResult, emailResult] =
         await Promise.allSettled([
-            recoverAnalysisV2Jobs(),
+            generalRecovery,
             recoverExpiredProfileProviderCanaries(),
             purgeConfiguredResultImages(),
             deliverPaidResultEmails(),

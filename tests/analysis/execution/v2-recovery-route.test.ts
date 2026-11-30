@@ -5,10 +5,12 @@ const mocks = vi.hoisted(() => ({
     verify: vi.fn(),
     available: vi.fn(),
     recover: vi.fn(),
+    scan: vi.fn(),
     devRecover: vi.fn(),
     devBoundary: vi.fn(),
     recoverCanary: vi.fn(),
     purgeResultImages: vi.fn(),
+    deliverResultEmails: vi.fn(),
     afterTask: vi.fn(),
     operationalEmit: vi.fn(),
     flush: vi.fn(),
@@ -22,9 +24,14 @@ vi.mock('@/lib/services/analysis/v2-execution-gate', () => ({
     isAnalysisV2RecoveryAvailable: mocks.available,
 }));
 vi.mock('@/lib/services/analysis/v2-recovery', () => ({
+    ANALYSIS_V2_RECOVERY_MAX_JOBS: 100,
     recoverAnalysisV2Jobs: mocks.recover,
     recoverDevLiveStandard: mocks.devRecover,
 }));
+vi.mock('@/lib/services/analysis/v2-job-store', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/lib/services/analysis/v2-job-store')>();
+    return { ...actual, analysisV2JobStore: { listDispatchable: mocks.scan } };
+});
 vi.mock('@/lib/services/dev-ui/live-runtime', () => ({
     devLiveWorkerRequestBoundary: mocks.devBoundary,
 }));
@@ -33,6 +40,9 @@ vi.mock('@/lib/services/analysis/profile-provider-canary-recovery', () => ({
 }));
 vi.mock('@/lib/services/media/result-image-purge', () => ({
     purgeConfiguredResultImages: mocks.purgeResultImages,
+}));
+vi.mock('@/lib/services/earlybird/result-email', () => ({
+    deliverPaidResultEmails: mocks.deliverResultEmails,
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('next/server', async importOriginal => {
@@ -45,6 +55,7 @@ vi.mock('@/lib/observability/server', () => ({
 }));
 
 import { POST } from '@/app/api/analysis/v2/recover/route';
+import { AnalysisV2DispatchScanUnavailableError } from '@/lib/services/analysis/v2-job-store';
 
 const config = {
     oidcAudience: 'https://worker.example.com',
@@ -66,6 +77,8 @@ describe('analysis V2 recovery route', () => {
         mocks.config.mockReturnValue(config);
         mocks.verify.mockResolvedValue(true);
         mocks.available.mockReturnValue(true);
+        mocks.scan.mockResolvedValue([]);
+        mocks.deliverResultEmails.mockResolvedValue({ accepted: 0, failed: 0, enabled: true });
         mocks.recover.mockResolvedValue({
             scanned: 2,
             dispatched: 1,
@@ -99,7 +112,8 @@ describe('analysis V2 recovery route', () => {
         const response = await POST(request());
         expect(response.status).toBe(200);
         expect(mocks.verify).toHaveBeenCalledWith('Bearer signed', { config });
-        expect(mocks.recover).toHaveBeenCalledOnce();
+        expect(mocks.scan).toHaveBeenCalledExactlyOnceWith({ limit: 100 });
+        expect(mocks.recover).toHaveBeenCalledExactlyOnceWith({ dispatchableJobs: [] });
         expect(mocks.recoverCanary).toHaveBeenCalledOnce();
         expect(mocks.purgeResultImages).toHaveBeenCalledOnce();
         await expect(response.json()).resolves.toMatchObject({
@@ -171,6 +185,7 @@ describe('analysis V2 recovery route', () => {
             providerAdmissions: { resolved: 1, geminiSlotsReaped: 1 },
         });
         expect(mocks.devRecover).toHaveBeenCalledOnce();
+        expect(mocks.scan).not.toHaveBeenCalled();
         expect(mocks.recover).not.toHaveBeenCalled();
         expect(mocks.recoverCanary).not.toHaveBeenCalled();
         expect(mocks.purgeResultImages).not.toHaveBeenCalled();
@@ -185,6 +200,29 @@ describe('analysis V2 recovery route', () => {
         expect(mocks.recover).toHaveBeenCalledOnce();
         expect(mocks.recoverCanary).toHaveBeenCalledOnce();
         expect(mocks.purgeResultImages).toHaveBeenCalledOnce();
+    });
+
+    it('defers all sweeps when the first scan reports a database outage', async () => {
+        mocks.scan.mockRejectedValueOnce(new AnalysisV2DispatchScanUnavailableError());
+
+        const response = await POST(request());
+        expect(response.status).toBe(503);
+        await expect(response.json()).resolves.toEqual({ code: 'ANALYSIS_V2_DISPATCH_SCAN_UNAVAILABLE' });
+        expect(mocks.scan).toHaveBeenCalledOnce();
+        expect(mocks.recover).not.toHaveBeenCalled();
+        expect(mocks.recoverCanary).not.toHaveBeenCalled();
+        expect(mocks.purgeResultImages).not.toHaveBeenCalled();
+        expect(mocks.deliverResultEmails).not.toHaveBeenCalled();
+    });
+
+    it('still runs the independent sweeps for an unexpected scan failure', async () => {
+        mocks.scan.mockRejectedValueOnce(new Error('invalid recovery response'));
+
+        expect((await POST(request())).status).toBe(500);
+        expect(mocks.recover).not.toHaveBeenCalled();
+        expect(mocks.recoverCanary).toHaveBeenCalledOnce();
+        expect(mocks.purgeResultImages).toHaveBeenCalledOnce();
+        expect(mocks.deliverResultEmails).toHaveBeenCalledOnce();
     });
 
     it('fails closed before recovery when maintenance auth is unavailable or invalid', async () => {
