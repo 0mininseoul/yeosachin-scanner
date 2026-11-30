@@ -47,9 +47,9 @@ const BRIDGE_TRACKS = [
 
 function AutomaticFulfillmentProgressShell() {
     return (
-        <div role="status" data-earlybird-progress-bridge>
+        <div role="status" data-earlybird-progress-bridge className="flex flex-col items-center">
             <Eyebrow className="mt-8 justify-center">판독 진행 중</Eyebrow>
-            <div className="relative mt-3.5 h-44 w-44 self-center">
+            <div className="relative mt-3.5 h-44 w-44">
                 <div
                     className="anim-radar absolute inset-0 rounded-full"
                     style={{
