@@ -84,9 +84,9 @@ function commentObservations(account: Account, candidate: string, target: string
     const place = commentPosts > 1 ? `서로 다른 게시물 ${commentPosts}개에` : '게시물에';
     const lines = [`${candidate}이 ${target}의 ${place} 댓글을 ${comments.length}번 남겼어요.`];
     if (spanDays !== null && spanDays >= 180) {
-        lines.push(`첫 댓글과 마지막 댓글 사이가 무려 ${spanDays}일이에요. 그만큼 시간이 흐른 뒤에도 다시 말을 걸었다는 대목이 눈에 띄어요.`);
+        lines.push(`두 댓글 사이가 무려 ${spanDays}일이에요. 그만큼 시간이 흐른 뒤에도 다시 말을 걸었다는 대목이 눈에 띄어요.`);
     } else if (spanDays !== null && spanDays > 0) {
-        lines.push(`첫 댓글로 끝났을까요? ${spanDays}일 뒤에도 ${target}의 댓글창에 ${candidate}이 다시 등장해요.`);
+        lines.push(`한 번으로 끝났을까요? 댓글을 남기고 ${spanDays}일 뒤, ${target}의 댓글창에 ${candidate}이 다시 등장해요.`);
     }
     const question = comments.some(text => text && /[?？]/u.test(text));
     const exclamation = comments.some(text => text && /[!！]/u.test(text));
