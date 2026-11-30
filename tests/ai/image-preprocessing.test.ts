@@ -112,6 +112,24 @@ describe('prepareAnalysisImages', () => {
         expect(fallback).not.toHaveBeenCalled();
     });
 
+    it('retries only an oversized input via the bounded source resize', async () => {
+        const makeJpeg = (width: number, height: number) => sharp({
+            create: { width, height, channels: 3, background: '#555555' },
+        }).jpeg().toBuffer();
+        const oversized = await makeJpeg(4096, 4096);
+        const resized = await makeJpeg(64, 64);
+        const url = 'https://cdninstagram.com/profile.jpg';
+        const download = vi.fn().mockResolvedValueOnce(oversized).mockResolvedValueOnce(resized);
+        const downloadResizedFallback = vi.fn(async () => resized);
+        const normalize = createAnalysisV2SelectedMediaNormalizer({ download, downloadResizedFallback });
+        const image = { selectionId: 'selected:1', role: 'profile' as const, imageUrl: url };
+
+        const jpeg = await normalize(image);
+        await expect(sharp(jpeg).metadata()).resolves.toMatchObject({ width: 64, height: 64, format: 'jpeg' });
+        await expect(normalize(image)).resolves.toBeInstanceOf(Buffer);
+        expect(downloadResizedFallback).toHaveBeenCalledExactlyOnceWith(url, expect.any(AbortSignal));
+    });
+
     it('loads only selected images concurrently and keeps deterministic order', async () => {
         const loadImage = vi.fn(async (url: string) => {
             await new Promise(resolve => setTimeout(resolve, url.includes('profile') ? 10 : 1));

@@ -48,7 +48,7 @@ export const ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS = [
 export type AnalysisImagePreparationFailureReason =
     typeof ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS[number];
 export type AnalysisImagePreparationFailureDisposition = 'transient' | 'permanent';
-export type AnalysisImagePreparationPhase = 'queue' | 'direct_download' | 'proxy_download' | 'decode';
+export type AnalysisImagePreparationPhase = 'queue' | 'direct_download' | 'proxy_download' | 'proxy_resize' | 'decode';
 
 /** PII-free image preparation failure passed to durable V2 coverage checkpoints. */
 export class AnalysisImagePreparationError extends Error {
@@ -59,6 +59,12 @@ export class AnalysisImagePreparationError extends Error {
     ) {
         super(`ANALYSIS_IMAGE_PREPARATION_${reason.toUpperCase()}`);
         this.name = 'AnalysisImagePreparationError';
+    }
+}
+
+class AnalysisImagePixelLimitError extends AnalysisImagePreparationError {
+    constructor() {
+        super('decode_failed', 'permanent', 'decode');
     }
 }
 
@@ -154,6 +160,7 @@ interface DownloadImageOptions {
     timeoutMs?: number;
     signal?: AbortSignal;
     deadlineAtMs?: number;
+    resizeTo?: number;
 }
 
 export interface PrepareAnalysisImagesOptions {
@@ -295,6 +302,7 @@ function createImageDeadlineSignal(
 export interface AnalysisV2SelectedMediaNormalizerDependencies {
     download?: (url: string, signal: AbortSignal) => Promise<Buffer>;
     downloadFallback?: (url: string, signal: AbortSignal) => Promise<Buffer>;
+    downloadResizedFallback?: (url: string, signal: AbortSignal) => Promise<Buffer>;
     normalize?: (bytes: Buffer, signal: AbortSignal) => Promise<Buffer>;
     withSlot?: <T>(task: () => Promise<T>, signal: AbortSignal) => Promise<T>;
     timeoutMs?: number;
@@ -307,6 +315,8 @@ export function createAnalysisV2SelectedMediaNormalizer(
     const download = input.download ?? ((url, signal) => downloadImageBytes(url, { signal }));
     const fallback = input.downloadFallback
         ?? (input.download ? null : ((url, signal) => downloadImageBytesViaTrustedProxy(url, { signal })));
+    const resize = input.downloadResizedFallback ?? (input.download ? null : (url: string, signal: AbortSignal) =>
+        downloadImageBytesViaTrustedProxy(url, { signal, resizeTo: getAnalysisImagePolicy().maxDimension }));
     const normalize = input.normalize ?? ((bytes, signal) => normalizeImageToJpeg(bytes, undefined, signal));
     const withSlot = input.withSlot ?? runWithImagePreparationSlot;
     const timeoutMs = input.timeoutMs ?? SELECTED_MEDIA_NORMALIZATION_TIMEOUT_MS;
@@ -351,7 +361,18 @@ export function createAnalysisV2SelectedMediaNormalizer(
                 }
                 signal.throwIfAborted();
                 progress.phase = 'decode';
-                const normalized = await normalize(downloaded, signal);
+                let normalized: Buffer;
+                try {
+                    normalized = await normalize(downloaded, signal);
+                } catch (error) {
+                    if (!(error instanceof AnalysisImagePixelLimitError) || !resize) throw error;
+                    signal.throwIfAborted();
+                    progress.phase = 'proxy_resize';
+                    const resized = await resize(media.imageUrl, signal);
+                    signal.throwIfAborted();
+                    progress.phase = 'decode';
+                    normalized = await normalize(resized, signal);
+                }
                 signal.throwIfAborted();
                 if (!normalized.length) throw new AnalysisImagePreparationError('empty_output', 'permanent');
                 return normalized;
@@ -453,7 +474,15 @@ export async function downloadImageBytesViaTrustedProxy(
         signal,
     );
     assertImageWorkAvailable(signal, options.deadlineAtMs);
-    const proxyUrl = `https://images.weserv.nl/?url=${encodeURIComponent(url)}&default=1`;
+    const proxy = `https://images.weserv.nl/?url=${encodeURIComponent(url)}`;
+    const size = options.resizeTo;
+    if (size !== undefined && (!Number.isInteger(size) || size < 1 || size > DEFAULT_MAX_ANALYSIS_IMAGE_DIMENSION)) {
+        throw new AnalysisImagePreparationError('invalid_source', 'permanent');
+    }
+    // Resizing must produce a bounded derivative of this exact source URL.
+    // The original-URL redirect is useful only for the basic proxy fallback.
+    const proxyUrl = size === undefined ? `${proxy}&default=1`
+        : `${proxy}&w=${size}&h=${size}&fit=inside&output=jpg`;
     const downloaded = await downloadSecureImage(proxyUrl, {
         allowedHostSuffixes: TRUSTED_IMAGE_PROXY_HOST_SUFFIXES,
         ...(requestImpl ? { requestImpl } : {}),
@@ -502,6 +531,9 @@ export async function normalizeImageToJpeg(
         assertImageWorkAvailable(signal, deadlineAtMs);
         return normalized;
     } catch (error) {
+        if (error instanceof Error && /(?:exceeds? the pixel limit|exceeds? pixel limit)/i.test(error.message)) {
+            throw new AnalysisImagePixelLimitError();
+        }
         throw classifyAnalysisImagePreparationError(error, 'decode');
     }
 }
