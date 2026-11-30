@@ -12,6 +12,7 @@ import {
     sealDevStandardArchive,
 } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createHash } from 'node:crypto';
+import type { PaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
 import {
     MAX_RECENT_POSTS,
     selectAnalysisMedia,
@@ -780,6 +781,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     mediaStore: AnalysisV2MediaArtifactStore;
     /** Required archive for every normalized image set actually passed to V2 AI. */
     sourceMediaArchive: AnalysisV2SourceMediaArchiveStore;
+    paidCouponMediaRecovery?: PaidCouponProfileMediaRecovery;
     profileMediaInputs?: ProfileMediaInputStore;
     devStandardEvalCapture?: (build: DevStandardEvalBuilder) => Promise<void>;
     ai: AnalysisV2AiStageRuntime;
@@ -2356,6 +2358,43 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
             }
             const savedBySlot = new Map(saved.inputs.map(row => [`${row.ordinal}:${row.stage}`, row]));
+            const recoveryMedia = context.state.planId === 'plus'
+                ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null;
+            async function normalizeProfileMedia(
+                selected: readonly SelectedAnalysisMedia[],
+                candidateId: string,
+                candidateOrdinal: number,
+                stage: 'triage' | 'feature_remainder',
+            ) {
+                const savedBytes = await recoveryMedia?.(candidateId, stage, selected);
+                return normalizeAnalysisV2MediaSelections(
+                    selected, async item => savedBytes?.get(item.selectionId) ?? dependencies.normalizeMedia(item),
+                    aiFence.aiStagePolicyVersion, failures => {
+                        const byId = new Map(failures.map(failure => [failure.selectionId, failure]));
+                        console.warn(JSON.stringify({
+                            event: 'analysis_v2_profile_media_preparation_failed',
+                            jobKey: aiFence.jobKey,
+                            candidateRef: createHash('sha256')
+                                .update(`profile-media-candidate:v1:${aiFence.requestId}:${candidateId}`).digest('hex'),
+                            candidateOrdinal,
+                            stage,
+                            images: selected.flatMap((item, ordinal) => {
+                                const failure = byId.get(item.selectionId);
+                                if (!failure) return [];
+                                return [{
+                                    imageRef: createHash('sha256')
+                                        .update(`profile-media-image:v1:${aiFence.requestId}:${candidateId}:${item.selectionId}`).digest('hex'),
+                                    ordinal: ordinal + 1,
+                                    role: item.role,
+                                    reason: failure.reason,
+                                    disposition: failure.disposition,
+                                    phase: failure.phase ?? null,
+                                }];
+                            }),
+                        }));
+                    },
+                );
+            }
             const newTriageInputs: ProfileMediaInput[] = [];
             let retainedBytes = 0;
             let preparedOutcomes: AnalysisV2PreparedProfileAiOutcome[];
@@ -2443,9 +2482,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const triageNormalized = savedTriage
                         ? await restoreProfileMedia(savedTriage, policy.triage.media, candidateId,
                             inputFence.requestId, dependencies.sourceMediaArchive)
-                        : await normalizeAnalysisV2MediaSelections(
-                            policy.triage.media, dependencies.normalizeMedia, aiFence.aiStagePolicyVersion,
-                        );
+                        : await normalizeProfileMedia(policy.triage.media, candidateId, index + 1, 'triage');
                     if (context.state.planId === 'standard' && currentDevStandardArchive()?.mode === 'capture'
                         && policySupports(aiFence.aiStagePolicyVersion, 'partialMediaCoverage')) {
                         // A later model can choose features even when this capture skips them.
@@ -2590,8 +2627,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const remainderNormalized = previousRemainder
                         ? await restoreProfileMedia(previousRemainder, featureRemainder, candidateId,
                             inputFence.requestId, dependencies.sourceMediaArchive)
-                        : await normalizeAnalysisV2MediaSelections(
-                            featureRemainder, dependencies.normalizeMedia, aiFence.aiStagePolicyVersion,
+                        : await normalizeProfileMedia(
+                            featureRemainder, candidateId, evidence.ordinal + 1, 'feature_remainder',
                         );
                     const featureMedia = {
                         ordinal: evidence.ordinal, candidateId, selected: featureRemainder, normalized: remainderNormalized,

@@ -6,6 +6,7 @@ import {
     classifyAnalysisImagePreparationError,
     type AnalysisImagePreparationFailureDisposition,
     type AnalysisImagePreparationFailureReason,
+    type AnalysisImagePreparationPhase,
 } from '@/lib/services/ai/image-preprocessing';
 import {
     aiStagePolicySupports,
@@ -25,6 +26,7 @@ export interface AnalysisV2ProfileMediaCoverage {
         selectionId: string;
         reason: AnalysisImagePreparationFailureReason;
         disposition: AnalysisImagePreparationFailureDisposition;
+        phase?: AnalysisImagePreparationPhase;
     }>[];
 }
 
@@ -98,6 +100,7 @@ async function prepareMedia(
                     selectionId: item.selectionId,
                     reason: failure.reason,
                     disposition: failure.disposition,
+                    ...(failure.phase ? { phase: failure.phase } : {}),
                 },
             };
         }
@@ -222,6 +225,7 @@ export async function normalizeAnalysisV2MediaSelections(
     selected: readonly SelectedAnalysisMedia[],
     normalizeMedia: (media: SelectedAnalysisMedia) => Promise<Buffer>,
     aiStagePolicyVersion: string = 'ai-stage-policy-v2.6',
+    onFailures?: (failures: AnalysisV2ProfileMediaCoverage['failures']) => void,
 ): Promise<Readonly<NormalizedSelection>> {
     const archive = currentDevStandardArchive();
     const selection = archive ? archiveSelection(selected, aiStagePolicyVersion) : null;
@@ -250,6 +254,7 @@ export async function normalizeAnalysisV2MediaSelections(
     const failures = prepared.flatMap(item => (
         item.status === 'failure' ? [item.failure] : []
     ));
+    if (failures.length) onFailures?.(failures);
     if (
         !supportsPartialMediaCoverage(aiStagePolicyVersion)
         && failures.some(failure => failure.disposition === 'transient')

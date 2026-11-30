@@ -111,7 +111,7 @@ const rawCandidateSchema = z.object({
 const rawRearmSchema = z.object({
     order_id: uuidSchema,
     rearmed_preflight_id: uuidSchema,
-    rearm_generation: z.number().int().min(1).max(7),
+    rearm_generation: z.number().int().min(1).max(8),
     source_failure_code: first15RearmSourceFailureCodeSchema,
 }).strict();
 
