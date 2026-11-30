@@ -37,6 +37,7 @@ export const ALLOWED_FIELD_NAMES = [
     'result_count',
     'error_name',
     'error_code',
+    'error_site',
     'database_code',
     'failure_reason',
     'disposition',
@@ -218,6 +219,7 @@ export const OPERATIONAL_ERROR_NAMES = [
     'AnalysisV2ResultFenceError',
     'AnalysisV2ResultNotReadyError',
     'AnalysisV2TransientMediaPreparationError',
+    'VertexAiBudgetExceededError',
     'EarlybirdOrderLookupError',
     'EarlybirdPersistenceError',
     'EarlybirdWaitlistRequiredError',
@@ -225,6 +227,7 @@ export const OPERATIONAL_ERROR_NAMES = [
     'EvalError',
     'FlashApiRequestError',
     'InvalidPreflightExclusionError',
+    'NonErrorRejection',
     'PreflightConsumedError',
     'PreflightExpiredError',
     'PreflightIdempotencyConflictError',
@@ -332,6 +335,7 @@ export const OPERATIONAL_PHASES = [
 ] as const;
 
 export const OPERATIONAL_DISPOSITIONS = [
+    'capacity_handoff',
     'success',
     'failure',
     'retry',
@@ -570,8 +574,10 @@ function sanitizeField(name: string, value: unknown): SanitizedValue | undefined
             return safeErrorName(value);
         case 'error_code':
             return safeErrorCode(value);
+        case 'error_site':
+            return safeString(value, /^(?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8}$/);
         case 'database_code':
-            return safeString(value, /^(?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4})$/);
+            return safeString(value, /^(?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|(?:F0|HV|P0|XX)[0-9A-Z]{3})$/);
         case 'failure_reason':
             return safeExactRegistryValue(value, REGISTERED_FAILURE_REASONS);
         case 'retryable':

@@ -65,6 +65,10 @@ const partnerRepairedFeatureUrl = new URL(
     '../../../supabase/migrations/20261124191000_use_repaired_feature_lineage_in_partner_checkpoint.sql',
     import.meta.url
 );
+const partnerProofAlignmentMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261130112500_align_partner_checkpoint_feature_repair_proof.sql',
+    import.meta.url,
+), 'utf8');
 
 function functionDefinition(source: string, name: string): string {
     const marker = `CREATE OR REPLACE FUNCTION public.${name}(`;
@@ -1071,6 +1075,34 @@ describe('analysis V2 checkpoint contract correction PGlite migration', () => {
             'SELECT count(*)::int AS n FROM public.analysis_v2_ai_result_checkpoints WHERE request_id=$1 AND operation_key=$2',
             params,
         )).rows).toEqual([{ n: 0 }]);
+
+        const { rows: definitions } = await db.query<{ definition: string }>(`
+            SELECT pg_get_functiondef(
+                'public.analysis_v2_result_partner_safety_row_matches(uuid,text,jsonb)'::regprocedure
+            ) AS definition
+        `);
+        const repairedBaseline = definitions[0]!.definition;
+        const localProof = `          AND public.analysis_v2_has_repaired_feature_lineage_v1(
+              manifest.request_id, manifest.producer_job_key,
+              v_feature.feature_operation_key, v_feature.feature_result_hash
+          );`;
+        const couponProof = `          AND public.paid_coupon_ai_reuse_matches(
+              manifest.request_id, manifest.producer_job_key, v_feature.feature_operation_key,
+              'featureAnalysis', v_feature.feature_result_hash
+          );`;
+        expect(repairedBaseline).toContain(localProof);
+        await db.exec(`CREATE FUNCTION public.paid_coupon_ai_reuse_matches(UUID, TEXT, TEXT, TEXT, TEXT)
+            RETURNS BOOLEAN LANGUAGE sql STABLE AS $$ SELECT FALSE $$;`);
+        try {
+            await db.exec(repairedBaseline.replace(localProof, couponProof));
+            expect(await matches()).toEqual([{ matches: false }]);
+            await db.exec(partnerProofAlignmentMigration);
+            await db.exec(partnerProofAlignmentMigration);
+            expect(await matches()).toEqual([{ matches: true }]);
+        } finally {
+            await db.exec(repairedBaseline);
+            await db.exec('DROP FUNCTION public.paid_coupon_ai_reuse_matches(UUID, TEXT, TEXT, TEXT, TEXT)');
+        }
 
         // A simultaneous malformed repair cannot override a real raw checkpoint.
         await db.query(`

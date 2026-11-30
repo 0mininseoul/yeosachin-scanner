@@ -48,15 +48,23 @@ export const ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS = [
 export type AnalysisImagePreparationFailureReason =
     typeof ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS[number];
 export type AnalysisImagePreparationFailureDisposition = 'transient' | 'permanent';
+export type AnalysisImagePreparationPhase = 'queue' | 'direct_download' | 'proxy_download' | 'proxy_resize' | 'decode';
 
 /** PII-free image preparation failure passed to durable V2 coverage checkpoints. */
 export class AnalysisImagePreparationError extends Error {
     constructor(
         readonly reason: AnalysisImagePreparationFailureReason,
-        readonly disposition: AnalysisImagePreparationFailureDisposition
+        readonly disposition: AnalysisImagePreparationFailureDisposition,
+        readonly phase?: AnalysisImagePreparationPhase,
     ) {
         super(`ANALYSIS_IMAGE_PREPARATION_${reason.toUpperCase()}`);
         this.name = 'AnalysisImagePreparationError';
+    }
+}
+
+class AnalysisImagePixelLimitError extends AnalysisImagePreparationError {
+    constructor() {
+        super('decode_failed', 'permanent', 'decode');
     }
 }
 
@@ -152,6 +160,7 @@ interface DownloadImageOptions {
     timeoutMs?: number;
     signal?: AbortSignal;
     deadlineAtMs?: number;
+    resizeTo?: number;
 }
 
 export interface PrepareAnalysisImagesOptions {
@@ -291,10 +300,11 @@ function createImageDeadlineSignal(
 }
 
 export interface AnalysisV2SelectedMediaNormalizerDependencies {
-    download?: (url: string) => Promise<Buffer>;
-    downloadFallback?: (url: string) => Promise<Buffer>;
-    normalize?: (bytes: Buffer) => Promise<Buffer>;
-    withSlot?: <T>(task: () => Promise<T>) => Promise<T>;
+    download?: (url: string, signal: AbortSignal) => Promise<Buffer>;
+    downloadFallback?: (url: string, signal: AbortSignal) => Promise<Buffer>;
+    downloadResizedFallback?: (url: string, signal: AbortSignal) => Promise<Buffer>;
+    normalize?: (bytes: Buffer, signal: AbortSignal) => Promise<Buffer>;
+    withSlot?: <T>(task: () => Promise<T>, signal: AbortSignal) => Promise<T>;
     timeoutMs?: number;
 }
 
@@ -302,50 +312,77 @@ export interface AnalysisV2SelectedMediaNormalizerDependencies {
 export function createAnalysisV2SelectedMediaNormalizer(
     input: AnalysisV2SelectedMediaNormalizerDependencies = {},
 ): (media: SelectedAnalysisMedia) => Promise<Buffer> {
-    const download = input.download ?? (url => downloadImageBytes(url));
+    const download = input.download ?? ((url, signal) => downloadImageBytes(url, { signal }));
     const fallback = input.downloadFallback
-        ?? (input.download ? null : (url: string) => downloadImageBytesViaTrustedProxy(url));
-    const normalize = input.normalize ?? (bytes => normalizeImageToJpeg(bytes));
+        ?? (input.download ? null : ((url, signal) => downloadImageBytesViaTrustedProxy(url, { signal })));
+    const resize = input.downloadResizedFallback ?? (input.download ? null : (url: string, signal: AbortSignal) =>
+        downloadImageBytesViaTrustedProxy(url, { signal, resizeTo: getAnalysisImagePolicy().maxDimension }));
+    const normalize = input.normalize ?? ((bytes, signal) => normalizeImageToJpeg(bytes, undefined, signal));
     const withSlot = input.withSlot ?? runWithImagePreparationSlot;
     const timeoutMs = input.timeoutMs ?? SELECTED_MEDIA_NORMALIZATION_TIMEOUT_MS;
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
         throw new Error('ANALYSIS_IMAGE_PREPARATION_TIMEOUT_INVALID');
     }
     return async media => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-            return await Promise.race([
-                withSlot(async () => {
         if (!media.selectionId.trim() || !media.imageUrl.trim()) {
             throw new AnalysisImagePreparationError('invalid_source', 'permanent');
         }
-        let downloaded: Buffer;
+        const controller = new AbortController();
+        const { signal } = controller;
+        const progress: { phase: AnalysisImagePreparationPhase } = { phase: 'queue' };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => {
+                const error = new AnalysisImagePreparationError('timeout', 'transient', progress.phase);
+                controller.abort(error);
+                reject(error);
+            }, timeoutMs);
+        });
         try {
-            downloaded = await download(media.imageUrl);
-        } catch (directError) {
-            if (!fallback) throw classifyAnalysisImagePreparationError(directError, 'download');
-            try {
-                downloaded = await fallback(media.imageUrl);
-            } catch (fallbackError) {
-                const classified = classifyAnalysisImagePreparationError(fallbackError, 'download');
-                if (classified.disposition === 'transient') throw classified;
-                throw classifyAnalysisImagePreparationError(directError, 'download');
-            }
-        }
-        let normalized: Buffer;
-        try { normalized = await normalize(downloaded); }
-        catch (error) { throw classifyAnalysisImagePreparationError(error, 'decode'); }
-        if (!normalized.length) throw new AnalysisImagePreparationError('empty_output', 'permanent');
-                    return normalized;
-                }),
-                new Promise<Buffer>((_, reject) => {
-                    timer = setTimeout(() => reject(new AnalysisImagePreparationError(
-                        'timeout', 'transient',
-                    )), timeoutMs);
-                }),
-            ]);
+            const work = withSlot(async () => {
+                signal.throwIfAborted();
+                progress.phase = 'direct_download';
+                let downloaded: Buffer;
+                try {
+                    downloaded = await download(media.imageUrl, signal);
+                } catch (directError) {
+                    signal.throwIfAborted();
+                    if (!fallback) throw directError;
+                    progress.phase = 'proxy_download';
+                    try {
+                        downloaded = await fallback(media.imageUrl, signal);
+                    } catch (fallbackError) {
+                        signal.throwIfAborted();
+                        const classified = classifyAnalysisImagePreparationError(fallbackError, 'download');
+                        if (classified.disposition === 'transient') throw classified;
+                        progress.phase = 'direct_download';
+                        throw directError;
+                    }
+                }
+                signal.throwIfAborted();
+                progress.phase = 'decode';
+                let normalized: Buffer;
+                try {
+                    normalized = await normalize(downloaded, signal);
+                } catch (error) {
+                    if (!(error instanceof AnalysisImagePixelLimitError) || !resize) throw error;
+                    signal.throwIfAborted();
+                    progress.phase = 'proxy_resize';
+                    const resized = await resize(media.imageUrl, signal);
+                    signal.throwIfAborted();
+                    progress.phase = 'decode';
+                    normalized = await normalize(resized, signal);
+                }
+                signal.throwIfAborted();
+                if (!normalized.length) throw new AnalysisImagePreparationError('empty_output', 'permanent');
+                return normalized;
+            }, signal);
+            return await Promise.race([work, deadline]);
+        } catch (error) {
+            const failure = classifyAnalysisImagePreparationError(error, progress.phase === 'decode' ? 'decode' : 'download');
+            throw new AnalysisImagePreparationError(failure.reason, failure.disposition, failure.phase ?? progress.phase);
         } finally {
-            if (timer) clearTimeout(timer);
+            if (timer !== undefined) clearTimeout(timer);
         }
     };
 }
@@ -437,7 +474,15 @@ export async function downloadImageBytesViaTrustedProxy(
         signal,
     );
     assertImageWorkAvailable(signal, options.deadlineAtMs);
-    const proxyUrl = `https://images.weserv.nl/?url=${encodeURIComponent(url)}&default=1`;
+    const proxy = `https://images.weserv.nl/?url=${encodeURIComponent(url)}`;
+    const size = options.resizeTo;
+    if (size !== undefined && (!Number.isInteger(size) || size < 1 || size > DEFAULT_MAX_ANALYSIS_IMAGE_DIMENSION)) {
+        throw new AnalysisImagePreparationError('invalid_source', 'permanent');
+    }
+    // Resizing must produce a bounded derivative of this exact source URL.
+    // The original-URL redirect is useful only for the basic proxy fallback.
+    const proxyUrl = size === undefined ? `${proxy}&default=1`
+        : `${proxy}&w=${size}&h=${size}&fit=inside&output=jpg`;
     const downloaded = await downloadSecureImage(proxyUrl, {
         allowedHostSuffixes: TRUSTED_IMAGE_PROXY_HOST_SUFFIXES,
         ...(requestImpl ? { requestImpl } : {}),
@@ -486,6 +531,9 @@ export async function normalizeImageToJpeg(
         assertImageWorkAvailable(signal, deadlineAtMs);
         return normalized;
     } catch (error) {
+        if (error instanceof Error && /(?:exceeds? the pixel limit|exceeds? pixel limit)/i.test(error.message)) {
+            throw new AnalysisImagePixelLimitError();
+        }
         throw classifyAnalysisImagePreparationError(error, 'decode');
     }
 }

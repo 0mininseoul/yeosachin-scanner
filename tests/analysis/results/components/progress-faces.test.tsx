@@ -72,6 +72,15 @@ function media(imageUrl: string): ProgressCandidateMediaV1[] {
     }];
 }
 
+function distinctMedia(imageUrls: readonly string[]): ProgressCandidateMediaV1[] {
+    return imageUrls.map((imageUrl, index) => ({
+        candidateKey: index === 0 ? CANDIDATE_KEY : index.toString(16).padStart(64, '0'),
+        maskedUsername: 'a***e',
+        imageUrl,
+        feedImageUrls: [],
+    }));
+}
+
 function renderSnapshot(
     root: Root,
     activeMedia: ActiveCandidateMedia,
@@ -191,13 +200,13 @@ describe('ProgressFaces stable rail identity', () => {
             vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
             const scheduleFrame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
             vi.stubGlobal('requestAnimationFrame', scheduleFrame);
-            const imageUrl = '/api/image-proxy?token=drift';
-            render(imageUrl);
-            act(() => imageLoadHandlers.get(imageUrl)?.[0]?.());
+            const sources = Array.from({ length: 6 }, (_, index) => `/api/image-proxy?token=drift-${index}`);
+            renderSnapshot(root, active(sources[0]!), distinctMedia(sources));
+            loadProbedImages(...sources);
             const [, second] = container.querySelectorAll<HTMLElement>('[data-progress-copy]');
             const rail = second?.parentElement;
             if (!rail || !second) throw new Error('Expected a decoded two-copy rail.');
-            Object.defineProperty(second, 'offsetLeft', { value: 94 });
+            Object.defineProperty(second, 'offsetLeft', { value: progressRailCopyGeometry(sources.length).copyDistance });
             const frame = (time: number) => scheduleFrame.mock.lastCall?.[0](time);
 
             frame(100);
@@ -218,20 +227,20 @@ describe('ProgressFaces stable rail identity', () => {
         vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
         const scheduleFrame = vi.fn<(callback: FrameRequestCallback) => number>(() => 1);
         vi.stubGlobal('requestAnimationFrame', scheduleFrame);
-        const first = '/api/image-proxy?token=drag-first';
-        const second = '/api/image-proxy?token=drag-second';
-        renderSnapshot(root, active(first), [{ ...media(first)[0]!, feedImageUrls: [second] }]);
-        loadProbedImages(first);
+        const sources = Array.from({ length: 7 }, (_, index) => `/api/image-proxy?token=drag-${index}`);
+        const decoded = sources.slice(0, -1);
+        renderSnapshot(root, active(sources[0]!), distinctMedia(sources));
+        loadProbedImages(...decoded);
         const [, copy] = container.querySelectorAll<HTMLElement>('[data-progress-copy]');
         const rail = copy?.parentElement;
         if (!rail || !copy) throw new Error('Expected a decoded two-copy rail.');
-        Object.defineProperty(copy, 'offsetLeft', { value: 94 });
+        Object.defineProperty(copy, 'offsetLeft', { value: progressRailCopyGeometry(decoded.length).copyDistance });
         const frame = (time: number) => scheduleFrame.mock.lastCall?.[0](time);
 
         frame(100);
         frame(1_100);
         rail.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-        loadProbedImages(second);
+        loadProbedImages(sources.at(-1)!);
         frame(2_100);
         frame(3_100);
         expect(rail.scrollLeft).toBe(26);
@@ -259,7 +268,7 @@ describe('ProgressFaces stable rail identity', () => {
         }
     });
 
-    it('renders enough one-tile copies for one full wrap to remain scrollable', () => {
+    it('renders a single copy when there is only one photo', () => {
         const imageUrl = '/api/image-proxy?token=one-tile';
         const candidateMedia = [{
             candidateKey: CANDIDATE_KEY,
@@ -273,14 +282,13 @@ describe('ProgressFaces stable rail identity', () => {
         loadProbedImages(imageUrl);
 
         const copyCount = container.querySelectorAll('[data-progress-copy]').length;
-        expect(geometry.copyCount).toBe(6);
+        expect(geometry.copyCount).toBe(1);
         expect(geometry.copyDistance).toBe(94);
-        expect(geometry.maxScrollLeft).toBe(134);
-        expect(geometry.maxScrollLeft).toBeGreaterThanOrEqual(geometry.copyDistance);
+        expect(geometry.maxScrollLeft).toBe(0);
         expect(copyCount).toBe(geometry.copyCount);
     });
 
-    it('renders enough two-tile copies for one full wrap to remain scrollable', () => {
+    it('renders a single copy when two photos fit in the viewport', () => {
         const imageUrl = '/api/image-proxy?token=two-tile';
         const feedUrl = '/api/image-proxy?token=two-tile-feed';
         const candidateMedia = [{
@@ -295,28 +303,18 @@ describe('ProgressFaces stable rail identity', () => {
         loadProbedImages(imageUrl, feedUrl);
 
         const copyCount = container.querySelectorAll('[data-progress-copy]').length;
-        expect(geometry.copyCount).toBe(4);
+        expect(geometry.copyCount).toBe(1);
         expect(geometry.copyDistance).toBe(188);
-        expect(geometry.maxScrollLeft).toBe(322);
-        expect(geometry.maxScrollLeft).toBeGreaterThanOrEqual(geometry.copyDistance);
+        expect(geometry.maxScrollLeft).toBe(0);
         expect(copyCount).toBe(geometry.copyCount);
     });
 
-    it('keeps three copies for larger histories', () => {
-        const imageUrl = '/api/image-proxy?token=larger-history';
-        const feeds = [
-            '/api/image-proxy?token=larger-history-feed-1',
-            '/api/image-proxy?token=larger-history-feed-2',
-        ];
-        const candidateMedia = [{
-            candidateKey: CANDIDATE_KEY,
-            maskedUsername: 'a***e',
-            imageUrl,
-            feedImageUrls: feeds,
-        }];
-
-        renderSnapshot(root, active(imageUrl), candidateMedia);
-        loadProbedImages(imageUrl, ...feeds);
+    it('wraps only when enough distinct photos keep copies out of the same viewport', () => {
+        const sources = Array.from({ length: 6 }, (_, index) => `/api/image-proxy?token=history-${index}`);
+        renderSnapshot(root, active(sources[0]!), distinctMedia(sources));
+        loadProbedImages(...sources.slice(0, -1));
+        expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(1);
+        loadProbedImages(sources.at(-1)!);
 
         expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(3);
     });
@@ -353,7 +351,7 @@ describe('ProgressFaces stable rail identity', () => {
         expect(firstCopy.children).toHaveLength(1);
         expect(firstImage?.getAttribute('data-progress-image')).toContain('token=first');
         expect((firstTile as HTMLElement).style.width).toBe('84px');
-        expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(6);
+        expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(1);
 
         render(firstUrl);
         const repeatedCopy = container.querySelector<HTMLElement>('[data-progress-copy]');
@@ -371,7 +369,7 @@ describe('ProgressFaces stable rail identity', () => {
         expect((refreshedImage?.parentElement as HTMLElement).style.width).toBe('84px');
         expect(refreshedImage?.getAttribute('data-progress-image')).toContain('token=refreshed');
         expect(refreshedCopy?.children).toHaveLength(1);
-        expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(6);
+        expect(container.querySelectorAll('[data-progress-copy]')).toHaveLength(1);
 
         act(() => oldVisibleError?.());
         expect(refreshedCopy?.querySelector('[data-progress-image]')).toBe(refreshedImage);

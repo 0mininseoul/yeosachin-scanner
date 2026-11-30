@@ -20,6 +20,7 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
 }));
 
 import {
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
     APIFY_PROFILE_ACTOR_ID,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
@@ -1433,7 +1434,7 @@ describe('apifyProvider', () => {
         expect(call).toHaveBeenCalledWith(
             { Account: ['target'], resultsLimit: 25, dataToScrape: 'Followings' },
             expect.objectContaining({
-                build: '0.0.71',
+                build: '0.0.98',
                 maxItems: 25,
                 maxTotalChargeUsd: 0.02125,
                 timeout: 900,
@@ -1441,6 +1442,54 @@ describe('apifyProvider', () => {
             })
         );
         expect(waitForFinish).toHaveBeenCalledWith({ waitSecs: 240 });
+    });
+
+    it('starts the official Actor with following-only input and maps its attributed rows', async () => {
+        const row = {
+            sourceUsername: 'target',
+            type: 'following',
+            username: 'alice',
+            fullName: '',
+            profilePicUrl: 'https://example.test/avatar.jpg',
+            isPrivate: true,
+            isVerified: false,
+        };
+        const { client, call } = mockClient([row]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const checkpoint = {
+            actorId: APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+            maxChargeUsd: 0.002,
+            recordUsage: vi.fn(),
+        };
+
+        await expect(provider.getFollowing!('target', 1, checkpoint)).resolves.toEqual([{
+            username: 'alice',
+            profilePicUrl: row.profilePicUrl,
+            isPrivate: true,
+            isVerified: false,
+        }]);
+        expect(client.actor).toHaveBeenCalledWith(APIFY_OFFICIAL_FOLLOWING_ACTOR_ID);
+        expect(call).toHaveBeenCalledWith(
+            { usernames: ['target'], resultsLimit: 1, dataToScrape: 'following' },
+            expect.objectContaining({ build: '0.0.227', maxItems: 1, maxTotalChargeUsd: 0.002 })
+        );
+        await expect(provider.getFollowers!('target', 1, checkpoint))
+            .rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        expect(call).toHaveBeenCalledOnce();
+
+        const missingPhoto = makeApifyProvider({
+            client: mockClient([{ ...row, profilePicUrl: '  ' }]).client,
+            env: {},
+        });
+        await expect(missingPhoto.getFollowing!('target', 1, checkpoint))
+            .resolves.toEqual([expect.objectContaining({ profilePicUrl: undefined })]);
+
+        const wrongTarget = makeApifyProvider({
+            client: mockClient([{ ...row, sourceUsername: 'other' }]).client,
+            env: {},
+        });
+        await expect(wrongTarget.getFollowing!('target', 1, checkpoint))
+            .rejects.toThrow('SCRAPING_SCHEMA_ERROR');
     });
 
     it('reports the credential slot and charge cap actually selected by the provider', async () => {

@@ -304,6 +304,7 @@ export async function recoverAnalysisV2Jobs(
         store?: AnalysisV2JobStore;
         lookup?: RecoveryLookup;
         dispatch?: RecoveryDispatch;
+        dispatchableJobs?: readonly AnalysisV2DispatchableJob[];
         limit?: number;
         concurrency?: number;
         cleanupTerminalMedia?: TerminalMediaCleanup;
@@ -353,7 +354,7 @@ export async function recoverAnalysisV2Jobs(
         throw new Error('ANALYSIS_V2_RECOVERY_ERROR: invalid audit timeout.');
     }
 
-    const jobs = await store.listDispatchable({ limit });
+    const jobs = dependencies.dispatchableJobs ?? await store.listDispatchable({ limit });
     const summary: AnalysisV2RecoverySummary = {
         scanned: jobs.length,
         dispatched: 0,

@@ -1,5 +1,9 @@
+import { currentStandardResolverAdmission } from './standard-resolver-admission';
+import { acquirePaidFeatureSlot, acquireResolverGenerationSlots, acquireCachedResolverSlots, AsyncSemaphore, getGeminiGenerationLimiter, getStageGenerationSemaphore, runWithMixedFeatureSlot } from './gemini-generation-limiter';
+import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, paidStandardFeaturePoolEnabled, paidStandardFeatureAdmissionDeadline } from '@/lib/services/analysis/paid-standard-capacity';
 import { VertexDispatchAuthorizationError, VertexDispatchWindow, vertexDispatchFetch } from './vertex-dispatch-window';
 import { randomUUID } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import {
     ApiError,
     GoogleGenAI,
@@ -36,7 +40,6 @@ import {
 import {
     AI_STAGE_POLICY_VERSION,
     AI_STAGE_POLICY_V212_VERSION,
-    AI_SHARED_CONCURRENCY_LIMIT,
     AI_GEMINI_LEASE_SECONDS,
     AI_GEMINI_SDK_TIMEOUT_MS,
     aiStagePolicySupports,
@@ -72,101 +75,9 @@ const GOOGLE_CLOUD_LOCATION = process.env.GOOGLE_CLOUD_LOCATION || 'global';
 let genAI: GoogleGenAI | null = null;
 let extendedTelemetrySupported: boolean | null = null;
 
-interface GeminiSemaphoreWaiter {
-    resolve: () => void;
-    reject: (error: unknown) => void;
-    signal?: AbortSignal;
-    onAbort?: () => void;
-}
-
-class AsyncSemaphore {
-    private active = 0;
-    private readonly queue: GeminiSemaphoreWaiter[] = [];
-
-    constructor(private readonly limit: number) {}
-
-    async run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-        await this.acquire(signal);
-        try {
-            return await task();
-        } finally {
-            this.release();
-        }
-    }
-
-    tryAcquire(): (() => void) | null {
-        if (this.active >= this.limit) return null;
-        this.active++;
-        let released = false;
-        return () => {
-            if (released) return;
-            released = true;
-            this.release();
-        };
-    }
-
-    private acquire(signal?: AbortSignal): Promise<void> {
-        if (signal?.aborted) {
-            return Promise.reject(signal.reason ?? new Error('ABORTED'));
-        }
-        if (this.active < this.limit) {
-            this.active++;
-            return Promise.resolve();
-        }
-
-        return new Promise<void>((resolve, reject) => {
-            const waiter: GeminiSemaphoreWaiter = {
-                resolve,
-                reject,
-                signal,
-            };
-            const onAbort = () => {
-                const index = this.queue.indexOf(waiter);
-                if (index >= 0) this.queue.splice(index, 1);
-                signal?.removeEventListener('abort', onAbort);
-                reject(signal?.reason ?? new Error('ABORTED'));
-            };
-            waiter.onAbort = onAbort;
-            signal?.addEventListener('abort', onAbort, { once: true });
-            this.queue.push(waiter);
-            if (signal?.aborted) onAbort();
-        });
-    }
-
-    private release(): void {
-        while (this.queue.length > 0) {
-            const next = this.queue.shift();
-            if (!next) break;
-            next.signal?.removeEventListener('abort', next.onAbort as EventListener);
-            if (next.signal?.aborted) {
-                next.reject(next.signal.reason ?? new Error('ABORTED'));
-                continue;
-            }
-            next.resolve();
-            return;
-        }
-
-        this.active--;
-    }
-}
-
-interface GeminiGenerationLimiterState {
-    shared: AsyncSemaphore;
-    stages: Map<string, AsyncSemaphore>;
-}
-
 // Basic and legacy Dev grants can tie up most of their smaller budgets in one
 // reservation. Serialize those calls through settlement.
 const devLiveGenerationSlot = new AsyncSemaphore(1);
-
-const processScope = globalThis as typeof globalThis & {
-    __AI_BARAM_GEMINI_GENERATION_LIMITER_V1__?: GeminiGenerationLimiterState;
-};
-const generationLimiterState = processScope.__AI_BARAM_GEMINI_GENERATION_LIMITER_V1__ ?? {
-    shared: new AsyncSemaphore(AI_SHARED_CONCURRENCY_LIMIT),
-    stages: new Map<string, AsyncSemaphore>(),
-};
-processScope.__AI_BARAM_GEMINI_GENERATION_LIMITER_V1__ = generationLimiterState;
 
 interface VertexAiBudgetProcessGuard {
     mode: 'memory' | 'supabase';
@@ -202,22 +113,11 @@ function defaultVertexAiBudgetGuard(): VertexAiBudgetGuard {
     return guard;
 }
 
-function getStageGenerationSemaphore(
-    policyVersion: AiStagePolicyVersion,
-    stage: AiStageName,
-): AsyncSemaphore {
-    const key = `${policyVersion}:${stage}`;
-    const existing = generationLimiterState.stages.get(key);
-    if (existing) return existing;
-
-    const semaphore = new AsyncSemaphore(getAiStagePolicy(policyVersion, stage).concurrency);
-    generationLimiterState.stages.set(key, semaphore);
-    return semaphore;
-}
-
 async function runWithGenerationSlot<T>(
     stage: AiStageName | null,
     policyVersion: AiStagePolicyVersion,
+    featureSlots: PaidStandardFeatureSlots | undefined,
+    attempt: number,
     task: () => Promise<T>,
     signal?: AbortSignal,
 ): Promise<T> {
@@ -230,29 +130,17 @@ async function runWithGenerationSlot<T>(
         }
         return task();
     };
+    const generationLimiterState = getGeminiGenerationLimiter();
     if (!stage) {
         return generationLimiterState.shared.run(guardedTask, signal);
     }
 
-    const stageSemaphore = getStageGenerationSemaphore(policyVersion, stage);
     if (stage === 'genderResolution') {
-        const releaseStage = stageSemaphore.tryAcquire();
-        if (!releaseStage) {
-            throw new Error('ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED');
-        }
-        const releaseShared = generationLimiterState.shared.tryAcquire();
-        if (!releaseShared) {
-            releaseStage();
-            throw new Error('ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED');
-        }
-        try {
-            return await guardedTask();
-        } finally {
-            releaseShared();
-            releaseStage();
-        }
+        const release = await acquireResolverGenerationSlots(generationLimiterState, policyVersion, attempt);
+        try { return await guardedTask(); } finally { release(); }
     }
-
+    const stageSemaphore = getStageGenerationSemaphore(generationLimiterState, policyVersion, stage);
+    const mixedFeature = !featureSlots && stage === 'featureAnalysis' && paidStandardFeaturePoolEnabled();
     if (
         aiStagePolicySupports(policyVersion, 'inputQualityV28')
         && (
@@ -261,25 +149,25 @@ async function runWithGenerationSlot<T>(
             || stage === 'privateAccountName'
         )
     ) {
-        const releaseStage = stageSemaphore.tryAcquire();
+        const releaseStage = stageSemaphore.tryAcquire(featureSlots);
         if (!releaseStage) throw new Error('ANALYSIS_V2_AI_CAPACITY_PENDING');
-        const releaseShared = generationLimiterState.shared.tryAcquire();
-        if (!releaseShared) {
-            releaseStage();
-            throw new Error('ANALYSIS_V2_AI_CAPACITY_PENDING');
-        }
+        const runShared = async () => {
+            const releaseShared = generationLimiterState.shared.tryAcquire();
+            if (!releaseShared) throw new Error('ANALYSIS_V2_AI_CAPACITY_PENDING');
+            try { return await guardedTask(); } finally { releaseShared(); }
+        };
         try {
-            return await guardedTask();
+            return mixedFeature ? await runWithMixedFeatureSlot(generationLimiterState, false, runShared) : await runShared();
         } finally {
-            releaseShared();
             releaseStage();
         }
     }
 
     // Acquire the narrower stage slot first so queued stage work cannot occupy
     // otherwise-available shared capacity.
+    const runShared = () => generationLimiterState.shared.run(guardedTask, signal);
     return stageSemaphore.run(
-        () => generationLimiterState.shared.run(guardedTask, signal),
+        () => mixedFeature ? runWithMixedFeatureSlot(generationLimiterState, true, runShared, signal) : runShared(),
         signal,
     );
 }
@@ -323,6 +211,7 @@ const AI_ADMISSION_SIGNAL_CODES = new Set([
     'ANALYSIS_V2_AI_CAPACITY_PENDING',
     'ANALYSIS_V2_AI_DEADLINE_TOO_SHORT',
     'ANALYSIS_V2_AI_QUARANTINE_ACTIVE',
+    'ANALYSIS_V2_AI_RESULT_RECOVERY_PENDING',
     'ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED',
 ]);
 
@@ -452,7 +341,10 @@ export interface AnalyzeWithGeminiOptions<T> {
     onRejectedResponseTelemetry?: (telemetry: GeminiAttemptTelemetry, error: Error) => void | Promise<void>;
 }
 
+const tokenLogOutcomes = channel('yeosachin.gemini-token-log');
+
 interface TokenLogMetadata {
+    stage?: AiStageName;
     latencyMs?: number;
     location?: string;
     estimatedCostUsd?: number | null;
@@ -866,6 +758,8 @@ export async function logTokenUsage(
         cached_hit: cachedHit,
     };
 
+    let insertReturnedError = false;
+    const stage = metadata.stage ?? 'legacy';
     try {
         const { supabaseAdmin } = await import('@/lib/supabase/admin');
         if (extendedTelemetrySupported !== false) {
@@ -879,6 +773,7 @@ export async function logTokenUsage(
 
             if (!error) {
                 extendedTelemetrySupported = true;
+                if (tokenLogOutcomes.hasSubscribers) tokenLogOutcomes.publish({ stage, outcome: 'insert_acknowledged' });
                 return;
             }
 
@@ -894,6 +789,7 @@ export async function logTokenUsage(
                     || errorText.includes('does not exist'));
 
             if (!isMissingExtendedColumn) {
+                insertReturnedError = true;
                 throw error;
             }
 
@@ -903,11 +799,16 @@ export async function logTokenUsage(
 
         const { error } = await supabaseAdmin.from('gemini_token_usage').insert(baseRow);
         if (error) {
+            insertReturnedError = true;
             throw error;
         }
-    } catch (error) {
-        // 토큰 로깅 실패는 분석 실패로 이어지지 않도록
-        console.warn('Failed to log token usage:', error);
+        if (tokenLogOutcomes.hasSubscribers) tokenLogOutcomes.publish({ stage, outcome: 'insert_acknowledged' });
+    } catch {
+        // The legacy table has no operation/attempt key. A missing acknowledgement
+        // cannot safely be retried without risking a duplicate usage row.
+        const outcome = insertReturnedError ? 'insert_error_response' : 'insert_threw';
+        if (tokenLogOutcomes.hasSubscribers) tokenLogOutcomes.publish({ stage, outcome });
+        console.warn('Gemini token usage insert was not confirmed', { stage, outcome });
     }
 }
 
@@ -1132,8 +1033,14 @@ export async function analyzeWithGemini<T>(
         attemptNumber <= finalAttemptNumber;
         attemptNumber++
     ) {
+        let featureSlots: PaidStandardFeatureSlots | undefined;
+        let releasePaidFeature: (() => void) | undefined;
+        let cachedResolver: Awaited<ReturnType<typeof acquireCachedResolverSlots>> | undefined;
         let budgetReservation: VertexAiBudgetReservation | null = null;
         let providerDispatchStarted = false;
+        let responseReceivedBeforeAbort = false;
+        let receivedCostUsd: number | null = null;
+        let committedFence: Error | undefined;
         let budgetSettled = false;
         let devUnusedSettlementFailed = false;
         let devRateLimitSettlementError: Error | null = null;
@@ -1152,6 +1059,19 @@ export async function analyzeWithGemini<T>(
                 }
             }
 
+            if (stage === 'featureAnalysis' && paidStandardFeaturePoolEnabled()) {
+                featureSlots = await paidStandardFeatureSlots(resolvedPolicyVersion, requestId);
+                if (featureSlots) releasePaidFeature = await acquirePaidFeatureSlot(
+                    getGeminiGenerationLimiter(), featureSlots, paidStandardFeatureAdmissionDeadline(), abortSignal,
+                );
+            }
+            const admission = stage === 'genderResolution' && resolvedPolicyVersion === 'ai-stage-policy-v2.11'
+                && !statelessReplay && attemptNumber === 1 ? currentStandardResolverAdmission() : undefined;
+            const cached = admission?.cached;
+            if (cached && admission.signal === abortSignal && cached.requestId === requestId && cached.operationKey === budgetOperationKey) {
+                cachedResolver = await acquireCachedResolverSlots(getGeminiGenerationLimiter(), resolvedPolicyVersion,
+                    cached.handlerDeadlineAtMs, admission.signal, cached.waitMs);
+            }
             if (resolvedBudgetGuard) {
                 budgetReservation = await resolvedBudgetGuard.reserve({
                     reservationKey: `${resolvedBudgetRunId}:${resolvedBudgetOperationKey}:${attemptNumber}`,
@@ -1221,6 +1141,9 @@ export async function analyzeWithGemini<T>(
                     config,
                 };
                 const dispatch = async () => {
+                    if (cachedResolver && performance.now() >= cachedResolver.latestStart) {
+                        throw new Error('ANALYSIS_V2_AI_DEADLINE_TOO_SHORT');
+                    }
                     if (abortSignal?.aborted) {
                         throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
                     }
@@ -1288,7 +1211,8 @@ export async function analyzeWithGemini<T>(
                         const generated = intent || window.needsAuthorization
                             ? await window.run(() => client.models.generateContent(generationRequest))
                             : await client.models.generateContent(generationRequest);
-                        if (devLiveBudget && devReservation) {
+                        responseReceivedBeforeAbort = !abortSignal?.aborted;
+                        if (responseReceivedBeforeAbort && devLiveBudget && devReservation) {
                             const { tokenUsage, status } = extractStrictUsageMetadata(generated.usageMetadata);
                             if (status === 'complete' && tokenUsage) {
                                 const cost = estimateGeminiRequestCost(tokenUsage, modelName, GOOGLE_CLOUD_LOCATION);
@@ -1345,15 +1269,24 @@ export async function analyzeWithGemini<T>(
                         throw error;
                     }
                 };
-                response = await runWithGenerationSlot(
+                response = cachedResolver ? await dispatch() : await runWithGenerationSlot(
                     stage ?? null,
                     resolvedPolicyVersion,
+                    featureSlots,
+                    attemptNumber,
                     devLiveBudget && !useDevStandardConcurrency
                         ? () => devLiveGenerationSlot.run(dispatch, abortSignal)
                         : dispatch,
                     abortSignal,
                 );
+                cachedResolver?.release();
+                cachedResolver = undefined;
+                releasePaidFeature?.();
+                releasePaidFeature = undefined;
             } catch (generationError) {
+                // The SDK no longer uses the local slots while its financial receipt is reconciled.
+                cachedResolver?.release();
+                cachedResolver = undefined;
                 if (budgetReservation && !budgetSettled) {
                     if (providerDispatchStarted) {
                         await resolvedBudgetGuard?.settle(budgetReservation, {
@@ -1414,6 +1347,11 @@ export async function analyzeWithGemini<T>(
                 throw devRateLimitSettlementError ?? sanitizeGenerationError(generationError);
             }
 
+            // Receipt of this SDK response fences its usage to the current attempt.
+            // A response first observed after cutoff retains the unknown charge.
+            if (!responseReceivedBeforeAbort) {
+                throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
+            }
             const usage = extractStrictUsageMetadata(response.usageMetadata);
             const costEstimate = usage.tokenUsage
                 ? estimateGeminiRequestCost(
@@ -1422,6 +1360,16 @@ export async function analyzeWithGemini<T>(
                     GOOGLE_CLOUD_LOCATION
                 )
                 : null;
+            receivedCostUsd = costEstimate?.totalCostUsd ?? null;
+            if (budgetReservation && !budgetSettled) {
+                await resolvedBudgetGuard?.settle(budgetReservation, {
+                    actualCostUsd: receivedCostUsd,
+                });
+                budgetSettled = true;
+            }
+            if (abortSignal?.aborted) {
+                throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
+            }
             const finishReason = readSingleCandidateFinishReason(response);
             let parsed: T | undefined;
             let completionError: Error | null = null;
@@ -1466,30 +1414,39 @@ export async function analyzeWithGemini<T>(
             if (abortSignal?.aborted) {
                 throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
             }
-            if (budgetReservation && !budgetSettled) {
-                await resolvedBudgetGuard?.settle(budgetReservation, {
-                    actualCostUsd: costEstimate?.totalCostUsd ?? null,
-                });
-                budgetSettled = true;
-            }
             const rejectedResponse = completionError;
             const terminalHook = rejectedResponse && onRejectedResponseTelemetry
                 ? (telemetry: GeminiAttemptTelemetry) => onRejectedResponseTelemetry(telemetry, rejectedResponse)
                 : onAttemptTelemetry;
-            await emitAttemptTelemetry(attemptTelemetry, terminalHook, completionError ? undefined : parsed);
-            if (abortSignal?.aborted) {
-                throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
+            try {
+                await emitAttemptTelemetry(attemptTelemetry, terminalHook, completionError ? undefined : parsed);
+            } catch (error) {
+                // The durable store reports committed telemetry explicitly when a
+                // stale worker cannot publish the result. Other audit errors have
+                // no such proof and must leave the secondary log untouched.
+                if (!stage || !(error instanceof Error) || error.name !== 'AnalysisV2AiResultFenceError'
+                    || !('telemetryCommitted' in error) || error.telemetryCommitted !== true) throw error;
+                committedFence = error;
             }
-            emitResponseRejectionDiagnostic(attemptTelemetry);
+            if (!stage && abortSignal?.aborted) throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
+            if (stage && tokenLogOutcomes.hasSubscribers) {
+                if (committedFence) tokenLogOutcomes.publish({ stage, outcome: 'audit_committed_fenced' });
+                else if (abortSignal?.aborted) tokenLogOutcomes.publish({ stage, outcome: 'audit_committed_then_aborted' });
+            }
 
-            // The legacy table cannot represent unknown usage. Never persist a fabricated zero.
+            // The SDK returned before cutoff and the V2 terminal audit committed.
+            // Cancellation may stop publication, but it cannot undo this measured usage.
             if (!skipTokenLog && !statelessReplay && usage.tokenUsage) {
                 await logTokenUsage(usage.tokenUsage, analysisType, requestId, false, modelName, {
+                    stage,
                     latencyMs: attemptTelemetry.latencyMs,
                     location: attemptTelemetry.location,
                     estimatedCostUsd: attemptTelemetry.estimatedCostUsd,
                 });
             }
+            if (committedFence) throw committedFence;
+            if (stage && abortSignal?.aborted) throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
+            emitResponseRejectionDiagnostic(attemptTelemetry);
 
             if (completionError) {
                 throw new Error(
@@ -1526,19 +1483,19 @@ export async function analyzeWithGemini<T>(
 
             return parsed as T;
         } catch (error) {
-            // An abort can arrive after the provider returned but before result/telemetry
-            // persistence. Close the reservation on every exit path: a reached provider is
-            // conservatively settled as unknown, while a pre-dispatch failure is released.
+            // Retry an unconfirmed settlement with the same receipt, even without
+            // a cutoff. An unknown charge keeps its conservative reservation.
             if (budgetReservation && !budgetSettled) {
                 if (providerDispatchStarted) {
                     await resolvedBudgetGuard?.settle(budgetReservation, {
-                        actualCostUsd: null,
+                        actualCostUsd: receivedCostUsd,
                     });
                 } else {
                     await resolvedBudgetGuard?.cancel(budgetReservation);
                 }
                 budgetSettled = true;
             }
+            if (committedFence && error === committedFence) throw committedFence;
             if (abortSignal?.aborted && !devUnusedSettlementFailed) {
                 lastError = new Error('AI_GENERATION_DEADLINE_EXCEEDED');
                 console.error(`Gemini API Error (attempt ${attemptNumber}):`, lastError.message);
@@ -1559,6 +1516,9 @@ export async function analyzeWithGemini<T>(
                 console.error('--- AnalyzeWithGemini End (Failed) ---');
                 throw lastError;
             }
+        } finally {
+            cachedResolver?.release();
+            releasePaidFeature?.();
         }
     }
 

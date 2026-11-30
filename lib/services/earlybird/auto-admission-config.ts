@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 
 const autoAdmissionNotBeforeSchema = z.string().datetime({ offset: true });
@@ -43,4 +44,16 @@ export function isEarlybirdAutoAdmissionEligible(
     if (!parsedPaidAt.success) return false;
     const paidAtMs = Date.parse(parsedPaidAt.data);
     return Number.isFinite(paidAtMs) && paidAtMs >= config.notBeforeMs;
+}
+
+/** The signed checkout pilot can run while shared webhook admission is closed. */
+export function readEarlybirdPilotAutoAdmissionConfig(
+    input: { userId: string; preflightId: string; planId: string },
+    environment: Readonly<Record<string, string | undefined>> = process.env,
+): EarlybirdAutoAdmissionConfig | null {
+    const pilot = environment.EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256;
+    if (environment.VERCEL_ENV !== 'production' || environment.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true'
+        || input.planId !== 'plus' || !pilot
+        || createHash('sha256').update(`${input.userId}:${input.preflightId}`).digest('hex') !== pilot) return null;
+    return readEarlybirdAutoAdmissionConfig({ ...environment, EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED: 'true' });
 }

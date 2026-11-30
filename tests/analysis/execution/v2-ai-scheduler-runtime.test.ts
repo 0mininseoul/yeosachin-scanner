@@ -8,6 +8,9 @@ import {
 } from '../../../lib/services/analysis/v2-ai-scheduler-runtime';
 import { AnalysisV2AiTerminalUnavailableError } from '../../../lib/services/analysis/v2-ai-fallback-policy';
 import { AnalysisV2SchedulerContinuationError } from '../../../lib/services/analysis/v2-ai-scheduler-continuation';
+import { AnalysisV2AiCapacityPendingError } from '../../../lib/services/analysis/v2-gemini-lease-store';
+import { withPaidStandardCapacityJob } from '../../../lib/services/analysis/paid-standard-capacity';
+
 
 function operationStore<T = string>(
     states = new Map<string, 'claimed' | 'ready'>(),
@@ -103,6 +106,32 @@ describe('analysis V2 scheduler-v1 runtime', () => {
         await expect(execute(unconfirmed)).rejects.toBe(unconfirmed);
         expect(store.defer).toHaveBeenCalledTimes(1);
         expect(store.commitReady).not.toHaveBeenCalled();
+    });
+
+    it('finishes other work before yielding a paid profile batch with a fenced capacity wait', async () => {
+        const job = { requestId: 'request', jobKey: 'track:profile-ai:batch:0', claimToken: 'claim',
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11' };
+        const store = { ...operationStore(), defer: vi.fn().mockResolvedValue(5_000) };
+        const waiting = vi.fn().mockRejectedValue(new AnalysisV2AiCapacityPendingError());
+        const ready = vi.fn().mockResolvedValue('checkpointed');
+
+        const result = withPaidStandardCapacityJob(job, async () => true, () => runAnalysisV2FairAiScheduler({
+            featureJob: job, capability: 'scheduler-v1',
+            tasks: [task('waiting', 'featureAnalysis', 0, waiting), task('ready', 'featureAnalysis', 1, ready)],
+            operationStore: store, handlerDeadlineAtMs: 1_000_000, nowMs: () => 0,
+            policy: { sharedConcurrency: 1 },
+        }), {
+            NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+            PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128', PAID_STANDARD_PROCESS_FEATURE_SLOTS: '5',
+            ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true',
+        });
+        await expect(result).rejects.toMatchObject({ reason: 'ANALYSIS_V2_AI_CAPACITY_PENDING', notBeforeAtMs: 5_000 });
+        expect(waiting).toHaveBeenCalledOnce();
+        expect(store.defer).toHaveBeenCalledOnce();
+        expect(ready).toHaveBeenCalledOnce();
+        expect(store.commitReady).toHaveBeenCalledExactlyOnceWith({
+            key: 'ready', stage: 'featureAnalysis', claimToken: 'claim:ready', value: 'checkpointed',
+        });
     });
 
     it('is fail-closed outside the exact persisted scheduler capability', async () => {

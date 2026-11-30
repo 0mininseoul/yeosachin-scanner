@@ -2,17 +2,22 @@ import {
     estimateVertexAiPreDispatchCost,
     vertexAiBudgetLimitsFromEnv,
     VERTEX_AI_BUDGET_RPC_NAMES,
+    VertexAiBudgetCapacityPendingError,
     VertexAiBudgetExceededError,
     type VertexAiBudgetLimits,
     type VertexAiBudgetReservation,
     type VertexAiBudgetSnapshot,
     type VertexAiBudgetStore,
 } from './vertex-ai-cost-policy';
+import { paidStandardBudgetWaitEnabled } from '../analysis/paid-standard-capacity';
+import { isPaidWorkerService } from '../analysis/paid-worker-service';
+
+const DEV_BUDGET_LOCK_RETRY_MS = 100;
 
 /** Minimal structural interface so this adapter works with Supabase without importing its client. */
 export interface VertexAiBudgetRpcResponse {
     data: unknown;
-    error: { message?: string; code?: string } | null;
+    error: { message?: string; code?: string; hint?: string | null } | null;
 }
 
 export interface VertexAiBudgetRpcClient {
@@ -98,13 +103,36 @@ function throwRpcError(error: { message?: string; code?: string }): never {
     throw new Error(`VERTEX_AI_BUDGET_RPC_FAILED:${message}`);
 }
 
+function isDevBudgetLockBusy(error: VertexAiBudgetRpcResponse['error']): boolean {
+    return error?.code === '55P03' && error.message === 'DEV_CLOUD_SIX_VERTEX_BUDGET_BUSY';
+}
+
 async function callRpc(
     client: VertexAiBudgetRpcClient,
     functionName: string,
     args: Readonly<Record<string, unknown>>,
+    reservationRunId?: string,
 ): Promise<unknown> {
-    const response = await client.rpc(functionName, args);
-    if (response.error) throwRpcError(response.error);
+    let response = await client.rpc(functionName, args);
+    if (reservationRunId && isDevBudgetLockBusy(response.error)
+        && await paidStandardBudgetWaitEnabled(reservationRunId)) {
+        // The Dev RPC reported a rollback before reserving. Retry the same identity
+        // once here rather than immediately requeueing the entire profile batch.
+        await new Promise<void>(resolve => setTimeout(resolve, DEV_BUDGET_LOCK_RETRY_MS));
+        response = await client.rpc(functionName, args);
+        if (isDevBudgetLockBusy(response.error)) throw new VertexAiBudgetCapacityPendingError();
+    }
+    const error = response.error;
+    const pendingHold = error?.code === 'P0001'
+        && error.hint === 'VERTEX_AI_BUDGET_CAPACITY_PENDING'
+        && /^VERTEX_AI_BUDGET_EXCEEDED:(run|order|day):/.test(error.message ?? '');
+    const env = process.env;
+    const paidWorker = env.NODE_ENV === 'production' && isPaidWorkerService(env)
+        && env.ANALYSIS_WORKLOAD_ROLE === 'paid' && !env.DEV_LIVE_WORKLOAD && !env.CLOUD_RUN_JOB;
+    if (reservationRunId && pendingHold && (paidWorker || await paidStandardBudgetWaitEnabled(reservationRunId))) {
+        throw new VertexAiBudgetCapacityPendingError();
+    }
+    if (error) throwRpcError(error);
     return response.data;
 }
 
@@ -138,7 +166,7 @@ export function createSupabaseVertexAiBudgetStore(
                 p_per_run_limit_usd: limits.perRunUsd,
                 p_per_order_limit_usd: limits.perOrderUsd,
                 p_daily_limit_usd: limits.dailyUsd,
-            });
+            }, input.runId);
             return reservationFromRpc(data);
         },
 

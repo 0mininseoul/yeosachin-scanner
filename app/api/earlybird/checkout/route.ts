@@ -11,6 +11,7 @@ import {
 } from '@/lib/services/earlybird/contracts';
 import {
     createEarlybirdCheckout,
+    EarlybirdCheckoutDisclosureChangedError,
     EarlybirdCheckoutRecoveryError,
     EarlybirdSoldOutError,
     EarlybirdWaitlistRequiredError,
@@ -287,6 +288,7 @@ async function handlePOST(
             userId: user.id,
             preflightId: parsed.data.preflightId,
             planId: parsed.data.planId,
+            disclosureVersion: parsed.data.disclosureVersion,
         });
         scheduleCheckoutEvent({
             context,
@@ -322,6 +324,12 @@ async function handlePOST(
             }),
         }, { status: result.created ? 201 : 200 });
     } catch (error) {
+        if (error instanceof EarlybirdCheckoutDisclosureChangedError) {
+            return NextResponse.json({
+                code: error.message,
+                disclosureVersion: error.version,
+            }, { status: 409 });
+        }
         if (error instanceof EarlybirdWaitlistRequiredError) {
             scheduleCheckoutEvent({
                 context,

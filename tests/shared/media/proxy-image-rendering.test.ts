@@ -44,7 +44,7 @@ describe('signed image proxy rendering contract', () => {
         expect(source).toContain("src?.startsWith('/api/image-proxy?')");
         expect(source).toMatch(/<Image\b[\s\S]*?\bloading="lazy"[\s\S]*?\/>/);
         expect(source).not.toMatch(/<Image\b[\s\S]*?src=\{imageUrl\}/);
-        expect(source).not.toContain('.candidateKey');
+        expect(source).not.toMatch(/data-[\w-]*candidate[\w-]*=/);
         expect(source).toContain('data-progress-copy');
         expect(source).toContain('Array.from({ length: copyCount');
         expect(source).toContain('copyElements[1].offsetLeft');

@@ -1,3 +1,4 @@
+import { createPaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
 import { makeApifyInteractionAdapter } from '@/lib/services/instagram/providers/apify-interactions';
 import {
     selectAnalysisV2ApifyCredentialSlot,
@@ -98,6 +99,7 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
         resultImages: createProductionResultImageCapture(env),
         mediaStore,
         sourceMediaArchive,
+        paidCouponMediaRecovery: createPaidCouponProfileMediaRecovery(env, sourceMediaArchive),
         devStandardEvalCapture: createDevStandardEvalCapture(env),
         ai: createDurableAnalysisV2AiStageRuntime(),
         reverseLikes: createAnalysisV2ReverseLikeCollector({

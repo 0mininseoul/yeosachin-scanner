@@ -159,6 +159,7 @@ export interface PrecheckoutImmersiveProps {
     submittedAtMs?: number | null;
     /** Normalized safe handle; it is available before the ready profile snapshot. */
     targetUsername?: string | null;
+    targetProfileImage?: string | null;
     onGoToPlans: () => void;
     /** Starts a new page-owned preflight only after an authoritative terminal/expiry CTA click. */
     onRetry?: () => void;
@@ -177,6 +178,7 @@ export function PrecheckoutImmersive({
     devLive = false,
     claimToken,
     targetUsername = null,
+    targetProfileImage = null,
     onGoToPlans,
     onRetry,
     onDemoError,
@@ -498,6 +500,7 @@ export function PrecheckoutImmersive({
         return (
             <BliteResultScreen
                 targetUsername={targetUsername}
+                targetProfileImage={targetProfileImage}
                 dto={dto}
                 onContinue={() => {
                     emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED);

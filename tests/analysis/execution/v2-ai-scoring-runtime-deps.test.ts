@@ -1273,7 +1273,7 @@ describe('analysis V2 media normalizer', () => {
         })).resolves.toEqual(Buffer.from('jpeg'));
         expect(download).toHaveBeenCalledOnce();
         expect(downloadFallback).toHaveBeenCalledOnce();
-        expect(normalize).toHaveBeenCalledWith(Buffer.from('proxy-source'));
+        expect(normalize).toHaveBeenCalledWith(Buffer.from('proxy-source'), expect.any(AbortSignal));
     });
 
     it('uses a transient proxy failure when the direct source was permanently rejected', async () => {

@@ -36,7 +36,10 @@ import {
     type ScraperConfig,
 } from './config';
 import { apifyProvider } from './providers/apify';
-import { APIFY_PROVIDER_QUOTA_ERROR_CODE } from './providers/apify-relationship';
+import {
+    APIFY_PROVIDER_QUOTA_ERROR_CODE,
+    isApifyProviderLifecycleError,
+} from './providers/apify-relationship';
 import { coderXProvider } from './providers/coderx';
 import { flashApiProvider } from './providers/flashapi';
 import { rapidApiProvider } from './providers/rapidapi';
@@ -591,6 +594,7 @@ async function runProfileOutcomeAttempt(
         }
         const paidRunBarrierError = error instanceof Error && (
             error.message === APIFY_PROVIDER_QUOTA_ERROR_CODE
+            || (source === 'apify' && isApifyProviderLifecycleError(error))
             || [
                 'SCRAPING_AMBIGUOUS_START_ERROR:',
                 'SCRAPING_RUN_CHECKPOINT_ERROR:',
