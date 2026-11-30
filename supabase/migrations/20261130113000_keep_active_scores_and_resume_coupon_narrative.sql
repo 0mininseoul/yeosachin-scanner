@@ -23,6 +23,7 @@ CREATE TABLE public.paid_coupon_narrative_recovery_history (
     request_id uuid PRIMARY KEY REFERENCES public.analysis_requests(id) ON DELETE RESTRICT,
     failure public.analysis_v2_failure_receipts NOT NULL,
     provider_cleanup public.analysis_v2_provider_cleanup_intents NOT NULL,
+    original_final_score public.analysis_v2_dag_stage_manifests NOT NULL,
     resumed_at timestamptz NOT NULL
 );
 ALTER TABLE public.paid_coupon_narrative_recovery_history ENABLE ROW LEVEL SECURITY;
@@ -38,6 +39,7 @@ DECLARE
     request public.analysis_requests%ROWTYPE;
     failure public.analysis_v2_failure_receipts%ROWTYPE;
     cleanup public.analysis_v2_provider_cleanup_intents%ROWTYPE;
+    original_final_score public.analysis_v2_dag_stage_manifests%ROWTYPE;
     progress public.analysis_progress_state%ROWTYPE;
     next_tracks jsonb;
     clock_now timestamptz := pg_catalog.clock_timestamp();
@@ -90,6 +92,11 @@ BEGIN
     WHERE i.request_id = request.id AND i.completed_at IS NOT NULL
       AND i.failed_job_key = failure.failed_job_key AND i.error_code = failure.error_code
     FOR UPDATE;
+    SELECT d.* INTO STRICT original_final_score FROM public.analysis_v2_dag_stage_manifests AS d
+    JOIN public.analysis_v2_score_audit_intents AS audit ON audit.request_id = d.request_id
+    WHERE d.request_id = request.id AND d.stage_kind = 'final_score'
+      AND audit.source_result_hash = d.result_hash AND audit.intent_status = 'released'
+    FOR UPDATE OF d;
     SELECT p.* INTO STRICT progress FROM public.analysis_progress_state AS p
     WHERE p.request_id = request.id AND p.status = 'failed'
       AND p.tracks->'relationshipAi'->>'state' = 'completed'
@@ -108,22 +115,21 @@ BEGIN
        OR (SELECT count(*) FROM public.analysis_v2_ai_scoring_stage_checkpoints AS s
            WHERE s.request_id = request.id AND s.stage_kind IN ('screening','reverse_likes','partner_safety')) <> 3
        OR (SELECT count(*) FROM public.analysis_v2_ai_scoring_stage_checkpoints AS s
-           WHERE s.request_id = request.id AND s.stage_kind = 'profile_ai_batch') <> 14
-       OR NOT EXISTS (
-           SELECT 1 FROM public.analysis_v2_dag_stage_manifests AS d
-           JOIN public.analysis_v2_score_audit_intents AS audit ON audit.request_id = d.request_id
-           WHERE d.request_id = request.id AND d.stage_kind = 'final_score'
-             AND audit.source_result_hash = d.result_hash AND audit.intent_status = 'released'
-       ) THEN
+           WHERE s.request_id = request.id AND s.stage_kind = 'profile_ai_batch') <> 14 THEN
         RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_EVIDENCE_DRIFT';
     END IF;
 
     -- Move the two terminal fences into immutable recovery history. The
     -- standard terminal path must have room for a new receipt if this fails.
-    INSERT INTO public.paid_coupon_narrative_recovery_history(request_id, failure, provider_cleanup, resumed_at)
-    VALUES (request.id, failure, cleanup, clock_now);
+    INSERT INTO public.paid_coupon_narrative_recovery_history (
+        request_id, failure, provider_cleanup, original_final_score, resumed_at
+    ) VALUES (request.id, failure, cleanup, original_final_score, clock_now);
     DELETE FROM public.analysis_v2_failure_receipts WHERE request_id = request.id;
     DELETE FROM public.analysis_v2_provider_cleanup_intents WHERE request_id = request.id;
+    -- The worker skips scoring if an active DAG manifest already exists.
+    -- Put the exact prior manifest in history before allowing the rebuild.
+    DELETE FROM public.analysis_v2_dag_stage_manifests
+    WHERE request_id = request.id AND stage_kind = 'final_score';
 
     -- Keep the old delivered dispatch identity for Cloud Tasks recovery. It
     -- proves absence before assigning a new generation; g1 is never reused.
@@ -182,9 +188,12 @@ BEGIN
     EXECUTE pg_catalog.replace(definition, anchor, anchor || $guard$
           AND EXISTS (
               SELECT 1 FROM public.analysis_v2_ai_scoring_stage_checkpoints AS rebuilt
-              JOIN public.analysis_v2_dag_stage_manifests AS original
-                ON original.request_id = rebuilt.request_id AND original.stage_kind = rebuilt.stage_kind
-                 AND original.result_hash = rebuilt.result_hash
+              JOIN public.paid_coupon_narrative_recovery_history AS history
+                ON history.request_id = rebuilt.request_id
+                 AND (history.original_final_score).result_hash = rebuilt.result_hash
+              JOIN public.analysis_v2_dag_stage_manifests AS restored
+                ON restored.request_id = rebuilt.request_id AND restored.stage_kind = rebuilt.stage_kind
+                 AND restored.result_hash = rebuilt.result_hash
               WHERE rebuilt.request_id = request.id AND rebuilt.stage_kind = 'final_score'
           )$guard$);
 END;
