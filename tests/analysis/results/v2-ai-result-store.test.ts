@@ -1018,6 +1018,49 @@ describe('analysis V2 Gemini audit adapter', () => {
         }
     );
 
+    it.each([
+        { authorized: true, schedulerRecoveryOnly: false, canStart: true },
+        { authorized: false, schedulerRecoveryOnly: false, canStart: false },
+        { authorized: true, schedulerRecoveryOnly: true, canStart: false },
+    ])('only replays a settled coupon narrative when the live audit allows it', async ({
+        authorized, schedulerRecoveryOnly, canStart,
+    }) => {
+        const narrativeJobKey = 'track:narratives:batch:0';
+        const narrative = identity({ stage: 'highRiskNarrative', cacheScope: 'request' });
+        const canRetrySettledCouponNarrative = vi.fn().mockResolvedValue(authorized);
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId,
+            jobKey: narrativeJobKey,
+            claimToken,
+            resultIdentity: narrative,
+            resultSchema,
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11',
+            schedulerRecoveryOnly,
+            attemptStore: {
+                reserve: vi.fn(),
+                terminalize: vi.fn(),
+                loadOperation: vi.fn().mockResolvedValue([reservation({
+                    jobKey: narrativeJobKey,
+                    stage: narrative.stage,
+                    operationKey: narrative.operationKey,
+                })]),
+            },
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                canRetrySettledCouponNarrative,
+            } as unknown as AnalysisV2AiResultStore,
+        });
+
+        if (canStart) {
+            await expect(adapter.prepare()).resolves.toEqual({
+                result: null, source: null, startingAttempt: 2, singleProviderCall: true,
+            });
+        } else {
+            await expect(adapter.prepare()).rejects.toBeInstanceOf(AnalysisV2AiResultRecoveryPendingError);
+        }
+        expect(canRetrySettledCouponNarrative).toHaveBeenCalledTimes(schedulerRecoveryOnly ? 0 : 1);
+    });
+
     it('never opens a paid attempt during scheduler checkpoint-only recovery', async () => {
         const reserve = vi.fn();
         const checkpointGlobalHit = vi.fn().mockResolvedValue(null);

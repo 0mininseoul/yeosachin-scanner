@@ -51,6 +51,7 @@ export interface AnalysisV2AiPreparedResult<T> {
     result: T | null;
     source: 'request' | 'global_cache' | null;
     startingAttempt: number;
+    singleProviderCall?: true;
 }
 
 function sha256(domain: string, material: string): string {
