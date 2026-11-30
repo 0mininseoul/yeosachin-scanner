@@ -78,7 +78,10 @@ describe('landing lead journey database contract', () => {
         await db.exec(`
             INSERT INTO public.landing_leads (instagram_id, input_context, source_preflight_id)
             SELECT handle, 'target', gen_random_uuid()
-            FROM unnest(ARRAY['private.account', 'missing.account', 'over.capacity', 'pending.account', 'ready.account']) AS handle;
+            FROM unnest(ARRAY[
+                'private.account', 'missing.account', 'over.capacity', 'pending.account', 'ready.account',
+                'retrying.account', 'late.failure'
+            ]) AS handle;
 
             INSERT INTO public.analysis_preflights (id)
             SELECT source_preflight_id FROM public.landing_leads;
@@ -94,6 +97,19 @@ describe('landing lead journey database contract', () => {
             SELECT source_preflight_id, 'profile', 'PLAN_CAPACITY_EXCEEDED', '2026-12-01 00:00:01Z'
             FROM public.landing_leads WHERE instagram_id = 'over.capacity';
 
+            INSERT INTO public.analysis_preflight_failures (preflight_id, stage, error_code, occurred_at)
+            SELECT source_preflight_id, 'exclusion', 'EXCLUSION_RULE_VIOLATION', '2026-12-01 00:00:01Z'
+            FROM public.landing_leads WHERE instagram_id = 'private.account';
+
+            UPDATE public.analysis_preflights AS preflight
+            SET status = 'processing'
+            FROM public.landing_leads AS lead
+            WHERE lead.instagram_id = 'retrying.account' AND lead.source_preflight_id = preflight.id;
+
+            INSERT INTO public.analysis_preflight_failures (preflight_id, stage, error_code, occurred_at)
+            SELECT source_preflight_id, 'profile', 'PROVIDER_TEMPORARY_FAILURE', '2026-12-01 00:00:01Z'
+            FROM public.landing_leads WHERE instagram_id = 'retrying.account';
+
             UPDATE public.analysis_preflights AS preflight
             SET status = 'ready', ready_at = preflight.updated_at
             FROM public.landing_leads AS lead
@@ -102,6 +118,12 @@ describe('landing lead journey database contract', () => {
             UPDATE public.analysis_preflights
             SET status = 'expired', error_code = NULL, blocked_at = NULL, ready_at = NULL,
                 updated_at = '2026-12-01 00:30:00Z';
+
+            INSERT INTO public.analysis_preflight_failures (preflight_id, stage, error_code, occurred_at)
+            SELECT source_preflight_id, 'request', 'INTERNAL_ERROR', '2026-12-01 00:30:01Z'
+            FROM public.landing_leads WHERE instagram_id IN ('late.failure', 'private.account');
+
+            UPDATE public.analysis_preflights SET status = 'expired', updated_at = '2026-12-01 00:45:00Z';
             DELETE FROM public.analysis_preflights;
         `);
 
@@ -111,11 +133,13 @@ describe('landing lead journey database contract', () => {
             FROM public.landing_leads ORDER BY instagram_id
         `);
         expect(rows).toEqual([
+            { instagram_id: 'late.failure', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'PREFLIGHT_EXPIRED', outcome_time: '00:30:00' },
             { instagram_id: 'missing.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'TARGET_NOT_FOUND', outcome_time: '00:00:00' },
             { instagram_id: 'over.capacity', preflight_status: 'failed', preflight_stage: 'profile', preflight_error_code: 'PLAN_CAPACITY_EXCEEDED', outcome_time: '00:00:01' },
             { instagram_id: 'pending.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'PREFLIGHT_EXPIRED', outcome_time: '00:30:00' },
             { instagram_id: 'private.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'TARGET_PRIVATE', outcome_time: '00:00:00' },
             { instagram_id: 'ready.account', preflight_status: 'completed', preflight_stage: null, preflight_error_code: null, outcome_time: '00:00:00' },
+            { instagram_id: 'retrying.account', preflight_status: 'failed', preflight_stage: 'preflight', preflight_error_code: 'PREFLIGHT_EXPIRED', outcome_time: '00:30:00' },
         ]);
     }, 30_000);
 

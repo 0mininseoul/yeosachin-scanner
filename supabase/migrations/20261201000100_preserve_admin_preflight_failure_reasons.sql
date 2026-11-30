@@ -1,8 +1,26 @@
--- Keep the original preflight failure on the operator console after retention.
+-- Keep original preflight failures on the operator console after retention.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
-CREATE OR REPLACE FUNCTION public.admin_console_apply_preflight_outcome(p_preflight public.analysis_preflights)
+CREATE FUNCTION public.admin_console_preflight_failure_matches(p_source TEXT, p_reported TEXT)
+RETURNS BOOLEAN
+LANGUAGE sql IMMUTABLE SET search_path = ''
+AS $$
+    SELECT COALESCE(
+        p_source = p_reported
+        OR (p_source = 'OVER_PLUS_CAPACITY' AND p_reported = 'PLAN_CAPACITY_EXCEEDED')
+        OR (p_source = 'ANALYSIS_FAILED' AND p_reported IN ('INTERNAL_ERROR', 'PROVIDER_TEMPORARY_FAILURE')),
+        FALSE
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_console_preflight_failure_matches(TEXT, TEXT)
+    FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.admin_console_apply_preflight_outcome(
+    p_preflight public.analysis_preflights,
+    p_preserve_reported_failure BOOLEAN
+)
 RETURNS VOID
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -47,13 +65,88 @@ BEGIN
       AND lead.input_context = 'target'
       -- A completed outcome is final; later scrubbing or expiry never downgrades it.
       AND lead.preflight_status IS DISTINCT FROM 'completed'
-      -- Retention scrubs the source error fields before the status trigger runs.
-      -- Keep the existing failure code, stage and time on the bound lead.
       AND (
-          v_code IS DISTINCT FROM 'PREFLIGHT_EXPIRED'
+          NOT p_preserve_reported_failure
           OR lead.preflight_status IS DISTINCT FROM 'failed'
-          OR lead.preflight_error_code IS NULL
+          OR NOT public.admin_console_preflight_failure_matches(v_code, lead.preflight_error_code)
       );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.admin_console_apply_preflight_outcome(public.analysis_preflights, BOOLEAN)
+    FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.admin_console_apply_preflight_outcome(p_preflight public.analysis_preflights)
+RETURNS VOID
+LANGUAGE sql SECURITY DEFINER SET search_path = ''
+AS $$
+    SELECT public.admin_console_apply_preflight_outcome(p_preflight, FALSE);
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_console_preflight_outcome_trigger()
+RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+    BEGIN
+        IF TG_OP = 'UPDATE' AND NEW.status = 'expired' THEN
+            IF OLD.status = 'blocked' THEN
+                -- Report from before scrubbing and keep any detailed failure already recorded.
+                PERFORM public.admin_console_apply_preflight_outcome(OLD, TRUE);
+                RETURN NEW;
+            ELSIF OLD.status = 'expired' THEN
+                RETURN NEW;
+            END IF;
+        END IF;
+        PERFORM public.admin_console_apply_preflight_outcome(NEW);
+    EXCEPTION WHEN OTHERS THEN
+        -- Reporting only: never block the preflight lifecycle.
+        NULL;
+    END;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.admin_console_preflight_failure_trigger()
+RETURNS TRIGGER
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+    BEGIN
+        UPDATE public.landing_leads AS lead
+        SET preflight_status = 'failed',
+            preflight_stage = NEW.stage,
+            preflight_error_code = NEW.error_code,
+            preflight_outcome_at = NEW.occurred_at
+        WHERE lead.input_context = 'target'
+          AND lead.preflight_status IS DISTINCT FROM 'completed'
+          -- A delayed observation must not rewrite a closed preflight.
+          AND lead.preflight_error_code IS DISTINCT FROM 'PREFLIGHT_EXPIRED'
+          AND (
+              lead.source_preflight_id IS NULL
+              OR EXISTS (
+                  SELECT 1 FROM public.analysis_preflights AS preflight
+                  WHERE preflight.id = lead.source_preflight_id
+                    AND (
+                        preflight.status IN ('pending', 'processing')
+                        OR (
+                            preflight.status = 'blocked'
+                            AND NEW.preflight_id = preflight.id
+                            AND NEW.stage = 'profile'
+                            AND NEW.occurred_at >= preflight.blocked_at
+                            AND public.admin_console_preflight_failure_matches(preflight.error_code, NEW.error_code)
+                        )
+                    )
+              )
+          )
+          AND (
+              (NEW.preflight_id IS NOT NULL AND lead.source_preflight_id = NEW.preflight_id)
+              OR (NEW.landing_journey_id IS NOT NULL AND lead.journey_id = NEW.landing_journey_id)
+          );
+    EXCEPTION WHEN OTHERS THEN
+        NULL;
+    END;
+    RETURN NULL;
 END;
 $$;
 
