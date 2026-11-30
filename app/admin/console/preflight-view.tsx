@@ -22,8 +22,8 @@ const STATUS_FILTER_LABEL: Record<Exclude<StatusFilter, ''>, string> = {
     completed: '완료',
     failed: '실패',
     processing: '진행 중',
-    not_requested: '미요청',
-    unknown: '기록 없음',
+    not_requested: '연결 기록 없음',
+    unknown: '결과 기록 없음',
 };
 
 const FAILURE_LABEL: Record<string, string> = {
@@ -53,8 +53,7 @@ export function preflightStatusOf(row: LeadInputRow): { tone: Tone; label: strin
     if (row.preflightStatus === 'completed') return { tone: 'ok', label: '완료' };
     if (row.preflightStatus === 'failed') return { tone: 'block', label: '실패' };
     if (row.preflightStatus === 'processing') return { tone: 'warn', label: '진행 중' };
-    if (row.preflightId) return { tone: 'none', label: '기록 없음' };
-    return { tone: 'none', label: '미요청' };
+    return { tone: 'none', label: '기록 없음' };
 }
 
 function dayBoundary(value: string, endOfDay: boolean): string | null {
@@ -163,7 +162,7 @@ export function PreflightView() {
                 </label>
                 <label className="ac-field">시작일<input type="date" value={from} onChange={event => setFrom(event.target.value)} /></label>
                 <label className="ac-field">종료일<input type="date" value={to} onChange={event => setTo(event.target.value)} /></label>
-                <span className="ac-meta">기록 없음 = 상태 기록이 시작되기 전에 preflight가 정리된 입력</span>
+                <span className="ac-meta">연결 기록이 없는 입력은 사전 점검 요청 여부를 확인할 수 없습니다.</span>
             </>}
         />}
         error={error}
