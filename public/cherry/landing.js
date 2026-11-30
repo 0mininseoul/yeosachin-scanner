@@ -208,7 +208,7 @@ const waitlistTitle = document.querySelector('#waitlist-title');
 const pass = document.querySelector('[data-pass]');
 const passEmail = pass.querySelector('[data-pass-email]');
 const passPhone = pass.querySelector('[data-pass-phone]');
-const passOffer = pass.querySelector('[data-pass-offer]');
+const passOffer = pass.querySelector('[data-pass-offer]'); // missing on a cached older page
 const dock = document.querySelector('[data-dock]');
 const dockTimer = document.querySelector('[data-dock-timer]');
 const completionKey = 'cherry:pre-reservation:2026-11:completed';
@@ -292,7 +292,7 @@ function showReservationSuccess({ restored = false } = {}) {
   submit.disabled = true;
   updateDock();
   pass.classList.add('is-registered');
-  updateOffer(2);
+  updateOffer(3);
   if (restored) pass.querySelector('.pass-owner').hidden = true;
   for (const item of document.querySelectorAll('[data-until-registered]')) item.hidden = true;
   for (const cta of document.querySelectorAll('[data-reservation-cta]')) cta.textContent = '예약 완료 확인';
@@ -433,22 +433,22 @@ function fillPass() {
     field.textContent = text || '등록 전';
     field.classList.toggle('is-filled', Boolean(text));
   }
-  // The 51% discount opens one step per finished contact.
-  const done = [emailInput.validity.valid && at > 0, /^01\d{8,9}$/.test(digits)].filter(Boolean).length;
-  updateOffer(reservationDone ? 2 : done);
+  // The 51% discount opens one step per finished contact; it is only "확정" once the reservation succeeds.
+  const done = [emailInput.validity.valid && at > 0, /^010\d{8}$/.test(digits)].filter(Boolean).length;
+  updateOffer(reservationDone ? 3 : done);
 }
 
-function updateOffer(done) {
-  pass.classList.toggle('is-half', done === 1);
-  pass.classList.toggle('is-open', done === 2);
-  passOffer.textContent = ['잠김', '하나 남았어요', '확정'][done];
+function updateOffer(step) {
+  pass.classList.toggle('is-half', step === 1);
+  pass.classList.toggle('is-open', step >= 2);
+  if (passOffer) passOffer.textContent = ['잠김', '하나 남았어요', '예약하면 확정', '확정'][step];
 }
 
 form.addEventListener('input', fillPass);
 fillPass();
 
 if (!prefersReducedMotion && window.matchMedia('(hover: hover)').matches) {
-  const face = pass.firstElementChild;
+  const face = pass.querySelector('.pass-face');
   pass.addEventListener('pointermove', (event) => {
     const box = pass.getBoundingClientRect();
     const x = (event.clientX - box.left) / box.width;
