@@ -116,12 +116,12 @@ describe('earlybird final analysis failure', () => {
                 },
             }));
 
-            expect(markup).toContain('죄송합니다. 판독을 완료하지 못했어요. 이 남자 어려운 남자네요.');
+            expect(markup).toContain('죄송합니다 ㅠㅠ 이 남자 어려운 남자네요..<br/>열심히 분석해봤지만 위장여사친을 판독하지 못했어요.');
             expect(markup).toContain('고객센터 문의');
             if (actualAmountKrw > 0) {
-                expect(markup).toContain('결제해 주신 분석 건은 3영업일 이내에 환불해 드릴게요.');
+                expect(markup).toContain('<br/>결제해 주신 건은 3영업일 이내에 환불해드릴게요.');
             } else {
-                expect(markup).not.toContain('환불해 드릴게요.');
+                expect(markup).not.toContain('환불해드릴게요.');
             }
             expect(markup).not.toContain('새 분석 시작하기');
         }

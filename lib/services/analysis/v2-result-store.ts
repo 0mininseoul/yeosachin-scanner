@@ -416,6 +416,7 @@ export interface AnalysisV2ResultStore {
         requestId: string;
     }): Promise<AnalysisV2ResultStageSnapshot | null>;
     loadPage(input: {
+        ownerReport?: boolean;
         requestId: string;
         userId: string;
         femaleCursor?: string | null;
@@ -1731,7 +1732,7 @@ export function createSupabaseAnalysisV2ResultStore(
             const femaleCursor = pageCursor(input.femaleCursor, 'public');
             const privateCursor = pageCursor(input.privateCursor, 'private');
             const { data, error } = await client.rpc(
-                ANALYSIS_V2_RESULT_DATABASE_NAMES.loadPageRpc,
+                input.ownerReport ? 'load_analysis_v2_owner_report_page' : ANALYSIS_V2_RESULT_DATABASE_NAMES.loadPageRpc,
                 {
                     p_request_id: input.requestId.toLowerCase(),
                     p_user_id: input.userId.toLowerCase(),
