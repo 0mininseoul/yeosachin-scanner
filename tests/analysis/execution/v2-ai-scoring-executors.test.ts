@@ -4520,14 +4520,16 @@ describe('V2 AI and scoring executors', () => {
     });
 
     it.each([
-        { version: AI_STAGE_POLICY_V210_VERSION, named: false },
-        { version: AI_STAGE_POLICY_V211_VERSION, named: true },
-        { version: AI_STAGE_POLICY_V212_VERSION, named: true },
-    ])('reuses exact narrative media and passes the subjects allowed by $version', async ({ version, named }) => {
+        { version: AI_STAGE_POLICY_V210_VERSION, named: false, blankNames: false },
+        { version: AI_STAGE_POLICY_V211_VERSION, named: true, blankNames: false },
+        { version: AI_STAGE_POLICY_V212_VERSION, named: true, blankNames: false },
+        { version: AI_STAGE_POLICY_V211_VERSION, named: true, blankNames: true },
+    ])('reuses exact narrative media and passes the subjects allowed by $version (blank names: $blankNames)', async ({ version, named, blankNames }) => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.one');
         candidate.profile = {
             ...candidate.profile!,
+            ...(blankNames ? { fullName: '   ' } : {}),
             latestPosts: [{
                 ...candidate.profile!.latestPosts![0]!,
                 taggedUsers: ['target.account'],
@@ -4589,6 +4591,7 @@ describe('V2 AI and scoring executors', () => {
                     const target = profile('target.account');
                     return {
                         ...target,
+                        ...(blankNames ? { fullName: '' } : {}),
                         latestPosts: [{
                             ...target.latestPosts![0]!,
                             mentionedUsers: ['woman.one'],
@@ -4614,6 +4617,9 @@ describe('V2 AI and scoring executors', () => {
         }));
         const narrativeInput = narrative.mock.calls[0]![0];
         expect(narrative).toHaveBeenCalledOnce();
+        if (blankNames) {
+            expect(narrativeInput.publicSubjects).toEqual({ targetFullName: null, candidateFullName: null });
+        }
         const checkpointedSubjects = vi.mocked(deps.resultStore.checkpointNarratives)
             .mock.calls[0]![0].v211SubjectsByCandidate;
         expect(checkpointedSubjects).toEqual(named ? new Map([[candidate.candidateId, {

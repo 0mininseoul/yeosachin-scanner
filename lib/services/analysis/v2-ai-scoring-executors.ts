@@ -1573,8 +1573,8 @@ function narrativeInput(input: {
             candidateUsername: input.outcome.instagramId,
         },
         publicSubjects: {
-            targetFullName: input.targetFullName,
-            candidateFullName: input.outcome.profile?.fullName ?? null,
+            targetFullName: input.targetFullName?.trim() || null,
+            candidateFullName: input.outcome.profile?.fullName?.trim() || null,
         },
         appearance: {
             isReliable: Boolean(
