@@ -101,6 +101,33 @@ describe('Supabase Vertex AI budget store adapter', () => {
             .rejects.toBeInstanceOf(VertexAiBudgetExceededError);
     });
 
+    it.each(['open', 'hard', 'dev'] as const)(
+        'uses only a database-confirmed open hold for production paid continuation (%s)', async mode => {
+            vi.stubEnv('NODE_ENV', 'production');
+            vi.stubEnv('K_SERVICE', 'analysis-paid-worker');
+            vi.stubEnv('ANALYSIS_WORKLOAD_ROLE', 'paid');
+            vi.stubEnv('DEV_LIVE_WORKLOAD', mode === 'dev' ? 'true' : undefined);
+            vi.stubEnv('CLOUD_RUN_JOB', undefined);
+            const store = createSupabaseVertexAiBudgetStore({
+                rpc: async () => ({
+                    data: null,
+                    error: {
+                        message: 'VERTEX_AI_BUDGET_EXCEEDED:run:fixture-run',
+                        code: 'P0001',
+                        hint: mode === 'hard' ? null : 'VERTEX_AI_BUDGET_CAPACITY_PENDING',
+                    },
+                }),
+            });
+            try {
+                await expect(store.reserve(input)).rejects.toBeInstanceOf(
+                    mode === 'open' ? VertexAiBudgetCapacityPendingError : VertexAiBudgetExceededError,
+                );
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        },
+    );
+
     it.each([
         ['approved', true], ['outside-worker', false], ['different-run', false], ['unapproved', false],
         ['verification-error', false], ['ordinary-denial', false], ['wrong-code', false],

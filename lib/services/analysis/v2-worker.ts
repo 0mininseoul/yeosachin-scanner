@@ -1,5 +1,5 @@
 import { capturePaidStandardDispatchSelection, withPaidStandardCapacityJob } from './paid-standard-capacity';
-import { VertexAiBudgetCapacityPendingError } from '@/lib/services/ai/vertex-ai-cost-policy';
+import { VertexAiBudgetCapacityPendingError, VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { VertexDispatchAuthorizationError, withVertexDispatchAuthorization } from '@/lib/services/ai/vertex-dispatch-window';
 import { observableAnalysisV2JobKey, sanitizeOperationalEvent } from '@/lib/observability/schema';
@@ -869,6 +869,9 @@ function failureMessageCode(message: string): string | undefined {
 }
 
 function stableFailureCode(error: Error): string | null {
+    if (error instanceof VertexAiBudgetExceededError) {
+        return `VERTEX_AI_BUDGET_${error.scope.toUpperCase()}_EXHAUSTED`;
+    }
     const code = failureMessageCode(error.message);
     return isAnalysisV2WorkerErrorCode(code) ? code : null;
 }

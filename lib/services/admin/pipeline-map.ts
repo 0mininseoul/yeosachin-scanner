@@ -244,7 +244,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
-        failure: '일시적인 DB 저장 오류와 임시 예산 예약 거절은 재시도합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고, 실행할 수 있는 다른 항목은 계속 처리합니다. 미결 호출과 비용 기록을 보존합니다.',
+        failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. 예산 한도에 도달하면 실행·주문·일별 한도 중 어느 항목인지 기록합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-ai-result-store.ts'],
     },
     private_names: {

@@ -219,6 +219,7 @@ export const OPERATIONAL_ERROR_NAMES = [
     'AnalysisV2ResultFenceError',
     'AnalysisV2ResultNotReadyError',
     'AnalysisV2TransientMediaPreparationError',
+    'VertexAiBudgetExceededError',
     'EarlybirdOrderLookupError',
     'EarlybirdPersistenceError',
     'EarlybirdWaitlistRequiredError',

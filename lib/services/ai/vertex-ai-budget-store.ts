@@ -10,6 +10,7 @@ import {
     type VertexAiBudgetStore,
 } from './vertex-ai-cost-policy';
 import { paidStandardBudgetWaitEnabled } from '../analysis/paid-standard-capacity';
+import { isPaidWorkerService } from '../analysis/paid-worker-service';
 
 const DEV_BUDGET_LOCK_RETRY_MS = 100;
 
@@ -125,7 +126,10 @@ async function callRpc(
     const pendingHold = error?.code === 'P0001'
         && error.hint === 'VERTEX_AI_BUDGET_CAPACITY_PENDING'
         && /^VERTEX_AI_BUDGET_EXCEEDED:(run|order|day):/.test(error.message ?? '');
-    if (reservationRunId && pendingHold && await paidStandardBudgetWaitEnabled(reservationRunId)) {
+    const env = process.env;
+    const paidWorker = env.NODE_ENV === 'production' && isPaidWorkerService(env)
+        && env.ANALYSIS_WORKLOAD_ROLE === 'paid' && !env.DEV_LIVE_WORKLOAD && !env.CLOUD_RUN_JOB;
+    if (reservationRunId && pendingHold && (paidWorker || await paidStandardBudgetWaitEnabled(reservationRunId))) {
         throw new VertexAiBudgetCapacityPendingError();
     }
     if (error) throwRpcError(error);
