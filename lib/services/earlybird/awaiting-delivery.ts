@@ -1,6 +1,7 @@
 import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { loadEarlybirdFinalAnalysisFailures } from './order-status';
 
 // Mirrors the paid/analysis_in_progress window during which an earlybird
 // order has no analysis_requests row yet: fulfillment creates that row later,
@@ -23,6 +24,7 @@ export interface AwaitingEarlybirdDelivery {
     planId: PaidEarlybirdPlanId;
     createdAt: string | null;
     resultRequestId: string | null;
+    analysisFailed?: true;
 }
 
 export class AwaitingEarlybirdDeliveryLookupError extends Error {
@@ -45,6 +47,7 @@ export async function listAwaitingEarlybirdDeliveries(
     if (!data) return [];
 
     const deliveries: AwaitingEarlybirdDelivery[] = [];
+    const boundPaidOrderIds: string[] = [];
     for (const row of data) {
         const parsed = awaitingOrderRowSchema.safeParse(row);
         // supabaseAdmin bypasses RLS, so the .eq('user_id', ...) filter above is
@@ -53,6 +56,7 @@ export async function listAwaitingEarlybirdDeliveries(
         if (!parsed.success || parsed.data.user_id !== userId) continue;
 
         const order = parsed.data;
+        if (order.result_request_id && order.paid_at) boundPaidOrderIds.push(order.id);
         deliveries.push(Object.freeze({
             orderId: order.id,
             targetInstagramId: order.target_instagram_id,
@@ -61,5 +65,10 @@ export async function listAwaitingEarlybirdDeliveries(
             resultRequestId: order.result_request_id,
         }));
     }
-    return deliveries;
+    const failed = new Set<string>();
+    for (let index = 0; index < boundPaidOrderIds.length; index += 50) {
+        const outcomes = await loadEarlybirdFinalAnalysisFailures(boundPaidOrderIds.slice(index, index + 50), userId);
+        outcomes.forEach((_outcome, orderId) => failed.add(orderId));
+    }
+    return deliveries.map(order => (failed.has(order.orderId) ? { ...order, analysisFailed: true } : order));
 }

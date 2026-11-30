@@ -9,6 +9,7 @@ export type ArchiveEntry =
           targetInstagramId: string;
           planId: string;
           createdAt: string | null;
+          analysisFailed?: true;
       };
 
 // Kept in sync with the RPC's own allowlist (load_analysis_owner_history_v1
@@ -35,7 +36,7 @@ export function buildArchiveEntries(
     const analysisIds = new Set(analyses.map((item) => item.id));
     const visibleAnalyses = analyses.filter((item) => VISIBLE_ANALYSIS_STATUSES.includes(item.status));
     const visibleAwaiting = awaiting.filter(
-        (order) => order.resultRequestId === null || !analysisIds.has(order.resultRequestId)
+        (order) => order.analysisFailed || order.resultRequestId === null || !analysisIds.has(order.resultRequestId)
     );
 
     const entries: ArchiveEntry[] = [
@@ -46,6 +47,7 @@ export function buildArchiveEntries(
             targetInstagramId: order.targetInstagramId,
             planId: order.planId,
             createdAt: order.createdAt,
+            ...(order.analysisFailed ? { analysisFailed: true as const } : {}),
         })),
     ];
 
