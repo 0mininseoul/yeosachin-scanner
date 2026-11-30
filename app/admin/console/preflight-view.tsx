@@ -79,7 +79,7 @@ function ResultCell({ row }: { row: LeadInputRow }) {
         return <>
             {row.preflightScreenAvailable && row.preflightId
                 ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
-                : <span className="ac-muted">화면 정리됨 (보관 기간 경과)</span>}
+                : <span className="ac-muted">사전 점검 화면 기록 없음</span>}
             <span className="ac-sub">{facts || '수치 기록 없음'}</span>
         </>;
     }
