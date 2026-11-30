@@ -244,20 +244,23 @@ BEGIN
     SELECT COALESCE(
         pg_catalog.jsonb_agg(public.analysis_v2_ai_attempt_json(ai_attempt) ORDER BY ai_attempt.attempt),$new$),
         ('public.analysis_v2_validate_candidate_gender_resolution()',
-         $old$        IF v_profile_job_key IS NULL OR NOT EXISTS ($old$,
-         $new$        IF v_profile_job_key IS NULL OR (NOT EXISTS ($new$),
-        ('public.analysis_v2_validate_candidate_gender_resolution()',
          $old$        ) THEN
             RAISE EXCEPTION USING
-                MESSAGE = 'ANALYSIS_V2_GENDER_RESOLUTION_RESULT_FENCE_MISMATCH',$old$,
-         $new$        ) AND NOT EXISTS (
-            SELECT 1 FROM public.paid_coupon_reused_gender_resolution(
-                NEW.request_id, NEW.gender_resolution_operation_key
-            ) result
-            WHERE result.job_key = v_profile_job_key AND result.result_hash = NEW.gender_resolution_result_hash
-        )) THEN
-            RAISE EXCEPTION USING
-                MESSAGE = 'ANALYSIS_V2_GENDER_RESOLUTION_RESULT_FENCE_MISMATCH',$new$)
+                MESSAGE = 'ANALYSIS_V2_GENDER_RESOLUTION_RESULT_FENCE_MISMATCH',
+                ERRCODE = 'P0001';
+        END IF;$old$,
+         $new$        ) THEN
+            IF v_profile_job_key IS NULL OR NOT EXISTS (
+                SELECT 1 FROM public.paid_coupon_reused_gender_resolution(
+                    NEW.request_id, NEW.gender_resolution_operation_key
+                ) result
+                WHERE result.job_key = v_profile_job_key AND result.result_hash = NEW.gender_resolution_result_hash
+            ) THEN
+                RAISE EXCEPTION USING
+                    MESSAGE = 'ANALYSIS_V2_GENDER_RESOLUTION_RESULT_FENCE_MISMATCH',
+                    ERRCODE = 'P0001';
+            END IF;
+        END IF;$new$)
     ) AS changes(signature, old_text, new_text) LOOP
         definition := pg_catalog.pg_get_functiondef(routine.signature::REGPROCEDURE);
         IF length(definition) - length(replace(definition, routine.old_text, '')) <> length(routine.old_text) THEN
