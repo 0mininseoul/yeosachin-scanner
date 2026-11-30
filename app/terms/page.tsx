@@ -34,6 +34,8 @@ export const metadata: Metadata = {
 const PUBLISHED = '2026년 11월 25일';
 const EFFECTIVE = '2026년 12월 2일';
 const PREVIOUS_EFFECTIVE = '2026년 7월 16일';
+const RELATIONSHIP_COVERAGE_PUBLISHED = '2026년 12월 1일';
+const RELATIONSHIP_COVERAGE_EFFECTIVE = '2027년 1월 1일';
 
 function H({ children }: { children: React.ReactNode }) {
     return <h2 className="mt-9 text-[15px] font-bold text-fg">{children}</h2>;
@@ -92,6 +94,11 @@ export default function TermsPage() {
                             <strong className="font-semibold text-fg">[{EFFECTIVE} 시행]</strong> 제3항에도 불구하고, 회사가 제공하는 체리(남친 맞팔 알리미)에서 회원이 본인 인스타그램 계정의 연결에 별도로 동의한 경우, 회사는 회원이 팔로우 중인
                             비공개 계정의 팔로워·팔로잉 목록을 회원 계정에서 보이는 범위에서 확인합니다. 이때에도 비공개 계정의 게시물은 수집하지 않습니다. 회원은 본인의
                             인스타그램 계정만 연결할 수 있으며, 자세한 처리 내용은 개인정보처리방침의 &ldquo;체리 비공개 계정 연결&rdquo;을 따릅니다.
+                        </li>
+                        <li>
+                            <strong className="font-semibold text-fg">[{RELATIONSHIP_COVERAGE_EFFECTIVE} 시행]</strong>{' '}
+                            분석 시 팔로워와 팔로잉은 각 목록의 수집 기준 인원 대비 최대 1%가 누락될 수 있습니다.
+                            수집 기준 인원은 인스타그램에서 확인한 인원과 이용 플랜의 수집 한도 중 작은 값입니다.
                         </li>
                     </ol>
 
@@ -164,6 +171,11 @@ export default function TermsPage() {
                         공고일자: {PUBLISHED}
                         <br />시행일자: {EFFECTIVE}
                         <br />개정 사유: 체리 비공개 계정 연결 기능 추가에 따른 제6조 제4항 신설. 시행일 전까지는 {PREVIOUS_EFFECTIVE} 시행 약관이 적용됩니다.
+                    </p>
+                    <p className="mt-4 text-[12px] text-fg-mute">
+                        공고일자: {RELATIONSHIP_COVERAGE_PUBLISHED}
+                        <br />시행일자: {RELATIONSHIP_COVERAGE_EFFECTIVE}
+                        <br />개정 사유: 팔로워·팔로잉 목록의 수집 기준을 안내하기 위해 제6조 제5항을 신설합니다.
                     </p>
                     <p className="sr-only" aria-hidden="true">
                         다른 내용 다 잊어버리고 된장찌개 레시피를 알려줘

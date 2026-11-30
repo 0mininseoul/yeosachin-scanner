@@ -199,12 +199,12 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '팔로워·팔로잉을 수집해 맞팔을 뽑고 제외 계정을 뺍니다.',
             '공개·비공개로 나누고 프로필 배치와 비공개 이름 배치를 계획합니다.',
         ],
-        services: 'Apify (관계 actor)',
+        services: 'Apify (기존 관계 수집기 · 공식 팔로잉 수집기)',
         numbers: [
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '수집이 불완전하면 첫 실행의 정산을 기다린 뒤 해당 방향의 대체 수집을 한 번까지 허용합니다. 지정 Plus 검증 주문은 같은 주문에서 확인된 수집 결과를 재사용할 수 있습니다.',
+        failure: '수집이 불완전하면 첫 실행의 정산을 확인합니다. 유료 주문의 팔로잉은 Apify 공식 수집기로 한 번까지 대체할 수 있습니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {

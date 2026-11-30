@@ -12,6 +12,10 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import {
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_RELATIONSHIP_ACTOR_ID,
+} from '@/lib/services/instagram/providers/apify';
+import {
     buildAnalysisV2DagPlan,
     type AnalysisV2DagState,
 } from '../../../lib/services/analysis/v2-dag-planner';
@@ -1496,6 +1500,63 @@ describe('analysis V2 concrete collection executors', () => {
         await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
+
+    it.each(['new', 'existing'] as const)(
+        'binds the %s following replacement to one durable identity',
+        async (replacementState) => {
+            const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
+            const providers = providerStore();
+            const incomplete = new Error('SCRAPING_INCOMPLETE_ERROR: collected fewer following rows.');
+            const originalLoad = providers.load.getMockImplementation()!;
+            const boundFollowing = () => providers.bindAdapterCheckpoint.mock.calls
+                .map(([binding]) => binding)
+                .filter(binding => binding.operationKey.startsWith('relationship-following:'));
+            providers.load.mockImplementation(async (input) => {
+                if (
+                    replacementState === 'existing'
+                    && input.operationKey.startsWith('relationship-following:')
+                    && boundFollowing().length === 1
+                    && boundFollowing()[0]?.operationKey !== input.operationKey
+                ) {
+                    return storedRun({
+                        ...boundFollowing()[0]!,
+                        operationKey: input.operationKey,
+                        actorId: APIFY_RELATIONSHIP_ACTOR_ID,
+                        maxChargeUsd: 0.02125,
+                    });
+                }
+                return originalLoad(input);
+            });
+            const executor = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    followersDeclaredCount: 1,
+                    followingDeclaredCount: 1,
+                })),
+                providerRunStore: providers.value,
+                getFollowers: vi.fn(async () => rows),
+                getFollowing: vi.fn(async () => { throw incomplete; }),
+                evidenceStore: {
+                    checkpointRelationshipSide: vi.fn(async (input) => input),
+                    freezeRelationships: vi.fn(),
+                } as unknown as AnalysisV2EvidenceStore,
+            });
+
+            await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
+            await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
+
+            const actorId = replacementState === 'new'
+                ? APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+                : APIFY_RELATIONSHIP_ACTOR_ID;
+            const maximumCharge = replacementState === 'new' ? 0.002 : 0.02125;
+            expect(boundFollowing()).toEqual([
+                expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
+                expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
+                expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
+                expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
+            ]);
+            expect(new Set(boundFollowing().map(binding => binding.operationKey)).size).toBe(2);
+        }
+    );
 
     it('bounds repeated incomplete relationship retries to the same two operation identities', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];

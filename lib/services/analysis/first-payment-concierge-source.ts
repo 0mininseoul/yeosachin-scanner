@@ -2,10 +2,12 @@ import { z } from 'zod';
 import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_PROFILE_ACTOR_ID,
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
     attributedApifyProfileUsername,
     attributedProfileActorErrorUsername,
     parseApifyProfileDataset,
+    parseApifyOfficialFollowingDataset,
     parseApifyRelationshipDataset,
 } from '@/lib/services/instagram/providers/apify';
 import {
@@ -126,6 +128,9 @@ function assertRunIdentity(run: FirstPaymentConciergeRun): void {
                 : kind === 'target-comments'
                     ? new Set([APIFY_COMMENTS_ACTOR_ID])
                     : new Set<string>();
+    if (kind === 'relationship-following' && run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID) {
+        return;
+    }
     if (!expectedActors.has(run.actorId)) {
         fail('FIRST_PAYMENT_CONCIERGE_PROVIDER_IDENTITY_MISMATCH');
     }
@@ -223,7 +228,10 @@ function selectExpectedRelationshipRun(
     const kind = `relationship-${side}`;
     const candidates = runs.flatMap(run => {
         if (operationKind(run) !== kind) return [];
-        const rows = parseApifyRelationshipDataset(
+        const parseRelationship = run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+            ? parseApifyOfficialFollowingDataset
+            : parseApifyRelationshipDataset;
+        const rows = parseRelationship(
             run.items.map(item => z.record(z.string(), z.unknown()).parse(item)),
             targetUsername,
             side,

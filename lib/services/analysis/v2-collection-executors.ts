@@ -36,7 +36,11 @@ import {
     parseSelfHostedAuthLikerItems,
     parseSelfHostedAuthRelationshipItems,
 } from '@/lib/services/instagram/providers/selfhosted-auth/client';
-import { APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
+import {
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+    APIFY_RELATIONSHIP_ACTOR_ID,
+} from '@/lib/services/instagram/providers/apify';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import {
     getFollowers,
@@ -102,6 +106,7 @@ import {
 } from './v2-request-context';
 import {
     canonicalProviderInput,
+    checkedMaximumCharge,
     lengthPrefixed,
 } from './v2-provider-identity';
 import {
@@ -628,7 +633,11 @@ export function createAnalysisV2RelationshipsExecutor(
             const getter = side === 'followers'
                 ? dependencies.getFollowers
                 : dependencies.getFollowing;
-            const executeApify = async (providerInput: string) => {
+            const executeApify = async (
+                providerInput: string,
+                actorId = APIFY_RELATIONSHIP_ACTOR_ID,
+                maxChargeUsd = relationshipMaximumCharge(declaredCount, dependencies.env)
+            ) => {
                 const operationKey = createAnalysisV2ProviderOperationKey(
                     operation,
                     providerInput
@@ -641,8 +650,8 @@ export function createAnalysisV2RelationshipsExecutor(
                     operation,
                     operationKey,
                     inputHash,
-                    actorId: APIFY_RELATIONSHIP_ACTOR_ID,
-                    maxChargeUsd: relationshipMaximumCharge(declaredCount, dependencies.env),
+                    actorId,
+                    maxChargeUsd,
                 });
                 let rows: InstagramFollower[];
                 try {
@@ -701,8 +710,38 @@ export function createAnalysisV2RelationshipsExecutor(
                         }
                         throw error;
                     }
+                    const replacementInput = relationshipIncompleteReplacementIdentity(
+                        apifyCanonicalInput
+                    );
+                    if (
+                        side !== 'following'
+                        || request.accessMode !== 'production'
+                        || request.providerExecutionPolicy !== null
+                    ) {
+                        return executeApify(replacementInput);
+                    }
+                    const existingReplacement = await dependencies.providerRunStore.load({
+                        requestId: claim.requestId,
+                        jobKey: claim.jobKey,
+                        operationKey: createAnalysisV2ProviderOperationKey(operation, replacementInput),
+                    });
+                    // Keep the original replacement key. An existing charge remains bound
+                    // to its Actor on redelivery, including runs created before the switch.
+                    if (existingReplacement) {
+                        return executeApify(
+                            replacementInput,
+                            existingReplacement.actorId,
+                            existingReplacement.maxChargeUsd
+                        );
+                    }
                     return executeApify(
-                        relationshipIncompleteReplacementIdentity(apifyCanonicalInput)
+                        replacementInput,
+                        APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+                        checkedMaximumCharge(
+                            declaredCount * APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+                            2.4,
+                            'official Apify following fallback'
+                        )
                     );
                 }
             };
