@@ -82,6 +82,7 @@ import {
     profileRepairMaximumCharge,
 } from './v2-profile-repair';
 import {
+    AnalysisV2ProviderRunReconciliationNotReadyError,
     analysisV2ProviderRunStore,
     createAnalysisV2ProviderInputHash,
     createAnalysisV2ProviderOperationKey,
@@ -694,7 +695,12 @@ export function createAnalysisV2RelationshipsExecutor(
                     if (
                         !isReconciledSucceededRun(initialRun)
                         && !(error instanceof AuthorizedAdoptedRelationshipIncompleteError)
-                    ) throw error;
+                    ) {
+                        if (initialRun?.status === 'succeeded' && initialRun.runId !== null) {
+                            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                        }
+                        throw error;
+                    }
                     return executeApify(
                         relationshipIncompleteReplacementIdentity(apifyCanonicalInput)
                     );

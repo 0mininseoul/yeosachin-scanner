@@ -1250,13 +1250,21 @@ describe('analysis V2 concrete collection executors', () => {
         }));
     });
 
-    it('starts one ledgered replacement only after a succeeded relationship run is incomplete', async () => {
+    it('waits for settlement before starting one ledgered replacement for an incomplete relationship run', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
         const providers = providerStore();
+        const loadStoredRun = providers.load.getMockImplementation()!;
+        let settled = false;
+        providers.load.mockImplementation(async input => {
+            const run = await loadStoredRun(input);
+            return run && !settled && input.operationKey.startsWith('relationship-followers:')
+                ? { ...run, actualUsageUsd: null, usageReconciledAt: null }
+                : run;
+        });
+        const incomplete = new Error('SCRAPING_INCOMPLETE_ERROR: terminal Actor dataset is incomplete.');
         const getFollowersMock = vi.fn()
-            .mockRejectedValueOnce(new Error(
-                'SCRAPING_INCOMPLETE_ERROR: terminal Actor dataset is incomplete.'
-            ))
+            .mockRejectedValueOnce(incomplete)
+            .mockRejectedValueOnce(incomplete)
             .mockResolvedValueOnce(rows);
         const getFollowingMock = vi.fn(async () => rows);
         const checkpointRelationshipSide = vi.fn(async (input) => ({
@@ -1299,24 +1307,31 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
         });
 
+        await expect(executor(stageContext('relationships', state())))
+            .rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
+        expect(getFollowersMock).toHaveBeenCalledOnce();
+        expect(getFollowingMock).toHaveBeenCalledOnce();
+
+        settled = true;
         await executor(stageContext('relationships', state()));
 
-        expect(getFollowersMock).toHaveBeenCalledTimes(2);
-        expect(getFollowingMock).toHaveBeenCalledOnce();
+        expect(getFollowersMock).toHaveBeenCalledTimes(3);
+        expect(getFollowingMock).toHaveBeenCalledTimes(2);
         const followerBindings = providers.bindAdapterCheckpoint.mock.calls
             .map(([binding]) => binding)
             .filter(binding => binding.operationKey.startsWith('relationship-followers:'));
-        expect(followerBindings).toHaveLength(2);
+        expect(followerBindings).toHaveLength(3);
+        expect(followerBindings[1]?.operationKey).toBe(followerBindings[0]?.operationKey);
         expect(new Set(followerBindings.map(binding => binding.operationKey)).size).toBe(2);
         expect(new Set(followerBindings.map(binding => binding.inputHash)).size).toBe(2);
-        expect(followerBindings[1]).toMatchObject({
+        expect(followerBindings[2]).toMatchObject({
             credentialSlot: followerBindings[0]?.credentialSlot,
             maxChargeUsd: followerBindings[0]?.maxChargeUsd,
         });
         expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
             side: 'followers',
             source: expect.objectContaining({
-                providerOperationKey: followerBindings[1]?.operationKey,
+                providerOperationKey: followerBindings[2]?.operationKey,
             }),
         }));
     });
