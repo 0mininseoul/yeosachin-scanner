@@ -42,6 +42,10 @@ DECLARE
     original_final_score public.analysis_v2_dag_stage_manifests%ROWTYPE;
     progress public.analysis_progress_state%ROWTYPE;
     next_tracks jsonb;
+    finalization_done integer;
+    finalization_total integer;
+    pending_job public.analysis_pipeline_jobs%ROWTYPE;
+    rearmed boolean;
     clock_now timestamptz := pg_catalog.clock_timestamp();
     changed integer;
 BEGIN
@@ -94,7 +98,7 @@ BEGIN
     FOR UPDATE;
     SELECT d.* INTO STRICT original_final_score FROM public.analysis_v2_dag_stage_manifests AS d
     JOIN public.analysis_v2_score_audit_intents AS audit ON audit.request_id = d.request_id
-    WHERE d.request_id = request.id AND d.stage_kind = 'final_score'
+    WHERE d.request_id = request.id AND d.stage_kind = 'final_score' AND d.narrative_count = 2
       AND audit.source_result_hash = d.result_hash AND audit.intent_status = 'released'
     FOR UPDATE OF d;
     SELECT p.* INTO STRICT progress FROM public.analysis_progress_state AS p
@@ -108,8 +112,12 @@ BEGIN
                WHERE j.request_id = request.id AND j.status IN ('pending','processing'))
        OR EXISTS (SELECT 1 FROM public.paid_result_email_outbox AS m WHERE m.order_id = paid_order.id)
        OR EXISTS (SELECT 1 FROM public.analysis_v2_result_summaries AS s WHERE s.request_id = request.id)
+       OR (SELECT count(*) FROM public.analysis_v2_ai_attempts AS a WHERE a.request_id = request.id
+           AND a.stage = 'highRiskNarrative' AND a.attempt = 1) <> 2
        OR EXISTS (SELECT 1 FROM public.analysis_v2_ai_attempts AS a WHERE a.request_id = request.id
                    AND a.stage = 'highRiskNarrative' AND a.attempt > 1)
+       OR (SELECT count(*) FROM public.analysis_v2_ai_result_checkpoints AS c WHERE c.request_id = request.id
+           AND c.stage = 'highRiskNarrative') <> 1
        OR EXISTS (SELECT 1 FROM public.analysis_v2_ai_scoring_stage_checkpoints AS s
                    WHERE s.request_id = request.id AND s.stage_kind = 'final_score')
        OR (SELECT count(*) FROM public.analysis_v2_ai_scoring_stage_checkpoints AS s
@@ -146,15 +154,22 @@ BEGIN
     GET DIAGNOSTICS changed = ROW_COUNT;
     IF changed <> 2 THEN RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_JOB_DRIFT'; END IF;
 
-    next_tracks := pg_catalog.jsonb_set(progress.tracks, '{finalization,state}', '"running"');
+    finalization_done := (progress.tracks->'finalization'->>'done')::integer - 1;
+    finalization_total := (progress.tracks->'finalization'->>'total')::integer;
+    IF finalization_done < 0 OR finalization_total <= finalization_done THEN
+        RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_PROGRESS_DRIFT';
+    END IF;
+    next_tracks := pg_catalog.jsonb_set(progress.tracks, '{finalization}', pg_catalog.jsonb_build_object(
+        'state', 'running', 'stageCode', 'FINAL_SCORE_CALCULATING', 'done', finalization_done,
+        'total', finalization_total, 'progressBp', finalization_done * 10000 / finalization_total
+    ));
     UPDATE public.analysis_progress_state AS p
     SET revision = p.revision + 1, status = 'processing', background_processing = true,
+        progress_bp = public.analysis_v2_calculate_progress_bp(next_tracks, 'processing'),
         tracks = next_tracks, active_profile = NULL, eta_range = NULL,
-        snapshot_fingerprint = public.analysis_v2_dag_hash_json(pg_catalog.jsonb_build_object(
-            'domain', 'analysis-v2-progress-snapshot-v1', 'requestId', request.id,
-            'status', 'processing', 'progressBp', progress.progress_bp, 'backgroundProcessing', true,
-            'tracks', next_tracks, 'activeProfile', NULL, 'etaRange', NULL
-        )), updated_at = clock_now
+        snapshot_fingerprint = public.analysis_v2_progress_snapshot_fingerprint(
+            'processing', true, next_tracks, NULL, NULL
+        ), updated_at = clock_now
     WHERE p.request_id = request.id;
 
     UPDATE public.analysis_requests AS r
@@ -167,11 +182,45 @@ BEGIN
     WHERE f.order_id = paid_order.id AND f.request_id = request.id
       AND f.status = 'manual_review' AND f.last_error_code = 'ANALYSIS_FAILED';
     IF NOT FOUND THEN RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_FULFILLMENT_DRIFT'; END IF;
+
+    -- The operator must confirm both old Cloud Tasks are absent before this
+    -- procedure is called. From commit onward, only g2 can be delivered.
+    FOR pending_job IN SELECT j.* FROM public.analysis_pipeline_jobs AS j
+        WHERE j.request_id = request.id AND j.status = 'pending'
+    LOOP
+        SELECT d.rearmed INTO STRICT rearmed FROM public.rearm_analysis_v2_job_dispatch_v2(
+            request.id, pending_job.job_key, pending_job.dispatch_generation,
+            pending_job.dispatch_reservation_token, pg_catalog.gen_random_uuid(), 'paid', 2::smallint
+        ) AS d;
+        IF NOT rearmed THEN RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_DISPATCH_DRIFT'; END IF;
+    END LOOP;
     RETURN true;
 END;
 $$;
 
 REVOKE ALL ON FUNCTION public.resume_one_paid_coupon_narrative() FROM PUBLIC, anon, authenticated, service_role;
+
+-- A changed prompt or a third candidate must never open a new operation
+-- during this recovery. Existing tightly fenced attempt two is the only call.
+DO $migration$
+DECLARE
+    routine constant regprocedure := 'public.reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)';
+    anchor constant text := '    IF p_attempt > 1 THEN';
+    definition text := pg_catalog.pg_get_functiondef(routine);
+BEGIN
+    IF (pg_catalog.length(definition) - pg_catalog.length(pg_catalog.replace(definition, anchor, '')))
+        <> pg_catalog.length(anchor) THEN
+        RAISE EXCEPTION 'COUPON_NARRATIVE_RESUME_ATTEMPT_GUARD_DRIFT';
+    END IF;
+    EXECUTE pg_catalog.replace(definition, anchor, $guard$    IF p_attempt = 1 AND p_metadata->>'stage' = 'highRiskNarrative'
+       AND EXISTS (SELECT 1 FROM public.paid_coupon_narrative_recovery_history AS h WHERE h.request_id = p_request_id)
+    THEN
+        RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE', ERRCODE = 'P0001';
+    END IF;
+
+$guard$ || anchor);
+END;
+$migration$;
 
 -- Confirm the deterministic rebuild matches the original DAG manifest before
 -- opening the one approved model attempt.
