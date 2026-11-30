@@ -1304,6 +1304,7 @@ export function createAnalysisV2EvidenceStore(
                 }
             );
             if (error) throwRpcError(error, 'profile batch usernames load');
+            if (data === null) throw new AnalysisV2EvidenceFenceError();
             const parsed = z.array(usernameSchema).min(1).max(30).safeParse(data);
             if (!parsed.success) {
                 throw new Error('ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: invalid profile batch usernames response.');

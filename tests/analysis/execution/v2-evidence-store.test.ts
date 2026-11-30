@@ -154,6 +154,10 @@ describe('analysis V2 evidence store', () => {
             p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken,
             p_job_input_hash: jobInputHash,
         });
+        rpc.mockResolvedValue({ data: null, error: null });
+        await expect(createAnalysisV2EvidenceStore(client).loadProfileBatchUsernames!({
+            requestId, jobKey, claimToken, jobInputHash,
+        })).rejects.toBeInstanceOf(AnalysisV2EvidenceFenceError);
     });
 
     it('preserves an extended V2 credential slot in target evidence', () => {
