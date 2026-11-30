@@ -58,6 +58,10 @@ AS $function$
             AND NOT EXISTS (SELECT 1 FROM public.vertex_ai_budget_reservations budget
                 WHERE budget.run_id = failed.id::TEXT AND budget.order_id = paid_order.id::TEXT
                     AND budget.state <> 'cancelled' AND (budget.state = 'reserved' OR budget.usage_unknown))
+            AND (SELECT count(*) = 10 AND count(DISTINCT retry.operation_key) = 10
+                    AND count(*) FILTER (WHERE retry.run_id = failed.id::TEXT) = 6
+                    AND sum(retry.estimated_cost_usd) <= 0.35
+                FROM public.paid_coupon_ai_settled_retry_source(paid_order.id, failed.id) retry)
             AND (SELECT count(*) FROM public.analysis_v2_scheduler_operations op
                 WHERE op.request_id = failed.id AND op.job_key = receipt.failed_job_key
                     AND op.status = 'ready' AND op.stage = 'featureAnalysis'
