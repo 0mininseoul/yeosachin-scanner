@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import type { User } from '@supabase/supabase-js';
 
@@ -21,51 +21,80 @@ export function useAuth() {
     const [loading, setLoading] = useState(true);
     const supabase = useMemo(() => createClient(), []);
 
-    const fetchDbUser = useCallback(async () => {
-        try {
-            const response = await fetch('/api/user/me');
-            if (response.ok) {
-                const data = await response.json();
-                setDbUser(data.user);
-            } else {
-                setDbUser(null);
-            }
-        } catch (error) {
-            console.error('Failed to fetch user data:', error);
-            setDbUser(null);
-        }
-    }, []);
-
     useEffect(() => {
-        // 현재 세션 확인
-        const getUser = async () => {
-            const { data: { user } } = await supabase.auth.getUser();
-            setUser(user);
-            if (user) {
-                await fetchDbUser();
-            }
-            setLoading(false);
-        };
+        let active = true;
+        let authChanged = false;
+        let currentUserId: string | undefined;
+        let profileTimer: ReturnType<typeof setTimeout> | undefined;
+        let profileRequest: AbortController | undefined;
+        let unsubscribe: (() => void) | undefined;
 
-        getUser();
-
-        // 인증 상태 변경 구독
-        const { data: { subscription } } = supabase.auth.onAuthStateChange(
-            async (_event, session) => {
-                setUser(session?.user ?? null);
-                if (session?.user) {
-                    await fetchDbUser();
-                } else {
+        async function loadProfile(signal: AbortSignal) {
+            try {
+                const response = await fetch('/api/user/me', { signal });
+                const profile = response.ok ? (await response.json()).user : null;
+                if (!signal.aborted) setDbUser(profile);
+            } catch {
+                if (!signal.aborted) {
+                    console.error('Failed to fetch user data');
                     setDbUser(null);
                 }
-                setLoading(false);
+            } finally {
+                if (!signal.aborted) setLoading(false);
             }
-        );
+        }
+
+        function applyUser(nextUser: User | null) {
+            clearTimeout(profileTimer);
+            profileRequest?.abort();
+            setUser(nextUser);
+            if (currentUserId !== nextUser?.id) setDbUser(null);
+            currentUserId = nextUser?.id;
+            if (!nextUser) {
+                setLoading(false);
+                return;
+            }
+
+            // Supabase waits for auth listeners while holding its session lock.
+            // Start the profile request on the next task so it cannot extend that lock.
+            const controller = new AbortController();
+            profileRequest = controller;
+            profileTimer = setTimeout(() => void loadProfile(controller.signal), 0);
+        }
+
+        async function initializeAuth() {
+            try {
+                // Ignore the SDK's cached-session recovery before verifying the initial user.
+                await supabase.auth.initialize();
+                if (!active) return;
+
+                const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+                    if (!active || event === 'INITIAL_SESSION') return;
+                    authChanged = true;
+                    applyUser(session?.user ?? null);
+                });
+                unsubscribe = subscription.unsubscribe;
+
+                const { data, error } = await supabase.auth.getUser();
+                if (active && !authChanged) applyUser(error ? null : data.user);
+            } catch (error) {
+                if (!active || authChanged) return;
+                if (!(error instanceof DOMException && error.name === 'AbortError')) {
+                    console.error('Failed to verify the current user');
+                }
+                applyUser(null);
+            }
+        }
+
+        void initializeAuth();
 
         return () => {
-            subscription.unsubscribe();
+            active = false;
+            unsubscribe?.();
+            clearTimeout(profileTimer);
+            profileRequest?.abort();
         };
-    }, [supabase.auth, fetchDbUser]);
+    }, [supabase.auth]);
 
     const signInWithKakao = async (redirectTo?: string) => {
         const { error } = await supabase.auth.signInWithOAuth({
