@@ -2431,6 +2431,32 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
+    it.each([false, true])('keeps emphatic attention when comments span distinct posts: %s', async distinctPosts => {
+        const input = narrativeInput();
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        input.interactions.candidateToTargetComment = { status: 'observed', evidenceRefIds: ['comment:1', 'comment:2'] };
+        input.interactions.comments.push({
+            evidenceRefId: 'comment:2', targetPostEvidenceRefId: distinctPosts ? 'target-post:2' : 'target-post:1', text: '연주회였어?',
+        });
+        const final = '피드 속 일상을 하나하나 놓치지 않고 관심을 보이네요.';
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        mocks.analyzeWithGemini.mockImplementation(async (_prompt, _images, options) => {
+            const lines = [
+                { text: '박민지님이 김준호님의 글에 반가움을 담은 댓글을 남겼어요.', evidenceRefs: ['comment:1'] },
+                { text: '무대 이야기를 먼저 꺼내는 말투가 눈에 띄어요. ' + final, evidenceRefs: ['comment:2'] },
+            ];
+            for (const claim of ['글에 댓글을 매번 남겨요.', '모든 게시글에 댓글을 남겨요.']) {
+                expect(options.schema.safeParse({ lines: [{ ...lines[0], text: '박민지님이 김준호님의 ' + claim }, lines[1]] }).success).toBe(false);
+            }
+            return options.schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
+    });
+
     it.each(['mutual likes', 'no reactions', 'short comment'])('repairs an invalid interaction card locally with %s', async scenario => {
         const input = narrativeInput();
         input.interactions.comments = scenario === 'short comment'
