@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderCherryLanding, type CherryVariant } from '@/lib/services/cherry/landing-variant';
+
+const landing = readFileSync('public/cherry/landing.html', 'utf8');
+const EARLYBIRD = '12월 10일까지 얼리버드 최대 35% 할인';
+
+describe('landing copy for the 12/1 open', () => {
+    it.each([null, 'crush', 'ex'] as const)('has no reservation-era copy left (%s)', (variant) => {
+        const html = renderCherryLanding(landing, { variant, pixelId: null });
+        for (const left of ['300명', '11월 30일', '그로블', 'Groble', '사전 예약하기', '사전 예약 마감', 'interest-form',
+            'data-countdown', 'data-reservation', 'data-pass', 'href="#waitlist"', '프라이빗 오픈']) {
+            expect(html, left).not.toContain(left);
+        }
+    });
+
+    it('carries the approved launch copy from the mockup build', () => {
+        for (const copy of [
+            '<title>체리 · 남친 맞팔 알리미</title>',
+            '<a class="button button--small button--outline" href="#check" data-check-cta>지금 바로 확인하기</a>',
+            'placeholder="남친 인스타그램 아이디"',
+            '<button class="button button--dark check-submit" type="submit">지금 바로 확인하기</button>',
+            '<a class="check-example" href="#example">알림 예시 보기</a>',
+            '<a class="button button--dark" href="#check" data-check-cta>지금 분석하기</a>',
+            '<h2 id="waitlist-title">지금 등록해야<br>얼리버드 할인을<br>받을 수 있어요.</h2>',
+            '<p class="waitlist-lede">12월 10일까지 결제하면 얼리버드 할인으로 최대 35% 저렴하게 시작할 수 있어요.</p>',
+            '<h2 id="missed-title">체리는 언제 닫힐지 몰라요<br><em>지금 등록해야 알 수 있어요</em></h2>',
+            '<b>12월 10일까지는 얼리버드 할인으로 최대 35% 저렴하게</b>',
+            '<p class="is-in"><b>지금 등록한 사람</b><span>누군지 바로 알아요.</span></p>',
+            '<p class="overline">얼리버드 할인 중</p>',
+            `<p class="dock-label">${EARLYBIRD}</p>`,
+            '<summary>얼리버드 할인은 언제까지인가요?</summary>',
+            '비공개 계정은 곧 지원될 예정이에요. 지금 비공개 계정을 입력하고 카카오로 로그인해 두면, 준비됐을 때 카카오톡으로 알려드려요.',
+            '공개 계정이라면 괜찮아요.',
+            '<span>카드 정보는 결제창에서만 입력하고, 체리에는 저장되지 않아요. 구독을 해지하면 다음 결제부터 청구되지 않아요.</span>',
+            '<details class="footer-business"><summary>사업자 정보</summary><p lang="en">',
+            '<a class="footer-report" href="/report">신고</a>',
+        ]) expect(landing, copy).toContain(copy);
+        expect(landing.match(new RegExp(`<span data-nosnippet>${EARLYBIRD}</span>`, 'g'))).toHaveLength(2);
+        expect(landing.match(/data-check-cta/g)).toHaveLength(3);
+    });
+
+    it('describes the early-bird offer in search and share tags', () => {
+        const head = landing.slice(0, landing.indexOf('</head>'));
+        expect(head).toContain(`<meta name="description" content="체리 · 남친 맞팔 알리미. 남자친구의 새 인스타그램 맞팔 소식을 카카오 알림톡으로 받아보세요. ${EARLYBIRD}.">`);
+        for (const tag of ['og:title', 'twitter:title']) expect(head).toContain(`content="남친 맞팔 알리미 체리 · ${EARLYBIRD}"`.replace('content', `${tag.startsWith('og') ? 'property' : 'name'}="${tag}" content`));
+        for (const tag of ['og:description', 'twitter:description']) {
+            expect(head).toContain(`${tag.startsWith('og') ? 'property' : 'name'}="${tag}" content="남친이 맞팔하자마자 누군지 카톡으로 알려드려요. ${EARLYBIRD}."`);
+        }
+        expect(head).toContain(`property="og:image:alt" content="내 남친은 나 몰래 누구랑 맞팔하고 다닐까? 남친 맞팔 알리미 체리 캐릭터와 ${EARLYBIRD}"`);
+    });
+});
+
+describe('landing ID field', () => {
+    beforeEach(() => {
+        vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => undefined }));
+        vi.stubGlobal('requestAnimationFrame', () => 0);
+        Reflect.deleteProperty(window, 'IntersectionObserver');
+        Element.prototype.scrollIntoView = vi.fn();
+        sessionStorage.clear();
+    });
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    async function openPage(query: string, options: { variant?: CherryVariant | null; concept?: CherryVariant | null } = {}) {
+        window.history.replaceState(null, '', `/cherry${query}`);
+        const html = renderCherryLanding(landing, { variant: options.variant ?? null, concept: options.concept ?? null, pixelId: null });
+        const page = new DOMParser().parseFromString(html, 'text/html');
+        for (const attribute of [...document.documentElement.attributes]) document.documentElement.removeAttribute(attribute.name);
+        for (const attribute of [...page.documentElement.attributes]) document.documentElement.setAttribute(attribute.name, attribute.value);
+        document.body.innerHTML = page.body.innerHTML;
+        for (const element of document.querySelectorAll<HTMLElement>('*')) element.getAnimations = () => [];
+        vi.resetModules();
+        await import('../../public/cherry/landing.js');
+    }
+
+    function submit(value: string) {
+        const form = document.querySelector<HTMLFormElement>('#check')!;
+        form.querySelector<HTMLInputElement>('input[name="username"]')!.value = value;
+        const event = new Event('submit', { cancelable: true, bubbles: true });
+        form.dispatchEvent(event);
+        const query = new URLSearchParams([...new FormData(form)].map(([key, item]) => [key, String(item)])).toString();
+        return { prevented: event.defaultPrevented, query, action: form.getAttribute('action'), method: form.method };
+    }
+
+    it('sends the ID straight to the free check', async () => {
+        await openPage('');
+        expect(submit('  maru.onair_ ')).toEqual({ prevented: false, query: 'username=maru.onair_', action: '/cherry/start', method: 'get' });
+    });
+
+    it('keeps a Meta ad arm with the ID, and an organic concept only as the wording', async () => {
+        await openPage('?v=ex', { variant: 'ex' });
+        expect(submit('@maru.onair_').query).toBe('username=%40maru.onair_&v=ex');
+        await openPage('?concept=crush&utm_source=threads', { concept: 'crush' });
+        expect(submit('maru.onair_').query).toBe('username=maru.onair_&concept=crush');
+        await openPage('?v=bf', { variant: 'bf' });
+        expect(submit('maru.onair_').query).toBe('username=maru.onair_&v=bf');
+    });
+
+    it('stays on the page with the field focused when nothing was typed', async () => {
+        await openPage('');
+        expect(submit('   ').prevented).toBe(true);
+        expect(document.activeElement?.id).toBe('check-id');
+    });
+
+    it('takes every call to action to the ID field', async () => {
+        await openPage('');
+        const links = document.querySelectorAll<HTMLAnchorElement>('[data-check-cta]');
+        expect(links).toHaveLength(3);
+        for (const link of links) {
+            (document.activeElement as HTMLElement | null)?.blur();
+            const event = new MouseEvent('click', { cancelable: true, bubbles: true });
+            link.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+            expect(document.activeElement?.id).toBe('check-id');
+        }
+    });
+
+    it('remembers where a visit came from for a later subscription, and keeps it when a later visit says nothing', async () => {
+        document.cookie = 'cherry_attr=; Max-Age=0; Path=/';
+        await openPage('?v=bf', { variant: 'bf' });
+        await openPage('?utm_source=threads');
+        expect(document.cookie).toContain('cherry_attr=s-threads');
+        sessionStorage.clear();
+        await openPage('');
+        expect(document.cookie).toContain('cherry_attr=s-threads');
+    });
+});
