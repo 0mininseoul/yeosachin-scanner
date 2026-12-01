@@ -6,6 +6,8 @@
     padding: 12px 22px calc(30px + env(safe-area-inset-bottom)); border-radius: 28px 28px 0 0;
     background: var(--paper); box-shadow: 0 -20px 50px -20px #000; outline: none;
 }
+/* The sheet takes focus when it opens; .ch-app's focus ring is for controls inside it. */
+.layer .sheet:focus, .layer .sheet:focus-visible { outline: none; }
 .grab { width: 40px; height: 5px; margin: 0 auto 18px; border-radius: 999px; background: #e3d8cb; }
 .who { display: flex; align-items: center; gap: 10px; }
 .who :global(.ch-face) { width: 44px; height: 44px; flex: none; font-size: 17px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--blush); }
