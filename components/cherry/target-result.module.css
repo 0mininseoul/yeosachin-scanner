@@ -1,0 +1,73 @@
+/* Pre-analysis result, drawn from design/cherry-open-mockups/03-preanalysis-result.html. Tokens come from .ch-app. */
+.result { display: block; }
+.found { margin-top: 18px; }
+.found :global(.ch-title) { margin-top: 12px; }
+.eyebrow { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; background: #2a0712; color: #ffd9dd; font-size: 12px; font-weight: 800; }
+
+.profile { margin-top: 22px; padding: 22px 20px 20px; border-radius: 26px; background: var(--hero); }
+.profileTop { display: flex; align-items: center; gap: 16px; }
+.profileTop :global(.ch-face) { width: 78px; height: 78px; flex: none; font-size: 26px; box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--blush); }
+.names { min-width: 0; }
+.names h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.03em; overflow-wrap: anywhere; }
+.handle { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.badgeLock { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 3px 9px; border-radius: 999px; background: #fff; color: var(--cherry); font-size: 11.5px; font-weight: 800; }
+.stats { margin-top: 18px; display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid #efd3cd; padding-top: 14px; text-align: center; }
+.stats div + div { border-left: 1px solid #efd3cd; }
+.stats dt { color: var(--muted); font-size: 12.5px; }
+.stats dd { font-family: var(--digits); font-size: 27px; font-weight: 700; line-height: 1.2; }
+.again { margin-top: 6px; }
+
+.analysis { margin-top: 26px; padding: 22px 20px 8px; border-radius: 26px; background: #fff; border: 1px solid var(--line); box-shadow: 0 24px 40px -34px #54442b; }
+.analysisHead { display: flex; align-items: center; justify-content: space-between; }
+.analysisHead h2 { font-size: 18px; font-weight: 800; letter-spacing: -0.03em; }
+.ai { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: #fde7e6; color: var(--cherry); font-size: 12px; font-weight: 800; }
+.persona { margin-top: 14px; display: flex; gap: 12px; }
+.rail { width: 3px; flex: none; border-radius: 3px; background: var(--cherry); }
+.persona h3 { font-size: 17px; font-weight: 800; line-height: 1.45; letter-spacing: -0.03em; text-wrap: balance; }
+.ledger { margin-top: 18px; border-top: 1px solid var(--line); }
+.ledger li { padding: 15px 0 14px; border-bottom: 1px solid var(--line); }
+.ledger li:last-child { border-bottom: 0; }
+.row { display: flex; align-items: baseline; gap: 10px; }
+.n { font-family: var(--digits); font-size: 13px; color: #b9a598; }
+.cat { font-size: 12.5px; font-weight: 800; color: var(--cherry); letter-spacing: 0.02em; }
+.ledger p { margin-top: 6px; padding-left: 26px; font-size: 14.5px; line-height: 1.65; }
+.ledger b { font-weight: 800; }
+.lock { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; margin-left: 26px; padding: 7px 11px; border-radius: 12px; background: var(--hero); color: #8f1230; font-size: 12.5px; font-weight: 800; }
+.lock svg { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.aiNote { margin-top: 12px; padding-bottom: 14px; font-size: 12px; color: #9a877b; }
+
+/* Pinned to the bottom of the screen while the result scrolls. */
+.sticky {
+    position: sticky; bottom: 0; z-index: 5; margin: 24px -20px 0;
+    padding: 16px 20px calc(18px + env(safe-area-inset-bottom));
+    background: var(--paper); border-top: 1px solid var(--line); box-shadow: 0 -16px 28px -22px #54442b88;
+}
+.cta { min-height: 60px; font-size: 18.5px; letter-spacing: -0.02em; }
+.safeNote { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; color: #5f7a52; font-size: 13px; font-weight: 700; }
+.safeNote svg { width: 16px; height: 16px; flex: none; fill: #e4f0dc; stroke: #5f7a52; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Private account */
+.private { margin-top: 14px; padding: 22px 20px; border-radius: 26px; background: var(--night); color: var(--night-text); }
+.private h3 { font-size: 19px; font-weight: 800; letter-spacing: -0.03em; }
+.private > p { margin-top: 6px; color: var(--night-muted); font-size: 14.5px; line-height: 1.6; }
+/* Kakao Login design guide: #FEE500 container, black symbol, label black at 85%, 12px radius. */
+.kakaoButton, .kakao :global(button) {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 56px; margin-top: 18px; padding: 0 20px;
+    border: 0; border-radius: 12px; background: #fee500; color: rgba(0, 0, 0, 0.85); font-size: 16px; font-weight: 800;
+}
+.kakaoButton:hover, .kakao :global(button:hover) { background: #fee500; opacity: 1; }
+.kakaoMark, .kakao :global(button svg) { width: 20px; height: 20px; flex: none; fill: #000; }
+.requestError { margin-top: 12px; }
+.requested { margin-top: 18px; padding: 15px 16px; border-radius: 16px; background: #ffffff0d; box-shadow: 0 0 0 1px #ff9dab33 inset; }
+.requested strong { display: block; font-size: 15.5px; font-weight: 800; }
+.requested p { margin-top: 4px; color: var(--night-muted); font-size: 13.5px; line-height: 1.55; }
+.resv { margin-top: 18px; padding-top: 16px; border-top: 1px solid #ffffff1a; }
+.resv summary { display: flex; justify-content: space-between; align-items: center; list-style: none; cursor: pointer; color: var(--night-text); font-size: 14.5px; font-weight: 800; }
+.resv summary::-webkit-details-marker { display: none; }
+.chevron { width: 18px; height: 18px; flex: none; fill: none; stroke: var(--night-muted); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease; }
+.resv[open] .chevron { transform: rotate(180deg); }
+.resvA { margin-top: 10px; padding: 14px 15px; border-radius: 16px; background: #ffffff0d; box-shadow: 0 0 0 1px #ff9dab33 inset; }
+.resvA b { display: block; font-size: 14.5px; line-height: 1.5; }
+.resvA em { font-style: normal; color: var(--night-accent); }
+.resvA p { margin-top: 6px; color: var(--night-muted); font-size: 13px; line-height: 1.6; }
+.resvDone { margin-top: 18px; padding-top: 16px; border-top: 1px solid #ffffff1a; color: var(--night-accent); font-size: 14.5px; font-weight: 800; }
