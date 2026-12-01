@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+    deliverClaimedCherryNotification, type CherryDeliveryDeps, type CherryNotificationRow, type CherryNotificationStore,
+} from '@/lib/services/cherry/notifications';
+import type { CherrySubscription } from '@/lib/services/cherry/store';
 
 const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
@@ -184,6 +188,36 @@ describe('cherry target reports', () => {
         await report('ip-2', 'nobody_here');
         expect(await one(`select instagram_id from public.cherry_target_reports where username = 'nobody_here'`)).toEqual({ instagram_id: null });
         expect(await rpc('cherry_target_suspended($1,$2)', [null, 'nobody_here'])).toBe(true);
+    });
+
+    it('does not send a result notice the worker took just before the report', async () => {
+        const mine = await activate(USER);
+        await db.exec(`update public.cherry_notifications set send_after = now()`);
+        const store: CherryNotificationStore = {
+            claim: async () => (await db.query<CherryNotificationRow>('select * from public.cherry_claim_notifications(1, 120, true)')).rows[0] ?? null,
+            loadSubscription: id => one<CherrySubscription>('select * from public.cherry_subscriptions where id = $1', [id]),
+            loadAccounts: async () => [],
+            loadMutualCounts: async () => ({ public: 1, private: 0 }),
+            isSuspended: target => rpc<boolean>('cherry_target_suspended($1,$2)', [target.instagramId, target.username]),
+            settle: async (row, patch) => {
+                await db.query(`update public.cherry_notifications set status = $2, error_code = $3, lease_token = null, lease_expires_at = null
+                    where id = $1 and status = 'sending' and lease_token = $4`, [row.id, patch.status, patch.error_code ?? null, row.lease_token]);
+            },
+        };
+        const taken = await store.claim();
+        expect(taken?.kind).toBe('baseline_ready');
+        await report();
+        expect(await count(`public.cherry_notifications where status = 'sending'`)).toBe(1);
+
+        const sendSolapi = vi.fn(async () => ({ groupId: 'G' }));
+        const deps: CherryDeliveryDeps = {
+            solapi: { apiKey: 'k', apiSecret: 's', sender: '0212345678', channelId: 'pf', templates: {} },
+            email: null, sendSolapi, sendEmail: vi.fn(async () => 'e'),
+        };
+        expect(await deliverClaimedCherryNotification(taken!, store, deps)).toBe('blocked');
+        expect(sendSolapi).not.toHaveBeenCalled();
+        expect(await one('select status, error_code from public.cherry_notifications where subscription_id = $1', [mine]))
+            .toEqual({ status: 'blocked', error_code: 'target_reported' });
     });
 
     it('lets the worker stop a subscription paid after the report', async () => {

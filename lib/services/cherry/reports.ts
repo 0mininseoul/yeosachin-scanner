@@ -6,6 +6,7 @@ import { deleteCherryImages, storeCherryImage, type CherryStoredImage } from './
 import type { CherryProfile } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, type CherryEventImage, type CherryEventRow, type CherryReportRow } from './store';
+import { isCherrySubscriptionSuspended } from './target-reports';
 
 /** Details are read for the first accounts of a day; the rest stay a plain list. */
 export const CHERRY_REPORT_DETAIL_LIMIT = 10;
@@ -83,12 +84,25 @@ export function claimCherryReports(limit: number, leaseSeconds: number): Promise
     return cherryRpc<CherryReportRow[]>('cherry_claim_reports', { p_limit: limit, p_lease_seconds: leaseSeconds });
 }
 
+async function releaseReport(report: CherryReportRow, delaySeconds: number): Promise<void> {
+    const { error } = await supabaseAdmin.from('cherry_reports')
+        .update({ lease_expires_at: new Date(Date.now() + delaySeconds * 1000).toISOString() })
+        .eq('id', report.id).eq('lease_token', report.lease_token);
+    assertNoDatabaseError('report_release', error);
+}
+
 export async function processCherryReport(report: CherryReportRow, deadlineAtMs: number): Promise<{ outcome: 'done' | 'deferred'; code?: string }> {
     const events = await loadEvents(report.id);
     const pending = events.filter(event => event.detail_status === 'pending').slice(0, CHERRY_REPORT_DETAIL_LIMIT);
     const overdue = Date.now() - Date.parse(report.created_at) > MAX_WAIT_MS;
+    // A reported account is not looked at again. Its notice is held at sending, so finishing late is harmless.
+    const suspended = pending.length > 0 && await isCherrySubscriptionSuspended(report.subscription_id);
+    if (suspended && !overdue) {
+        await releaseReport(report, 900);
+        return { outcome: 'deferred', code: 'target_reported' };
+    }
     try {
-        if (pending.length > 0) {
+        if (pending.length > 0 && !suspended) {
             const settings = await loadCherrySettings();
             const { profiles } = await collectCherryProfiles({
                 ownerKey: `report:${report.id}`, operation: `details_${events.length}`, subscriptionId: report.subscription_id,
@@ -107,11 +121,7 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
     } catch (error) {
         if (!overdue) {
             // The lease is released early so the next minute can resume the same paid run.
-            const delay = error instanceof CherryDeferError ? error.options.delaySeconds : 300;
-            const { error: releaseError } = await supabaseAdmin.from('cherry_reports')
-                .update({ lease_expires_at: new Date(Date.now() + delay * 1000).toISOString() })
-                .eq('id', report.id).eq('lease_token', report.lease_token);
-            assertNoDatabaseError('report_release', releaseError);
+            await releaseReport(report, error instanceof CherryDeferError ? error.options.delaySeconds : 300);
             return { outcome: 'deferred', code: cherryErrorCode(error) };
         }
     }
