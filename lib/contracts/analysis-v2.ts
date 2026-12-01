@@ -25,6 +25,7 @@ import {
     containsDefinitiveRelationshipAccusation,
     containsExposedInteractionMetric,
     hasPublicRiskCoverageCaveat,
+    interactionCardSentences,
     hasPublicRiskInteractionReference,
     parseSafePublicRiskNarrative,
 } from '@/lib/services/analysis/narrative-privacy';
@@ -126,8 +127,8 @@ export const storedRiskNarrativeLinesV1Schema = z.tuple([
     publicCopyFormatSchema(180),
 ]).refine(lines => (
     lines[0] !== lines[1]
-    && hasPublicRiskInteractionReference(lines[1])
-    && hasPublicRiskCoverageCaveat(lines[1])
+    && (interactionCardSentences(lines) !== null
+        || (hasPublicRiskInteractionReference(lines[1]) && hasPublicRiskCoverageCaveat(lines[1])))
 ), { message: 'High-risk narrative does not satisfy the stored two-line format.' });
 
 function resultCursorSchema(list: 'public' | 'private') {

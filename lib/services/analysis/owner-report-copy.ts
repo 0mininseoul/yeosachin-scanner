@@ -1,5 +1,7 @@
 import type { AnalysisResultPageV1 } from '@/lib/contracts/analysis-v2';
 
+import { interactionCardSentences } from './narrative-privacy';
+
 type Account = AnalysisResultPageV1['femaleAccounts'][number];
 
 function hasFinalConsonant(value: string) {
@@ -113,6 +115,8 @@ function likeObservation(account: Account, candidate: string, target: string): s
 
 export function ownerRiskLines(account: Account, summary: AnalysisResultPageV1['summary']): string[] {
     if (!account.highRiskNarrative) return [];
+    const sentences = interactionCardSentences(account.highRiskNarrative);
+    if (sentences) return sentences;
     const candidate = subject(account.fullName, account.instagramId);
     const target = subject(summary.targetFullName, summary.targetInstagramId);
     const [feed, interaction] = account.highRiskNarrative;

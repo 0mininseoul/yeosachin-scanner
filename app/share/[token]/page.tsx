@@ -1,5 +1,7 @@
 'use client';
 
+import { interactionCardSentences } from '@/lib/services/analysis/narrative-privacy';
+
 import { useEffect, useRef, useState, use } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -79,7 +81,8 @@ function mapV2SharedResult(result: V2SharedResultPage): ResultData {
             recentMutualRank: account.recentMutualRank !== null && account.recentMutualRank <= 5
                 ? account.recentMutualRank as 1 | 2 | 3 | 4 | 5
                 : undefined,
-            riskAnalysis: account.highRiskNarrative ? [...account.highRiskNarrative] : [],
+            riskAnalysis: account.highRiskNarrative
+                ? interactionCardSentences(account.highRiskNarrative) ?? [...account.highRiskNarrative] : [],
             oneLineOverview: account.oneLineOverview ? conversationalOverview(account.oneLineOverview) : undefined,
             displayScore: account.displayScore,
         })),

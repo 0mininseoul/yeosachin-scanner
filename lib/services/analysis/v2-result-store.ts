@@ -41,6 +41,7 @@ import {
     refreshBetaApifyCreditSnapshots,
     settleBetaApifyRequestCredit,
 } from './beta-apify-credit-settlement-runtime';
+import { interactionCardSentences } from './narrative-privacy';
 import {
     hasV211NarrativeSubjects,
     parseV211NarrativeWithSubjects,
@@ -1527,7 +1528,7 @@ export function createSupabaseAnalysisV2ResultStore(
                     if (!source) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: missing narrative subjects.');
                     }
-                    const subjects = v211CopySubjectNames(source);
+                    const subjects = v211CopySubjectNames(source, interactionCardSentences(row.lines) !== null);
                     if (!hasV211NarrativeSubjects(row.lines, subjects)
                         || !parseV211NarrativeWithSubjects([...row.lines], subjects)) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: invalid narrative subjects.');

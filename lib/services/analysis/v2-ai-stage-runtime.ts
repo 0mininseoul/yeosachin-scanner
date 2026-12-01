@@ -1070,12 +1070,12 @@ export function createDurableAnalysisV2AiStageRuntime(
 
         async narrative(input, fence) {
             const policyVersion = assertAiStagePolicyVersion(fence);
+            const interactionSummary = policyVersion === 'ai-stage-policy-v2.11';
             const identity = createHighRiskNarrativeResultIdentity(
                 input,
                 policyVersion,
-                aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
-                    ? { escalationReason: 'high_value' }
-                    : {},
+                { interactionSummary, ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
+                    ? { escalationReason: 'high_value' as const } : {}) },
             );
             const audit = adapter(
                 createAudit,
@@ -1088,6 +1088,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                 audit,
                 {
                     aiStagePolicyVersion: policyVersion,
+                    ...(interactionSummary ? { narrativeValidationMode: 'interaction_summary' as const } : {}),
                     ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                         ? { escalationReason: 'high_value' as const }
                         : {}),
