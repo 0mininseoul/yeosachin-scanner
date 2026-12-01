@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
+import { summarizeCherryAccount } from '@/lib/services/cherry/ai-summary';
 import type { CherryProfile, CherryProfileResult } from '@/lib/services/cherry/instagram';
+import { CherryOpenAiError } from '@/lib/services/cherry/openai';
 import { analyzeCherryTarget, CHERRY_ANALYSIS_LABELS, targetFacts } from '@/lib/services/cherry/target-analysis';
 import {
     processTargetCheck, targetView, type CherryTargetCheck, type CherryTargetCheckDeps,
@@ -175,6 +177,44 @@ describe('processing a lookup', () => {
     it('skips the AI when Cherry AI is switched off', async () => {
         const { patch } = await run({ status: 'found', profile: profile() }, { ai_enabled: false });
         expect(patch).toMatchObject({ result_code: 'ok', analysis: null });
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('report summary with OpenAI', () => {
+    const input = {
+        eventId: 'e1', username: 'seoa.ondo_', fullName: '박서아', biography: '그림 그려요 she/her',
+        captions: ['전시 다녀옴'], images: ['AAAA', 'BBBB'], attempt: 1,
+    };
+    const summary = {
+        headline: '전시와 그림을 좋아하는 계정이에요', description: '전시 후기를 자주 올려요.', interest: '확인 어려움',
+        posts: '전시 후기', tags: ['#전시', '그림', '카페', '산책', '사진', '여행', '일곱'], statedGender: 'female', genderEvidence: 'she/her',
+    };
+
+    it('sends the photos at low detail and keeps the summary shape', async () => {
+        fetchMock.mockResolvedValue(completed(JSON.stringify(summary)));
+        const result = await summarizeCherryAccount(input);
+        expect(result).toEqual({
+            headline: summary.headline, description: summary.description, interest: null, posts: '전시 후기',
+            tags: ['전시', '그림', '카페', '산책', '사진'], gender: 'female',
+        });
+        const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+        expect(body).toMatchObject({ model: 'gpt-6-luna', store: false, text: { format: { type: 'json_schema', strict: true } } });
+        const images = body.input[0].content.filter((part: { type: string }) => part.type === 'input_image');
+        expect(images).toEqual([
+            { type: 'input_image', image_url: 'data:image/jpeg;base64,AAAA', detail: 'low' },
+            { type: 'input_image', image_url: 'data:image/jpeg;base64,BBBB', detail: 'low' },
+        ]);
+    });
+
+    it('drops a gender the profile text does not state', async () => {
+        fetchMock.mockResolvedValue(completed(JSON.stringify({ ...summary, genderEvidence: '여자' })));
+        expect((await summarizeCherryAccount(input)).gender).toBe('unknown');
+    });
+
+    it('fails without a key so the report marks the summary failed', async () => {
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', '');
+        await expect(summarizeCherryAccount(input)).rejects.toBeInstanceOf(CherryOpenAiError);
         expect(fetchMock).not.toHaveBeenCalled();
     });
 });
