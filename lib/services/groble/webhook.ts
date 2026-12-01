@@ -255,3 +255,209 @@ export function parseGrobleEventEnvelope(rawBody: string): GrobleEventEnvelope {
     const event = eventEnvelopeSchema.parse(parsedJson);
     return Object.freeze({ eventId: event.id, type: event.type });
 }
+
+// ---------------------------------------------------------------------------
+// Recurring (subscription) events. Field paths follow Groble's webhook event guide; unknown keys are ignored.
+// ---------------------------------------------------------------------------
+const GROBLE_SUBSCRIPTION_EVENT_TYPES = [
+    'subscription_payment.completed', 'subscription_payment.failed', 'subscription_payment.refunded',
+    'subscription.cancel_requested', 'subscription.terminated',
+] as const;
+export type GrobleSubscriptionEventType = typeof GROBLE_SUBSCRIPTION_EVENT_TYPES[number];
+
+export function isGrobleSubscriptionEventType(type: string): type is GrobleSubscriptionEventType {
+    return (GROBLE_SUBSCRIPTION_EVENT_TYPES as readonly string[]).includes(type);
+}
+
+// Event keys are built from these, so they stay well inside the stored 256 characters.
+const subscriptionIdentifier = z.string().trim().min(1).max(128);
+const subscriptionContent = z.object({ id: subscriptionIdentifier, paymentType: z.literal('SUBSCRIPTION') });
+const subscriptionPricing = z.object({ currency: z.literal('KRW'), finalAmount: z.number().int().min(0).max(1_000_000_000) });
+const sellerReference = z.string().regex(GROBLE_VENDOR_SELLER_REFERENCE_PATTERN).optional();
+const envelope = <T extends string>(type: T) => ({
+    id: eventIdentifier, type: z.literal(type), version: z.string().trim().min(1).max(64), occurredAt: isoTimestamp,
+});
+
+const subscriptionPaymentCompletedSchema = z.object({
+    ...envelope('subscription_payment.completed'),
+    data: z.object({
+        object: z.object({
+            merchantUid: subscriptionIdentifier,
+            sellerReference,
+            buyer: z.object({ phoneNumber: z.string().trim().min(1).max(64).optional() }).optional(),
+            content: subscriptionContent,
+            pricing: subscriptionPricing,
+            payment: z.object({ purchasedAt: isoTimestamp }).optional(),
+            subscription: z.object({
+                billingReason: z.enum(['INITIAL', 'RENEWAL']),
+                currentRound: z.number().int().min(1).max(10_000),
+                nextBillingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+                billingCycleMonths: z.number().int().min(1).max(12).optional(),
+            }),
+        }),
+    }),
+});
+
+const subscriptionPaymentFailedSchema = z.object({
+    ...envelope('subscription_payment.failed'),
+    data: z.object({
+        object: z.object({
+            merchantUid: subscriptionIdentifier,
+            sellerReference,
+            content: subscriptionContent,
+            pricing: subscriptionPricing,
+            failure: z.object({ attemptNumber: z.number().int().min(1).max(1_000), isFinal: z.boolean() }),
+        }),
+    }),
+});
+
+const subscriptionPaymentRefundedSchema = z.object({
+    ...envelope('subscription_payment.refunded'),
+    data: z.object({
+        object: z.object({
+            merchantUid: subscriptionIdentifier,
+            content: subscriptionContent,
+            refund: z.object({
+                amount: z.number().int().min(0).max(1_000_000_000),
+                partialRefund: z.boolean(),
+                refundedAt: isoTimestamp,
+            }),
+        }),
+    }),
+});
+
+const subscriptionLifecycleSchema = z.object({
+    id: eventIdentifier,
+    type: z.enum(['subscription.cancel_requested', 'subscription.terminated']),
+    version: z.string().trim().min(1).max(64),
+    occurredAt: isoTimestamp,
+    data: z.object({
+        object: z.object({
+            merchantUid: subscriptionIdentifier,
+            sellerReference,
+            content: subscriptionContent,
+            pricing: subscriptionPricing.optional(),
+            cancelRequest: z.object({ requestedAt: isoTimestamp }).optional(),
+            termination: z.object({ terminatedAt: isoTimestamp }).optional(),
+        }),
+    }),
+});
+
+export interface GrobleSubscriptionPaymentCompletedEvent {
+    eventId: string;
+    occurredAt: string;
+    /** This round's payment; a new one every round. */
+    paymentId: string;
+    /** The same on every round of one subscription. */
+    sellerReference: string | null;
+    buyerPhoneNumber: string | null;
+    productId: string;
+    amountKrw: number;
+    paidAt: string;
+    billingReason: 'INITIAL' | 'RENEWAL';
+    round: number;
+    nextBillingDate: string | null;
+    cycleMonths: number | null;
+}
+
+export interface GrobleSubscriptionPaymentFailedEvent {
+    eventId: string;
+    occurredAt: string;
+    /** The failed attempt; it never paid, so it identifies nothing but this attempt. */
+    attemptId: string;
+    sellerReference: string | null;
+    productId: string;
+    amountKrw: number;
+    attemptNumber: number;
+    isFinal: boolean;
+}
+
+export interface GrobleSubscriptionPaymentRefundedEvent {
+    eventId: string;
+    occurredAt: string;
+    /** The refunded round's payment ID, as sent with its completed event. */
+    paymentId: string;
+    productId: string;
+    refundAmountKrw: number;
+    partialRefund: boolean;
+    refundedAt: string;
+}
+
+export interface GrobleSubscriptionLifecycleEvent {
+    eventId: string;
+    type: 'subscription.cancel_requested' | 'subscription.terminated';
+    occurredAt: string;
+    /** The most recently paid round. */
+    paymentId: string;
+    sellerReference: string | null;
+    productId: string;
+    amountKrw: number | null;
+    /** When the cancellation was requested, or when the subscription actually ended. */
+    at: string;
+}
+
+export function parseGrobleSubscriptionPaymentCompletedEvent(rawBody: string): GrobleSubscriptionPaymentCompletedEvent {
+    const event = subscriptionPaymentCompletedSchema.parse(JSON.parse(rawBody));
+    const payment = event.data.object;
+    return Object.freeze({
+        eventId: event.id,
+        occurredAt: event.occurredAt,
+        paymentId: payment.merchantUid,
+        sellerReference: payment.sellerReference ?? null,
+        buyerPhoneNumber: payment.buyer?.phoneNumber ?? null,
+        productId: payment.content.id,
+        amountKrw: payment.pricing.finalAmount,
+        paidAt: payment.payment?.purchasedAt ?? event.occurredAt,
+        billingReason: payment.subscription.billingReason,
+        round: payment.subscription.currentRound,
+        nextBillingDate: payment.subscription.nextBillingDate ?? null,
+        cycleMonths: payment.subscription.billingCycleMonths ?? null,
+    });
+}
+
+export function parseGrobleSubscriptionPaymentFailedEvent(rawBody: string): GrobleSubscriptionPaymentFailedEvent {
+    const event = subscriptionPaymentFailedSchema.parse(JSON.parse(rawBody));
+    const attempt = event.data.object;
+    return Object.freeze({
+        eventId: event.id,
+        occurredAt: event.occurredAt,
+        attemptId: attempt.merchantUid,
+        sellerReference: attempt.sellerReference ?? null,
+        productId: attempt.content.id,
+        amountKrw: attempt.pricing.finalAmount,
+        attemptNumber: attempt.failure.attemptNumber,
+        isFinal: attempt.failure.isFinal,
+    });
+}
+
+export function parseGrobleSubscriptionPaymentRefundedEvent(rawBody: string): GrobleSubscriptionPaymentRefundedEvent {
+    const event = subscriptionPaymentRefundedSchema.parse(JSON.parse(rawBody));
+    const payment = event.data.object;
+    return Object.freeze({
+        eventId: event.id,
+        occurredAt: event.occurredAt,
+        paymentId: payment.merchantUid,
+        productId: payment.content.id,
+        refundAmountKrw: payment.refund.amount,
+        partialRefund: payment.refund.partialRefund,
+        refundedAt: payment.refund.refundedAt,
+    });
+}
+
+export function parseGrobleSubscriptionLifecycleEvent(rawBody: string): GrobleSubscriptionLifecycleEvent {
+    const event = subscriptionLifecycleSchema.parse(JSON.parse(rawBody));
+    const subscription = event.data.object;
+    const at = event.type === 'subscription.cancel_requested'
+        ? subscription.cancelRequest?.requestedAt : subscription.termination?.terminatedAt;
+    if (!at) throw new Error('Groble subscription event without its time.');
+    return Object.freeze({
+        eventId: event.id,
+        type: event.type,
+        occurredAt: event.occurredAt,
+        paymentId: subscription.merchantUid,
+        sellerReference: subscription.sellerReference ?? null,
+        productId: subscription.content.id,
+        amountKrw: subscription.pricing?.finalAmount ?? null,
+        at,
+    });
+}
