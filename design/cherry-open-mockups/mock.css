@@ -1,0 +1,46 @@
+/* Shared base for the product-screen mockups (02–08). Product tokens come from cherry-app.css (copy of app/cherry/cherry.css). */
+@font-face { font-family: Paperlogy; src: url('/cherry/assets/Paperlogy-4Regular.woff2') format('woff2'); font-weight: 400; }
+@font-face { font-family: Paperlogy; src: url('/cherry/assets/Paperlogy-8ExtraBold.woff2') format('woff2'); font-weight: 700 900; }
+:root { --font-paperlogy: Paperlogy; font-family: Paperlogy, 'Apple SD Gothic Neo', sans-serif; -webkit-font-smoothing: antialiased; }
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; background: #fcfaf6; word-break: keep-all; }
+h1, h2, h3, h4, p, dl, dd, ol, ul, figure { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+a { color: inherit; text-decoration: none; }
+button, input { font: inherit; color: inherit; border: 0; background: none; padding: 0; }
+img { display: block; max-width: 100%; }
+.ch-app { font-family: Paperlogy, 'Apple SD Gothic Neo', sans-serif; }
+.ch-column { padding-bottom: 40px; }
+.num { font-family: var(--digits); font-weight: 700; }
+.icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Pieces reused across screens */
+.m-eyebrow { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; background: #2a0712; color: #ffd9dd; font-size: 12px; font-weight: 800; }
+.m-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 6px; border-radius: 999px; background: #fff; border: 1px solid var(--line); font-size: 14px; font-weight: 800; }
+.m-chip img, .m-chip .ch-face { width: 28px; height: 28px; border-radius: 50%; font-size: 12px; }
+.m-annot { margin: 44px -20px 0; padding: 14px 20px; border-top: 2px dashed #d9c6b8; color: #9a877b; font-size: 12px; font-weight: 800; letter-spacing: 0.02em; }
+/* Sticky in the product; drawn as the bottom bar of the screen here because a full-page still cannot show a sticky bar. */
+.m-sticky { position: relative; margin: 24px -20px 0; padding: 16px 20px 22px; background: #fcfaf6; border-top: 1px solid var(--line); box-shadow: 0 -16px 28px -22px #54442b88; }
+.m-sticky::before { content: '하단 고정'; position: absolute; top: -10px; right: 20px; padding: 2px 8px; border-radius: 6px; background: #efe5da; color: #9a877b; font-size: 10.5px; font-weight: 800; }
+.m-sticky .ch-note { margin-top: 9px; text-align: center; font-size: 12.5px; }
+
+/* Kakao chat bits (same values as the landing's chat card) */
+.k-chat { background: #b8cbd9; }
+.k-head { display: flex; align-items: center; gap: 8px; padding: 14px 16px; color: #1f2a33; font-size: 16px; font-weight: 800; }
+.k-body { padding: 10px 14px 28px; }
+.k-date { width: fit-content; margin: 4px auto 18px; padding: 4px 12px; border-radius: 999px; background: #1f2a331f; color: #2b3a46; font-size: 11.5px; }
+.k-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 9px; }
+.k-avatar { width: 38px; height: 38px; border-radius: 13px; background: #fff; }
+.k-name { margin-bottom: 5px; color: #2b3a46; font-size: 12px; }
+.k-card { overflow: hidden; width: min(100%, 290px); border-radius: 15px; background: #fffdfa; color: var(--ink); }
+.k-card-top { display: flex; align-items: center; gap: 7px; padding: 9px 13px; background: #fee500; font-size: 12px; font-weight: 800; color: #191600; }
+.k-card-body { padding: 16px 14px 14px; }
+.k-kicker { color: var(--muted); font-size: 12px; }
+.k-card h3 { margin-top: 5px; font-size: 19px; line-height: 1.3; letter-spacing: -0.04em; font-weight: 800; }
+.k-button { display: grid; place-items: center; min-height: 42px; margin-top: 12px; border-radius: 10px; background: #f3ece4; font-size: 13.5px; font-weight: 800; }
+.k-time { margin-top: 5px; color: #40515e; font-size: 11px; }
+.k-accounts li { display: flex; align-items: center; gap: 10px; padding-block: 9px; }
+.k-accounts li + li { border-top: 1px solid var(--line); }
+.k-accounts img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
+.k-accounts b { display: block; font-size: 13px; }
+.k-accounts small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
