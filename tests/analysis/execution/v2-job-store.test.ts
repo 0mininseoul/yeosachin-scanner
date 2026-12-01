@@ -7,6 +7,7 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 import {
     ANALYSIS_V2_DATABASE_NAMES,
     ANALYSIS_V2_JOB_LEASE_SECONDS,
+    AnalysisV2DispatchScanUnavailableError,
     AnalysisV2JobDispatchNotReadyError,
     AnalysisV2JobFenceError,
     AnalysisV2JobLeaseBusyError,
@@ -713,6 +714,19 @@ describe('analysis V2 job store', () => {
         );
     });
 
+    it.each([
+        { code: '08006', status: 503 },
+        { code: 'PGRST003', status: 504 },
+        { code: '', status: 544 },
+        { code: '', status: 0 },
+        { code: '57014', status: 500, message: 'canceling statement due to statement timeout' },
+    ])('marks a failed recovery scan unavailable for $code/$status', async ({ code, status, message }) => {
+        const rpc = vi.fn().mockResolvedValue({ data: null, error: { code, message }, status });
+        const store = createSupabaseAnalysisV2JobStore(rpcClient(rpc));
+        await expect(store.listDispatchable()).rejects.toBeInstanceOf(AnalysisV2DispatchScanUnavailableError);
+        expect(rpc).toHaveBeenCalledOnce();
+    });
+
     it('does not leak database messages through unexpected RPC errors', async () => {
         const rpc = vi.fn().mockResolvedValue({
             data: null,
@@ -725,5 +739,6 @@ describe('analysis V2 job store', () => {
         await expect(store.reserveDispatch({ requestId, jobKey })).rejects.not.toThrow(
             'sensitive database detail'
         );
+        await expect(store.listDispatchable()).rejects.toThrow('dispatchable list failed (42501)');
     });
 });

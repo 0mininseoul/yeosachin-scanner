@@ -164,6 +164,7 @@ async function handleGET(
         }
 
         const result = await analysisV2ResultStore.loadPage({
+            ownerReport: true,
             requestId: requestId.data,
             userId: authorizedOwnerId,
             femaleCursor,

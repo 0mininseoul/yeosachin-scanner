@@ -208,7 +208,9 @@ export function makeSelfHostedAuthProvider(
             results.push(successfulProfileAttempt({
                 requestedUsername: username,
                 source: 'selfhosted',
-                profile: item.profile,
+                profile: item.profile.latestPosts ? {
+                    ...item.profile, returnedPostCount: item.profile.latestPosts.length,
+                } : item.profile,
                 requestCount: 1,
                 latencyMs,
             }));

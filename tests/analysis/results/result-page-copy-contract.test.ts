@@ -173,7 +173,7 @@ describe('result page pagination copy contract', () => {
     });
 
     it('gives the report a headline naming the analysed account', () => {
-        expect(sharedSubjectHeader).toContain('님의 위장 여사친');
+        expect(sharedSubjectHeader).toContain('님의 위장여사친');
         // Instagram display names are optional, so the handle backs the headline
         // until (and when) targetFullName is absent.
         expect(sharedSubjectHeader).toContain('targetHeader.displayName');
@@ -187,7 +187,7 @@ describe('result page pagination copy contract', () => {
         expect(resultPage).toContain("import { resultPageHeader } from '@/lib/services/analysis/result-page-header'");
         expect(resultPage).toContain('const targetHeader = resultPageHeader(summary);');
         expect(v2Hero).toContain('{targetHeader.displayName}');
-        expect(v2Hero).toContain('님의 위장 여사친');
+        expect(v2Hero).toContain('님의 위장여사친');
         expect(v2Hero).toContain('href={targetHeader.instagramUrl}');
         expect(v2Hero).toContain('@{targetHeader.username}');
         expect(v2Hero).toContain('target="_blank"');

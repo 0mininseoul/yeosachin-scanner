@@ -11,6 +11,11 @@ const amountMigration = readFileSync(new URL(
     import.meta.url,
 ), 'utf8');
 
+const cherryMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261130110100_enqueue_cherry_payment_discord.sql',
+    import.meta.url,
+), 'utf8');
+
 const USER_ID = '123e4567-e89b-42d3-a456-426614174000';
 const ORDER_ID = '223e4567-e89b-42d3-a456-426614174000';
 
@@ -32,6 +37,14 @@ beforeAll(async () => {
             name varchar(255),
             gender varchar(20)
         );
+        CREATE TABLE public.cherry_payments (
+            id uuid PRIMARY KEY,
+            user_id uuid NOT NULL REFERENCES public.users(id),
+            amount_krw integer NOT NULL,
+            status text NOT NULL,
+            granted boolean NOT NULL,
+            paid_at timestamptz
+        );
         CREATE TABLE public.earlybird_orders (
             id uuid PRIMARY KEY,
             user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
@@ -43,6 +56,7 @@ beforeAll(async () => {
     `);
     await db.exec(migration);
     await db.exec(amountMigration);
+    await db.exec(cherryMigration);
 }, 30_000);
 
 afterAll(async () => db.close());
@@ -241,4 +255,27 @@ describe('earlybird payment Discord outbox migration', () => {
             failure_code: 'DISCORD_CLAIM_LEASE_EXPIRED_AMBIGUOUS',
         }]);
     }, 30_000);
+    it('claims only granted Cherry payments once and keeps them out of the analyzer claim', async () => {
+        const paymentId = '623e4567-e89b-42d3-a456-426614174000';
+        await db.query(
+            "INSERT INTO public.cherry_payments VALUES ($1, $2, 9900, 'review', false, now())",
+            [paymentId, USER_ID],
+        );
+        expect((await db.query('SELECT * FROM public.claim_cherry_payment_discord_outbox(10)')).rows).toEqual([]);
+
+        await db.query("UPDATE public.cherry_payments SET status = 'paid', granted = true WHERE id = $1", [paymentId]);
+        const analyzer = await db.query('SELECT id FROM public.claim_earlybird_payment_discord_outbox_v2(10)');
+        expect(analyzer.rows).toEqual([]);
+        const cherry = await db.query<{ id: string; claim_token: string }>(
+            'SELECT * FROM public.claim_cherry_payment_discord_outbox(10)',
+        );
+        expect(cherry.rows).toEqual([expect.objectContaining({
+            plan_id: 'cherry', actual_amount_krw: 9900, buyer_name: '김민수', attempts: 1,
+        })]);
+        const [{ id, claim_token: claimToken }] = cherry.rows;
+        await db.query('SELECT public.complete_earlybird_payment_discord_outbox($1, $2, $3)', [id, claimToken, 'sent']);
+        await db.query("UPDATE public.cherry_payments SET status = 'paid' WHERE id = $1", [paymentId]);
+        expect((await db.query('SELECT * FROM public.claim_cherry_payment_discord_outbox(10)')).rows).toEqual([]);
+    });
+
 });

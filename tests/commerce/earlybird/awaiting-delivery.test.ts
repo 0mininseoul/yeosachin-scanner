@@ -2,10 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     from: vi.fn(),
+    loadFinalFailures: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/admin', () => ({
     supabaseAdmin: { from: mocks.from },
+}));
+
+vi.mock('@/lib/services/earlybird/order-status', () => ({
+    loadEarlybirdFinalAnalysisFailures: mocks.loadFinalFailures,
 }));
 
 import {
@@ -45,6 +50,7 @@ function queryBuilder(data: unknown, error: unknown = null) {
 describe('listAwaitingEarlybirdDeliveries', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.loadFinalFailures.mockResolvedValue(new Map());
     });
 
     it('maps a valid paid row into the DTO', async () => {
@@ -87,6 +93,16 @@ describe('listAwaitingEarlybirdDeliveries', () => {
         const result = await listAwaitingEarlybirdDeliveries(USER_ID);
 
         expect(result).toEqual([]);
+    });
+
+    it('marks the owner order for return to its final analysis failure', async () => {
+        mocks.from.mockReturnValue(queryBuilder([orderRow({ result_request_id: RESULT_ID })]));
+        mocks.loadFinalFailures.mockResolvedValue(new Map([[ORDER_ID, 'refund_required']]));
+
+        expect(await listAwaitingEarlybirdDeliveries(USER_ID)).toEqual([
+            expect.objectContaining({ orderId: ORDER_ID, analysisFailed: true }),
+        ]);
+        expect(mocks.loadFinalFailures).toHaveBeenCalledWith([ORDER_ID], USER_ID);
     });
 
     it('only requests paid + analysis_in_progress statuses via the query filter', async () => {

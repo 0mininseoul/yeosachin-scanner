@@ -1,3 +1,5 @@
+import { capturePaidStandardDispatchSelection, withPaidStandardCapacityJob } from './paid-standard-capacity';
+import { VertexAiBudgetCapacityPendingError, VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { VertexDispatchAuthorizationError, withVertexDispatchAuthorization } from '@/lib/services/ai/vertex-dispatch-window';
 import { observableAnalysisV2JobKey, sanitizeOperationalEvent } from '@/lib/observability/schema';
@@ -824,6 +826,7 @@ const TRANSIENT_FAILURE_CODES = new Set([
     'ANALYSIS_V2_PROVIDER_ADMISSION_RELEASE_REQUIRED',
     'ANALYSIS_V2_PROVIDER_ADMISSION_RENEW_REQUIRED',
     'ANALYSIS_V2_PROVIDER_ADMISSION_RESOLUTION_PENDING',
+    'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_STATEMENT_TIMEOUT',
     'ANALYSIS_V2_PROVIDER_RUN_CLEANUP_NOT_READY',
     'ANALYSIS_V2_PROVIDER_RUN_CLEANUP_REQUIRED',
     'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
@@ -850,6 +853,7 @@ const PERMANENT_FAILURE_CODES = new Set([
     'AI_GENERATION_REQUEST_ERROR',
     'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE',
     'ANALYSIS_V2_JOB_HANDLER_UNAVAILABLE',
+    'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_PERSISTENCE_ERROR',
     'ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE',
     'SCRAPING_PROVIDER_QUOTA_ERROR',
 ]);
@@ -865,6 +869,9 @@ function failureMessageCode(message: string): string | undefined {
 }
 
 function stableFailureCode(error: Error): string | null {
+    if (error instanceof VertexAiBudgetExceededError) {
+        return `VERTEX_AI_BUDGET_${error.scope.toUpperCase()}_EXHAUSTED`;
+    }
     const code = failureMessageCode(error.message);
     return isAnalysisV2WorkerErrorCode(code) ? code : null;
 }
@@ -1090,30 +1097,59 @@ export function classifyAnalysisV2JobFailure(error: unknown): AnalysisV2JobExecu
 }
 
 const DATABASE_WORKER_FAILURE_CODES = new Set([
+    'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR',
     'ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR',
     'ANALYSIS_V2_AI_RESULT_PERSISTENCE_ERROR',
     'ANALYSIS_V2_DAG_STATE_PERSISTENCE_ERROR',
     'ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR',
     'ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR',
     'ANALYSIS_V2_PROVIDER_RUN_PERSISTENCE_ERROR',
+    'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_PERSISTENCE_ERROR',
+    'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_STATEMENT_TIMEOUT',
 ]);
+
+const GENERIC_EXECUTOR_DATABASE_CODES = new Set([
+    '08003', '08006', '08P01', '22001', '22023',
+    '23502', '23503', '23505', '23514', '40001', '40P01', '42501',
+    '53100', '53200', '53300', '54000', '55P03', '57014', '57P01', '57P03',
+    'P0001', 'PGRST000', 'PGRST001', 'PGRST002', 'PGRST003', 'PGRST202', 'PGRST204',
+    'XX000',
+]);
+
+/** Keep one application location and omit the message, arguments and full stack. */
+function executorErrorSite(error: unknown): string | undefined {
+    if (!(error instanceof Error) || !error.stack) return;
+    const header = Error.prototype.toString.call(error);
+    if (!error.stack.startsWith(`${header}\n`)) return;
+    for (const frame of error.stack.slice(header.length + 1).split('\n', 11)) {
+        if (!/^\s+at\s/.test(frame)) continue;
+        const site = frame.match(/(?:^|\/)((?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8})\)?$/)?.[1];
+        if (site) return site;
+    }
+}
 
 function emitAnalysisV2ExecutorFailure(
     claim: ClaimedAnalysisV2Job,
     phase: AnalysisV2ExecutionPhase,
     failure: AnalysisV2JobExecutionError,
     error: unknown,
+    willRetry = false,
 ): void {
     try {
         const source = error instanceof Error ? error.message : '';
         const sourceCode = failureMessageCode(source);
-        const databaseCode = sourceCode && DATABASE_WORKER_FAILURE_CODES.has(sourceCode)
-            ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}))\)\.$/)?.[1]
+        const generic = failure.code === ANALYSIS_V2_GENERIC_JOB_FAILURE_CODE;
+        const rejectedCode = generic && error !== null && typeof error === 'object' && 'code' in error
+            ? error.code
             : undefined;
+        const databaseCode = sourceCode && DATABASE_WORKER_FAILURE_CODES.has(sourceCode)
+            ? source.match(/\(((?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|(?:F0|HV|P0|XX)[0-9A-Z]{3}))\)\.$/)?.[1]
+            : typeof rejectedCode === 'string' && GENERIC_EXECUTOR_DATABASE_CODES.has(rejectedCode)
+                ? rejectedCode : undefined;
         const vertexRateLimited = sourceCode === 'AI_RATE_LIMIT_ERROR';
         const { fields } = sanitizeOperationalEvent({
             event: 'analysis_v2.worker_executor_failed',
-            severity: 'error',
+            severity: willRetry ? 'warn' : 'error',
             fields: {
                 analysis_request_id: claim.requestId,
                 job_key: observableAnalysisV2JobKey(claim.jobKey) ?? undefined,
@@ -1123,14 +1159,16 @@ function emitAnalysisV2ExecutorFailure(
                 disposition: failure.disposition,
                 retryable: failure.retryable,
                 error_code: failure.code,
-                error_name: error instanceof Error ? error.name : undefined,
+                error_name: error instanceof Error ? error.name : 'NonErrorRejection',
+                error_site: generic || willRetry ? executorErrorSite(error) : undefined,
                 database_code: databaseCode,
                 failure_reason: sourceCode,
                 ...(vertexRateLimited ? { provider: 'gemini', status: 429 } : {}),
             },
         });
         // Dev disables external telemetry. Write sanitized fields to the worker log.
-        console.error(JSON.stringify(fields));
+        if (willRetry) console.warn(JSON.stringify(fields));
+        else console.error(JSON.stringify(fields));
     } catch {
         // Logging must not change failure handling, even if an error accessor throws.
     }
@@ -1245,24 +1283,43 @@ export async function processAnalysisV2TaskDelivery(
     const activeClaim = claim;
     let successors: readonly AnalysisV2JobSuccessor[];
     try {
-        successors = await withVertexDispatchAuthorization(async () => {
-            const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(
-                'authorize_analysis_v2_vertex_dispatch_v1', {
-                    p_request_id: activeClaim.requestId,
-                    p_job_key: activeClaim.jobKey,
-                    p_claim_token: activeClaim.claimToken,
-                    p_job_input_hash: activeClaim.inputHash,
-                },
-            ), { retryLockTimeout: true });
-            if (isPostgresStatementTimeout(error) || isPostgresLockTimeout(error)) {
-                throw new VertexDispatchAuthorizationError('db_contention');
-            }
-            if (error || typeof data !== 'boolean') throw new Error('ANALYSIS_V2_VERTEX_DISPATCH_AUTHORIZATION_UNAVAILABLE');
-            return data;
-        }, () => handler(activeClaim));
+        successors = await withPaidStandardCapacityJob({ ...activeClaim, handlerDeadlineAtMs: dependencies.handlerDeadlineAtMs }, async job => {
+            const { data, error } = await supabaseAdmin.rpc('paid_standard_capacity_approved_v1', {
+                p_request_id: job.requestId,
+                p_job_key: job.jobKey,
+                p_job_claim_token: job.claimToken,
+            });
+            // A failed read has no provider side effects and can be scheduled again.
+            if (error || typeof data !== 'boolean') throw new VertexDispatchAuthorizationError('db_contention');
+            if (data) return true;
+            const lineage = await supabaseAdmin.rpc('paid_standard_capacity_lineage_v1', { p_request_id: job.requestId });
+            if (lineage.error || typeof lineage.data !== 'boolean') throw new VertexDispatchAuthorizationError('db_contention');
+            if (lineage.data) throw new VertexDispatchAuthorizationError('closed');
+            return false;
+        }, () => {
+            const expanded = capturePaidStandardDispatchSelection();
+            return withVertexDispatchAuthorization(async () => {
+                const authorizationRpc = await expanded()
+                    ? 'authorize_paid_standard_vertex_dispatch_v1' : 'authorize_analysis_v2_vertex_dispatch_v1';
+                const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(
+                    authorizationRpc, {
+                        p_request_id: activeClaim.requestId,
+                        p_job_key: activeClaim.jobKey,
+                        p_claim_token: activeClaim.claimToken,
+                        p_job_input_hash: activeClaim.inputHash,
+                    },
+                ), { retryLockTimeout: true });
+                if (isPostgresStatementTimeout(error) || isPostgresLockTimeout(error)) {
+                    throw new VertexDispatchAuthorizationError('db_contention');
+                }
+                if (error || typeof data !== 'boolean') throw new Error('ANALYSIS_V2_VERTEX_DISPATCH_AUTHORIZATION_UNAVAILABLE');
+                return data;
+            }, () => handler(activeClaim));
+        });
     } catch (error) {
         // Some durable stages run directly without the per-operation scheduler.
-        const continuation = error instanceof DevLiveVertexBudgetReservationPendingError
+        const continuation = error instanceof VertexAiBudgetCapacityPendingError
+            || error instanceof DevLiveVertexBudgetReservationPendingError
             || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')
             ? new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5)
             : error;
@@ -1343,6 +1400,10 @@ export async function processAnalysisV2TaskDelivery(
                 status: 'failed',
                 errorCode: exhausted ? 'JOB_ATTEMPTS_EXHAUSTED' : failure.code,
             });
+        }
+        if (failure.code === 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR'
+            || failure.code === 'ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR') {
+            emitAnalysisV2ExecutorFailure(claim, phase, failure, error, true);
         }
         const released = await store.releaseClaim(claim, {
             errorCode: failure.code,

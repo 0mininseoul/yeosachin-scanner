@@ -705,6 +705,44 @@ describe('earlybird owner order status route', () => {
         expect(JSON.stringify(body)).not.toContain('manual_review');
     });
 
+    it.each([
+        [3900, 'failed', 'manual_review', 'refund_required'],
+        [0, 'failed', 'manual_review', 'no_charge'],
+        [3900, 'processing', 'manual_review', undefined],
+        [3900, 'failed', 'retryable_failure', undefined],
+    ] as const)('reports owner failure only for a confirmed terminal order (%s, %s, %s)', async (
+        amount, status, fulfillment, expected
+    ) => {
+        installQueries(orderRow({
+            status: 'analysis_in_progress',
+            result_request_id: RESULT_ID,
+            disclosure_version: 'earlybird-auto-email-v4',
+            payment_id: 'test-payment',
+            actual_groble_product_id: 'basic-product',
+            seller_reference_confirmed_at: '2026-07-17T12:00:00.000Z',
+            actual_amount_krw: amount,
+        }), null, { status: fulfillment });
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_earlybird_final_analysis_failures') {
+                return {
+                    data: status === 'failed' && expected ? [{ order_id: ORDER_ID, outcome: expected }] : [],
+                    error: null,
+                };
+            }
+            return { data: fulfillment, error: null };
+        });
+
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        expect(response.status).toBe(200);
+        const { order } = await response.json();
+        expect(order.analysisFailure).toBe(expected);
+        if (fulfillment === 'manual_review') {
+            expect(mocks.rpc).toHaveBeenCalledWith('load_earlybird_final_analysis_failures', {
+                p_order_ids: [ORDER_ID], p_user_id: USER_ID, p_request_id: RESULT_ID,
+            });
+        }
+    });
+
     it('uses the service-only fulfillment RPC instead of reading the private table', async () => {
         installQueries(orderRow({
             status: 'analysis_in_progress',

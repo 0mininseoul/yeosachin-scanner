@@ -12,6 +12,10 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import {
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_RELATIONSHIP_ACTOR_ID,
+} from '@/lib/services/instagram/providers/apify';
+import {
     buildAnalysisV2DagPlan,
     type AnalysisV2DagState,
 } from '../../../lib/services/analysis/v2-dag-planner';
@@ -1250,13 +1254,21 @@ describe('analysis V2 concrete collection executors', () => {
         }));
     });
 
-    it('starts one ledgered replacement only after a succeeded relationship run is incomplete', async () => {
+    it('waits for settlement before starting one ledgered replacement for an incomplete relationship run', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
         const providers = providerStore();
+        const loadStoredRun = providers.load.getMockImplementation()!;
+        let settled = false;
+        providers.load.mockImplementation(async input => {
+            const run = await loadStoredRun(input);
+            return run && !settled && input.operationKey.startsWith('relationship-followers:')
+                ? { ...run, actualUsageUsd: null, usageReconciledAt: null }
+                : run;
+        });
+        const incomplete = new Error('SCRAPING_INCOMPLETE_ERROR: terminal Actor dataset is incomplete.');
         const getFollowersMock = vi.fn()
-            .mockRejectedValueOnce(new Error(
-                'SCRAPING_INCOMPLETE_ERROR: terminal Actor dataset is incomplete.'
-            ))
+            .mockRejectedValueOnce(incomplete)
+            .mockRejectedValueOnce(incomplete)
             .mockResolvedValueOnce(rows);
         const getFollowingMock = vi.fn(async () => rows);
         const checkpointRelationshipSide = vi.fn(async (input) => ({
@@ -1299,24 +1311,31 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
         });
 
+        await expect(executor(stageContext('relationships', state())))
+            .rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
+        expect(getFollowersMock).toHaveBeenCalledOnce();
+        expect(getFollowingMock).toHaveBeenCalledOnce();
+
+        settled = true;
         await executor(stageContext('relationships', state()));
 
-        expect(getFollowersMock).toHaveBeenCalledTimes(2);
-        expect(getFollowingMock).toHaveBeenCalledOnce();
+        expect(getFollowersMock).toHaveBeenCalledTimes(3);
+        expect(getFollowingMock).toHaveBeenCalledTimes(2);
         const followerBindings = providers.bindAdapterCheckpoint.mock.calls
             .map(([binding]) => binding)
             .filter(binding => binding.operationKey.startsWith('relationship-followers:'));
-        expect(followerBindings).toHaveLength(2);
+        expect(followerBindings).toHaveLength(3);
+        expect(followerBindings[1]?.operationKey).toBe(followerBindings[0]?.operationKey);
         expect(new Set(followerBindings.map(binding => binding.operationKey)).size).toBe(2);
         expect(new Set(followerBindings.map(binding => binding.inputHash)).size).toBe(2);
-        expect(followerBindings[1]).toMatchObject({
+        expect(followerBindings[2]).toMatchObject({
             credentialSlot: followerBindings[0]?.credentialSlot,
             maxChargeUsd: followerBindings[0]?.maxChargeUsd,
         });
         expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
             side: 'followers',
             source: expect.objectContaining({
-                providerOperationKey: followerBindings[1]?.operationKey,
+                providerOperationKey: followerBindings[2]?.operationKey,
             }),
         }));
     });
@@ -1481,6 +1500,63 @@ describe('analysis V2 concrete collection executors', () => {
         await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
+
+    it.each(['new', 'existing'] as const)(
+        'binds the %s following replacement to one durable identity',
+        async (replacementState) => {
+            const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
+            const providers = providerStore();
+            const incomplete = new Error('SCRAPING_INCOMPLETE_ERROR: collected fewer following rows.');
+            const originalLoad = providers.load.getMockImplementation()!;
+            const boundFollowing = () => providers.bindAdapterCheckpoint.mock.calls
+                .map(([binding]) => binding)
+                .filter(binding => binding.operationKey.startsWith('relationship-following:'));
+            providers.load.mockImplementation(async (input) => {
+                if (
+                    replacementState === 'existing'
+                    && input.operationKey.startsWith('relationship-following:')
+                    && boundFollowing().length === 1
+                    && boundFollowing()[0]?.operationKey !== input.operationKey
+                ) {
+                    return storedRun({
+                        ...boundFollowing()[0]!,
+                        operationKey: input.operationKey,
+                        actorId: APIFY_RELATIONSHIP_ACTOR_ID,
+                        maxChargeUsd: 0.02125,
+                    });
+                }
+                return originalLoad(input);
+            });
+            const executor = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    followersDeclaredCount: 1,
+                    followingDeclaredCount: 1,
+                })),
+                providerRunStore: providers.value,
+                getFollowers: vi.fn(async () => rows),
+                getFollowing: vi.fn(async () => { throw incomplete; }),
+                evidenceStore: {
+                    checkpointRelationshipSide: vi.fn(async (input) => input),
+                    freezeRelationships: vi.fn(),
+                } as unknown as AnalysisV2EvidenceStore,
+            });
+
+            await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
+            await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
+
+            const actorId = replacementState === 'new'
+                ? APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+                : APIFY_RELATIONSHIP_ACTOR_ID;
+            const maximumCharge = replacementState === 'new' ? 0.002 : 0.02125;
+            expect(boundFollowing()).toEqual([
+                expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
+                expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
+                expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
+                expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
+            ]);
+            expect(new Set(boundFollowing().map(binding => binding.operationKey)).size).toBe(2);
+        }
+    );
 
     it('bounds repeated incomplete relationship retries to the same two operation identities', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];

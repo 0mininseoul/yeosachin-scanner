@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    EARLYBIRD_DISCLOSURE_VERSION,
+} from '@/lib/domain/earlybird/catalog';
 
 const uuidSchema = z.string().uuid();
 
@@ -6,6 +10,10 @@ export const earlybirdCheckoutRequestSchema = z.object({
     preflightId: uuidSchema,
     planId: z.enum(['basic', 'standard', 'plus']),
     disclosureAccepted: z.literal(true),
+    disclosureVersion: z.enum([
+        EARLYBIRD_DISCLOSURE_VERSION,
+        EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    ]).optional(),
 });
 
 export const earlybirdCheckoutRecoveryRequestSchema = z.object({

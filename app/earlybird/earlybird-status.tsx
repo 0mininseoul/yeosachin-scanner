@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { BrandMark, CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
+import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
 import { useAuth } from '@/hooks/useAuth';
 import type { EarlybirdOrderStatusDto } from '@/lib/services/earlybird/order-status';
 import { EVENTS, flushAnalytics as flushAnalyticsNow, trackEvent } from '@/lib/services/analytics';
@@ -23,6 +24,7 @@ import {
 } from '@/lib/services/earlybird/payment-pending-status-refresh';
 import { recoverPendingEarlybirdCheckout } from '@/lib/services/earlybird/ui-state';
 import { formatKstDateTime } from '@/lib/services/date-time-presentation';
+import { analysisDurationProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
 
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
@@ -46,9 +48,9 @@ const BRIDGE_TRACKS = [
 
 function AutomaticFulfillmentProgressShell() {
     return (
-        <div role="status" data-earlybird-progress-bridge>
+        <div role="status" data-earlybird-progress-bridge className="flex flex-col items-center">
             <Eyebrow className="mt-8 justify-center">판독 진행 중</Eyebrow>
-            <div className="relative mt-3.5 h-44 w-44 self-center">
+            <div className="relative mt-3.5 h-44 w-44">
                 <div
                     className="anim-radar absolute inset-0 rounded-full"
                     style={{
@@ -72,7 +74,6 @@ function AutomaticFulfillmentProgressShell() {
                     </span>
                 </div>
             </div>
-            <p className="mt-2.5 text-center text-[11px] text-fg-mute">약 5~10분</p>
             <p className="mt-3.5 text-center text-[12px] leading-relaxed text-fg-dim" aria-live="polite">
                 판독을 자동으로 준비하고 있습니다.
             </p>
@@ -129,10 +130,22 @@ export function EarlybirdStatus({
     }, [order]);
 
     useEffect(() => {
+        const url = new URL(window.location.href);
+        if (url.pathname !== '/earlybird' || url.searchParams.has('orderId')) return;
+        url.searchParams.set('plan', order.planId);
+        url.searchParams.set('orderId', order.orderId);
+        window.history.replaceState(window.history.state, '', url);
+    }, [order.planId, order.orderId]);
+
+    useEffect(() => {
         if (!refreshMode) return;
         const ownerStatus = createSingleFlightEarlybirdStatusRefresh(
             currentOrder.planId,
-            setOwnerOrder,
+            updated => {
+                if (updated.orderId === currentOrder.orderId) setOwnerOrder(updated);
+            },
+            undefined,
+            currentOrder.orderId,
         );
         const stopSchedule = scheduleEarlybirdStatusSnapshotRefresh(
             () => { void ownerStatus.refresh(); },
@@ -146,7 +159,7 @@ export function EarlybirdStatus({
             stopSchedule();
             ownerStatus.stop();
         };
-    }, [currentOrder.planId, refreshMode]);
+    }, [currentOrder.orderId, currentOrder.planId, refreshMode]);
 
     useEffect(() => {
         if (!notifyModalOpen) return;
@@ -160,6 +173,7 @@ export function EarlybirdStatus({
         // event during that gap: a later setUserId cannot repair an already sent
         // event's identity.
         if (authLoading || !user?.id) return;
+        if (currentOrder.capacityWaitStatus === 'waiting') return;
         const properties = {
             order_id: currentOrder.orderId,
             plan_id: currentOrder.planId,
@@ -238,6 +252,10 @@ export function EarlybirdStatus({
         );
     };
 
+    if (currentOrder.analysisFailure) {
+        return <PaidAnalysisFailure outcome={currentOrder.analysisFailure} className="mt-8" />;
+    }
+
     if (currentOrder.requiresSupport) {
         return (
             <CaseCard className="mt-8 p-7 text-center" bracket="var(--color-amber)">
@@ -246,8 +264,15 @@ export function EarlybirdStatus({
                     판독 상태를 확인하고 있어요
                 </h1>
                 <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
-                    {SUPPORT_COPY}
+                    {currentOrder.acceptedAt
+                        ? '결제는 확인됐어요. 판독 상태는 고객센터에서 확인해 드립니다.'
+                        : SUPPORT_COPY}
                 </p>
+                {currentOrder.acceptedAt && (
+                    <a className="mt-4 inline-block text-[13px] font-bold text-fg underline" href="mailto:contact@ascentum.co.kr">
+                        고객센터 문의
+                    </a>
+                )}
             </CaseCard>
         );
     }
@@ -259,17 +284,60 @@ export function EarlybirdStatus({
                 <CaseCard className="mt-8 p-7 text-center">
                     <Eyebrow className="justify-center">결제 확인</Eyebrow>
                     <h1 className="mt-3 text-[22px] font-extrabold tracking-tight text-fg">
-                        {isAutomaticFulfillmentBridge
-                            ? '판독을 자동으로 시작하고 있어요'
-                            : isResultNavigation
-                                ? '판독 결과로 이동하고 있어요'
+                        {isResultNavigation
+                            ? '판독 결과로 이동하고 있어요'
+                            : isAutomaticFulfillmentBridge
+                                ? '판독을 자동으로 시작하고 있어요'
                                 : '판독 진행 화면으로 이동하고 있어요'}
                     </h1>
                     <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
-                        잠시만 기다리면 진행 화면으로 이어집니다.
+                        {isResultNavigation ? '분석이 완료되었어요.' : '잠시만 기다리면 진행 화면으로 이어집니다.'}
                     </p>
+                    {!isResultNavigation && isAutomaticFulfillmentBridge && currentOrder.expectedAnalysisMaxMinutes && (
+                        <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
+                            {analysisDurationProgressCopy(false, currentOrder.expectedAnalysisMaxMinutes)}
+                        </p>
+                    )}
                 </CaseCard>
             </div>
+        );
+    }
+
+    if (isAutomaticPendingBridge && currentOrder.systemStatus === 'paid'
+        && currentOrder.capacityWaitStatus === 'waiting') {
+        const position = currentOrder.capacityQueuePosition;
+        const peopleAhead = currentOrder.capacityPeopleAhead;
+        const estimatedWaitMinutes = peopleAhead === undefined ? undefined : peopleAhead * 30;
+        return (
+            <CaseCard className="mt-8 p-7 text-center">
+                <div role="status" aria-live="polite">
+                    <Eyebrow className="justify-center">결제 완료</Eyebrow>
+                    <h1 className="mt-3 text-[22px] font-extrabold tracking-tight text-fg">
+                        지금은 분석 대기 중이에요
+                    </h1>
+                    <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
+                        지금 많은 분들이 분석을 진행하고 계셔서 조금 대기가 필요해요.
+                        화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.
+                    </p>
+                    {position !== undefined && estimatedWaitMinutes !== undefined && (
+                        <div className="mt-5 space-y-1.5 border-t border-line pt-4">
+                            <p className="text-[14px] font-semibold text-fg">
+                                현재 대기 순번 <span className="num">{position.toLocaleString('ko-KR')}번</span>
+                            </p>
+                            <p className="text-[13px] text-fg-dim">
+                                예상 대기 시간 {estimatedWaitMinutes === 0
+                                    ? '곧 시작'
+                                    : `약 ${estimatedWaitMinutes.toLocaleString('ko-KR')}분`}
+                            </p>
+                        </div>
+                    )}
+                    {currentOrder.resultEmailNotificationAvailable === true && (
+                        <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
+                            분석이 끝나면 이메일로 알려드릴게요.
+                        </p>
+                    )}
+                </div>
+            </CaseCard>
         );
     }
 

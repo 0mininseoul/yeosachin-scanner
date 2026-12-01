@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { appRedirectUrlForRequest } from '@/lib/constants/app-url';
 import { completeTossBilling } from '@/lib/services/cherry/billing';
+import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import { requireCherryMember } from '@/lib/services/cherry/session';
 
 export const maxDuration = 120;
@@ -24,6 +25,14 @@ export async function GET(request: Request) {
     if (!member.ok) return finish(request, 'login');
     try {
         const outcome = await completeTossBilling({ userId: member.userId, authKey, customerKey });
+        if (outcome === 'paid') {
+            const deliver = () => deliverCherryPaymentDiscordNotifications({ limit: 10 }).then(() => undefined).catch(() => undefined);
+            try {
+                after(deliver);
+            } catch {
+                void deliver();
+            }
+        }
         return finish(request, outcome === 'paid' || outcome === 'no_order' ? 'done' : outcome === 'unknown' ? 'checking' : 'failed');
     } catch {
         return finish(request, 'checking');

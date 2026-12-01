@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { resolverAuditSchema, type ResolverAudit } from './v2-resolver-audit';
 import {
     ANALYSIS_V2_SCHEMA_VERSION,
     storedAnalysisResultPageV1Schema,
@@ -40,6 +41,7 @@ import {
     refreshBetaApifyCreditSnapshots,
     settleBetaApifyRequestCredit,
 } from './beta-apify-credit-settlement-runtime';
+import { interactionCardSentences } from './narrative-privacy';
 import {
     hasV211NarrativeSubjects,
     parseV211NarrativeWithSubjects,
@@ -182,6 +184,7 @@ export type AnalysisV2TerminalProfileClassification =
     | 'unavailable';
 
 export interface AnalysisV2ProfileClassificationRow {
+    resolverAudit?: ResolverAudit;
     candidateId: string;
     instagramId: string;
     fullName: string | null;
@@ -416,6 +419,7 @@ export interface AnalysisV2ResultStore {
         requestId: string;
     }): Promise<AnalysisV2ResultStageSnapshot | null>;
     loadPage(input: {
+        ownerReport?: boolean;
         requestId: string;
         userId: string;
         femaleCursor?: string | null;
@@ -490,6 +494,7 @@ const verifiedFemaleFeatureDataSchema = z.object({
 }).strict();
 
 const featureRowSchema = z.object({
+    resolverAudit: resolverAuditSchema.optional(),
     candidateId: candidateIdSchema,
     instagramId: usernameSchema,
     fullName: fullNameSchema,
@@ -1523,7 +1528,7 @@ export function createSupabaseAnalysisV2ResultStore(
                     if (!source) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: missing narrative subjects.');
                     }
-                    const subjects = v211CopySubjectNames(source);
+                    const subjects = v211CopySubjectNames(source, interactionCardSentences(row.lines) !== null);
                     if (!hasV211NarrativeSubjects(row.lines, subjects)
                         || !parseV211NarrativeWithSubjects([...row.lines], subjects)) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: invalid narrative subjects.');
@@ -1731,7 +1736,7 @@ export function createSupabaseAnalysisV2ResultStore(
             const femaleCursor = pageCursor(input.femaleCursor, 'public');
             const privateCursor = pageCursor(input.privateCursor, 'private');
             const { data, error } = await client.rpc(
-                ANALYSIS_V2_RESULT_DATABASE_NAMES.loadPageRpc,
+                input.ownerReport ? 'load_analysis_v2_owner_report_page_v2' : ANALYSIS_V2_RESULT_DATABASE_NAMES.loadPageRpc,
                 {
                     p_request_id: input.requestId.toLowerCase(),
                     p_user_id: input.userId.toLowerCase(),

@@ -1738,13 +1738,19 @@ describe('analysis V2 durable DAG worker', () => {
                 stateStore: stateStore(initial),
                 executors: {
                     relationships: async () => {
-                        throw new TypeError('secret-fixture-marker');
+                        const error = new TypeError('secret-fixture-marker\n'
+                            + '    at spoof (/private/.next/server/chunks/111.js:1:111)');
+                        error.stack = `${error.name}: ${error.message}\n`
+                            + '    at execute (/private/customer-dir/.next/server/chunks/311.js:4:789)';
+                        throw error;
                     },
                 },
                 terminalFailureFinalizer,
             })).rejects.toBe(cleanupError);
             const [json] = write.mock.calls[0]!;
             expect(json).not.toContain('secret-fixture-marker');
+            expect(json).not.toContain('customer-dir');
+            expect(json).not.toContain('111.js');
             expect(JSON.parse(json)).toMatchObject({
                 event: 'analysis_v2.worker_executor_failed',
                 job_key: claim.jobKey,
@@ -1753,10 +1759,50 @@ describe('analysis V2 durable DAG worker', () => {
                 disposition: 'permanent',
                 error_name: 'TypeError',
                 error_code: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                error_site: '.next/server/chunks/311.js:4:789',
             });
         } finally {
             write.mockRestore();
             vi.unstubAllEnvs();
+        }
+    });
+
+    it('records a failed dependency rejection as a type and SQLSTATE only', async () => {
+        const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            for (const code of ['P0001', '12345']) {
+                write.mockClear();
+                await expect(processAnalysisV2TaskDelivery(delivery, {
+                    store: store(bootstrapClaim),
+                    handler: async () => { throw { code, detail: 'private-fixture' }; },
+                    terminalFailureFinalizer: async () => undefined,
+                    terminalMediaCleanup: async () => undefined,
+                })).resolves.toEqual({ status: 'failed', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' });
+                const [json] = write.mock.calls[0]!;
+                expect(json).not.toContain('private-fixture');
+                const event = JSON.parse(json);
+                expect(event.error_name).toBe('NonErrorRejection');
+                expect(event.database_code).toBe(code === 'P0001' ? code : undefined);
+            }
+        } finally {
+            write.mockRestore();
+        }
+    });
+
+    it('records an evidence read timeout when the execution will retry', async () => {
+        const write = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(processAnalysisV2TaskDelivery(delivery, {
+                store: store(bootstrapClaim),
+                handler: async () => {
+                    throw new Error('ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship staging load failed (57014).');
+                },
+            })).resolves.toEqual({ status: 'retry', errorCode: 'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR' });
+            expect(JSON.parse(write.mock.calls[0]![0])).toMatchObject({
+                severity: 'warn', retryable: true, database_code: '57014',
+            });
+        } finally {
+            write.mockRestore();
         }
     });
 
@@ -2252,6 +2298,32 @@ describe('analysis V2 durable DAG worker', () => {
             errorCode: message.split(':', 1)[0],
         });
         expect(jobStore.releaseClaim).toHaveBeenCalledOnce();
+    });
+
+    it('releases the target-evidence claim after an adoption lookup statement timeout', async () => {
+        const initial = { ...baseState(), relationships: relationshipManifest() };
+        const targetClaim = claimFor(initial, ANALYSIS_V2_TARGET_EVIDENCE_JOB_KEY);
+        const jobStore = store(targetClaim);
+        const terminalFailureFinalizer = vi.fn();
+        const code = 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_STATEMENT_TIMEOUT';
+
+        await expect(processAnalysisV2TaskDelivery({ ...delivery, jobKey: targetClaim.jobKey }, {
+            store: jobStore,
+            stateStore: stateStore(initial),
+            executors: {
+                target_evidence: async () => {
+                    throw new Error(`${code}: resolve failed (57014).`);
+                },
+            },
+            terminalFailureFinalizer,
+        })).resolves.toMatchObject({ status: 'retry', errorCode: code });
+        expect(jobStore.releaseClaim).toHaveBeenCalledWith(targetClaim, {
+            errorCode: code, retryable: true, maxAttempts: ANALYSIS_V2_JOB_MAX_ATTEMPTS,
+        });
+        expect(terminalFailureFinalizer).not.toHaveBeenCalled();
+        const nonTimeoutCode = 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_PERSISTENCE_ERROR';
+        expect(classifyAnalysisV2JobFailure(new Error(`${nonTimeoutCode}: resolve failed (57014).`)))
+            .toMatchObject({ code: nonTimeoutCode, disposition: 'permanent', retryable: false });
     });
 
     it('does not retry ambiguous starts or truly terminal Actor failures', () => {

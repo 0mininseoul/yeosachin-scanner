@@ -218,6 +218,9 @@ async function readArchiveInput(
     return fail();
 }
 
+export const DEV_STANDARD_REVERSE_INPUT_COMMITMENT = 'reverse-input-commitment/v1';
+export type StandardQaFixtureOperation<T> = (coverage: ArchiveCoverage, reader: Pick<SealedArchive, 'readFragment'>) => T;
+
 function readonlySession(reader: ArchiveReader, target: string): DevStandardArchiveSession {
     return {
         mode: 'replay',
@@ -226,38 +229,62 @@ function readonlySession(reader: ArchiveReader, target: string): DevStandardArch
         ready: () => true,
         beginPreflightCapture: async () => fail(),
         load: (kind, identity) => readArchiveInput(reader, kind, identity),
-        find: async () => fail(),
+        async find(kind, identity) {
+            // Optional reads still authenticate seal membership and expiry; damaged
+            // members throw. Absence can only select the designated compatibility path.
+            const publicImage = kind === 'result-image-v1' && identity.length === 3 && identity[0] === 'female'
+                && typeof identity[1] === 'string' && typeof identity[2] === 'string' && POINTER_HASH.test(identity[2]);
+            const reverseProof = kind === 'reverse-coverage-v1' && identity.length === 2
+                && identity[0] === DEV_STANDARD_REVERSE_INPUT_COMMITMENT && identity[1] === target;
+            if (!publicImage && !reverseProof) return fail();
+            try {
+                return await reader.readFragment({ kind, inputKey: inputKey(identity) });
+            } catch (error) { return fail(error); }
+        },
         capture: async () => fail(),
         seal: async () => fail(),
     };
 }
 
-/** Open a sealed archive for a registered QA target. This grants no Dev analysis admission. */
+/** Verify the bound target, complete collection coverage, and exact sealed object membership. */
+export async function openVerifiedStandardQaArchive(target: string, store: ArchiveStore) {
+    try {
+        const reader = await store.openSealedArchive();
+        if (reader?.binding.target !== target) return fail();
+        const summary = await readArchiveInput(reader, COVERAGE_KIND, [target]);
+        if (!Array.isArray(summary) || summary.some(batch => !Number.isInteger(batch))) return fail();
+        const coverage = { profileBatches: summary as readonly number[] };
+        await verifyCoverage(reader, coverage, target);
+        await verifyMediaSelectionMembership(reader);
+        if (!(await store.verifySealedMembership())) return fail();
+        return { reader, coverage };
+    } catch (error) {
+        return fail(error);
+    }
+}
+
+/** Runs an isolated fixture reader. Calling this function grants no Dev analysis admission. */
+export async function withSealedStandardQaFixture<T>(
+    target: string, store: ArchiveStore, operation: StandardQaFixtureOperation<T>,
+): Promise<T> {
+    const { reader, coverage } = await openVerifiedStandardQaArchive(target, store);
+    return workerArchive.run(readonlySession(reader, target), () => operation(coverage, { readFragment: reader.readFragment }));
+}
+
 export async function withVerifiedDevStandardArchive<T>(
     target: string,
     operation: (coverage: ArchiveCoverage) => T,
     env: Record<string, string | undefined> = process.env,
 ): Promise<T> {
-    let reader: ArchiveReader;
-    let coverage: ArchiveCoverage;
+    let store: ArchiveStore;
     try {
-        const store = storeForEnvironment(env);
-        const opened = await store.openSealedArchive();
-        if (opened?.binding.target !== target) return fail();
-        reader = opened;
-        const summary = await readArchiveInput(reader, COVERAGE_KIND, [target]);
-        if (!Array.isArray(summary) || summary.some(batch => !Number.isInteger(batch))) return fail();
-        coverage = { profileBatches: summary };
-        await verifyCoverage(reader, coverage, target);
-        await verifyMediaSelectionMembership(opened);
-        if (!(await store.verifySealedMembership())) return fail();
+        store = storeForEnvironment(env);
     } catch (error) {
         return fail(error);
     }
-    return workerArchive.run(readonlySession(reader, target), () => operation(coverage));
+    return withSealedStandardQaFixture(target, store, operation);
 }
 
-/** Called within workers after the registered Dev and delivery authorization checks. */
 export async function withDevStandardArchiveApproval<T>(
     approval: DevLiveApproval,
     operation: () => T,

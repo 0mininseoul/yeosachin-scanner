@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { channel } from 'node:diagnostics_channel';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
 import { operationalLogger } from '@/lib/observability/server';
@@ -18,6 +19,9 @@ import {
 } from '@/lib/services/ai/stage-policy';
 import {
     analysisV2AiAttemptStore,
+    parseAnalysisV2AiOperationAttempts,
+    PaidStandardReservationUnconfirmedError,
+    PaidStandardReservationRolledBackError,
     type AnalysisV2AiAttemptRecord,
     type AnalysisV2AiAttemptReservation,
     type AnalysisV2AiAttemptStore,
@@ -32,6 +36,9 @@ import {
     AnalysisV2AiTerminalUnavailableError,
 } from './v2-ai-fallback-policy';
 import { z } from 'zod';
+import type { AnalysisV2AiPreparedResult } from './v2-ai-result-identity';
+
+const resolverContinuation = channel('yeosachin.standard.resolver-continuation');
 
 export { AnalysisV2AiResultRateLimitExhaustedError } from './v2-ai-fallback-policy';
 
@@ -53,6 +60,8 @@ export const ANALYSIS_V2_AI_RESULT_DATABASE_NAMES = Object.freeze({
     terminalizeNarrativeRepairRpc: 'terminalize_analysis_v2_repaired_narrative',
     checkpointGlobalHitRpc: 'checkpoint_analysis_v2_ai_global_cache_hit',
     loadRequestRpc: 'load_analysis_v2_ai_result_checkpoint',
+    loadPreparationRpc: 'load_analysis_v2_ai_preparation',
+    couponNarrativeRetryRpc: 'can_retry_settled_coupon_narrative',
     purgeRequestRpc: 'purge_analysis_v2_ai_result_checkpoints',
     maintainGlobalCacheRpc: 'maintain_analysis_v2_ai_global_result_cache',
 });
@@ -320,6 +329,20 @@ export interface AnalysisV2AiResultSupabaseClient {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult>;
 }
 
+interface AnalysisV2AiPreparationLookup {
+    requestId: string;
+    resultIdentity: AnalysisV2AiResultIdentity;
+}
+
+type AnalysisV2AiPreparation<T> =
+    | { checkpoint: AnalysisV2AiResultCheckpoint<T>; attempts: null }
+    | { checkpoint: null; attempts: AnalysisV2AiAttemptRecord[] };
+
+const rawPreparationSchema = z.union([
+    z.object({ checkpoint: z.record(z.string(), z.unknown()), attempts: z.null() }).strict(),
+    z.object({ checkpoint: z.null(), attempts: z.array(z.unknown()) }).strict(),
+]);
+
 export interface AnalysisV2AiResultStore {
     terminalizeSuccess<T>(
         input: AnalysisV2AiResultTerminalInput<T>,
@@ -345,6 +368,11 @@ export interface AnalysisV2AiResultStore {
         },
         resultSchema: z.ZodType<T>
     ): Promise<AnalysisV2AiResultCheckpoint<T> | null>;
+    loadPreparation?<T>(
+        input: AnalysisV2AiPreparationLookup,
+        resultSchema: z.ZodType<T>
+    ): Promise<AnalysisV2AiPreparation<T>>;
+    canRetrySettledCouponNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
     purgeRequestResults(requestId: string): Promise<number>;
     maintainGlobalCache(deleteLimit?: number): Promise<{
         acquired: boolean;
@@ -353,11 +381,7 @@ export interface AnalysisV2AiResultStore {
     }>;
 }
 
-export interface AnalysisV2AiPreparedResult<T> {
-    result: T | null;
-    source: 'request' | 'global_cache' | null;
-    startingAttempt: number;
-}
+export type { AnalysisV2AiPreparedResult } from './v2-ai-result-identity';
 
 export interface AnalysisV2AiAuditAdapter<T> {
     requestId: string;
@@ -377,6 +401,9 @@ export interface AnalysisV2AiAuditAdapter<T> {
         parsedResult?: unknown,
         repairedNarrative?: unknown
     ): Promise<void>;
+    /** Keep only the exact already-reserved resolver attempt alive during a local batch grace trial. */
+    holdActiveResolverAttempt?(includeStartedSetup?: boolean): boolean;
+    finishCurrentOrFirstResolverAttempt?(): void;
     /** Resolver-only durable cutoff fence. Implementations must not await provider completion. */
     cutoff?(): Promise<void>;
     resultSchema: z.ZodType<T>;
@@ -1000,6 +1027,57 @@ export function createAnalysisV2AiResultStore(
             }, resultSchema, 'request result lookup');
         },
 
+        async loadPreparation(input, resultSchema) {
+            const parsed = loadIdentitySchema.safeParse({
+                ...input,
+                resultIdentity: assertComputedIdentity(input.resultIdentity),
+            });
+            if (!parsed.success) {
+                throw new Error('ANALYSIS_V2_AI_RESULT_VALIDATION_ERROR: invalid preparation lookup.');
+            }
+            const { requestId, resultIdentity } = parsed.data;
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.loadPreparationRpc,
+                {
+                    p_request_id: requestId.toLowerCase(),
+                    p_operation_key: resultIdentity.operationKey,
+                }
+            );
+            if (error) throwRpcError(error, 'preparation lookup');
+            const response = rawPreparationSchema.safeParse(data);
+            if (!response.success) {
+                throw new Error('ANALYSIS_V2_AI_RESULT_PERSISTENCE_ERROR: invalid preparation response.');
+            }
+            if (response.data.checkpoint !== null) {
+                return {
+                    checkpoint: parseCheckpoint(
+                        response.data.checkpoint, parsed.data, resultSchema, 'preparation lookup'
+                    ),
+                    attempts: null,
+                };
+            }
+            return {
+                checkpoint: null,
+                attempts: parseAnalysisV2AiOperationAttempts(response.data.attempts, {
+                    requestId,
+                    operationKey: resultIdentity.operationKey,
+                }),
+            };
+        },
+
+        async canRetrySettledCouponNarrative(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.couponNarrativeRetryRpc,
+                {
+                    p_request_id: input.requestId.toLowerCase(),
+                    p_operation_key: input.resultIdentity.operationKey,
+                }
+            );
+            if (error?.code === 'PGRST202') return false;
+            if (error) throwRpcError(error, 'coupon narrative retry authorization');
+            return data === true;
+        },
+
         async purgeRequestResults(requestId) {
             const parsedRequestId = z.string().regex(UUID_PATTERN).safeParse(requestId);
             if (!parsedRequestId.success) {
@@ -1134,8 +1212,12 @@ export function createAnalysisV2AiAuditAdapter<T>(
     const attemptStartedAt = new Map<number, number>();
     let preparation: Promise<AnalysisV2AiPreparedResult<T>> | null = null;
     let attemptSetup: Promise<void> | null = null;
+    let setupPhase: 'acquire_lease' | 'reserve_attempt' = 'acquire_lease';
     let cutoffStarted: Promise<void> | null = null;
     let cutoffRequested = false;
+    let holdCurrentAttemptOnly = false;
+    let finishingFirstAttempt = false;
+    let startedAnyAttempt = false;
     let expectedAttempt: number | null = null;
     let terminal = false;
     const emittedTerminalAttempts = new Set<number>();
@@ -1217,10 +1299,14 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         startingAttempt: 1,
                     };
                 }
-                const checkpoint = await resultStore!.loadRequest({
-                    requestId: request.data.requestId,
-                    resultIdentity,
-                }, options.resultSchema);
+                const lookup = { requestId: request.data.requestId, resultIdentity };
+                // Custom stores can implement their own attempt lookup.
+                const combined = !options.attemptStore && resultStore!.loadPreparation
+                    ? await resultStore!.loadPreparation(lookup, options.resultSchema)
+                    : null;
+                const checkpoint = combined
+                    ? combined.checkpoint
+                    : await resultStore!.loadRequest(lookup, options.resultSchema);
                 if (checkpoint) {
                     terminal = true;
                     return {
@@ -1230,7 +1316,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     };
                 }
 
-                const attempts = await attemptStore.loadOperation({
+                const attempts = combined?.attempts ?? await attemptStore.loadOperation({
                     requestId: request.data.requestId,
                     operationKey: resultIdentity.operationKey,
                 });
@@ -1262,6 +1348,21 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     throw new AnalysisV2AiTerminalUnavailableError();
                 }
                 if (last?.status === 'reserved' || last?.status === 'ambiguous') {
+                    if (last.status === 'reserved'
+                        && attempts.length === 1
+                        && !options.schedulerRecoveryOnly
+                        && aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                        && resultIdentity.stage === 'highRiskNarrative'
+                        && request.data.jobKey === 'track:narratives:batch:0'
+                        && await resultStore!.canRetrySettledCouponNarrative?.(lookup) === true) {
+                        expectedAttempt = 2;
+                        return {
+                            result: null,
+                            source: null,
+                            startingAttempt: expectedAttempt,
+                            singleProviderCall: true as const,
+                        };
+                    }
                     throw new AnalysisV2AiResultRecoveryPendingError();
                 }
                 if (last?.status === 'cutoff' && resolverReplay) {
@@ -1323,6 +1424,26 @@ export function createAnalysisV2AiAuditAdapter<T>(
             return preparation;
         },
 
+        holdActiveResolverAttempt(includeStartedSetup = false) {
+            // A durable reserve may already have committed while its response is
+            // still in flight. Only the current delivery can finish that setup.
+            const holdingCurrent = reservations.size === 1 || (includeStartedSetup && attemptSetup !== null);
+            if (resultIdentity.stage !== 'genderResolution' || terminal || cutoffRequested || !holdingCurrent) {
+                return false;
+            }
+            if (includeStartedSetup && !holdCurrentAttemptOnly && reservations.size === 0 && resolverContinuation.hasSubscribers) {
+                resolverContinuation.publish({ phase: setupPhase });
+            }
+            holdCurrentAttemptOnly = true;
+            return true;
+        },
+
+        finishCurrentOrFirstResolverAttempt() {
+            if (resultIdentity.stage !== 'genderResolution') return;
+            if (startedAnyAttempt) holdCurrentAttemptOnly = true;
+            else finishingFirstAttempt = true;
+        },
+
         async onBeforeAttempt(telemetry) {
             assertAuditTelemetryIdentity(telemetry, {
                 requestId: request.data.requestId,
@@ -1330,6 +1451,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
             });
             if (
                 terminal
+                || holdCurrentAttemptOnly
                 || expectedAttempt === null
                 || telemetry.attempt !== expectedAttempt
                 || reservations.has(telemetry.attempt)
@@ -1338,6 +1460,9 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     'ANALYSIS_V2_AI_RESULT_VALIDATION_ERROR: unexpected attempt reservation.'
                 );
             }
+            startedAnyAttempt = true;
+            if (finishingFirstAttempt) holdCurrentAttemptOnly = true;
+            setupPhase = 'acquire_lease';
             const setup = (async () => {
                 const lease = await leaseStore.acquire({
                     requestId: request.data.requestId,
@@ -1351,6 +1476,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 });
                 let reservation: AnalysisV2AiAttemptReservation;
                 try {
+                    setupPhase = 'reserve_attempt';
                     reservation = await attemptStore.reserve({
                         requestId: request.data.requestId,
                         jobKey: request.data.jobKey,
@@ -1372,7 +1498,15 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         throw new AnalysisV2AiResultReplayBlockedError();
                     }
                 } catch (error) {
-                    await leaseStore.release(lease);
+                    if (error instanceof PaidStandardReservationUnconfirmedError) {
+                        // A committed attempt and its provider hold share one recovery path.
+                        throw new AnalysisV2AiResultRecoveryPendingError();
+                    }
+                    if (error instanceof PaidStandardReservationRolledBackError) {
+                        await leaseStore.release(lease, 'prestart_rejected');
+                    } else {
+                        await leaseStore.release(lease);
+                    }
                     throw error;
                 }
                 leases.set(telemetry.attempt, lease);

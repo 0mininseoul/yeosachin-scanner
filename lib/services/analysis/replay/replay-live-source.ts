@@ -2,11 +2,13 @@ import { ApifyClient } from 'apify-client';
 import { z } from 'zod';
 import {
     APIFY_PROFILE_ACTOR_ID,
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
     apifyProfileOmittedAccountError,
     attributedApifyProfileUsername,
     attributedProfileActorErrorUsername,
     parseApifyProfileDataset,
+    parseApifyOfficialFollowingDataset,
     parseApifyRelationshipDataset,
 } from '@/lib/services/instagram/providers/apify';
 import { APIFY_COMMENTS_ACTOR_ID, APIFY_LIKERS_ACTOR_ID, parseApifyCommentDataset, parseApifyLikerDataset } from '@/lib/services/instagram/providers/apify-interactions';
@@ -78,6 +80,11 @@ function assertActorForOperation(run: Run): void {
                 : isComments
                     ? [APIFY_COMMENTS_ACTOR_ID]
                     : [];
+    if (
+        isRelationship
+        && operationKind(run) === 'relationship-following'
+        && run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+    ) return;
     if (!allowed.includes(run.actorId)) throw new Error('ANALYSIS_V2_REPLAY_PROVIDER_IDENTITY_MISMATCH');
 }
 function profileUsernames(items: readonly unknown[]): string[] {
@@ -326,11 +333,25 @@ export async function loadReplaySourceFromExistingRuns(input: {
     if (!targetProfile) throw new Error('ANALYSIS_V2_REPLAY_TARGET_PROFILE_MISSING');
 
     const relationship: AnalysisV2ReplayBundle['evidence']['relationship'] = [];
+    const usesOfficialFollowing = [...datasets.keys()].some(run => (
+        operationKind(run) === 'relationship-following'
+        && run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+    ));
     for (const [run, items] of datasets) {
         const kind = operationKind(run);
         if (kind !== 'relationship-followers' && kind !== 'relationship-following') continue;
+        if (
+            kind === 'relationship-following'
+            && usesOfficialFollowing
+            && run.actorId !== APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+        ) continue;
         const side = kind === 'relationship-followers' ? 'followers' as const : 'following' as const;
-        const parsed = parseApifyRelationshipDataset(items.map(item => record.parse(item)), targetUsername, side, 1_200);
+        const parseRelationship = run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+            ? parseApifyOfficialFollowingDataset
+            : parseApifyRelationshipDataset;
+        const parsed = parseRelationship(
+            items.map(item => record.parse(item)), targetUsername, side, 1_200
+        );
         parsed.forEach((row, index) => relationship.push({ username: row.username.toLowerCase(), side: side === 'followers' ? 'follower' : 'following', isPrivate: row.isPrivate, isVerified: row.isVerified, fullName: row.fullName ?? null, ordinal: index + 1 }));
     }
     if (!relationship.some(row => row.side === 'follower') || !relationship.some(row => row.side === 'following')) throw new Error('ANALYSIS_V2_REPLAY_RELATIONSHIP_DATASET_MISSING');

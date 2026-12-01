@@ -401,6 +401,7 @@ describe('analysis V2 owner result route', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('cache-control')).toBe('private, no-store, max-age=0');
         expect(mocks.loadPage).toHaveBeenCalledWith({
+            ownerReport: true,
             requestId,
             userId,
             femaleCursor,
