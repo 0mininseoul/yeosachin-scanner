@@ -1,0 +1,49 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/m/cherry-app.css"><link rel="stylesheet" href="/m/mock.css">
+<style>
+  /* Bottom sheet opened by "새 맞팔 알림 받기" when signed out. Kakao only. */
+  .stage { position: relative; height: 844px; overflow: hidden; }
+  .behind { filter: saturate(0.9); }
+  .behind .card { margin-top: 22px; height: 300px; border-radius: 26px; background: var(--hero); }
+  .behind .card2 { margin-top: 20px; height: 420px; border-radius: 26px; background: #fff; border: 1px solid var(--line); }
+  .scrim { position: absolute; inset: 0; background: #1d101399; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 22px 30px; border-radius: 28px 28px 0 0; background: var(--paper); box-shadow: 0 -20px 50px -20px #000; }
+  .grab { width: 40px; height: 5px; margin: 0 auto 18px; border-radius: 999px; background: #e3d8cb; }
+  .who { display: flex; align-items: center; gap: 10px; }
+  .who img { width: 44px; height: 44px; border-radius: 50%; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--blush); }
+  .who span { font-size: 14px; font-weight: 800; }
+  .who small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .sheet h2 { margin-top: 18px; font-size: min(23px, calc((100vw - 44px) / 14.6)); font-weight: 800; line-height: 1.35; letter-spacing: -0.04em; white-space: nowrap; }
+  .sheet .lede { margin-top: 6px; color: var(--muted); font-size: min(12.5px, 3.25vw); line-height: 1.6; letter-spacing: -0.035em; white-space: nowrap; }
+  .sheet .ch-button { margin-top: 22px; min-height: 58px; gap: 8px; font-size: 16.5px; }
+  /* Reservation note folds behind one quiet line; the hint stays out of the way for everyone else. */
+  .resv-toggle { margin-top: 14px; text-align: center; }
+  .resv-toggle summary { display: inline-flex; align-items: center; gap: 4px; padding: 6px 4px; list-style: none; color: #6b5a4f; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+  .resv-toggle summary::-webkit-details-marker { display: none; }
+  .resv-toggle summary svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms; }
+  .resv-toggle[open] summary svg { transform: rotate(180deg); }
+  .resv-toggle p { margin: 4px auto 0; max-width: 300px; padding: 11px 14px; border-radius: 14px; background: var(--hero); color: #4a3830; font-size: 12.5px; line-height: 1.55; text-align: left; }
+  .resv-toggle p b { color: #8f1230; }
+  .m-sheet-open { margin: 0 20px 40px; padding: 4px 22px 22px; border-radius: 22px; background: var(--paper); box-shadow: 0 0 0 1px var(--line) inset; }
+  .fine { margin-top: 14px; text-align: center; color: #9a877b; font-size: 11.5px; }
+  .fine a { color: #6b5a4f; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+</style></head>
+<body><div class="ch-app"><div class="stage"><div class="ch-column behind">
+  <header class="ch-bar"><span class="ch-brand"><img src="/cherry/logo.png" alt="">체리</span><span class="ch-bar-link">로그인</span></header>
+  <span class="m-eyebrow">✓ 프로필 확인 완료</span>
+  <h1 class="ch-title" style="margin-top:12px">남친 계정을 찾았어요!</h1>
+  <div class="card"></div><div class="card2"></div>
+</div>
+<div class="scrim"></div>
+<section class="sheet" role="dialog" aria-labelledby="sheet-title">
+  <div class="grab"></div>
+  <div class="who"><img src="/cherry/assets/hero/maru-profile.jpg" alt=""><span>@maru.onair_<small>새 맞팔 알림 받기</small></span></div>
+  <h2 id="sheet-title">로그인하고 지금 바로 알림 받아보세요</h2>
+  <p class="lede">알림은 내 카톡으로만 와요. 이 계정에는 아무 알림도 가지 않아요.</p>
+  <button class="ch-button ch-button--kakao" type="button"><svg class="kakao-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6C6.92 3.6 2.8 6.85 2.8 10.86c0 2.6 1.73 4.88 4.33 6.16l-.88 3.23c-.08.29.25.52.5.35l3.86-2.56c.45.05.92.08 1.39.08 5.08 0 9.2-3.25 9.2-7.26S17.08 3.6 12 3.6Z"/></svg>카카오로 3초만에 시작하기</button>
+  <details class="resv-toggle"><summary>사전예약하셨나요?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><p>예약한 휴대폰 번호의 카카오 계정으로 로그인하면 <b>사전예약 혜택가</b>가 자동으로 적용돼요.</p></details>
+  <p class="fine">로그인 시 <a href="/terms">이용약관</a> 및 <a href="/privacy#namchin">개인정보처리방침</a>에 동의한 것으로 간주합니다.</p>
+</section></div>
+<p class="m-annot" style="margin:28px 0 12px">'사전예약하셨나요?'를 누르면</p>
+<div class="m-sheet-open"><details class="resv-toggle" open><summary>사전예약하셨나요?<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></summary><p>예약한 휴대폰 번호의 카카오 계정으로 로그인하면 <b>사전예약 혜택가</b>가 자동으로 적용돼요.</p></details></div>
+</div></body></html>

@@ -4,11 +4,12 @@ import {
 } from '@/lib/services/analysis/apify-account-credit-inventory';
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_CREDENTIAL_TOKEN_ENV, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
+import { createImageProxyPath } from '@/lib/services/media/image-proxy-token';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { collectCherryProfiles } from './checks';
 import { CherryDeferError } from './errors';
 import type { CherryProfile } from './instagram';
-import { assertNoDatabaseError } from './rpc';
+import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { isCherryTargetBlocked, loadCherrySettings } from './store';
 
 const LEASE_SECONDS = 150;
@@ -32,6 +33,58 @@ export interface CherryTargetCheck {
     attempts: number;
     user_id: string | null;
     expires_at: string;
+}
+
+/** Everything a browser may be told about an account lookup. */
+export interface CherryTargetView {
+    id: string;
+    status: 'pending' | 'done';
+    result: 'ok' | 'private' | 'not_found' | 'too_large' | 'too_small' | 'verified' | 'blocked' | 'unavailable' | null;
+    username: string;
+    fullName: string | null;
+    followersCount: number | null;
+    followingCount: number | null;
+    postsCount: number | null;
+    imagePath: string | null;
+}
+
+const IP_DAILY_LIMIT = 15;
+const TOTAL_DAILY_LIMIT = 1000;
+
+export async function requestTargetCheck(username: string, userId: string | null, ipHash: string): Promise<{ id: string; created: boolean } | 'limited'> {
+    const result = await cherryRpc<{ outcome: string; id?: string; created?: boolean }>('cherry_request_target_check', {
+        p_username: username, p_user: userId, p_ip_hash: ipHash, p_ip_daily_limit: IP_DAILY_LIMIT, p_total_daily_limit: TOTAL_DAILY_LIMIT,
+    });
+    return result.outcome === 'accepted' && result.id ? { id: result.id, created: result.created === true } : 'limited';
+}
+
+/** The row ID is an unguessable capability; a row already tied to a member is shown only to that member. */
+export async function loadTargetCheck(id: string, userId: string | null): Promise<CherryTargetCheck | null> {
+    const { data, error } = await supabaseAdmin.from('cherry_target_checks').select('*').eq('id', id).maybeSingle();
+    assertNoDatabaseError('target_check', error);
+    const row = data as CherryTargetCheck | null;
+    if (!row || Date.parse(row.expires_at) <= Date.now() || (row.user_id && row.user_id !== userId)) return null;
+    return row;
+}
+
+function proxiedImage(url: string | null): string | null {
+    if (!url) return null;
+    try {
+        return createImageProxyPath(url) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+export function targetView(row: CherryTargetCheck): CherryTargetView {
+    const done = row.status === 'done' || row.status === 'failed';
+    const visible = row.result_code === 'ok' || row.result_code === 'too_large';
+    return {
+        id: row.id, status: done ? 'done' : 'pending', result: row.status === 'failed' ? 'unavailable' : row.result_code, username: row.username,
+        fullName: visible ? row.full_name : null, followersCount: visible ? row.followers_count : null,
+        followingCount: visible ? row.following_count : null, postsCount: visible ? row.posts_count : null,
+        imagePath: visible ? proxiedImage(row.profile_pic_url) : null,
+    };
 }
 
 export function judgeTarget(profile: CherryProfile, limits: { maxRelationships: number }): CherryTargetResult {

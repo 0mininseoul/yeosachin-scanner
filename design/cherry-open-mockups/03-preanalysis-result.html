@@ -1,0 +1,127 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/m/cherry-app.css"><link rel="stylesheet" href="/m/mock.css">
+<style>
+  /* B-lite information order (subject → persona → numbered ledger → conclusion), drawn in Cherry's style. */
+  .found { margin-top: 18px; }
+  .found .ch-title { margin-top: 12px; }
+  .profile { margin-top: 22px; padding: 22px 20px 20px; border-radius: 26px; background: var(--hero); }
+  .profile-top { display: flex; align-items: center; gap: 16px; }
+  .profile .ch-face { width: 78px; height: 78px; flex: none; box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--blush); }
+  .profile h2 { font-size: 20px; font-weight: 800; letter-spacing: -0.03em; }
+  .profile .handle { color: var(--muted); font-size: 14px; }
+  .stats3 { margin-top: 18px; display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid #efd3cd; padding-top: 14px; text-align: center; }
+  .stats3 div + div { border-left: 1px solid #efd3cd; }
+  .stats3 dt { color: var(--muted); font-size: 12.5px; }
+  .stats3 dd { font-family: var(--digits); font-size: 27px; font-weight: 700; line-height: 1.2; }
+  .again { margin-top: 6px; }
+
+  .analysis { margin-top: 26px; padding: 22px 20px 8px; border-radius: 26px; background: #fff; border: 1px solid var(--line); box-shadow: 0 24px 40px -34px #54442b; }
+  .analysis-head { display: flex; align-items: center; justify-content: space-between; }
+  .analysis-head h2 { font-size: 18px; font-weight: 800; letter-spacing: -0.03em; }
+  .ai { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: #fde7e6; color: var(--cherry); font-size: 12px; font-weight: 800; }
+  .persona { margin-top: 14px; display: flex; gap: 12px; }
+  .persona .rail { width: 3px; flex: none; border-radius: 3px; background: var(--cherry); }
+  .persona h3 { font-size: 17px; font-weight: 800; line-height: 1.45; letter-spacing: -0.03em; }
+  .ledger { margin-top: 18px; border-top: 1px solid var(--line); }
+  .ledger li { padding: 15px 0 14px; border-bottom: 1px solid var(--line); }
+  .ledger li:last-child { border-bottom: 0; }
+  .ledger .row { display: flex; align-items: baseline; gap: 10px; }
+  .ledger .n { font-family: var(--digits); font-size: 13px; color: #b9a598; }
+  .ledger .cat { font-size: 12.5px; font-weight: 800; color: var(--cherry); letter-spacing: 0.02em; }
+  .ledger p { margin-top: 6px; padding-left: 26px; font-size: 14.5px; line-height: 1.65; }
+  .ledger b { font-weight: 800; }
+  .ledger .lock { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px; margin-left: 26px; padding: 7px 11px; border-radius: 12px; background: var(--hero); color: #8f1230; font-size: 12.5px; font-weight: 800; }
+  .ai-note { margin-top: 12px; font-size: 12px; color: #9a877b; }
+
+  /* Private-account variant */
+  .private { margin-top: 14px; padding: 22px 20px; border-radius: 26px; background: var(--night); color: var(--night-text); }
+  .private-top { display: flex; align-items: center; gap: 14px; }
+  .private .ch-face { width: 60px; height: 60px; flex: none; background: #3a1820; color: var(--night-accent); font-size: 22px; }
+  .private h2 { font-size: 17px; font-weight: 800; }
+  .badge-lock { display: inline-flex; align-items: center; gap: 4px; margin-top: 5px; padding: 3px 9px; border-radius: 999px; background: #fff; color: var(--cherry); font-size: 11.5px; font-weight: 800; }
+  .private h3 { margin-top: 0; font-size: 19px; font-weight: 800; letter-spacing: -0.03em; }
+  .private p { margin-top: 6px; color: var(--night-muted); font-size: 14.5px; line-height: 1.6; }
+  .private .ch-button { margin-top: 18px; }
+  .private small { display: block; margin-top: 10px; color: var(--night-muted); font-size: 12px; text-align: center; }
+  .resv { margin-top: 18px; padding-top: 16px; border-top: 1px solid #ffffff1a; }
+  .resv-q { display: flex; justify-content: space-between; align-items: center; margin: 0 !important; color: var(--night-text) !important; font-size: 14.5px !important; font-weight: 800; }
+  .resv-q span { color: var(--night-muted); }
+  .resv-a { margin-top: 10px; padding: 14px 15px; border-radius: 16px; background: #ffffff0d; box-shadow: 0 0 0 1px #ff9dab33 inset; }
+  .resv-a b { display: block; font-size: 14.5px; line-height: 1.5; }
+  .resv-a em { font-style: normal; color: var(--night-accent); }
+  .resv-a p { margin-top: 6px !important; font-size: 13px !important; }
+  .safe-note { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 10px; color: #5f7a52; font-size: 13px; font-weight: 700; }
+  .safe-note svg { width: 16px; height: 16px; fill: #e4f0dc; stroke: #5f7a52; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .ch-button--cta { min-height: 60px; font-size: 18.5px; letter-spacing: -0.02em; }
+</style></head>
+<body><div class="ch-app"><div class="ch-column">
+  <div class="main">
+    <header class="ch-bar"><span class="ch-brand"><img src="/cherry/logo.png" alt="">체리</span><span class="ch-bar-link">로그인</span></header>
+    <section class="found">
+      <span class="m-eyebrow">✓ 프로필 확인 완료</span>
+      <h1 class="ch-title">남친 계정을 찾았어요!</h1>
+    </section>
+
+    <div class="profile">
+      <div class="profile-top">
+        <span class="ch-face"><img src="/cherry/assets/hero/maru-profile.jpg" alt=""></span>
+        <div><h2>마루</h2><p class="handle">@maru.onair_</p></div>
+      </div>
+      <dl class="stats3">
+        <div><dt>팔로워</dt><dd>412</dd></div>
+        <div><dt>팔로잉</dt><dd>388</dd></div>
+        <div><dt>게시물</dt><dd>57</dd></div>
+      </dl>
+    </div>
+    <button class="ch-text-button again" type="button">이 계정이 아니에요</button>
+
+    <section class="analysis">
+      <div class="analysis-head"><h2>계정 분석</h2><span class="ai">✦ AI 분석</span></div>
+      <div class="persona"><span class="rail"></span><h3>요즘도 인스타를 자주 쓰고,<br>팔로잉이 꾸준히 늘어나는 계정이에요</h3></div>
+      <ol class="ledger">
+        <li><div class="row"><span class="n">01</span><span class="cat">최근 활동</span></div>
+          <p>마지막 게시물이 <b>3일 전</b>이에요. 최근 한 달 동안 게시물 4개를 올린 <b>활동 중인 계정</b>이에요.</p></li>
+        <li><div class="row"><span class="n">02</span><span class="cat">팔로잉·팔로워 비율</span></div>
+          <p>팔로잉이 팔로워의 <b>94%</b>예요. 받은 팔로우만큼 <b>먼저 팔로우하는 편</b>이라, 새 맞팔이 생기기 쉬운 계정이에요.</p></li>
+        <li><div class="row"><span class="n">03</span><span class="cat">알림으로 알 수 있는 것</span></div>
+          <p>지금 맞팔 목록을 저장해 두고, <b>새로 맞팔한 사람이 누군지</b> 매일 확인해서 카톡으로 알려드려요.</p>
+          <span class="lock"><svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 10 0V10"/><rect x="4.5" y="10" width="15" height="11" rx="3"/></svg>맞팔 계정 목록은 구독 후 리포트로 보여드려요</span></li>
+      </ol>
+      <p class="ai-note">공개 프로필을 바탕으로 AI가 정리했어요. 사실과 다를 수 있어요.</p>
+    </section>
+
+    <div class="m-sticky">
+      <button class="ch-button ch-button--cta" type="button">새 맞팔 알림 받기</button>
+      <p class="safe-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.2 2.9 7.9 7 9.5 4.1-1.6 7-5.3 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg>이 계정에는 아무 알림도 가지 않아요</p>
+    </div>
+  </div>
+
+  <p class="m-annot">변형 — 비공개 계정일 때 (12/1에는 프로필만 보여주고 알림 신청을 받아요)</p>
+  <section class="found">
+    <span class="m-eyebrow">✓ 프로필 확인 완료</span>
+    <h1 class="ch-title">비공개 계정이에요</h1>
+  </section>
+  <div class="profile">
+    <div class="profile-top">
+      <span class="ch-face"><img src="/cherry/assets/hero/maru-profile.jpg" alt=""></span>
+      <div><h2>마루</h2><p class="handle">@maru.onair_</p><span class="badge-lock">🔒 비공개</span></div>
+    </div>
+    <dl class="stats3">
+      <div><dt>팔로워</dt><dd>286</dd></div>
+      <div><dt>팔로잉</dt><dd>301</dd></div>
+      <div><dt>게시물</dt><dd>42</dd></div>
+    </dl>
+  </div>
+  <section class="private">
+    <h3>비공개 계정은 곧 지원될 예정이에요</h3>
+    <p>지금은 공개 계정만 새 맞팔 알림을 받을 수 있어요. 카카오로 로그인해 두면, 비공개 계정 알림이 준비됐을 때 카카오톡으로 가장 먼저 알려드릴게요.</p>
+    <button class="ch-button ch-button--kakao" type="button"><svg class="kakao-mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6C6.92 3.6 2.8 6.85 2.8 10.86c0 2.6 1.73 4.88 4.33 6.16l-.88 3.23c-.08.29.25.52.5.35l3.86-2.56c.45.05.92.08 1.39.08 5.08 0 9.2-3.25 9.2-7.26S17.08 3.6 12 3.6Z"/></svg>카카오 로그인하고 알림 받기</button>
+    <div class="resv">
+      <p class="resv-q">혹시 사전예약자이신가요? <span>⌃</span></p>
+      <div class="resv-a">
+        <b>사전예약 혜택은 <em>2027년 11월 30일까지</em> 그대로 남아 있어요.</b>
+        <p>지금 등록하지 않아도 괜찮아요. 사전예약한 번호의 카카오 계정으로 로그인하면 자동으로 확인돼요.</p>
+      </div>
+    </div>
+  </section>
+</div></div></body></html>
