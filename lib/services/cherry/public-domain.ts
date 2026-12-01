@@ -16,6 +16,9 @@ export function cherryRequestHostname(request: NextRequest): string {
 const PUBLIC_ASSET = /^\/cherry\/(?:(?:assets|3d)\/(?:[\w.-]+\/)*[\w.-]+|landing\.(?:css|js)|intro\.js|analytics\.js|campaign\.mjs|reservation-source\.mjs|attribution\.mjs|logo\.png)$/;
 const MAIN_PAGE = /^\/(?:privacy|cherry\/(?:start|home|login|refund|reports\/[^/]+))$/;
 const RESERVATIONS = '/api/cherry/reservations';
+const TARGET_REPORTS = '/api/cherry/target-reports';
+export const CHERRY_REPORT_PUBLIC_PATH = '/report';
+export const CHERRY_REPORT_PAGE_PATH = '/cherry/report';
 
 export function cherryDomainResponse(request: NextRequest): NextResponse | undefined {
     const { pathname, search } = request.nextUrl;
@@ -53,6 +56,11 @@ export function cherryDomainResponse(request: NextRequest): NextResponse | undef
         return NextResponse.next();
     }
     if (pathname === RESERVATIONS && (reads || request.method === 'POST')) return NextResponse.next();
+    // The report screen for the monitored account: no sign-in, served at the short public address.
+    if (reads && pathname === CHERRY_REPORT_PUBLIC_PATH) {
+        return NextResponse.rewrite(new URL(CHERRY_REPORT_PAGE_PATH, request.url), { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+    if (pathname === TARGET_REPORTS && request.method === 'POST') return NextResponse.next();
     if (reads && PUBLIC_ASSET.test(pathname)) return NextResponse.next();
     if ((reads && pathname === '/_vercel/insights/script.js')
         || (request.method === 'POST' && /^\/_vercel\/insights\/(?:view|event)$/.test(pathname))) return NextResponse.next();
