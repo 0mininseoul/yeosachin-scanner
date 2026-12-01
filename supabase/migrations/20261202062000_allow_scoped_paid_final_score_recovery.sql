@@ -99,6 +99,14 @@ BEGIN
             WHERE r.id = p_request_id AND a.rearm_generation = 1 AND a.source_failure_code = 'JOB_ATTEMPTS_EXHAUSTED'
               AND public.paid_coupon_final_score_recovery(a.order_id,a.source_request_id))
            THEN '{"paidCouponScoreRecovery":true}'::JSONB ELSE '{}'::JSONB END;$b$),
+    ('public.paid_coupon_profile_replay_allow_new(uuid,text,text,text,text,text,text,numeric)',
+     $a$       AND public.paid_coupon_profile_replay_source(p_source_request_id) IS NULL$a$,
+     $b$       AND public.paid_coupon_profile_replay_source(p_source_request_id) IS NULL
+       AND NOT EXISTS (
+           SELECT 1 FROM public.paid_coupon_pilot_recovery_holds h
+           WHERE h.final_score_source_request_id = p_source_request_id
+             AND public.paid_coupon_final_score_recovery(h.order_id,p_source_request_id)
+       )$b$),
     ('public.reserve_analysis_v2_provider_run(uuid,text,uuid,text,text,text,text,text,numeric,uuid)',
      $a$WHERE ancestor.order_id = paid_order.id$a$,
      $b$WHERE ancestor.order_id = paid_order.id
