@@ -1,3 +1,4 @@
+import type { OverviewProduct } from '../analytics-product-visits';
 import { z } from 'zod';
 import {
     EMPTY_VISITOR_METRICS,
@@ -66,23 +67,9 @@ export type ConsoleOverview = Readonly<{
 function attachVisitors(
     buckets: OverviewRpcPayload['daily'],
     visitors: AmplitudeVisitorMetrics['daily'],
-    weekly: boolean,
 ): ConsoleOverviewBucket[] {
-    if (!visitors) return buckets.map(bucket => ({ ...bucket, visitors: null }));
-    if (!weekly) {
-        const byDay = new Map(visitors.map(point => [point.start, point.visitors]));
-        return buckets.map(bucket => ({ ...bucket, visitors: byDay.get(bucket.start) ?? null }));
-    }
-    // Amplitude decides its own week boundaries; match each DB week (Monday
-    // start) to the Amplitude week that begins within it, else leave unknown.
-    return buckets.map(bucket => {
-        const start = Date.parse(`${bucket.start}T00:00:00Z`);
-        const match = visitors.find(point => {
-            const pointStart = Date.parse(`${point.start}T00:00:00Z`);
-            return pointStart >= start - 86_400_000 && pointStart < start + 6 * 86_400_000;
-        });
-        return { ...bucket, visitors: match?.visitors ?? null };
-    });
+    const byDay = new Map(visitors?.map(point => [point.start, point.visitors]));
+    return buckets.map(bucket => ({ ...bucket, visitors: byDay.get(bucket.start) ?? null }));
 }
 
 /** Pure assembly so the arithmetic is testable without network or DB. */
@@ -92,8 +79,8 @@ export function assembleConsoleOverview(input: {
     now: Date;
     conversionSince: Date;
 }): ConsoleOverview {
-    const daily = attachVisitors(input.rpc.daily, input.visitors.daily, false);
-    const weekly = attachVisitors(input.rpc.weekly, input.visitors.weekly, true);
+    const daily = attachVisitors(input.rpc.daily, input.visitors.daily);
+    const weekly = attachVisitors(input.rpc.weekly, input.visitors.weekly);
     const visitors = input.visitors.visitorsSinceConversion;
     const payers = input.rpc.payersSinceConversion;
     return {
@@ -115,17 +102,18 @@ export function assembleConsoleOverview(input: {
 
 export async function loadConsoleOverview(input: {
     client: RpcClient;
+    product?: OverviewProduct;
     now?: Date;
     env?: Record<string, string | undefined>;
 }): Promise<ConsoleOverview> {
     const now = input.now ?? new Date();
     const since = conversionSince(input.env);
     const [rpcResult, visitors] = await Promise.all([
-        input.client.rpc('load_admin_console_overview', {
+        input.client.rpc(input.product === 'cherry' ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
             p_now: now.toISOString(),
             p_conversion_since: since.toISOString(),
         }),
-        loadAmplitudeVisitorMetrics({ now, conversionSince: since, env: input.env })
+        loadAmplitudeVisitorMetrics({ product: input.product, now, conversionSince: since, env: input.env })
             .catch(() => EMPTY_VISITOR_METRICS),
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');

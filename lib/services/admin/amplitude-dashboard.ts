@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PRODUCT_VISITOR_EVENTS, type OverviewProduct } from '../analytics-product-visits';
 
 /**
  * Server-side reader for Amplitude's Dashboard REST API (visitor counts only).
@@ -10,9 +11,6 @@ import { z } from 'zod';
 const DEFAULT_BASE_URL = 'https://amplitude.com';
 const REQUEST_TIMEOUT_MS = 5_000;
 const CACHE_TTL_MS = 60_000;
-/** Amplitude's built-in event that matches any active user. */
-const ACTIVE_EVENT = JSON.stringify({ event_type: '_active' });
-
 export type AmplitudeCredentials = Readonly<{ apiKey: string; secretKey: string; baseUrl: string }>;
 
 export type VisitorSeriesPoint = Readonly<{ start: string; visitors: number }>;
@@ -49,14 +47,6 @@ const segmentationSchema = z.object({
     }),
 });
 
-const realtimeSchema = z.object({
-    data: z.object({
-        xValues: z.array(z.string()),
-        series: z.array(z.array(count.nullable())),
-        seriesLabels: z.array(z.string()).optional(),
-    }),
-});
-
 /** Pairs Amplitude's xValues with the first series (no group-by is requested). */
 export function parseSegmentationSeries(body: unknown): VisitorSeriesPoint[] | null {
     const parsed = segmentationSchema.safeParse(body);
@@ -76,18 +66,14 @@ export function parseSegmentationTotal(body: unknown): number | null {
     return value === undefined ? null : Math.round(value);
 }
 
-/** Latest reported 5-minute bucket of today's real-time series. */
-export function parseRealtimeActiveUsers(body: unknown): number | null {
-    const parsed = realtimeSchema.safeParse(body);
+/** Latest completed KST five-minute bucket. Segmentation also returns future buckets as zero. */
+export function parseRealtimeActiveUsers(body: unknown, now: Date): number | null {
+    const parsed = segmentationSchema.safeParse(body);
     if (!parsed.success) return null;
-    const labels = parsed.data.data.seriesLabels;
-    const todayIndex = labels ? Math.max(0, labels.findIndex(label => /today/i.test(label))) : 0;
-    const today = parsed.data.data.series[todayIndex] ?? [];
-    for (let index = today.length - 1; index >= 0; index -= 1) {
-        const value = today[index];
-        if (typeof value === 'number') return Math.round(value);
-    }
-    return null;
+    const interval = 5 * 60_000;
+    const start = Math.floor(now.getTime() / interval) * interval - interval;
+    const index = parsed.data.data.xValues.findIndex(label => Date.parse(label + '+09:00') === start);
+    return parsed.data.data.series[0]?.[index] ?? null;
 }
 
 /** YYYYMMDD in the given IANA time zone. */
@@ -122,42 +108,64 @@ async function getJson(
     }
 }
 
-let cache: { key: string; expiresAt: number; value: AmplitudeVisitorMetrics } | null = null;
+const cache = new Map<OverviewProduct, { key: string; expiresAt: number; value: Promise<AmplitudeVisitorMetrics> }>();
 
 export async function loadAmplitudeVisitorMetrics(input: {
     now: Date;
     conversionSince: Date;
+    product?: OverviewProduct;
     env?: Record<string, string | undefined>;
     fetchImpl?: FetchLike;
 }): Promise<AmplitudeVisitorMetrics> {
     const credentials = amplitudeCredentials(input.env);
     if (!credentials) return EMPTY_VISITOR_METRICS;
-    const fetchImpl = input.fetchImpl ?? fetch;
+    const product = input.product ?? 'analyzer';
     const end = amplitudeDate(input.now);
-    const dailyStart = amplitudeDate(new Date(input.now.getTime() - 13 * 86_400_000));
-    const weeklyStart = amplitudeDate(new Date(input.now.getTime() - 55 * 86_400_000));
     const conversionStart = amplitudeDate(input.conversionSince);
-    const cacheKey = `${end}:${conversionStart}:${credentials.baseUrl}`;
-    if (!input.fetchImpl && cache && cache.key === cacheKey && cache.expiresAt > Date.now()) {
-        return cache.value;
+    const cacheKey = `${end}:${conversionStart}:${credentials.baseUrl}:${credentials.apiKey}`;
+    const cached = cache.get(product);
+    if (!input.fetchImpl && cached?.key === cacheKey && cached.expiresAt > Date.now()) return cached.value;
+
+    const dayMs = 86_400_000;
+    const daysAgo = (days: number) => amplitudeDate(new Date(input.now.getTime() - days * dayMs));
+    const event = JSON.stringify({
+        event_type: '_all',
+        filters: [{ subprop_type: 'event', subprop_key: 'event_type_value', subprop_op: 'is',
+            subprop_value: PRODUCT_VISITOR_EVENTS[product] }],
+    });
+    const query = (start: string, finish: string, interval = '1') => getJson(credentials,
+        '/api/2/events/segmentation', { e: event, m: 'uniques', i: interval, start, end: finish }, input.fetchImpl ?? fetch);
+
+    async function load(): Promise<AmplitudeVisitorMetrics> {
+        const realtimeDate = amplitudeDate(new Date(input.now.getTime() - 5 * 60_000));
+        const [realtime, daily, sinceConversion] = await Promise.all([
+            query(realtimeDate, end, '-300000'), query(daysAgo(13), end), query(conversionStart, end),
+        ]);
+        // Amplitude projects can start weeks on Sunday. Request collapsed uniques
+        // over the actual Monday–Sunday windows instead of shifting Sunday counts.
+        const kstDay = new Date(input.now.getTime() + 9 * 3_600_000).getUTCDay();
+        const daysSinceMonday = (kstDay + 6) % 7;
+        const weekly: VisitorSeriesPoint[] = [];
+        for (let pair = 0; pair < 8; pair += 2) {
+            const points = await Promise.all([pair, pair + 1].map(async week => {
+                const offset = daysSinceMonday + (7 - week) * 7;
+                const start = daysAgo(offset);
+                const result = await query(start, daysAgo(Math.max(0, offset - 6)));
+                const visitors = parseSegmentationTotal(result);
+                return visitors === null ? [] : [{ start: start.replace(/^(....)(..)(..)$/, '$1-$2-$3'), visitors }];
+            }));
+            weekly.push(...points.flat());
+        }
+        const value = {
+            activeNow: parseRealtimeActiveUsers(realtime, input.now),
+            daily: parseSegmentationSeries(daily),
+            weekly: weekly.length ? weekly : null,
+            visitorsSinceConversion: parseSegmentationTotal(sinceConversion),
+        };
+        return Object.values(value).every(metric => metric === null) ? EMPTY_VISITOR_METRICS : value;
     }
 
-    // Four requests stay under Amplitude's 5-concurrent-request limit.
-    const [realtime, daily, weekly, sinceConversion] = await Promise.all([
-        getJson(credentials, '/api/2/realtime', { i: '5' }, fetchImpl),
-        getJson(credentials, '/api/2/events/segmentation',
-            { e: ACTIVE_EVENT, m: 'uniques', i: '1', start: dailyStart, end }, fetchImpl),
-        getJson(credentials, '/api/2/events/segmentation',
-            { e: ACTIVE_EVENT, m: 'uniques', i: '7', start: weeklyStart, end }, fetchImpl),
-        getJson(credentials, '/api/2/events/segmentation',
-            { e: ACTIVE_EVENT, m: 'uniques', i: '1', start: conversionStart, end }, fetchImpl),
-    ]);
-    const value: AmplitudeVisitorMetrics = {
-        activeNow: parseRealtimeActiveUsers(realtime),
-        daily: parseSegmentationSeries(daily),
-        weekly: parseSegmentationSeries(weekly),
-        visitorsSinceConversion: parseSegmentationTotal(sinceConversion),
-    };
-    if (!input.fetchImpl) cache = { key: cacheKey, expiresAt: Date.now() + CACHE_TTL_MS, value };
+    const value = load();
+    if (!input.fetchImpl) cache.set(product, { key: cacheKey, expiresAt: Date.now() + CACHE_TTL_MS, value });
     return value;
 }

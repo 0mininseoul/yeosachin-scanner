@@ -1,3 +1,4 @@
+import { productForPage, PRODUCT_VISITOR_EVENTS } from '@/lib/services/analytics-product-visits';
 import { describe, expect, it } from 'vitest';
 import {
     attributionLabelFromCookieHeader,
@@ -56,11 +57,48 @@ describe('amplitude dashboard parsing', () => {
         expect(parseSegmentationSeries({ data: { xValues: ['2026-11-19'], series: [[1, 2]] } })).toBeNull();
     });
 
-    it('takes the latest reported bucket of today', () => {
+    it('uses the last complete KST interval across midnight, ignoring future zeros', () => {
+        const now = new Date('2026-12-02T00:03:00+09:00');
         expect(parseRealtimeActiveUsers({
-            data: { xValues: ['14:00', '14:05', '14:10'], seriesLabels: ['Today', 'Yesterday'], series: [[20, 23, null], [9, 9, 9]] },
-        })).toBe(23);
-        expect(parseRealtimeActiveUsers({ nope: true })).toBeNull();
+            data: { xValues: ['2026-12-01T23:55:00', '2026-12-02T00:00:00'], series: [[23, 0]] },
+        }, now)).toBe(23);
+        expect(parseRealtimeActiveUsers({ nope: true }, now)).toBeNull();
+    });
+
+    it.each(['analyzer', 'cherry'] as const)('scopes every %s query to one union of product events', async product => {
+        const urls: URL[] = [];
+        const metrics = await loadAmplitudeVisitorMetrics({
+            now: new Date('2026-12-02T06:20:00+09:00'), product,
+            conversionSince: new Date('2026-11-19T00:00:00+09:00'),
+            env: { AMPLITUDE_API_KEY: 'public', AMPLITUDE_SECRET_KEY: 'test-only' },
+            fetchImpl: async input => {
+                urls.push(new URL(input));
+                return Response.json({ data: { xValues: ['2026-12-02'], series: [[3]], seriesCollapsed: [[{ value: 7 }]] } });
+            },
+        });
+        expect(metrics.visitorsSinceConversion).toBe(7);
+        expect(metrics.weekly?.at(-1)).toEqual({ start: '2026-11-30', visitors: 7 });
+        for (const url of urls) {
+            expect(url.pathname).toBe('/api/2/events/segmentation');
+            expect(JSON.parse(url.searchParams.get('e')!).filters).toEqual([{
+                subprop_type: 'event', subprop_key: 'event_type_value', subprop_op: 'is', subprop_value: PRODUCT_VISITOR_EVENTS[product],
+            }]);
+        }
+        expect(PRODUCT_VISITOR_EVENTS.analyzer.filter(event => (PRODUCT_VISITOR_EVENTS.cherry as readonly string[]).includes(event))).toEqual([]);
+    });
+
+    it.each([
+        ['cherry.yeosachin.com', '/', null, 'cherry'],
+        ['yeosachin.com', '/cherry', null, 'cherry'],
+        ['yeosachin.com', '/cherry/reports/example', null, 'cherry'],
+        ['yeosachin.com', '/login', '/cherry/home', 'cherry'],
+        ['yeosachin.com', '/result/example', null, 'analyzer'],
+        ['yeosachin.com', '/', null, 'analyzer'],
+        ['yeosachin.com', '/admin0min', null, null],
+        ['yeosachin.com', '/cherrypick', null, null],
+        ['example.test', '/', null, null],
+    ])('classifies %s%s locally', (host, path, destination, expected) => {
+        expect(productForPage(host!, path!, destination)).toBe(expected);
     });
 
     it('returns empty metrics without credentials', async () => {
@@ -97,7 +135,7 @@ describe('console overview assembly', () => {
             visitors: {
                 activeNow: 23,
                 daily: [{ start: '2026-11-19', visitors: 296 }],
-                weekly: [{ start: '2026-11-15', visitors: 1904 }],
+                weekly: [{ start: '2026-11-16', visitors: 1904 }],
                 visitorsSinceConversion: 296,
             },
             now: new Date('2026-11-19T05:00:00Z'),
@@ -107,7 +145,6 @@ describe('console overview assembly', () => {
         expect(overview.today.start).toBe('2026-11-19');
         expect(overview.today.visitors).toBe(296);
         expect(overview.daily[0]!.visitors).toBeNull();
-        // Amplitude's Sunday-start week maps onto the DB's Monday-start week.
         expect(overview.weekly[7]!.visitors).toBe(1904);
         expect(overview.visitorSource).toBe('amplitude');
     });

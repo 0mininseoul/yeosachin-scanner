@@ -1,0 +1,101 @@
+import { CHERRY_PUBLIC_HOST } from '@/lib/constants/cherry-public-url';
+import { isCherryPath } from './cherry/paths';
+
+export type OverviewProduct = 'analyzer' | 'cherry';
+
+export const PRODUCT_PAGE_EVENTS = {
+    analyzer: 'analyzer_page_viewed',
+    cherry: 'cherry_page_viewed',
+} as const;
+
+// The standalone Cherry landing sends cherry_viewed itself on both domains.
+// On Next pages, classify locally so URLs, report tokens and queries never leave the browser.
+export function productForPage(host: string, path: string, loginDestination: string | null): OverviewProduct | null {
+    if (host === CHERRY_PUBLIC_HOST) return 'cherry';
+    if (host !== 'yeosachin.com' && host !== 'www.yeosachin.com') return null;
+    if (isCherryPath(path)) return 'cherry';
+    if (path === '/login' && loginDestination) {
+        if (isCherryPath(loginDestination)) return 'cherry';
+        if (loginDestination.startsWith('/admin')) return null;
+    }
+    return /^\/(?:$|(?:analyze|earlybird|mypage|login|betatest|terms|privacy)\/?$|guide\/wijang-yeosachin\/?$|(?:progress|result|share)\/[^/]+\/?$)/.test(path) ? 'analyzer' : null;
+}
+
+export const EVENTS = {
+    LANDING_VIEWED: 'landing_viewed',
+    TARGET_SUBMITTED: 'target_submitted',
+    AUTH_STARTED: 'auth_started',
+    AUTH_COMPLETED: 'auth_completed',
+    LOGIN_PROMPTED: 'login_prompted',
+    PREFLIGHT_STARTED: 'preflight_started',
+    PREFLIGHT_SUCCEEDED: 'preflight_succeeded',
+    PREFLIGHT_BLOCKED: 'preflight_blocked',
+    PREFLIGHT_FAILED: 'preflight_failed',
+    EXCLUSION_DECIDED: 'exclusion_decided',
+    PLAN_VIEWED: 'plan_viewed',
+    PLAN_SELECTED: 'plan_selected',
+    CHECKOUT_STARTED: 'checkout_started',
+    CHECKOUT_REDIRECTED: 'checkout_redirected',
+    PAYMENT_CONFIRMED_VIEWED: 'payment_confirmed_viewed',
+    EARLYBIRD_STATUS_VIEWED: 'earlybird_status_viewed',
+    ANALYSIS_STARTED: 'analysis_started',
+    ANALYSIS_DURATION_ESTIMATE_SHOWN: 'analysis_duration_estimate_shown',
+    ANALYSIS_COMPLETED: 'analysis_completed',
+    ANALYSIS_FAILED: 'analysis_failed',
+    RESULT_VIEWED: 'result_viewed',
+    RESULT_SHARED: 'result_shared',
+    RESULT_FEEDBACK_SUBMITTED: 'result_feedback_submitted',
+} as const;
+
+export const CHERRY_EVENTS = Object.freeze({
+    VIEWED: 'cherry_viewed',
+    CTA_CLICKED: 'cherry_cta_clicked',
+    RESERVATION_SUBMITTED: 'cherry_reservation_submitted',
+    RESERVATION_COMPLETED: 'cherry_reservation_completed',
+} as const);
+
+/**
+ * The precheckout surface has its own immutable vocabulary so adding funnel detail does not
+ * change the shape of the established dashboard events above.
+ */
+export const PRECHECKOUT_EVENTS = Object.freeze({
+    BLITE_AVAILABLE: 'precheckout_blite_available',
+    BLITE_RESULT_VIEWED: 'precheckout_blite_result_viewed',
+    BLITE_FALLBACK_SELECTED: 'precheckout_blite_fallback_selected',
+    BLITE_FALLBACK_CTA_CLICKED: 'precheckout_blite_fallback_cta_clicked',
+    BLITE_GENDER_CONFIRMATION_COMPLETED: 'precheckout_blite_gender_confirmation_completed',
+    BLITE_PREVIEW_CTA_CLICKED: 'precheckout_blite_preview_cta_clicked',
+    DEMO_STARTED: 'precheckout_demo_started',
+    DEMO_COMPLETED: 'precheckout_demo_completed',
+    DEMO_FAILED: 'precheckout_demo_failed',
+    PLAN_GATE_REACHED: 'precheckout_plan_gate_reached',
+} as const);
+
+/** Additive revenue events, kept out of EVENTS to preserve its dashboard shape. */
+export const REVENUE_SHARE_EVENTS = Object.freeze({
+    INITIATED: 'result_share_initiated',
+    COPY_SUCCEEDED: 'result_share_copy_succeeded',
+    HANDOFF_COMPLETED: 'result_share_handoff_completed',
+    CONFIRMED: 'result_shared_confirmed',
+    OPENED: 'shared_result_opened',
+    CANCELLED: 'result_share_cancelled',
+    FAILED: 'result_share_failed',
+} as const);
+
+/** Archive service-notice events, kept out of EVENTS to preserve its dashboard shape. */
+export const ARCHIVE_NOTICE_EVENTS = Object.freeze({
+    DELAY_SHOWN: 'archive_delay_notice_shown',
+    DELAY_DISMISSED: 'archive_delay_notice_dismissed',
+} as const);
+
+// Historical URL enrichment was disabled. Use browser events that identify a product,
+// excluding shared authentication events and server-side analysis lifecycle events.
+export const PRODUCT_VISITOR_EVENTS = {
+    analyzer: [PRODUCT_PAGE_EVENTS.analyzer, EVENTS.LANDING_VIEWED, EVENTS.TARGET_SUBMITTED, EVENTS.LOGIN_PROMPTED,
+        EVENTS.PREFLIGHT_STARTED, EVENTS.PREFLIGHT_SUCCEEDED, EVENTS.PREFLIGHT_BLOCKED, EVENTS.PREFLIGHT_FAILED,
+        EVENTS.EXCLUSION_DECIDED, EVENTS.PLAN_VIEWED, EVENTS.PLAN_SELECTED, EVENTS.CHECKOUT_STARTED, EVENTS.CHECKOUT_REDIRECTED,
+        EVENTS.PAYMENT_CONFIRMED_VIEWED, EVENTS.EARLYBIRD_STATUS_VIEWED, EVENTS.RESULT_VIEWED, EVENTS.RESULT_SHARED,
+        EVENTS.RESULT_FEEDBACK_SUBMITTED, EVENTS.ANALYSIS_DURATION_ESTIMATE_SHOWN, ...Object.values(REVENUE_SHARE_EVENTS),
+        ...Object.values(PRECHECKOUT_EVENTS), ...Object.values(ARCHIVE_NOTICE_EVENTS)],
+    cherry: [PRODUCT_PAGE_EVENTS.cherry, ...Object.values(CHERRY_EVENTS)],
+} as const;

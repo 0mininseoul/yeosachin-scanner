@@ -5,11 +5,13 @@ import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operat
 export const dynamic = 'force-dynamic';
 
 /** GET /api/admin/overview — KPI cards and daily/weekly chart series. */
-export async function GET() {
+export async function GET(request: Request) {
     const operator = await requireConsoleOperator();
     if (!operator.ok) return operator.response;
+    const product = new URL(request.url).searchParams.get('product') ?? 'analyzer';
+    if (product !== 'analyzer' && product !== 'cherry') return privateJson({ error: 'Invalid product' }, 400);
     try {
-        return privateJson(await loadConsoleOverview({ client: supabaseAdmin }));
+        return privateJson(await loadConsoleOverview({ client: supabaseAdmin, product }));
     } catch {
         return privateJson({ error: 'Overview unavailable' }, 503);
     }
