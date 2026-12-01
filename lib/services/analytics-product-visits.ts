@@ -18,7 +18,10 @@ export function productForPage(host: string, path: string, loginDestination: str
         if (isCherryPath(loginDestination)) return 'cherry';
         if (loginDestination.startsWith('/admin')) return null;
     }
-    return /^\/(?:$|(?:analyze|earlybird|mypage|login|betatest|terms|privacy)\/?$|guide\/wijang-yeosachin\/?$|(?:progress|result|share)\/[^/]+\/?$)/.test(path) ? 'analyzer' : null;
+    // Both products link to the same legal pages, including from a new tab.
+    // Their unqualified URLs cannot identify the originating product.
+    if (['/', '/analyze', '/earlybird', '/mypage', '/login', '/betatest', '/guide/wijang-yeosachin'].includes(path)) return 'analyzer';
+    return /^\/(?:progress|result|share)\/[^/]+\/?$/.test(path) ? 'analyzer' : null;
 }
 
 export const EVENTS = {

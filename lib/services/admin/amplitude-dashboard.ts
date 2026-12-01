@@ -108,6 +108,7 @@ async function getJson(
     }
 }
 
+const closedWeekCache = new Map<string, { expiresAt: number; visitors: number }>();
 const cache = new Map<OverviewProduct, { key: string; expiresAt: number; value: Promise<AmplitudeVisitorMetrics> }>();
 
 export async function loadAmplitudeVisitorMetrics(input: {
@@ -122,7 +123,8 @@ export async function loadAmplitudeVisitorMetrics(input: {
     const product = input.product ?? 'analyzer';
     const end = amplitudeDate(input.now);
     const conversionStart = amplitudeDate(input.conversionSince);
-    const cacheKey = `${end}:${conversionStart}:${credentials.baseUrl}:${credentials.apiKey}`;
+    const projectKey = `${credentials.baseUrl}:${credentials.apiKey}`;
+    const cacheKey = `${end}:${conversionStart}:${projectKey}`;
     const cached = cache.get(product);
     if (!input.fetchImpl && cached?.key === cacheKey && cached.expiresAt > Date.now()) return cached.value;
 
@@ -138,9 +140,14 @@ export async function loadAmplitudeVisitorMetrics(input: {
 
     async function load(): Promise<AmplitudeVisitorMetrics> {
         const realtimeDate = amplitudeDate(new Date(input.now.getTime() - 5 * 60_000));
-        const [realtime, daily, sinceConversion] = await Promise.all([
-            query(realtimeDate, end, '-300000'), query(daysAgo(13), end), query(conversionStart, end),
+        // Each product uses at most two concurrent requests on the shared project.
+        const [realtime, daily] = await Promise.all([
+            query(realtimeDate, end, '-300000'), query(daysAgo(13), end),
         ]);
+        const sinceConversion = conversionStart === daysAgo(13) ? daily : await query(conversionStart, end);
+        for (const [key, entry] of closedWeekCache) {
+            if (entry.expiresAt <= Date.now()) closedWeekCache.delete(key);
+        }
         // Amplitude projects can start weeks on Sunday. Request collapsed uniques
         // over the actual Monday–Sunday windows instead of shifting Sunday counts.
         const kstDay = new Date(input.now.getTime() + 9 * 3_600_000).getUTCDay();
@@ -150,8 +157,15 @@ export async function loadAmplitudeVisitorMetrics(input: {
             const points = await Promise.all([pair, pair + 1].map(async week => {
                 const offset = daysSinceMonday + (7 - week) * 7;
                 const start = daysAgo(offset);
-                const result = await query(start, daysAgo(Math.max(0, offset - 6)));
-                const visitors = parseSegmentationTotal(result);
+                const key = `${projectKey}:${product}:${start}`;
+                const closed = week < 7 && !input.fetchImpl;
+                let visitors = closed ? closedWeekCache.get(key)?.visitors ?? null : null;
+                if (visitors === null) {
+                    visitors = parseSegmentationTotal(await query(start, daysAgo(Math.max(0, offset - 6))));
+                    if (closed && visitors !== null) {
+                        closedWeekCache.set(key, { visitors, expiresAt: Date.now() + 3_600_000 });
+                    }
+                }
                 return visitors === null ? [] : [{ start: start.replace(/^(....)(..)(..)$/, '$1-$2-$3'), visitors }];
             }));
             weekly.push(...points.flat());
@@ -167,5 +181,10 @@ export async function loadAmplitudeVisitorMetrics(input: {
 
     const value = load();
     if (!input.fetchImpl) cache.set(product, { key: cacheKey, expiresAt: Date.now() + CACHE_TTL_MS, value });
-    return value;
+    const metrics = await value;
+    if (!input.fetchImpl && cache.get(product)?.value === value
+        && (metrics.activeNow === null || !metrics.daily || metrics.weekly?.length !== 8 || metrics.visitorsSinceConversion === null)) {
+        cache.delete(product);
+    }
+    return metrics;
 }

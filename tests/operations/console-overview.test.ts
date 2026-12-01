@@ -94,6 +94,8 @@ describe('amplitude dashboard parsing', () => {
         ['yeosachin.com', '/login', '/cherry/home', 'cherry'],
         ['yeosachin.com', '/result/example', null, 'analyzer'],
         ['yeosachin.com', '/', null, 'analyzer'],
+        ['yeosachin.com', '/terms', null, null],
+        ['yeosachin.com', '/privacy', null, null],
         ['yeosachin.com', '/admin0min', null, null],
         ['yeosachin.com', '/cherrypick', null, null],
         ['example.test', '/', null, null],
