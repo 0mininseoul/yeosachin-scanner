@@ -3322,7 +3322,7 @@ function interactionSummaryPrompt(
 정확히 세 문장입니다. lines[0].text에는 첫 문장 하나, lines[1].text에는 나머지 두 문장을 공백으로 이어 쓰세요. 각 문장은 요. 또는 죠.로 끝내고, 두 text는 각각 180자 이내입니다.
 첫 문장부터 누가 누구의 어떤 게시물에 어떻게 반응했는지 가장 개성 있는 대목으로 시작하세요. 다음 두 문장은 댓글의 서로 다른 주제·말투·질문·게시물 사이의 차이처럼 이 후보의 자료에서만 읽을 수 있는 점을 풀어 주세요. 수식어만 바꾸며 같은 사실을 반복하지 마세요.
 댓글 내용은 뜻을 자기 말로 풀고 원문·인용부호는 쓰지 마세요. 원문은 카드의 별도 영역에 표시합니다. 댓글을 남긴 사람과 받은 사람을 바꾸지 마세요.
-observed인 댓글·좋아요는 반드시 다루세요. 행동을 적은 문장에서는 행동한 사람, 받은 사람, 댓글 또는 좋아요 순서로 방향을 분명히 하세요. 양방향 좋아요가 확인된 경우만 서로 좋아요를 눌렀다고 쓰세요. 좋아요는 관측된 방향만 말하고 빈도·대부분·항상을 추측하지 마세요.
+observed인 댓글·좋아요는 반드시 다루세요. 행동을 적은 문장에서는 행동한 사람, 받은 사람, 댓글 또는 좋아요 순서로 방향을 분명히 하세요. 양방향 좋아요가 확인된 경우만 서로 좋아요를 눌렀다고 쓰세요. 서로 다른 게시물에서 댓글이 확인되면 여자친구가 읽으며 신경 쓰일 만한 지점을 짚으세요. 예를 들어 매번 눈에 밟히는 이름처럼 관심이 거듭 느껴진다는 인상을 살릴 수 있어요. 특정 행동을 모든 게시물이나 대부분의 게시물에서 했다고 단정하지 마세요.
 댓글·좋아요가 없으면 확인된 태그·멘션을 사용하세요. 직접 반응이 하나도 없으면 맞팔과 실제 게시물 주제로 한정하세요. 보이지 않는 댓글·좋아요, 답장, 오프라인 만남이나 두 사람의 속마음을 만들지 마세요.
 외모·이미지 인상, 데이터 수집·범위·누락 단서, 면책 문구, 점수·횟수·순위·아이디를 넣지 마세요. 마무리도 이 후보의 구체적인 행동에 연결하세요.
 각 text의 evidenceRefs에는 그 문단이 사용한 근거 ID를 아래 자료에서 그대로 복사하세요. 댓글의 뜻을 풀면 해당 댓글 ID, 좋아요를 다루면 해당 방향의 ID를 넣으세요. 모든 증거가 비어 있으면 coverage ID를 사용하세요.
@@ -3619,7 +3619,18 @@ function interactionGroups(input: ParsedHighRiskNarrativeInput) {
     ] as const;
 }
 
-const unsupportedFrequency = /(?:하나하나|빠짐없이|모두|전부).{0,12}놓치지|(?:매번|빠짐없이|항상|모든 게시물)|(?:대부분|거의 모든).{0,12}(?:게시물|피드)/u;
+const universalPostFrequency = /(?:모든|대부분의|거의 모든)\s*(?:게시물|게시글|글|피드)|(?:게시물|게시글|글|피드)(?:의\s*|\s*)대부분|(?:게시물|게시글|글|피드)마다/u;
+const emphaticFrequency = /(?:하나하나|빠짐없이|모두|전부).{0,12}놓치지|매번|빠짐없이|항상/u;
+
+function hasUnsupportedFrequency(text: string, input: ParsedHighRiskNarrativeInput): boolean {
+    if (universalPostFrequency.test(text)) return true;
+    for (const sentence of text.split(/[.!?]/u)) {
+        if (/(?:매번|빠짐없이|항상)/u.test(sentence)
+            && /댓글(?:을|도)?[^.!?]{0,12}(?:달아|달았|남겨|남겼|남기)|좋아요(?:를|도)?[^.!?]{0,12}(?:누르|눌)|(?:태그|멘션)(?:를 |을 )?(?:해|했|하)/u.test(sentence)) return true;
+    }
+    if (!emphaticFrequency.test(text)) return false;
+    return new Set(input.interactions.comments.map(comment => comment.targetPostEvidenceRefId)).size < 2;
+}
 
 function groundedClosing(input: ParsedHighRiskNarrativeInput) {
     const comments = input.interactions.comments;
@@ -3632,7 +3643,7 @@ function groundedClosing(input: ParsedHighRiskNarrativeInput) {
         refs: [question.evidenceRefId, exclamation.evidenceRefId],
     };
     if (first && anotherPost) return {
-        text: '게시물이 달라져도 댓글창에서 다시 마주치는 이름이에요.',
+        text: '게시물이 바뀌어도 댓글창에 또 등장하는 이름이라 눈에 밟히죠.',
         refs: [first.evidenceRefId, anotherPost.evidenceRefId],
     };
     if (question) return { text: '그냥 감상을 남기는 데서 그치지 않고 궁금한 점을 직접 물었어요.', refs: [question.evidenceRefId] };
@@ -3648,8 +3659,8 @@ function editInteractionClosing(
     if (!sentences) return response;
     const last = sentences[2];
     const profileAside = /피드|프로필/u.test(last)
-        && !/댓글|좋아요|태그|멘션|질문|반응|답글|응원|말을 걸/u.test(last);
-    if (!profileAside && !unsupportedFrequency.test(last)) return response;
+        && !/댓글|좋아요|태그|멘션|질문|반응|답글|응원|말을 걸|관심|눈에 밟/u.test(last);
+    if (!profileAside && !hasUnsupportedFrequency(last, input)) return response;
     const closing = groundedClosing(input);
     if (!closing) return response;
     const detail = response.lines[1];
@@ -3704,7 +3715,7 @@ function narrativeResponseSchemaFor(
                 problem('Unsupported relationship, reply or appearance claim.');
             }
             if (/하트(?:를|가|도|는|에|로|\s)/u.test(text)) problem('Use the verified like direction.');
-            if (unsupportedFrequency.test(text)) problem('Unsupported interaction frequency.');
+            if (hasUnsupportedFrequency(text, input)) problem('Unsupported interaction frequency.');
             if ((mutualLikeCopy && !mutualLikes) || /(?:대부분|매번|빠짐없이|늘|항상)[^.!?]*좋아요|좋아요[^.!?]*(?:대부분|매번|빠짐없이|항상)/u.test(text)) {
                 problem('Unsupported like frequency or reciprocal direction.');
             }
@@ -4163,7 +4174,7 @@ export function createHighRiskNarrativeResultIdentity(
         'request',
         policyVersion,
         { escalationReason: options.escalationReason,
-            ...(options.interactionSummary ? { promptVersion: 'high-risk-interactions-v1' } : {}) },
+            ...(options.interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}) },
     );
 }
 
@@ -4265,7 +4276,7 @@ export async function highRiskNarrative(
         : narrativePrompt(input, media, sanitized, policyVersion);
     const identity = stagedResultIdentity('highRiskNarrative', prompt, media, 'request', policyVersion, {
         escalationReason: options.escalationReason,
-        ...(interactionSummary ? { promptVersion: 'high-risk-interactions-v1' } : {}),
+        ...(interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}),
     });
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = narrativeResponseSchemaFor(
