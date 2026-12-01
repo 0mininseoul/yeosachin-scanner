@@ -90,12 +90,12 @@ DECLARE
     insertion text := E'partner_safety_operation_key, partner_safety_result_hash\n        )';
     reused text := 'candidate.partner_safety_operation_key, candidate.partner_safety_result_hash';
     fresh text := 'score.partner_safety_operation_key, score.partner_safety_result_hash';
-    gender_field text := '''initial'', pg_catalog.jsonb_build_object(';
+    gender_branch text := E'ELSIF v_section = ''gender'' THEN\n            SELECT COALESCE(pg_catalog.jsonb_agg(';
 BEGIN
     IF cardinality(string_to_array(assembly, insertion)) <> 3
         OR cardinality(string_to_array(assembly, reused)) <> 2
         OR cardinality(string_to_array(assembly, fresh)) <> 2
-        OR cardinality(string_to_array(reader, gender_field)) <> 2 THEN
+        OR cardinality(string_to_array(reader, gender_branch)) <> 2 THEN
         RAISE EXCEPTION 'Unexpected order audit projections';
     END IF;
     assembly := replace(assembly, insertion, E'partner_safety_operation_key, partner_safety_result_hash, resolver_audit\n        )');
@@ -105,6 +105,9 @@ BEGIN
             jsonb_set(feature.resolver_audit, '{skipReason}', 'null'::jsonb)
         ELSE feature.resolver_audit END$new$);
     EXECUTE assembly;
-    EXECUTE replace(reader, gender_field, '''resolverAudit'', page.resolver_audit, ' || gender_field);
+    -- Preserve the response shape for pre-upgrade audit versions.
+    EXECUTE replace(reader, gender_branch, gender_branch || $new$
+                CASE WHEN page.resolver_audit IS NULL THEN '{}'::jsonb
+                     ELSE jsonb_build_object('resolverAudit', page.resolver_audit) END ||$new$);
 END
 $migration$;
