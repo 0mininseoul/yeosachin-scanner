@@ -109,7 +109,7 @@ async function startMonthly() {
 
 describe('cherry plan offers and checkout', () => {
     it('offers early-bird plans to members and reservation plans to reservation holders until 2027-11-30', async () => {
-        const offers = (user: string, at = 'now()') => db.query(
+        const offers = (user: string, at = 'now()') => db.query<Record<string, unknown>>(
             `select code, price_krw, billing_months, audience, groble_payment_address from public.cherry_resolve_plan_offers($1, ${at})`, [user],
         ).then(result => result.rows);
         expect(await offers(USER)).toEqual([
@@ -257,7 +257,7 @@ describe('cherry reservation by phone', () => {
         await reserve('reserved@example.com', '+821055556666');
         expect(await claim(USER, '+821099990000', 'ip1')).toEqual({ outcome: 'not_found' });
         expect(await claim(USER, '+821055556666', 'ip1')).toEqual({ outcome: 'claimed' });
-        expect((await db.query('select code from public.cherry_resolve_plan_offers($1)', [USER])).rows.map(row => row.code))
+        expect((await db.query<{ code: string }>('select code from public.cherry_resolve_plan_offers($1)', [USER])).rows.map(row => row.code))
             .toEqual(['reservation', 'reservation_6m']);
         expect(await claim(OTHER, '+821055556666', 'ip2')).toEqual({ outcome: 'in_use' });
         const order = await checkout(USER, 'reservation_6m', 27000);

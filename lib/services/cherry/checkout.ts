@@ -1,11 +1,13 @@
 import { ensureCustomerKey } from './billing';
 import { CHERRY_TERMS_VERSION, type CherryCheckoutOutcome } from './contracts';
+import type { CherryPlanCode } from './plan-pricing';
 import { cherryRpc } from './rpc';
 import { loadCherrySettings } from './store';
 import { readTossConfig } from './toss';
 
 export interface CherryOffer { code: string; name: string; priceKrw: number; lockMonths: number | null }
 
+/** @deprecated The start page moves to resolveCherryPlanOffers (offers.ts); kept until it does. */
 export async function resolveCherryOffer(userId: string): Promise<CherryOffer | null> {
     const rows = await cherryRpc<{ code: string; name: string; price_krw: number; lock_months: number | null }[]>('cherry_resolve_offer', { p_user: userId });
     const row = rows[0];
@@ -41,13 +43,15 @@ async function toCheckout(row: CheckoutRow, userId: string): Promise<CherryCheck
     return { outcome: 'ready', provider: 'toss', amountKrw: row.amountKrw ?? 0, clientKey: toss.clientKey, customerKey: await ensureCustomerKey(userId) };
 }
 
+/** Opens the order for the plan picked on the card; the database decides whether this member may buy it. */
 export async function beginCherryCheckout(
-    userId: string, targetCheckId: string, expectedAmountKrw: number,
+    userId: string, plan: { targetCheckId: string; offerCode: CherryPlanCode; expectedAmountKrw: number },
     attribution: { variant?: string; source?: string } = {},
 ): Promise<CherryCheckout> {
-    return toCheckout(await cherryRpc<CheckoutRow>('cherry_begin_checkout', {
-        p_user: userId, p_target_check: targetCheckId, p_terms_version: CHERRY_TERMS_VERSION,
-        p_expected_amount: expectedAmountKrw, p_variant: attribution.variant ?? null, p_source: attribution.source ?? null,
+    return toCheckout(await cherryRpc<CheckoutRow>('cherry_begin_plan_checkout', {
+        p_user: userId, p_target_check: plan.targetCheckId, p_terms_version: CHERRY_TERMS_VERSION,
+        p_offer_code: plan.offerCode, p_expected_amount: plan.expectedAmountKrw,
+        p_variant: attribution.variant ?? null, p_source: attribution.source ?? null,
     }), userId);
 }
 
