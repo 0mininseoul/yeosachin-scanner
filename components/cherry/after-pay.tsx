@@ -5,6 +5,16 @@ import { koreanDayTime } from './format';
 
 const won = new Intl.NumberFormat('ko-KR');
 
+/**
+ * Months one charge pays for. Groble subscriptions carry their cycle once the billing track adds
+ * `groble_cycle_months`; until then the six-month plans are known by their offer code.
+ */
+export function cherryCycleMonths(subscription: Pick<CherrySubscription, 'offer_code'>): number {
+    const cycle = Number((subscription as unknown as Record<string, unknown>).groble_cycle_months);
+    if (Number.isInteger(cycle) && cycle > 0) return cycle;
+    return /_6m$/.test(subscription.offer_code) ? 6 : 1;
+}
+
 export interface CherryProgressInput {
     subscription: CherrySubscription;
     /** Mutuals stored by the first list. */

@@ -1,3 +1,4 @@
+import { cherryCycleMonths } from '@/components/cherry/after-pay';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar } from '@/components/cherry/shell';
 import { noteCherryMember } from '@/lib/services/cherry/members';
@@ -24,9 +25,7 @@ async function loadPaid(subscription: CherrySubscription): Promise<{ amountKrw: 
     const { data, error } = await supabaseAdmin.from('cherry_payments').select('amount_krw').eq('subscription_id', subscription.id)
         .in('status', ['paid', 'partially_refunded']).order('cycle', { ascending: false }).limit(1);
     assertNoDatabaseError('home_paid', error);
-    // Groble subscriptions carry their billing cycle once the billing track adds it; a pass is one month.
-    const months = Number((subscription as unknown as Record<string, unknown>).groble_cycle_months ?? 1) || 1;
-    return data?.[0] ? { amountKrw: data[0].amount_krw, months } : null;
+    return data?.[0] ? { amountKrw: data[0].amount_krw, months: cherryCycleMonths(subscription) } : null;
 }
 
 async function loadProgress(subscription: CherrySubscription, nowMs: number) {

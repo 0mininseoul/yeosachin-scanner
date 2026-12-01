@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { cherryDottedDate } from '@/lib/services/cherry/kst-dates';
 import type { MemberOverview } from '@/lib/services/cherry/member';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
-import { CherryAfterPay, CherryChannelButton, CherryProgressSteps, type CherryProgressInput } from './after-pay';
+import { CherryAfterPay, CherryChannelButton, CherryProgressSteps, cherryCycleMonths, type CherryProgressInput } from './after-pay';
 import { koreanDayTime } from './format';
 import { CherryActionButton, CherryPaymentWatch, CherryRenewButton } from './home-actions';
 import { CherryFace, CherryPair } from './shell';
@@ -69,8 +69,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
         && ['active', 'past_due'].includes(subscription.status) && Date.parse(periodEnd) - nowMs < 7 * 86_400_000;
     const automatic = subscription.payment_provider === 'toss' && !subscription.cancel_at_period_end;
     const declined = automatic && subscription.status === 'past_due';
-    // Groble subscriptions carry their billing cycle (1 or 6 months) once the billing track adds it.
-    const cycleMonths = Number((subscription as unknown as Record<string, unknown>).groble_cycle_months ?? 1) || 1;
+    const cycleMonths = cherryCycleMonths(subscription);
     const latePreparing = subscription.status === 'preparing' && subscription.first_paid_at !== null
         && nowMs - Date.parse(subscription.first_paid_at) > 86_400_000;
     const steps = progress && !suspended && ['preparing', 'active'].includes(subscription.status)
