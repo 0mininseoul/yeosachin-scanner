@@ -1,6 +1,9 @@
+import { cherryDottedDate } from '@/lib/services/cherry/kst-dates';
 import type { MemberReport } from '@/lib/services/cherry/member';
+import type { CherryMutualReport } from '@/lib/services/cherry/mutual-report';
 import type { CherryEventRow } from '@/lib/services/cherry/store';
 import { koreanTime } from './format';
+import { CherryMutualList } from './mutual-report-list';
 
 const won = new Intl.NumberFormat('ko-KR');
 const reportDay = new Intl.DateTimeFormat('ko-KR', { timeZone: 'UTC', month: 'long', day: 'numeric', weekday: 'long' });
@@ -54,5 +57,30 @@ export function CherryReportView({ data, imagePath }: {
         <p className="ch-lead">@{data.targetUsername}, {reportDay.format(new Date(`${data.report.report_date}T00:00:00Z`))}</p>
         {data.events.map(event => <CherryPerson key={event.id} event={event} imagePath={index => imagePath(event.id, index)} />)}
         <p className="ch-note" style={{ marginTop: 40 }}>사진은 확인한 날부터 30일 동안 볼 수 있어요.</p>
+    </>;
+}
+
+/** A reported account: the member learns only that alerts stopped. */
+export function CherrySuspendedReport() {
+    return <h1 className="ch-title">이 계정은 확인이 필요해 알림을 멈췄어요</h1>;
+}
+
+/** Mockup 07: one page per subscription, the same address showing the latest list every day. */
+export function CherryMutualReportView({ report }: { report: CherryMutualReport }) {
+    if (report.suspended) return <CherrySuspendedReport />;
+    const day = report.checkedAt ? cherryDottedDate(report.checkedAt) : null;
+    return <>
+        <h1 className="ch-title ch-mutual-title">@{report.username}님의<br />맞팔 계정 리포트
+            {day ? <span>가장 최근에 확인한 맞팔 목록이에요 ({day})</span> : null}</h1>
+        {report.baselineAt === null ? <p className="ch-mutual-empty">목록을 저장하면 그때부터 새로 생긴 맞팔을 확인해요.</p> : <>
+            <dl className="ch-sum">
+                <div><dt>맞팔</dt><dd>{won.format(report.total)}<small>명</small></dd></div>
+                <div><dt>공개</dt><dd>{won.format(report.public)}</dd></div>
+                <div><dt>비공개</dt><dd>{won.format(report.private)}</dd></div>
+            </dl>
+            <p className="ch-sumline">맞팔 {won.format(report.total)}명 · 공개 {won.format(report.public)} · 비공개 {won.format(report.private)}</p>
+            <CherryMutualList accounts={report.accounts} publicCount={report.public} privateCount={report.private} />
+        </>}
+        <p className="ch-note ch-mutual-foot">매일 확인할 때마다 이 페이지가 업데이트돼요.</p>
     </>;
 }

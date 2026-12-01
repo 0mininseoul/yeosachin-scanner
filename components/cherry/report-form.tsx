@@ -38,7 +38,7 @@ export function CherryReportForm() {
     if (state.step === 'done') {
         return <>
             <h1 className="ch-title">신고를 접수했어요</h1>
-            <p className="ch-lead">이 계정의 수집과 알림을 바로 멈췄어요. 본인 확인을 위해 남겨 주신 연락처로 연락드릴게요.</p>
+            <p className="ch-lead">이 계정이 체리에 등록돼 있다면 수집과 알림을 바로 멈췄어요. 본인 확인을 위해 남겨 주신 연락처로 연락드릴게요.</p>
         </>;
     }
     return <>

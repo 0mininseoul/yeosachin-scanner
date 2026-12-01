@@ -1,9 +1,11 @@
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
-import { CherryReportView } from '@/components/cherry/report-view';
+import { CherryMutualReportView, CherryReportView, CherrySuspendedReport } from '@/components/cherry/report-view';
 import { CherryBar } from '@/components/cherry/shell';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberReport } from '@/lib/services/cherry/member';
+import { loadMutualReport } from '@/lib/services/cherry/mutual-report';
+import { isCherrySubscriptionSuspended } from '@/lib/services/cherry/target-reports';
 import { cherryUser } from '@/lib/services/cherry/session';
 
 export const dynamic = 'force-dynamic';
@@ -18,10 +20,18 @@ export default async function CherryReportPage({ params }: { params: Promise<{ r
             <CherrySignIn title="새 맞팔 리포트" lead="알림을 받은 카카오 계정으로 로그인하면 볼 수 있어요." redirectTo={`/cherry/reports/${reportId}`} />
         </main>;
     }
+    const bar = <CherryBar link={{ href: '/cherry/home', label: '내 서비스' }} />;
+    // A subscription id opens its one mutual report page; a report id opens that day's new-mutual details.
+    const mutual = await loadMutualReport(reportId, user.id);
+    if (mutual) return <div className="ch-report"><main className="ch-column">{bar}<CherryMutualReportView report={mutual} /></main></div>;
     const data = await loadMemberReport(reportId, user.id);
     if (!data) notFound();
+    // Checked on every open, so an old link stops working the moment the account is reported.
+    if (await isCherrySubscriptionSuspended(data.report.subscription_id)) {
+        return <div className="ch-report"><main className="ch-column">{bar}<CherrySuspendedReport /></main></div>;
+    }
     return <div className="ch-report"><main className="ch-column">
-        <CherryBar link={{ href: '/cherry/home', label: '내 서비스' }} />
+        {bar}
         <CherryReportView data={data} imagePath={(eventId, index) => `/api/cherry/images/${eventId}/${index}`} />
     </main></div>;
 }

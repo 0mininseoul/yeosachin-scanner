@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError, type SolapiConfig } from './solapi';
 import { loadCherrySubscription, type CherrySubscription } from './store';
+import { cherryDottedDate } from './kst-dates';
 import { isCherryTargetSuspended } from './target-reports';
 
 export type CherryNotificationKind = 'new_mutual' | 'baseline_ready' | 'baseline_delayed' | 'target_unavailable'
@@ -27,12 +28,6 @@ export interface CherryEmailConfig { apiKey: string; from: string }
 
 const won = new Intl.NumberFormat('ko-KR');
 const koreanDate = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric' });
-const dottedParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
-
-/** 2026.11.30 in Korea time, as the report page and its notice write the date. */
-export function cherryDottedDate(value: string): string {
-    return dottedParts.format(new Date(value)).replaceAll('-', '.');
-}
 
 export function readCherryEmailConfig(env: Record<string, string | undefined> = process.env): CherryEmailConfig | null {
     const apiKey = env.RESEND_API_KEY?.trim();
