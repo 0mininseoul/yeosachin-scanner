@@ -1,5 +1,7 @@
 import { after } from 'next/server';
-import { cherryIpHash, cherrySalesOpenFor, requestTargetCheck } from '@/lib/services/cherry/checkout';
+import { cherrySalesOpenFor } from '@/lib/services/cherry/checkout';
+import { cherryIpHash } from '@/lib/services/cherry/ip-hash';
+import { requestTargetCheck } from '@/lib/services/cherry/target-checks';
 import { targetRequestSchema } from '@/lib/services/cherry/contracts';
 import { normalizeTargetUsername } from '@/lib/services/cherry/instagram';
 import { cherryJson, cherryUser, readCherryMutation } from '@/lib/services/cherry/session';

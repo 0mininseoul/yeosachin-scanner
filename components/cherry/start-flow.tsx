@@ -4,8 +4,9 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
 import {
-    CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId, type CherryTargetView,
+    CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
+import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { CherryFace } from './shell';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
 import { openTossBilling } from './toss-billing';
