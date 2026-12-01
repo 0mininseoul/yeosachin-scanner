@@ -293,6 +293,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '검증 대상의 최신 게시물 좋아요 목록에서 대상 계정을 찾습니다.',
             '수집하지 못한 경우는 0점이 아니라 미수집으로 남깁니다.',
             '승인된 Dev Standard 재생은 관계·프로필·상호작용과 함께 보관된 역방향 좋아요를 사용합니다.',
+            '최종 점수 단계에서 실패한 쿠폰 주문을 운영자가 복구하면, 같은 게시물 목록의 정산된 좋아요 수집 결과를 재사용합니다.',
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '대상→후보 좋아요', value: points(W.targetToCandidateLike) }],

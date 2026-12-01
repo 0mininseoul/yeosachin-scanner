@@ -36,6 +36,7 @@ vi.mock('@/lib/services/dev-ui/standard-archive-runtime', async importOriginal =
 function archiveScope(mode: 'capture' | 'replay', stored: Map<string, unknown>) {
     const fail = (): never => { throw new DevStandardArchiveError(); };
     const scope = {
+        target: 'target.account',
         mode,
         fail,
         ready: () => true,
@@ -624,6 +625,33 @@ describe('analysis V2 reverse-like production collector', () => {
         }));
     });
 
+    it('reads the settled shortlist Dataset for an enrolled score recovery without reserving a run', async () => {
+        const bindAdapterCheckpoint = vi.fn();
+        const getPostLikers = vi.fn(async () => []);
+        const base = await reverseLikeContext().load();
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore: { load: async () => ({
+                ...base, planId: 'plus', detailedMutualLimit: 900, paidCouponProfileReplay: true,
+                paidCouponScoreRecovery: true, orderScopedCredentialSlot: 'secondary',
+            }) },
+            providerRunStore: { bindAdapterCheckpoint } as unknown as AnalysisV2ProviderRunStore,
+            adoptionStore: { resolve: async identity => ({
+                ...identity, sourceRequestId: requestId, sourceJobKey: identity.jobKey,
+                runId: 'savedDatasetRun', actualUsageUsd: 0.01, usageReconciledAt: new Date(0).toISOString(),
+            }) },
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: { APIFY_SECONDARY_API_TOKEN: 'test-only' },
+        });
+        await collector.collect({
+            requestId, jobKey: 'track:reverse-likes:collect', claimToken, jobInputHash: consumerInputHash,
+            targetUsername: 'target.account',
+            candidates: [{ candidateId: 'candidate:a', postUrl: 'https://instagram.com/p/POST_A/', declaredLikesCount: 1 }],
+            limitPerPost: 100,
+        });
+        expect(getPostLikers).toHaveBeenCalledOnce();
+        expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
+    });
+
     it('uses the named Apify paid route even when the legacy liker selector requests auth', async () => {
         const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
         const apifyLikers = vi.fn(async () => []);
@@ -1149,7 +1177,8 @@ describe('Dev Standard reverse-like archive', () => {
             { candidateId: 'candidate:a', status: 'not_observed' },
             { candidateId: 'candidate:b', status: 'not_collected' },
         ]);
-        expect(capture.capture).toHaveBeenCalledExactlyOnceWith(
+        expect(capture.capture).toHaveBeenCalledTimes(2);
+        expect(capture.capture).toHaveBeenCalledWith(
             'reverse-coverage-v1', ['target.account'],
             { scopeHash: expect.stringMatching(/^[a-f0-9]{64}$/), results: original.results },
         );
@@ -1167,7 +1196,10 @@ describe('Dev Standard reverse-like archive', () => {
         await expect(replay.collector.collect({
             ...archivedInput,
             candidates: [{ ...archivedInput.candidates[0]!, postUrl: 'https://instagram.com/p/OTHER/' }],
-        })).rejects.toBeInstanceOf(DevStandardArchiveError);
+        })).resolves.toMatchObject({
+            replayScopeDelta: { added: 0, removed: 1, unverified: 1 },
+            results: [{ candidateId: 'candidate:a', status: 'not_collected' }],
+        });
         expect(replay.bindAdapterCheckpoint).not.toHaveBeenCalled();
         expect(replay.getPostLikers).not.toHaveBeenCalled();
     });
