@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { refundWithToss } from './billing';
 import { CHERRY_TERMS_VERSION } from './contracts';
+import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
@@ -34,6 +35,10 @@ export const cherryAdminActionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('resend'), notificationId: uuid }).strict(),
     z.object({ action: z.literal('block'), username: z.string().min(1).max(120), note: z.string().max(500).default('') }).strict(),
     z.object({ action: z.literal('unblock'), blockId: uuid }).strict(),
+    // The operator cancelled the Groble subscription by hand; it leaves the "cancel in Groble" list.
+    z.object({ action: z.literal('groble_cancel_done'), subscriptionId: uuid }).strict(),
+    // Frees a reservation another member linked by number first, so the reserver can link it.
+    z.object({ action: z.literal('reservation_release'), phone: z.string().trim().min(9).max(20) }).strict(),
 ]);
 export type CherryAdminAction = z.infer<typeof cherryAdminActionSchema>;
 
@@ -70,7 +75,7 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, runs, notifications, refunds, reviews, events, blocks, waitlist, paid] = await Promise.all([
+    const [settings, offers, subscriptions, checks, runs, notifications, refunds, reviews, events, blocks, waitlist, paid, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at')
@@ -78,18 +83,22 @@ export async function loadCherryAdminOverview() {
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
         rows('cherry_provider_runs', table => table.select('status, credential_slot, estimated_cost_usd, created_at').gte('created_at', monthAgo).limit(1000)),
         rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
-        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, cherry_payments(provider, provider_payment_id)').order('requested_at', { ascending: false }).limit(50)),
+        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
-        rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested']).order('received_at', { ascending: false }).limit(30)),
+        rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial']).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
         cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
+        // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble.
+        rows('cherry_subscriptions', table => table.select('id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at')
+            .eq('status', 'ended').not('groble_cycle_months', 'is', null).is('groble_terminated_at', null).eq('cancel_at_period_end', false)
+            .gte('ended_at', new Date(Date.now() - 60 * 86_400_000).toISOString()).order('ended_at', { ascending: false }).limit(50)),
     ]);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
-        offers, subscriptions, refunds, reviews, events, blocks, capacityWaiting: waitlist.length,
+        offers, subscriptions, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
         paidByArm: paidByArm(paid),
         subscriptionTotals: tally(subscriptions, 'status'),
         checkTotals: tally(checks, 'status'),
@@ -176,6 +185,11 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             return 'done';
         }
         case 'refund_approve': {
+            // Groble has no seller refund API: those are refunded in its dashboard and marked done here.
+            const { data: target, error: targetError } = await supabaseAdmin.from('cherry_refunds')
+                .select('cherry_payments(provider)').eq('id', action.refundId).maybeSingle();
+            assertNoDatabaseError('admin_refund', targetError);
+            if ((target as { cherry_payments: { provider: string } | null } | null)?.cherry_payments?.provider !== 'toss') return 'groble_manual';
             const toss = readTossConfig();
             if (!toss) return 'payment_unavailable';
             // A request whose answer was lost is repeated with the same idempotency key.
@@ -211,6 +225,13 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             }, { onConflict: 'username' });
             assertNoDatabaseError('admin_block', error);
             return 'done';
+        }
+        case 'groble_cancel_done':
+            return updateOne('cherry_subscriptions', action.subscriptionId, ['ended'], { cancel_at_period_end: true, updated_at: now });
+        case 'reservation_release': {
+            const phone = normalizeKoreanMobileNumber(action.phone);
+            if (!phone) return 'phone_invalid';
+            return (await cherryRpc<{ outcome: string }>('cherry_release_reservation_claim', { p_phone: phone })).outcome;
         }
         case 'unblock': {
             const { error } = await supabaseAdmin.from('cherry_target_blocks').delete().eq('id', action.blockId);
