@@ -22,6 +22,15 @@ describe('owner report copy', () => {
         ['“이 노래가 좋습니다. 또 들어요”라고 적혀 있습니다.', '“이 노래가 좋습니다. 또 들어요”라고 적혀 있어요.'],
     ])('%s', (text, expected) => expect(conversationalOverview(text)).toBe(expected));
 
+    it('renders the three written sentences in order and keeps the original comment in its own list', () => {
+        const lines = ['민지님이 준호님의 게시물에 댓글로 연주 이야기를 꺼냈어요.',
+            '기타 소리가 궁금했나 봐요.', '다른 게시물에서도 댓글로 말을 걸었어요.'];
+        const row = { ...account, highRiskNarrative: [lines[0], lines[1] + ' ' + lines[2]] as [string, string],
+            ownerActivity: { comments: ['무슨 기타야?'], commentPosts: 1, spanDays: null, likedPosts: 0, likeScope: null } };
+        expect(ownerRiskLines(row, summary)).toEqual(lines);
+        expect(ownerCardComments(row)).toEqual(['무슨 기타야?']);
+    });
+
     it('preserves a verified tag and feed observation when hiding boilerplate', () => {
         const lines = ownerRiskLines(account, summary);
         expect(lines.length).toBeGreaterThanOrEqual(3);

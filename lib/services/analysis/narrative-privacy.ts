@@ -59,7 +59,9 @@ export function containsExposedInteractionMetric(
 ): boolean {
     const normalized = value.normalize('NFKC');
     const maskedValue = maskAllowedIdentifiers(value, allowedIdentifiers);
-    const maskedNormalized = maskAllowedIdentifiers(normalized, allowedIdentifiers);
+    // In "둘은 서로의 게시물에 …", 둘 names the two people, not a quantity of interactions.
+    const maskedNormalized = maskAllowedIdentifiers(normalized, allowedIdentifiers)
+        .replace(/(^|[.!?]\s+)둘(?:은|이)(?=\s+서로(?:의|에게|\s))/gu, '$1');
     if (/\p{N}/u.test(maskedValue) || /\p{N}/u.test(maskedNormalized)) return true;
 
     // Model copy can split the interaction term and its count across adjacent
@@ -110,6 +112,21 @@ export function hasCynicalPublicRiskTone(lines: readonly string[]): boolean {
     return lines.some(line => cynicalTonePattern.test(line));
 }
 
+// The durable result has two 180-character paragraphs. New cards contain one
+// sentence in the first paragraph and two in the second, each rendered on its own line.
+export function interactionCardSentences(blocks: readonly string[]): string[] | null {
+    if (blocks.length !== 2) return null;
+    const [lead, detail] = blocks.map(block => block.split(/(?<=[가-힣][.!?])\s+/u));
+    if (lead.length !== 1 || detail.length !== 2) return null;
+    const sentences = [...lead, ...detail];
+    const text = sentences.join(' ');
+    if (new Set(sentences).size !== 3 || !sentences.every(s => /(?:요|죠)[.!?]$/u.test(s))
+        || hasPublicRiskCoverageCaveat(text)
+        || /외모|이미지\s*인상|사진만으로|[“”‘’「」『』"《》]|\b(?:https?:|www\.)|@/iu.test(text)
+        || !/(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(text)) return null;
+    return sentences;
+}
+
 export function parseSafePublicRiskNarrative(value: unknown): [string, string] | null {
     if (!Array.isArray(value) || value.length !== MAX_PUBLIC_RISK_NARRATIVE_LINES) return null;
 
@@ -120,8 +137,8 @@ export function parseSafePublicRiskNarrative(value: unknown): [string, string] |
     if (
         parsed[0] === parsed[1]
         || !parsed.every(line => isSafePublicRiskNarrativeLine(line))
-        || !hasPublicRiskInteractionReference(parsed[1])
-        || !hasPublicRiskCoverageCaveat(parsed[1])
+        || (!interactionCardSentences(parsed)
+            && !(hasPublicRiskInteractionReference(parsed[1]) && hasPublicRiskCoverageCaveat(parsed[1])))
     ) {
         return null;
     }
