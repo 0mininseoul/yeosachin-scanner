@@ -611,6 +611,7 @@ function mapProfile(profile: Record<string, unknown>, includePosts: boolean): In
         isPrivate: value.private,
         isVerified: value.verified,
         ...(includePosts ? { latestPosts } : {}),
+        ...(includePosts && value.latestPosts !== undefined ? { returnedPostCount: value.latestPosts.length } : {}),
     };
 }
 
