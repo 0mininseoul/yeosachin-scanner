@@ -325,6 +325,7 @@ export function mapUserToProfile(user: Record<string, unknown>): InstagramProfil
 
     return {
         ...summary,
+        ...(Array.isArray(mediaEdges) ? { returnedPostCount: mediaEdges.length } : {}),
         latestPosts,
     };
 }

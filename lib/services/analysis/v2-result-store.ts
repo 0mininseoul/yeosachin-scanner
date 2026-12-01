@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { resolverAuditSchema, type ResolverAudit } from './v2-resolver-audit';
 import {
     ANALYSIS_V2_SCHEMA_VERSION,
     storedAnalysisResultPageV1Schema,
@@ -182,6 +183,7 @@ export type AnalysisV2TerminalProfileClassification =
     | 'unavailable';
 
 export interface AnalysisV2ProfileClassificationRow {
+    resolverAudit?: ResolverAudit;
     candidateId: string;
     instagramId: string;
     fullName: string | null;
@@ -491,6 +493,7 @@ const verifiedFemaleFeatureDataSchema = z.object({
 }).strict();
 
 const featureRowSchema = z.object({
+    resolverAudit: resolverAuditSchema.optional(),
     candidateId: candidateIdSchema,
     instagramId: usernameSchema,
     fullName: fullNameSchema,

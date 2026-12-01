@@ -933,6 +933,11 @@ describe('V2 AI and scoring executors', () => {
             bundleId: analysisV2CandidateBundleId(analysisV2CandidateId('unknown.account')),
         }));
         const featureCheckpoint = vi.mocked(deps.resultStore.checkpointFeatureBatch);
+        const audits = featureCheckpoint.mock.calls[0][0].rows.map(row => row.resolverAudit);
+        expect(audits[0]).toMatchObject({ skipReason: 'already_verified', reportedPosts: 2,
+            returnedPosts: null, selectedFeedImages: 2, usableFeedImages: 2 });
+        expect(audits[2]).toEqual({ skipReason: 'profile_unavailable', reportedPosts: null,
+            returnedPosts: null, selectedFeedImages: 0, usableFeedImages: 0 });
         expect(featureCheckpoint.mock.calls[0][0].rows.map(row => row.classification)).toEqual([
             'verified_non_female', 'verified_female', 'unavailable',
         ]);
@@ -1191,6 +1196,7 @@ describe('V2 AI and scoring executors', () => {
             feature: null,
             preFeaturePolicyVersion: aiStagePolicyVersion,
             preFeatureAdmission: 'nonpersonal_or_official',
+            resolverAudit: expect.objectContaining({ skipReason: 'official_or_group' }),
         });
         expect(publicRows[3]).toMatchObject({
             classification: 'verified_female',

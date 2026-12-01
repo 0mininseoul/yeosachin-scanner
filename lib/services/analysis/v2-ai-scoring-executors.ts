@@ -135,6 +135,7 @@ import {
 } from './v2-official-account-screening';
 import { v29FeatureAdmission } from './v2-v29-feature-admission';
 import { v211FeatureAdmission } from './v2-v211-feature-admission';
+import { resolverAudit, type ResolverAudit } from './v2-resolver-audit';
 import { v29GenderResolverAdmission } from './v2-v29-gender-resolver-admission';
 import { selectAnalysisV2GenderResolverMedia } from './v2-gender-resolver-media-policy';
 import { selectAnalysisV2ProgressCandidateMedia } from './progress-candidate-media';
@@ -2313,6 +2314,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             let earlyCleanup: Promise<void> | undefined;
             let deferringAdmitted = false;
             let freshFeatureAttempt = false;
+            const resolverAudits = new Map<string, ResolverAudit>();
             const cutOffDuringExecution = (handles: AnalysisV2GenderResolutionHandle[], reason?: ResolverCutoffReason) => {
                 earlyCleanup = drainResolverCleanup<unknown>([Promise.resolve(earlyCleanup), ...handles.map(handle =>
                     settleOptionalGenderResolution(handle, reason))]).then(() => {});
@@ -2425,6 +2427,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const candidateId = analysisV2CandidateId(item.username);
                     const savedTriage = savedBySlot.get(`${index}:triage`);
                     if (item.status !== 'success' || !item.profile || item.profile.isPrivate) {
+                        const audit = resolverAudit(item.profile ?? null, [], []);
+                        audit.skipReason = item.profile?.isPrivate ? 'private_profile' : 'profile_unavailable';
+                        resolverAudits.set(candidateId, audit);
                         if (savedTriage && savedTriage.selectedCount !== 0) {
                             throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
                         }
@@ -2498,6 +2503,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             pinned ? () => restoreProfileMedia(pinned, remainder, candidateId,
                                 inputFence.requestId, dependencies.sourceMediaArchive) : undefined);
                     }
+                    const audit = resolverAudit(profile, policy.triage.media, triageNormalized.media);
+                    resolverAudits.set(candidateId, audit);
                     const usable = isAnalysisV2StageMediaCoverageUsable(triageNormalized.coverage, aiFence.aiStagePolicyVersion);
                     const archiveTriage = usable || inputStore !== null;
                     const triageSha256 = savedTriage ? savedTriage.archiveSha256 : archiveTriage
@@ -2509,6 +2516,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         ));
                     }
                     if (!usable) {
+                        audit.skipReason = 'triage_media_unavailable';
                         return {
                             candidateId,
                             instagramId: normalizeUsername(item.username),
@@ -2568,12 +2576,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const triageArchiveCheckpoint = captureSourceArchiveRevisions
                         ? { sourceMediaArchive: { triageSha256, featureRemainderSha256: null } }
                         : {};
+                    const audit = resolverAudits.get(candidateId)!;
                     let gender: Awaited<ReturnType<AnalysisV2AiStageRuntime['gender']>>;
                     try {
                         gender = await evaluate();
                     } catch (error) {
                         if (isAnalysisV2AiDeterministicFallbackError(error)) {
                             if (graceMs === 50_000) requiredFallbackOrFailure = true;
+                            audit.skipReason = 'triage_response_unavailable';
                             return analysisUnavailableOutcome(
                                 candidateId,
                                 username,
@@ -2584,6 +2594,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         throw error;
                     }
                     if (gender.result.routingDecision === 'exclude_high_confidence_male') {
+                        audit.skipReason = 'already_verified';
                         return {
                             candidateId,
                             instagramId: normalizeUsername(username),
@@ -2639,10 +2650,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         policy.feature.media,
                         [triageNormalized, remainderNormalized]
                     );
+                    Object.assign(audit, resolverAudit(profile, policy.feature.media, normalized.media));
                     if (!isAnalysisV2StageMediaCoverageUsable(
                         normalized.coverage,
                         aiFence.aiStagePolicyVersion,
                     )) {
+                        audit.skipReason = 'feature_media_unavailable';
                         await pinProfileFeatureMedia(featureMedia, null, false);
                         return {
                             candidateId,
@@ -2689,22 +2702,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         )
                             ? selectAnalysisV2GenderResolverMedia(normalized.media)
                             : normalized.media;
-                    const resolverEligible = genderResolutionEnabled && (
-                        policySupports(
-                            aiFence.aiStagePolicyVersion,
-                            'genderTriageMicrobatchV29',
-                        )
-                            ? v29GenderResolverAdmission(
-                                gender.result,
-                                resolverMedia.length,
-                            ) === 'eligible'
-                            : !(
-                                triageAssessment.inferredGender === 'female'
-                                && triageAssessment.confidence === 'high'
-                                && triageAssessment.ownerConsistency === 'same_person'
-                            )
-                    );
+                    const admission = policySupports(aiFence.aiStagePolicyVersion, 'genderTriageMicrobatchV29')
+                        ? v29GenderResolverAdmission(gender.result, resolverMedia.length)
+                        : triageAssessment.inferredGender === 'female' && triageAssessment.confidence === 'high'
+                            && triageAssessment.ownerConsistency === 'same_person' ? 'already_verified' : 'eligible';
+                    const resolverEligible = genderResolutionEnabled && admission === 'eligible';
                     const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred;
+                    audit.skipReason = !genderResolutionEnabled ? 'disabled'
+                        : admission !== 'eligible' ? admission
+                        : strictRevenueResolverDeferred ? 'deferred_to_final_pass' : null;
                     if (
                         v29Admission !== null
                         && v29Admission !== 'eligible'
@@ -2749,7 +2755,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     let resolverHandle: AnalysisV2GenderResolutionHandle | null = null;
                     let featureReservedThisDelivery = false;
                     const startResolver = (cachedFeature = false) => {
-                        if (!shouldStartResolver || blockedCapacityTrial || deferringAdmitted || resolverHandle) return;
+                        if (!shouldStartResolver || resolverHandle) return;
+                        if (blockedCapacityTrial || deferringAdmitted) {
+                            audit.skipReason = 'dispatch_interrupted';
+                            return;
+                        }
                         resolverHandle = dependencies.ai.startGenderResolution({ media: resolverMedia },
                             cachedFeature ? { ...resolverFence, cachedFeatureForResolver: true } : resolverFence);
                         startedResolverHandles.push(resolverHandle);
@@ -2796,6 +2806,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                                         === 'terminal_unavailable'
                                                         ? 'terminal_unavailable' as const
                                                         : 'cutoff' as const;
+                                    if (!resolverHandle) audit.skipReason ??= 'feature_response_unavailable';
                                     return analysisUnavailableOutcome(
                                         candidateId,
                                         username,
@@ -3132,7 +3143,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 ...checkpointClaim(context),
                 batch: context.job.batch!,
                 analyzedCount: outcomes.length,
-                rows: outcomes.map(outcome => publicFeatureRow(outcome, inputQualityV28)),
+                rows: outcomes.map(outcome => {
+                    const audit = resolverAudits.get(outcome.candidateId)!;
+                    if (outcome.genderResolutionStatus === 'capacity_skipped') audit.skipReason = 'capacity_skipped';
+                    return { ...publicFeatureRow(outcome, inputQualityV28), resolverAudit: audit };
+                }),
             });
             assertCheckpointCount(publicCheckpoint, outcomes.length, 'PROFILE_AI');
             const stored = await dependencies.stageStore.checkpointProfileAiBatch({
