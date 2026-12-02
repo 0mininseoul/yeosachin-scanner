@@ -152,6 +152,7 @@ td.ac-wrap { white-space: normal; min-width: 220px; max-width: 360px; }
 .ac-t-ok { background: #e3f3ea; color: #13612f; }
 .ac-t-warn { background: #fff0d1; color: #7a4800; }
 .ac-t-block { background: #fce4e1; color: #9e2318; }
+.ac-t-info { background: #e4ecfd; color: var(--ac-accent-strong); }
 .ac-t-restricted { background: #efe7fd; color: #5b2bb5; }
 .ac-t-none { background: #eceef1; color: #48515e; }
 .ac-meter { display: block; height: 6px; overflow: hidden; border-radius: 99px; background: #e8ebef; }

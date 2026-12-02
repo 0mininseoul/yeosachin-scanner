@@ -1,9 +1,9 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import type { Tone } from './console-data';
+import type { ChipTone, Tone } from './console-data';
 
-export function Chip({ tone, children }: { tone: Tone | 'restricted'; children: ReactNode }) {
+export function Chip({ tone, children }: { tone: ChipTone; children: ReactNode }) {
     return <span className={`ac-chip ac-t-${tone}`}><i aria-hidden="true" />{children}</span>;
 }
 
