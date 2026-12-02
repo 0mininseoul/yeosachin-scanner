@@ -148,7 +148,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
-        failure: '검증된 게시물만 미리보기에 사용합니다. 미리보기 마감이 지났거나 Vertex 예산에 도달하면 준비된 기본 사전점검으로 플랜을 안내합니다.',
+        failure: '검증된 게시물만 미리보기에 사용합니다. 수집 시간이 길어지거나 게시물이 없으면 프로필로 플랜을 계산합니다. 미리보기 마감이 지났거나 Vertex 예산에 도달하면 준비된 기본 사전점검으로 플랜을 안내합니다.',
         code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts', 'components/precheckout-immersive.tsx'],
     },
 };
