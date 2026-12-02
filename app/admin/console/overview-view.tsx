@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
+import { paidAnalysisQueueLabels } from '@/lib/contracts/paid-analysis-queue';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import {
     accountTone,
@@ -23,17 +24,6 @@ type AttentionItem = {
     action: string;
     onOpen: () => void;
 };
-
-function formatWaitDuration(seconds: number | null): string {
-    if (seconds === null) return '미상';
-    const minutes = Math.floor(seconds / 60);
-    if (minutes === 0) return '1분 미만';
-    const days = Math.floor(minutes / 1440);
-    const hours = Math.floor(minutes / 60) % 24;
-    const remainder = minutes % 60;
-    return [days > 0 && `${formatCount(days)}일`, hours > 0 && `${hours}시간`, remainder > 0 && `${remainder}분`]
-        .filter(Boolean).join(' ');
-}
 
 export function OverviewView({
     overview, overviewError, onRetryOverview,
@@ -86,6 +76,8 @@ export function OverviewView({
 
     const today = overview?.today;
     const analysisWait = overviewError ? null : overview?.analysisWait;
+    const customerQueue = overviewError ? null : overview?.customerQueue;
+    const queueLabels = customerQueue?.waiting ? paidAnalysisQueueLabels(customerQueue.queuePosition, customerQueue.peopleAhead) : null;
     const waitLoading = !overview && !overviewError;
 
     return <div className="ac-stack">
@@ -99,9 +91,9 @@ export function OverviewView({
                 <div className="ac-meta">결제 완료 · 분석 시작 전</div>
             </Card>
             <Card className="ac-kpi">
-                <div className="ac-kpi-l">현재 대기 시간</div>
-                <div className="ac-kpi-v ac-kpi-v--text">{analysisWait ? (analysisWait.orderCount === 0 ? '대기 없음' : formatWaitDuration(analysisWait.longestWaitSeconds)) : waitLoading ? '…' : '미상'}</div>
-                <div className="ac-meta">결제 후 최장 대기{analysisWait?.averageWaitSeconds != null ? ` · 평균 ${formatWaitDuration(analysisWait.averageWaitSeconds)}` : ''}</div>
+                <div className="ac-kpi-l">예상 대기 시간</div>
+                <div className="ac-kpi-v ac-kpi-v--text">{queueLabels?.time ?? (customerQueue?.waiting === false ? '대기 화면 없음' : waitLoading ? '…' : '미상')}</div>
+                <div className="ac-meta">{queueLabels ? `대기 순번 ${queueLabels.position} · ` : ''}지금 결제 기준</div>
             </Card>
         </div>
 

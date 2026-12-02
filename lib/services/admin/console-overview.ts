@@ -1,6 +1,8 @@
 import type { OverviewProduct } from '../analytics-product-visits';
 import { z } from 'zod';
 import { adminAnalysisWaitSchema, type AdminAnalysisWait } from '@/lib/contracts/admin-analysis-wait';
+import { paidAnalysisQueueEstimateSchema, type PaidAnalysisQueueEstimate } from '@/lib/contracts/paid-analysis-queue';
+import { isEarlybirdAutomaticCheckoutEnabled } from '@/lib/services/earlybird/automatic-checkout';
 import {
     EMPTY_VISITOR_METRICS,
     loadAmplitudeVisitorMetrics,
@@ -70,6 +72,7 @@ export type ConsoleOverview = Readonly<{
     conversionSince: string;
     activeUsersNow: number | null;
     analysisWait: AdminAnalysisWait | null;
+    customerQueue: PaidAnalysisQueueEstimate | null;
     signups: OverviewRpcPayload['signups'];
     conversion: Readonly<{ payers: number; visitors: number | null; ratePercent: number | null }>;
     today: ConsoleOverviewBucket;
@@ -97,6 +100,7 @@ export function assembleConsoleOverview(input: {
     visitors: AmplitudeVisitorMetrics;
     preflight?: PreflightTrend;
     analysisWait?: AdminAnalysisWait | null;
+    customerQueue?: PaidAnalysisQueueEstimate | null;
     now: Date;
     conversionSince: Date;
 }): ConsoleOverview {
@@ -109,6 +113,7 @@ export function assembleConsoleOverview(input: {
         conversionSince: input.conversionSince.toISOString(),
         activeUsersNow: input.visitors.activeNow,
         analysisWait: input.analysisWait ?? null,
+        customerQueue: input.customerQueue ?? null,
         signups: input.rpc.signups,
         conversion: {
             payers,
@@ -136,6 +141,14 @@ async function loadAnalysisWait(client: RpcClient, now: string): Promise<AdminAn
     return parsed.success ? parsed.data : null;
 }
 
+async function loadCustomerQueue(client: RpcClient, now: string, env?: Record<string, string | undefined>): Promise<PaidAnalysisQueueEstimate | null> {
+    if (!isEarlybirdAutomaticCheckoutEnabled(now, env)) return { waiting: false };
+    const { data, error } = await client.rpc('load_admin_paid_analysis_queue_v1', {});
+    if (error) return null;
+    const parsed = paidAnalysisQueueEstimateSchema.safeParse(data);
+    return parsed.success ? parsed.data : null;
+}
+
 export async function loadConsoleOverview(input: {
     client: RpcClient;
     product?: OverviewProduct;
@@ -146,7 +159,7 @@ export async function loadConsoleOverview(input: {
     const since = conversionSince(input.env);
     const nowIso = now.toISOString();
     const cherry = input.product === 'cherry';
-    const [rpcResult, visitors, preflight, analysisWait] = await Promise.all([
+    const [rpcResult, visitors, preflight, analysisWait, customerQueue] = await Promise.all([
         input.client.rpc(cherry ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
             p_now: nowIso,
             p_conversion_since: since.toISOString(),
@@ -155,8 +168,9 @@ export async function loadConsoleOverview(input: {
             .catch(() => EMPTY_VISITOR_METRICS),
         cherry ? undefined : loadPreflightTrend(input.client, nowIso).catch(() => undefined),
         cherry ? null : loadAnalysisWait(input.client, nowIso).catch(() => null),
+        cherry ? null : loadCustomerQueue(input.client, nowIso, input.env).catch(() => null),
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
-    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, now, conversionSince: since });
+    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, customerQueue, now, conversionSince: since });
 }

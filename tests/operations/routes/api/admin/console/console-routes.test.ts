@@ -210,12 +210,24 @@ describe('operator console routes', () => {
             daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1 })),
             weekly: overview.weekly.map(row => ({ ...row, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2 })),
         };
+        Object.entries({
+            VERCEL_ENV: 'production',
+            NODE_ENV: 'production',
+            PAID_RESULT_EMAIL_ENABLED: 'true',
+            PAID_RESULT_EMAIL_KEY: 'A'.repeat(43),
+            NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT: 'true',
+            EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED: 'true',
+            EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE: '2026-11-19T00:00:00+09:00',
+        }).forEach(([key, value]) => vi.stubEnv(key, value));
         mocks.rpc.mockImplementation(async (name: string) => {
             if (name === 'load_admin_preflight_trend') return {
                 data: { daily: { '2026-11-19': 5 }, weekly: { '2026-11-16': 24 } }, error: null,
             };
             if (name === 'load_admin_analysis_wait') return {
                 data: { orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 }, error: null,
+            };
+            if (name === 'load_admin_paid_analysis_queue_v1') return {
+                data: { waiting: true, queuePosition: 2, peopleAhead: 4 }, error: null,
             };
             return { data: name === 'load_admin_cherry_overview' ? overview : analyzerOverview, error: null };
         });
@@ -225,6 +237,7 @@ describe('operator console routes', () => {
         expect(body.visitorSource).toBe('unavailable');
         expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
         expect(body.analysisWait).toEqual({ orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 });
+        expect(body.customerQueue).toEqual({ waiting: true, queuePosition: 2, peopleAhead: 4 });
         expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
         expect(body.daily[0]?.preflightRequests).toBe(0);
         expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
@@ -236,12 +249,14 @@ describe('operator console routes', () => {
         const cherryOverview = overviewSchema.parse(await cherry.json());
         const cherryToday = cherryOverview.today;
         expect(cherryOverview.analysisWait).toBeNull();
+        expect(cherryOverview.customerQueue).toBeNull();
         expect(cherryToday.preflightRequests).toBeNull();
         expect(cherryToday.plusPayers).toBeUndefined();
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_preflight_trend', expect.anything());
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_analysis_wait', expect.anything());
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_paid_analysis_queue_v1', expect.anything());
 
-        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_preflight_trend' || name === 'load_admin_analysis_wait'
+        mocks.rpc.mockImplementation(async (name: string) => ['load_admin_preflight_trend', 'load_admin_analysis_wait', 'load_admin_paid_analysis_queue_v1'].includes(name)
             ? { data: null, error: { code: 'PGRST202' } }
             : { data: overview, error: null });
         const missingTrend = await getOverview(new Request('https://example.test/api/admin/overview'));
@@ -249,6 +264,13 @@ describe('operator console routes', () => {
         const missingMetrics = overviewSchema.parse(await missingTrend.json());
         expect(missingMetrics.today.preflightRequests).toBeNull();
         expect(missingMetrics.analysisWait).toBeNull();
+        expect(missingMetrics.customerQueue).toBeNull();
+
+        mocks.rpc.mockClear();
+        vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
+        const manualCheckout = await getOverview(new Request('https://example.test/api/admin/overview'));
+        expect(overviewSchema.parse(await manualCheckout.json()).customerQueue).toEqual({ waiting: false });
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_paid_analysis_queue_v1', expect.anything());
     });
 
     it('fails closed when the overview RPC errors', async () => {

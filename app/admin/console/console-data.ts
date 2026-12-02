@@ -2,6 +2,7 @@
 
 import { z } from 'zod';
 import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
+import { paidAnalysisQueueEstimateSchema } from '@/lib/contracts/paid-analysis-queue';
 import {
     apifyAccountCreditInventorySchema,
     type ApifyAccountCreditInventoryRow,
@@ -77,6 +78,7 @@ export const overviewSchema = z.object({
     conversionSince: z.string(),
     activeUsersNow: count.nullable(),
     analysisWait: adminAnalysisWaitSchema.nullable().default(null),
+    customerQueue: paidAnalysisQueueEstimateSchema.nullable().default(null),
     signups: z.object({ total: count, today: count, last7Days: count }),
     conversion: z.object({ payers: count, visitors: count.nullable(), ratePercent: z.number().nullable() }),
     today: overviewBucketSchema,

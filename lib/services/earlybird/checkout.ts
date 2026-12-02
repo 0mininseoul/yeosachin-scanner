@@ -9,12 +9,7 @@ import {
     EARLYBIRD_PRICING_VERSION,
     isPaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
-import {
-    isEarlybirdAutoAdmissionEligible,
-    readEarlybirdAutoAdmissionConfig,
-    readEarlybirdPilotAutoAdmissionConfig,
-} from './auto-admission-config';
-import { paidResultEmailEnabled, readResultEmailKey } from './result-email-recipient';
+import { isEarlybirdAutomaticCheckoutEnabled } from './automatic-checkout';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { readGrobleConfig } from '@/lib/services/groble/config';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
@@ -98,19 +93,6 @@ function isRecoverableDisclosure(record: {
         record.disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
         && record.disclosureText === EARLYBIRD_AUTOMATIC_DISCLOSURE_TEXT
     );
-}
-
-function isAutomaticCheckoutEnabled(input: { userId: string; preflightId: string; planId: PlanId }, now: string): boolean {
-    if (process.env.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(process.env)) return false;
-    const publicEnabled = process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true';
-    try {
-        const config = publicEnabled ? readEarlybirdAutoAdmissionConfig() : readEarlybirdPilotAutoAdmissionConfig(input);
-        if (!config) return false;
-        readResultEmailKey(process.env);
-        return isEarlybirdAutoAdmissionEligible(now, config);
-    } catch {
-        return false;
-    }
 }
 
 export function isEarlybirdCheckoutRecordRecoverable(
@@ -212,7 +194,7 @@ export async function createEarlybirdCheckout(input: {
     if (!productId) throw new EarlybirdWaitlistRequiredError();
     const plan = EARLYBIRD_PLAN_CATALOG[input.planId];
     const now = new Date().toISOString();
-    const disclosureVersion = isAutomaticCheckoutEnabled(input, now)
+    const disclosureVersion = isEarlybirdAutomaticCheckoutEnabled(now, process.env, input)
         ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION;
     if ((input.disclosureVersion ?? EARLYBIRD_DISCLOSURE_VERSION) !== disclosureVersion) {
         throw new EarlybirdCheckoutDisclosureChangedError(disclosureVersion);
