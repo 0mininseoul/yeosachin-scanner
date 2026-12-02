@@ -37,7 +37,7 @@ const FAILURE_LABEL: Record<string, string> = {
     EXCLUSION_RULE_VIOLATION: '제외 계정 규칙 위반',
     PROVIDER_TEMPORARY_FAILURE: '수집 업체 일시 오류',
     RATE_LIMITED: '요청 한도 초과',
-    UNAUTHORIZED: '인증 필요',
+    UNAUTHORIZED: '인증·계정 접근 제한',
     INTERNAL_ERROR: '내부 오류',
     PREFLIGHT_EXPIRED: '완료 전 만료',
     ANALYSIS_FAILED: '사전 점검 실패',
