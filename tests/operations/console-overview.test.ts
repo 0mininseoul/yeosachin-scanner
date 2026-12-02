@@ -192,7 +192,10 @@ describe('console order status', () => {
 
     it('flags analysis that is still running a day after payment', () => {
         expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress' }, now)).toMatchObject({ tone: 'warn', label: '분석 지연' });
-        expect(adminOrderStatus({ ...base, orderStatus: 'paid', paidAt: '2026-11-19T20:00:00.000Z' }, now)).toMatchObject({ tone: 'none', label: '분석 중' });
+        for (const orderStatus of ['paid', 'analysis_in_progress'] as const) {
+            expect(adminOrderStatus({ ...base, orderStatus, paidAt: '2026-11-19T20:00:00.000Z' }, now))
+                .toMatchObject({ tone: 'none', badgeTone: 'info', label: '분석 중' });
+        }
     });
 
     it('separates finished refunds from refunds that still need action', () => {

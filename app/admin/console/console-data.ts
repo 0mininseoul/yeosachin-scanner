@@ -11,6 +11,7 @@ import { accountStatus } from '@/lib/services/analysis/operator-console-model';
 export const PAGE_SIZE = 25;
 
 export type Tone = 'ok' | 'warn' | 'block' | 'none';
+export type ChipTone = Tone | 'info' | 'restricted';
 
 export class ConsoleRequestError extends Error {
     constructor(readonly status: number, message: string) { super(message); }
@@ -227,7 +228,7 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
             const days = Math.floor(hours / 24);
             return { tone: 'warn', label: '분석 지연', reason: `결제 후 ${days}일째 ${row.orderStatus === 'paid' ? '분석 시작 전' : '분석 중'}` };
         }
-        return { tone: 'none', label: '분석 중', reason: row.orderStatus === 'paid' ? '결제 완료 · 분석 대기' : '분석 진행 중' };
+        return { tone: 'none', badgeTone: 'info', label: '분석 중', reason: row.orderStatus === 'paid' ? '결제 완료 · 분석 대기' : '분석 진행 중' };
     }
     const audit = row.bundle && orderStatus({
         completenessStatus: row.bundle.completenessStatus,
@@ -290,7 +291,7 @@ const RETENTION_LABEL: Record<OrderAuditListRow['retention']['state'], string> =
     retained: '영구 보관됨', pending: '보관 대기', fenced: '보관 차단', unknown: '보관 미상',
 };
 
-export type OrderStatusSummary = Readonly<{ tone: Tone; badgeTone?: Tone; label: string; reason: string }>;
+export type OrderStatusSummary = Readonly<{ tone: Tone; badgeTone?: ChipTone; label: string; reason: string }>;
 
 export function publishedOrderStatus(audit: OrderStatusSummary | null): OrderStatusSummary {
     const warning = audit?.tone === 'ok' ? undefined : audit?.reason ?? '감사 번들 없음';
