@@ -1221,9 +1221,12 @@ export async function processAnalysisV2TaskDelivery(
             { analysisLifecycleEventEmitter: dependencies.analysisLifecycleEventEmitter },
         )
     );
+    const maxAttempts = delivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
+        ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
+        : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
     let claim: ClaimedAnalysisV2Job | null;
     try {
-        claim = await store.claim(delivery, dependencies.jobLeaseSeconds);
+        claim = await store.claim(delivery, dependencies.jobLeaseSeconds, maxAttempts);
     } catch (error) {
         // A crash after requestCleanup commits can leave the failed owner's
         // lease live. The intent-owned takeover is the only path allowed to
@@ -1380,9 +1383,6 @@ export async function processAnalysisV2TaskDelivery(
                 errorCode: failure.code,
             });
         }
-        const maxAttempts = claim.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
-            ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
-            : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
         const exhausted = failure.retryable
             && claim.attemptCount >= maxAttempts;
         if (exhausted) {

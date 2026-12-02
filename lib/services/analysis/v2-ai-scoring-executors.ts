@@ -166,6 +166,7 @@ const SCHEDULER_V1_PROFILE_PIPELINE_CONCURRENCY = 6;
 const MAX_PARTNER_SAFETY_CONCURRENCY = 3;
 const MAX_NARRATIVE_CONCURRENCY = 3;
 const REVERSE_LIKE_LIMIT = 100;
+export const PAID_MINIMUM_GENDER_COVERAGE_PERCENT = 20;
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
     schedulerCapability: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>[
@@ -792,6 +793,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     profileAiConcurrency?: number;
     partnerSafetyConcurrency?: number;
     narrativeConcurrency?: number;
+    isAutomaticPaidOrder?: (requestId: string) => Promise<boolean>;
     analysisLifecycleEventEmitter?: typeof emitAnalysisLifecycleEvent;
     /**
      * Strict test-entitlement only: verify the immutable primary-join quality
@@ -3253,6 +3255,26 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     plannedOutcomes,
                 )
                 : plannedOutcomes;
+            if (dependencies.isAutomaticPaidOrder && !strictRevenue) {
+                const selected = new Set(relationship.detailedPublicUsernames);
+                const determined = outcomes.filter(outcome => (
+                    selected.has(outcome.instagramId) && (
+                        outcome.status === 'verified_female'
+                        || outcome.status === 'verified_non_female'
+                        || outcome.v29FeatureAdmission === 'nonpersonal_or_official'
+                        || outcome.officialScreeningStatus === 'corroborated_official'
+                    )
+                )).length;
+                if (determined * 100 < selected.size * PAID_MINIMUM_GENDER_COVERAGE_PERCENT
+                    && await dependencies.isAutomaticPaidOrder(context.claim.requestId)) {
+                    console.warn(JSON.stringify({
+                        event: 'analysis_v2_paid_gender_coverage_incomplete',
+                        selected: selected.size,
+                        determined,
+                    }));
+                    throw new Error('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+                }
+            }
             const excluded = relationship.excludedUsername;
             const verified = outcomes.filter(outcome => (
                 outcome.status === 'verified_female'
