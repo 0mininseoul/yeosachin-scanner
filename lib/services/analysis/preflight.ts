@@ -2754,9 +2754,7 @@ export async function processPreflight(
                     error.message === 'PRECHECKOUT_BLITE_SOURCE_INVALID'
                     || error.message === 'PRECHECKOUT_BLITE_SOURCE_TOO_LARGE'
                 );
-                if (invalidPreview) {
-                    bliteObservability?.profileCollectionFailed('schema');
-                } else {
+                if (!invalidPreview) {
                     const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
                         ? 'schema_cache_miss'
                         : canFailOpenExpiredBliteFence(error, claim)
