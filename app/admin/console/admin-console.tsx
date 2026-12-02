@@ -272,7 +272,11 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             return;
         }
         showList(next);
-        writeLocation(next, null, next === 'users' ? usersTab : undefined);
+        writeLocation(
+            next, null, next === 'users' ? usersTab : undefined,
+            entry === 'list' && next === 'orders' ? 'list' : undefined,
+            entry === 'list' && next !== 'orders',
+        );
     }, [selection, showList, usersTab]);
 
     const switchUsersTab = useCallback((next: UsersTab) => {

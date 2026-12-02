@@ -171,6 +171,12 @@ it.each(['console', 'browser'] as const)('returns via %s navigation to the same 
             await traverseHistory(() => window.history.back());
             expect(table().scrollTop).toBe(940);
             expect(table().scrollLeft).toBe(42);
+
+            await act(async () => button('유저').click());
+            await traverseHistory(() => window.history.back());
+            expect(container.querySelector('h1')?.textContent).toBe('주문 감사');
+            await traverseHistory(() => window.history.forward());
+            expect(container.querySelector('h1')?.textContent).toBe('유저');
         }
     } finally {
         await act(async () => root.unmount());
