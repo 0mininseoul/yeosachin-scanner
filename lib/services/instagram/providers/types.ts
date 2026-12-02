@@ -239,6 +239,8 @@ export interface ProviderUsageDelta {
 
 export interface ProviderCallContext
     extends ProviderCostRunCallbacks, ProviderRunStartCallbacks, ProviderFreshDatasetCallbacks {
+    /** B-lite can project the posts actually returned. Paid profile reads require a complete snapshot. */
+    preflightPreview?: true;
     requestId?: string;
     resumeRunId?: string;
     logicalProvider?: Extract<ProviderName, 'apify' | 'coderx'>;

@@ -2403,11 +2403,11 @@ export async function processPreflight(
             try {
                 profile = await (dependencies.getFullProfile ?? getApifyProfile)(
                     claim.targetInstagramId,
-                    fallbackCallContext(
-                        bound.checkpoint,
-                        workerStartedAt,
-                        bliteProviderDeadlineAtMs ?? undefined,
-                    ),
+                    {
+                        ...fallbackCallContext(bound.checkpoint, workerStartedAt,
+                            archive?.mode === 'capture' ? bliteProviderDeadlineAtMs ?? undefined : undefined),
+                        ...(archive?.mode === 'capture' ? {} : { preflightPreview: true }),
+                    },
                 );
             } catch (error) {
                 const category = precheckoutBliteProfileFailureCategory(error);
@@ -2431,6 +2431,14 @@ export async function processPreflight(
                 || !bliteProviderRun.runId
             ) {
                 throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: provider lineage is incomplete.');
+            }
+            // After the teaser cutoff the same collection can still finish ordinary plan eligibility.
+            // A public profile with posts but no returned samples also uses the ordinary flow.
+            if (archive?.mode !== 'capture' && (
+                Date.now() >= bliteProviderDeadlineAtMs!
+                || (profile && profile.postsCount > 0 && profile.latestPosts?.length === 0)
+            )) {
+                bliteClock = null;
             }
         } else if (isAnonymousPreflight) {
             const cache = dependencies.anonymousProfileCache ?? anonymousProfileCache;
