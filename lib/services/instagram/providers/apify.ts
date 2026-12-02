@@ -37,6 +37,7 @@ import {
 } from './apify-relationship';
 
 export const APIFY_PROFILE_ACTOR_ID = 'apify/instagram-profile-scraper';
+export const APIFY_PROFILE_NO_ITEMS_ERROR = 'SCRAPING_INCOMPLETE_ERROR: Apify returned no_items for the requested profile.';
 export const APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD = 0.0026;
 export const APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD = 0.003;
 const APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS = 75;
@@ -1136,6 +1137,13 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                 throw new Error('SCRAPING_SCHEMA_ERROR: Apify not-found username mismatch.');
             }
             return null;
+        }
+        if (
+            items[0]?.error === 'no_items'
+            && attributedProfileActorErrorUsername(items[0]) === username.toLowerCase()
+        ) {
+            // The Actor finished and identified the target, but supplied no evidence of nonexistence.
+            throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR);
         }
         const posts = !includePosts ? 'summary' : context?.preflightPreview ? 'preview' : 'full';
         const profile = mapProfile(items[0] as Record<string, unknown>, posts);
