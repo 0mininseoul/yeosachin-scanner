@@ -29,7 +29,7 @@ export interface CherryHomeRefund { amountKrw: number; status: string }
 /** What the member sees while a report about the account is open. Nothing about the report itself. */
 const SUSPENDED = '이 계정은 확인이 필요해 알림을 멈췄어요';
 /** The terms and the refund page promise that this screen says how to cancel; Groble stops its own charges. */
-const GROBLE_CANCEL = '정기결제 해지는 결제하신 그로블 구매 내역에서 할 수 있어요. contact@ascentum.co.kr로 요청해도 돼요.';
+const GROBLE_CANCEL = '정기결제는 결제하신 그로블에서 해지할 수 있어요. contact@ascentum.co.kr로 요청하시면 대신 해지해 드려요.';
 
 function PaymentNotice({ pay }: { pay: string | null }) {
     if (pay === 'checking') return <p className="ch-notice" role="status"><strong>결제가 확인되면 바로 시작해요</strong>승인되면 자동으로 시작돼요. 다시 결제하지 마세요.</p>;

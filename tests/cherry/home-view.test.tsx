@@ -26,7 +26,7 @@ describe('cherry home for a Groble recurring plan', () => {
         expect(html).not.toContain('연장하기');
         expect(html).not.toContain('해지하기');
         expect(html).toContain('<dt>다음 결제</dt>');
-        expect(html).toContain('정기결제 해지는 결제하신 그로블 구매 내역에서 할 수 있어요. contact@ascentum.co.kr로 요청해도 돼요.');
+        expect(html).toContain('정기결제는 결제하신 그로블에서 해지할 수 있어요. contact@ascentum.co.kr로 요청하시면 대신 해지해 드려요.');
     });
 
     it('says there is no next charge once cancellation was requested', () => {
@@ -34,7 +34,7 @@ describe('cherry home for a Groble recurring plan', () => {
         expect(html).toContain('<dt>이용 종료</dt>');
         expect(html).toContain('<dt>다음 결제</dt><dd>없음</dd>');
         expect(html).not.toContain('해지 취소하기');
-        expect(html).not.toContain('정기결제 해지는');
+        expect(html).not.toContain('그로블에서 해지할 수 있어요');
     });
 
     it('explains a final payment failure without the one-month pass wording', () => {
