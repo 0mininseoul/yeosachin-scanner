@@ -46,12 +46,6 @@ describe('share actions keep their user gesture', () => {
         expect(handler).toMatch(/action: \{[\s\S]*?label: '인스타그램 열기'/);
     });
 
-    it('holds the Kakao item back until the share link exists', () => {
-        // Without this gate the tap falls through to the async path, loses the
-        // gesture, and surfaces as the OS share sheet instead of KakaoTalk.
-        expect(actions).toMatch(/disabled=\{kakaoBusy \|\| \(kakaoAvailable && !shareUrl\)\}/);
-    });
-
     it('starts the slow preparation on press, not on click', () => {
         expect(actions).toContain('onPointerDown');
         expect(actions).toMatch(/onPointerDown=\{\(\) => \{ if \(!open\) onPrepare\?\.\(\); \}\}/);
@@ -74,35 +68,18 @@ describe('the Kakao path never degrades to the OS share sheet', () => {
         const syncSend = handler!.indexOf('shareToKakaoNow');
         // ...and the async fallback is fenced off behind the missing-key check.
         const keyGuard = handler!.indexOf("kakaoJavascriptKey() !== null");
-        const asyncFallback = handler!.indexOf('shareResultToKakao');
+        const asyncFallback = handler!.indexOf('await shareResult');
+        expect(handler).toContain('!kakaoAvailable && navigator.share');
 
         expect(syncSend).toBeGreaterThan(-1);
         expect(keyGuard).toBeGreaterThan(syncSend);
         expect(asyncFallback).toBeGreaterThan(keyGuard);
     });
 
-    it('mints the token and warms the SDK concurrently', () => {
-        // These were sequential once; the round trip alone outran the tap.
-        expect(page).toMatch(/await Promise\.all\(\[\s*\n\s*readyKakao\(\),/);
-    });
-
-    it('fails closed when the result share link cannot be prepared', () => {
-        // A failed enable request must not turn the card into a link to the
-        // landing page, because Kakao's "결과 보기" button uses this URL too.
-        expect(page).toMatch(/sharePrepRef\.current = null;[\s\S]*?return null;/);
-        expect(page).not.toMatch(/return \{ url: CANONICAL_APP_ORIGIN/);
-    });
-
-    it('does not use a landing-page fallback for result actions', () => {
-        const actions = source('components/result-actions.tsx');
-
-        expect(actions).toContain('const linkToShare = shareUrl;');
-        expect(actions).not.toContain('shareUrl ?? copyUrl');
-        expect(actions).not.toContain('copyUrl');
-        expect(actions).toMatch(/if \(!linkToShare\)/);
-    });
-
-    it('uses the API-provided result card image when available', () => {
-        expect(page).toMatch(/typeof payload\.ogImageUrl === 'string'/);
+    it('warms the SDK without requesting a public result link', () => {
+        expect(page).toContain('void readyKakao()');
+        expect(page).not.toContain('/api/share/enable');
+        expect(page).toContain("shareUrl={resultLandingShareUrl('clipboard')}");
+        expect(page).toContain("instagramShareText={resultLandingShareText('instagram_dm')}");
     });
 });

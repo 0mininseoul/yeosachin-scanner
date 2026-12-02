@@ -1,3 +1,5 @@
+import { RESULT_SHARE_CAMPAIGN, RESULT_SHARE_CHANNELS } from './result-share';
+
 export type RelationshipBucket =
     | 'unknown'
     | '0_400'
@@ -91,8 +93,8 @@ const DOMAIN_ERROR_CODES: Readonly<Record<string, AnalyticsErrorCode>> = {
 
 const ATTRIBUTION_VALUES = {
     medium: new Set(['direct', 'organic', 'paid_social', 'referral']),
-    campaign: new Set(['launch_2026']),
-    content: new Set(['hero-a']),
+    campaign: new Set(['launch_2026', RESULT_SHARE_CAMPAIGN]),
+    content: new Set(['hero-a', ...RESULT_SHARE_CHANNELS]),
     term: new Set(['detector']),
 } as const;
 

@@ -1,5 +1,6 @@
 'use client';
 
+import { RESULT_SHARE_CAMPAIGN, RESULT_SHARE_CHANNELS } from './result-share';
 import { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, PRODUCT_PAGE_EVENTS, REVENUE_SHARE_EVENTS } from './analytics-product-visits';
 export { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, REVENUE_SHARE_EVENTS };
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
@@ -179,8 +180,8 @@ function registeredErrorCodeValidator(value: unknown): string | undefined {
 
 const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     amount_krw: integerValidator(0, 10_000_000),
-    campaign: enumValidator(['launch_2026']),
-    content: enumValidator(['hero-a']),
+    campaign: enumValidator(['launch_2026', RESULT_SHARE_CAMPAIGN]),
+    content: enumValidator(['hero-a', ...RESULT_SHARE_CHANNELS]),
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
     duration_ms: integerValidator(0, 86_400_000),

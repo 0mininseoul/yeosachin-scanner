@@ -42,33 +42,19 @@ describe('Amplitude caller privacy contract', () => {
         expect(analyze).toContain("router.replace(`/analyze?${next.toString()}`);");
     });
 
-    it('tracks result sharing only after the share helper confirms a channel', () => {
+    it('tracks result sharing only after Kakao or the fallback confirms its handoff', () => {
         const page = source('app/result/[requestId]/page.tsx');
-        expect(page).toMatch(/const shareChannel = await shareResult\(/);
-        expect(page).toMatch(/if \(shareChannel\)[\s\S]*?trackEvent\(EVENTS\.RESULT_SHARED/);
-        // The trailing `(` matters: without it this also matches the Kakao
-        // helper `shareResultToKakao(`, which is a different call site.
-        expect(page).not.toMatch(/trackEvent\(EVENTS\.RESULT_SHARED[\s\S]*?await shareResult\(/);
+        expect(page).toMatch(/if \(shareToKakaoNow\([\s\S]*?trackEvent\(EVENTS\.RESULT_SHARED/);
+        expect(page).toMatch(/const channel = await shareResult\([\s\S]*?if \(!channel\)[\s\S]*?return;[\s\S]*?trackEvent\(EVENTS\.RESULT_SHARED/);
     });
 
-    it('never emits a share event from the shared view', () => {
-        // The reader of a shared report has nothing to pass on: the view offers
-        // only a link to start a reading of their own, so a share from here
-        // would be an event with no action behind it.
-        const shared = source('app/share/[token]/page.tsx');
-        expect(shared).not.toMatch(/EVENTS\.RESULT_SHARED/);
-        expect(shared).not.toMatch(/shareResult\(/);
-    });
-
-    it('tracks a Kakao share only once a channel came back', () => {
-        const result = source('app/result/[requestId]/page.tsx');
-        expect(result).toMatch(/const channel = await shareResultToKakao\(/);
-        // The null-channel path bails out before anything is tracked. A negative
-        // "never tracks before the call" regex cannot be used here: the file holds
-        // two share handlers, and a plain text scan cannot tell their bodies apart.
-        expect(result).toMatch(
-            /if \(!channel\)[\s\S]{0,200}?return;[\s\S]{0,200}?trackEvent\(EVENTS\.RESULT_SHARED/,
-        );
+    it('records a tagged landing visit without token or report data', () => {
+        const landing = source('components/landing-page.tsx');
+        const retired = source('app/share/[token]/page.tsx');
+        expect(landing).toContain("attribution.campaign === RESULT_SHARE_CAMPAIGN");
+        expect(landing).toContain("if (isResultShare) markSharedAttribution(storage)");
+        expect(landing).toContain("trackEvent(EVENTS.LANDING_VIEWED, isResultShare ? attribution");
+        expect(retired).not.toContain("trackEvent");
     });
 
     it('tracks confirmed DM and clipboard actions from the result menu', () => {
@@ -80,27 +66,11 @@ describe('Amplitude caller privacy contract', () => {
         );
     });
 
-    it('uses the shared result request UUID without exposing the share token', () => {
-        const shared = source('app/share/[token]/page.tsx');
-        // `display` is the payload after the v2 shape is mapped onto this view's
-        // DTO; either way the id comes from the result, never from the token.
-        expect(shared).toMatch(
-            /trackEvent\(EVENTS\.RESULT_VIEWED, \{[\s\S]*?request_id:\s*display\.requestId/,
+    it('deduplicates repeated private result view lifecycle events', () => {
+        const page = source('app/result/[requestId]/page.tsx');
+        expect(page).toMatch(
+            /if \((?:responseAnalyticsEligible && )?!resultViewTrackedRef\.current\)[\s\S]*?resultViewTrackedRef\.current = true;[\s\S]*?trackEvent\(EVENTS\.RESULT_VIEWED/,
         );
-        const trackingCalls = shared.match(/trackEvent\([\s\S]*?\);/g)?.join('\n') ?? '';
-        expect(trackingCalls).not.toMatch(/token\s*:/);
-    });
-
-    it('deduplicates only mount lifecycle result views at their callers', () => {
-        for (const page of [
-            source('app/result/[requestId]/page.tsx'),
-            source('app/share/[token]/page.tsx'),
-        ]) {
-            expect(page).toContain('resultViewTrackedRef');
-            expect(page).toMatch(
-                /if \((?:responseAnalyticsEligible && )?!resultViewTrackedRef\.current\)[\s\S]*?resultViewTrackedRef\.current = true;[\s\S]*?trackEvent\(EVENTS\.RESULT_VIEWED/,
-            );
-        }
     });
 
     it('binds target handoff to matching owner and preflight, with terminal cleanup', () => {
