@@ -493,6 +493,9 @@ export async function startOrResumeApifyActor(
                 throw error;
             }
         }
+        // Time can elapse while queued for the Actor or acquiring a provider lease.
+        // Only the caller which created an unsubmitted reservation can undo it.
+        await context?.checkFreshStartWindow?.();
         let startedRun;
         try {
             startedRun = await withinInvocationDeadline(
