@@ -32,7 +32,7 @@ export const metadata: Metadata = {
  * ⚠️ 법률 문서: 표현/항목 변경은 사업자(사용자) 확인 후 진행할 것.
  */
 
-const UPDATED = '2026년 11월 24일';
+const UPDATED = '2026년 12월 3일';
 
 function H({ children, id }: { children: React.ReactNode; id?: string }) {
     return <h2 id={id} className="mt-9 text-[15px] font-bold text-fg">{children}</h2>;
@@ -163,6 +163,7 @@ export default function PrivacyPage() {
                                 <tr><Td>Supabase Inc.</Td><Td>회원 인증, 데이터베이스 운영·보관, 체리 인스타그램 로그인 정보의 암호화 보관(Vault)</Td></tr>
                                 <tr><Td>Vercel Inc.</Td><Td>서비스 호스팅·인프라 운영</Td></tr>
                                 <tr><Td>Google LLC</Td><Td>AI 분석 처리(Gemini/Vertex AI), 비동기 작업 처리(Cloud Tasks), 소셜 로그인 인증, 체리 작업 서버 운영(Cloud Run: 비공개 계정 로그인·목록 조회 처리)</Td></tr>
+                                <tr><Td>OpenRouter, Inc.</Td><Td>위장여사친판독기 사전점검·정식 판독용 Gemini 요청 중계(OpenRouter 경로 사용 시)</Td></tr>
                                 <tr><Td>Kakao Corp.</Td><Td>카카오 소셜 로그인 인증</Td></tr>
                                 <tr><Td>Apify Technologies s.r.o.</Td><Td>인스타그램 공개 정보 수집 처리</Td></tr>
                                 <tr><Td>Plus Five Five, Inc. (Resend)</Td><Td>이메일 발송</Td></tr>
@@ -219,6 +220,13 @@ export default function PrivacyPage() {
                                     <Td>AI 분석·작업 실행·로그인 시 암호화 전송</Td><Td>Gemini/Vertex AI 분석, Cloud Tasks, 소셜 인증</Td>
                                     <Td>회사 저장본은 목적 달성 후 파기, 공급자 처리는 계약·프로젝트 설정 기간</Td>
                                     <Td>AI 분석 전 요청 가능, 거부 시 판독·Google 로그인 기능 제한</Td>
+                                </tr>
+                                <tr>
+                                    <Td>OpenRouter, Inc. (<a href="https://openrouter.ai/privacy" className="underline">개인정보 문의 안내</a>)</Td><Td>미국 등 OpenRouter 및 Google이 처리하는 국가</Td>
+                                    <Td>판독에 필요한 공개 프로필 이름·소개, 공개 피드 이미지·캡션·상호작용과 판독 입력·출력</Td><Td>OpenRouter 경로로 판독 요청 시 암호화 전송</Td>
+                                    <Td>요청한 판독 제공을 위한 Gemini 요청 중계(개인정보 보호법 제28조의8 제1항 제3호)</Td>
+                                    <Td>입력·출력 기록을 허용하지 않는 경로를 사용합니다. 법령 준수·서비스 오남용 대응 예외와 요청·비용 메타데이터는 공급자 계약을 따릅니다.</Td>
+                                    <Td>분석 전에 개인정보 보호책임자에게 요청할 수 있으며, 거부 시 해당 경로가 필요한 판독이 제한됩니다.</Td>
                                 </tr>
                                 <tr>
                                     <Td>Apify Technologies s.r.o.</Td><Td>체코 및 공급자·서브처리자가 운영하는 미국 등 국가</Td>

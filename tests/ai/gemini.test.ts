@@ -147,6 +147,91 @@ describe('analyzeWithGemini generation retry policy', () => {
         vi.restoreAllMocks();
     });
 
+    it('sends a scoped MonoGPT request after the durable dispatch check and records the supplied cost', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const audit = stageAuditOptions();
+        const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+            model: 'google/gemini-3.1-flash-lite', provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { prompt_tokens: 23, completion_tokens: 11, total_tokens: 34,
+                completion_tokens_details: { reasoning_tokens: 8 }, cost: 0.005 },
+        }));
+        vi.stubGlobal('fetch', fetch);
+        const authorize = vi.fn().mockResolvedValue(true);
+
+        await expect(withVertexDispatchAuthorization(authorize, () => analyzeWithGemini('prompt', ['aW1hZ2U='], {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis',
+        }))).resolves.toEqual({ value: 'ok' });
+
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(authorize.mock.invocationCallOrder[0]).toBeLessThan(audit.onBeforeAttempt.mock.invocationCallOrder[0]!);
+        expect(audit.onBeforeAttempt.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[0]!);
+        const [url, init] = fetch.mock.calls[0]!;
+        expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+        expect(JSON.parse(init!.body as string)).toMatchObject({
+            provider: { only: ['google-vertex/global'], allow_fallbacks: false, data_collection: 'deny', zdr: true },
+            usage: { include: true },
+            model: 'google/gemini-3.1-flash-lite', response_format: { type: 'json_schema' },
+            messages: [{ content: [{ text: 'prompt' }, { image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=' } }] }],
+        });
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'success', estimatedCostUsd: 0.005, usageComplete: true,
+            tokenUsage: { promptTokens: 23, completionTokens: 3, totalTokens: 34, thinkingTokens: 8 },
+        }), { value: 'ok' });
+    });
+
+    it('settles a MonoGPT cost receipt while keeping incomplete usage out of durable attempt cost telemetry', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const audit = stageAuditOptions();
+        const reservation = { reservationKey: 'fixture' };
+        const budgetGuard = {
+            reserve: vi.fn().mockResolvedValue(reservation),
+            settle: vi.fn().mockResolvedValue(undefined),
+            cancel: vi.fn().mockResolvedValue(undefined),
+            snapshot: vi.fn(),
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+            model: 'google/gemini-3.1-flash-lite', provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { cost: 0.004000000000002 },
+        })));
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', budgetGuard,
+        })).resolves.toEqual({ value: 'ok' });
+        expect(budgetGuard.settle).toHaveBeenCalledExactlyOnceWith(reservation, { actualCostUsd: 0.004 });
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usageComplete: false, estimatedCostUsd: null,
+        }), { value: 'ok' });
+    });
+
+    it('fails before budget or attempt admission if a selected MonoGPT key is missing', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', undefined);
+        const audit = stageAuditOptions();
+        const budgetGuard = { reserve: vi.fn(), settle: vi.fn(), cancel: vi.fn(), snapshot: vi.fn() };
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', budgetGuard,
+        })).rejects.toThrow('MONOGPT_OPENROUTER_KEY_UNAVAILABLE');
+        expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+        expect(budgetGuard.reserve).not.toHaveBeenCalled();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+    });
+
+    it('does not change the Cherry provider when MonoGPT is enabled for the scanner', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        mocks.generateContent.mockResolvedValueOnce(successfulResponse());
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, analysisType: 'cherry_account_summary', skipTokenLog: true,
+        })).resolves.toEqual({ value: 'ok' });
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+    });
+
     it('refuses a staged Dev attempt before acquiring audit or provider leases when the budget is exhausted', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         const grant = { id: 'synthetic-approval' };
