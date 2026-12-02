@@ -42,7 +42,7 @@ const providerAdmissionMigration = readFileSync(new URL(
     import.meta.url,
 ), 'utf8');
 const earlyDeliveryMigration = readFileSync(new URL(
-    '../../../supabase/migrations/20261203043400_accept_early_precheckout_blite_delivery.sql',
+    '../../../supabase/migrations/20261203044300_allow_brief_precheckout_parent_lock_wait.sql',
     import.meta.url,
 ), 'utf8');
 
