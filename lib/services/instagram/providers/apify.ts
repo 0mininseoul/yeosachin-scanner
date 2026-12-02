@@ -258,6 +258,26 @@ const profileSchema = z.object({
     latestPosts: z.array(z.unknown()).optional(),
 }).passthrough();
 
+// Ordinary plan eligibility uses the visible account fields, but a partial row must
+// retain a valid Actor profile identity. The strict paid and B-lite schemas remain intact.
+const eligibilityWithoutPostCountSchema = profileSchema.pick({
+    username: true,
+    fullName: true,
+    biography: true,
+    profilePicUrl: true,
+    followersCount: true,
+    followsCount: true,
+    private: true,
+}).extend({
+    id: decimalIdSchema,
+    postsCount: z.undefined(),
+    error: z.never().optional(),
+});
+
+type EligibilityProfile = Pick<InstagramProfile,
+    'username' | 'fullName' | 'bio' | 'profilePicUrl' | 'followersCount' | 'followingCount' | 'isPrivate'>;
+export type OrdinaryPreflightProfile = InstagramProfile | EligibilityProfile;
+
 const profileUsernameEnvelopeSchema = z.object({
     username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
 }).passthrough();
@@ -618,6 +638,34 @@ function mapProfile(profile: Record<string, unknown>, posts: 'full' | 'preview' 
     };
 }
 
+function mapOrdinaryPreflightProfile(
+    item: Record<string, unknown>,
+    mode: 'full' | 'preview' | 'summary',
+): OrdinaryPreflightProfile {
+    if (item?.postsCount === undefined) {
+        const parsed = eligibilityWithoutPostCountSchema.safeParse(item);
+        if (parsed.success) {
+            const row = parsed.data;
+            const username = row.username.toLowerCase();
+            const matchingUrls = [item.inputUrl, item.url].every(url =>
+                url === undefined || (typeof url === 'string' && exactInstagramProfileUsername(url) === username)
+            );
+            if (matchingUrls) {
+                return {
+                    username,
+                    fullName: row.fullName ?? undefined,
+                    bio: row.biography ?? undefined,
+                    profilePicUrl: row.profilePicUrl || undefined,
+                    followersCount: row.followersCount,
+                    followingCount: row.followsCount,
+                    isPrivate: row.private,
+                };
+            }
+        }
+    }
+    return mapProfile(item, mode);
+}
+
 export interface ParsedApifyProfileDataset {
     profilesByUsername: Map<string, InstagramProfile>;
     failuresByUsername: Map<string, Error>;
@@ -938,7 +986,13 @@ function officialFollowingDefinition(
     };
 }
 
-export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider {
+type OrdinaryPreflightReader = (
+    username: string, context?: ProviderCallContext,
+) => Promise<OrdinaryPreflightProfile | null>;
+
+export function makeApifyProvider(
+    deps: ApifyProviderDeps = {},
+): ScraperProvider & { getOrdinaryPreflightProfile: OrdinaryPreflightReader } {
     const env = deps.env ?? process.env;
     const client = (credentialSlot?: ProviderCallContext['credentialSlot']) =>
         deps.client ?? getApifyClient(env, credentialSlot);
@@ -983,12 +1037,13 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         return Number(estimate.toFixed(12));
     }
 
-    async function getSingleProfile(
+    async function getSingleProfile<T extends { username: string }>(
         username: string,
         includePosts: boolean,
         invocationWaitLimitSecs: number | undefined,
-        context?: ProviderCallContext
-    ): Promise<InstagramProfile | null> {
+        context: ProviderCallContext | undefined,
+        project: (row: Record<string, unknown>, posts: 'full' | 'preview' | 'summary') => T,
+    ): Promise<T | null> {
         const settings = profileSettings();
         let effectiveInvocationWaitLimitSecs = invocationWaitLimitSecs;
         if (context?.invocationDeadlineAtMs !== undefined) {
@@ -1146,7 +1201,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
             throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR);
         }
         const posts = !includePosts ? 'summary' : context?.preflightPreview ? 'preview' : 'full';
-        const profile = mapProfile(items[0] as Record<string, unknown>, posts);
+        const profile = project(items[0] as Record<string, unknown>, posts);
         if (profile.username.toLowerCase() !== username.toLowerCase()) {
             throw new Error('SCRAPING_SCHEMA_ERROR: Apify profile username이 요청과 다릅니다.');
         }
@@ -1157,23 +1212,26 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         username: string,
         context?: ProviderCallContext
     ): Promise<InstagramProfile | null> {
-        return getSingleProfile(username, true, undefined, context);
+        return getSingleProfile(username, true, undefined, context, mapProfile);
     }
 
     async function getProfileSummary(
         username: string,
         context?: ProviderCallContext
     ): Promise<InstagramProfile | null> {
-        return getSingleProfile(
-            username,
-            false,
-            Math.min(
-                context?.invocationWaitLimitSecs ?? APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS,
-                APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS
-            ),
-            context
-        );
+        return getSingleProfile(username, false, summaryWaitLimit(context), context, mapProfile);
     }
+
+    function summaryWaitLimit(context?: ProviderCallContext): number {
+        return Math.min(context?.invocationWaitLimitSecs ?? APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS,
+            APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS);
+    }
+
+    const getOrdinaryPreflightProfile: OrdinaryPreflightReader = (username, context) => {
+        const preview = context?.preflightPreview === true;
+        return getSingleProfile(username, preview, preview ? undefined : summaryWaitLimit(context),
+            context, mapOrdinaryPreflightProfile);
+    };
 
     async function collectProfilesBatch(
         usernames: string[],
@@ -1403,6 +1461,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         paid: true,
         getProfileSummary,
         getProfile,
+        getOrdinaryPreflightProfile,
         getFollowers: (username, limit, context) =>
             collectRelationship(username, limit, 'followers', context),
         getFollowing: (username, limit, context) =>
@@ -1414,6 +1473,26 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
 
 export const apifyProvider = makeApifyProvider();
 
+async function finishDirectProfileInvocation(context?: ProviderCallContext): Promise<void> {
+    // Direct preflight reads bypass scraper.runAttempt. Close the local renewal without changing
+    // the provider result, including when polling or reading the existing Actor run failed.
+    try {
+        await context?.onInvocationFinished?.();
+    } catch {
+        // Durable ownership remains fenced.
+    }
+}
+
+export async function getApifyOrdinaryPreflightProfile(
+    username: string, context?: ProviderCallContext,
+): Promise<OrdinaryPreflightProfile | null> {
+    try {
+        return await apifyProvider.getOrdinaryPreflightProfile(username, context);
+    } finally {
+        await finishDirectProfileInvocation(context);
+    }
+}
+
 export async function getApifyProfile(
     username: string,
     context?: ProviderCallContext
@@ -1424,13 +1503,7 @@ export async function getApifyProfile(
     try {
         return await apifyProvider.getProfile(username, context);
     } finally {
-        // Direct preflight callers do not pass through scraper.runAttempt;
-        // close their local renewal scope on pending/abort exits as well.
-        try {
-            await context?.onInvocationFinished?.();
-        } catch {
-            // Preserve the provider result; durable ownership remains fenced.
-        }
+        await finishDirectProfileInvocation(context);
     }
 }
 
@@ -1444,10 +1517,6 @@ export async function getApifyProfileSummary(
     try {
         return await apifyProvider.getProfileSummary(username, context);
     } finally {
-        try {
-            await context?.onInvocationFinished?.();
-        } catch {
-            // Preserve the provider result; durable ownership remains fenced.
-        }
+        await finishDirectProfileInvocation(context);
     }
 }
