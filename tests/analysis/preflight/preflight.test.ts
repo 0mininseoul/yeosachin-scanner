@@ -254,14 +254,46 @@ describe('betatest preflight credit fence', () => {
 });
 
 describe('B-lite single-collection preflight', () => {
-    it('finalizes ordinary eligibility when the collected profile has no valid post preview', async () => {
-        const store = workerStore(claim());
+    it.each([
+        {
+            name: 'the provider returned only verified eligibility fields',
+            collected: { username: 'target.name', followersCount: 350, followingCount: 300, isPrivate: false },
+        },
+        {
+            name: 'a preview post has no usable timestamp',
+            collected: profile({
+                latestPosts: [{
+                    id: 'post-1',
+                    shortCode: 'postone',
+                    type: 'image',
+                    likesCount: 0,
+                    commentsCount: 0,
+                    taggedUsers: [],
+                    mentionedUsers: [],
+                    hashtags: [],
+                    imageUrl: 'https://scontent.cdninstagram.com/post.jpg',
+                    timestamp: '',
+                }],
+            }),
+        },
+    ])('finalizes ordinary eligibility when $name', async ({ collected }) => {
+        const claimed = claim({ userId: null, accessMode: 'production' });
+        const { plans } = claimed.catalogSnapshot;
+        const store = workerStore({
+            ...claimed,
+            catalogSnapshot: {
+                ...claimed.catalogSnapshot,
+                plans: {
+                    basic: { ...plans.basic, launchStatus: 'production' },
+                    standard: { ...plans.standard, launchStatus: 'production' },
+                    plus: { ...plans.plus, launchStatus: 'production' },
+                },
+            },
+        });
         const runs = providerRunStore();
         vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
         const finalizeReadyWithSource = vi.fn();
-        const getFullProfile = vi.fn(async () => ({
-            username: 'target.name', followersCount: 350, followingCount: 300, isPrivate: false,
-        }));
+        const getFullProfile = vi.fn(async () => collected);
         const activateBliteCohort = vi.fn(async () => ({
             submittedAt: new Date(Date.now() - 1_000).toISOString(),
             deadlineAt: new Date(Date.now() + 59_000).toISOString(),
