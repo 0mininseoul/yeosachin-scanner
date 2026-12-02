@@ -16,6 +16,16 @@ describe('preflight failure ledger', () => {
         expect(preflightFailureReason('ACCOUNT_ADMISSION_DENIED')).toBe('UNAUTHORIZED');
     });
 
+    it('persists the 429 source alongside the public failure reason', async () => {
+        const insert = vi.fn().mockResolvedValue({ error: null });
+        await recordPreflightFailure({
+            stage: 'request', errorCode: 'RATE_LIMITED', rateLimitSource: 'anonymous_repeat_cap',
+        }, { client: { from: () => ({ insert }) } });
+        expect(insert).toHaveBeenCalledWith({
+            stage: 'request', error_code: 'RATE_LIMITED', rate_limit_source: 'anonymous_repeat_cap',
+        });
+    });
+
     it('writes only UUID ownership, stage, and reason', async () => {
         const insert = vi.fn().mockResolvedValue({ error: null });
         await expect(recordPreflightFailure({
