@@ -33,6 +33,10 @@ const expiryScanMigration = readFileSync(new URL(
     `../../../supabase/migrations/${expiryScanMigrationName}`,
     import.meta.url,
 ), 'utf8');
+const statusDeadlineMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261203032400_end_expired_precheckout_blite_status_wait.sql',
+    import.meta.url,
+), 'utf8');
 
 const USER_ID = '10000000-0000-4000-8000-000000000001';
 const PREFLIGHT_A = '20000000-0000-4000-8000-000000000001';
@@ -314,6 +318,7 @@ async function createDb(): Promise<PGlite> {
     await db.exec(deadlineMigration);
     await db.exec(claimedTargetHashMigration);
     await db.exec(expiryScanMigration);
+    await db.exec(statusDeadlineMigration);
     return db;
 }
 
@@ -466,7 +471,7 @@ describe('precheckout B-lite source and lease lifecycle', () => {
 
     it('fails open a ready cohort with no source or cache instead of reporting a pending result forever', async () => {
         const database = await createDb();
-        await seedProcessingPreflight(database, PREFLIGHT_A);
+        await seedProcessingPreflight(database, PREFLIGHT_A, { createdAt: nowIso(-91_000) });
         await database.query(
             `UPDATE public.analysis_preflights
              SET status='ready', ready_at=clock_timestamp(), lease_token=NULL, lease_expires_at=NULL
@@ -716,6 +721,10 @@ describe('precheckout B-lite source and lease lifecycle', () => {
             [PREFLIGHT_DEADLINE, CLAIM_TOKEN],
         );
 
+        await expect(database.query(
+            'SELECT public.read_precheckout_blite_status_v1($1) AS result',
+            [PREFLIGHT_DEADLINE],
+        )).resolves.toMatchObject({ rows: [{ result: null }] });
         await expect(database.query(
             `SELECT public.complete_precheckout_blite_v2($1,$2,$3::jsonb) AS result`,
             [PREFLIGHT_DEADLINE, CLAIM_TOKEN, VALID_DTO],
