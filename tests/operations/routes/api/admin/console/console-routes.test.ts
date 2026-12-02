@@ -185,11 +185,11 @@ describe('operator console routes', () => {
         expect((await getUsers(new Request('https://example.test/api/admin/users'))).status).toBe(403);
     });
 
-    it('forwards the preflight status filter to the lead RPC', async () => {
+    it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {
         mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
-        const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?preflightStatus=not_requested'));
+        const response = await getLeadInputs(new Request(`https://example.test/api/admin/lead-inputs?preflightStatus=${status}`));
         expect(response.status).toBe(200);
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({ p_preflight_status: 'not_requested' }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({ p_preflight_status: status }));
     });
 
     it('serves user demographics and daily signups', async () => {

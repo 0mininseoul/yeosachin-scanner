@@ -91,7 +91,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 tooltipLabels={labels.tooltip}
                 series={[{ name: 'Preflight 요청', color: '#7c4dcc', fill: 'rgba(124,77,204,0.2)', values: preflightRequests }]}
                 format={value => `${formatCount(value)}건`}
-                note={preflightTotal === null ? 'Preflight 집계를 불러오지 못했습니다.' : 'Preflight 메뉴의 대상 계정 입력일 기준 · 실패 포함'}
+                note={preflightTotal === null ? 'Preflight 집계를 불러오지 못했습니다.' : 'Preflight 메뉴의 대상 계정 입력일 기준 · 제한·실패 포함'}
             />}
             <TrendChart
                 title="결제자"

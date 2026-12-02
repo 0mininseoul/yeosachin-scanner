@@ -98,6 +98,7 @@ export const leadInputsSchema = z.object({
         excludedInstagramId: z.string().nullable(),
         preflightId: z.string().uuid().nullable(),
         preflightStatus: z.enum(['processing', 'completed', 'failed']).nullable(),
+        preflightRestricted: z.boolean().optional(),
         preflightStage: z.string().nullable(),
         preflightErrorCode: z.string().nullable(),
         preflightOutcomeAt: z.string().nullable(),
