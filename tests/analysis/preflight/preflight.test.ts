@@ -6,6 +6,7 @@ import type { ProviderCallContext } from '@/lib/services/instagram/providers/typ
 import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { makeWebProfileFetcher } from '@/lib/services/instagram/providers/selfhosted/web-client';
+import { APIFY_PROFILE_NO_ITEMS_ERROR } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import { AI_STAGE_POLICY_LATEST_VERSION } from '@/lib/services/ai/stage-policy';
 import { AI_SCHEDULER_POLICY_ID } from '@/lib/services/ai/scheduler-policy';
@@ -3176,6 +3177,31 @@ describe('preflight worker domain', () => {
             preflightId,
             stage: 'profile',
             errorCode: 'PROVIDER_TEMPORARY_FAILURE',
+        });
+    });
+
+    it('records an attributed no_items receipt as a provider failure on the original run', async () => {
+        const claimed = claim();
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const recordFailure = vi.fn(async () => true);
+        const readProfile = vi.fn(async () => { throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR); });
+
+        await expect(processPreflight(preflightId, {
+            store,
+            getProfile: vi.fn(),
+            getFallbackProfile: readProfile,
+            providerRunStore: runs,
+            recordPreflightFailure: recordFailure,
+        })).resolves.toBe('blocked');
+
+        expect(readProfile).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.releaseClaim).not.toHaveBeenCalled();
+        expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
+        expect(recordFailure).toHaveBeenCalledWith({
+            userId, preflightId, stage: 'profile', errorCode: 'PROVIDER_TEMPORARY_FAILURE',
         });
     });
 

@@ -46,7 +46,7 @@ import {
     assertAnalysisTestEntitlementConfiguration,
 } from './test-entitlement';
 import { getSelfHostedProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
-import { getApifyProfile, getApifyProfileSummary } from '@/lib/services/instagram/providers/apify';
+import { APIFY_PROFILE_NO_ITEMS_ERROR, getApifyProfile, getApifyProfileSummary } from '@/lib/services/instagram/providers/apify';
 import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
 import {
@@ -1802,7 +1802,7 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
         paidFallbackEligible: true,
     };
     const message = error instanceof Error ? error.message : '';
-    if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR') {
+    if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR' || message === APIFY_PROFILE_NO_ITEMS_ERROR) {
         return {
             category: 'provider',
             retryable: false,
