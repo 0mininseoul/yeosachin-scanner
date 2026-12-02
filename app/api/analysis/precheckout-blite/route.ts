@@ -107,6 +107,10 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     if (!durable) return statusResponse({ state: 'unavailable' }, 200);
     const body = parseBliteBrowserStatusV1(toBliteStatusV1(durable));
     if (!body) return empty();
+    if (body.state === 'pending' && Date.now() >= Date.parse(body.deadlineAt)) {
+        // The parent is ready. A delayed cache cleanup cannot extend the preview deadline.
+        return statusResponse({ state: 'unavailable' }, 200);
+    }
     return NextResponse.json(body, {
         status: body.state === 'pending' ? 202 : 200,
         headers: noStoreHeaders,

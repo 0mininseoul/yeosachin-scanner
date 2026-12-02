@@ -145,7 +145,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
-        failure: '실패하면 티저 없이 결제 화면으로 넘어갑니다.',
+        failure: '미리보기 마감이 지났거나 Vertex 예산에 도달하면 준비된 기본 사전점검으로 플랜을 안내합니다.',
         code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts'],
     },
 };
