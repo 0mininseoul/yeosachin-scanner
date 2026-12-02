@@ -84,14 +84,14 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 note={overview.visitorSource === 'unavailable' ? '방문 데이터를 조회할 수 없어 미상으로 표시합니다.' : `${cherry ? '체리' : '판독기'} 페이지 방문·활동 기준 · ${period === 'daily' ? '일' : '주'} 안에서 중복 제거`}
             />
             {!cherry && <TrendChart
-                title="Preflight 기록 건수"
+                title="사전 분석 요청 건수"
                 total={preflightTotal === null ? '미상' : `${formatCount(preflightTotal)}건`}
                 totalNote={`${span} 합계`}
                 labels={labels.axis}
                 tooltipLabels={labels.tooltip}
-                series={[{ name: 'Preflight 요청', color: '#7c4dcc', fill: 'rgba(124,77,204,0.2)', values: preflightRequests }]}
+                series={[{ name: '사전 분석 요청', color: '#7c4dcc', fill: 'rgba(124,77,204,0.2)', values: preflightRequests }]}
                 format={value => `${formatCount(value)}건`}
-                note={preflightTotal === null ? 'Preflight 집계를 불러오지 못했습니다.' : 'Preflight 메뉴에서 점검 기록이 확인되는 대상 입력 · 입력일 기준'}
+                note={preflightTotal === null ? '사전 분석 요청 건수를 불러오지 못했습니다.' : '사전 분석 기록이 확인되는 대상 입력 · 입력일 기준'}
             />}
             <TrendChart
                 title="결제자"

@@ -5,10 +5,17 @@ const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
     decision: vi.fn(),
     rpc: vi.fn(),
+    from: vi.fn(),
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(),
+    order: vi.fn(),
+    limit: vi.fn(),
+    or: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
-vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc } }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc, from: mocks.from } }));
 vi.mock('@/lib/services/analysis/score-audit', async () => {
     const actual = await vi.importActual<typeof import('@/lib/services/analysis/score-audit')>(
         '@/lib/services/analysis/score-audit',
@@ -20,6 +27,8 @@ import { GET as getOverview } from '../../../../../../app/api/admin/overview/rou
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
+import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
+import { GET as getResultFeedback } from '@/app/api/admin/result-feedback/route';
 import { adminOrderStatus, adminOrdersSchema } from '@/app/admin/console/console-data';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
@@ -63,6 +72,9 @@ describe('operator console routes', () => {
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: operatorId } }, error: null });
         mocks.decision.mockReturnValue('authorized');
+        mocks.from.mockReturnValue({ select: mocks.select });
+        mocks.select.mockReturnValue({ eq: mocks.eq });
+        mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
     });
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {
@@ -72,7 +84,76 @@ describe('operator console routes', () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'))).status).toBe(403);
         mocks.decision.mockReturnValueOnce('unavailable');
         expect((await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}`))).status).toBe(503);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) })).status).toBe(403);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getResultFeedback(new Request('https://example.test/api/admin/result-feedback'))).status).toBe(403);
         expect(mocks.rpc).not.toHaveBeenCalled();
+        expect(mocks.from).not.toHaveBeenCalled();
+    });
+
+    it('lists stored feedback privately and pages consistently through matching timestamps', async () => {
+        const feedbackAt = '2026-12-02T01:02:03.123456+00:00';
+        const rows = Array.from({ length: 26 }, (_, index) => ({
+            id: `623e4567-e89b-42d3-a456-${String(40 - index).padStart(12, '0')}`,
+            request_id: requestId, body: '첫 문장\n다음 문장', created_at: feedbackAt, user_id: operatorId,
+        }));
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.order.mockReturnValue({ order: mocks.order, limit: mocks.limit });
+        mocks.limit.mockResolvedValueOnce({ data: rows, error: null });
+        const url = 'https://example.test/api/admin/result-feedback';
+        const response = await getResultFeedback(new Request(url));
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        const page = await response.json();
+        expect(page.rows).toHaveLength(25);
+        expect(page.rows[0]).toEqual({ id: rows[0]!.id, request_id: requestId, body: rows[0]!.body, created_at: feedbackAt });
+        expect(mocks.from).toHaveBeenCalledWith('result_feedback');
+        expect(mocks.select).toHaveBeenCalledWith('id,request_id,body,created_at');
+        expect(mocks.order.mock.calls).toEqual([['created_at', { ascending: false }], ['id', { ascending: false }]]);
+
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.limit.mockReturnValueOnce({ or: mocks.or });
+        mocks.or.mockResolvedValueOnce({ data: [rows[25]], error: null });
+        const next = await getResultFeedback(new Request(`${url}?cursor=${page.nextCursor}`));
+        expect((await next.json()).nextCursor).toBeNull();
+        expect(mocks.or).toHaveBeenCalledWith(`created_at.lt.${feedbackAt},and(created_at.eq.${feedbackAt},id.lt.${rows[24]!.id})`);
+        expect((await getResultFeedback(new Request(`${url}?cursor=bogus`))).status).toBe(400);
+    });
+
+    it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {
+        const rollup = {
+            total_known_cost_usd: 0.75135, total_conservative_cost_usd: 0.75135,
+            directly_attributable_cost_complete: true, usage_unknown: false,
+            provider_actual_total_usd: 0.75, apify_actual_charge_usd: 0.5,
+            preflight_coverage_unknown: false, preflight_attribution_gap_count: 0, preflight_usage_unknown_count: 0,
+            provider_active_count: 0, provider_usage_unknown_count: 0, provider_coverage_gap_count: 0,
+            metered_estimated_cost_usd: 0.00135, ai_reserved_count: 0, ai_usage_unknown_count: 0, ai_coverage_gap_count: 0,
+            vertex_budget_unmatched_count: 0, vertex_budget_usage_unknown_count: 0, vertex_budget_duplicate_count: 0,
+            vertex_budget_mismatch_count: 0, vertex_budget_coverage_gap_count: 0, cost_provenance: ['internal'],
+        };
+        const costs = () => getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: rollup, error: null });
+        const response = await costs();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({
+            total: { knownUsd: 0.75135, conservativeUsd: 0.75135, partial: false },
+            apify: { knownUsd: 0.75, partial: false }, vertex: { knownUsd: 0.00135, partial: false },
+        });
+        expect(mocks.from).toHaveBeenCalledWith('analysis_v2_cost_rollup_history');
+        expect(mocks.eq).toHaveBeenCalledWith('request_id', requestId);
+        expect(mocks.select.mock.calls[0]?.[0]).not.toContain('cost_provenance');
+
+        mocks.maybeSingle.mockResolvedValueOnce({ data: {
+            ...rollup, total_known_cost_usd: 0.75, total_conservative_cost_usd: 0.8,
+            directly_attributable_cost_complete: false, usage_unknown: true,
+            provider_active_count: 1, metered_estimated_cost_usd: 0, ai_usage_unknown_count: 1,
+        }, error: null });
+        expect(await (await costs()).json()).toEqual({
+            total: { knownUsd: 0.75, conservativeUsd: 0.8, partial: true },
+            apify: { knownUsd: 0.75, partial: true }, vertex: { knownUsd: null, partial: true },
+        });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
+        expect(await (await costs()).json()).toBeNull();
     });
 
     it('returns lead inputs with a next-page cursor and private caching', async () => {

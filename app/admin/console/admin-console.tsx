@@ -23,16 +23,17 @@ import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
 import { OrdersView } from './orders-view';
+import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
 import { UsersView, type UsersTab } from './users-view';
 import { PipelineView } from './pipeline-view';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import type { PipelineMap } from '@/lib/services/admin/pipeline-map';
 
-type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline';
-type Selection = { requestId: string | null; order: AdminOrderRow | null };
+type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline' | 'feedback';
+type Selection = { requestId: string | null; order: AdminOrderRow | null; pageCursor?: string };
 
-const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'users', 'pipeline', 'accounts'];
+const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const TITLES: Record<View, { title: string; description: string }> = {
@@ -41,6 +42,7 @@ const TITLES: Record<View, { title: string; description: string }> = {
     users: { title: '유저', description: '가입자 통계와 유저 DB 테이블' },
     accounts: { title: 'Apify 계정', description: '잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 9개' },
     preflight: { title: 'Preflight', description: '분석할 계정 입력 1회 = 1행 · 사전 점검 완료·실패·미요청과 실패 사유' },
+    feedback: { title: '결과 피드백', description: '결과 페이지 하단에서 사용자가 남긴 피드백을 확인합니다.' },
     pipeline: { title: '파이프라인', description: '대상 계정 입력부터 결과 공개까지 실제 코드의 실행 순서 · 단계를 누르면 상세가 나옵니다.' },
 };
 
@@ -52,6 +54,7 @@ function NavIcon({ view }: { view: View }) {
     if (view === 'accounts') return <svg {...common}><rect x="2" y="6" width="20" height="13" rx="2" /><path d="M2 10h20M6 15h4" /></svg>;
     if (view === 'pipeline') return <svg {...common}><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="3" width="6" height="6" rx="1.5" /><rect x="9" y="15" width="6" height="6" rx="1.5" /><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2" /></svg>;
     if (view === 'preflight') return <svg {...common}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    if (view === 'feedback') return <svg {...common}><path d="M21 11.5a8 8 0 0 1-8 8H5l1.5-3.2A8 8 0 1 1 21 11.5Z" /><path d="M9 10h7m-7 4h5" /></svg>;
     return <svg {...common}><circle cx="9" cy="8" r="4" /><path d="M2 21c0-3.9 3.1-7 7-7s7 3.1 7 7M17 4a4 4 0 0 1 0 8M22 21c0-2.9-1.7-5.4-4.2-6.4" /></svg>;
 }
 
@@ -84,6 +87,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [search, setSearch] = useState('');
     const [searchError, setSearchError] = useState<string | null>(null);
     const [syncedAt, setSyncedAt] = useState<string | null>(null);
+    const [refreshVersion, setRefreshVersion] = useState(0);
 
     const [overview, setOverview] = useState<ConsoleOverview | null>(null);
     const [overviewError, setOverviewError] = useState<string | null>(null);
@@ -99,6 +103,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersLoading, setOrdersLoading] = useState(true);
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
+    const orderPageCursors = useRef(new Map<string, string>());
 
     const loadOverview = useCallback(async () => {
         setOverviewError(null);
@@ -130,6 +135,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         try {
             const payload = await requestJson(`/api/admin/orders?${params.toString()}`, adminOrdersSchema);
             if (ordersSequence.current !== sequence) return;
+            if (!cursor) orderPageCursors.current.clear();
+            else for (const row of payload.rows) orderPageCursors.current.set(row.orderId, cursor);
             setOrders(previous => (cursor ? [...previous, ...payload.rows] : payload.rows));
             setOrdersCursor(payload.nextCursor);
         } catch (caught) {
@@ -147,6 +154,24 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     }, [loadInventory, loadOrders, loadOverview]);
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
+
+    const refreshVisible = () => {
+        const orderId = selection?.order?.orderId;
+        const cursor = selection?.pageCursor;
+        setRefreshVersion(version => version + 1);
+        refreshAll();
+        if (!cursor || !orderId) return;
+
+        const sequence = ordersSequence.current;
+        const params = new URLSearchParams({ cursor, pageSize: String(PAGE_SIZE) });
+        void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema).then(page => {
+            if (ordersSequence.current !== sequence) return;
+            const order = page.rows.find(row => row.orderId === orderId);
+            if (order) {
+                setSelection(current => current?.order?.orderId === orderId ? { ...current, order, requestId: order.requestId } : current);
+            }
+        }).catch(() => {});
+    };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
         setBusySlot(row.credentialSlot);
@@ -202,7 +227,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const openOrder = useCallback((order: AdminOrderRow) => {
         setView('orders');
-        setSelection({ requestId: order.requestId, order });
+        setSelection({ requestId: order.requestId, order, pageCursor: orderPageCursors.current.get(order.orderId) });
         setDetailSummary(null);
         writeLocation('orders', order.requestId);
         scrollTop();
@@ -243,18 +268,22 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         accounts: accountAttention,
     };
 
-    const selectedTarget = selection?.order?.targetInstagramId ?? detailSummary?.targetInstagramId;
+    const selectedOrderId = selection?.order?.orderId;
+    const currentOrder = orders.find(row => row.orderId === selectedOrderId) ?? selection?.order ?? null;
+    const currentRequestId = currentOrder ? currentOrder.requestId : selection?.requestId ?? null;
+    const selectedTarget = currentOrder?.targetInstagramId ?? detailSummary?.targetInstagramId;
     const header = selection
-        ? { title: `@${selectedTarget ?? '주문'}`, description: selection.requestId ? `주문 · 요청 ${selection.requestId}` : `주문 ${selection.order?.orderId ?? ''}` }
+        ? { title: `@${selectedTarget ?? '주문'}`, description: currentRequestId ? `주문 · 요청 ${currentRequestId}` : `주문 ${selectedOrderId ?? ''}` }
         : TITLES[view];
 
     let body: ReactNode;
     if (selection) {
         body = <OrderDetailView
-            key={selection.order?.orderId ?? selection.requestId ?? 'order'}
-            requestId={selection.requestId}
-            order={selection.order}
+            key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
+            requestId={currentRequestId}
+            order={currentOrder}
             onSummary={setDetailSummary}
+            costRefreshKey={refreshVersion}
         />;
     } else if (view === 'overview') {
         body = <OverviewView
@@ -281,6 +310,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         />;
     } else if (view === 'users') {
         body = <UsersView tab={usersTab} />;
+    } else if (view === 'feedback') {
+        body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
         body = <AccountsView
             inventory={inventory}
@@ -298,7 +329,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         body = <PreflightView />;
     }
 
-    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || (view === 'users' && usersTab === 'table'));
+    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || view === 'feedback' || (view === 'users' && usersTab === 'table'));
 
     return <div className="ac-app">
         <aside className="ac-side">
@@ -352,7 +383,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                         <span>주문 바로 열기</span>
                     </button>}
                     <span className="ac-meta">{syncedAt ? `동기화 ${formatDateTime(syncedAt)}` : '동기화 중'}</span>
-                    <button type="button" className="ac-btn" onClick={refreshAll}>새로고침</button>
+                    <button type="button" className="ac-btn" onClick={refreshVisible}>새로고침</button>
                 </div>
             </header>
             {view === 'users' && !selection ? <div className="ac-subtabs" role="tablist" aria-label="유저 화면">
