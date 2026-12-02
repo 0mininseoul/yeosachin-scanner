@@ -335,6 +335,51 @@ describe('analysis V2 AI/scoring stage store', () => {
         })).rejects.toThrow('v2.8 outcome requires a v2.8 batch policy');
     });
 
+    it('logs only allowlisted field paths when a rich profile checkpoint is rejected', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fake = clientWith();
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        try {
+            await expect(store.checkpointProfileAiBatch({
+                ...claim('track:profile-ai:batch:0'),
+                batch: 0,
+                outcomes: [{
+                    ...v28ProfileOutcome(),
+                    instagramId: 'DO-NOT-LOG-THIS-VALUE',
+                }],
+            })).rejects.toThrow();
+            expect(fake.rpc).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledOnce();
+            const line = warn.mock.calls[0]![0];
+            expect(JSON.parse(line)).toMatchObject({
+                event: 'analysis_v2.profile_checkpoint_validation_rejected',
+                phase: 'outcomes',
+                issues: [{ path: ['#', '?'] }],
+            });
+            expect(line).not.toContain('DO-NOT-LOG-THIS-VALUE');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('logs malformed rich checkpoint receipts while preserving the persistence error', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fake = clientWith({ data: { itemCount: 'DO-NOT-LOG-THIS-VALUE' }, error: null });
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        try {
+            await expect(store.checkpointProfileAiBatch({
+                ...claim('track:profile-ai:batch:0'), batch: 0, aiStagePolicyVersion: 'ai-stage-policy-v2.8',
+                outcomes: [v28ProfileOutcome()],
+            })).rejects.toThrow('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR: invalid response.');
+            expect(warn).toHaveBeenCalledOnce();
+            const line = warn.mock.calls[0]![0];
+            expect(JSON.parse(line)).toMatchObject({ phase: 'receipt', issue_count: expect.any(Number) });
+            expect(line).not.toContain('DO-NOT-LOG-THIS-VALUE');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('can resume an exact legacy profile checkpoint after a source revision was added', async () => {
         const legacy = v28ProfileOutcome();
         const sourceMediaArchive = {
