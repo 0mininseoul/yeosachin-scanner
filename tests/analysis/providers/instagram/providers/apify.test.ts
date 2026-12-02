@@ -27,12 +27,18 @@ import {
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
     apifyProvider,
+    coregentFollowingMaximumCharge,
     getApifyProfile,
     makeApifyProvider,
     parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
+    expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
+    expect(coregentFollowingMaximumCharge(1_200)).toBe(1.60);
+});
 
 it('attributes Coregent rows to one following list and one stable account ID per username', () => {
     const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWING' };

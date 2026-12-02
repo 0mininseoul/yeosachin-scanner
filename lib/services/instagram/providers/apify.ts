@@ -51,11 +51,14 @@ const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
 export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
 const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
 const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;
-const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.0015;
-export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 1.81;
+// Reserve the highest slot rate, including the actor start fee scheduled for December 16.
+const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.00125;
+const APIFY_COREGENT_FOLLOWING_START_CHARGE_USD = 0.10;
+export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 1.60;
 
 export function coregentFollowingMaximumCharge(declaredCount: number): number {
-    return declaredCount * APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD + 0.01;
+    return declaredCount * APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD
+        + APIFY_COREGENT_FOLLOWING_START_CHARGE_USD;
 }
 export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-scraper';
 const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';

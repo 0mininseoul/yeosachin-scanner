@@ -1636,7 +1636,7 @@ describe('analysis V2 concrete collection executors', () => {
                 source: expect.objectContaining({ providerOperationKey: bindings[2]?.operationKey }),
                 rows: expect.arrayContaining([expect.objectContaining({ username: 'account_98' })]),
             }));
-            expect(bindings[2]?.maxChargeUsd).toBe(0.16);
+            expect(bindings[2]?.maxChargeUsd).toBe(0.225);
         }
         if (scenario === 'official-unsettled') {
             officialSettled = true;
