@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { AdminConsoleCursorInvalidError, loadAdminOrders } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
+import { loadEarlybirdFinalAnalysisFailures } from '@/lib/services/earlybird/order-status';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,10 +22,21 @@ export async function GET(request: Request) {
     const parsed = querySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success) return privateJson({ error: 'Invalid order request' }, 400);
     try {
-        return privateJson(await loadAdminOrders(supabaseAdmin, {
+        const page = await loadAdminOrders(supabaseAdmin, {
             cursor: parsed.data.cursor,
             pageSize: parsed.data.pageSize ? Number(parsed.data.pageSize) : 25,
-        }));
+        });
+        const activePaidOrders = page.rows.flatMap(row => (
+            row.orderStatus === 'analysis_in_progress' && row.requestId
+            && row.paidAmountKrw !== null && row.paidAmountKrw > 0 ? [row.orderId] : []
+        ));
+        const failures = await loadEarlybirdFinalAnalysisFailures(activePaidOrders, null);
+        return privateJson({
+            ...page,
+            rows: page.rows.map(row => (
+                failures.get(row.orderId) === 'refund_required' ? { ...row, refundAttention: true } : row
+            )),
+        });
     } catch (error) {
         if (error instanceof AdminConsoleCursorInvalidError) return privateJson({ error: 'Invalid order request' }, 400);
         return privateJson({ error: 'Order service unavailable' }, 503);

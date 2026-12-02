@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
+import { APIFY_OFFICIAL_FOLLOWING_ACTOR_ID, APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { APIFY_COMMENTS_ACTOR_ID, APIFY_LIKERS_ACTOR_ID } from '@/lib/services/instagram/providers/apify-interactions';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import { loadReplaySourceFromExistingRuns } from '../../../lib/services/analysis/replay/replay-live-source';
@@ -81,7 +81,9 @@ function repairReplayScenario(
 }
 
 describe('live replay source mapping', () => {
-    it('maps every paginated existing Actor dataset with shared duplicate-read state', async () => {
+    it.each([false, true])(
+        'maps paginated Actor data with official following fallback enabled=%s',
+        async (officialFollowing) => {
         const targetPosts = posts('target');
         const candidatePosts = posts('canddd');
         const datasets: Record<string, unknown[]> = {
@@ -127,6 +129,20 @@ describe('live replay source mapping', () => {
                 run(`candidate-likers:${'f'.repeat(64)}`, 'RUNREVR1', APIFY_LIKERS_ACTOR_ID),
             ],
         };
+        if (officialFollowing) {
+            datasets.RUNFOLL2!.push({
+                username_scrape: 'target', type: 'Following', id: '2', username: 'obsolete',
+                full_name: '', is_private: false, is_verified: false,
+                profile_pic_url: 'https://scontent.cdninstagram.com/obsolete.jpg',
+            });
+            datasets.RUNFOFF1 = [{
+                sourceUsername: 'target', type: 'following', username: 'candidate',
+                fullName: 'Candidate', isPrivate: false, isVerified: false,
+            }];
+            descriptor.providerRuns = [...descriptor.providerRuns, run(
+                `relationship-following:${'8'.repeat(64)}`, 'RUNFOFF1', APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+            )];
+        }
         for (const item of [...descriptor.preflightRuns, ...descriptor.providerRuns]) runActor[item.runId] = 'canonicalActorId';
         const listItems = vi.fn(async (datasetId: string, input: { offset: number; limit: number }) => {
             const items = datasets[datasetId.slice(1)] ?? [];
@@ -142,6 +158,9 @@ describe('live replay source mapping', () => {
         const source = await loadReplaySourceFromExistingRuns({ descriptor, clientForSlot: () => client });
         expect(source.profiles).toHaveLength(1);
         expect(source.profiles[0]?.username).toBe('candidate');
+        expect(source.evidence.relationship.filter(row => row.side === 'following')).toEqual([
+            expect.objectContaining({ username: 'candidate', ordinal: 1 }),
+        ]);
         expect(source.evidence.targetInteractions).toEqual(expect.arrayContaining([
             expect.objectContaining({
                 actorUsername: 'candidate',

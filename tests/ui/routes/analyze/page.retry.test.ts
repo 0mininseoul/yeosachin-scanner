@@ -81,7 +81,8 @@ vi.mock('@/hooks/useHydrationSafePlanQuery', () => ({
     useHydrationSafePlanQuery: () => null,
 }));
 
-vi.mock('@/lib/domain/earlybird/catalog', () => ({
+vi.mock('@/lib/domain/earlybird/catalog', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/lib/domain/earlybird/catalog')>(),
     EARLYBIRD_DISCLOSURE_TEXT: 'fixture disclosure',
     isPaidEarlybirdPlanId: () => true,
 }));

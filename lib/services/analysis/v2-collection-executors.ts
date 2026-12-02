@@ -36,7 +36,11 @@ import {
     parseSelfHostedAuthLikerItems,
     parseSelfHostedAuthRelationshipItems,
 } from '@/lib/services/instagram/providers/selfhosted-auth/client';
-import { APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
+import {
+    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+    APIFY_RELATIONSHIP_ACTOR_ID,
+} from '@/lib/services/instagram/providers/apify';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import {
     getFollowers,
@@ -82,6 +86,7 @@ import {
     profileRepairMaximumCharge,
 } from './v2-profile-repair';
 import {
+    AnalysisV2ProviderRunReconciliationNotReadyError,
     analysisV2ProviderRunStore,
     createAnalysisV2ProviderInputHash,
     createAnalysisV2ProviderOperationKey,
@@ -101,6 +106,7 @@ import {
 } from './v2-request-context';
 import {
     canonicalProviderInput,
+    checkedMaximumCharge,
     lengthPrefixed,
 } from './v2-provider-identity';
 import {
@@ -341,7 +347,7 @@ function collectionProviderForRequest(
     request: AnalysisV2CollectionRequestContext,
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
-    return isBetaFreePoolRequest(request)
+    return request.paidCouponProfileReplay || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
 }
@@ -627,7 +633,11 @@ export function createAnalysisV2RelationshipsExecutor(
             const getter = side === 'followers'
                 ? dependencies.getFollowers
                 : dependencies.getFollowing;
-            const executeApify = async (providerInput: string) => {
+            const executeApify = async (
+                providerInput: string,
+                actorId = APIFY_RELATIONSHIP_ACTOR_ID,
+                maxChargeUsd = relationshipMaximumCharge(declaredCount, dependencies.env)
+            ) => {
                 const operationKey = createAnalysisV2ProviderOperationKey(
                     operation,
                     providerInput
@@ -640,8 +650,8 @@ export function createAnalysisV2RelationshipsExecutor(
                     operation,
                     operationKey,
                     inputHash,
-                    actorId: APIFY_RELATIONSHIP_ACTOR_ID,
-                    maxChargeUsd: relationshipMaximumCharge(declaredCount, dependencies.env),
+                    actorId,
+                    maxChargeUsd,
                 });
                 let rows: InstagramFollower[];
                 try {
@@ -694,9 +704,44 @@ export function createAnalysisV2RelationshipsExecutor(
                     if (
                         !isReconciledSucceededRun(initialRun)
                         && !(error instanceof AuthorizedAdoptedRelationshipIncompleteError)
-                    ) throw error;
+                    ) {
+                        if (initialRun?.status === 'succeeded' && initialRun.runId !== null) {
+                            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                        }
+                        throw error;
+                    }
+                    const replacementInput = relationshipIncompleteReplacementIdentity(
+                        apifyCanonicalInput
+                    );
+                    if (
+                        side !== 'following'
+                        || request.accessMode !== 'production'
+                        || request.providerExecutionPolicy !== null
+                    ) {
+                        return executeApify(replacementInput);
+                    }
+                    const existingReplacement = await dependencies.providerRunStore.load({
+                        requestId: claim.requestId,
+                        jobKey: claim.jobKey,
+                        operationKey: createAnalysisV2ProviderOperationKey(operation, replacementInput),
+                    });
+                    // Keep the original replacement key. An existing charge remains bound
+                    // to its Actor on redelivery, including runs created before the switch.
+                    if (existingReplacement) {
+                        return executeApify(
+                            replacementInput,
+                            existingReplacement.actorId,
+                            existingReplacement.maxChargeUsd
+                        );
+                    }
                     return executeApify(
-                        relationshipIncompleteReplacementIdentity(apifyCanonicalInput)
+                        replacementInput,
+                        APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+                        checkedMaximumCharge(
+                            declaredCount * APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+                            2.4,
+                            'official Apify following fallback'
+                        )
                     );
                 }
             };
@@ -1128,9 +1173,9 @@ async function durableFreshApifyProfiles(input: {
     ) {
         throw new Error('FRESH_PROVENANCE_PROFILE_REPAIR_UNAUTHORIZED');
     }
-    // The exact provider row is the only permitted retained state. This bind
-    // reasserts its source lineage and will never select target reuse, a cache,
-    // or an adopted Dataset for the trusted cohort.
+    // The signed coupon replay can also bind an exact, settled Dataset from
+    // its own order. The adoption resolver and reservation RPC enforce the
+    // approved scope independently of the executor.
     const binding = await bindApifyRun({
         dependencies,
         claim,
@@ -1140,11 +1185,11 @@ async function durableFreshApifyProfiles(input: {
         inputHash: providerInputHash,
         actorId: PROFILE_ACTOR_ID,
         maxChargeUsd: profileMaximumCharge(usernames.length, dependencies.env),
-        requireCurrentProviderRun: true,
+        requireCurrentProviderRun: request.paidCouponProfileReplay !== true,
     });
     if (resume) {
         if (
-            binding.stored === null
+            (binding.stored === null && binding.evidenceRun === null)
             || !binding.checkpoint.resumeRunId
         ) {
             throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_UNPROVEN');
@@ -1154,34 +1199,29 @@ async function durableFreshApifyProfiles(input: {
     }
 
     let stored: AnalysisV2ProfileFetchResume | undefined;
-    try {
-        await dependencies.getProfilesBatchV2(usernames, {
-            requestId: claim.requestId,
-            freshApifyOnly: true,
-            allowApifyFallback: false,
-            providerRun: binding.checkpoint,
-            onProfileStart,
-            onProfileResolved,
-            persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
-                if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
-                    throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
-                }
-                stored = await dependencies.profileCheckpointStore.checkpointFreshApify({
-                    ...identity,
-                    requestedUsernames: snapshot.requestedUsernames,
-                    results: checkpointAttemptResults(snapshot.results),
-                    operationKey,
-                    providerInputHash,
-                    freshAdmission: isRevenueCostLedgerRequest(request)
-                        ? 'strict_test_entitlement'
-                        : 'paid_earlybird',
-                });
-            },
-        });
-    } catch (error) {
-        if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
-        throw error;
-    }
+    await dependencies.getProfilesBatchV2(usernames, {
+        requestId: claim.requestId,
+        freshApifyOnly: true,
+        allowApifyFallback: false,
+        providerRun: binding.checkpoint,
+        onProfileStart,
+        onProfileResolved,
+        persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
+            if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
+                throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
+            }
+            stored = await dependencies.profileCheckpointStore.checkpointFreshApify({
+                ...identity,
+                requestedUsernames: snapshot.requestedUsernames,
+                results: checkpointAttemptResults(snapshot.results),
+                operationKey,
+                providerInputHash,
+                freshAdmission: isRevenueCostLedgerRequest(request)
+                    ? 'strict_test_entitlement'
+                    : 'paid_earlybird',
+            });
+        },
+    });
 
     // The write RPC returns the committed, validated checkpoint under the current claim.
     if (!stored || !isDirectApifyProfileResume(stored)) {
@@ -1874,51 +1914,54 @@ export function createAnalysisV2ProfileFetchExecutor(
         if (context.job.batch === null || context.job.batch < 0) {
             throw new Error('ANALYSIS_V2_PROFILE_BATCH_MISMATCH');
         }
-        const relationshipStaging = await dependencies.evidenceStore.loadRelationshipStaging({
-            requestId: claim.requestId,
-            jobKey: 'track:relationships:collect',
-        });
-        if (!relationshipStaging) throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
         const offset = context.job.batch * ANALYSIS_V2_PROFILE_BATCH_LIMIT;
-        let allSelectedUsernames = relationshipStaging.detailedPublicUsernames;
-        if (isRevenueGenderRoutingRequest(request)) {
-            const relationship = context.state.relationships;
-            if (!relationship) {
-                throw new Error('ANALYSIS_V2_GENDER_ROUTING_MANIFEST_MISSING');
-            }
-            const cap = GENDER_ROUTING_CAPS[request.planId];
-            const publicMutualRows = relationshipStaging.mutualRows
-                .filter(row => !row.isPrivate)
-                .sort((left, right) => left.mutualOrdinal - right.mutualOrdinal);
-            if (
-                publicMutualRows.length !== relationship.publicCount
-                || publicMutualRows.length > cap.population
-                || new Set(publicMutualRows.map(row => row.mutualOrdinal)).size !== publicMutualRows.length
-            ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_POPULATION_DRIFT');
-            const selectedRows = await dependencies.genderRoutingManifestStore.loadSelectedUsernames({
+        const routedRequest = isRevenueGenderRoutingRequest(request);
+        const loadBatchUsernames = dependencies.evidenceStore.loadProfileBatchUsernames;
+        let usernames: readonly string[];
+        if (!routedRequest && loadBatchUsernames) {
+            usernames = await loadBatchUsernames(claim);
+        } else {
+            const staging = await dependencies.evidenceStore.loadRelationshipStaging({
                 requestId: claim.requestId,
-                relationshipCheckpointId: relationship.resultHash,
-                policyVersion: 'gender-routing-v1',
-                planId: request.planId,
+                jobKey: 'track:relationships:collect',
             });
-            const publicByOrdinal = new Map(publicMutualRows.map(row => [row.mutualOrdinal, row]));
-            if (
-                selectedRows.length !== relationship.detailedSelectedPublicCount
-                || selectedRows.length > cap.detailed
-                || selectedRows.some((row, index) => (
-                    row.ordinal !== index + 1
-                    || row.candidateKey !== `mutual:${row.mutualOrdinal}`
-                    || publicByOrdinal.get(row.mutualOrdinal)?.username !== row.username
-                ))
-                || relationship.profileBatches.reduce((total, batch) => total + batch.itemCount, 0)
-                    !== selectedRows.length
-            ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_SELECTION_DRIFT');
-            allSelectedUsernames = selectedRows.map(row => row.username);
+            if (!staging) throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
+            usernames = staging.detailedPublicUsernames.slice(offset, offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT);
+            if (routedRequest) {
+                const relationship = context.state.relationships;
+                if (!relationship) {
+                    throw new Error('ANALYSIS_V2_GENDER_ROUTING_MANIFEST_MISSING');
+                }
+                const cap = GENDER_ROUTING_CAPS[request.planId];
+                const publicMutualRows = staging.mutualRows
+                    .filter(row => !row.isPrivate)
+                    .sort((left, right) => left.mutualOrdinal - right.mutualOrdinal);
+                if (
+                    publicMutualRows.length !== relationship.publicCount
+                    || publicMutualRows.length > cap.population
+                    || new Set(publicMutualRows.map(row => row.mutualOrdinal)).size !== publicMutualRows.length
+                ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_POPULATION_DRIFT');
+                const selectedRows = await dependencies.genderRoutingManifestStore.loadSelectedUsernames({
+                    requestId: claim.requestId,
+                    relationshipCheckpointId: relationship.resultHash,
+                    policyVersion: 'gender-routing-v1',
+                    planId: request.planId,
+                });
+                const publicByOrdinal = new Map(publicMutualRows.map(row => [row.mutualOrdinal, row]));
+                if (
+                    selectedRows.length !== relationship.detailedSelectedPublicCount
+                    || selectedRows.length > cap.detailed
+                    || selectedRows.some((row, index) => (
+                        row.ordinal !== index + 1
+                        || row.candidateKey !== `mutual:${row.mutualOrdinal}`
+                        || publicByOrdinal.get(row.mutualOrdinal)?.username !== row.username
+                    ))
+                    || relationship.profileBatches.reduce((total, batch) => total + batch.itemCount, 0)
+                        !== selectedRows.length
+                ) throw new Error('ANALYSIS_V2_GENDER_ROUTING_SELECTION_DRIFT');
+                usernames = selectedRows.slice(offset, offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT).map(row => row.username);
+            }
         }
-        const usernames = allSelectedUsernames.slice(
-            offset,
-            offset + ANALYSIS_V2_PROFILE_BATCH_LIMIT
-        );
         const topology = context.state.relationships?.profileBatches.find(
             batch => batch.batch === context.job.batch
         );

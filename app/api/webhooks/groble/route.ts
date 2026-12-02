@@ -4,7 +4,7 @@ import { after, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
 import { isJsonRequest } from '@/lib/services/earlybird/contracts';
-import { deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
+import { deliverCherryPaymentDiscordNotifications, deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import {
     advanceAdmittedEarlybirdFulfillment,
     earlybirdFulfillmentStore,
@@ -13,15 +13,21 @@ import {
 import {
     isEarlybirdAutoAdmissionEligible,
     readEarlybirdAutoAdmissionConfig,
+    readEarlybirdPilotAutoAdmissionConfig,
     type EarlybirdAutoAdmissionConfig,
 } from '@/lib/services/earlybird/auto-admission-config';
 import {
     readGrobleConfig,
     type GrobleConfig,
 } from '@/lib/services/groble/config';
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    EARLYBIRD_DISCLOSURE_VERSION,
+    type PaidEarlybirdPlanId,
+} from '@/lib/domain/earlybird/catalog';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { parseGrobleSellerReference } from '@/lib/services/earlybird/seller-reference';
+import { paidResultEmailEnabled, sealResultEmailRecipient } from '@/lib/services/earlybird/result-email-recipient';
 import {
     parseGrobleEventEnvelope,
     parseGroblePaymentCancelRequestedEvent,
@@ -148,6 +154,7 @@ function safeWebhookEventType(value: string): WebhookEventType {
 function planForProduct(productId: string, config: GrobleConfig): PaidEarlybirdPlanId | undefined {
     if (productId === config.productIds.basic) return 'basic';
     if (productId === config.productIds.standard) return 'standard';
+    if (productId === config.productIds.plus) return 'plus';
     return undefined;
 }
 
@@ -309,6 +316,14 @@ async function handlePOST(
                 disposition: `cherry_${cherryDisposition}`,
             },
         });
+        if (cherryDisposition === 'activated' || cherryDisposition === 'renewed') {
+            const deliver = () => deliverCherryPaymentDiscordNotifications({ limit: 10 }).then(() => undefined).catch(() => undefined);
+            try {
+                after(deliver);
+            } catch {
+                void deliver();
+            }
+        }
         return response(200, { received: true, disposition: cherryDisposition });
     }
 
@@ -408,18 +423,65 @@ async function handlePOST(
             const internalSellerReference = parseGrobleSellerReference(
                 payment.sellerReference
             );
-            persistence = internalSellerReference
-                ? await supabaseAdmin.rpc(
-                    'finalize_earlybird_groble_payment_by_reference',
-                    {
-                        p_seller_reference: internalSellerReference,
-                        ...params,
+            let disclosureVersion: string | null = null;
+            if (internalSellerReference) {
+                const { data, error } = await supabaseAdmin
+                    .from('earlybird_orders')
+                    .select('disclosure_version,user_id,preflight_id,plan_id,payment_id,seller_reference_confirmed_at,actual_groble_product_id,actual_amount_krw')
+                    .eq('groble_seller_reference', internalSellerReference)
+                    .maybeSingle();
+                if (error) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
+                disclosureVersion = data?.disclosure_version ?? null;
+                if (data && disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION && !autoAdmissionEligible) {
+                    const pilot = readEarlybirdPilotAutoAdmissionConfig({
+                        userId: data.user_id, preflightId: data.preflight_id, planId: data.plan_id,
+                    });
+                    autoAdmissionEligible = pilot !== null && isEarlybirdAutoAdmissionEligible(payment.paidAt, pilot);
+                    if (!autoAdmissionEligible && process.env.VERCEL_ENV === 'production'
+                        && data.seller_reference_confirmed_at && data.payment_id === payment.paymentId
+                        && data.actual_groble_product_id === payment.productId && data.actual_amount_krw === payment.amountKrw) {
+                        // Recovery can replace the preflight. Acknowledge the same confirmed payment
+                        // without enrolling an order or replaying the email recipient write.
+                        return response(200, { received: true, disposition: 'duplicate_payment' });
                     }
-                )
-                : await supabaseAdmin.rpc(
-                    'finalize_earlybird_groble_payment',
-                    params
-                );
+                }
+            }
+            if (disclosureVersion === EARLYBIRD_DISCLOSURE_VERSION) autoAdmissionEligible = false;
+            if (disclosureVersion === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION) {
+                let sealed: string | null = null;
+                if (autoAdmissionEligible && internalSellerReference && process.env.VERCEL_ENV === 'production'
+                    && paidResultEmailEnabled(process.env)) {
+                    try {
+                        sealed = sealResultEmailRecipient(payment.buyerEmail, internalSellerReference, process.env);
+                    } catch {
+                        console.error('Paid result delivery encryption is unavailable.');
+                    }
+                }
+                if (!sealed) {
+                    return reject(503, { received: false, code: 'RESULT_EMAIL_CAPTURE_UNAVAILABLE' },
+                        'INTERNAL_ERROR', state);
+                }
+                persistence = await supabaseAdmin.rpc('finalize_paid_analysis_with_result_email_v1', {
+                    ...params, p_seller_reference: internalSellerReference, p_sealed_recipient: sealed,
+                });
+            } else if (autoAdmissionEligible) {
+                persistence = await supabaseAdmin.rpc('finalize_automatic_paid_analysis_v1', {
+                    ...params, p_seller_reference: internalSellerReference,
+                });
+            } else {
+                persistence = internalSellerReference
+                    ? await supabaseAdmin.rpc(
+                        'finalize_earlybird_groble_payment_by_reference',
+                        {
+                            p_seller_reference: internalSellerReference,
+                            ...params,
+                        }
+                    )
+                    : await supabaseAdmin.rpc(
+                        'finalize_earlybird_groble_payment',
+                        params
+                    );
+            }
         } catch {
             return reject(
                 500,
@@ -601,13 +663,23 @@ async function handlePOST(
     > | null = null;
     if (shouldAdmit) {
         try {
-            if (finalization.status === 'paid') {
-                await supabaseEarlybirdFulfillmentOperator.bindCredentialSlot(
-                    orderId,
-                    'secondary'
-                );
+            const { data: order, error } = await supabaseAdmin
+                .from('earlybird_orders')
+                .select('disclosure_version,seller_reference_confirmed_at')
+                .eq('id', orderId)
+                .single();
+            if (error || !order) throw new Error('EARLYBIRD_DISCLOSURE_LOOKUP_FAILED');
+            if (order.disclosure_version === 'earlybird-auto-start-v2'
+                || (order.disclosure_version === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+                    && order.seller_reference_confirmed_at)) {
+                if (finalization.status === 'paid') {
+                    await supabaseEarlybirdFulfillmentOperator.bindCredentialSlot(
+                        orderId,
+                        'secondary'
+                    );
+                }
+                admittedIdentity = await earlybirdFulfillmentStore.admit(orderId);
             }
-            admittedIdentity = await earlybirdFulfillmentStore.admit(orderId);
         } catch {
             return reject(
                 500,

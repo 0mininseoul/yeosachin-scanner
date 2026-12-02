@@ -160,6 +160,24 @@ describe('risk-policy v2.5 database replay', () => {
         }
     });
 
+    it('rounds the transmitted decimal at and on either side of half-tenths', async () => {
+        for (const publicScore of [1.8499999999999999, 1.85, 1.8500000000000003,
+            2.9499999999999997, 2.95, 3.4, 4.15, 6.75, 9.95, 10]) {
+            const [stored] = await expected([{ candidateId: 'a', publicScore, components: {} }]);
+            const [assigned] = assignRelativeRiskTiersV25([{
+                candidateId: 'a',
+                naturalPublicScore: publicScore,
+                naturalDisplayScore: Math.round((publicScore + Number.EPSILON) * 10) / 10,
+                naturalRiskBand: publicScore < 4.2 ? 'normal' : publicScore < 6.8 ? 'caution' : 'high_risk',
+                partnerCapApplied: false,
+                isInbound: false,
+                personalRiskEligible: true,
+            }]);
+            expect(assigned!.displayScore, String(publicScore)).toBe(stored!.display_score);
+            expect(assigned!.riskBand).toBe(stored!.risk_band);
+        }
+    });
+
     it('declares forward-only snapshot, checkpoint, claim, finalization, and audit support', () => {
         expect(migration).toContain("'risk-policy-v2.5'");
         expect(migration).toContain('analysis_v2_expected_relative_risk_rows_v25');

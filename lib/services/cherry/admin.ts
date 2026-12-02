@@ -49,10 +49,28 @@ function tally(list: Record<string, unknown>[], key: string): Record<string, num
     return totals;
 }
 
+export interface CherryArmRow { arm: string; basis: string; members: number; payments: number; netKrw: number }
+
+/** Rows from cherry_paid_by_arm, labeled the way reservations are split. */
+export function paidByArm(payments: readonly Record<string, unknown>[]): CherryArmRow[] {
+    const rows = new Map<string, CherryArmRow>();
+    for (const payment of payments) {
+        const arm = payment.variant ? `v=${payment.variant}` : payment.source ? `utm=${payment.source}` : '없음';
+        const basis = payment.attribution === 'reservation' ? '사전 예약' : payment.attribution === 'visit' ? '방문' : '-';
+        const key = `${arm}|${basis}`;
+        const row = rows.get(key) ?? { arm, basis, members: 0, payments: 0, netKrw: 0 };
+        row.members += Number(payment.members ?? 0);
+        row.payments += Number(payment.payments ?? 0);
+        row.netKrw += Number(payment.net_krw ?? 0);
+        rows.set(key, row);
+    }
+    return [...rows.values()].sort((a, b) => b.netKrw - a.netKrw);
+}
+
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, runs, notifications, refunds, reviews, events, blocks, waitlist] = await Promise.all([
+    const [settings, offers, subscriptions, checks, runs, notifications, refunds, reviews, events, blocks, waitlist, paid] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at')
@@ -65,12 +83,14 @@ export async function loadCherryAdminOverview() {
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested']).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
+        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
     ]);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, subscriptions, refunds, reviews, events, blocks, capacityWaiting: waitlist.length,
+        paidByArm: paidByArm(paid),
         subscriptionTotals: tally(subscriptions, 'status'),
         checkTotals: tally(checks, 'status'),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
@@ -209,4 +229,83 @@ export async function runCherryAdminAction(action: CherryAdminAction, operatorId
         outcome, ...(action.action === 'settings' || action.action === 'offer' ? { patch: action.patch } : {}),
     });
     return outcome;
+}
+
+const PAGE_SIZE = 50;
+const recordQuery = z.object({
+    query: z.string().trim().max(100).default(''),
+    page: z.coerce.number().int().min(1).max(10_000).default(1),
+});
+
+function contactFilter(query: string): { column: 'email' | 'phone_number_normalized'; pattern: string } | null {
+    if (!query) return null;
+    const digits = /^[+\d\s()-]+$/.test(query) ? query.replace(/\D/g, '') : '';
+    if (digits) return { column: 'phone_number_normalized', pattern: `%${digits.startsWith('010') ? `82${digits.slice(1)}` : digits}%` };
+    return { column: 'email', pattern: `%${query.replace(/[\\%_]/g, '\\$&')}%` };
+}
+
+/** Members who signed in through Cherry, with their latest subscription. */
+export async function loadCherryMembers(input: unknown) {
+    const { query, page } = recordQuery.parse(input ?? {});
+    const from = (page - 1) * PAGE_SIZE;
+    let list = supabaseAdmin.from('cherry_members')
+        .select('user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(email, name, nickname, provider, gender, birthyear, phone_number_normalized, created_at)', { count: 'exact' });
+    const filter = contactFilter(query);
+    if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
+    const { data, error, count } = await list.order('joined_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+    assertNoDatabaseError('admin_members', error);
+    const members = (data ?? []) as unknown as {
+        user_id: string; signed_up_via_cherry: boolean; variant: string | null; source: string | null; joined_at: string; last_seen_at: string;
+        users: {
+            email: string; name: string | null; nickname: string | null; provider: string | null;
+            gender: string | null; birthyear: string | null; phone_number_normalized: string | null; created_at: string | null;
+        };
+    }[];
+    const ids = members.map(member => member.user_id);
+    const subscriptions = ids.length === 0 ? [] : await rows('cherry_subscriptions', table => table
+        .select('user_id, status, target_username, price_krw, current_period_end, created_at').in('user_id', ids)
+        .neq('status', 'awaiting_payment').order('created_at', { ascending: false }));
+    const latest = new Map<string, Record<string, unknown>>();
+    for (const row of subscriptions) if (!latest.has(String(row.user_id))) latest.set(String(row.user_id), row);
+    return {
+        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
+        rows: members.map(member => ({
+            userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
+            nickname: member.users.nickname, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
+            signedUpViaCherry: member.signed_up_via_cherry, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
+            createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
+            subscription: latest.get(member.user_id) ?? null,
+        })),
+    };
+}
+
+interface CherrySubscriptionRecordRow {
+    id: string; status: string; status_reason: string | null; target_username: string; price_krw: number; offer_code: string;
+    payment_provider: string; variant: string | null; source: string | null; attribution: string | null;
+    first_paid_at: string | null; current_period_end: string | null; cancel_at_period_end: boolean; ended_at: string | null; created_at: string;
+    users: { email: string; phone_number_normalized: string | null };
+    cherry_payments: { cycle: number; provider: string; status: string; amount_krw: number; refunded_krw: number; paid_at: string | null; granted: boolean }[];
+}
+
+/** Every subscription with its payments, newest first. Checkouts that were never paid are left out. */
+export async function loadCherrySubscriptionHistory(input: unknown) {
+    const { query, page } = recordQuery.parse(input ?? {});
+    const from = (page - 1) * PAGE_SIZE;
+    let list = supabaseAdmin.from('cherry_subscriptions')
+        .select('id, status, status_reason, target_username, price_krw, offer_code, payment_provider, variant, source, attribution, first_paid_at, current_period_end, cancel_at_period_end, ended_at, created_at, users!inner(email, phone_number_normalized), cherry_payments(cycle, provider, status, amount_krw, refunded_krw, paid_at, granted)', { count: 'exact' })
+        .neq('status', 'awaiting_payment');
+    const filter = contactFilter(query);
+    if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
+    const { data, error, count } = await list.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+    assertNoDatabaseError('admin_subscriptions', error);
+    return {
+        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
+        rows: ((data ?? []) as unknown as CherrySubscriptionRecordRow[]).map(row => {
+            const { users, cherry_payments: payments, ...subscription } = row;
+            return {
+                ...subscription, email: users.email, phone: users.phone_number_normalized,
+                payments: payments.filter(payment => payment.granted).sort((left, right) => left.cycle - right.cycle),
+            };
+        }),
+    };
 }

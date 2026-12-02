@@ -189,7 +189,7 @@ describe('owner view presentation behavior', () => {
     });
 
     it('exposes accessible text labels for each gender so icons stay decorative', () => {
-        expect(OWNER_GENDER_LABELS).toEqual({ male: '남자', female: '여자', unknown: '미상' });
+        expect(OWNER_GENDER_LABELS).toEqual({ male: '남자', female: '여자', unknown: '기타(브랜드·단체 등)' });
     });
 
     it('defaults the threat meter to a 10-segment gauge', () => {
@@ -244,7 +244,7 @@ describe('owner view presentation behavior', () => {
         expect(OWNER_GENDER_LABELS).toEqual({
             male: '남자',
             female: '여자',
-            unknown: '미상',
+            unknown: '기타(브랜드·단체 등)',
         });
     });
 

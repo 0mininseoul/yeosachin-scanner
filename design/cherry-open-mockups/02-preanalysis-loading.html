@@ -1,0 +1,42 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/m/cherry-app.css"><link rel="stylesheet" href="/m/mock.css">
+<style>
+  .load { margin-top: 34px; display: grid; justify-items: center; text-align: center; }
+  .load .ch-pair { margin-bottom: 6px; }
+  .pulse { position: relative; }
+  .pulse::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid var(--blush); }
+  .load .ch-title { margin-top: 14px; }
+  .load .ch-lead { margin-top: 10px; font-size: 14.5px; }
+  .ticks { margin-top: 30px; display: grid; gap: 0; border-top: 1px solid var(--line); text-align: left; width: 100%; }
+  .ticks li { display: flex; align-items: center; gap: 12px; padding: 15px 2px; border-bottom: 1px solid var(--line); font-size: 15px; }
+  .ticks .dot { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; background: var(--cherry); color: #fff; font-size: 13px; font-weight: 800; }
+  .ticks .dot--run { background: none; border: 3px solid var(--blush); border-top-color: var(--cherry); }
+  .ticks .dot--wait { background: none; border: 1.5px dashed #cbb9ad; }
+  .ticks li.is-wait { color: #9a877b; }
+  .ticks small { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+  .bar { margin-top: 26px; width: 100%; height: 6px; border-radius: 99px; background: #f1e3dc; overflow: hidden; }
+  .bar span { display: block; width: 46%; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--cherry), var(--cherry-hot)); }
+  .safe { margin-top: 26px; display: flex; gap: 10px; align-items: flex-start; padding: 14px 16px; border-radius: 16px; background: var(--hero); color: #6b3340; font-size: 13.5px; text-align: left; }
+  .safe .icon { color: var(--cherry); margin-top: 1px; }
+</style></head>
+<body><div class="ch-app"><div class="ch-column">
+  <header class="ch-bar"><span class="ch-brand"><img src="/cherry/logo.png" alt="">체리</span></header>
+  <section class="load" aria-live="polite">
+    <div class="ch-pair">
+      <svg viewBox="0 0 188 150" aria-hidden="true"><path d="M42 70C46 40 76 14 108 10M146 56C144 36 130 18 108 10" fill="none" stroke="#5c7a3a" stroke-width="5" stroke-linecap="round"/><path d="M108 10c14-12 34-11 48 0-14 9-33 11-48 0Z" fill="#7a9a4b"/></svg>
+      <span class="ch-face pulse"><img src="/cherry/assets/hero/maru-profile.jpg" alt=""></span>
+      <span class="ch-face ch-face--open">?</span>
+    </div>
+    <span class="m-chip"><img src="/cherry/assets/hero/maru-profile.jpg" alt="">@maru.onair_</span>
+    <h1 class="ch-title">프로필을 확인하고 있어요</h1>
+    <p class="ch-lead">보통 10초 안에 끝나요.<br>이 계정에는 아무 알림도 가지 않아요.</p>
+    <div class="bar" role="progressbar" aria-valuenow="46"><span></span></div>
+    <ol class="ticks">
+      <li><span class="dot">✓</span>계정 찾기<small>완료</small></li>
+      <li><span class="dot">✓</span>공개 여부 확인<small>공개 계정</small></li>
+      <li><span class="dot dot--run" aria-hidden="true"></span>팔로워·팔로잉 규모 확인<small>확인 중</small></li>
+      <li class="is-wait"><span class="dot dot--wait" aria-hidden="true"></span>최근 활동 살펴보기</li>
+    </ol>
+    <p class="safe"><svg class="icon" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 10 0V10"/><rect x="4.5" y="10" width="15" height="11" rx="3"/><path d="M12 14.5v2.5"/></svg><span>로그인하거나 팔로우하지 않아요. 누구나 볼 수 있는 공개 프로필만 확인해요.</span></p>
+  </section>
+</div></div></body></html>

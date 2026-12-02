@@ -47,7 +47,7 @@
     <link rel="preload" href="/cherry/assets/Paperlogy-8ExtraBold.woff2" as="font" type="font/woff2" crossorigin>
     <script src="/cherry/intro.js"></script>
     <link rel="stylesheet" href="/cherry/landing.css">
-    <script type="module" src="/cherry/landing.js?v=2"></script>
+    <script type="module" src="/cherry/landing.js?v=3"></script>
     <script defer src="/cherry/analytics.js?v=2"></script>
   </head>
   <body id="top">
@@ -68,6 +68,7 @@
         <a class="nav-detail" href="#how">이용 방법</a>
         <a class="nav-detail" href="#faq">자주 묻는 질문</a>
         <a class="button button--small button--outline" href="#waitlist" data-reservation-cta>사전 예약</a>
+        <a class="header-login" href="https://yeosachin.com/login?redirectTo=%2Fcherry%2Fhome">로그인</a>
       </nav>
     </header>
 
@@ -269,9 +270,10 @@
       <section data-nosnippet class="waitlist shell" id="waitlist" aria-labelledby="waitlist-title">
         <div class="waitlist-copy">
           <p class="offer-label offer-label--private"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7.5a5 5 0 0 1 10 0V10"/><rect x="4.5" y="10" width="15" height="11" rx="3"/><path d="M12 14.5v2.5"/></svg><span data-nosnippet data-reservation-badge>선착순 300명 프라이빗 오픈</span></p>
-          <h2 id="waitlist-title">지금 등록해야<br>출시 알림과 혜택을<br>받을 수 있어요.</h2>
+          <h2 id="waitlist-title">지금 등록해야<br>출시 알림과 특별 혜택을<br>받을 수 있어요.</h2>
           <p class="waitlist-lede" data-while-open data-until-registered>이메일과 휴대폰 번호를 남기면 초대장이 채워져요. 체리가 열리는 날 먼저 알려드려요.</p>
           <div class="pass" data-pass data-while-open aria-hidden="true">
+            <span class="pass-offer"><svg class="icon pass-lock-closed" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 10 0V10"/><rect x="4.5" y="10" width="15" height="11" rx="3"/></svg><svg class="icon pass-lock-open" viewBox="0 0 24 24"><path d="M7 10V7.5a5 5 0 0 1 9.6-2"/><rect x="4.5" y="10" width="15" height="11" rx="3"/></svg><span>1년 내내 <em>51%</em> 할인 <span data-pass-offer>잠김</span></span><span class="pass-meter"><i></i></span></span>
             <div class="pass-face">
               <div class="pass-top"><img src="/cherry/logo.png" width="36" height="36" alt=""><b>체리</b><span>프라이빗 오픈 초대장</span></div>
               <p class="pass-number"><span>선착순</span><b>300</b><span>명</span></p>
@@ -325,7 +327,7 @@
           <details><summary>남자친구가 알게 될 수도 있나요?</summary><p>아니요. 남자친구 계정에 로그인하거나 팔로우, 좋아요, 메시지를 보내지 않아요. 내가 볼 수 있는 목록만 확인하고, 알림은 내가 등록한 번호의 카카오톡으로만 보내요. <a class="inline-link" href="#trust">비밀 보장 원칙 보기</a></p></details>
           <details><summary>남자친구 말고 다른 사람도 되나요?</summary><p>네, 누구든 등록할 수 있어요. 짝남, 짝녀, 썸남, 썸녀, 여자친구 등 새 맞팔이 궁금한 사람의 공개 계정이나 내가 팔로우 중인 비공개 계정이라면 괜찮아요. 처음에는 한 사람의 계정 1개부터 등록할 수 있어요.</p></details>
           <details><summary>어떤 계정을 등록할 수 있나요?</summary><p>처음에는 팔로워와 팔로잉 합계가 1,500명 이하인 계정 1개를 등록할 수 있어요. 비공개 계정은 내가 팔로우 중인 계정만 가능해요.</p></details>
-          <details><summary>사전 예약하면 무엇을 받나요?</summary><p>체리는 사전 예약한 분께만 먼저 특별혜택가로 오픈돼요. 서비스 오픈 시 남겨주신 연락처로 출시 소식과 이용 혜택을 안내해 드려요.</p></details>
+          <details><summary>사전 예약하면 무엇을 받나요?</summary><p>체리는 사전 예약한 분께만 먼저 1년 내내 51% 할인된 특별혜택가로 오픈돼요. 서비스 오픈 시 남겨주신 연락처로 출시 소식과 이용 혜택을 안내해 드려요.</p></details>
           <details><summary>비공개 계정도 가능한가요?</summary><p>네, 내가 팔로우 중인 비공개 계정이라면 가능해요. 내 계정에서 보이는 팔로워·팔로잉 목록을 확인하기 때문에 인스타그램 로그인이 필요해요. 입력한 비밀번호는 암호화 보관소(Vault)로 바로 들어가고, 인스타그램에 로그인할 때만 풀려 로그인 칸에 입력돼요. 운영자 화면과 기록에는 나오지 않고, 연결을 끊으면 바로 삭제돼요. 내가 팔로우하지 않는 계정이 비공개로 바뀌면 구독이 자동 정지되고 남은 기간은 자동 환불돼요.</p></details>
         </div>
       </section>
@@ -335,9 +337,15 @@
       <a class="wordmark" href="#top" aria-label="체리, 남친 맞팔 알리미"><img class="brand-icon" src="/cherry/logo.png" width="33" height="33" alt=""><span class="brand-name">체리</span><span class="brand-tag">남친 맞팔 알리미</span></a>
       <div class="footer-links">
         <a class="text-link footer-contact" href="mailto:contact@ascentum.co.kr"><span>문의</span> contact@ascentum.co.kr</a>
+        <a class="text-link" href="/cherry/refund">구독 해지 및 환불 안내</a>
         <a class="text-link" href="/privacy#namchin">개인정보처리방침</a>
       </div>
       <a class="text-link footer-top" href="#top">맨 위로 <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 14.5 7-7 7 7"/></svg></a>
+      <p class="footer-business" lang="en">
+        <span>Company: Ascentum · BRN: 478-59-01063 · Representative: Youngmin Park</span>
+        <span>Address: Suite 206, 51, Samjeon-ro 13-gil, Songpa-gu, Seoul 05565, Republic of Korea</span>
+        <span>Tel: <a href="tel:+821040083483">+82 10-4008-3483</a></span>
+      </p>
     </footer>
 
     <div class="dock" data-dock hidden>

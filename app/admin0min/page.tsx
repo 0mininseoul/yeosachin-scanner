@@ -136,7 +136,10 @@ export default async function AnalysisAuditPage({
     }
     if (decision !== 'authorized') return <ConsoleAccessState state={decision} destination={destination} />;
 
-    if (namchinWorkspace) return params.view === 'service' ? <CherryServiceConsole /> : <NamchinWaitlistConsole />;
+    if (namchinWorkspace) {
+        return params.view === 'overview' || params.view === 'service' || params.view === 'members' || params.view === 'subscriptions'
+            ? <CherryServiceConsole view={params.view} /> : <NamchinWaitlistConsole />;
+    }
 
     return <AdminConsole
         initialRequestId={new URL(destination, 'https://admin-console.invalid').searchParams.get('requestId') ?? ''}

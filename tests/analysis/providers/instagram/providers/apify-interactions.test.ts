@@ -365,7 +365,7 @@ describe('Apify interaction adapter', () => {
     });
 
     it.each([
-        { env: BASE_ENV, build: '0.0.588' },
+        { env: BASE_ENV, build: '0.0.699' },
         { env: { ...BASE_ENV, APIFY_COMMENTS_BUILD: '0.0.682' }, build: '0.0.682' },
     ])('batches official comments, disables replies, and caps the charge on $build', async ({ env, build }) => {
         const postA = 'https://www.instagram.com/p/PostA/';
@@ -547,6 +547,16 @@ describe('Apify interaction adapter', () => {
         }).getPostComments([post], 15)).rejects.toThrow(
             'APIFY_COMMENT_ACTOR_ERROR'
         );
+    });
+
+    it('retains the identity of comments with an empty text body', async () => {
+        const post = 'https://www.instagram.com/p/PostA/';
+        const row = { ...comment('1', post), text: '' };
+        const { client } = mockClient([row]);
+        await expect(makeApifyInteractionAdapter({ client, env: BASE_ENV })
+            .getPostComments([post], 1)).resolves.toMatchObject([
+            { id: row.id, ownerUsername: row.ownerUsername, postUrl: post, text: '' },
+        ]);
     });
 
     it('rejects comment error rows, nested replies, schema drift, and wrong post attribution', async () => {

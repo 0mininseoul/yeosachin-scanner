@@ -5,6 +5,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 const migration = readFileSync(new URL(
     '../../supabase/migrations/20261123120000_create_cherry_service.sql', import.meta.url,
 ), 'utf8');
+// Later migrations that the Cherry functions now depend on, in order.
+const later = [
+    '20261123200000_add_namchin_reservation_variant.sql', '20261125120000_add_namchin_reservation_source.sql',
+    '20261127200000_allow_namchin_reservation_ex_variant.sql', '20261129120000_allow_namchin_reservation_ig_source.sql',
+    '20261129140000_add_cherry_subscription_attribution.sql', '20261202060000_add_admin_cherry_overview.sql',
+].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 let db: PGlite;
@@ -24,11 +30,18 @@ beforeAll(async () => {
             id uuid primary key, email text, provider text, lifecycle text not null default 'active',
             phone_number_normalized text, phone_number_verification_source text
         );
+        create table public.vertex_ai_budget_reservations (
+            run_id text, state text, created_at timestamptz, actual_cost_usd numeric, estimated_cost_usd numeric
+        );
+        create table public.analysis_requests (id uuid primary key default gen_random_uuid(), user_id uuid);
+        create table public.analysis_preflights (id uuid primary key default gen_random_uuid(), user_id uuid);
+        create table public.earlybird_orders (id uuid primary key default gen_random_uuid(), user_id uuid);
         create table public.namchin_launch_reservations (
             email text primary key, phone text not null unique, consented_at timestamptz not null default now()
         );
     `);
     await db.exec(migration);
+    for (const sql of later) await db.exec(sql);
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -38,7 +51,8 @@ beforeEach(async () => {
             public.cherry_checks, public.cherry_refunds, public.cherry_payments, public.cherry_payment_events,
             public.cherry_provider_runs, public.cherry_subscriptions, public.cherry_target_checks,
             public.cherry_reservation_claims, public.cherry_target_blocks, public.cherry_capacity_waitlist,
-            public.cherry_billing_keys, public.users, public.namchin_launch_reservations cascade;
+            public.cherry_billing_keys, public.cherry_members, public.analysis_requests, public.analysis_preflights, public.earlybird_orders,
+            public.users, public.namchin_launch_reservations cascade;
         insert into public.users (id, email, provider, phone_number_normalized, phone_number_verification_source) values
             ('${USER}', 'me@example.com', 'kakao', '+821011112222', 'kakao_rest_api'),
             ('${OTHER}', 'other@example.com', 'kakao', '+821033334444', 'kakao_rest_api');
@@ -55,9 +69,10 @@ async function targetCheck(user: string | null = null, followers = 400, followin
         values ($1, 'target_user', 'done', 'ok', '9001', $2, $3) returning id`, [user, followers, following]);
     return row.id;
 }
-async function checkout(user = USER) {
+async function checkout(user = USER, visit: { variant?: string; source?: string } = {}) {
     const offer = await one<{ price_krw: number }>('select price_krw from public.cherry_resolve_offer($1)', [user]);
-    return rpc<Record<string, string & number>>('cherry_begin_checkout($1, $2, $3, $4)', [user, await targetCheck(), 'v1', offer?.price_krw ?? 0]);
+    return rpc<Record<string, string & number>>('cherry_begin_checkout($1, $2, $3, $4, $5, $6)',
+        [user, await targetCheck(), 'v1', offer?.price_krw ?? 0, visit.variant ?? null, visit.source ?? null]);
 }
 async function renew(amount = 9900) {
     return rpc<Record<string, unknown>>('cherry_begin_renewal($1, $2)', [USER, amount]);
@@ -127,6 +142,32 @@ describe('cherry checkout and payment', () => {
         expect((await pay(mine, 'evt_m', 'pay_m', { offer: 'reservation' })).disposition).toBe('activated');
         const locks = await db.query<{ locked: boolean }>('select price_lock_until is not null as locked from public.cherry_subscriptions order by user_id');
         expect(locks.rows.map(row => row.locked)).toEqual([false, true]);
+    });
+
+    it('records the ad arm or channel on the subscription and every payment, falling back to the reservation', async () => {
+        await db.exec(`insert into public.namchin_launch_reservations (email, phone, variant) values ('me@example.com', '+821099998888', 'crush')`);
+        const fromReservation = await checkout();
+        expect(await one('select variant, source, attribution from public.cherry_payments where order_ref = $1', [fromReservation.orderRef]))
+            .toEqual({ variant: 'crush', source: null, attribution: 'reservation' });
+        const fromVisit = await checkout(USER, { variant: 'ex' });
+        // A newer visit relabels the open order instead of replacing it.
+        expect(fromVisit.orderRef).toBe(fromReservation.orderRef);
+        expect(await one('select variant, attribution from public.cherry_payments where order_ref = $1', [fromVisit.orderRef]))
+            .toEqual({ variant: 'ex', attribution: 'visit' });
+        await pay(fromVisit, 'evt_v', 'pay_v', { offer: 'reservation' });
+        await db.exec(`update public.cherry_subscriptions set status = 'active', current_period_start = now() - interval '28 days',
+            current_period_end = now() + interval '2 days' where id = '${fromVisit.subscriptionId}'`);
+        expect(await one('select variant, attribution from public.cherry_payments where order_ref = $1', [(await renew(4900)).orderRef]))
+            .toEqual({ variant: 'ex', attribution: 'visit' });
+        const other = await checkout(OTHER, { source: 'threads', variant: 'bf' });
+        expect(await one('select variant, source, attribution from public.cherry_subscriptions where id = $1', [other.subscriptionId]))
+            .toEqual({ variant: null, source: 'threads', attribution: 'visit' });
+        await expect(rpc('cherry_begin_checkout($1,$2,$3,$4,$5,$6)', [OTHER, await targetCheck(), 'v1', 9900, 'unknown', 'nowhere']))
+            .resolves.toMatchObject({ outcome: 'ready' });
+        expect(await one('select variant, source, attribution from public.cherry_subscriptions where id = $1', [other.subscriptionId]))
+            .toEqual({ variant: null, source: null, attribution: null });
+        expect(await db.query('select * from public.cherry_paid_by_arm()').then(result => result.rows))
+            .toEqual([{ variant: 'ex', source: null, attribution: 'visit', members: 1, payments: 1, net_krw: 4900 }]);
     });
 
     it('never charges a price the member did not see', async () => {
@@ -431,6 +472,60 @@ describe('cherry provider ledger and messages', () => {
         expect(await one('select * from public.cherry_claim_billing(5)')).toBeUndefined();
         await db.exec(`update public.cherry_subscriptions set billing_next_attempt_at = now()`);
         expect(await one('select * from public.cherry_claim_billing(5)')).toMatchObject({ cycle: 2 });
+    });
+});
+
+describe('Cherry overview', () => {
+    it('counts real payers once per period and isolates signup and provider costs at KST midnight', async () => {
+        await pay(await checkout());
+        const other = await checkout(OTHER);
+        await pay(other, 'evt_2', 'pay_2');
+        await db.exec(`
+            update cherry_payments set paid_at = '2026-11-30 00:10+09';
+            update cherry_payments set refunded_krw = amount_krw, status = 'refunded' where user_id = '${OTHER}';
+            insert into cherry_payments (subscription_id,user_id,cycle,provider,order_ref,offer_code,amount_krw,status,granted,paid_at)
+            select subscription_id,user_id,2,provider,'chr_' || repeat('b',32),offer_code,amount_krw,'paid',true,'2026-12-01 00:01+09'
+            from cherry_payments where user_id = '${USER}';
+            insert into cherry_members(user_id,signed_up_via_cherry,joined_at) values
+                ('${USER}', true,'2026-12-01 00:00+09'), ('${OTHER}', false,'2026-12-01 00:00+09')
+                on conflict (user_id) do update set signed_up_via_cherry = excluded.signed_up_via_cherry, joined_at = excluded.joined_at;
+            insert into vertex_ai_budget_reservations values
+                ('cherry:event:example','settled','2026-12-01 00:00+09',0.25,1),
+                ('cherry:event:example','cancelled','2026-12-01 00:00+09',null,2),
+                ('reader','settled','2026-12-01 00:00+09',99,99);
+            insert into cherry_provider_runs(owner_key,operation,attempt,credential_slot,actor_id,requested_items,max_charge_usd,status,estimated_cost_usd,created_at)
+            select 'check:' || gen_random_uuid(),'example',1,'secondary','example',1,1,status,amount,'2026-12-01 00:00+09'
+            from (values ('succeeded',0.1),('started',null),('rejected',null)) costs(status,amount);
+            set role service_role;
+        `);
+        try {
+            const result = await rpc<{ signups: object; payersSinceConversion: number; daily: object[]; weekly: object[] }>(
+                "load_admin_cherry_overview('2026-12-01 01:00+09', '2026-11-19 00:00+09')");
+            expect(result.signups).toEqual({ total: 1, today: 1, last7Days: 1 });
+            expect(result.payersSinceConversion).toBe(1);
+            expect(result.daily).toHaveLength(14);
+            expect(result.weekly).toHaveLength(8);
+            expect(result.daily.at(-1)).toMatchObject({ start: '2026-12-01', payers: 1, knownCostUsd: 0.35, conservativeCostUsd: 1.35 });
+            expect(result.weekly.at(-1)).toMatchObject({ start: '2026-11-30', payers: 1, unsettledCalls: 1 });
+        } finally {
+            await db.exec('reset role');
+        }
+    });
+});
+
+describe('cherry members', () => {
+    it('keeps an account made through Cherry out of the analyzer until it uses the analyzer', async () => {
+        await rpc('cherry_note_member($1,$2,$3,$4)', [USER, true, 'crush', null]);
+        await rpc('cherry_note_member($1,$2,$3,$4)', [USER, false, 'bf', null]);
+        expect(await one('select signed_up_via_cherry, variant from public.cherry_members where user_id = $1', [USER]))
+            .toEqual({ signed_up_via_cherry: true, variant: 'crush' });
+        expect(await rpc('cherry_is_cherry_only($1)', [USER])).toBe(true);
+        await rpc('cherry_note_member($1,$2,$3,$4)', [OTHER, false, null, 'ig']);
+        expect(await rpc('cherry_is_cherry_only($1)', [OTHER])).toBe(false);
+        await db.query('insert into public.analysis_preflights (user_id) values ($1)', [USER]);
+        expect(await rpc('cherry_is_cherry_only($1)', [USER])).toBe(false);
+        await rpc('cherry_note_member($1,$2,$3,$4)', ['33333333-3333-4333-8333-333333333333', true, null, null]);
+        expect((await one<{ n: number }>('select count(*)::int as n from public.cherry_members')).n).toBe(2);
     });
 });
 

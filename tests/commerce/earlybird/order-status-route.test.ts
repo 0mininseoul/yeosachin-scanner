@@ -78,8 +78,8 @@ function orderRow(overrides: Record<string, unknown> = {}) {
         plan_sequence: 3,
         result_request_id: null,
         created_at: '2026-07-17T11:59:00.000Z',
-        pricing_version: 'earlybird-2026-08-v5',
-        expected_amount_krw: 9_900,
+        pricing_version: 'earlybird-2026-11-v6',
+        expected_amount_krw: 3_900,
         expected_groble_product_id: 'basic-product',
         buyer_match_policy: 'verified_kakao_phone',
         expected_buyer_phone_number_normalized: '+821012345678',
@@ -307,6 +307,8 @@ describe('earlybird owner order status route', () => {
         installQueries(
             orderRow({
                 status: 'payment_pending',
+                disclosure_version: 'earlybird-manual-email-v3',
+                disclosure_text: '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.',
                 actual_amount_krw: null,
                 paid_at: null,
                 due_at: null,
@@ -336,6 +338,8 @@ describe('earlybird owner order status route', () => {
         installQueries(
             orderRow({
                 status: 'payment_pending',
+                disclosure_version: 'earlybird-manual-email-v3',
+                disclosure_text: '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.',
                 actual_amount_krw: null,
                 paid_at: null,
                 due_at: null,
@@ -365,6 +369,8 @@ describe('earlybird owner order status route', () => {
         installQueries(
             orderRow({
                 status: 'payment_pending',
+                disclosure_version: 'earlybird-manual-email-v3',
+                disclosure_text: '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.',
                 actual_amount_krw: null,
                 paid_at: null,
                 due_at: null,
@@ -469,7 +475,7 @@ describe('earlybird owner order status route', () => {
 
     it('rejects invalid plan filters instead of widening the query', async () => {
         const response = await GET(new Request(
-            'https://example.com/api/earlybird/orders/latest?plan=plus'
+            'https://example.com/api/earlybird/orders/latest?plan=unknown'
         ));
         expect(response.status).toBe(400);
         expect(mocks.from).not.toHaveBeenCalled();
@@ -621,6 +627,26 @@ describe('earlybird owner order status route', () => {
         });
     });
 
+    it('returns an owner-scoped paid Plus order with manual delivery even when the automatic gate is enabled', async () => {
+        process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED = 'true';
+        process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE = '2026-07-01T00:00:00Z';
+        installQueries(orderRow({
+            plan_id: 'plus',
+            expected_amount_krw: 10_900,
+            actual_amount_krw: 10_900,
+            disclosure_version: 'earlybird-manual-email-v3',
+        }));
+
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest?plan=plus'));
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({
+            order: { planId: 'plus', planName: 'Plus', systemStatus: 'paid', deliveryMode: 'concierge', progressUrl: null },
+        });
+        expect(mocks.orderQuery?.eq).toHaveBeenCalledWith('user_id', USER_ID);
+        expect(mocks.orderQuery?.eq).toHaveBeenCalledWith('plan_id', 'plus');
+    });
+
     it('keeps a pre-cutoff awaiting-operator paid order on concierge delivery', async () => {
         process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED = 'true';
         process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE =
@@ -677,6 +703,44 @@ describe('earlybird owner order status route', () => {
             },
         });
         expect(JSON.stringify(body)).not.toContain('manual_review');
+    });
+
+    it.each([
+        [3900, 'failed', 'manual_review', 'refund_required'],
+        [0, 'failed', 'manual_review', 'no_charge'],
+        [3900, 'processing', 'manual_review', undefined],
+        [3900, 'failed', 'retryable_failure', undefined],
+    ] as const)('reports owner failure only for a confirmed terminal order (%s, %s, %s)', async (
+        amount, status, fulfillment, expected
+    ) => {
+        installQueries(orderRow({
+            status: 'analysis_in_progress',
+            result_request_id: RESULT_ID,
+            disclosure_version: 'earlybird-auto-email-v4',
+            payment_id: 'test-payment',
+            actual_groble_product_id: 'basic-product',
+            seller_reference_confirmed_at: '2026-07-17T12:00:00.000Z',
+            actual_amount_krw: amount,
+        }), null, { status: fulfillment });
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_earlybird_final_analysis_failures') {
+                return {
+                    data: status === 'failed' && expected ? [{ order_id: ORDER_ID, outcome: expected }] : [],
+                    error: null,
+                };
+            }
+            return { data: fulfillment, error: null };
+        });
+
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        expect(response.status).toBe(200);
+        const { order } = await response.json();
+        expect(order.analysisFailure).toBe(expected);
+        if (fulfillment === 'manual_review') {
+            expect(mocks.rpc).toHaveBeenCalledWith('load_earlybird_final_analysis_failures', {
+                p_order_ids: [ORDER_ID], p_user_id: USER_ID, p_request_id: RESULT_ID,
+            });
+        }
     });
 
     it('uses the service-only fulfillment RPC instead of reading the private table', async () => {

@@ -1,13 +1,19 @@
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
-import { cherryAdminActionSchema, loadCherryAdminOverview, runCherryAdminAction } from '@/lib/services/cherry/admin';
+import {
+    cherryAdminActionSchema, loadCherryAdminOverview, loadCherryMembers, loadCherrySubscriptionHistory, runCherryAdminAction,
+} from '@/lib/services/cherry/admin';
 import { readCherryMutation } from '@/lib/services/cherry/session';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET() {
+export async function GET(request: Request) {
     const operator = await requireConsoleOperator();
     if (!operator.ok) return operator.response;
+    const search = new URL(request.url).searchParams;
+    const records = { query: search.get('q') ?? undefined, page: search.get('page') ?? undefined };
     try {
+        if (search.get('view') === 'members') return privateJson(await loadCherryMembers(records));
+        if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory(records));
         return privateJson(await loadCherryAdminOverview());
     } catch {
         return privateJson({ error: 'unavailable' }, 503);

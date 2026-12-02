@@ -1,5 +1,7 @@
 'use client';
 
+import { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, PRODUCT_PAGE_EVENTS, REVENUE_SHARE_EVENTS } from './analytics-product-visits';
+export { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, REVENUE_SHARE_EVENTS };
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
 import {
     availableAnalyticsStorage,
@@ -7,74 +9,8 @@ import {
     tryClaimAnalyticsEvent,
 } from './analytics-funnel';
 
-export const EVENTS = {
-    LANDING_VIEWED: 'landing_viewed',
-    TARGET_SUBMITTED: 'target_submitted',
-    AUTH_STARTED: 'auth_started',
-    AUTH_COMPLETED: 'auth_completed',
-    LOGIN_PROMPTED: 'login_prompted',
-    PREFLIGHT_STARTED: 'preflight_started',
-    PREFLIGHT_SUCCEEDED: 'preflight_succeeded',
-    PREFLIGHT_BLOCKED: 'preflight_blocked',
-    PREFLIGHT_FAILED: 'preflight_failed',
-    EXCLUSION_DECIDED: 'exclusion_decided',
-    PLAN_VIEWED: 'plan_viewed',
-    PLAN_SELECTED: 'plan_selected',
-    CHECKOUT_STARTED: 'checkout_started',
-    CHECKOUT_REDIRECTED: 'checkout_redirected',
-    PAYMENT_CONFIRMED_VIEWED: 'payment_confirmed_viewed',
-    EARLYBIRD_STATUS_VIEWED: 'earlybird_status_viewed',
-    ANALYSIS_STARTED: 'analysis_started',
-    ANALYSIS_DURATION_ESTIMATE_SHOWN: 'analysis_duration_estimate_shown',
-    ANALYSIS_COMPLETED: 'analysis_completed',
-    ANALYSIS_FAILED: 'analysis_failed',
-    RESULT_VIEWED: 'result_viewed',
-    RESULT_SHARED: 'result_shared',
-    RESULT_FEEDBACK_SUBMITTED: 'result_feedback_submitted',
-} as const;
-
-export const CHERRY_EVENTS = Object.freeze({
-    VIEWED: 'cherry_viewed',
-    CTA_CLICKED: 'cherry_cta_clicked',
-    RESERVATION_SUBMITTED: 'cherry_reservation_submitted',
-    RESERVATION_COMPLETED: 'cherry_reservation_completed',
-} as const);
-
-/**
- * The precheckout surface has its own immutable vocabulary so adding funnel detail does not
- * change the shape of the established dashboard events above.
- */
-export const PRECHECKOUT_EVENTS = Object.freeze({
-    BLITE_AVAILABLE: 'precheckout_blite_available',
-    BLITE_RESULT_VIEWED: 'precheckout_blite_result_viewed',
-    BLITE_FALLBACK_SELECTED: 'precheckout_blite_fallback_selected',
-    BLITE_FALLBACK_CTA_CLICKED: 'precheckout_blite_fallback_cta_clicked',
-    BLITE_GENDER_CONFIRMATION_COMPLETED: 'precheckout_blite_gender_confirmation_completed',
-    BLITE_PREVIEW_CTA_CLICKED: 'precheckout_blite_preview_cta_clicked',
-    DEMO_STARTED: 'precheckout_demo_started',
-    DEMO_COMPLETED: 'precheckout_demo_completed',
-    DEMO_FAILED: 'precheckout_demo_failed',
-    PLAN_GATE_REACHED: 'precheckout_plan_gate_reached',
-} as const);
-
-/** Additive revenue events, kept out of EVENTS to preserve its dashboard shape. */
-export const REVENUE_SHARE_EVENTS = Object.freeze({
-    INITIATED: 'result_share_initiated',
-    COPY_SUCCEEDED: 'result_share_copy_succeeded',
-    HANDOFF_COMPLETED: 'result_share_handoff_completed',
-    CONFIRMED: 'result_shared_confirmed',
-    OPENED: 'shared_result_opened',
-    CANCELLED: 'result_share_cancelled',
-    FAILED: 'result_share_failed',
-} as const);
-
-/** Archive service-notice events, kept out of EVENTS to preserve its dashboard shape. */
-export const ARCHIVE_NOTICE_EVENTS = Object.freeze({
-    DELAY_SHOWN: 'archive_delay_notice_shown',
-    DELAY_DISMISSED: 'archive_delay_notice_dismissed',
-} as const);
-
-export type AnalyticsEvent = (typeof EVENTS)[keyof typeof EVENTS]
+export type AnalyticsEvent = (typeof PRODUCT_PAGE_EVENTS)[keyof typeof PRODUCT_PAGE_EVENTS]
+    | (typeof EVENTS)[keyof typeof EVENTS]
     | (typeof CHERRY_EVENTS)[keyof typeof CHERRY_EVENTS]
     | (typeof PRECHECKOUT_EVENTS)[keyof typeof PRECHECKOUT_EVENTS]
     | (typeof REVENUE_SHARE_EVENTS)[keyof typeof REVENUE_SHARE_EVENTS]
@@ -191,6 +127,7 @@ const SESSION_REPLAY_TRACK_TYPES = new Set(['replay', 'interaction']);
 
 const APPROVED_EVENTS = new Set<AnalyticsEvent>([
     ...Object.values(EVENTS),
+    ...Object.values(PRODUCT_PAGE_EVENTS),
     ...Object.values(CHERRY_EVENTS),
     ...Object.values(PRECHECKOUT_EVENTS),
     ...Object.values(REVENUE_SHARE_EVENTS),
@@ -305,6 +242,8 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
 };
 
 const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
+    [PRODUCT_PAGE_EVENTS.analyzer]: [],
+    [PRODUCT_PAGE_EVENTS.cherry]: [],
     [CHERRY_EVENTS.VIEWED]: ['variant'],
     [CHERRY_EVENTS.CTA_CLICKED]: ['variant'],
     [CHERRY_EVENTS.RESERVATION_SUBMITTED]: ['variant'],

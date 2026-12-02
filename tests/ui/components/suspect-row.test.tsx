@@ -67,4 +67,20 @@ describe('SuspectRow shared-view overview masking', () => {
         expect(markup).toContain('가장 최근 맞팔한 여자 2번째');
         expect(markup).not.toContain('filter:blur(5px)');
     });
+
+    it('keeps the candidate and bio visible when the profile name is blank', () => {
+        const markup = renderToStaticMarkup(
+            <SuspectRow
+                account={{ ...account, fullName: ' \t ', bio: '소개 문구' }}
+                rank={1}
+                avatar={<span />}
+                externalProfileLinks={false}
+            />
+        );
+
+        expect(markup).toContain('@chan__0.o');
+        expect(markup).toContain('>소개 문구</p>');
+        expect(markup).not.toContain(' · ');
+        expect(markup).not.toContain('미입력');
+    });
 });

@@ -10,6 +10,8 @@ export interface InstagramProfile {
     followersCount: number;
     followingCount: number;
     postsCount: number;
+    /** Number of post items in the provider response, before local limits. */
+    returnedPostCount?: number;
     isPrivate: boolean;
     isVerified: boolean;
     latestPosts?: InstagramPost[]; // profile scraper에서 함께 반환

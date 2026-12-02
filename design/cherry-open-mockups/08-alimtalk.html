@@ -1,0 +1,48 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/m/cherry-app.css"><link rel="stylesheet" href="/m/mock.css">
+<style>
+  body { background: #b8cbd9; }
+  .phone { min-height: 844px; font-family: Paperlogy, 'Apple SD Gothic Neo', sans-serif; color: var(--ink); }
+  .status { display: flex; justify-content: space-between; padding: 14px 24px 4px; font-size: 14px; font-weight: 800; color: #1f2a33; }
+  .k-head { justify-content: space-between; padding: 10px 16px 12px; background: #b8cbd9; }
+  .k-head span { display: flex; align-items: center; gap: 8px; }
+  .k-head .icon { width: 22px; height: 22px; }
+  .k-card { width: min(100%, 292px); }
+  .k-card h3 { font-size: 17.5px; line-height: 1.42; }
+  .k-lines { margin-top: 12px; display: grid; gap: 6px; font-size: 13.5px; line-height: 1.55; color: #3a2a23; }
+  .k-lines li { display: flex; gap: 8px; }
+  .k-lines li::before { content: '·'; font-weight: 900; color: var(--cherry); }
+  .k-lines b { font-weight: 800; }
+  .k-button { background: #f3ece4; }
+  .older { opacity: 0.55; }
+  .input { position: fixed; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 10px; padding: 10px 14px 26px; background: #fff; }
+  .input span { flex: 1; height: 38px; border-radius: 19px; background: #f2f2f2; }
+</style></head>
+<body><div class="ch-app" style="background:transparent;min-height:0"><div class="phone k-chat">
+  <div class="status"><span>9:12</span><span>●●● 100%</span></div>
+  <div class="k-head"><span><svg class="icon" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>체리</span><span><svg class="icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></span></div>
+  <div class="k-body">
+    <p class="k-date">2026년 11월 30일 월요일</p>
+    <div class="k-row">
+      <img class="k-avatar" src="/cherry/logo.png" alt="">
+      <div>
+        <p class="k-name">체리</p>
+        <div class="k-card">
+          <p class="k-card-top"><img src="/cherry/assets/kakao-symbol.svg" width="20" height="20" alt="">알림톡 도착</p>
+          <div class="k-card-body">
+            <p class="k-kicker">맞팔 계정 리포트</p>
+            <h3>@maru.onair_님의 맞팔 계정 리포트 (2026.11.30)</h3>
+            <ul class="k-lines">
+              <li><span>현재 맞팔 <b>318명</b>을 저장했어요.</span></li>
+              <li><span>공개 <b>251명</b> · 비공개 <b>67명</b></span></li>
+              <li><span>내일부터 매일 새 맞팔을 확인해요.</span></li>
+            </ul>
+            <span class="k-button">리포트 보기</span>
+          </div>
+        </div>
+        <p class="k-time">오전 9:12</p>
+      </div>
+    </div>
+  </div>
+  <div class="input" aria-hidden="true"><span></span></div>
+</div></div></body></html>

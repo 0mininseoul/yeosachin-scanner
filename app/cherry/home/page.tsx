@@ -1,5 +1,6 @@
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar } from '@/components/cherry/shell';
+import { noteCherryMember } from '@/lib/services/cherry/members';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberOverview } from '@/lib/services/cherry/member';
 import { assertNoDatabaseError, cherryRpc } from '@/lib/services/cherry/rpc';
@@ -33,6 +34,7 @@ export default async function CherryHomePage({ searchParams }: { searchParams: P
         </main>;
     }
     const query = await searchParams;
+    await noteCherryMember(user);
     const home = await loadHome(user.id);
     return <main className="ch-column">
         <CherryBar />

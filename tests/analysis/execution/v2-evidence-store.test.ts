@@ -143,6 +143,23 @@ function canonicalTargetSources(rows: readonly AnalysisV2TargetEvidenceRowInput[
 }
 
 describe('analysis V2 evidence store', () => {
+    it('reads a one-name last profile batch with the current claim', async () => {
+        const { client, rpc } = rpcClient();
+        rpc.mockResolvedValue({ data: ['candidate.one'], error: null });
+        const jobKey = 'track:profiles:batch:13';
+        await expect(createAnalysisV2EvidenceStore(client).loadProfileBatchUsernames!({
+            requestId, jobKey, claimToken, jobInputHash,
+        })).resolves.toEqual(['candidate.one']);
+        expect(rpc).toHaveBeenCalledWith('load_analysis_v2_profile_batch_usernames', {
+            p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken,
+            p_job_input_hash: jobInputHash,
+        });
+        rpc.mockResolvedValue({ data: null, error: null });
+        await expect(createAnalysisV2EvidenceStore(client).loadProfileBatchUsernames!({
+            requestId, jobKey, claimToken, jobInputHash,
+        })).rejects.toBeInstanceOf(AnalysisV2EvidenceFenceError);
+    });
+
     it('preserves an extended V2 credential slot in target evidence', () => {
         expect(canonicalizeAnalysisV2TargetEvidenceSource('target_post_like', {
             status: 'collected',

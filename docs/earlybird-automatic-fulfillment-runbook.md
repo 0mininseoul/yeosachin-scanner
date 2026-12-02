@@ -6,8 +6,12 @@ The production source of truth is [Analysis V2 production operations](./analysis
 
 Automatic fulfillment is admitted by the signed Groble `payment.completed` webhook, not by a historical database sweep.
 
-- `EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED` is a Vercel-only kill switch. Missing or `false` preserves concierge handling.
+- `EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED` is a Vercel-only admission switch. Existing manual disclosures continue through concierge handling.
 - When the switch is `true`, `EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE` must be a fixed RFC3339 instant. Only a payment whose signed `paidAt` is at or after that instant is eligible.
+- New automatic orders use `earlybird-auto-email-v4`. Public checkout requires `NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT=true`. With public checkout and shared webhook admission disabled, `EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256` permits the approved Plus buyer and preflight to use automatic checkout. Its value is the SHA-256 digest of `userId:preflightId`. The pilot admits only the matching signed v4 payment at or after the configured cutoff. Remove the digest to close the pilot.
+- The buyer must submit the displayed disclosure version. A version change returns 409 and requires a second confirmation before an order can be created.
+- The v4 signed payment and encrypted checkout address commit together. An address capture failure leaves the payment delivery retryable. The existing manual and legacy automatic contracts retain their checkout behavior.
+- A reference-verified v4 coupon checkout with a signed final amount of zero follows the same fulfillment and result email path. It does not create a payment Discord notification or positive-payment evidence.
 - An eligible order is finalized first, bound durably to the `secondary` Apify credential slot, and then admitted. Request creation remains in the existing fulfillment advance/recovery path.
 - Signed payments before the cutoff are still finalized and notified, but remain `awaiting_operator` for concierge handling.
 - Duplicate webhook deliveries apply the same original `paidAt` cutoff. They cannot make an older payment newly eligible.
@@ -35,15 +39,16 @@ Manual concierge fulfillment remains available throughout. Its operator-selected
 1. Deploy the database migration before application or worker code that calls its new RPC.
 2. Deploy Vercel with webhook auto-admission disabled.
 3. Deploy the canonical worker with recovery enabled, historical automatic admission disabled, and the exact preflight token pool configured.
-4. Confirm the request, job, provider-run, fulfillment, and task queues are quiescent twice before opening the gate.
-5. Set a fixed future cutoff, enable webhook auto-admission, and use the first post-cutoff payment as the canary.
-6. Verify that the order is bound to `secondary`, produces exactly one V2 request and bootstrap job, reaches a published result, and retains the recent-mutual badge metadata.
+4. Confirm the single-seat production capacity evidence. Set the shared Basic, Standard, and Plus capacity to one with the matching validation reference.
+5. Configure the production Resend sender and tracking. Supply the same result-email encryption key to Vercel and the paid worker through their secret stores. Verify the production rollout with public automatic checkout disabled.
+6. Set the cutoff, arm the exact Plus checkout pilot, and confirm its v4 order before approving the single live Groble checkout. Verify the matching signed completion, the `secondary` credential binding, one request and bootstrap job, owner publication, and the same result email's delivery, open, and click events. Record whether the pilot used a coupon and its actual final amount.
+7. Enable public automatic checkout and remove the pilot digest only after acceptance.
 
 Do not move the cutoff backward during the rollout. Do not change paid-order state as a deployment control.
 
 ## Rollback
 
-Set `EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED=false` in Vercel. This immediately returns new payments to concierge handling without closing checkout or changing payment finalization.
+Disable public automatic checkout and remove the pilot digest to return new checkout offers to concierge handling. Keep the verified webhook and recipient path available for already-issued v4 checkouts. When emergency rollback also requires pausing admission, disable `EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED` and monitor outstanding signed v4 deliveries for retry.
 
 Keep `ANALYSIS_V2_RECOVERY_ENABLED=true` until already admitted work drains. If the worker itself is unsafe, disable only the worker/dispatch gate after recording aggregate queue state; do not mutate payment status or delete provider-run evidence.
 

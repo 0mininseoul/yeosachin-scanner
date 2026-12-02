@@ -101,6 +101,33 @@ describe('earlybird support fallback', () => {
     });
 });
 
+describe('earlybird final analysis failure', () => {
+    it.each([['refund_required', 3900], ['no_charge', 0]] as const)(
+        'shows the terminal failure copy for %s',
+        (analysisFailure, actualAmountKrw) => {
+            const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
+                order: {
+                    ...cancelledOrder(),
+                    systemStatus: 'analysis_in_progress',
+                    requiresSupport: true,
+                    deliveryMode: 'support',
+                    analysisFailure,
+                    actualAmountKrw,
+                },
+            }));
+
+            expect(markup).toContain('죄송합니다 ㅠㅠ 이 남자 어려운 남자네요..<br/>열심히 분석해봤지만 위장여사친을 판독하지 못했어요.');
+            expect(markup).toContain('고객센터 문의');
+            if (actualAmountKrw > 0) {
+                expect(markup).toContain('<br/>결제해 주신 건은 3영업일 이내에 환불해드릴게요.');
+            } else {
+                expect(markup).not.toContain('환불해드릴게요.');
+            }
+            expect(markup).not.toContain('새 분석 시작하기');
+        }
+    );
+});
+
 describe('earlybird paid delivery notice', () => {
     it.each(['paid', 'analysis_in_progress'] as const)(
         'shows the same progress shell for %s while the request is materializing',
@@ -125,7 +152,7 @@ describe('earlybird paid delivery notice', () => {
         }
     );
 
-    it('keeps the return shell navigation-only when a validated progress path is available', () => {
+    it('shows the analysis duration when automatically moving to a validated progress path', () => {
         const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
             order: {
                 ...cancelledOrder(),
@@ -133,11 +160,13 @@ describe('earlybird paid delivery notice', () => {
                 displayStatus: '판독 중',
                 deliveryMode: 'automatic',
                 progressUrl: '/progress/123e4567-e89b-42d3-a456-426614174000',
+                expectedAnalysisMaxMinutes: 40,
             },
         }));
 
         expect(markup).toContain('판독을 자동으로 시작하고 있어요');
         expect(markup).toContain('잠시만 기다리면 진행 화면으로 이어집니다');
+        expect(markup).toContain('분석 시작 후 완료까지 최대 40분이 걸릴 수 있어요.');
         expect(markup).not.toContain('2일 이내');
     });
 
@@ -172,7 +201,7 @@ describe('earlybird paid delivery notice', () => {
         expect(markup).not.toContain('판독 결과 확인하기');
     });
 
-    it('keeps a pre-cutoff concierge order on its existing delivery expectation', () => {
+    it('shows the one-day order email delivery expectation for a paid concierge order', () => {
         const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
             order: {
                 ...cancelledOrder(),
@@ -185,7 +214,7 @@ describe('earlybird paid delivery notice', () => {
         }));
 
         expect(markup).toContain('결제가 완료되었어요');
-        expect(markup).toContain('판독 결과가 완성되면 2일 이내에 가입하신 이메일로 결과 링크를 보내드릴게요.');
+        expect(markup).toContain('결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드릴게요.');
         expect(markup).not.toContain('결제 확인 후 판독이 자동으로 시작됩니다');
     });
 
@@ -491,7 +520,9 @@ describe('earlybird mounted payment return recovery', () => {
         act(() => vi.advanceTimersByTime(60_000));
 
         expect(fetchMock).toHaveBeenCalledOnce();
-        expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/earlybird/orders/latest?plan=standard');
+        expect(fetchMock.mock.calls[0]?.[0]).toBe(
+            `/api/earlybird/orders/latest?plan=standard&orderId=${automaticPendingOrder().orderId}`
+        );
 
         await act(async () => {
             resolveRequest?.(new Response(JSON.stringify({
@@ -528,6 +559,44 @@ describe('earlybird mounted payment return recovery', () => {
             await vi.advanceTimersByTimeAsync(600_000);
         });
         expect(routerMock.replace).toHaveBeenCalledOnce();
+    });
+
+    it('updates the shared queue estimate and opens the started order on browser restore', async () => {
+        const requestId = '123e4567-e89b-42d3-a456-426614174000';
+        const waiting = automaticPendingOrder({
+            systemStatus: 'paid',
+            capacityWaitStatus: 'waiting',
+            capacityQueuePosition: 2,
+            capacityPeopleAhead: 2,
+        });
+        const firstInQueue = { ...waiting, capacityQueuePosition: 1, capacityPeopleAhead: 1 };
+        const started = automaticPendingOrder({
+            systemStatus: 'analysis_in_progress',
+            progressUrl: `/progress/${requestId}`,
+        });
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(Response.json({ order: firstInQueue }))
+            .mockResolvedValueOnce(Response.json({ order: started }));
+
+        render(waiting);
+        expect(container.textContent).toContain('현재 대기 순번 2번');
+        expect(container.textContent).toContain('예상 대기 시간 약 60분');
+        expect(container.textContent).toContain('화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.');
+        await act(async () => { await Promise.resolve(); });
+        expect(container.textContent).toContain('현재 대기 순번 1번');
+        expect(container.textContent).toContain('예상 대기 시간 약 30분');
+
+        await act(async () => {
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        });
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1]?.[0]).toBe(
+            `/api/earlybird/orders/latest?plan=standard&orderId=${waiting.orderId}`
+        );
+        expect(routerMock.replace).toHaveBeenCalledExactlyOnceWith(`/progress/${requestId}`);
+        expect(container.textContent).not.toContain('현재 대기 순번');
     });
 
     it('waits for the bounded analytics flush before navigating to a request-scoped progress URL', async () => {

@@ -1,6 +1,7 @@
 import { ApifyApiError, ApifyClient } from 'apify-client';
 import { createHash } from 'node:crypto';
 import { isDevUiDeploymentContext } from '@/lib/constants/dev-ui';
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import type { InstagramFollower } from '@/lib/types/instagram';
 import type {
     ApifyCredentialSlot,
@@ -9,6 +10,7 @@ import type {
     ProviderCostTerminalStatus,
 } from './types';
 import {
+    ProviderRunStartConfirmationPending,
     APIFY_CREDENTIAL_TOKEN_ENV,
     APIFY_FREE_CREDENTIAL_SLOTS,
     isApifyCredentialSlot,
@@ -83,7 +85,8 @@ function durableProviderCallbackCode(error: unknown): string | undefined {
 }
 
 export function isApifyProviderLifecycleError(error: unknown): boolean {
-    return durableProviderCallbackCode(error) !== undefined;
+    return error instanceof AnalysisProviderAdmissionCapacityPendingError
+        || durableProviderCallbackCode(error) !== undefined;
 }
 
 export function isApifyQueuedStartCancellation(error: unknown): boolean {
@@ -467,6 +470,7 @@ export async function startOrResumeApifyActor(
                 maxChargeUsd: maxTotalChargeUsd,
             });
         } catch (error) {
+            if (error instanceof AnalysisProviderAdmissionCapacityPendingError) throw error;
             throw sanitizedProviderCallbackError(
                 error,
                 PROVIDER_RUN_RESERVATION_PERSISTENCE_ERROR
@@ -551,6 +555,15 @@ export async function startOrResumeApifyActor(
             await context?.onRunStarted?.(runId);
             durablyCheckpointed = typeof context?.onRunStarted === 'function';
         } catch (error) {
+            if (error instanceof ProviderRunStartConfirmationPending) {
+                if (error.receiptConfirmed && options.requireExplicitRestrictedAccess) {
+                    // The receipt identifies our run even when the job cannot proceed.
+                    // Enforce the private ACL before relinquishing it to the next worker.
+                    await restrictApifyRunResources(client, runId, context?.invocationDeadlineAtMs);
+                }
+                if (!error.receiptConfirmed) await reportAmbiguousStart();
+                throw error;
+            }
             try {
                 await client.run(runId).abort();
             } catch {

@@ -18,7 +18,7 @@ function relationshipCapacityLabel(
     if (capacity.followers === capacity.following) {
         const upper = capacity.followers;
         if (lowerBound && lowerBound.followers === lowerBound.following && lowerBound.followers > 0) {
-            return `팔로워·팔로잉 각 ${fmt(lowerBound.followers)}~${fmt(upper)}명`;
+            return `팔로워·팔로잉 중 하나가 ${fmt(lowerBound.followers)}명 초과이고 둘 다 ${fmt(upper)}명 이하`;
         }
         return `팔로워·팔로잉 각 ${fmt(upper)}명 이하`;
     }
@@ -65,15 +65,17 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                     requiredPlan
                 );
                 const locked = lockedPlan !== undefined && plan.planId !== lockedPlan;
+                const outsidePlusRange = plan.planId === 'plus' && requiredPlan !== 'plus';
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
-                const lowerBound = index > 0
+                const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
+                const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity
                     : null;
                 return (
                     <label
                         key={plan.planId}
-                        className={`block ${locked ? 'cursor-not-allowed' : 'cursor-pointer'} border p-3.5 transition-colors ${
+                        className={`block ${locked || outsidePlusRange ? 'cursor-not-allowed' : 'cursor-pointer'} border p-3.5 transition-colors ${
                             selected
                                 ? 'border-blood bg-blood/[0.08]'
                                 : 'border-line-2 bg-ink-2 hover:border-fg-dim'
@@ -84,7 +86,7 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                             name="analysis-plan"
                             value={plan.planId}
                             checked={selected}
-                            disabled={locked}
+                            disabled={locked || outsidePlusRange}
                             onChange={() => onPlanSelection?.(plan.planId)}
                             className="sr-only"
                         />
@@ -101,10 +103,7 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                                     )}
                                 </div>
                                 <p className="mt-1 text-[12px] text-fg-dim">
-                                    {relationshipCapacityLabel(
-                                        plan.relationshipCapacity,
-                                        lowerBound
-                                    )}
+                                    {relationshipCapacityLabel(plan.relationshipCapacity, lowerBound)}
                                 </p>
                             </div>
                             <span className={`mt-1 block h-[18px] w-[18px] shrink-0 rounded-full border ${
@@ -150,7 +149,7 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                             </p>
                         ) : !available ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-medium text-fg-mute">
-                                {plan.unavailableReason === 'below_required_plan'
+                                {plan.unavailableReason === 'below_required_plan' || outsidePlusRange
                                     ? '이 계정 규모에서는 이용 가능한 플랜이 아니에요.'
                                     : '아직 오픈 전인 플랜이에요.'}
                             </p>

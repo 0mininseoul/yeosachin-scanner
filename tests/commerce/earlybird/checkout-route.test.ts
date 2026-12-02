@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -113,15 +114,15 @@ function recoveryOrderRow(overrides: Record<string, unknown> = {}) {
         preflight_id: PREFLIGHT_ID,
         target_instagram_id: 'target.account',
         plan_id: 'basic',
-        pricing_version: 'earlybird-2026-07-v1',
-        expected_amount_krw: 14_900,
+        pricing_version: 'earlybird-2026-11-v6',
+        expected_amount_krw: 3_900,
         expected_groble_product_id: 'basic_product-01',
         buyer_match_policy: 'verified_kakao_phone',
         expected_buyer_phone_number_normalized: '+821012345678',
         expected_buyer_phone_verification_source: 'kakao_rest_api',
-        disclosure_version: 'earlybird-24h-v1',
+        disclosure_version: 'earlybird-manual-email-v3',
         disclosure_text:
-            '현재 얼리버드 기간에는 즉시 자동 판독이 아닌, 결제 완료 후 24시간 이내 판독 결과를 제공합니다.',
+            '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.',
         disclosure_accepted_at: '2026-07-24T12:00:00.000Z',
         groble_seller_reference: SELLER_REFERENCE,
         seller_reference_confirmed_at: null,
@@ -358,9 +359,9 @@ describe('earlybird checkout and waitlist routes', () => {
             p_preflight_id: PREFLIGHT_ID,
             p_plan_id: 'basic',
             p_expected_product_id: 'basic_product-01',
-            p_expected_amount_krw: 9_900,
-            p_pricing_version: 'earlybird-2026-08-v5',
-            p_disclosure_version: 'earlybird-auto-start-v2',
+            p_expected_amount_krw: 3_900,
+            p_pricing_version: 'earlybird-2026-11-v6',
+            p_disclosure_version: 'earlybird-manual-email-v3',
         }));
         expect(mocks.rpc).toHaveBeenCalledWith(
             'issue_earlybird_groble_seller_reference',
@@ -384,7 +385,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 order_id: ORDER_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'accepted',
             },
@@ -397,6 +398,72 @@ describe('earlybird checkout and waitlist routes', () => {
         );
         expect(mocks.flush).toHaveBeenCalledOnce();
         expect(mocks.suppressOperationalObservation).not.toHaveBeenCalled();
+    });
+
+    it('routes a configured Plus checkout at the server-owned sale price', async () => {
+        vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-03');
+        vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');
+        try {
+            mockCheckoutRecord(true);
+            const response = await checkout(request('/api/earlybird/checkout', {
+                preflightId: PREFLIGHT_ID,
+                planId: 'plus',
+                disclosureAccepted: true,
+            }));
+            expect(response.status).toBe(201);
+            await expect(response.json()).resolves.toEqual({
+                orderId: ORDER_ID,
+                nextUrl: `/api/earlybird/checkout/redirect?orderId=${ORDER_ID}&planId=plus`,
+            });
+            expect(mocks.rpc).toHaveBeenCalledWith('create_earlybird_checkout_with_lineage_marker', expect.objectContaining({
+                p_plan_id: 'plus',
+                p_expected_product_id: 'plus_product-03',
+                p_expected_amount_krw: 10_900,
+                p_pricing_version: 'earlybird-2026-11-v6',
+            }));
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        ['the pilot owner', USER_ID, 'earlybird-auto-email-v4'],
+        ['another owner', '123e4567-e89b-42d3-a456-426614174099', 'earlybird-manual-email-v3'],
+    ])('selects the correct checkout disclosure for %s', async (_case, pilotOwner, version) => {
+        vi.stubEnv('VERCEL_ENV', 'production');
+        vi.stubEnv('NODE_ENV', 'production');
+        vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
+        vi.stubEnv('PAID_RESULT_EMAIL_ENABLED', 'true');
+        vi.stubEnv('PAID_RESULT_EMAIL_KEY', Buffer.alloc(32).toString('base64url'));
+        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED', 'false');
+        vi.stubEnv('EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE', '2020-01-01T00:00:00Z');
+        vi.stubEnv('GROBLE_PLUS_PRODUCT_ID', 'plus_product-03');
+        vi.stubEnv('GROBLE_PLUS_PAYMENT_ADDRESS', 'plus-checkout-c3');
+        vi.stubEnv('EARLYBIRD_AUTO_CHECKOUT_PILOT_SHA256',
+            createHash('sha256').update(`${pilotOwner}:${PREFLIGHT_ID}`).digest('hex'));
+        try {
+            mockCheckoutRecord(true);
+            const draft = {
+                preflightId: PREFLIGHT_ID,
+                planId: 'plus',
+                disclosureAccepted: true,
+            };
+            if (version === 'earlybird-auto-email-v4') {
+                const changed = await checkout(request('/api/earlybird/checkout', draft));
+                expect(changed.status).toBe(409);
+                await expect(changed.json()).resolves.toMatchObject({
+                    code: 'EARLYBIRD_DISCLOSURE_REFRESH_REQUIRED',
+                    disclosureVersion: version,
+                });
+                expect(mocks.rpc).not.toHaveBeenCalled();
+            }
+            const response = await checkout(request('/api/earlybird/checkout', { ...draft, disclosureVersion: version }));
+            expect(response.status).toBe(201);
+            expect(mocks.rpc).toHaveBeenCalledWith('create_earlybird_checkout_with_lineage_marker',
+                expect.objectContaining({ p_disclosure_version: version }));
+        } finally {
+            vi.unstubAllEnvs();
+        }
     });
 
     it('restores the same pending order on idempotent checkout replay', async () => {
@@ -423,7 +490,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 order_id: ORDER_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'standard',
-                amount_krw: 19_900,
+                amount_krw: 6_900,
                 operation: 'checkout',
                 disposition: 'exists',
             }),
@@ -557,7 +624,7 @@ describe('earlybird checkout and waitlist routes', () => {
         expect(lineageOrderQuery.eq).toHaveBeenCalledWith('status', 'payment_pending');
     });
 
-    it('rejects a v2 pending checkout below the current price', async () => {
+    it('rejects a v2 pending checkout with a different current price', async () => {
         installRecoveryOrder(recoveryOrderRow({
             pricing_version: 'earlybird-2026-07-v2',
             expected_amount_krw: 6_900,
@@ -736,7 +803,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 preflight_id: PREFLIGHT_ID,
                 order_id: ORDER_ID,
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'accepted',
             }),
@@ -916,7 +983,7 @@ describe('earlybird checkout and waitlist routes', () => {
                 preflight_id: PREFLIGHT_ID,
                 target_instagram_id: 'target.account',
                 plan_id: 'basic',
-                amount_krw: 9_900,
+                amount_krw: 3_900,
                 operation: 'checkout',
                 disposition: 'rejected',
                 error_code: 'VALIDATION_ERROR',

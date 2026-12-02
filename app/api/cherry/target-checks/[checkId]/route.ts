@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { loadTargetCheck, targetView } from '@/lib/services/cherry/checkout';
+import { loadTargetCheck, targetView } from '@/lib/services/cherry/target-checks';
 import { cherryJson, cherryUser } from '@/lib/services/cherry/session';
 
 export async function GET(_request: Request, context: { params: Promise<{ checkId: string }> }) {

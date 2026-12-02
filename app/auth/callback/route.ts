@@ -28,6 +28,7 @@ import {
     type AnonymousPreflightClient,
 } from '@/lib/services/analysis/anonymous-preflight';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { resolveOAuthCallbackProvider } from '@/lib/services/auth/oauth-callback-provider';
 import {
     AUTH_REDIRECT_INTENT_COOKIE,
     readAnonymousPreflightOAuthContinuation,
@@ -37,6 +38,8 @@ import {
 import { devUiRequestBoundary } from '@/lib/services/dev-ui/deployment';
 import { devUiLoginUrl, devUiPostLoginUrl, getDevUiSiteAccess } from '@/lib/services/dev-ui/site-access';
 import { readAdminConsoleDestination } from '@/lib/contracts/admin-console';
+import { isCherryPath, noteCherryMember } from '@/lib/services/cherry/members';
+import { CHERRY_ATTRIBUTION_COOKIE } from '@/public/cherry/attribution.mjs';
 
 const SIGNUP_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000;
 
@@ -51,7 +54,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 async function stageUnavailableKakaoSignupProfile(
     userId: string,
     signedUpAt: Date,
-    attribution: { label: string | null; origin: string | null },
+    attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
 ): Promise<void> {
     await stageKakaoSignupDiscordProfile(userId, {
         name: null,
@@ -59,6 +62,7 @@ async function stageUnavailableKakaoSignupProfile(
         gender: null,
         signedUpAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
+        cherrySignup: attribution.cherrySignup,
     });
 }
 
@@ -85,8 +89,9 @@ async function syncKakaoProfile(
     userId: string,
     email: string | undefined,
     providerToken: string,
+    kakaoIdentityIds: readonly string[],
     signedUpAt: Date,
-    attribution: { label: string | null; origin: string | null },
+    attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
 ): Promise<'PROVIDER_ERROR' | 'INTERNAL_ERROR' | 'ACCOUNT_RETIRED' | null> {
     const res = await fetch('https://kapi.kakao.com/v2/user/me', {
         headers: { Authorization: `Bearer ${providerToken}` },
@@ -97,8 +102,15 @@ async function syncKakaoProfile(
         await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
         return 'PROVIDER_ERROR';
     }
-    const data: unknown = await res.json();
-    const account = asRecord(asRecord(data).kakao_account);
+    const data = asRecord(await res.json());
+    const subject = typeof data.id === 'number' && Number.isSafeInteger(data.id)
+        ? String(data.id)
+        : data.id;
+    if (typeof subject !== 'string' || !kakaoIdentityIds.includes(subject)) {
+        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
+        return 'PROVIDER_ERROR';
+    }
+    const account = asRecord(data.kakao_account);
     const profile = asRecord(account.profile);
     const profilePatch = buildAuthProfilePatch({
         name: [account.name, profile.nickname],
@@ -151,12 +163,9 @@ async function syncKakaoProfile(
         gender: account.gender,
         signedUpAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
+        cherrySignup: attribution.cherrySignup,
     });
     return null;
-}
-
-function authProvider(value: unknown): 'google' | 'kakao' | undefined {
-    return value === 'google' || value === 'kakao' ? value : undefined;
 }
 
 function redirectAndClearOAuthIntent(url: URL): NextResponse {
@@ -168,9 +177,11 @@ function redirectAndClearOAuthIntent(url: URL): NextResponse {
 async function redirectUnavailableAccount(
     signOut: () => Promise<unknown>,
     appOrigin: string,
+    cherry = false,
 ): Promise<NextResponse> {
     await signOut().catch(() => undefined);
-    const loginUrl = new URL('/login', appOrigin);
+    // A Cherry sign-in stays on Cherry's own screens.
+    const loginUrl = new URL(cherry ? '/cherry/login' : '/login', appOrigin);
     loginUrl.searchParams.set('error', 'account_unavailable');
     return redirectAndClearOAuthIntent(loginUrl);
 }
@@ -325,8 +336,10 @@ async function handleGET(
             response.headers.set('Cache-Control', 'private, no-store');
             return response;
         }
-        const loginUrl = new URL(adminDestination ?? '/login', appOrigin);
+        const cherry = !adminDestination && isCherryPath(rawDestination);
+        const loginUrl = new URL(adminDestination ?? (cherry ? '/cherry/login' : '/login'), appOrigin);
         loginUrl.searchParams.set('error', error);
+        if (cherry && rawDestination) loginUrl.searchParams.set('redirectTo', rawDestination);
         return redirectAndClearOAuthIntent(loginUrl);
     };
 
@@ -364,7 +377,9 @@ async function handleGET(
         }
     );
 
-    // 코드 교환 실행
+    // GoTrue consumes the flow during exchange. The account's primary
+    // provider stays unchanged when another sign-in identity is linked.
+    const provider = deploymentBoundary === 'dev' ? undefined : await resolveOAuthCallbackProvider(code);
     const exchangeResult = await supabase.auth.exchangeCodeForSession(code).catch(() => null);
 
     if (!exchangeResult || exchangeResult.error) {
@@ -409,6 +424,7 @@ async function handleGET(
                 return redirectUnavailableAccount(
                     () => supabase.auth.signOut({ scope: 'local' }),
                     appOrigin,
+                    isCherryPath(rawDestination),
                 );
             }
         } catch {
@@ -416,6 +432,7 @@ async function handleGET(
             return redirectUnavailableAccount(
                 () => supabase.auth.signOut({ scope: 'local' }),
                 appOrigin,
+                isCherryPath(rawDestination),
             );
         }
     }
@@ -459,15 +476,20 @@ async function handleGET(
         : supabase;
 
     // 카카오: REST API로 성별·출생연도·전화번호 등 보강 저장
-    const provider = authProvider(authedUser?.app_metadata?.provider);
     if (authedUser && provider === 'kakao') {
+        const kakaoIdentityIds = (authedUser.identities ?? [])
+            .filter(identity => identity.provider === 'kakao')
+            .map(identity => identity.id);
         const signedUpAt = new Date(authedUser.created_at ?? Date.now());
         // Some supported test/runtime cookie adapters expose only the Supabase
         // getAll/setAll surface; absence simply means no attribution label.
         const getAttributionCookie = (cookieStore as { get?: (name: string) => { value?: string } | undefined }).get;
-        const attribution = readKakaoSignupAttribution(
-            typeof getAttributionCookie === 'function' ? getAttributionCookie(KAKAO_ATTRIBUTION_COOKIE)?.value : undefined,
-        );
+        const attribution = {
+            ...readKakaoSignupAttribution(
+                typeof getAttributionCookie === 'function' ? getAttributionCookie(KAKAO_ATTRIBUTION_COOKIE)?.value : undefined,
+            ),
+            cherrySignup: isCherryPath(rawDestination),
+        };
         // Keep the signup-time acquisition label on the user for the operator
         // console. Only a fresh signup qualifies; later logins carry a newer
         // visit's cookie. The RPC fills the column only when it is still NULL.
@@ -489,7 +511,7 @@ async function handleGET(
             | 'INTERNAL_ERROR'
             | 'ACCOUNT_RETIRED'
             | null;
-        if (!session?.provider_token) {
+        if (!session?.provider_token || kakaoIdentityIds.length === 0) {
             await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution);
             errorCode = 'PROVIDER_ERROR';
         } else {
@@ -498,6 +520,7 @@ async function handleGET(
                     authedUser.id,
                     authedUser.email ?? undefined,
                     session.provider_token,
+                    kakaoIdentityIds,
                     signedUpAt,
                     attribution,
                 );
@@ -512,6 +535,7 @@ async function handleGET(
                 return redirectUnavailableAccount(
                     () => supabase.auth.signOut({ scope: 'local' }),
                     appOrigin,
+                    isCherryPath(rawDestination),
                 );
             }
             operationalLogger.emit({
@@ -530,6 +554,12 @@ async function handleGET(
         // The first-signup DB trigger is the only enqueue authority. Delivery runs
         // asynchronously so Discord cannot delay or fail a completed login.
         scheduleKakaoSignupDiscordDelivery(authedUser.id);
+        // Cherry keeps its own member list, so the analyzer's lists can leave Cherry-only accounts out.
+        if (attribution.cherrySignup) {
+            const attributionCookie = typeof getAttributionCookie === 'function'
+                ? getAttributionCookie(CHERRY_ATTRIBUTION_COOKIE)?.value : undefined;
+            after(() => noteCherryMember(authedUser, attributionCookie, { signedUpHere: true }));
+        }
         const deleteAttributionCookie = (cookieStore as { delete?: (name: string) => void }).delete;
         if (typeof deleteAttributionCookie === 'function') deleteAttributionCookie(KAKAO_ATTRIBUTION_COOKIE);
     }

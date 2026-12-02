@@ -1,0 +1,151 @@
+'use client';
+
+import { Fragment, useEffect, useState } from 'react';
+import type { loadCherryMembers, loadCherrySubscriptionHistory } from '@/lib/services/cherry/admin';
+import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
+
+type Members = Awaited<ReturnType<typeof loadCherryMembers>>;
+type Subscriptions = Awaited<ReturnType<typeof loadCherrySubscriptionHistory>>;
+const DATE = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', year: '2-digit', month: 'numeric', day: 'numeric' });
+const DATE_TIME = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'medium' });
+const WON = new Intl.NumberFormat('ko-KR');
+const STATUS: Record<string, string> = {
+    preparing: '준비 중', active: '이용 중', paused: '멈춤', past_due: '결제 대기', ended: '종료',
+};
+
+function day(value: unknown): string {
+    return typeof value === 'string' ? DATE.format(new Date(value)) : '-';
+}
+function phone(value: string | null): string {
+    return value ? value.replace(/^\+8210(\d{4})(\d{4})$/, '010-$1-$2') : '-';
+}
+
+function useRecords<T>(view: 'members' | 'subscriptions', filter: { query: string; page: number }) {
+    const [state, setState] = useState<{ key: string; data: T | null } | null>(null);
+    const key = `${view}|${filter.query}|${filter.page}`;
+    useEffect(() => {
+        const controller = new AbortController();
+        const search = new URLSearchParams({ view, q: filter.query, page: String(filter.page) });
+        fetch(`/api/admin/cherry?${search}`, { cache: 'no-store', signal: controller.signal })
+            .then(async response => {
+                if (!response.ok) throw new Error('unavailable');
+                return response.json() as Promise<T>;
+            })
+            .then(data => { if (!controller.signal.aborted) setState({ key, data }); })
+            .catch(() => { if (!controller.signal.aborted) setState({ key, data: null }); });
+        return () => controller.abort();
+    }, [key, view, filter.query, filter.page]);
+    return state?.key === key ? state : null;
+}
+
+function Search({ label, onSearch }: { label: string; onSearch: (query: string) => void }) {
+    const [value, setValue] = useState('');
+    return <form className="ac-search" role="search" onSubmit={event => { event.preventDefault(); onSearch(value.trim()); }}>
+        <label htmlFor="cherry-record-search" className="ac-sr">{label}</label>
+        <input id="cherry-record-search" type="search" autoComplete="off" maxLength={100} value={value} placeholder="이메일 또는 휴대폰 번호" onChange={event => setValue(event.target.value)} />
+        <button className="ac-btn" type="submit">검색</button>
+    </form>;
+}
+
+function Pager({ page, hasNext, onPage }: { page: number; hasNext: boolean; onPage: (page: number) => void }) {
+    if (page === 1 && !hasNext) return null;
+    return <div className="ac-tools-bar" aria-label="페이지">
+        <button className="ac-btn" type="button" disabled={page === 1} onClick={() => onPage(page - 1)}>이전</button>
+        <span>{page}페이지</span>
+        <button className="ac-btn" type="button" disabled={!hasNext} onClick={() => onPage(page + 1)}>다음</button>
+    </div>;
+}
+
+function memberDetails(row: Members['rows'][number]) {
+    const dateTime = (value: unknown) => typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
+    const gender = row.gender === 'female' ? '여성' : row.gender === 'male' ? '남성' : row.gender;
+    const subscription = row.subscription;
+    return [
+        ['이름', row.name ?? '-'],
+        ['닉네임', row.nickname || '-'],
+        ['로그인 수단', row.provider || '-'],
+        ['성별', gender || '-'],
+        ['출생연도', row.birthyear || '-'],
+        ['이메일', row.email],
+        ['휴대폰', phone(row.phone)],
+        ['가입 경로', row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'],
+        ['변형·유입', row.arm ?? '-'],
+        ['계정 가입 시각', dateTime(row.createdAt)],
+        ['체리 처음 방문', dateTime(row.joinedAt)],
+        ['체리 최근 방문', dateTime(row.lastSeenAt)],
+        ['구독 상태', subscription ? STATUS[String(subscription.status)] ?? String(subscription.status) : '없음'],
+        ...(subscription ? [
+            ['등록 계정', subscription.target_username ? '@' + String(subscription.target_username) : '-'],
+            ['구독 요금', typeof subscription.price_krw === 'number' ? WON.format(subscription.price_krw) + '원' : '-'],
+            ['구독 등록 시각', dateTime(subscription.created_at)],
+            ['현재 이용 기간 종료', dateTime(subscription.current_period_end)],
+        ] : []),
+    ];
+}
+
+/** People who signed in through Cherry. Those who only ever used Cherry are not in the analyzer's member list. */
+export function CherryMembersView() {
+    const [filter, setFilter] = useState({ query: '', page: 1 });
+    const [open, setOpen] = useState<string | null>(null);
+    const state = useRecords<Members>('members', filter);
+    const data = state?.data;
+    return <Card title="체리 회원" description="체리에서 로그인한 회원입니다. 체리로 가입했고 판독기를 쓴 적이 없는 회원은 판독기 회원 목록과 통계에서 빠집니다.">
+        <div className="ac-tools-bar">
+            <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}명` : ''}</span>
+            <Search label="체리 회원 검색" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
+        </div>
+        {state && !data ? <ErrorNotice message="체리 회원을 불러오지 못했습니다." /> : null}
+        <div className="ac-table-box"><table className="ac-table" aria-label="체리 회원">
+            <thead><tr>{['회원', '휴대폰', '가입 경로', '변형·유입', '처음 방문', '최근 방문', '구독'].map(name => <th key={name} scope="col">{name}</th>)}<th scope="col"><span className="ac-sr">상세 보기</span></th></tr></thead>
+            <tbody>{data?.rows.length ? data.rows.map(row => {
+                const expanded = open === row.userId;
+                const panelId = `cherry-member-${row.userId}`;
+                return <Fragment key={row.userId}>
+                    <tr>
+                        <td><b>{row.email}</b>{row.name ? <><br />{row.name}</> : null}</td>
+                        <td className="ac-tabular">{phone(row.phone)}</td>
+                        <td>{row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'}</td>
+                        <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
+                        <td>{row.subscription ? <><Chip tone={row.subscription.status === 'active' ? 'ok' : row.subscription.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.subscription.status)] ?? String(row.subscription.status)}</Chip> @{String(row.subscription.target_username)}</> : '없음'}</td>
+                        <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={() => setOpen(expanded ? null : row.userId)}>{expanded ? '접기' : '상세 보기'}</button></td>
+                    </tr>
+                    {expanded ? <tr id={panelId}><td colSpan={8} className="ac-ledger-cell">
+                        <dl className="ac-user-fields">
+                            {memberDetails(row).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+                        </dl>
+                    </td></tr> : null}
+                </Fragment>;
+            }) : <EmptyRow colSpan={8}>{state ? (data ? '체리 회원이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+        </table></div>
+        <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => { setOpen(null); setFilter({ ...filter, page }); }} />
+    </Card>;
+}
+
+/** Every paid subscription with its payments, so payments can be read by ad arm and channel. */
+export function CherrySubscriptionsView() {
+    const [filter, setFilter] = useState({ query: '', page: 1 });
+    const state = useRecords<Subscriptions>('subscriptions', filter);
+    const data = state?.data;
+    return <Card title="구독 기록" description="결제까지 간 구독과 회차별 결제입니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
+        <div className="ac-tools-bar">
+            <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}건` : ''}</span>
+            <Search label="구독 검색" onSearch={query => setFilter({ query, page: 1 })} />
+        </div>
+        {state && !data ? <ErrorNotice message="구독 기록을 불러오지 못했습니다." /> : null}
+        <div className="ac-table-box"><table className="ac-table" aria-label="구독 기록">
+            <thead><tr>{['시작', '회원', '등록 계정', '상태', '요금', '변형·유입', '결제', '이용 종료'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+            <tbody>{data?.rows.length ? data.rows.map(row => <tr key={String(row.id)}>
+                <td>{day(row.first_paid_at ?? row.created_at)}</td>
+                <td><b>{row.email}</b><br /><span className="ac-tabular">{phone(row.phone)}</span></td>
+                <td>@{String(row.target_username)}</td>
+                <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${String(row.status_reason)}` : ''}{row.cancel_at_period_end ? ' 해지 예약' : ''}</td>
+                <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원 (${String(row.payment_provider)})`}</td>
+                <td>{row.variant ? `v=${String(row.variant)}` : row.source ? `utm=${String(row.source)}` : '-'}{row.attribution === 'reservation' ? ' (사전 예약)' : ''}</td>
+                <td className="ac-tabular">{row.payments.length === 0 ? '-' : row.payments.map(payment =>
+                    <div key={payment.cycle}>{payment.cycle}회 {WON.format(payment.amount_krw)}원 {day(payment.paid_at)}{payment.refunded_krw > 0 ? ` 환불 ${WON.format(payment.refunded_krw)}원` : ''}</div>)}</td>
+                <td>{day(row.ended_at ?? row.current_period_end)}</td>
+            </tr>) : <EmptyRow colSpan={8}>{state ? (data ? '구독 기록이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+        </table></div>
+        <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => setFilter({ ...filter, page })} />
+    </Card>;
+}

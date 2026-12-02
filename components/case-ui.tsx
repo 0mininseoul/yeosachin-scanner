@@ -192,7 +192,7 @@ export function DeepRiskAnalysis({
     <div className={`border-t border-line pt-3 ${className}`}>
       <span className="eyebrow text-blood-2">고위험 계정 총평</span>
       <div className="mt-2.5 space-y-2">
-        {lines.slice(0, 2).map((line) => (
+        {lines.map((line) => (
           <p key={line} className="text-[12.5px] leading-[1.65] text-fg-dim">
             {line}
           </p>

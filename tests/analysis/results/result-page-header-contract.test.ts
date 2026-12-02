@@ -18,7 +18,7 @@ describe('result page subject-header contract', () => {
         expect(subjectHeaderStart).toBeGreaterThan(-1);
         expect(subjectHeaderStart).toBeLessThan(pipelineSummaryStart);
         expect(subjectHeader).toContain('{targetHeader.displayName}');
-        expect(subjectHeader).toContain('님의 위장 여사친');
+        expect(subjectHeader).toContain('님의 위장여사친');
         expect(subjectHeader).toContain('href={targetHeader.instagramUrl}');
         expect(subjectHeader).toContain('@{targetHeader.username}');
         expect(subjectHeader).toContain('target="_blank"');
@@ -26,6 +26,6 @@ describe('result page subject-header contract', () => {
 
         // The header owns the only subject hero. Version-specific sections should
         // supply only their verdict and breakdown content, never a second header.
-        expect((resultPage.match(/\n\s*님의 위장 여사친\n/g) ?? [])).toHaveLength(1);
+        expect((resultPage.match(/\n\s*님의 위장여사친\n/g) ?? [])).toHaveLength(1);
     });
 });

@@ -96,19 +96,6 @@ export const renewRequestSchema = z.object({ expectedAmountKrw: z.number().int()
 export const targetRequestSchema = z.object({ username: z.string().min(1).max(120) }).strict();
 export const memberActionSchema = z.object({ action: z.enum(['cancel', 'resume', 'cancel_preparing']) }).strict();
 
-/** Everything a browser may be told about an account lookup. */
-export interface CherryTargetView {
-    id: string;
-    status: 'pending' | 'done';
-    result: 'ok' | 'private' | 'not_found' | 'too_large' | 'too_small' | 'verified' | 'blocked' | 'unavailable' | null;
-    username: string;
-    fullName: string | null;
-    followersCount: number | null;
-    followingCount: number | null;
-    postsCount: number | null;
-    imagePath: string | null;
-}
-
 export type CherryCheckoutOutcome = 'ready' | 'sales_closed' | 'account_unavailable' | 'phone_required' | 'already_subscribed'
     | 'target_check_required' | 'target_blocked' | 'capacity_wait' | 'payment_unavailable' | 'payment_in_progress' | 'not_renewable'
     | 'price_changed' | 'reservation_in_use';

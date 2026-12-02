@@ -151,21 +151,25 @@ describe('Dev mock checkout and order reading UI', () => {
         expect(fetchSpy).not.toHaveBeenCalled(); expect(telemetry).not.toHaveBeenCalled();
     });
     it.each([
-        { role: 'dev', origin: 'https://dev.yeosachin.com', scopes: 'account_email profile_nickname profile_image name gender birthyear phone_number' },
-        { role: 'production', origin: 'https://yeosachin.com', scopes: 'account_email profile_nickname profile_image name gender birthyear phone_number' },
-    ])('passes the configured Kakao scopes from the actual $role login CTA', async ({ role, origin, scopes }) => {
+        { role: 'dev', origin: 'https://dev.yeosachin.com', promptKakaoLogin: true },
+        { role: 'production', origin: 'https://yeosachin.com', promptKakaoLogin: false },
+    ])('passes the configured Kakao scopes from the actual $role login CTA', async ({ role, origin, promptKakaoLogin }) => {
         vi.stubEnv('NEXT_PUBLIC_DEPLOYMENT_ROLE', role);
         browser.jsdom.reconfigure({ url: `${origin}/admin0min` });
         vi.spyOn(authAnalytics, 'beginPendingAuthEvent').mockReturnValue(false);
         oauth.signInWithOAuth.mockResolvedValue({ error: null });
 
-        await render(<AuthButtons redirectTo="/admin0min" />);
+        await render(<AuthButtons redirectTo="/admin0min" promptKakaoLogin={promptKakaoLogin} />);
         await click('카카오로 3초 만에 시작하기');
 
         expect(oauth.signInWithOAuth).toHaveBeenCalledTimes(1);
         const input = oauth.signInWithOAuth.mock.calls[0][0];
         expect(input.provider).toBe('kakao');
-        expect(input.options.scopes).toBe(scopes);
+        expect(input.options.scopes).toBeUndefined();
+        expect(input.options.queryParams).toEqual({
+            scope: 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number',
+            ...(promptKakaoLogin ? { prompt: 'login' } : {}),
+        });
         const callback = new URL(input.options.redirectTo);
         expect(callback.origin).toBe(origin);
         expect(callback.pathname).toBe('/auth/callback');

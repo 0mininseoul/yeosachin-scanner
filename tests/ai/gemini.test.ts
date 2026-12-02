@@ -1,6 +1,14 @@
+import { channel } from 'node:diagnostics_channel';
+import { withPaidStandardCapacityJob } from '@/lib/services/analysis/paid-standard-capacity';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { vertexDispatchFetch, withVertexDispatchAuthorization } from '@/lib/services/ai/vertex-dispatch-window';
+import {
+    acquireResolverGenerationSlots, acquireResolverPermit, AsyncSemaphore, createGeminiGenerationLimiter,
+    getGeminiGenerationLimiter, getStageGenerationSemaphore,
+    LocalResolverPermitTimeoutError,
+} from '@/lib/services/ai/gemini-generation-limiter';
+import { remainingResolverAdmissionWait, withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
 import devRegistry from '@/config/dev-ui-deployment.json';
 import { ApiError } from '@google/genai';
 import { z, type ZodType } from 'zod';
@@ -73,7 +81,7 @@ import {
 import { deepRiskNarrativeResponseSchema } from '../../lib/services/ai/deep-risk-analysis';
 import { createPrivateNameBatchResponseSchema } from '../../lib/services/ai/private-name-analysis';
 import { AI_STAGE_POLICY_V212_VERSION } from '../../lib/services/ai/stage-policy';
-import type { VertexAiBudgetGuard } from '../../lib/services/ai/vertex-ai-cost-policy';
+import { InMemoryVertexAiBudgetStore, type VertexAiBudgetGuard } from '../../lib/services/ai/vertex-ai-cost-policy';
 
 const responseSchema = z.object({ value: z.string() }).strict();
 const stageRequestId = '11111111-1111-4111-8111-111111111111';
@@ -688,6 +696,39 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(mocks.settleDevAttempt).toHaveBeenCalledOnce();
     });
 
+    it.each(['before', 'after'] as const)('settles an owner-start response only when received before cutoff (%s)', async timing => {
+        vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
+        vi.stubEnv('DEV_LIVE_ANALYSIS_MODE', 'owner_start');
+        const controller = new AbortController();
+        const grant = { id: 'synthetic-owner-grant', planId: 'standard', expiresAt: null };
+        const reservation = { grantId: grant.id, reservationId: 'synthetic-reservation', durableAttempt: true };
+        const audit = stageAuditOptions();
+        mocks.requireDevApproval.mockReturnValue(grant);
+        mocks.reserveDevAttempt.mockResolvedValue(reservation);
+        mocks.generateContent.mockImplementationOnce(async () => {
+            if (timing === 'after') controller.abort();
+            return successfulResponse();
+        });
+        mocks.settleDevAttempt.mockImplementationOnce(async () => { controller.abort(); });
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, model: 'gemini-3.1-flash-lite', stage: 'genderResolution',
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11', budgetOperationKey: 'gender-resolution:' + 'a'.repeat(64),
+            abortSignal: controller.signal, ...audit,
+        })).rejects.toThrow('AI_GENERATION_DEADLINE_EXCEEDED');
+
+        expect(mocks.reserveDevAttempt).toHaveBeenCalledOnce();
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        if (timing === 'before') {
+            expect(mocks.settleDevAttempt).toHaveBeenCalledExactlyOnceWith(reservation, 0.0000085);
+        } else {
+            expect(mocks.settleDevAttempt).not.toHaveBeenCalled();
+        }
+        expect(mocks.releaseUnusedDevAttempt).not.toHaveBeenCalled();
+        expect(audit.onAttemptTelemetry).not.toHaveBeenCalled();
+        expect(mocks.tokenUsageInsert).not.toHaveBeenCalled();
+    });
+
     it('reserves against the same structured request and sliced image parts dispatched to Vertex', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         const grant = { id: 'synthetic-approval' };
@@ -1039,6 +1080,55 @@ describe('analyzeWithGemini generation retry policy', () => {
         }));
     });
 
+    it.each(['abort', 'committed fence', 'abort and committed fence', 'uncommitted fence', 'insert error', 'lost acknowledgement'] as const)(
+        'mirrors only measured and committed V2 usage on %s, without redispatch', async scenario => {
+            const controller = new AbortController();
+            const audit = stageAuditOptions();
+            const finished = vi.fn();
+            const outcomes = vi.fn();
+            const diagnostics = channel('yeosachin.gemini-token-log');
+            diagnostics.subscribe(outcomes);
+            try {
+                audit.onAttemptTelemetry.mockImplementationOnce(async () => {
+                    if (scenario.startsWith('abort')) controller.abort();
+                    if (scenario.endsWith('fence')) throw Object.assign(new Error('fixture audit fence'), {
+                        name: 'AnalysisV2AiResultFenceError', telemetryCommitted: scenario !== 'uncommitted fence',
+                    });
+                });
+                if (scenario === 'insert error') mocks.tokenUsageInsert.mockResolvedValueOnce({error:{code:'57014'}});
+                if (scenario === 'lost acknowledgement') mocks.tokenUsageInsert.mockRejectedValueOnce(new Error('fixture connection closed'));
+                mocks.generateContent.mockResolvedValueOnce(successfulResponse());
+                const result = analyzeWithGemini('prompt', undefined, {
+                    ...audit, stage: 'genderResolution', aiStagePolicyVersion: 'ai-stage-policy-v2.11',
+                    schema: responseSchema, model: 'gemini-3.1-flash-lite', maxOutputTokens: 128,
+                    abortSignal: controller.signal, onTelemetry: finished,
+                });
+                if (scenario === 'abort') await expect(result).rejects.toThrow('AI_GENERATION_DEADLINE_EXCEEDED');
+                else if (scenario.endsWith('fence')) await expect(result).rejects.toThrow('fixture audit fence');
+                else await expect(result).resolves.toEqual({value:'ok'});
+
+                expect(audit.onAttemptTelemetry).toHaveBeenCalledTimes(1);
+                expect(mocks.generateContent).toHaveBeenCalledTimes(1);
+                expect(finished).toHaveBeenCalledTimes(scenario === 'insert error' || scenario === 'lost acknowledgement' ? 1 : 0);
+                const expected = {
+                    'abort': ['audit_committed_then_aborted','insert_acknowledged'],
+                    'committed fence': ['audit_committed_fenced','insert_acknowledged'],
+                    'abort and committed fence': ['audit_committed_fenced','insert_acknowledged'],
+                    'uncommitted fence': [],
+                    'insert error': ['insert_error_response'],
+                    'lost acknowledgement': ['insert_threw'],
+                }[scenario];
+                expect(outcomes.mock.calls.map(([payload]) => payload)).toEqual(
+                    expected.map(outcome => ({stage:'genderResolution',outcome})),
+                );
+                if (scenario === 'uncommitted fence') expect(mocks.tokenUsageInsert).not.toHaveBeenCalled();
+                else expect(mocks.tokenUsageInsert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({total_tokens:14}));
+            } finally {
+                diagnostics.unsubscribe(outcomes);
+            }
+        },
+    );
+
     it('does not log token usage or invoke later telemetry after B-lite aborts during attempt telemetry', async () => {
         vi.useFakeTimers();
         vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -1098,9 +1188,19 @@ describe('analyzeWithGemini generation retry policy', () => {
         );
     });
 
-    it('conservatively settles an unknown charge when abort arrives after provider dispatch', async () => {
+    it.each([
+        { receipt: 'complete before cutoff', beforeCutoff: true, metadata: successfulResponse().usageMetadata, expected: 0.0000085 },
+        { receipt: 'complete before cutoff with a lost settlement acknowledgement', beforeCutoff: true,
+            metadata: successfulResponse().usageMetadata, expected: 0.0000085, retrySettlement: true },
+        { receipt: 'malformed before cutoff', beforeCutoff: true, metadata: { promptTokenCount: 9 }, expected: null },
+        { receipt: 'missing before cutoff', beforeCutoff: true, metadata: null, expected: null },
+        { receipt: 'complete after cutoff', beforeCutoff: false, metadata: successfulResponse().usageMetadata, expected: null },
+        { receipt: 'SDK rejection after dispatch', beforeCutoff: false, metadata: null, expected: null },
+    ])('settles the reservation from $receipt and suppresses aborted output', async ({ receipt, beforeCutoff, metadata, expected, retrySettlement }) => {
         const controller = new AbortController();
         const onAttemptTelemetry = vi.fn();
+        const settle = vi.fn().mockResolvedValue(undefined);
+        if (retrySettlement) settle.mockRejectedValueOnce(new Error('Settlement acknowledgement lost'));
         const budgetGuard = {
             reserve: vi.fn().mockResolvedValue({
                 reservationId: 'reservation-aborted',
@@ -1114,32 +1214,79 @@ describe('analyzeWithGemini generation retry policy', () => {
                 estimatedCostUsd: 0.001,
                 actualCostUsd: null,
             }),
-            settle: vi.fn().mockResolvedValue(undefined),
+            settle,
             cancel: vi.fn().mockResolvedValue(undefined),
             snapshot: vi.fn(),
         } as unknown as VertexAiBudgetGuard;
+        const onTelemetry = vi.fn();
+        const readContent = vi.fn();
+        const onRejectedResponseTelemetry = vi.fn();
         mocks.generateContent.mockImplementationOnce(() => {
-            controller.abort();
-            return Promise.resolve(successfulResponse());
+            if (!beforeCutoff) controller.abort();
+            if (receipt === 'SDK rejection after dispatch') return Promise.reject(new Error('SDK aborted'));
+            const response = responseWithText('{"value":"late"}', metadata ?? null);
+            const { usageMetadata, candidates } = response;
+            Object.defineProperty(response, 'candidates', { get: () => {
+                readContent();
+                return candidates;
+            } });
+            // The SDK has returned. Abort between reading its usage and processing its content.
+            Object.defineProperty(response, 'usageMetadata', { get: () => {
+                if (beforeCutoff) queueMicrotask(() => controller.abort());
+                return usageMetadata;
+            } });
+            return Promise.resolve(response);
         });
 
         await expect(analyzeWithGemini('prompt', undefined, {
             schema: responseSchema,
+            model: 'gemini-3.1-flash-lite',
             stage: 'featureAnalysis',
             requestId: stageRequestId,
             abortSignal: controller.signal,
             onBeforeAttempt: vi.fn().mockResolvedValue(undefined),
             onAttemptTelemetry,
+            onRejectedResponseTelemetry,
+            onTelemetry,
             budgetGuard,
         })).rejects.toThrow('AI_GENERATION_DEADLINE_EXCEEDED');
 
         expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(readContent).not.toHaveBeenCalled();
         expect(onAttemptTelemetry).not.toHaveBeenCalled();
+        expect(onRejectedResponseTelemetry).not.toHaveBeenCalled();
+        expect(onTelemetry).not.toHaveBeenCalled();
+        expect(mocks.tokenUsageInsert).not.toHaveBeenCalled();
         expect(budgetGuard.cancel).not.toHaveBeenCalled();
-        expect(budgetGuard.settle).toHaveBeenCalledWith(
+        expect(settle.mock.calls).toEqual(Array.from({ length: retrySettlement ? 2 : 1 }, () => [
             expect.objectContaining({ reservationId: 'reservation-aborted' }),
-            { actualCostUsd: null },
-        );
+            { actualCostUsd: expected },
+        ]));
+    });
+
+    it('closes a failed settlement write with the same observed SDK cost without aborting or redispatching', async () => {
+        const reservation = { reservationId: 'synthetic-reservation', estimatedCostUsd: 0.001 };
+        const guard = {
+            reserve: vi.fn().mockResolvedValue(reservation),
+            settle: vi.fn().mockRejectedValueOnce(new Error('First settlement write failed')).mockResolvedValue(undefined),
+            cancel: vi.fn(),
+        };
+        const audit = stageAuditOptions();
+        mocks.generateContent.mockResolvedValueOnce(successfulResponse());
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, model: 'gemini-3.1-flash-lite', stage: 'featureAnalysis',
+            budgetGuard: guard as unknown as VertexAiBudgetGuard, ...audit,
+        })).rejects.toThrow('First settlement write failed');
+
+        expect(guard.settle.mock.calls).toEqual([
+            [reservation, { actualCostUsd: 0.0000085 }],
+            [reservation, { actualCostUsd: 0.0000085 }],
+        ]);
+        expect(guard.reserve).toHaveBeenCalledOnce();
+        expect(guard.cancel).not.toHaveBeenCalled();
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(audit.onAttemptTelemetry).not.toHaveBeenCalled();
     });
 
     it('does not retry schema-invalid responses', async () => {
@@ -1491,6 +1638,32 @@ describe('analyzeWithGemini stage request policy', () => {
             });
         },
     );
+
+    it('uses one SDK request when resuming a settled narrative at attempt two', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        mocks.generateContent.mockRejectedValue(new ApiError({ message: 'provider quota', status: 429 }));
+        const audit = stageAuditOptions();
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema,
+            stage: 'highRiskNarrative',
+            analysisType: 'v2_high_risk_narrative',
+            startingAttempt: 2,
+            maxAttempts: 1,
+            disableSdkRetries: true,
+            ...audit,
+        })).rejects.toThrow('AI_RATE_LIMIT_ERROR');
+
+        expect(mocks.generateContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            config: expect.objectContaining({
+                httpOptions: expect.objectContaining({ retryOptions: { attempts: 1 } }),
+            }),
+        }));
+        expect(audit.onBeforeAttempt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attempt: 2 }));
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            attempt: 2, disposition: 'rate_limited',
+        }));
+    });
 
     it('resumes a durable stage at the supplied absolute attempt and keeps retries contiguous', async () => {
         vi.useFakeTimers();
@@ -1996,6 +2169,129 @@ describe('analyzeWithGemini process concurrency', () => {
         };
     }
 
+    it('serves an earlier signed four-slot SDK waiter before a later five-slot waiter', async () => {
+        const env = { NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true', PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128', PAID_STANDARD_PROCESS_FEATURE_SLOTS: '5' };
+        for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+        const held = deferredGenerations();
+        const job = { requestId: stageRequestId, jobKey: 'track:profile-ai:batch:0', claimToken: 'fixture-claim',
+            handlerDeadlineAtMs: performance.now() + 300_000 };
+        const start = (prompt: string, limit: string) => withPaidStandardCapacityJob(job, async () => true,
+            () => analyzeWithGemini(prompt, undefined, { schema: responseSchema, ...stageAuditOptions(),
+                stage: 'featureAnalysis', aiStagePolicyVersion: 'ai-stage-policy-v2.11' }),
+            { ...env, PAID_STANDARD_PROCESS_FEATURE_SLOTS: limit });
+        const active = Array.from({ length: 4 }, () => start('four', '4'));
+        await vi.waitFor(() => expect(held.releases).toHaveLength(4));
+        active.push(start('fifth', '5'));
+        await vi.waitFor(() => expect(held.releases).toHaveLength(5));
+        active.push(start('older-four', '4'));
+        await vi.waitFor(() => expect(getGeminiGenerationLimiter().featureMix.expandedInterest).toBe(6));
+        active.push(start('later-five', '5'));
+        await vi.waitFor(() => expect(getGeminiGenerationLimiter().featureMix.expandedInterest).toBe(7));
+        held.releases.shift()!();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(mocks.generateContent).toHaveBeenCalledTimes(5);
+        held.releases.shift()!();
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(7));
+        expect(mocks.generateContent.mock.calls.slice(5).map(([input]) => input.contents[0].parts[0].text))
+            .toEqual(['older-four', 'later-five']);
+        held.releases.splice(0).forEach(release => release());
+        await Promise.all(active);
+        expect(held.maximumActive()).toBe(5);
+    });
+
+    it('shares the fourth signed feature permit across policy versions and preserves legacy-only capacity', async () => {
+        for (const [key, value] of Object.entries({
+            NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true', PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128',
+            PAID_STANDARD_PROCESS_FEATURE_SLOTS: '4',
+        })) vi.stubEnv(key, value);
+        const held = deferredGenerations();
+        const active: Promise<unknown>[] = [];
+        const job = { requestId: stageRequestId, jobKey: 'track:profile-ai:batch:0', claimToken: 'fixture-claim' };
+        const options = { schema: responseSchema, stage: 'featureAnalysis' as const, ...stageAuditOptions() };
+        const start = (version: 'ai-stage-policy-v2.6' | 'ai-stage-policy-v2.10' | 'ai-stage-policy-v2.11', signed = false) =>
+            withPaidStandardCapacityJob(job, async () => signed, () => analyzeWithGemini('prompt', undefined,
+                { ...options, aiStagePolicyVersion: version }));
+        const waitForCount = (n: number) => vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(n));
+        for (let i = 0; i < 3; i++) active.push(start('ai-stage-policy-v2.11'));
+        await waitForCount(3);
+        await expect(start('ai-stage-policy-v2.11')).rejects.toThrow('ANALYSIS_V2_AI_CAPACITY_PENDING');
+        active.push(start('ai-stage-policy-v2.11', true));
+        await waitForCount(4);
+        await expect(start('ai-stage-policy-v2.11', true)).rejects.toThrow('ANALYSIS_V2_AI_CAPACITY_PENDING');
+        await expect(start('ai-stage-policy-v2.10', true)).rejects.toThrow('ANALYSIS_V2_AI_CAPACITY_PENDING');
+        // The older policy waits in FIFO order. A fifth call cannot jump the queue or
+        // open a separate per-policy pool while the paid permit is active.
+        active.push(start('ai-stage-policy-v2.6'));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await waitForCount(4);
+        held.releases.shift()!();
+        await waitForCount(5);
+        expect(held.maximumActive()).toBe(4);
+        held.releases.splice(0).forEach(release => release());
+        await Promise.all(active);
+        active.length = 0;
+        for (let i = 0; i < 8; i++) active.push(start('ai-stage-policy-v2.6'));
+        await waitForCount(13);
+        expect(held.maximumActive()).toBe(8);
+        held.releases.splice(0).forEach(release => release());
+        await Promise.all(active);
+    });
+
+    it('serves a signed feature from a saturated legacy pool before later arrivals without a waiting charge', async () => {
+        for (const [key, value] of Object.entries({
+            NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true', PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128',
+            PAID_STANDARD_PROCESS_FEATURE_SLOTS: '4',
+        })) vi.stubEnv(key, value);
+        const held = deferredGenerations();
+        const budget = new InMemoryVertexAiBudgetStore();
+        const reserve = vi.spyOn(budget, 'reserve');
+        const audit = stageAuditOptions();
+        const job = { requestId: stageRequestId, jobKey: 'track:profile-ai:batch:0', claimToken: 'fixture-claim',
+            handlerDeadlineAtMs: performance.now() + 300_000 };
+        const legacy = () => analyzeWithGemini('old', undefined, { ...stageAuditOptions(), schema: responseSchema,
+            stage: 'featureAnalysis', aiStagePolicyVersion: 'ai-stage-policy-v2.6' });
+        const paid = (abortSignal?: AbortSignal, deadline = job.handlerDeadlineAtMs) =>
+            withPaidStandardCapacityJob({ ...job, handlerDeadlineAtMs: deadline }, async () => true,
+                () => analyzeWithGemini('signed', undefined, { ...audit, schema: responseSchema,
+                    stage: 'featureAnalysis', aiStagePolicyVersion: 'ai-stage-policy-v2.11', abortSignal, budgetGuard: budget }));
+        const legacyCalls = Array.from({ length: 8 }, legacy);
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(8));
+        const aborted = new AbortController();
+        const cancelled = expect(paid(aborted.signal)).rejects.toThrow('AI_GENERATION_DEADLINE_EXCEEDED');
+        await new Promise<void>(resolve => setImmediate(resolve));
+        aborted.abort();
+        await cancelled;
+        await expect(paid(undefined, performance.now() + 120_000)).rejects.toThrow('ANALYSIS_V2_AI_DEADLINE_TOO_SHORT');
+        const signed = paid();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        legacyCalls.push(...Array.from({ length: 4 }, legacy));
+        for (let i = 0; i < 4; i++) {
+            held.releases.shift()!();
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(reserve).not.toHaveBeenCalled();
+            expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+            expect(mocks.generateContent).toHaveBeenCalledTimes(8);
+        }
+        held.releases.shift()!();
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(9));
+        expect(reserve).toHaveBeenCalledOnce();
+        expect(audit.onBeforeAttempt).toHaveBeenCalledOnce();
+        expect(mocks.generateContent.mock.calls.at(-1)?.[0].contents[0].parts[0].text).toBe('signed');
+        held.releases.splice(0).forEach(release => release());
+        await signed;
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(13));
+        held.releases.splice(0).forEach(release => release());
+        await Promise.all(legacyCalls);
+        const state = getGeminiGenerationLimiter().featureMix;
+        expect(state.expandedInterest).toBe(0);
+        const free = Array.from({ length: 8 }, () => state.slots.tryAcquire());
+        expect(free.every(release => typeof release === 'function')).toBe(true);
+        free.forEach(release => release?.());
+    });
+
     it('uses the normal feature and shared generation limits for Dev owner-start Standard', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         vi.stubEnv('DEV_LIVE_ANALYSIS_MODE', 'owner_start');
@@ -2192,6 +2488,217 @@ describe('analyzeWithGemini process concurrency', () => {
             expect(deferred.maximumActive()).toBe(concurrency);
         },
     );
+
+    it('takes both uncontended resolver permits before another local caller can enter', async () => {
+        const state = createGeminiGenerationLimiter();
+        const holders = Array.from({ length: 7 }, () => state.shared.tryAcquire()!);
+        const resolver = acquireResolverGenerationSlots(state, 'ai-stage-policy-v2.11', 1);
+        const competing = state.shared.tryAcquire();
+        try {
+            expect(competing).toBeNull();
+        } finally {
+            competing?.();
+            for (const release of holders) release();
+            (await resolver)();
+        }
+    });
+
+    it('shares one five-second wait across the worker stage and shared slots', async () => {
+        vi.useFakeTimers();
+        const stage = new AsyncSemaphore(2);
+        const shared = new AsyncSemaphore(1);
+        const holders = Array.from({ length: 4 }, () => stage.tryAcquire(4)!);
+        const releaseShared = shared.tryAcquire()!;
+        try {
+            const wait = withStandardResolverAdmission(new AbortController().signal, async () => {
+                const releaseStage = await acquireResolverPermit(stage, 'worker_stage', 1);
+                try {
+                    const release = await acquireResolverPermit(shared, 'worker_shared', 1);
+                    release();
+                } finally {
+                    releaseStage();
+                }
+            });
+            const rejected = expect(wait).rejects.toBeInstanceOf(LocalResolverPermitTimeoutError);
+            await vi.advanceTimersByTimeAsync(3_000);
+            holders.shift()!();
+            await vi.advanceTimersByTimeAsync(2_000);
+            await rejected;
+        } finally {
+            releaseShared();
+            holders.forEach(release => release());
+            vi.useRealTimers();
+        }
+        expect(stage.tryAcquire()).toEqual(expect.any(Function));
+        expect(shared.tryAcquire()).toEqual(expect.any(Function));
+    });
+
+    it.each(['ready', 'timeout', 'abort', 'deadline', 'five ready', 'five timeout', 'five abort', 'five deadline', 'hard', 'missing usage', 'later attempt', 'unapproved', 'other operation', 'stateless replay'] as const)(
+        'bounds a signed cached-feature resolver before reserve and dispatch (%s)', async scenario => {
+            vi.useFakeTimers();
+            const policy = 'ai-stage-policy-v2.11' as const;
+            const state = getGeminiGenerationLimiter();
+            const stage = getStageGenerationSemaphore(state, policy, 'genderResolution');
+            const stageHolds = Array.from({ length: 4 }, () => stage.tryAcquire(4)!);
+            const sharedHolds = Array.from({ length: 8 }, () => state.shared.tryAcquire()!);
+            const controller = new AbortController();
+            const audit = stageAuditOptions();
+            const budgetGuard = new InMemoryVertexAiBudgetStore();
+            const reserve = vi.spyOn(budgetGuard, 'reserve');
+            const settle = vi.spyOn(budgetGuard, 'settle');
+            const hard = new Error('VERTEX_AI_BUDGET_EXCEEDED:run');
+            if (scenario === 'hard') reserve.mockRejectedValueOnce(hard);
+            const job = { requestId: stageRequestId, jobKey: 'track:profile-ai:batch:0', claimToken: 'fixture-claim' };
+            const five = scenario.startsWith('five ');
+            const deadline = scenario === 'deadline' || scenario === 'five deadline';
+            const aborted = scenario === 'abort' || scenario === 'five abort';
+            const timedOut = scenario === 'timeout' || scenario === 'five timeout';
+            const candidate = { ...job, operationKey: 'gender-resolution:local', aiStagePolicyVersion: policy,
+                handlerDeadlineAtMs: performance.now() + (deadline ? 234_000 : 300_000) };
+            const normal = ['later attempt', 'unapproved', 'other operation', 'stateless replay'].includes(scenario);
+            const observations: string[] = [];
+            const event = channel('yeosachin.standard.cached-resolver-local');
+            const observe = (message: unknown) => { if (typeof message === 'string') observations.push(message); };
+            event.subscribe(observe);
+            let physicalWaitLeft: number | undefined;
+            mocks.generateContent.mockImplementation(async () => {
+                physicalWaitLeft = remainingResolverAdmissionWait();
+                return scenario === 'missing usage' ? responseWithText('{"value":"ok"}', null) : successfulResponse();
+            });
+            const run = withPaidStandardCapacityJob(job, async () => scenario !== 'unapproved', () =>
+                withStandardResolverAdmission(controller.signal, () => analyzeWithGemini('prompt', undefined, {
+                    ...audit, stage: 'genderResolution', aiStagePolicyVersion: policy, schema: responseSchema,
+                    budgetGuard, budgetOperationKey: scenario === 'other operation' ? 'different' : candidate.operationKey,
+                    ...(scenario === 'stateless replay' ? { replayCapability: issueReplayStatelessCapability() } : {}),
+                    abortSignal: controller.signal, startingAttempt: scenario === 'later attempt' ? 2 : 1,
+                }), candidate), {
+                NODE_ENV: 'production', K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+                ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true', PAID_STANDARD_VERTEX_CAPACITY_MODE: 'expanded128',
+                PAID_STANDARD_PROCESS_FEATURE_SLOTS: five ? '5' : '4',
+            });
+            const error = deadline ? 'ANALYSIS_V2_AI_DEADLINE_TOO_SHORT'
+                : aborted ? 'AI_GENERATION_DEADLINE_EXCEEDED' : 'ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED';
+            const sends = scenario === 'ready' || scenario === 'five ready' || scenario === 'missing usage';
+            const checked = sends ? expect(run).resolves.toEqual({ value: 'ok' }) : scenario === 'hard'
+                ? expect(run).rejects.toBe(hard) : expect(run).rejects.toThrow(error);
+            try {
+                await vi.advanceTimersByTimeAsync(5_000);
+                expect(reserve).toHaveBeenCalledTimes(normal ? 1 : 0);
+                expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+                expect(mocks.generateContent).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(2_000);
+                stageHolds.pop()!();
+                await vi.advanceTimersByTimeAsync(1_000);
+                if (five && !deadline) {
+                    await vi.advanceTimersByTimeAsync(8_000);
+                    expect(reserve).not.toHaveBeenCalled();
+                    expect(mocks.generateContent).not.toHaveBeenCalled();
+                }
+                if (aborted) controller.abort();
+                if (sends || scenario === 'hard') sharedHolds.pop()!();
+                await vi.advanceTimersByTimeAsync(scenario === 'five timeout' ? 14_000 : 7_000);
+                await checked;
+                const sent = sends ? 1 : 0;
+                expect(reserve).toHaveBeenCalledTimes(normal || scenario === 'hard' ? 1 : sent);
+                expect(audit.onBeforeAttempt).toHaveBeenCalledTimes(sent);
+                expect(audit.onAttemptTelemetry).toHaveBeenCalledTimes(sent);
+                expect(mocks.generateContent).toHaveBeenCalledTimes(sent);
+                expect(settle).toHaveBeenCalledTimes(sent);
+                if (sent) expect(physicalWaitLeft).toBe(0);
+                if (scenario === 'missing usage') expect(settle.mock.calls[0][1].actualCostUsd).toBeNull();
+                const outcome = aborted ? 'aborted' : timedOut ? 'timeout'
+                    : deadline ? 'deadline' : 'after_5s';
+                expect(observations).toEqual(normal ? [] : ['entered', outcome]);
+            } finally {
+                event.unsubscribe(observe);
+                controller.abort();
+                for (const release of [...stageHolds, ...sharedHolds]) release();
+                vi.useRealTimers();
+            }
+            const free = Array.from({ length: 4 }, () => stage.tryAcquire(4));
+            const sharedFree = Array.from({ length: 8 }, () => state.shared.tryAcquire());
+            expect([...free, ...sharedFree].every(release => typeof release === 'function')).toBe(true);
+            for (const release of [...free, ...sharedFree]) release?.();
+        },
+    );
+
+    it('cancels a local timeout before durable reservation and settles the same operation once on redelivery', async () => {
+        const policy = 'ai-stage-policy-v2.11' as const;
+        const stage = getStageGenerationSemaphore(getGeminiGenerationLimiter(), policy, 'genderResolution');
+        const holders = Array.from({ length: 4 }, () => stage.tryAcquire(4)!);
+        const audit = stageAuditOptions();
+        const budgetGuard = new InMemoryVertexAiBudgetStore();
+        const reserve = vi.spyOn(budgetGuard, 'reserve');
+        const cancel = vi.spyOn(budgetGuard, 'cancel');
+        const settle = vi.spyOn(budgetGuard, 'settle');
+        const run = () => withStandardResolverAdmission(new AbortController().signal, () => analyzeWithGemini(
+            'prompt', undefined, {
+                ...audit, stage: 'genderResolution', aiStagePolicyVersion: policy, schema: responseSchema,
+                budgetGuard, budgetOperationKey: 'test-local-permit',
+            },
+        ));
+        mocks.generateContent.mockResolvedValue(successfulResponse());
+        vi.useFakeTimers();
+        try {
+            const rejected = expect(run()).rejects.toMatchObject({
+                message: 'ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED', attempt: 1,
+            });
+            await vi.advanceTimersByTimeAsync(5_000);
+            await rejected;
+            expect(mocks.generateContent).not.toHaveBeenCalled();
+            expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+            expect(audit.onAttemptTelemetry).not.toHaveBeenCalled();
+            expect(cancel).toHaveBeenCalledOnce();
+            expect(settle).not.toHaveBeenCalled();
+            expect(await budgetGuard.snapshot()).toEqual({ run: {}, order: {}, day: {} });
+
+            holders.pop()!();
+            await expect(run()).resolves.toEqual({ value: 'ok' });
+            expect(reserve.mock.calls.map(([input]) => input.reservationKey)).toEqual([
+                `${stageRequestId}:test-local-permit:1`, `${stageRequestId}:test-local-permit:1`,
+            ]);
+            expect(mocks.generateContent).toHaveBeenCalledOnce();
+            expect(audit.onBeforeAttempt).toHaveBeenCalledOnce();
+            expect(audit.onAttemptTelemetry).toHaveBeenCalledOnce();
+            expect(settle).toHaveBeenCalledOnce();
+            expect(settle.mock.calls[0][1].actualCostUsd).toBeGreaterThan(0);
+        } finally {
+            holders.forEach(release => release());
+            vi.useRealTimers();
+        }
+    });
+
+    it('admits four opted-in resolvers and removes cancelled work before dispatch', async () => {
+        const deferred = deferredGenerations();
+        const audit = stageAuditOptions();
+        const options = {
+            schema: responseSchema,
+            stage: 'genderResolution' as const,
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11' as const,
+            ...audit,
+        };
+        const start = (signal: AbortSignal) => withStandardResolverAdmission(signal, () =>
+            analyzeWithGemini('prompt', undefined, options));
+        const signal = new AbortController().signal;
+        const active = Array.from({ length: 4 }, () => start(signal));
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(4));
+
+        const timeout = new AbortController();
+        const cancelled = start(timeout.signal);
+        const fifth = start(signal);
+        const rejected = expect(cancelled).rejects.toThrow();
+        timeout.abort();
+        await rejected;
+        await expect(analyzeWithGemini('prompt', undefined, options))
+            .rejects.toThrow('ANALYSIS_V2_AI_RESOLVER_CAPACITY_SKIPPED');
+        expect(audit.onBeforeAttempt).toHaveBeenCalledTimes(4);
+        deferred.releases.shift()!();
+        await vi.waitFor(() => expect(mocks.generateContent).toHaveBeenCalledTimes(5));
+        deferred.releases.splice(0).forEach(release => release());
+        await expect(Promise.all([...active, fifth])).resolves.toHaveLength(5);
+        expect(audit.onBeforeAttempt).toHaveBeenCalledTimes(5);
+        expect(deferred.maximumActive()).toBe(4);
+    });
 
     it('never queues a resolver when either bounded slot is unavailable', async () => {
         const deferred = deferredGenerations();

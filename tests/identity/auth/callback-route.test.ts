@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
     signOut: vi.fn(),
     accountRpc: vi.fn(),
+    resolveProvider: vi.fn(),
     claimAnonymousPreflight: vi.fn(),
     emit: vi.fn(),
     observeRoute: vi.fn((
@@ -27,6 +28,9 @@ vi.mock('@supabase/ssr', () => ({ createServerClient: mocks.createServerClient }
 vi.mock('@supabase/supabase-js', () => ({ createClient: mocks.createRlsClient }));
 vi.mock('@/lib/supabase/admin', () => ({
     supabaseAdmin: { rpc: mocks.accountRpc },
+}));
+vi.mock('@/lib/services/auth/oauth-callback-provider', () => ({
+    resolveOAuthCallbackProvider: mocks.resolveProvider,
 }));
 vi.mock('@/lib/observability/request', () => ({ observeRoute: mocks.observeRoute }));
 vi.mock('@/lib/observability/server', () => ({
@@ -71,6 +75,8 @@ describe('OAuth callback redirects', () => {
         mocks.getUser.mockResolvedValue({ data: { user: { id: 'user-1' } }, error: null });
         mocks.signOut.mockResolvedValue({ error: null });
         mocks.accountRpc.mockResolvedValue({ data: [], error: null });
+        mocks.resolveProvider.mockImplementation(async (code: string) =>
+            code === 'private-oauth-code' ? 'kakao' : 'google');
         mocks.claimAnonymousPreflight.mockResolvedValue({
             claimed: true,
             ownerPreflightId: null,
@@ -422,6 +428,13 @@ describe('OAuth callback redirects', () => {
         );
     });
 
+    it('keeps a failed Cherry sign-in on Cherry\'s own screen', async () => {
+        const response = await GET(new Request('https://preview.example/auth/callback?next=%2Fcherry%2Fstart%3Fcheck%3Dabc'));
+        expect(response.headers.get('location')).toBe(
+            `${CANONICAL_APP_ORIGIN}/cherry/login?error=no_code&redirectTo=%2Fcherry%2Fstart%3Fcheck%3Dabc`
+        );
+    });
+
     it('lands a missing-code callback on a bounded terminal error', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const response = await GET(new Request(
@@ -526,6 +539,7 @@ describe('OAuth callback redirects', () => {
                     id: userId,
                     email: 'private@example.com',
                     app_metadata: { provider: 'kakao' },
+                    identities: [{ id: '11223344', provider: 'kakao' }],
                 },
             },
             error: null,

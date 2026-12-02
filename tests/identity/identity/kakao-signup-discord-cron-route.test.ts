@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
     deliver: vi.fn(),
     paymentDeliver: vi.fn(),
+    cherryPaymentDeliver: vi.fn(),
     paymentReconcile: vi.fn(),
     reconcile: vi.fn(),
     recover: vi.fn(),
@@ -14,6 +15,7 @@ vi.mock('@/lib/services/identity/kakao-signup-discord', () => ({
     recoverUnstagedKakaoSignupDiscordNotifications: mocks.recover,
 }));
 vi.mock('@/lib/services/earlybird/payment-discord', () => ({
+    deliverCherryPaymentDiscordNotifications: mocks.cherryPaymentDeliver,
     deliverEarlybirdPaymentDiscordNotifications: mocks.paymentDeliver,
     reconcileStaleEarlybirdPaymentDiscordClaims: mocks.paymentReconcile,
 }));
@@ -29,6 +31,7 @@ describe('Kakao signup Discord cron route', () => {
         mocks.deliver.mockResolvedValue(3);
         mocks.paymentReconcile.mockResolvedValue(4);
         mocks.paymentDeliver.mockResolvedValue(5);
+        mocks.cherryPaymentDeliver.mockResolvedValue(6);
     });
     afterEach(() => vi.unstubAllEnvs());
 
@@ -46,6 +49,7 @@ describe('Kakao signup Discord cron route', () => {
             headers: { authorization: 'Bearer cron-test-secret' },
         }));
         expect(await response.json()).toEqual({
+            cherryPaymentClaimed: 6,
             claimed: 3,
             reconciled: 2,
             recovered: 1,
@@ -56,6 +60,7 @@ describe('Kakao signup Discord cron route', () => {
         expect(mocks.reconcile).toHaveBeenCalledOnce();
         expect(mocks.deliver).toHaveBeenCalledWith({ limit: 10 });
         expect(mocks.paymentReconcile).toHaveBeenCalledOnce();
+        expect(mocks.cherryPaymentDeliver).toHaveBeenCalledWith({ limit: 10 });
         expect(mocks.paymentDeliver).toHaveBeenCalledWith({ limit: 10 });
         expect(mocks.paymentReconcile.mock.invocationCallOrder[0]).toBeLessThan(
             mocks.paymentDeliver.mock.invocationCallOrder[0]

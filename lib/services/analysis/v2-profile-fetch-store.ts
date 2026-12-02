@@ -100,6 +100,7 @@ const checkpointProfileBase = z.object({
     followersCount: boundedCountSchema,
     followingCount: boundedCountSchema,
     postsCount: boundedCountSchema,
+    returnedPostCount: boundedCountSchema.optional(),
     isPrivate: z.boolean(),
     isVerified: z.boolean(),
 });

@@ -4,9 +4,11 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
 import {
-    CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId, type CherryTargetView,
+    CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
+import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { CherryFace } from './shell';
+import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
 import { openTossBilling } from './toss-billing';
 
 const POLL_MS = 1500;
@@ -99,10 +101,14 @@ function Consents({ accepted, onChange }: {
     </div>;
 }
 
-export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialCheckId, paymentFailed }: {
+/** Who the screen talks about, matching the landing the visitor came from. */
+const VARIANT_SUBJECT = { bf: '남친', crush: '짝남', ex: '전남친' } as const;
+
+export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialCheckId, paymentFailed, variant = null }: {
     signedIn: boolean; salesOpen: boolean; offer: CherryStartOffer | null; email: string | null;
-    initialCheckId: string | null; paymentFailed: boolean;
+    initialCheckId: string | null; paymentFailed: boolean; variant?: keyof typeof VARIANT_SUBJECT | null;
 }) {
+    const subject = variant ? VARIANT_SUBJECT[variant] : null;
     const [username, setUsername] = useState('');
     const [checkId, setCheckId] = useState(initialCheckId);
     const [target, setTarget] = useState<CherryTargetView | null>(null);
@@ -111,6 +117,18 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
     const [busy, setBusy] = useState(false);
     const [relogin, setRelogin] = useState(false);
     const submitted = useRef(false);
+
+    // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
+    useEffect(() => {
+        const query = new URLSearchParams(window.location.search);
+        const attribution = cherryAttribution({ variant: query.get('v'), source: query.get('utm_source') });
+        if (!attribution) return;
+        try {
+            document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
+        } catch {
+            // A blocked cookie only loses the attribution.
+        }
+    }, []);
 
     const restart = useCallback((message: string | null = null) => {
         setCheckId(null);
@@ -247,10 +265,10 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
 
     const problem = target?.result ? RESULT_MESSAGES[target.result] ?? RESULT_MESSAGES.unavailable : null;
     return <>
-        <h1 className="ch-title">어떤 계정의 새 맞팔을 확인할까요?</h1>
+        <h1 className="ch-title">{subject ? `${subject} 인스타 아이디를 알려주세요` : '어떤 계정의 새\u00a0맞팔을 확인할까요?'}</h1>
         <form className="ch-form" onSubmit={event => { event.preventDefault(); void findAccount(); }}>
             <div className="ch-field">
-                <label htmlFor="ch-username">인스타그램 아이디</label>
+                <label htmlFor="ch-username">{subject ? `${subject} 인스타그램 아이디` : '인스타그램 아이디'}</label>
                 <div className="ch-input">
                     <span aria-hidden="true">@</span>
                     <input id="ch-username" name="username" value={username} autoCapitalize="none" autoCorrect="off" spellCheck={false}

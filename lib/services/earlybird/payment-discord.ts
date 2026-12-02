@@ -6,10 +6,11 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DISCORD_TIMEOUT_MS = 10_000;
+const CHERRY_PAYMENT_DISCORD_THREAD_ID = '1576629511699828807';
 
 export interface EarlybirdPaymentDiscordItem {
     id: string;
-    order_id: string;
+    order_id?: string;
     claim_token: string;
     plan_id: string;
     actual_amount_krw: number | null;
@@ -26,10 +27,12 @@ interface DiscordConfig {
 
 type FinishOutcome = 'sent' | 'retry' | 'failed' | 'ambiguous_failed';
 
-function configuredDiscord(): DiscordConfig | null {
+function configuredDiscord(product: 'earlybird' | 'cherry' = 'earlybird'): DiscordConfig | null {
     if (process.env.PAYMENT_DISCORD_ENABLED !== 'true') return null;
     const botToken = process.env.KAKAO_SIGNUP_DISCORD_BOT_TOKEN?.trim();
-    const threadId = process.env.PAYMENT_DISCORD_THREAD_ID?.trim();
+    const threadId = product === 'cherry'
+        ? CHERRY_PAYMENT_DISCORD_THREAD_ID
+        : process.env.PAYMENT_DISCORD_THREAD_ID?.trim();
     if (!botToken || !threadId) return null;
     return { botToken, threadId };
 }
@@ -44,6 +47,8 @@ function displayGender(value: unknown): string {
 function productName(value: unknown): string {
     if (value === 'basic') return 'Basic';
     if (value === 'standard') return 'Standard';
+    if (value === 'plus') return 'Plus';
+    if (value === 'cherry') return '체리 월 이용권';
     return '미제공';
 }
 
@@ -83,14 +88,14 @@ export function buildPaymentDiscordPayload(
 
 function operationalFailure(code: string): void {
     // Never add buyer data, raw Discord responses, URLs, or credentials here.
-    console.error('[earlybird-payment-discord] delivery failed', { code });
+    console.error('[payment-discord] delivery failed', { code });
     try {
         Sentry.addBreadcrumb({
-            category: 'earlybird-payment-discord',
+            category: 'payment-discord',
             level: 'error',
             data: { code },
         });
-        Sentry.captureMessage('Earlybird payment Discord delivery failed', {
+        Sentry.captureMessage('Payment Discord delivery failed', {
             level: 'error',
             tags: { code },
         });
@@ -190,16 +195,32 @@ async function sendClaimedItem(
     }
 }
 
-export async function deliverEarlybirdPaymentDiscordNotifications(options: {
+interface DeliveryOptions {
     limit?: number;
     fetcher?: typeof fetch;
-} = {}): Promise<number> {
-    const config = configuredDiscord();
+}
+
+export function deliverEarlybirdPaymentDiscordNotifications(options: DeliveryOptions = {}): Promise<number> {
+    return deliverPaymentDiscordNotifications('earlybird', options);
+}
+
+export function deliverCherryPaymentDiscordNotifications(options: DeliveryOptions = {}): Promise<number> {
+    return deliverPaymentDiscordNotifications('cherry', options);
+}
+
+async function deliverPaymentDiscordNotifications(
+    product: 'earlybird' | 'cherry',
+    options: DeliveryOptions,
+): Promise<number> {
+    const config = configuredDiscord(product);
     if (!config) return 0;
 
     let data: unknown;
     try {
-        const result = await supabaseAdmin.rpc('claim_earlybird_payment_discord_outbox_v2', {
+        const claim = product === 'cherry'
+            ? 'claim_cherry_payment_discord_outbox'
+            : 'claim_earlybird_payment_discord_outbox_v2';
+        const result = await supabaseAdmin.rpc(claim, {
             p_limit: Math.max(1, Math.min(options.limit ?? 1, 10)),
         });
         if (result.error) {
@@ -222,7 +243,7 @@ export async function deliverEarlybirdPaymentDiscordNotifications(options: {
 }
 
 export async function reconcileStaleEarlybirdPaymentDiscordClaims(): Promise<number> {
-    if (!configuredDiscord()) return 0;
+    if (!configuredDiscord('cherry')) return 0;
     try {
         const { data, error } = await supabaseAdmin.rpc(
             'reconcile_stale_earlybird_payment_discord_claims',

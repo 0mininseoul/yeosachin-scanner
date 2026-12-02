@@ -1,0 +1,88 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/m/cherry-app.css"><link rel="stylesheet" href="/m/mock.css">
+<style>
+  .celebrate { position: relative; margin-top: 14px; padding: 34px 20px 26px; border-radius: 28px; background: var(--hero); text-align: center; overflow: hidden; }
+  .celebrate img.logo { width: 74px; height: 74px; margin: 0 auto; filter: drop-shadow(0 14px 18px #c0183655); }
+  .celebrate .ch-title { margin-top: 14px; }
+  .celebrate .ch-lead { margin-top: 8px; font-size: 14.5px; }
+  .confetti i { position: absolute; width: 8px; height: 14px; border-radius: 3px; }
+  .steps { margin-top: 28px; }
+  .steps h2 { font-size: 17px; font-weight: 800; letter-spacing: -0.03em; }
+  .steps ol { margin-top: 14px; }
+  .steps li { position: relative; display: grid; grid-template-columns: 32px 1fr; gap: 14px; padding-bottom: 22px; }
+  .steps li:not(:last-child)::before { content: ''; position: absolute; left: 15px; top: 34px; bottom: 2px; width: 2px; background: var(--line); }
+  .steps li.done:not(:last-child)::before { background: var(--cherry); }
+  .mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-family: var(--digits); font-size: 16px; font-weight: 700; }
+  .done .mark { background: var(--cherry); color: #fff; font-family: inherit; font-size: 15px; font-weight: 900; }
+  .run .mark { border: 3px solid var(--blush); border-top-color: var(--cherry); }
+  .wait .mark { border: 1.5px solid #cbb9ad; color: #9a877b; background: #fff; }
+  .steps b { display: block; padding-top: 4px; font-size: 15.5px; font-weight: 800; letter-spacing: -0.02em; }
+  .wait b { color: #6a564b; }
+  .steps small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
+  .steps .tag { display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 10px; background: #fff; border: 1px solid var(--line); color: var(--ink); font-size: 12.5px; font-weight: 800; }
+  .run b::after { content: '진행 중'; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #fde7e6; color: var(--cherry); font-size: 11.5px; vertical-align: 2px; }
+  .kakao { margin-top: 4px; }
+  .kakao .ch-button { gap: 10px; }
+  .kakao .ch-note { margin-top: 9px; text-align: center; font-size: 12.5px; }
+  .preview { margin-top: 30px; }
+  .preview h2 { font-size: 17px; font-weight: 800; letter-spacing: -0.03em; }
+  .preview .frame { margin-top: 12px; border-radius: 24px; overflow: hidden; box-shadow: 0 26px 50px -30px #54442b88; }
+  .home-link { margin-top: 22px; }
+</style></head>
+<body><div class="ch-app"><div class="ch-column">
+  <header class="ch-bar"><span class="ch-brand"><img src="/cherry/logo.png" alt="">체리</span><span class="ch-bar-link">내 서비스</span></header>
+  <section class="celebrate">
+    <div class="confetti" aria-hidden="true">
+      <i style="left:9%;top:16%;background:#c01836;transform:rotate(-24deg)"></i><i style="left:6%;top:72%;background:#ffbfc3;transform:rotate(30deg)"></i>
+      <i style="left:84%;top:14%;background:#fee500;transform:rotate(18deg)"></i><i style="left:90%;top:52%;background:#c01836;transform:rotate(-40deg)"></i>
+      <i style="left:72%;top:30%;background:#7a9a4b;transform:rotate(60deg);width:6px;height:10px"></i><i style="left:14%;top:36%;background:#fee500;transform:rotate(70deg);width:6px;height:10px"></i>
+    </div>
+    <img class="logo" src="/cherry/logo.png" alt="">
+    <h1 class="ch-title">구독이 시작됐어요</h1>
+    <p class="ch-lead">@maru.onair_의 새 맞팔을<br>매일 확인해서 알려드릴게요.</p>
+  </section>
+
+  <section class="steps">
+    <h2>지금 이렇게 준비하고 있어요</h2>
+    <ol>
+      <li class="done"><span class="mark">✓</span><div><b>① 결제 확인</b><small>6개월 구독 · 39,000원</small></div></li>
+      <li class="run"><span class="mark" aria-hidden="true"></span><div><b>② 현재 맞팔 목록 저장 중</b><small>지금 맞팔인 계정을 기준으로 저장해요. 몇 분 걸릴 수 있어요.</small></div></li>
+      <li class="wait"><span class="mark">3</span><div><b>③ 매일 확인 시작</b><small>첫 확인 예정</small><span class="tag">12월 2일(수) 오전 9시</span></div></li>
+      <li class="wait"><span class="mark">4</span><div><b>④ 새 맞팔이 생기면 카톡 알림</b><small>새로 맞팔한 계정과 리포트 링크를 보내드려요.</small></div></li>
+    </ol>
+  </section>
+
+  <div class="kakao">
+    <button class="ch-button ch-button--kakao" type="button"><img src="/cherry/assets/kakao-symbol.svg" width="22" height="22" alt="">카카오톡 채널 @cherry 추가</button>
+    <p class="ch-note">채널을 추가해 두면 알림을 바로 찾을 수 있어요</p>
+  </div>
+
+  <section class="preview">
+    <h2>이런 알림이 와요</h2>
+    <div class="frame k-chat">
+      <div class="k-body" style="padding-top:18px">
+        <p class="k-date">예시</p>
+        <div class="k-row">
+          <img class="k-avatar" src="/cherry/logo.png" alt="">
+          <div>
+            <p class="k-name">체리</p>
+            <div class="k-card">
+              <p class="k-card-top"><img src="/cherry/assets/kakao-symbol.svg" width="20" height="20" alt="">알림톡 도착</p>
+              <div class="k-card-body">
+                <p class="k-kicker">@maru.onair_의 맞팔 변화</p>
+                <h3>새 맞팔 2명을<br>확인했어요.</h3>
+                <ul class="k-accounts" style="margin-top:10px">
+                  <li><img src="/cherry/assets/hero/seoa-profile.jpg" alt=""><span><b>@seoa.ondo_</b><small>박서아</small></span></li>
+                  <li><img src="/cherry/assets/hero/rina-profile.jpg" alt=""><span><b>@rina.wknd_</b><small>리나</small></span></li>
+                </ul>
+                <span class="k-button">리포트 보기</span>
+              </div>
+            </div>
+            <p class="k-time">오전 9:07</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+  <a class="ch-button ch-button--quiet home-link" href="#">내 서비스로 가기</a>
+</div></div></body></html>
