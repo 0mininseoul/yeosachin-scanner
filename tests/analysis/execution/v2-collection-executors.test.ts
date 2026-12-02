@@ -14,6 +14,7 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import {
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
@@ -1566,6 +1567,85 @@ describe('analysis V2 concrete collection executors', () => {
             expect(new Set(bound().map(binding => binding.operationKey)).size).toBe(2);
         }
     );
+
+    it.each([
+        'primary-complete', 'official-complete', 'both-incomplete',
+        'official-unsettled', 'official-schema-error', 'order-scoped',
+    ] as const)('fences the paid Coregent fallback for %s', async (scenario) => {
+        const providers = providerStore();
+        const load = providers.load.getMockImplementation()!;
+        let officialSettled = scenario !== 'official-unsettled';
+        providers.load.mockImplementation(async input => {
+            const run = await load(input);
+            if (!officialSettled
+                && run?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
+                return { ...run, actualUsageUsd: null, usageReconciledAt: null };
+            }
+            return run;
+        });
+        const incomplete = new RelationshipCoverageIncompleteError(98, 100);
+        const schemaError = new Error('SCRAPING_SCHEMA_ERROR: invalid official relationship row.');
+        const rows = Array.from({ length: 99 }, (_, index) => ({
+            username: `account_${index}`,
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                followersDeclaredCount: 0, followingDeclaredCount: 100,
+                ...(scenario === 'order-scoped' ? { orderScopedCredentialSlot: 'secondary' as const } : {}),
+            })),
+            providerRunStore: providers.value,
+            getFollowing: async (_username, _count, options) => {
+                expect(options?.expectedResultCount).toBe(100);
+                const actor = options?.providerRun?.actorId;
+                if (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                    || (actor === APIFY_RELATIONSHIP_ACTOR_ID && scenario === 'primary-complete')
+                    || (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-complete')) {
+                    return rows;
+                }
+                if (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-schema-error') {
+                    throw schemaError;
+                }
+                throw incomplete;
+            },
+            evidenceStore: {
+                checkpointRelationshipSide,
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+            env: { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
+        });
+        const expected = scenario === 'official-unsettled'
+            ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
+            : scenario === 'official-schema-error' ? schemaError.message
+                : scenario === 'order-scoped' ? incomplete.message : 'stop after checkpoint';
+        const context = stageContext('relationships', state());
+        await expect(executor(context)).rejects.toThrow(expected);
+        await expect(executor(context)).rejects.toThrow(expected);
+        const actors = [APIFY_RELATIONSHIP_ACTOR_ID];
+        if (scenario !== 'primary-complete') actors.push(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID);
+        if (scenario === 'both-incomplete') actors.push(APIFY_COREGENT_FOLLOWING_ACTOR_ID);
+        const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        expect(bindings.map(binding => binding.actorId)).toEqual([...actors, ...actors]);
+        expect(new Set(bindings.map(binding => binding.operationKey)).size).toBe(actors.length);
+        if (scenario === 'both-incomplete') {
+            expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
+                side: 'following',
+                declaredCount: 100,
+                source: expect.objectContaining({ providerOperationKey: bindings[2]?.operationKey }),
+                rows: expect.arrayContaining([expect.objectContaining({ username: 'account_98' })]),
+            }));
+            expect(bindings[2]?.maxChargeUsd).toBe(0.16);
+        }
+        if (scenario === 'official-unsettled') {
+            officialSettled = true;
+            await expect(executor(context)).rejects.toThrow('stop after checkpoint');
+            const attempts = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+            expect(attempts.filter(input => input.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID))
+                .toHaveLength(1);
+        }
+    });
 
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({

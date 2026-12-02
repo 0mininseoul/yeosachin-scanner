@@ -48,6 +48,15 @@ const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
 export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
 export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
 const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
+export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
+const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
+const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;
+const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.0015;
+export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 1.81;
+
+export function coregentFollowingMaximumCharge(declaredCount: number): number {
+    return declaredCount * APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD + 0.01;
+}
 export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-scraper';
 const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';
 export const APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD = 0.0013;
@@ -930,6 +939,67 @@ export function parseApifyOfficialRelationshipDataset(
     });
 }
 
+const coregentFollowingScopeSchema = z.object({
+    relationshipType: z.literal('FOLLOWING'),
+    sourceProfile: z.object({
+        username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+        id: decimalIdSchema,
+    }),
+});
+
+const coregentFollowingRowSchema = coregentFollowingScopeSchema.extend({
+    rowType: z.literal('relationship'),
+    user: z.object({
+        id: decimalIdSchema,
+        username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+        fullName: z.string().nullish(),
+        profilePicUrl: z.string().nullish(),
+        isPrivate: z.boolean(),
+        isVerified: z.boolean(),
+    }),
+});
+
+const coregentFollowingSummarySchema = coregentFollowingScopeSchema.extend({
+    rowType: z.literal('summary'),
+    coverage: z.object({
+        rowsReturned: z.number().int().nonnegative(),
+        filteredOut: z.literal(0),
+    }),
+});
+
+export function parseApifyCoregentFollowingDataset(
+    items: Array<Record<string, unknown>>,
+    username: string,
+    kind: ApifyRelationshipKind,
+    actorLimit: number
+) {
+    const summaries = items.filter(item => item.rowType === 'summary');
+    const summary = coregentFollowingSummarySchema.safeParse(summaries[0]);
+    if (kind !== 'following' || summaries.length !== 1 || !summary.success
+        || summary.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
+        || summary.data.coverage.rowsReturned !== items.length - 1 || items.length > actorLimit + 1) {
+        throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following summary.');
+    }
+    const rows = items.filter(item => item.rowType !== 'summary').map(item => {
+        const parsed = coregentFollowingRowSchema.safeParse(item);
+        if (!parsed.success || parsed.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
+            || String(parsed.data.sourceProfile.id) !== String(summary.data.sourceProfile.id)) {
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following row.');
+        }
+        const user = parsed.data.user;
+        return {
+            username: user.username,
+            providerUserId: String(user.id),
+            fullName: user.fullName || undefined,
+            profilePicUrl: user.profilePicUrl?.trim() || undefined,
+            isPrivate: user.isPrivate,
+            isVerified: user.isVerified,
+        };
+    });
+    assertConsistentFollowerIdentities(rows);
+    return rows;
+}
+
 function relationshipDefinition(
     env: Record<string, string | undefined>,
     includeUserIds: boolean
@@ -1096,6 +1166,34 @@ function officialRelationshipDefinition(
             dataToScrape: kind,
         }),
         parseDataset: parseApifyOfficialRelationshipDataset,
+    };
+}
+
+function coregentFollowingDefinition(
+    primary: ApifyRelationshipActorDefinition
+): ApifyRelationshipActorDefinition {
+    return {
+        ...primary,
+        actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+        actorBuild: APIFY_COREGENT_FOLLOWING_BUILD,
+        minimumLimit: 1,
+        maximumLimit: Math.min(primary.maximumLimit, 1_200),
+        maximumMetadataItems: 1,
+        estimatedCostPerResultUsd: APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD,
+        maximumEstimatedCostUsd: APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
+        timeoutSecs: APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS,
+        buildInput: (username, _kind, resultsLimit) => ({
+            profiles: [username],
+            relationshipType: 'FOLLOWING',
+            maxFollowingPerProfile: resultsLimit,
+            includePrivateAccounts: true,
+            includeProfileMetrics: false,
+            verifiedOnly: false,
+            maxConcurrency: 1,
+            maxRetries: 0,
+            proxyConfiguration: { useApifyProxy: false },
+        }),
+        parseDataset: parseApifyCoregentFollowingDataset,
     };
 }
 
@@ -1561,6 +1659,9 @@ export function makeApifyProvider(
         } else if (context?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
             if (kind !== 'followers') throw new Error('SCRAPING_CONFIG_ERROR: follower supplement is limited to followers.');
             definition = followerSupplementDefinition(primary);
+        } else if (context?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+            if (kind !== 'following') throw new Error('SCRAPING_CONFIG_ERROR: Coregent is limited to following.');
+            definition = coregentFollowingDefinition(primary);
         }
         return runApifyRelationshipActor(
             client(context?.credentialSlot),

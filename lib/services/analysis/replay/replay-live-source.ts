@@ -2,6 +2,7 @@ import { ApifyClient } from 'apify-client';
 import { z } from 'zod';
 import {
     APIFY_PROFILE_ACTOR_ID,
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
@@ -9,10 +10,12 @@ import {
     attributedApifyProfileUsername,
     attributedProfileActorErrorUsername,
     parseApifyProfileDataset,
+    parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyOfficialRelationshipDataset,
     parseApifyRelationshipDataset,
 } from '@/lib/services/instagram/providers/apify';
+import { validateRelationshipCompleteness } from '@/lib/services/instagram/completeness';
 import {
     FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS,
     mergeFollowerSnapshots,
@@ -95,6 +98,8 @@ function assertActorForOperation(run: Run): void {
     ) return;
     if (isRelationship && operationKind(run) === 'relationship-followers'
         && run.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) return;
+    if (isRelationship && operationKind(run) === 'relationship-following'
+        && run.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) return;
     if (!allowed.includes(run.actorId)) throw new Error('ANALYSIS_V2_REPLAY_PROVIDER_IDENTITY_MISMATCH');
 }
 function profileUsernames(items: readonly unknown[]): string[] {
@@ -377,6 +382,21 @@ export async function loadReplaySourceFromExistingRuns(input: {
             ordinal: index + 1,
         }));
     }
+    const coregent = [...datasets].filter(([run]) => run.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID);
+    if (coregent.length > 1) throw new Error('ANALYSIS_V2_REPLAY_RELATIONSHIP_DATASET_INVALID');
+    if (coregent.length === 1) {
+        const [, items] = coregent[0]!;
+        validateRelationshipCompleteness(parseApifyCoregentFollowingDataset(
+            items.map(item => record.parse(item)), targetUsername, 'following', targetProfile.followingCount
+        ), targetProfile.followingCount).forEach((row, index) => relationship.push({
+            username: row.username.toLowerCase(),
+            side: 'following',
+            isPrivate: row.isPrivate,
+            isVerified: row.isVerified,
+            fullName: row.fullName ?? null,
+            ordinal: index + 1,
+        }));
+    }
     const officialSides = new Set([...datasets.keys()]
         .filter(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)
         .map(operationKind));
@@ -384,6 +404,7 @@ export async function loadReplaySourceFromExistingRuns(input: {
         const kind = operationKind(run);
         if (kind !== 'relationship-followers' && kind !== 'relationship-following') continue;
         if (kind === 'relationship-followers' && supplemented.length) continue;
+        if (kind === 'relationship-following' && coregent.length) continue;
         if (
             officialSides.has(kind)
             && run.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
