@@ -24,6 +24,17 @@ type AttentionItem = {
     onOpen: () => void;
 };
 
+function formatWaitDuration(seconds: number | null): string {
+    if (seconds === null) return '미상';
+    const minutes = Math.floor(seconds / 60);
+    if (minutes === 0) return '1분 미만';
+    const days = Math.floor(minutes / 1440);
+    const hours = Math.floor(minutes / 60) % 24;
+    const remainder = minutes % 60;
+    return [days > 0 && `${formatCount(days)}일`, hours > 0 && `${hours}시간`, remainder > 0 && `${remainder}분`]
+        .filter(Boolean).join(' ');
+}
+
 export function OverviewView({
     overview, overviewError, onRetryOverview,
     inventory, inventoryError, orders, ordersLoading,
@@ -74,10 +85,25 @@ export function OverviewView({
     }, [inventory, onOpenAccounts, onOpenOrder, orders]);
 
     const today = overview?.today;
+    const analysisWait = overview?.analysisWait;
+    const waitLoading = !overview && !overviewError;
 
     return <div className="ac-stack">
         <ErrorNotice message={overviewError} onRetry={onRetryOverview} />
         <OverviewKpis overview={overview} />
+
+        <div className="ac-kpis">
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">분석 대기</div>
+                <div className="ac-kpi-v">{analysisWait ? <>{formatCount(analysisWait.orderCount)}<small>건</small></> : waitLoading ? '…' : '미상'}</div>
+                <div className="ac-meta">결제 완료 · 분석 시작 전</div>
+            </Card>
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">현재 대기 시간</div>
+                <div className="ac-kpi-v ac-kpi-v--text">{analysisWait ? (analysisWait.orderCount === 0 ? '대기 없음' : formatWaitDuration(analysisWait.longestWaitSeconds)) : waitLoading ? '…' : '미상'}</div>
+                <div className="ac-meta">결제 후 최장 대기{analysisWait?.averageWaitSeconds != null ? ` · 평균 ${formatWaitDuration(analysisWait.averageWaitSeconds)}` : ''}</div>
+            </Card>
+        </div>
 
         <div className="ac-kpis">
             <Card className="ac-kpi ac-kpi--alert">
