@@ -2977,6 +2977,10 @@ describe('apifyProvider', () => {
 
         await expect(makeApifyProvider({ client, env: {} }).getProfile!('target'))
             .rejects.toThrow('SCRAPING_INCOMPLETE_ERROR');
+        await expect(makeApifyProvider({ client, env: {} }).getProfile!('target', {
+            preflightPreview: true, recordUsage: vi.fn(),
+        })).resolves.toMatchObject({ username: 'target', postsCount: 9, latestPosts: expect.any(Array) });
+
     });
 
     it('proves documented Apify carousel completeness and exposes safety contact frames', async () => {

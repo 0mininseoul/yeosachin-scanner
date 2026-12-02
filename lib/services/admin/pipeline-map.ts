@@ -120,7 +120,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             { label: 'API', value: 'POST /api/analysis/preflight' },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
-        failure: '실패 사유를 preflight 실패 원장에 남기고, 콘솔 Preflight 메뉴에 실패로 표시합니다.',
+        failure: '수집 대기는 재시도하며, 대기 자체는 실패 원장에 기록하지 않습니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
         code: ['app/api/analysis/preflight/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {
@@ -145,7 +145,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
-        failure: '실패하면 티저 없이 결제 화면으로 넘어갑니다.',
+        failure: '검증된 게시물만 미리보기에 사용합니다. 수집이 티저 시간을 넘기거나 공개 게시물이 하나도 반환되지 않으면 프로필로 플랜을 계산하고 기본 화면으로 진행합니다.',
         code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts'],
     },
 };
