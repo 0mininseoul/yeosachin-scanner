@@ -15,6 +15,7 @@ readonly R2_ACCESS_KEY_ID_SECRET_ID="ai-baram-v2-r2-writer-access-key-id"
 readonly R2_SECRET_ACCESS_KEY_SECRET_ID="ai-baram-v2-r2-writer-secret-access-key"
 readonly RESULT_IMAGE_OBJECT_HMAC_SECRET_ID="ai-baram-v2-result-image-object-hmac"
 readonly PREFLIGHT_IDENTITY_HMAC_SECRET_ID="ai-baram-v2-preflight-identity-hmac"
+readonly AMPLITUDE_INGESTION_SECRET_ID="yeosachin-amplitude-ingestion-key"
 readonly GENDER_ROUTING_HMAC_SECRET_ID="ai-baram-v2-gender-routing-hmac"
 readonly APIFY_SLOTS=(primary secondary tertiary quaternary quinary senary septenary octonary nonary tenth)
 readonly PREFLIGHT_APIFY_API_TOKEN_SLOTS_VALUE="primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth"
@@ -65,6 +66,10 @@ Required inputs:
   ANALYSIS_V2_IMAGE_PROXY_SIGNING_SECRET_VERSION
   ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET_VERSION
   ANALYSIS_V2_GENDER_ROUTING_HMAC_SECRET_VERSION
+
+Paid Amplitude ingestion:
+  ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION pins an exact numeric
+  Secret Manager version. The canonical production paid worker defaults to 1.
 
 Paid result-image retention (optional):
   Set ANALYSIS_V2_RESULT_IMAGES_ENABLED=true in the paid runtime manifest with
@@ -565,7 +570,7 @@ validate_runtime_manifest() {
   fi
   while IFS= read -r key; do
     case "$key" in
-      APIFY_*_API_TOKEN|APIFY_API_TOKEN|SUPABASE_SERVICE_ROLE_KEY|IMAGE_PROXY_SIGNING_SECRET|ANALYSIS_V2_RESULT_IMAGE_R2_ACCESS_KEY_ID|ANALYSIS_V2_RESULT_IMAGE_R2_SECRET_ACCESS_KEY|ANALYSIS_V2_*_HMAC_SECRET|*_PASSWORD|*_PRIVATE_KEY|*_ACCESS_TOKEN|*_REFRESH_TOKEN|*_SECRET)
+      AMPLITUDE_API_KEY|NEXT_PUBLIC_AMPLITUDE_API_KEY|APIFY_*_API_TOKEN|APIFY_API_TOKEN|SUPABASE_SERVICE_ROLE_KEY|IMAGE_PROXY_SIGNING_SECRET|ANALYSIS_V2_RESULT_IMAGE_R2_ACCESS_KEY_ID|ANALYSIS_V2_RESULT_IMAGE_R2_SECRET_ACCESS_KEY|ANALYSIS_V2_*_HMAC_SECRET|*_PASSWORD|*_PRIVATE_KEY|*_ACCESS_TOKEN|*_REFRESH_TOKEN|*_SECRET)
         die "runtime manifest contains a plaintext credential key: $key"
         ;;
     esac
@@ -1378,6 +1383,17 @@ secret_ref_entries=(
   "ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET|$PREFLIGHT_IDENTITY_HMAC_SECRET_ID|$identity_hmac_secret_version"
   "ANALYSIS_V2_GENDER_ROUTING_HMAC_SECRET|$GENDER_ROUTING_HMAC_SECRET_ID|$gender_hmac_secret_version"
 )
+if [[ "$role" == "paid" ]]; then
+  amplitude_secret_version="${ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION:-}"
+  if [[ -z "$amplitude_secret_version" && "$service" == "analysis-paid-worker" \
+      && "$project" == "gen-lang-client-0311522474" ]]; then
+    amplitude_secret_version=1
+  fi
+  if [[ -n "$amplitude_secret_version" ]]; then
+    numeric_version ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION "$amplitude_secret_version"
+    secret_ref_entries+=("AMPLITUDE_API_KEY|$AMPLITUDE_INGESTION_SECRET_ID|$amplitude_secret_version")
+  fi
+fi
 expected_result_image_env="$result_image_manifest_env"
 if [[ "$result_images_enabled" == "true" ]]; then
   secret_ref_entries+=("${result_image_secret_refs[@]}")
