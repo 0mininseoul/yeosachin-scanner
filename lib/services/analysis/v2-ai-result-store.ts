@@ -32,9 +32,14 @@ import {
     type AnalysisV2GeminiLeaseStore,
 } from '@/lib/services/analysis/v2-gemini-lease-store';
 import {
+    allowsAnalysisV2RejectedRequestFallback,
     AnalysisV2AiResultRateLimitExhaustedError,
     AnalysisV2AiTerminalUnavailableError,
 } from './v2-ai-fallback-policy';
+import {
+    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+    GeminiGenerationRequestRejectedError,
+} from '@/lib/services/ai/gemini-generation-policy';
 import { z } from 'zod';
 import type { AnalysisV2AiPreparedResult } from './v2-ai-result-identity';
 
@@ -1384,6 +1389,13 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     throw new Error(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
+                }
+                if (last?.status === 'rejected' && last.terminalizedAt !== null
+                    && last.usageMetadataStatus === 'missing'
+                    && last.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON
+                    && allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)) {
+                    terminal = true;
+                    throw new GeminiGenerationRequestRejectedError(403);
                 }
                 if (
                     attempts.length === 4

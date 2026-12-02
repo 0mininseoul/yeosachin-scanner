@@ -245,6 +245,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '지정된 쿠폰 복구는 검증된 판독을 재사용합니다. 결과가 없는 승인 연산 한 건은 이전 예약액을 예산에 포함한 채 한 번 재시도할 수 있습니다.',
             'Plus는 이미 시작한 추가 성별 판독의 응답과 비용 저장, 모델 자리 반환을 워커 마감 시간 안에서 기다립니다.',
             `운영 유료 Basic은 이미 시작한 추가 성별 판독의 응답을 최대 ${PAID_BASIC_STARTED_RESOLVER_WAIT_MS / 1000}초까지 기다립니다. 대기 중인 새 호출은 시작하지 않습니다.`,
+            '모델이 1차 성별 판독의 일부 요청을 명시적으로 거절하면 해당 묶음을 미확정으로 남기고 공개 후보 전체의 판정 완료율을 검사합니다.',
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
         ],
         services: 'Gemini',
@@ -260,8 +261,8 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '배치 크기', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) }],
-        failure: '배치 단위로 재시도합니다.',
-        code: ['lib/services/ai/v2-staged-analysis.ts'],
+        failure: '모델이 요청을 명시적으로 거절하면 계정 목록을 보존하고 해당 이름 판정을 미확정으로 남깁니다.',
+        code: ['lib/services/ai/private-name-analysis.ts'],
     },
     primary_join: {
         col: 2, row: 3, kind: 'join', title: '예비 점수 조인', subtitle: 'primary_join',
@@ -314,7 +315,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '약한 근거', value: `원점수 ${WEAK_PARTNER_RAW_ADJUSTMENT}` },
             { label: '강한 근거', value: `공개 점수 ${STRONG_PARTNER_PUBLIC_SCORE_CAP} 상한` },
         ],
-        failure: 'AI 실패 시 재시도합니다.',
+        failure: '추가 확인 요청이 명시적으로 거절되면 이미 확인된 프로필 판독 근거만 사용합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts'],
     },
     final_score: {

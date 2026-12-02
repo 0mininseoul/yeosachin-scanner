@@ -35,7 +35,10 @@ import {
     AI_AMBIGUOUS_GENERATION_ERROR_PREFIX,
     AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX,
     AI_RATE_LIMIT_ERROR_PREFIX,
+    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
     classifyGeminiGenerationError,
+    GeminiGenerationRequestRejectedError,
+    readGeminiHttpStatus,
 } from './gemini-generation-policy';
 import {
     AI_STAGE_POLICY_VERSION,
@@ -387,7 +390,7 @@ class RetryableGeminiRateLimitError extends Error {
     }
 }
 
-function sanitizeGenerationError(error: unknown): Error {
+function sanitizeGenerationError(error: unknown, providerDispatched: boolean): Error {
     const disposition = classifyGeminiGenerationError(error);
     if (disposition === 'rate_limited') {
         return new RetryableGeminiRateLimitError();
@@ -396,6 +399,9 @@ function sanitizeGenerationError(error: unknown): Error {
         return new Error(
             `${AI_AMBIGUOUS_GENERATION_ERROR_PREFIX} Gemini generation status is unknown; the request was not retried.`
         );
+    }
+    if (providerDispatched) {
+        return new GeminiGenerationRequestRejectedError(readGeminiHttpStatus(error));
     }
     return new Error('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
 }
@@ -1320,6 +1326,7 @@ export async function analyzeWithGemini<T>(
                     throw generationError;
                 }
                 const disposition = classifyGeminiGenerationError(generationError);
+                const safeError = sanitizeGenerationError(generationError, providerDispatchStarted);
                 await emitAttemptTelemetry({
                     tokenUsage: null,
                     usageComplete: false,
@@ -1338,7 +1345,10 @@ export async function analyzeWithGemini<T>(
                     attempt: attemptNumber,
                     retryCount: attemptNumber - 1,
                     disposition,
-                    finishReason: null,
+                    // This transport termination is distinct from pre-dispatch rejection
+                    // and from a finish reason carried by a generated candidate.
+                    finishReason: safeError instanceof GeminiGenerationRequestRejectedError && safeError.httpStatus === 403
+                        ? GEMINI_HTTP_FORBIDDEN_FINISH_REASON : null,
                     ...(includeCostTelemetry
                         ? {
                             preDispatchCostUsd: budgetReservation?.estimatedCostUsd ?? null,
@@ -1346,7 +1356,16 @@ export async function analyzeWithGemini<T>(
                         }
                         : {}),
                 }, onAttemptTelemetry);
-                throw devRateLimitSettlementError ?? sanitizeGenerationError(generationError);
+                if (safeError instanceof GeminiGenerationRequestRejectedError) {
+                    console.warn(JSON.stringify({
+                        event: 'gemini.generation_request_rejected',
+                        stage: stage ?? null,
+                        model: modelName,
+                        attempt: attemptNumber,
+                        http_status: safeError.httpStatus,
+                    }));
+                }
+                throw devRateLimitSettlementError ?? safeError;
             }
 
             // Receipt of this SDK response fences its usage to the current attempt.

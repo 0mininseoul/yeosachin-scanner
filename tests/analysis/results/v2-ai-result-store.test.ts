@@ -1,6 +1,10 @@
 import { channel } from 'node:diagnostics_channel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import {
+    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+    GeminiGenerationRequestRejectedError,
+} from '@/lib/services/ai/gemini-generation-policy';
 
 const observabilityMocks = vi.hoisted(() => ({ emit: vi.fn() }));
 const leaseMocks = vi.hoisted(() => ({
@@ -1015,9 +1019,35 @@ describe('analysis V2 Gemini audit adapter', () => {
                     ? 'ANALYSIS_V2_AI_RESULT_RECOVERY_PENDING'
                     : 'ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED'
             );
+            expect(attemptStore.reserve).not.toHaveBeenCalled();
             expect(resultStore.checkpointGlobalHit).not.toHaveBeenCalled();
         }
     );
+
+    it('replays a persisted provider HTTP 403 signal without reserving another call', async () => {
+        const attemptStore = {
+            reserve: vi.fn(),
+            terminalize: vi.fn(),
+            loadOperation: vi.fn().mockResolvedValue([reservation({
+                status: 'rejected',
+                usageMetadataStatus: 'missing',
+                usageComplete: false,
+                latencyMs: 800,
+                finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+                terminalizedAt: '2026-07-14T03:00:01.000Z',
+            })]),
+        };
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: identity(), resultSchema, attemptStore,
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+                terminalizeSuccess: vi.fn(),
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        await expect(adapter.prepare()).rejects.toBeInstanceOf(GeminiGenerationRequestRejectedError);
+        expect(attemptStore.reserve).not.toHaveBeenCalled();
+    });
 
     it.each([
         { authorized: true, schedulerRecoveryOnly: false, canStart: true },

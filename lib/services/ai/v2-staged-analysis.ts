@@ -53,6 +53,7 @@ import {
 } from './replay-stateless-capability';
 import {
     isAnalysisV2AiDeterministicFallbackError,
+    isAnalysisV2RejectedRequestFallback,
 } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import {
     buildV211EvidenceSpecificOverview,
@@ -2537,6 +2538,7 @@ export async function genderTriageMicrobatch(
         // twice. Keep this policy local to v2.9 so old stage fallback semantics remain exact.
         if (
             isAnalysisV2AiDeterministicFallbackError(error)
+            || isAnalysisV2RejectedRequestFallback(error, 'genderTriage')
             || isAmbiguousGeminiGenerationError(error)
         ) {
             return projected.map(account => ({
@@ -3136,6 +3138,7 @@ export async function partnerSafetyAnalysis(
     } catch (error) {
         if (
             !isAnalysisV2AiDeterministicFallbackError(error)
+            && !isAnalysisV2RejectedRequestFallback(error, 'partnerSafety')
             && !(error instanceof z.ZodError)
         ) {
             throw error;

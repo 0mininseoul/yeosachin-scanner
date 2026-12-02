@@ -26,6 +26,7 @@ import type {
 } from '@/lib/services/analysis/v2-ai-attempt-store';
 import { zodToGeminiResponseJsonSchema } from '../../lib/services/ai/gemini';
 import { GeminiResponseValidationError } from '../../lib/services/ai/gemini-response';
+import { GeminiGenerationRequestRejectedError } from '../../lib/services/ai/gemini-generation-policy';
 import {
     AI_STAGE_POLICY_VERSION,
     AI_STAGE_POLICY_V28_VERSION,
@@ -2307,19 +2308,19 @@ describe('V2 staged AI services', () => {
         });
     });
 
-    it.each(['live', 'replay'] as const)(
-        'uses deterministic partner fallback for %s exhausted rate limiting',
-        async source => {
+    it.each([
+        ['live', new Error('AI_RATE_LIMIT_ERROR: Gemini rejected due to rate limiting.')],
+        ['replay', new AnalysisV2AiResultRateLimitExhaustedError()],
+        ['live', new GeminiGenerationRequestRejectedError(403)],
+        ['replay', new GeminiGenerationRequestRejectedError(403)],
+    ] as const)(
+        'uses the existing partner fallback for a %s %s',
+        async (source, error) => {
             const input = {
                 feature: verifiedFeatureResult(),
                 contactSheet: contactSheet(),
             };
             const hooks = audit('partnerSafety', input);
-            const error = source === 'live'
-                ? new Error(
-                    'AI_RATE_LIMIT_ERROR: Gemini rejected the request due to rate limiting.'
-                )
-                : new AnalysisV2AiResultRateLimitExhaustedError();
             if (source === 'live') {
                 mocks.analyzeWithGemini.mockRejectedValueOnce(error);
             } else {
@@ -4229,16 +4230,17 @@ describe('V2 staged AI services', () => {
         }, { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION })).rejects.toThrow();
     });
 
-    it('does not retry a rejected v2.9 batch and marks every affected item uncertain', async () => {
+    it.each([
+        new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.'),
+        new GeminiGenerationRequestRejectedError(403),
+    ])('does not retry a rejected v2.9 batch and marks every affected item uncertain: %s', async error => {
         const input = { media: media().slice(0, 2) };
         const accounts = [{
             accountId: createGenderTriageMicrobatchAccountId(input),
             input,
         }];
         const identity = createGenderTriageMicrobatchResultIdentity(accounts);
-        mocks.analyzeWithGemini.mockRejectedValueOnce(new Error(
-            'AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.'
-        ));
+        mocks.analyzeWithGemini.mockRejectedValueOnce(error);
 
         const result = await genderTriageMicrobatch(accounts, {
             requestId,
