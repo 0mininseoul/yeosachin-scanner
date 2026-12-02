@@ -311,7 +311,9 @@ export function OrderDetailView({ requestId, order, onSummary }: {
     if (loading && !summary) return <Loading label="주문 번들을 불러오는 중…" />;
     if (error || !summary) return <ErrorNotice message={error ?? '주문 번들을 찾지 못했습니다.'} onRetry={() => { setLoading(true); setError(null); setReload(value => value + 1); }} />;
 
-    const status = orderStatus({ completenessStatus: summary.completeness, costStatus: summary.cost.status, retentionState: summary.retention.state });
+    const status = order?.precisionReviewRequired
+        ? adminOrderStatus(order)
+        : orderStatus({ completenessStatus: summary.completeness, costStatus: summary.cost.status, retentionState: summary.retention.state });
     const firstSpec = divergence ? specs.find(spec => spec.key === divergence.key) : undefined;
     const activeKey = selected ?? firstSpec?.key ?? specs[0]?.key;
     const active = specs.find(spec => spec.key === activeKey);
