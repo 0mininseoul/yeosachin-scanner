@@ -85,7 +85,7 @@ export function OverviewView({
     }, [inventory, onOpenAccounts, onOpenOrder, orders]);
 
     const today = overview?.today;
-    const analysisWait = overview?.analysisWait;
+    const analysisWait = overviewError ? null : overview?.analysisWait;
     const waitLoading = !overview && !overviewError;
 
     return <div className="ac-stack">
