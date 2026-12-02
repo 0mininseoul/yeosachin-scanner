@@ -243,6 +243,27 @@ describe('PrecheckoutImmersive', () => {
         );
     });
 
+    it('keeps an earlier status read scheduled after the immediate graph-end read', async () => {
+        const readyAt = Date.parse(SUBMITTED_AT) + 20_100;
+        vi.stubGlobal('fetch', vi.fn(async () => Date.now() < readyAt
+            ? jsonResponse({ ...pendingStatus(), retryAfterMs: 1_700 }, 202)
+            : jsonResponse(completeStatus())));
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+        expect(container.querySelector('[data-precheckout-delayed-state="pending"]')).not.toBeNull();
+
+        await advance(400);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+    });
+
     it('keeps the server advised poll interval while the preview is close to the end of the graphs', async () => {
         const readyAt = Date.parse(SUBMITTED_AT) + 21_001;
         vi.stubGlobal('fetch', vi.fn(async () => Date.now() < readyAt
