@@ -8,7 +8,7 @@ import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
 import { CherryLoginSheet } from './login-sheet';
 import { CherryPlanCard } from './plan-card';
-import { cherryStartPath, type CherryStartStep, type CherrySubject } from './start-flow-state';
+import { cherryStartPath, cherryTypedHandle, type CherryStartStep, type CherrySubject } from './start-flow-state';
 import styles from './start-flow.module.css';
 import { CherryTargetResult } from './target-result';
 
@@ -91,7 +91,7 @@ export function CherryStartFlow({
     const router = useRouter();
     const [username, setUsername] = useState(initialUsername ?? '');
     const [checkId, setCheckId] = useState(initialCheckId);
-    const [checking, setChecking] = useState<string | null>(initialUsername);
+    const [checking, setChecking] = useState<string | null>(initialUsername ? cherryTypedHandle(initialUsername) : null);
     const [target, setTarget] = useState<CherryTargetView | null>(null);
     // Kakao login and a failed Groble payment both come back to this account's card.
     const [planOpen, setPlanOpen] = useState(signedIn && (initialStep === 'plan' || paymentFailed));
@@ -101,8 +101,10 @@ export function CherryStartFlow({
     const autoStarted = useRef(false);
 
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
+    // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
     useEffect(() => {
         const query = currentQuery();
+        if (query.has('username')) return;
         const attribution = cherryAttribution({ variant: query.get('v'), source: query.get('utm_source') });
         if (!attribution) return;
         try {
@@ -119,14 +121,7 @@ export function CherryStartFlow({
         setPlanOpen(false);
         setSheetOpen(false);
         setError(message);
-        const query = currentQuery();
-        const kept = new URLSearchParams();
-        for (const key of ['v', 'concept', 'plan']) {
-            const value = query.get(key);
-            if (value) kept.set(key, value);
-        }
-        const rest = kept.toString();
-        window.history.replaceState(null, '', rest ? `/cherry/start?${rest}` : '/cherry/start');
+        window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
     }, []);
 
     useEffect(() => {
@@ -159,7 +154,7 @@ export function CherryStartFlow({
     const findAccount = useCallback(async (input: string) => {
         setBusy(true);
         setError(null);
-        setChecking(input.trim().replace(/^@/, '') || null);
+        setChecking(cherryTypedHandle(input));
         try {
             const { status, data } = await postJson('/api/cherry/target-checks', { username: input });
             if (status === 200 && typeof data.id === 'string') {
@@ -167,11 +162,14 @@ export function CherryStartFlow({
                 setCheckId(data.id);
                 return window.history.replaceState(null, '', cherryStartPath(data.id, null, currentQuery()));
             }
+            // A failed lookup must not repeat on reload and spend the day's checks.
+            window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
             setChecking(null);
             setError(status === 400 ? '인스타그램 아이디를 다시 확인해 주세요. 영문, 숫자, 마침표, 밑줄만 쓸 수 있어요.'
                 : status === 429 ? '오늘 확인할 수 있는 횟수를 모두 썼어요. 내일 다시 시도해 주세요.'
                     : RESULT_MESSAGES.unavailable);
         } catch {
+            window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
             setChecking(null);
             setError('인터넷 연결을 확인하고 다시 시도해 주세요.');
         } finally {
@@ -207,18 +205,23 @@ export function CherryStartFlow({
 
     if (target && (target.result === 'ok' || target.isPrivate)) {
         if (planOpen && signedIn && target.result === 'ok') {
+            const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
             if (!offers) {
                 return <>
-                    <h1 className="ch-title">지금은 신규 등록을 받지 않고 있어요</h1>
-                    <p className="ch-lead">등록이 열리면 이 화면에서 바로 시작할 수 있어요.</p>
+                    <h1 className="ch-title">요금 정보를 불러오지 못했어요</h1>
+                    <p className="ch-lead">잠시 뒤 다시 시도해 주세요.</p>
+                    <div className="ch-form"><button type="button" className="ch-button" onClick={() => router.refresh()}>다시 시도하기</button></div>
+                    {again}
                 </>;
             }
-            return <>
+            // A failed payment's notice belongs to that attempt; it goes once the card is used again.
+            return <div onClickCapture={() => setError(null)}>
                 {error ? <p className="ch-error" role="alert">{error}</p> : null}
                 <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email}
                     target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
                     onOffersChanged={() => router.refresh()} />
-            </>;
+                {again}
+            </div>;
         }
         const returnTo = typeof window === 'undefined' ? cherryStartPath(target.id, 'plan') : cherryStartPath(target.id, 'plan', currentQuery());
         return <>

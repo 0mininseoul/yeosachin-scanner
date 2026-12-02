@@ -31,15 +31,25 @@ export function cherryStartStep(step: string | null | undefined): CherryStartSte
 const CARRIED = ['v', 'concept', 'plan'] as const;
 
 /**
- * A start-page address for one account lookup. `from` is the current query; only the wording and plan
- * travel with it, so a reload never starts a second lookup from `username`.
+ * A start-page address, for one account lookup or (without `checkId`) the ID input. `from` is the current
+ * query; only the wording and plan travel with it, so a reload never starts a second lookup from `username`.
  */
-export function cherryStartPath(checkId: string, step: CherryStartStep | null, from: URLSearchParams | null = null): string {
-    const query = new URLSearchParams({ check: checkId });
-    if (step) query.set('step', step);
+export function cherryStartPath(checkId: string | null, step: CherryStartStep | null, from: URLSearchParams | null = null): string {
+    const query = new URLSearchParams();
+    if (checkId) query.set('check', checkId);
+    if (checkId && step) query.set('step', step);
     for (const key of CARRIED) {
         const value = from?.get(key);
         if (value) query.set(key, value);
     }
-    return `/cherry/start?${query.toString()}`;
+    const rest = query.toString();
+    return rest ? `/cherry/start?${rest}` : '/cherry/start';
+}
+
+/** How a typed ID reads on the loading screen before the lookup answers: no `@`, no profile-link prefix. */
+export function cherryTypedHandle(input: string): string | null {
+    const typed = input.trim();
+    const fromLink = /instagram\.com\/([^/?#\s]+)/i.exec(typed)?.[1];
+    const handle = (fromLink ?? typed).replace(/^@+/, '').trim();
+    return handle || null;
 }

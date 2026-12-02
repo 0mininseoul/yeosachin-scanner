@@ -30,7 +30,7 @@ vi.mock('@/components/cherry/plan-card', () => ({
 }));
 
 import { CherryStartFlow } from '@/components/cherry/start-flow';
-import { cherryInitialTerm, cherryStartPath, cherryStartSubject } from '@/components/cherry/start-flow-state';
+import { cherryInitialTerm, cherryStartPath, cherryStartSubject, cherryTypedHandle } from '@/components/cherry/start-flow-state';
 import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
 
 const CHECK = '33333333-3333-4333-8333-333333333333';
@@ -134,6 +134,32 @@ describe('cherry start flow', () => {
         expect(seen.result).toMatchObject({ reservationVerified: true, subject: '남친' });
     });
 
+    it('offers a retry and a way back when the card’s plans did not load', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, initialStep: 'plan', offers: null });
+        expect(text()).toContain('요금 정보를 불러오지 못했어요');
+        expect(text()).toContain('다시 시도하기');
+        expect(text()).toContain('다른 계정 확인하기');
+    });
+
+    it('lets the card go back to the ID input', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        window.history.replaceState(null, '', `/cherry/start?check=${CHECK}&step=plan&plan=monthly`);
+        await render({ signedIn: true, initialStep: 'plan' });
+        const again = [...container.querySelectorAll('button')].find(item => item.textContent === '다른 계정 확인하기')!;
+        act(() => again.click());
+        expect(container.querySelector('input[name="username"]')).not.toBeNull();
+        expect(window.location.search).toBe('?plan=monthly');
+    });
+
+    it('drops the landing’s ID from the address when the check cannot start', async () => {
+        fetchMock.mockResolvedValue(json({ error: 'rate_limited' }, 429));
+        window.history.replaceState(null, '', '/cherry/start?username=maru.onair_&v=ex');
+        await render({ initialCheckId: null, initialUsername: 'maru.onair_', subject: '전남친' });
+        expect(text()).toContain('오늘 확인할 수 있는 횟수를 모두 썼어요');
+        expect(window.location.search).toBe('?v=ex');
+    });
+
     it('starts the check from the landing’s ID without a second tap', async () => {
         fetchMock.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'POST'
             ? json({ id: CHECK })
@@ -167,5 +193,13 @@ describe('cherry start choices', () => {
     it('never carries the landing ID into a start address', () => {
         const from = new URLSearchParams('username=maru&v=crush&plan=monthly&utm_source=meta');
         expect(cherryStartPath(CHECK, 'plan', from)).toBe(`/cherry/start?check=${CHECK}&step=plan&v=crush&plan=monthly`);
+        expect(cherryStartPath(null, 'plan', from)).toBe('/cherry/start?v=crush&plan=monthly');
+        expect(cherryStartPath(null, null)).toBe('/cherry/start');
+    });
+
+    it('shows a typed ID or profile link as a bare handle while checking', () => {
+        expect(cherryTypedHandle(' @@maru.onair_ ')).toBe('maru.onair_');
+        expect(cherryTypedHandle('https://www.instagram.com/maru.onair_/?hl=ko')).toBe('maru.onair_');
+        expect(cherryTypedHandle('@')).toBeNull();
     });
 });
