@@ -70,7 +70,7 @@ import {
 import { TopBar, BrandMark, Eyebrow, CaseCard, Panel, PrimaryButton } from '@/components/case-ui';
 import { InstagramLookupLink } from '@/components/instagram-lookup-link';
 import { LoginModal } from '@/components/login-modal';
-import { PreflightPendingStatus } from '@/components/preflight-pending-status';
+import { PreflightPendingStatus, PreflightStatusRetryNotice } from '@/components/preflight-pending-status';
 import { PrecheckoutImmersive } from '@/components/precheckout-immersive';
 import { AnalysisPlanCards, AnalysisPlanSection } from '@/components/analysis-plan-selection';
 import {
@@ -153,6 +153,7 @@ export default function AnalyzePage() {
         creating,
         exclusionState,
         error,
+        retryingStatus,
         setError,
         startPreflight,
         resumePreflight,
@@ -769,6 +770,10 @@ export default function AnalyzePage() {
     ]);
 
     useEffect(() => {
+        if (autoCheckoutUiPending && !preflight && error) {
+            clearAutoCheckoutContinuation();
+            return;
+        }
         if (
             autoCheckoutUiPending
             && autoCheckoutRequested
@@ -815,6 +820,8 @@ export default function AnalyzePage() {
         autoCheckoutRecoveryRequestedRef.current = true;
         void handleEarlybirdAction();
     }, [
+        preflight,
+        error,
         autoCheckoutRequested,
         autoCheckoutPlan,
         autoCheckoutPreflightId,
@@ -915,6 +922,7 @@ export default function AnalyzePage() {
 
             <main className="mx-auto max-w-[500px] px-5 pb-16 pt-7">
                 {devPresentation && <p className="mb-5 border-l-2 border-amber pl-3 text-[13px] text-fg-dim">Dev UI 검증 · 입력한 이름의 합성 프로필을 사용합니다. 모의 결제 후 더미 분석이 진행됩니다.</p>}
+                {retryingStatus && <PreflightStatusRetryNotice />}
                 {autoCheckoutTransitionVisible && preflight?.status !== 'blocked' ? (
                     <CaseCard bracket="var(--color-blood)" className="mt-7 p-7 text-center">
                         <div role="status" aria-live="polite">
