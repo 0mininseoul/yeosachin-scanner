@@ -379,6 +379,74 @@ describePostgres('precheckout B-lite PostgreSQL lease concurrency', () => {
         );
     });
 
+    it.each([
+        ['analysis_preflights', 'id'],
+        ['precheckout_blite_dispatches', 'preflight_id'],
+    ])('absorbs brief %s locks and releases a prolonged conflict for retry', async (table, column) => {
+        const preflightId = table === 'analysis_preflights'
+            ? '20000000-0000-4000-8000-000000000207'
+            : '20000000-0000-4000-8000-000000000208';
+        const rollout = readFileSync(new URL(
+            '../../../supabase/migrations/20260831100000_add_analysis_provider_admission_leases.sql',
+            import.meta.url,
+        ), 'utf8');
+        const mark = rollout.match(/CREATE OR REPLACE FUNCTION public\.mark_precheckout_blite_dispatch_v2\([\s\S]*?\n\$\$;/);
+        if (!mark?.[0]) throw new Error('PRECHECKOUT_BLITE_MARK_RPC_MISSING');
+        await pool.query(`
+            ALTER TABLE public.precheckout_blite_dispatches
+                ADD COLUMN IF NOT EXISTS dispatch_generation integer,
+                ADD COLUMN IF NOT EXISTS dispatch_workload_role text,
+                ADD COLUMN IF NOT EXISTS dispatch_contract_version smallint,
+                ADD COLUMN IF NOT EXISTS last_dispatch_token uuid;
+            ALTER TABLE public.precheckout_blite_cache
+                ADD COLUMN IF NOT EXISTS claim_workload_role text,
+                ADD COLUMN IF NOT EXISTS claim_contract_version smallint;
+        `);
+        await pool.query(mark[0]);
+        await pool.query(readFileSync(new URL(
+            '../../../supabase/migrations/20261203044300_allow_brief_precheckout_parent_lock_wait.sql',
+            import.meta.url,
+        ), 'utf8'));
+        await seedReadySource(pool, preflightId);
+        const reservation = await pool.query<{ result: { dispatch_token: string } }>(
+            'SELECT public.reserve_precheckout_blite_dispatch_v1($1) AS result',
+            [preflightId],
+        );
+        await pool.query(
+            `UPDATE public.precheckout_blite_dispatches SET dispatch_generation=1,
+                dispatch_workload_role='preflight', dispatch_contract_version=2 WHERE preflight_id=$1`,
+            [preflightId],
+        );
+        const holder = await pool.connect();
+        const claimant = await pool.connect();
+        const lock = `SELECT 1 FROM public.${table} WHERE ${column}=$1 FOR UPDATE`;
+        const delivery = () => claimant.query<{ result: { disposition: string } }>(
+            "SELECT public.claim_precheckout_blite_v3($1,1,$2,'preflight',2::smallint) AS result",
+            [preflightId, reservation.rows[0]!.result.dispatch_token],
+        );
+        try {
+            await holder.query('BEGIN');
+            await holder.query(lock, [preflightId]);
+            expect((await delivery()).rows[0]!.result.disposition).toBe('pending');
+            expect(await pool.query(
+                'SELECT state FROM public.precheckout_blite_dispatches WHERE preflight_id=$1',
+                [preflightId],
+            )).toMatchObject({ rows: [{ state: 'enqueuing' }] });
+            await holder.query('ROLLBACK');
+
+            await holder.query('BEGIN');
+            await holder.query(lock, [preflightId]);
+            const claimed = delivery();
+            await holder.query('SELECT pg_sleep(0.08)');
+            await holder.query('ROLLBACK');
+            expect((await claimed).rows[0]!.result.disposition).toBe('claimed');
+        } finally {
+            await holder.query('ROLLBACK').catch(() => undefined);
+            holder.release();
+            claimant.release();
+        }
+    }, 30_000);
+
     it('preserves function identity, owner, grants, security definer, and empty search path', () => {
         expect(functionMetadataAfterOptimizer.oid).toBe(functionMetadataBeforeOptimizer.oid);
         expect(functionMetadataAfterOptimizer.owner).toBe(functionMetadataBeforeOptimizer.owner);

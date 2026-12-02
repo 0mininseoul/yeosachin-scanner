@@ -21,13 +21,10 @@ BEGIN
        OR p_dispatch_token IS NULL THEN
         RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_WORKLOAD_ROLE_MISMATCH', ERRCODE = 'P0001';
     END IF;
-    -- Parent writers such as exclusion and account deletion lock preflight first.
-    -- Allow brief contention before taking dispatch. Do not wait on dispatch
-    -- because a legacy reservation can already hold it while waiting for preflight.
+    -- Follow the same order as account deletion. Each lock wait is bounded so a
+    -- legacy reservation holding dispatch cannot leave this transaction blocked.
     PERFORM 1 FROM public.analysis_preflights AS preflight
     WHERE preflight.id = p_preflight_id FOR UPDATE;
-    PERFORM 1 FROM public.precheckout_blite_dispatches AS dispatch
-    WHERE dispatch.preflight_id = p_preflight_id FOR UPDATE NOWAIT;
     -- Cloud Tasks can deliver before the producer records its create response.
     -- An authenticated delivery with the exact current fence can acknowledge that
     -- reservation. The producer's later acknowledgement remains idempotent.
