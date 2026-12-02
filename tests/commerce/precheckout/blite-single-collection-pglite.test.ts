@@ -471,7 +471,7 @@ describe('precheckout B-lite source and lease lifecycle', () => {
 
     it('fails open a ready cohort with no source or cache instead of reporting a pending result forever', async () => {
         const database = await createDb();
-        await seedProcessingPreflight(database, PREFLIGHT_A);
+        await seedProcessingPreflight(database, PREFLIGHT_A, { createdAt: nowIso(-91_000) });
         await database.query(
             `UPDATE public.analysis_preflights
              SET status='ready', ready_at=clock_timestamp(), lease_token=NULL, lease_expires_at=NULL

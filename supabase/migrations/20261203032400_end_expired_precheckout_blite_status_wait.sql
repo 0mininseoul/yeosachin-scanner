@@ -22,11 +22,6 @@ BEGIN
     SELECT cache.* INTO v_cache
     FROM public.precheckout_blite_cache AS cache
     WHERE cache.preflight_id = v_preflight.id;
-    -- Evaluate only pending responses against the read-start clock. Completed results
-    -- remain readable until the parent expires, even after the preview deadline.
-    IF v_preflight.deadline_at <= v_now AND (NOT FOUND OR v_cache.state = 'pending') THEN
-        RETURN NULL;
-    END IF;
     -- The finalizer writes source and cache atomically. Preserve an unusual source-only row so
     -- the existing claim path can repair its cache; only the absent source/cache pair is a
     -- non-runnable schema-cache-miss result that must immediately take the UI fallback.
@@ -37,6 +32,7 @@ BEGIN
             WHERE source.preflight_id = v_preflight.id
         ) INTO v_source_exists;
         IF v_source_exists THEN
+            IF v_preflight.deadline_at <= v_now THEN RETURN NULL; END IF;
             RETURN pg_catalog.jsonb_build_object(
                 'state', 'pending', 'submittedAt', v_preflight.submitted_at,
                 'deadlineAt', v_preflight.deadline_at
@@ -47,7 +43,9 @@ BEGIN
             'deadlineAt', v_preflight.deadline_at, 'failedAt', v_now
         );
     END IF;
+    -- Only pending reads observe the preview deadline, using the time before the cache read.
     IF v_cache.state = 'pending' THEN
+        IF v_preflight.deadline_at <= v_now THEN RETURN NULL; END IF;
         RETURN pg_catalog.jsonb_build_object(
             'state', 'pending', 'submittedAt', v_preflight.submitted_at,
             'deadlineAt', v_preflight.deadline_at
