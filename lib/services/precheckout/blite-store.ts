@@ -127,6 +127,7 @@ const claimInputSchema = z.object({
         });
     }
 });
+const capacityDeferInputSchema = claimInputSchema.safeExtend({ leaseToken: uuid });
 const terminalInputSchema = z.object({
     preflightId: uuid,
     leaseToken: uuid,
@@ -208,32 +209,21 @@ export function createPrecheckoutBliteTerminalStore(client: RpcClient = supabase
             dispatchGeneration?: number;
             dispatchToken?: string;
         }): Promise<boolean> {
-            const parsedInput = terminalInputSchema.safeParse(input);
+            const parsedInput = capacityDeferInputSchema.safeParse(input);
             if (!parsedInput.success) throw persistenceError();
-            const hasDispatchFence = input.dispatchGeneration !== undefined
-                || input.dispatchToken !== undefined;
-            if (hasDispatchFence && (
-                input.dispatchGeneration === undefined
-                || input.dispatchToken === undefined
-                || !Number.isSafeInteger(input.dispatchGeneration)
-                || input.dispatchGeneration < 1
-                || input.dispatchGeneration > 100
-                || !uuid.safeParse(input.dispatchToken).success
-            )) {
-                throw persistenceError();
-            }
-            const { data, error } = hasDispatchFence
+            const { preflightId, leaseToken, dispatchGeneration, dispatchToken } = parsedInput.data;
+            const { data, error } = dispatchGeneration !== undefined
                 ? await client.rpc('defer_precheckout_blite_v2_capacity_v2', {
-                    p_preflight_id: parsedInput.data.preflightId,
-                    p_lease_token: parsedInput.data.leaseToken,
-                    p_dispatch_generation: input.dispatchGeneration,
-                    p_dispatch_token: input.dispatchToken,
+                    p_preflight_id: preflightId,
+                    p_lease_token: leaseToken,
+                    p_dispatch_generation: dispatchGeneration,
+                    p_dispatch_token: dispatchToken,
                     p_workload_role: 'preflight',
                     p_contract_version: 2,
                 })
                 : await client.rpc('defer_precheckout_blite_v2_capacity', {
-                    p_preflight_id: parsedInput.data.preflightId,
-                    p_lease_token: parsedInput.data.leaseToken,
+                    p_preflight_id: preflightId,
+                    p_lease_token: leaseToken,
                 });
             if (error || typeof data !== 'boolean') throw persistenceError(error);
             return data;
