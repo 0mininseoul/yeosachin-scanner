@@ -6,6 +6,7 @@ import type { ProviderCallContext } from '@/lib/services/instagram/providers/typ
 import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { makeWebProfileFetcher } from '@/lib/services/instagram/providers/selfhosted/web-client';
+import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import { AI_STAGE_POLICY_LATEST_VERSION } from '@/lib/services/ai/stage-policy';
 import { AI_SCHEDULER_POLICY_ID } from '@/lib/services/ai/scheduler-policy';
@@ -2225,6 +2226,56 @@ describe('preflight worker domain', () => {
         expect(runs.reserve).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('finishes an ordinary snapshot with the same plans and no partial cache or teaser (cohort %s)', async cohort => {
+        const claimed = claim({ userId: null, accessMode: 'production' });
+        const { plans } = claimed.catalogSnapshot;
+        const catalog = {
+            ...claimed.catalogSnapshot,
+            plans: {
+                basic: { ...plans.basic, launchStatus: 'production' as const },
+                standard: { ...plans.standard, launchStatus: 'production' as const },
+                plus: { ...plans.plus, launchStatus: 'production' as const },
+            },
+        };
+        const ordinary = { ...claimed, catalogSnapshot: catalog };
+        const store = workerStore(ordinary);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const fixture = profile();
+        const eligibility = {
+            username: fixture.username, fullName: fixture.fullName, bio: fixture.bio,
+            profilePicUrl: fixture.profilePicUrl, followersCount: fixture.followersCount,
+            followingCount: fixture.followingCount, isPrivate: fixture.isPrivate,
+        };
+        const read = vi.spyOn(apifyProvider, 'getOrdinaryPreflightProfile').mockResolvedValue(eligibility);
+        const cache = { store: vi.fn(), load: vi.fn().mockResolvedValue(null) };
+        const activate = vi.fn(async () => ({
+            submittedAt: new Date().toISOString(), deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+            expiresAt: new Date(Date.now() + 29 * 60_000).toISOString(),
+        }));
+        const source = vi.fn();
+        try {
+            await expect(processPreflight(preflightId, {
+                store, providerRunStore: runs, anonymousProfileCache: cache,
+                activateBliteCohort: activate, finalizeReadyWithSource: source,
+                env: {
+                    ...preflightApifyPoolEnv,
+                    PRECHECKOUT_BLITE_ENABLED: String(cohort), PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
+                    ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
+                },
+            })).resolves.toBe('ready');
+            expect(activate).toHaveBeenCalledTimes(cohort ? 1 : 0);
+            expect(read).toHaveBeenCalledOnce();
+            expect(read.mock.calls[0][1]?.resumeRunId).toBe('StoredRun12345678');
+            expect(store.finalizeReady).toHaveBeenCalledWith(ordinary, buildReadyPreflightSnapshot(profile(), 'production', catalog));
+            expect(cache.store).not.toHaveBeenCalled();
+            expect(source).not.toHaveBeenCalled();
+            expect(runs.reserve).not.toHaveBeenCalled();
+        } finally {
+            read.mockRestore();
+        }
+    });
+
     it('routes anonymous profile summaries to Apify and reuses the global summary cache', async () => {
         const baseAnonymousClaim = claim();
         const anonymousPlans = Object.fromEntries(
@@ -2970,6 +3021,31 @@ describe('preflight worker domain', () => {
             preflightId,
             stage: 'profile',
             errorCode: 'PROVIDER_TEMPORARY_FAILURE',
+        });
+    });
+
+    it('records an attributed no_items receipt as a provider failure on the original run', async () => {
+        const claimed = claim();
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const recordFailure = vi.fn(async () => true);
+        const readProfile = vi.fn(async () => { throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR); });
+
+        await expect(processPreflight(preflightId, {
+            store,
+            getProfile: vi.fn(),
+            getFallbackProfile: readProfile,
+            providerRunStore: runs,
+            recordPreflightFailure: recordFailure,
+        })).resolves.toBe('blocked');
+
+        expect(readProfile).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.releaseClaim).not.toHaveBeenCalled();
+        expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
+        expect(recordFailure).toHaveBeenCalledWith({
+            userId, preflightId, stage: 'profile', errorCode: 'PROVIDER_TEMPORARY_FAILURE',
         });
     });
 
