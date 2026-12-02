@@ -199,6 +199,35 @@ describe('operator console routes', () => {
         expect(ongoing.precisionReviewRequired).toBeUndefined();
     });
 
+    it.each([true, false])('keeps publication and audit findings separate (published=%s)', async resultPublished => {
+        const order = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            resultPublished,
+            bundle: {
+                version: 3,
+                completenessStatus: 'inconsistent',
+                gapCodes: ['CANDIDATE_KEY_SET_GAP'],
+                relationshipCountGapWithinTolerance: false,
+                costStatus: 'unknown',
+                knownUsd: null,
+                conservativeUsd: null,
+                assembledAt: '2026-08-30T10:00:00+00:00',
+                retentionState: 'retained',
+            },
+        };
+        mocks.rpc.mockResolvedValue({ data: { rows: [order] }, error: null });
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        const [row] = adminOrdersSchema.parse(await response.json()).rows;
+
+        expect(row.bundle?.gapCodes).toEqual(['CANDIDATE_KEY_SET_GAP']);
+        expect(adminOrderStatus(row)).toMatchObject(resultPublished ? {
+            label: '완료',
+            tone: 'warn',
+            badgeTone: 'ok',
+            reason: '주의 · 증거 불일치 · 원가 미확정',
+        } : { label: '차단', tone: 'block' });
+    });
+
     it('returns every user column without the internal cursor field', async () => {
         mocks.rpc.mockResolvedValue({ data: { rows: [{
             id: '10000000-0000-4000-8000-000000000001', email: 'a@x.kr', name: '김민연', phone_number: '010-1111-2222',

@@ -247,7 +247,7 @@ function OrderOnlyView({ order, note }: { order: AdminOrderRow; note: string }) 
     const cost = orderCost(order);
     return <div className="ac-stack">
         <div className="ac-row ac-row--wrap">
-            <Chip tone={status.tone}>{status.label}</Chip>
+            <Chip tone={status.badgeTone ?? status.tone}>{status.label}</Chip>
             <span>{status.reason}</span>
             <span className="ac-meta">· 결제 {formatDateTime(order.paidAt)} · {order.planId} · 주문 상태 {order.orderStatus}</span>
             <span className="ac-push"><PreflightScreenLink order={order} /></span>
@@ -311,7 +311,7 @@ export function OrderDetailView({ requestId, order, onSummary }: {
     if (loading && !summary) return <Loading label="주문 번들을 불러오는 중…" />;
     if (error || !summary) return <ErrorNotice message={error ?? '주문 번들을 찾지 못했습니다.'} onRetry={() => { setLoading(true); setError(null); setReload(value => value + 1); }} />;
 
-    const status = order?.precisionReviewRequired
+    const status = order && (order.precisionReviewRequired || order.resultPublished)
         ? adminOrderStatus(order)
         : orderStatus({
             completenessStatus: summary.completeness,
@@ -327,7 +327,7 @@ export function OrderDetailView({ requestId, order, onSummary }: {
 
     return <div className="ac-stack">
         <div className="ac-row ac-row--wrap">
-            <Chip tone={status.tone}>{status.label}</Chip>
+            <Chip tone={status.badgeTone ?? status.tone}>{status.label}</Chip>
             <span>{status.reason}</span>
             <span className="ac-meta">· 조립 {formatDateTime(summary.assembledAt)} · v{summary.version} · {summary.planId} · {summary.accessMode} · 번들 해시 <span className="ac-tabular">{shortId(summary.bundleHash)}</span></span>
             <span className="ac-push"><PreflightScreenLink order={order} /></span>

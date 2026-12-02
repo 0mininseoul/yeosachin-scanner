@@ -108,7 +108,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                         <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>
                         <td className="ac-num"><b className="ac-strong">{formatKrw(row.paidAmountKrw)}</b><span className="ac-sub">{row.planId}</span></td>
                         <td className="ac-num"><b className="ac-strong">{cost.known}</b>{cost.conservative ? <span className="ac-sub">보수 추정 {cost.conservative}</span> : null}</td>
-                        <td><Chip tone={rowStatus.tone}>{rowStatus.label}</Chip><span className="ac-sub">{rowStatus.reason}</span></td>
+                        <td><Chip tone={rowStatus.badgeTone ?? rowStatus.tone}>{rowStatus.label}</Chip><span className="ac-sub">{rowStatus.reason}</span></td>
                         <td>{row.bundle && row.bundle.gapCodes.length > 0 ? row.bundle.gapCodes.map(code => <span key={code} className="ac-gap">{code}</span>) : <span className="ac-muted">{row.bundle ? '없음' : '—'}</span>}</td>
                         <td><button type="button" className="ac-btn ac-btn--sm" aria-label={`@${row.targetInstagramId} 주문 열기`} onClick={() => onOpen(row)}>열기</button></td>
                     </tr>;

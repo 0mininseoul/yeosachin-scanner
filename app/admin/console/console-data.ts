@@ -138,6 +138,7 @@ export const adminOrdersSchema = z.object({
             'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
         ]),
         precisionReviewRequired: z.literal(true).optional(),
+        resultPublished: z.boolean().optional(),
         preflightId: z.string().uuid().nullable(),
         preflightScreenArchived: z.boolean(),
         planId: z.string(),
@@ -228,14 +229,22 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
         }
         return { tone: 'none', label: '분석 중', reason: row.orderStatus === 'paid' ? '결제 완료 · 분석 대기' : '분석 진행 중' };
     }
-    if (row.bundle) {
-        return orderStatus({
-            completenessStatus: row.bundle.completenessStatus,
-            relationshipCountGapWithinTolerance: row.bundle.relationshipCountGapWithinTolerance,
-            costStatus: row.bundle.costStatus,
-            retentionState: row.bundle.retentionState,
-        });
+    const audit = row.bundle && orderStatus({
+        completenessStatus: row.bundle.completenessStatus,
+        relationshipCountGapWithinTolerance: row.bundle.relationshipCountGapWithinTolerance,
+        costStatus: row.bundle.costStatus,
+        retentionState: row.bundle.retentionState,
+    });
+    if (row.orderStatus === 'completed' && row.resultPublished === true) {
+        const warning = audit?.tone === 'ok' ? undefined : audit?.reason ?? '감사 번들 없음';
+        return {
+            tone: warning ? 'warn' : 'ok',
+            badgeTone: 'ok',
+            label: '완료',
+            reason: warning ? `주의 · ${warning}` : '결과 공개 완료',
+        };
     }
+    if (audit) return audit;
     return { tone: 'none', label: '번들 없음', reason: '완료 · 영구 감사 번들이 없는 주문' };
 }
 
@@ -283,13 +292,13 @@ const EVIDENCE_LABEL: Record<OrderAuditListRow['completenessStatus'], string> = 
     complete: '완전', partial: '부분', inconsistent: '불일치', failed: '실패',
 };
 const COST_LABEL: Record<OrderAuditListRow['cost']['status'], string> = {
-    complete: '완전', partial: '부분', unknown: '미상', not_available: '원장 없음',
+    complete: '완전', partial: '부분', unknown: '미확정', not_available: '원장 없음',
 };
 const RETENTION_LABEL: Record<OrderAuditListRow['retention']['state'], string> = {
     retained: '영구 보관됨', pending: '보관 대기', fenced: '보관 차단', unknown: '보관 미상',
 };
 
-export type OrderStatusSummary = Readonly<{ tone: Tone; label: string; reason: string }>;
+export type OrderStatusSummary = Readonly<{ tone: Tone; badgeTone?: Tone; label: string; reason: string }>;
 
 type StatusInput = {
     completenessStatus: OrderAuditListRow['completenessStatus'];
@@ -333,7 +342,7 @@ export function knownCostLabel(knownUsd: number | null, status: OrderAuditListRo
 
 /* ---------- Apify accounts ---------- */
 
-export type AccountTone = Readonly<{ tone: Tone; label: string; reason: string }>;
+export type AccountTone = Readonly<{ tone: Tone; badgeTone?: Tone; label: string; reason: string }>;
 
 export function accountTone(row: ApifyAccountCreditInventoryRow | undefined): AccountTone {
     if (!row) return { tone: 'block', label: '차단', reason: '스냅샷이 없습니다.' };
