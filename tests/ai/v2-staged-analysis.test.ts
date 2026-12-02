@@ -2466,16 +2466,20 @@ describe('V2 staged AI services', () => {
         expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
     });
 
-    it.each(['mutual likes', 'no reactions', 'short comment'])('repairs an invalid interaction card locally with %s', async scenario => {
+    it.each(['mutual likes', 'no reactions', 'short comment', 'comment overlapping generic copy', 'name username'])('repairs an invalid interaction card locally with %s', async scenario => {
         const input = narrativeInput();
-        input.interactions.comments = scenario === 'short comment'
-            ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1', text: '반응' }] : [];
-        input.interactions.candidateToTargetComment = scenario === 'short comment' ? observed('comment:1') : notObserved();
-        if (scenario !== 'mutual likes') {
+        const hasComment = scenario === 'short comment' || scenario === 'comment overlapping generic copy';
+        const hasLikes = scenario === 'mutual likes' || scenario === 'name username';
+        input.interactions.comments = hasComment
+            ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1',
+                text: scenario === 'short comment' ? '반응' : '게시물을 본 뒤 자기 말로 적기' }] : [];
+        input.interactions.candidateToTargetComment = hasComment ? observed('comment:1') : notObserved();
+        if (!hasLikes) {
             input.interactions.candidateToTargetLike = notObserved();
             input.interactions.targetToCandidateLike = notObserved();
         }
         if (scenario === 'no reactions') input.publicSubjects.targetFullName = '길'.repeat(80);
+        if (scenario === 'name username') input.forbiddenIdentifiers.candidateUsername = 'name';
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
         const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
@@ -2485,8 +2489,19 @@ describe('V2 staged AI services', () => {
             issues: [{ code: 'custom', path: ['lines'], message: 'Invalid interaction summary.' }] });
         mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
         const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
-        expect(result.lines.join(' ')).toContain(scenario === 'no reactions' ? '맞팔' : scenario === 'mutual likes' ? '좋아요' : '댓글');
+        expect(result.lines.join(' ')).toContain(hasComment ? '댓글' : hasLikes ? '좋아요' : '맞팔');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([9, 12, 13])('validates a narrative input with %i individually referenced comments', count => {
+        const input = narrativeInput();
+        input.interactions.comments = Array.from({ length: count }, (_, index) => ({
+            evidenceRefId: `comment:${index}`, targetPostEvidenceRefId: 'target-post:1', text: '확인한 댓글 내용',
+        }));
+        input.interactions.candidateToTargetComment = {
+            status: 'observed', evidenceRefIds: input.interactions.comments.map(comment => comment.evidenceRefId),
+        };
+        expect(highRiskNarrativeInputSchema.safeParse(input).success).toBe(count <= 12);
     });
 
     it.each(['STOP', 'MAX_TOKENS'] as const)(
