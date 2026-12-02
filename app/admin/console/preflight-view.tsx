@@ -14,7 +14,7 @@ import {
 } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
-import { setKstDateRange, TableDateRange } from './table-date-range';
+import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
 type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
@@ -138,6 +138,8 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
     useEffect(() => { void load(null); }, [load, refreshVersion]);
 
     const activeFilters: ActiveFilter[] = [
+        ...(status ? [{ key: 'status', label: STATUS_FILTER_LABEL[status], onClear: () => setStatus('') }] : []),
+        ...(from || to ? [{ key: 'period', label: dateRangeLabel(from, to), onClear: () => { setFrom(''); setTo(''); } }] : []),
         ...(mapping ? [{ key: 'mapping', label: MAPPING_LABEL[mapping], onClear: () => setMapping('') }] : []),
     ];
 
@@ -146,7 +148,7 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
             summary={<><b>Preflight 입력</b><span className="ac-muted">입력 최신순 · 한국시간</span></>}
             search={{ value: instagramId, onChange: setInstagramId, label: '인스타 아이디 검색', placeholder: '대상 또는 제외 계정 아이디' }}
             activeFilters={activeFilters}
-            criteria={<>
+            filters={<>
                 <label className="ac-field">Preflight 상태
                     <select value={status} onChange={event => setStatus(event.target.value as StatusFilter)}>
                         <option value="">전체</option>
@@ -154,8 +156,6 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
                     </select>
                 </label>
                 <TableDateRange basis="입력" from={from} to={to} onChange={(start, end) => { setFrom(start); setTo(end); }} />
-            </>}
-            filters={<>
                 <label className="ac-field">유저 구분
                     <select value={mapping} onChange={event => setMapping(event.target.value as MappingFilter)}>
                         <option value="">전체</option>

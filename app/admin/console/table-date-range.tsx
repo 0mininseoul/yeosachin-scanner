@@ -10,6 +10,11 @@ export function setKstDateRange(params: URLSearchParams, from: string, to: strin
     }
 }
 
+export function dateRangeLabel(from: string, to: string) {
+    if (from && to) return `${from} ~ ${to}`;
+    return from ? `${from}부터` : `${to}까지`;
+}
+
 export function TableDateRange({ basis, from, to, onChange }: {
     basis: string;
     from: string;
