@@ -35,6 +35,7 @@ beforeEach(() => {
 
 import {
     ANALYSIS_V2_AI_RESULT_DATABASE_NAMES,
+    AnalysisV2AiDurableNarrativeRejectionError,
     AnalysisV2AiResultConflictError,
     AnalysisV2AiResultFenceError,
     AnalysisV2AiResultRecoveredCutoffError,
@@ -1235,6 +1236,45 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(resultStore.checkpointGlobalHit).not.toHaveBeenCalled();
         expect(attemptStore.reserve).not.toHaveBeenCalled();
         expect(attemptStore.terminalize).not.toHaveBeenCalled();
+    });
+
+    it('distinguishes a durable narrative rejection without opening another attempt', async () => {
+        const narrativeIdentity = identity({
+            stage: 'highRiskNarrative',
+            cacheScope: 'request',
+            promptVersion: 'high-risk-interactions-v2',
+        });
+        const narrativeJob = 'track:narratives:batch:0';
+        const reserve = vi.fn();
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId,
+            jobKey: narrativeJob,
+            claimToken,
+            resultIdentity: narrativeIdentity,
+            resultSchema,
+            attemptStore: {
+                reserve,
+                terminalize: vi.fn(),
+                loadOperation: vi.fn().mockResolvedValue([reservation({
+                    jobKey: narrativeJob,
+                    operationKey: narrativeIdentity.operationKey,
+                    stage: narrativeIdentity.stage,
+                    promptVersion: narrativeIdentity.promptVersion,
+                    status: 'response_rejected',
+                    usageMetadataStatus: 'complete',
+                    usageComplete: true,
+                    finishReason: 'MAX_TOKENS',
+                    terminalizedAt: '2026-07-14T03:00:01.000Z',
+                })]),
+            },
+            resultStore: {
+                terminalizeSuccess: vi.fn(),
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        await expect(adapter.prepare()).rejects.toBeInstanceOf(AnalysisV2AiDurableNarrativeRejectionError);
+        expect(reserve).not.toHaveBeenCalled();
     });
 
     it('reconstructs exhausted rate limiting after four contiguous durable attempts without reserving a fifth', async () => {

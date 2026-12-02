@@ -61,6 +61,7 @@ import {
 } from './v2-media-artifact-store';
 import type { AnalysisV2ProgressCandidateMediaPreview } from './progress-candidate-media';
 import type { ProgressCallPhase } from '@/lib/contracts/analysis-v2';
+import { AnalysisV2AiDurableNarrativeRejectionError } from './v2-ai-result-store';
 import { analysisV2ResultStore } from './v2-result-store';
 import { assertSupportedAiStagePolicyVersion, type AiStagePolicyVersion } from '@/lib/services/ai/stage-policy';
 import {
@@ -1012,6 +1013,12 @@ async function deferClaimForProviderCleanupRetry(
 /** Maps executor failures to one sanitized code and an explicit retry/fence disposition. */
 export function classifyAnalysisV2JobFailure(error: unknown): AnalysisV2JobExecutionError {
     if (error instanceof AnalysisV2JobExecutionError) return error;
+    if (error instanceof AnalysisV2AiDurableNarrativeRejectionError) {
+        // The operation already checked for a reusable result. Retrying a
+        // durable rejection cannot generate again or produce a checkpoint.
+        // Keep the terminal receipt eligible for the existing operator recovery.
+        return new AnalysisV2JobExecutionError('JOB_ATTEMPTS_EXHAUSTED', 'permanent');
+    }
     if (error instanceof AnalysisV2DagStateConflictError) {
         return new AnalysisV2JobExecutionError('ANALYSIS_V2_DAG_STATE_CONFLICT', 'permanent');
     }

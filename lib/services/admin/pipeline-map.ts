@@ -329,7 +329,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
     },
     narrative: {
         col: 2, row: 7, kind: 'ai', title: '고위험 총평', subtitle: 'narrative',
-        does: ['대표 고위험 후보의 댓글·좋아요 등 확인된 반응을 바탕으로 총평을 씁니다.', '개인정보가 드러나는 문장은 걸러냅니다.'],
+        does: ['대표 고위험 후보의 댓글·좋아요 등 확인된 반응을 바탕으로 총평을 씁니다.', '개인정보가 드러나는 문장은 걸러냅니다.', '원장에 확정된 응답 거절을 다시 읽으면 새 모델 호출 없이 작업을 종료합니다.'],
         services: 'Gemini',
         numbers: [{ label: '총평 대상', value: `최대 ${people(ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT)}` }],
         failure: '형식이 틀리면 고쳐 쓰기를 시도합니다.',
