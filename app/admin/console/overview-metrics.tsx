@@ -67,6 +67,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const visitorTotal = sum(visitors);
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
+    const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
     return <Card
         title="추이"
         description={`${span} · ${period === 'daily' ? '일간' : '주간 (월요일 시작)'} · KST · 마지막 지점은 진행 중인 기간`}
@@ -103,8 +104,12 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                     { name: '체리 결제자', color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)', values: buckets.map(b => b.payers) },
                 ] : [
                     { name: 'Basic', color: '#8ccba5', fill: 'rgba(140,203,165,0.24)', values: buckets.map(b => b.basicPayers) },
-                    { name: 'Standard', color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)', values: buckets.map(b => b.standardPayers) },
-                    { name: 'Plus', color: '#6b49bf', fill: 'rgba(107,73,191,0.24)', values: buckets.map(b => b.plusPayers) },
+                    {
+                        name: splitPlans ? 'Standard' : 'Standard · Plus',
+                        color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)',
+                        values: buckets.map(b => splitPlans ? b.standardOnlyPayers ?? null : b.standardPayers),
+                    },
+                    ...(splitPlans ? [{ name: 'Plus', color: '#6b49bf', fill: 'rgba(107,73,191,0.24)', values: buckets.map(b => b.plusPayers ?? null) }] : []),
                 ]}
                 format={value => `${formatCount(value)}명`}
                 pointTotal={cherry ? undefined : { label: '전체 결제자', values: buckets.map(b => b.payers) }}

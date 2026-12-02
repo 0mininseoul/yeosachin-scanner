@@ -109,7 +109,8 @@ BEGIN
         SELECT paid.paid_day,
                pg_catalog.count(DISTINCT paid.user_id) AS payers,
                pg_catalog.count(DISTINCT paid.user_id) FILTER (WHERE paid.plan_id = 'basic') AS basic_payers,
-               pg_catalog.count(DISTINCT paid.user_id) FILTER (WHERE paid.plan_id = 'standard') AS standard_payers,
+               pg_catalog.count(DISTINCT paid.user_id) FILTER (WHERE paid.plan_id <> 'basic') AS standard_payers,
+               pg_catalog.count(DISTINCT paid.user_id) FILTER (WHERE paid.plan_id = 'standard') AS standard_only_payers,
                pg_catalog.count(DISTINCT paid.user_id) FILTER (WHERE paid.plan_id = 'plus') AS plus_payers
         FROM paid_orders AS paid
         GROUP BY paid.paid_day
@@ -124,6 +125,7 @@ BEGIN
                COALESCE(paid.payers, 0) AS payers,
                COALESCE(paid.basic_payers, 0) AS basic_payers,
                COALESCE(paid.standard_payers, 0) AS standard_payers,
+               COALESCE(paid.standard_only_payers, 0) AS standard_only_payers,
                COALESCE(paid.plus_payers, 0) AS plus_payers,
                COALESCE(cost.known_usd, 0) AS known_usd,
                COALESCE(cost.conservative_usd, 0) AS conservative_usd,
@@ -143,7 +145,10 @@ BEGIN
                   AND paid.plan_id = 'basic') AS basic_payers,
                (SELECT pg_catalog.count(DISTINCT paid.user_id) FROM paid_orders AS paid
                 WHERE paid.paid_day >= weeks.week AND paid.paid_day < weeks.week + 7
-                  AND paid.plan_id = 'standard') AS standard_payers,
+                  AND paid.plan_id <> 'basic') AS standard_payers,
+               (SELECT pg_catalog.count(DISTINCT paid.user_id) FROM paid_orders AS paid
+                WHERE paid.paid_day >= weeks.week AND paid.paid_day < weeks.week + 7
+                  AND paid.plan_id = 'standard') AS standard_only_payers,
                (SELECT pg_catalog.count(DISTINCT paid.user_id) FROM paid_orders AS paid
                 WHERE paid.paid_day >= weeks.week AND paid.paid_day < weeks.week + 7
                   AND paid.plan_id = 'plus') AS plus_payers,
@@ -192,14 +197,16 @@ BEGIN
         ),
         'daily', (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
             'start', daily.start, 'payers', daily.payers,
-            'basicPayers', daily.basic_payers, 'standardPayers', daily.standard_payers, 'plusPayers', daily.plus_payers,
+            'basicPayers', daily.basic_payers, 'standardPayers', daily.standard_payers,
+            'standardOnlyPayers', daily.standard_only_payers, 'plusPayers', daily.plus_payers,
             'knownCostUsd', daily.known_usd, 'conservativeCostUsd', daily.conservative_usd,
             'preflightCostUsd', daily.preflight_usd, 'analysisCostUsd', daily.analysis_usd,
             'aiCostUsd', daily.ai_usd, 'unsettledCalls', daily.unsettled_calls
         ) ORDER BY daily.start) FROM daily),
         'weekly', (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
             'start', weekly.start, 'payers', weekly.payers,
-            'basicPayers', weekly.basic_payers, 'standardPayers', weekly.standard_payers, 'plusPayers', weekly.plus_payers,
+            'basicPayers', weekly.basic_payers, 'standardPayers', weekly.standard_payers,
+            'standardOnlyPayers', weekly.standard_only_payers, 'plusPayers', weekly.plus_payers,
             'knownCostUsd', weekly.known_usd, 'conservativeCostUsd', weekly.conservative_usd,
             'preflightCostUsd', weekly.preflight_usd, 'analysisCostUsd', weekly.analysis_usd,
             'aiCostUsd', weekly.ai_usd, 'unsettledCalls', weekly.unsettled_calls
