@@ -103,13 +103,15 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
         return () => window.clearTimeout(timer);
     }, [instagramId]);
 
+    const invalidRange = Boolean(from && to && from > to);
+
     const load = useCallback(async (cursor: string | null) => {
         const current = sequence.current + 1;
         sequence.current = current;
         setLoading(true);
         setError(null);
         if (!cursor) { setRows([]); setNextCursor(null); }
-        if (from && to && from > to) {
+        if (invalidRange) {
             setError('종료일은 시작일보다 빠를 수 없습니다.');
             setLoading(false);
             return;
@@ -131,7 +133,7 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
         } finally {
             if (sequence.current === current) setLoading(false);
         }
-    }, [debouncedId, from, mapping, status, to]);
+    }, [debouncedId, from, invalidRange, mapping, status, to]);
 
     useEffect(() => { void load(null); }, [load, refreshVersion]);
 
@@ -164,7 +166,7 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
             </>}
         />}
         error={error}
-        onRetry={() => void load(null)}
+        onRetry={invalidRange ? undefined : () => void load(null)}
         loading={loading}
         loadedLabel={`${rows.length}건 불러옴`}
         hasNext={!error && nextCursor !== null}

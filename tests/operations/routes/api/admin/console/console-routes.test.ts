@@ -379,6 +379,19 @@ describe('operator console routes', () => {
         expect(ongoing.precisionReviewRequired).toBeUndefined();
     });
 
+    it('checks precision review for the specific request when opening an audit link', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders_filtered'
+            ? { data: { rows: [{ ...orderRow(id), requestId, orderStatus: 'analysis_in_progress' }] }, error: null }
+            : { data: [], error: null });
+        const response = await getOrders(new Request(`https://example.test/api/admin/orders?requestId=${requestId}`));
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_earlybird_final_analysis_failures', {
+            p_order_ids: [id], p_user_id: null, p_request_id: requestId,
+        });
+        expect(adminOrdersSchema.parse(await response.json()).rows[0]?.precisionReviewRequired).toBeUndefined();
+    });
+
     it.each([true, false])('keeps publication and audit findings separate (published=%s)', async resultPublished => {
         const order = {
             ...orderRow('30000000-0000-4000-8000-000000000001'),

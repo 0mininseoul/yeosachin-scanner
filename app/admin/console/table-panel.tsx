@@ -94,7 +94,7 @@ function noopSubscribe() { return () => {}; }
 export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNext, onLoadMore, children }: {
     tools: ReactNode;
     error: string | null;
-    onRetry: () => void;
+    onRetry?: () => void;
     loading: boolean;
     loadedLabel: string;
     hasNext: boolean;
