@@ -37,6 +37,22 @@ const statusDeadlineMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261203032400_end_expired_precheckout_blite_status_wait.sql',
     import.meta.url,
 ), 'utf8');
+const providerAdmissionMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20260831100000_add_analysis_provider_admission_leases.sql',
+    import.meta.url,
+), 'utf8');
+const earlyDeliveryMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261203043400_accept_early_precheckout_blite_delivery.sql',
+    import.meta.url,
+), 'utf8');
+
+function providerAdmissionFunction(name: string): string {
+    const signature = `CREATE OR REPLACE FUNCTION public.${name}(`;
+    const start = providerAdmissionMigration.indexOf(signature);
+    const end = providerAdmissionMigration.indexOf('\n$$;', start);
+    if (start < 0 || end < 0) throw new Error(`Missing SQL function ${name}`);
+    return providerAdmissionMigration.slice(start, end + '\n$$;'.length);
+}
 
 const USER_ID = '10000000-0000-4000-8000-000000000001';
 const PREFLIGHT_A = '20000000-0000-4000-8000-000000000001';
@@ -755,6 +771,48 @@ describe('precheckout B-lite source and lease lifecycle', () => {
             dispatch_claim_allowed: false,
             dispatch_service_allowed: true,
         }] });
+    }, 30_000);
+
+    it('claims an authenticated delivery that arrives before the producer records enqueue', async () => {
+        const database = await createDb();
+        await database.exec(`
+            ALTER TABLE public.precheckout_blite_dispatches
+                ADD COLUMN dispatch_generation integer,
+                ADD COLUMN dispatch_workload_role text,
+                ADD COLUMN dispatch_contract_version smallint,
+                ADD COLUMN last_dispatch_token uuid;
+            ALTER TABLE public.precheckout_blite_cache
+                ADD COLUMN claim_workload_role text,
+                ADD COLUMN claim_contract_version smallint;
+        `);
+        await database.exec(providerAdmissionFunction('mark_precheckout_blite_dispatch_v2'));
+        await database.exec(providerAdmissionFunction('claim_precheckout_blite_v3'));
+        await database.exec(earlyDeliveryMigration);
+        await seedProcessingPreflight(database, PREFLIGHT_A);
+        await finalizeSource(database, PREFLIGHT_A);
+        const reserved = await database.query<{ result: { dispatch_token: string } }>(
+            'SELECT public.reserve_precheckout_blite_dispatch_v1($1) AS result', [PREFLIGHT_A],
+        );
+        const token = reserved.rows[0]!.result.dispatch_token;
+        await database.query(
+            `UPDATE public.precheckout_blite_dispatches SET dispatch_generation=1,
+                dispatch_workload_role='preflight', dispatch_contract_version=2
+                WHERE preflight_id=$1 AND state='enqueuing'`,
+            [PREFLIGHT_A],
+        );
+        const claimSql = "SELECT public.claim_precheckout_blite_v3($1,$2,$3,'preflight',2::smallint) AS result";
+        await expect(database.query(claimSql, [PREFLIGHT_A, 1, CLAIM_TOKEN]))
+            .rejects.toThrow('PRECHECKOUT_BLITE_DISPATCH_ROLE_MISMATCH');
+        await expect(database.query(claimSql, [PREFLIGHT_A, 2, token]))
+            .rejects.toThrow('PRECHECKOUT_BLITE_DISPATCH_ROLE_MISMATCH');
+        await expect(database.query(claimSql, [PREFLIGHT_A, 1, token]))
+            .resolves.toMatchObject({ rows: [{ result: { disposition: 'claimed' } }] });
+        await expect(database.query(
+            "SELECT public.mark_precheckout_blite_dispatch_v2($1,1,$2,'preflight',2::smallint) AS result",
+            [PREFLIGHT_A, token],
+        )).resolves.toMatchObject({ rows: [{ result: true }] });
+        await expect(database.query(claimSql, [PREFLIGHT_A, 1, token]))
+            .resolves.toMatchObject({ rows: [{ result: { disposition: 'pending' } }] });
     }, 30_000);
 
     it('durably fences dispatch failure/recovery, makes acknowledgement replay idempotent, and scrubs the fence', async () => {
