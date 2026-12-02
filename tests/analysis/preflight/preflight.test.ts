@@ -445,6 +445,33 @@ describe('B-lite single-collection preflight', () => {
         },
     );
 
+    it('uses the worker budget to finish a slow profile after the teaser cutoff on the same run', async () => {
+        const claimed = claim();
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const submittedAt = Date.now() - 42_000;
+        const getFullProfile = vi.fn(async (_username: string, context?: ProviderCallContext) => {
+            expect(context?.resumeRunId).toBe('StoredRun12345678');
+            expect(context?.invocationDeadlineAtMs).toBeGreaterThan(Date.now() + 60_000);
+            expect(context?.preflightPreview).toBe(true);
+            return profile();
+        });
+        const finalizeReadyWithSource = vi.fn();
+        await expect(processPreflight(preflightId, {
+            store, providerRunStore: runs, getFullProfile, finalizeReadyWithSource,
+            activateBliteCohort: async () => ({
+                submittedAt: new Date(submittedAt).toISOString(),
+                deadlineAt: new Date(submittedAt + 90_000).toISOString(), expiresAt,
+            }),
+            env: { ...preflightApifyPoolEnv, PRECHECKOUT_BLITE_ENABLED: 'true', PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100' },
+        })).resolves.toBe('ready');
+        expect(getFullProfile).toHaveBeenCalledOnce();
+        expect(store.finalizeReady).toHaveBeenCalledOnce();
+        expect(finalizeReadyWithSource).not.toHaveBeenCalled();
+        expect(runs.reserve).not.toHaveBeenCalled();
+    });
+
     it('preserves the authoritative DB expiry through an exact 44-microsecond reproduction', () => {
         expect(boundPrecheckoutBliteSourceExpiry(
             '2030-07-13T12:00:00.000Z',

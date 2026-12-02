@@ -574,7 +574,8 @@ function parseLatestPosts(rawPosts: unknown): InstagramPost[] {
     });
 }
 
-function mapProfile(profile: Record<string, unknown>, includePosts: boolean): InstagramProfile {
+function mapProfile(profile: Record<string, unknown>, posts: 'full' | 'preview' | 'summary'): InstagramProfile {
+    const includePosts = posts !== 'summary';
     const parsed = profileSchema.safeParse(profile);
     if (!parsed.success) {
         throw new Error(
@@ -583,14 +584,14 @@ function mapProfile(profile: Record<string, unknown>, includePosts: boolean): In
     }
     const value = parsed.data;
     const latestPosts = includePosts ? parseLatestPosts(value.latestPosts) : undefined;
-    if (includePosts && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
+    if (posts === 'full' && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
         throw new Error(
             'SCRAPING_INCOMPLETE_ERROR: Apify public profile has posts but no usable latestPosts.'
         );
     }
     const requiredRecentPosts = Math.min(value.postsCount, MAX_RECENT_POSTS);
     if (
-        includePosts
+        posts === 'full'
         && !value.private
         && (latestPosts?.length ?? 0) < requiredRecentPosts
     ) {
@@ -703,7 +704,7 @@ export function parseApifyProfileDataset(
         }
         seenDatasetUsernames.add(key);
         try {
-            const profile = mapProfile(item as Record<string, unknown>, true);
+            const profile = mapProfile(item as Record<string, unknown>, 'full');
             profilesByUsername.set(key, profile);
         } catch (error) {
             failuresByUsername.set(
@@ -1133,7 +1134,8 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
             }
             return null;
         }
-        const profile = mapProfile(items[0] as Record<string, unknown>, includePosts);
+        const posts = !includePosts ? 'summary' : context?.preflightPreview ? 'preview' : 'full';
+        const profile = mapProfile(items[0] as Record<string, unknown>, posts);
         if (profile.username.toLowerCase() !== username.toLowerCase()) {
             throw new Error('SCRAPING_SCHEMA_ERROR: Apify profile username이 요청과 다릅니다.');
         }
