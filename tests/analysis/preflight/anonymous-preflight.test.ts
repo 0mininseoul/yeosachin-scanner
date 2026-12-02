@@ -5,7 +5,6 @@ import {
     markAnonymousAnalysisV2PreflightDispatched,
     readAnonymousAnalysisV2Preflight,
     reserveAnonymousAnalysisV2PreflightDispatch,
-    reserveAnonymousPreflightBudget,
     setAnonymousAnalysisV2PreflightExclusion,
 } from '../../../lib/services/analysis/anonymous-preflight';
 import { createAnonymousPreflightClaim } from '../../../lib/services/analysis/anonymous-preflight-claim';
@@ -24,6 +23,7 @@ const env = {
     ANONYMOUS_PREFLIGHT_CLAIM_SECRET:
         'anonymous-preflight-test-secret-with-at-least-32-bytes',
 };
+const budget = { ipHash: 'd'.repeat(64), deviceHash: 'e'.repeat(64), dailyLimit: 300 };
 const preflightId = '123e4567-e89b-42d3-a456-426614174000';
 
 describe('anonymous preflight service', () => {
@@ -41,7 +41,9 @@ describe('anonymous preflight service', () => {
         const result = await createAnonymousAnalysisV2Preflight({
             targetInstagramId: 'target_user',
             targetInputHash: 'a'.repeat(64),
+            ...budget,
             idempotencyKey: 'anonymous-preflight-001',
+            anonymousDeviceId: 'device-123',
             claimToken: claim.token,
             env,
         }, { client: { rpc } });
@@ -49,8 +51,12 @@ describe('anonymous preflight service', () => {
         expect(result.preflightId).toBe(preflightId);
         expect(result.claimToken).toBe(claim.token);
         expect(rpc).toHaveBeenCalledWith(
-            'create_anonymous_analysis_v2_preflight',
+            'create_budgeted_anonymous_analysis_v2_preflight',
             expect.objectContaining({
+                p_ip_hash: budget.ipHash,
+                p_device_hash: budget.deviceHash,
+                p_daily_limit: 300,
+                p_anonymous_principal_hash: expect.stringMatching(/^[a-f0-9]{64}$/),
                 p_target_instagram_id: 'target_user',
                 p_claim_token_hash: claim.tokenHash,
                 p_target_input_hash: 'a'.repeat(64),
@@ -80,6 +86,7 @@ describe('anonymous preflight service', () => {
         await createAnonymousAnalysisV2Preflight({
             targetInstagramId: 'target_user',
             targetInputHash: 'a'.repeat(64),
+            ...budget,
             idempotencyKey: 'anonymous-preflight-002',
             claimToken: claim.token,
             landingCaptureToken: capture.token,
@@ -119,6 +126,7 @@ describe('anonymous preflight service', () => {
         await expect(createAnonymousAnalysisV2Preflight({
             targetInstagramId: 'target_user',
             targetInputHash: 'a'.repeat(64),
+            ...budget,
             idempotencyKey: 'anonymous-preflight-003',
             claimToken: claim.token,
             landingCaptureToken: createCaptureToken('device-123', env.ANONYMOUS_PREFLIGHT_CLAIM_SECRET).token,
@@ -203,17 +211,19 @@ describe('anonymous preflight service', () => {
         expect(planCatalogSnapshot().standard.relationshipCapacity.followers).toBe(800);
     });
 
-    it('maps a budget denial to a bounded decision', async () => {
+    it.each([
+        ['DAILY_CAP', 'anonymous_daily_cap'],
+        ['ACTOR_TARGETS', 'anonymous_actor_targets'],
+        ['REPEAT_CAP', 'anonymous_repeat_cap'],
+    ])('maps budget denial %s to its operational source', async (reason, source) => {
+        const claim = createAnonymousPreflightClaim({ env });
         const rpc = vi.fn().mockResolvedValue({
-            data: [{ allowed: false, reason: 'daily_cap', daily_count: 300 }],
-            error: null,
+            data: null, error: { message: 'ANONYMOUS_PREFLIGHT_BUDGET_' + reason },
         });
-        await expect(reserveAnonymousPreflightBudget({
-            ipHash: 'a'.repeat(64),
-            deviceHash: 'b'.repeat(64),
-            targetInputHash: 'c'.repeat(64),
-            client: { rpc },
-        })).resolves.toEqual({ allowed: false, reason: 'daily_cap', dailyCount: 300 });
+        await expect(createAnonymousAnalysisV2Preflight({
+            ...budget, targetInstagramId: 'target_user', targetInputHash: 'a'.repeat(64),
+            anonymousDeviceId: 'device-123', idempotencyKey: 'anonymous-preflight-004', claimToken: claim.token, env,
+        }, { client: { rpc } })).rejects.toMatchObject({ reason: source });
     });
 
     it('returns an existing owner preflight id for an authenticated retry', async () => {
