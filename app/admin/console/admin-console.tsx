@@ -76,12 +76,9 @@ function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
     const history = window.history;
-    const previousEntry = orderAuditHistory(history.state);
     const state = { ...history.state };
     if (orderEntry) state.orderAudit = orderEntry; else delete state.orderAudit;
     history[push ? 'pushState' : 'replaceState'](state, '', `${url.pathname}${url.search}${url.hash}`);
-    if (orderEntry) history.scrollRestoration = 'manual';
-    else if (previousEntry) history.scrollRestoration = 'auto';
 }
 
 export function AdminConsole({ initialRequestId, initialView, initialTab, pipelineMap }: { initialRequestId: string; initialView?: string; initialTab?: string; pipelineMap?: PipelineMap }) {
@@ -255,14 +252,13 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         }
     }, [loadInventory]);
 
-    const showList = useCallback((next: View) => {
-        if (next !== 'orders') savedOrderScroll.current = null;
+    const showList = useCallback((next: View, resetScroll = true) => {
         setView(next);
         setSelection(null);
         setDetailSummary(null);
         setInventoryActionError(null);
         setSearchError(null);
-        scrollTop();
+        if (resetScroll) scrollTop();
     }, [scrollTop]);
 
     const go = useCallback((next: View) => {
@@ -271,6 +267,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             window.history.back();
             return;
         }
+        if (!selection || !entry) savedOrderScroll.current = null;
         showList(next);
         writeLocation(
             next, null, next === 'users' ? usersTab : undefined,
@@ -285,13 +282,13 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         scrollTop();
     }, [scrollTop]);
 
-    const showDetail = useCallback((target: Selection) => {
+    const showDetail = useCallback((target: Selection, resetScroll = true) => {
         setView('orders');
         setSelection(target);
         setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         setSearchError(null);
-        scrollTop();
+        if (resetScroll) scrollTop();
     }, [scrollTop]);
 
     const openDetail = useCallback((target: Selection) => {
@@ -314,17 +311,17 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             const entry = orderAuditHistory(event.state);
             if (entry && entry !== 'list') {
                 saveOrderScroll();
-                showDetail(entry);
+                showDetail(entry, false);
                 return;
             }
             const params = new URLSearchParams(window.location.search);
             const requestId = params.get('requestId') ?? '';
             if (UUID.test(requestId)) {
-                showDetail({ requestId, orderId: null });
+                showDetail({ requestId, orderId: null }, false);
                 return;
             }
             if (params.get('view') === 'users') setUsersTab(params.get('tab') === 'table' ? 'table' : 'stats');
-            showList(parseView(params.get('view') ?? undefined));
+            showList(parseView(params.get('view') ?? undefined), false);
         };
         window.addEventListener('popstate', onPopState);
         return () => window.removeEventListener('popstate', onPopState);
