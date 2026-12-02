@@ -24,6 +24,7 @@ import {
     type PrivateNameAccountInput,
 } from '../../lib/services/ai/private-name-analysis';
 import { AnalysisV2AiResultRateLimitExhaustedError } from '@/lib/services/analysis/v2-ai-result-store';
+import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
 
 const requestId = '11111111-1111-4111-8111-111111111111';
 const promptMarker = '입력 JSON:\n';
@@ -317,6 +318,26 @@ describe('analyzePrivateAccountNames', () => {
             .rejects.toThrow(message);
         expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
     });
+
+    it.each(['live', 'replay'] as const)(
+        'keeps the original private-account rows as undetermined after a confirmed %s rejection',
+        async source => {
+            const input = accounts(2);
+            const rejected = new GeminiGenerationRequestRejectedError(403);
+            const audit = {
+                forChunk: (identity: PrivateNameAnalysisChunkIdentity) => auditSink(
+                    identity,
+                    source === 'replay' ? { prepare: vi.fn().mockRejectedValue(rejected) } : {},
+                ),
+            };
+            if (source === 'live') mocks.analyzeWithGemini.mockRejectedValueOnce(rejected);
+
+            await expect(analyzePrivateAccountNames(input, requestId, audit)).resolves.toEqual(
+                input.map(({ id }) => ({ id, femaleScore: 0.5, isName: false, confidence: 0 })),
+            );
+            expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(source === 'live' ? 1 : 0);
+        },
+    );
 
     it('normalizes usernames and strips, compacts, and truncates full names in the prompt', async () => {
         const longName = `<b>김\u0000 서연</b> ${'가'.repeat(150)}`;

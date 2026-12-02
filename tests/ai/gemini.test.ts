@@ -851,6 +851,22 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(mocks.settleDevAttempt).not.toHaveBeenCalled();
     });
 
+    it('records the provider HTTP 403 without retaining its message or dispatching again', async () => {
+        const onAttemptTelemetry = vi.fn();
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'private provider detail', status: 403 }));
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, model: 'gemini-3.1-flash-lite', maxOutputTokens: 128,
+            skipTokenLog: true, onAttemptTelemetry,
+        })).rejects.toMatchObject({
+            httpStatus: 403,
+            message: 'AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.',
+        });
+        expect(onAttemptTelemetry.mock.calls[0]?.[0]).toMatchObject({
+            disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
+        });
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+    });
+
     it('records the confirmed Dev 429 and stops if its zero settlement fails', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         vi.useFakeTimers();

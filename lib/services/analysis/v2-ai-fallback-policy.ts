@@ -1,7 +1,9 @@
 import {
+    GeminiGenerationRequestRejectedError,
     isGeminiRateLimitError,
     isRecoverableGeminiResponseError,
 } from '@/lib/services/ai/gemini-generation-policy';
+import type { AiStageName } from '@/lib/services/ai/stage-policy';
 
 export class AnalysisV2AiResultRateLimitExhaustedError extends Error {
     constructor() {
@@ -22,4 +24,13 @@ export function isAnalysisV2AiDeterministicFallbackError(error: unknown): boolea
         || isGeminiRateLimitError(error)
         || error instanceof AnalysisV2AiResultRateLimitExhaustedError
         || error instanceof AnalysisV2AiTerminalUnavailableError;
+}
+
+export function allowsAnalysisV2RejectedRequestFallback(stage: AiStageName): boolean {
+    return stage === 'privateAccountName' || stage === 'partnerSafety' || stage === 'genderTriage';
+}
+
+export function isAnalysisV2RejectedRequestFallback(error: unknown, stage: AiStageName): boolean {
+    return error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403
+        && allowsAnalysisV2RejectedRequestFallback(stage);
 }
