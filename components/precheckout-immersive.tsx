@@ -12,6 +12,7 @@ import { PrecheckoutDemo } from '@/components/precheckout-demo';
 import { PRECHECKOUT_DEMO_DURATION_MS } from '@/components/precheckout-stage-graphs';
 import { PrecheckoutDelayedStatus } from '@/components/preflight-pending-status';
 import { PRECHECKOUT_EVENTS, trackPrecheckoutEvent } from '@/lib/services/analytics';
+import { trustedDurationMs } from '@/lib/services/analytics-funnel';
 import { isDevUiPresentation } from '@/lib/constants/dev-ui';
 import { createDevUiPrecheckoutPresentation } from '@/lib/services/dev-ui/precheckout-presentation';
 import {
@@ -21,6 +22,7 @@ import {
 
 const FETCH_DEADLINE_MS = 5_000;
 const TRANSIENT_STATUS_RETRY_MS = 1_000;
+const PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS = 12_000;
 const PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS = 5_000;
 const MAX_ANALYTICS_DURATION_MS = 86_400_000;
 
@@ -177,6 +179,7 @@ export function PrecheckoutImmersive({
     preflightId,
     devLive = false,
     claimToken,
+    submittedAtMs,
     targetUsername = null,
     targetProfileImage = null,
     onGoToPlans,
@@ -194,6 +197,7 @@ export function PrecheckoutImmersive({
     const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const settledExitRef = useRef(false);
     const initialPassCompleteRef = useRef(false);
+    const refreshAtDemoEndRef = useRef<(() => void) | null>(null);
     const [delayedState, setDelayedState] = useState<DelayedState>('pending');
     const [parentState, setParentState] = useState<ParentState>('unknown');
     const parentStateRef = useRef<ParentState>('unknown');
@@ -272,6 +276,7 @@ export function PrecheckoutImmersive({
             return;
         }
         setView('delayed');
+        refreshAtDemoEndRef.current?.();
     }, [finishExit]);
 
     useEffect(() => () => {
@@ -284,15 +289,20 @@ export function PrecheckoutImmersive({
 
     useEffect(() => {
         let active = true;
-        let pollTimer: ReturnType<typeof setTimeout> | undefined;
+        let pollTimer: { handle: ReturnType<typeof setTimeout>; atMs: number } | undefined;
         let statusReadInFlight = false;
+        let recheckAfterRead = false;
 
         const schedulePoll = (delayMs: number) => {
-            if (!active || exitRef.current !== null || pollTimer !== undefined) return;
-            pollTimer = setTimeout(() => {
+            if (!active || exitRef.current !== null) return;
+            const atMs = Date.now() + delayMs;
+            if (pollTimer && pollTimer.atMs <= atMs) return;
+            if (pollTimer) clearTimeout(pollTimer.handle);
+            const handle = setTimeout(() => {
                 pollTimer = undefined;
                 void poll();
             }, delayMs);
+            pollTimer = { handle, atMs };
         };
 
         const setAuthoritativeParentState = (next: ParentState) => {
@@ -306,15 +316,23 @@ export function PrecheckoutImmersive({
             if (initialPassCompleteRef.current && exitRef.current === null) setView('delayed');
         };
 
-        const schedulePendingPoll = (retryAfterMs: number) => {
+        const schedulePendingPoll = (retryAfterMs: number, previewPending = false) => {
             const fastDelay = Math.max(250, Math.min(retryAfterMs, 2_000));
-            schedulePoll(initialPassCompleteRef.current
-                ? PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS
-                : fastDelay);
+            const revealWindowEndsAt = visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS
+                + PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS;
+            const keepFastPolling = !initialPassCompleteRef.current
+                || (previewPending && Date.now() < revealWindowEndsAt);
+            const delay = keepFastPolling ? fastDelay : PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS;
+            schedulePoll(recheckAfterRead ? 0 : delay);
+            recheckAfterRead = false;
         };
 
         async function poll(): Promise<void> {
-            if (!active || exitRef.current !== null || statusReadInFlight) return;
+            if (!active || exitRef.current !== null) return;
+            if (statusReadInFlight) {
+                recheckAfterRead = true;
+                return;
+            }
             statusReadInFlight = true;
             const status = await fetchPrecheckoutBlite(preflightId, claimToken, devLive);
             statusReadInFlight = false;
@@ -370,7 +388,7 @@ export function PrecheckoutImmersive({
                     return;
                 case 'pending':
                     keepDelayed('pending', 'ready');
-                    schedulePendingPoll(status.retryAfterMs);
+                    schedulePendingPoll(status.retryAfterMs, true);
                     return;
                 case 'transient':
                     if (parentStateRef.current === 'pending' || parentStateRef.current === 'processing') {
@@ -383,12 +401,19 @@ export function PrecheckoutImmersive({
             }
         }
 
+        // Recheck at the end of the graphs instead of waiting out the previous poll timer.
+        // Keep an already scheduled earlier recheck and serialize status reads.
+        refreshAtDemoEndRef.current = () => {
+            if (statusReadInFlight || (pollTimer && pollTimer.atMs <= Date.now())) return;
+            void poll();
+        };
         void poll();
         return () => {
             active = false;
-            if (pollTimer) clearTimeout(pollTimer);
+            refreshAtDemoEndRef.current = null;
+            if (pollTimer) clearTimeout(pollTimer.handle);
         };
-    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit]);
+    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit, visibleEntryAtMs]);
 
     /**
      * The page withdraws its own heading eyebrow on this announcement, so the announcement has
@@ -420,8 +445,10 @@ export function PrecheckoutImmersive({
     useEffect(() => {
         if (view !== 'result' || !dtoRef.current || resultViewedRef.current) return;
         resultViewedRef.current = true;
-        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED);
-    }, [emitPrecheckoutEvent, view]);
+        const durationMs = trustedDurationMs(submittedAtMs, Date.now());
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED,
+            durationMs === undefined ? undefined : { duration_ms: durationMs });
+    }, [emitPrecheckoutEvent, submittedAtMs, view]);
 
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');

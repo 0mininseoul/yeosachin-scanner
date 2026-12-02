@@ -48,6 +48,7 @@ Replay는 설치된 SDK가 지원하는 가장 낮은 기본 수준인 `light`�
 - 유입·인증: `landing_viewed`, `target_submitted`, `auth_started`, `auth_completed`, `login_prompted`
 - 사전 검사·demo: `preflight_started`, `preflight_succeeded`, `preflight_blocked`, `preflight_failed`, `exclusion_decided`, `demo_result_viewed`, `demo_result_expanded`
 - precheckout UX: `precheckout_blite_available`, `precheckout_blite_result_viewed`, `precheckout_blite_fallback_selected`, `precheckout_blite_gender_confirmation_completed`, `precheckout_blite_preview_cta_clicked`, `precheckout_demo_started`, `precheckout_demo_completed`, `precheckout_demo_failed`, `precheckout_plan_gate_reached`
+  - `precheckout_blite_result_viewed.duration_ms`는 브라우저의 사전점검 시작 시각부터 실제 미리보기 결과 화면이 표시될 때까지의 시간이다. 시작 시각을 복구할 수 없으면 시간을 생략한다. `precheckout_demo_completed.duration_ms`는 그래프 시작부터 결과 또는 대체 화면 전환까지의 시간이다.
 - 플랜·결제 이동: `plan_viewed`, `plan_selected`, `checkout_started`, `checkout_redirected`
 - 결제 확인: `payment_confirmed_viewed`, `earlybird_status_viewed`
 - 분석·결과: `analysis_started`, `analysis_completed`, `analysis_failed`, `result_viewed`

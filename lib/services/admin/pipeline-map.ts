@@ -142,12 +142,13 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
         col: 3, row: 0, kind: 'ai', title: 'B-lite 티저', subtitle: '결제 전 미리보기 · 설정', optional: true,
         does: [
             '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다.',
+            '그래프 시연이 끝날 때 결과를 즉시 확인하고, 미리보기가 생성 중이면 12초 동안 서버가 안내한 짧은 간격으로 다시 확인합니다.',
             '실제 분석은 하지 않고, 후보 수는 팔로워·팔로잉 수로 계산한 범위로만 보여줍니다.',
         ],
         services: 'Gemini',
         numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
         failure: '검증된 게시물만 미리보기에 사용합니다. 수집이 티저 시간을 넘기거나 공개 게시물이 하나도 반환되지 않으면 프로필로 플랜을 계산하고 기본 화면으로 진행합니다.',
-        code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts'],
+        code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts', 'components/precheckout-immersive.tsx'],
     },
 };
 

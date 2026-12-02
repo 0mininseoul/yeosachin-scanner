@@ -215,6 +215,106 @@ describe('PrecheckoutImmersive', () => {
         expect(container.querySelector('[data-precheckout-result-card]')).toBeNull();
     });
 
+    it('reads a ready result as soon as the four graphs end', async () => {
+        const demoEnd = Date.parse(SUBMITTED_AT) + 20_000;
+        const fetchMock = vi.fn(async () => Date.now() < demoEnd
+            ? jsonResponse({ ...pendingStatus(), retryAfterMs: 1_700 }, 202)
+            : jsonResponse(completeStatus()));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                submittedAtMs: Date.parse(SUBMITTED_AT) - 3_000,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(19_999);
+        const readsDuringDemo = fetchMock.mock.calls.length;
+        expect(container.querySelector('[data-precheckout-result]')).toBeNull();
+
+        await advance(1);
+        expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 23_000 },
+        );
+    });
+
+    it('keeps an earlier status read scheduled after the immediate graph-end read', async () => {
+        const readyAt = Date.parse(SUBMITTED_AT) + 20_100;
+        vi.stubGlobal('fetch', vi.fn(async () => Date.now() < readyAt
+            ? jsonResponse({ ...pendingStatus(), retryAfterMs: 1_700 }, 202)
+            : jsonResponse(completeStatus())));
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+        expect(container.querySelector('[data-precheckout-delayed-state="pending"]')).not.toBeNull();
+
+        await advance(400);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+    });
+
+    it('keeps the server advised poll interval while the preview is close to the end of the graphs', async () => {
+        const readyAt = Date.parse(SUBMITTED_AT) + 21_001;
+        const fetchMock = vi.fn(async () => Date.now() < readyAt
+            ? jsonResponse(pendingStatus(), 202)
+            : jsonResponse(completeStatus()));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(19_000);
+        const readsDuringDemo = fetchMock.mock.calls.length;
+        await advance(1_000);
+        expect(container.querySelector('[data-precheckout-delayed-state="pending"]')).not.toBeNull();
+
+        await advance(999);
+        expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
+        await advance(1_001);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
+            'precheckout_blite_result_viewed', PREFLIGHT_ID,
+        );
+    });
+
+    it('backs off once the short preview reveal window has passed', async () => {
+        const fetchMock = vi.fn(async () => jsonResponse(pendingStatus(), 202));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+        await advance(12_000);
+        const readsAtCutoff = fetchMock.mock.calls.length;
+
+        await advance(4_999);
+        expect(fetchMock).toHaveBeenCalledTimes(readsAtCutoff);
+        await advance(1);
+        expect(fetchMock).toHaveBeenCalledTimes(readsAtCutoff + 1);
+    });
+
     it('keeps plans closed until the full B-lite result CTA is clicked', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(completeStatus())));
         const onGoToPlans = vi.fn();
@@ -242,7 +342,7 @@ describe('PrecheckoutImmersive', () => {
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
         expect(container.textContent).not.toContain('성별 판독 요약');
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_result_viewed', PREFLIGHT_ID,
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 20_000 },
         );
         expect(container.textContent).toContain('@target');
         expect(container.textContent).toContain('관계를 자주 드러내는 활발한 소통형 계정');
