@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     PAGE_SIZE,
@@ -17,7 +17,7 @@ import {
 } from './console-data';
 import { Chip, EmptyRow, Segmented } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
-import { setKstDateRange, TableDateRange } from './table-date-range';
+import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 
 type AuditFilter = 'all' | 'attention' | 'ok';
 type PlanFilter = 'all' | 'basic' | 'standard' | 'plus';
@@ -101,7 +101,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     onRetry: () => void;
     onOpen: (row: AdminOrderRow) => void;
     orderFilters: OrderFilters;
-    onOrderFiltersChange: (filters: OrderFilters) => void;
+    onOrderFiltersChange: Dispatch<SetStateAction<OrderFilters>>;
     filteredOrders: ReturnType<typeof useFilteredOrders>;
 }) {
     const [audit, setAudit] = useState<AuditFilter>('all');
@@ -128,6 +128,8 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         return statusMatch && textMatch && (plan === 'all' || item.row.planId === plan);
     });
     const activeFilters: ActiveFilter[] = [
+        ...(status ? [{ key: 'status', label: STATUS_LABEL[status], onClear: () => onOrderFiltersChange(previous => ({ ...previous, status: '' })) }] : []),
+        ...(from || to ? [{ key: 'period', label: dateRangeLabel(from, to), onClear: () => onOrderFiltersChange(previous => ({ ...previous, from: '', to: '' })) }] : []),
         ...(audit !== 'all' ? [{ key: 'audit', label: AUDIT_LABEL[audit], onClear: () => setAudit('all') }] : []),
         ...(plan !== 'all' ? [{ key: 'plan', label: `요금제 ${plan}`, onClear: () => setPlan('all') }] : []),
     ];
@@ -138,7 +140,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
             summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
             search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '대상 · 제외 계정 · 고객 이름' }}
             activeFilters={activeFilters}
-            criteria={<>
+            filters={<>
                 <label className="ac-field">주문 상태
                     <select value={status} onChange={event => onOrderFiltersChange({ ...orderFilters, status: event.target.value as OrderFilters['status'] })}>
                         <option value="">전체</option>
@@ -146,8 +148,6 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                     </select>
                 </label>
                 <TableDateRange basis="결제" from={from} to={to} onChange={(start, end) => onOrderFiltersChange({ ...orderFilters, from: start, to: end })} />
-            </>}
-            filters={<>
                 <Segmented
                     label="감사 판정 필터"
                     value={audit}
