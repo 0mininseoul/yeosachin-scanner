@@ -15,6 +15,9 @@ import {
     type AnalysisV2AiScoringStageSupabaseClient,
 } from '../../../lib/services/analysis/v2-ai-scoring-stage-store';
 import type { AnalysisV2ProfileAiOutcome } from '../../../lib/services/analysis/v2-ai-scoring-executors';
+import { normalizeAnalysisV2MediaSelections } from '../../../lib/services/analysis/v2-media-normalization';
+import { AnalysisImagePreparationError } from '../../../lib/services/ai/image-preprocessing';
+import { selectAnalysisMedia } from '../../../lib/domain/analysis/media-policy';
 
 // gitleaks:allow -- UUID fixture
 const requestId = '7df77338-2672-4ef2-93fe-13a0683ec9b4';
@@ -323,6 +326,51 @@ describe('analysis V2 AI/scoring stage store', () => {
             expect.objectContaining({
                 p_payload: payload,
             }),
+        );
+    });
+
+    it('keeps image failure phase in diagnostics while saving a valid partial profile batch', async () => {
+        const outcome = v28ProfileOutcome();
+        const diagnostic = vi.fn();
+        const posts = Array.from({ length: 4 }, (_, index) => ({
+            id: `post-${index}`, shortCode: `post_${index}`, caption: '', type: 'image' as const,
+            imageUrl: `https://cdn.example/post-${index}.jpg`, likesCount: 0, commentsCount: 0,
+            timestamp: new Date(Date.UTC(2026, 6, 10 - index)).toISOString(), taggedUsers: [], mentionedUsers: [],
+        }));
+        const profile = { ...outcome.profile!, postsCount: posts.length, latestPosts: posts };
+        outcome.profile = profile;
+        const selected = selectAnalysisMedia({
+            profile: { id: profile.username, imageUrl: profile.profilePicUrl }, posts,
+        }, { carouselDiversity: true });
+        const failedSelectionId = selected.feature.media.at(-1)!.selectionId;
+        const normalized = await normalizeAnalysisV2MediaSelections(selected.feature.media, async item => {
+            if (item.selectionId === failedSelectionId) {
+                throw new AnalysisImagePreparationError('source_rejected', 'permanent', 'direct_download');
+            }
+            return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        }, 'ai-stage-policy-v2.8', diagnostic);
+        const failure = { selectionId: failedSelectionId, reason: 'source_rejected', disposition: 'permanent' };
+        expect(diagnostic).toHaveBeenCalledExactlyOnceWith([{ ...failure, phase: 'direct_download' }]);
+        expect(normalized.coverage).toEqual({ selectedCount: 5, normalizedCount: 4, failures: [failure] });
+        outcome.normalizedSelectionIds = normalized.media.map(item => item.selectionId);
+        outcome.mediaCoverage = normalized.coverage;
+        outcome.mediaSelectionProvenance = {
+            triageSelectedCount: selected.triage.media.length,
+            featureSelectedCount: selected.feature.media.length,
+            selectedKinds: { profile: 1, postRepresentative: 4, carouselContext: 0 },
+        };
+        const payload = { aiStagePolicyVersion: 'ai-stage-policy-v2.8' as const, outcomes: [outcome] };
+        const fake = clientWith({ data: {
+            stageKind: 'profile_ai_batch', batch: 0, revision: 1,
+            resultHash: digest('profile-partial-media'), itemCount: 1, payload,
+        }, error: null });
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        await expect(store.checkpointProfileAiBatch({
+            ...claim('track:profile-ai:batch:0'), batch: 0, ...payload,
+        })).resolves.toMatchObject({ itemCount: 1 });
+        expect(fake.rpc).toHaveBeenCalledWith(
+            ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES.checkpointRpc,
+            expect.objectContaining({ p_payload: payload }),
         );
     });
 

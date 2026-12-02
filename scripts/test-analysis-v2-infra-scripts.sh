@@ -1499,7 +1499,7 @@ case "$command_line" in
       exit 1
     elif [[ "$command_line" == *"format=csv"* ]]; then
       if [[ "$command_line" == *" analysis-preflight "* ]]; then
-        printf '2.0,2,8,1800s,40s,300s,4\n'
+        printf '2.0,2,8,1800s,8s,300s,4\n'
       else
         printf '8.0,8,8,3600s,40s,300s,4\n'
       fi

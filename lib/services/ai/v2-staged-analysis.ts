@@ -97,6 +97,7 @@ const MAX_COMMENT_LENGTH = 300;
 const MIN_ONE_LINE_OVERVIEW_LENGTH = 25;
 const MAX_ONE_LINE_OVERVIEW_LENGTH = 110;
 const MAX_NARRATIVE_EVIDENCE_REFS = 8;
+const MAX_NARRATIVE_COMMENTS = 12;
 const MAX_CAROUSEL_CAPTION_CONTEXT_LENGTH = 2_000;
 /** Do not edit: v2.6/v2.7 fallback output is part of their persisted behavior. */
 const FEATURE_OVERVIEW_FALLBACKS_LEGACY = [
@@ -1015,14 +1016,18 @@ export interface PartnerSafetyInput {
 
 export type PartnerSafetyResult = z.infer<typeof partnerSafetyResultSchema>;
 
-const interactionObservationSchema = z.discriminatedUnion('status', [
-    z.object({
-        status: z.literal('observed'),
-        evidenceRefIds: z.array(evidenceRefIdSchema).min(1).max(8),
-    }).strict(),
-    z.object({ status: z.literal('not_observed'), evidenceRefIds: z.array(evidenceRefIdSchema).length(0) }).strict(),
-    z.object({ status: z.literal('not_collected'), evidenceRefIds: z.array(evidenceRefIdSchema).length(0) }).strict(),
-]);
+function interactionObservation(maxEvidenceRefs: number) {
+    return z.discriminatedUnion('status', [
+        z.object({
+            status: z.literal('observed'),
+            evidenceRefIds: z.array(evidenceRefIdSchema).min(1).max(maxEvidenceRefs),
+        }).strict(),
+        z.object({ status: z.literal('not_observed'), evidenceRefIds: z.array(evidenceRefIdSchema).length(0) }).strict(),
+        z.object({ status: z.literal('not_collected'), evidenceRefIds: z.array(evidenceRefIdSchema).length(0) }).strict(),
+    ]);
+}
+
+const interactionObservationSchema = interactionObservation(MAX_NARRATIVE_EVIDENCE_REFS);
 
 export const sanitizedCommentEvidenceSchema = z.object({
     evidenceRefId: evidenceRefIdSchema,
@@ -1033,7 +1038,7 @@ export const sanitizedCommentEvidenceSchema = z.object({
 const narrativeInteractionsSchema = z.object({
     candidateToTargetLike: interactionObservationSchema,
     targetToCandidateLike: interactionObservationSchema,
-    candidateToTargetComment: interactionObservationSchema,
+    candidateToTargetComment: interactionObservation(MAX_NARRATIVE_COMMENTS),
     // Reverse comments are intentionally outside the retained collection
     // contract. Keep the slot explicit so a model cannot turn its absence into
     // either a positive or a negative claim.
@@ -1042,7 +1047,7 @@ const narrativeInteractionsSchema = z.object({
     targetToCandidateTag: interactionObservationSchema,
     candidateToTargetMention: interactionObservationSchema,
     targetToCandidateMention: interactionObservationSchema,
-    comments: z.array(sanitizedCommentEvidenceSchema).max(12),
+    comments: z.array(sanitizedCommentEvidenceSchema).max(MAX_NARRATIVE_COMMENTS),
     coverage: z.object({
         status: z.enum(['complete', 'partial', 'unknown']),
         evidenceRefId: evidenceRefIdSchema,
@@ -3431,6 +3436,18 @@ function highRiskNarrativeIssueField(path: readonly PropertyKey[]): string {
 }
 
 function highRiskNarrativeIssueSubpredicate(message: string): string {
+    switch (message) {
+        case 'Invalid interaction summary format or subjects.': return 'interaction_summary_format';
+        case 'Unknown interaction summary reference.': return 'interaction_summary_reference';
+        case 'Unsupported relationship, reply or appearance claim.': return 'interaction_summary_unsupported_claim';
+        case 'Use the verified like direction.': return 'interaction_summary_like_wording';
+        case 'Unsupported interaction frequency.': return 'interaction_summary_frequency';
+        case 'Unsupported like frequency or reciprocal direction.': return 'interaction_summary_like_frequency_or_direction';
+        case 'Unobserved interaction in summary.': return 'interaction_summary_unobserved_signal';
+        case 'Missing grounded interaction direction.': return 'interaction_summary_missing_grounded_direction';
+        case 'Unobserved direction in interaction summary.': return 'interaction_summary_unobserved_direction';
+        case 'Comment text belongs in the separate card.': return 'interaction_summary_comment_in_copy';
+    }
     if (message === 'Narrative violates the public two-line contract.') {
         return 'public_two_line_contract';
     }
@@ -3559,13 +3576,13 @@ function containsForbiddenPublicIdentifier(
     allowedSubjects?: { target: string; candidate: string },
 ): boolean {
     let normalized = value.normalize('NFKC').toLowerCase();
+    if (PUBLIC_IDENTIFIER_PATTERN.test(normalized)) return true;
     if (allowedSubjects) {
         normalized = normalized
-            .replaceAll(allowedSubjects.target.normalize('NFKC').toLowerCase(), 'approved-name')
-            .replaceAll(allowedSubjects.candidate.normalize('NFKC').toLowerCase(), 'approved-name');
+            .replaceAll(allowedSubjects.target.normalize('NFKC').toLowerCase(), ' ')
+            .replaceAll(allowedSubjects.candidate.normalize('NFKC').toLowerCase(), ' ');
     }
-    return PUBLIC_IDENTIFIER_PATTERN.test(normalized)
-        || normalized.includes(identifiers.targetUsername)
+    return normalized.includes(identifiers.targetUsername)
         || normalized.includes(identifiers.candidateUsername);
 }
 
@@ -3660,8 +3677,7 @@ function hasUnsupportedFrequency(text: string, input: ParsedHighRiskNarrativeInp
     return new Set(input.interactions.comments.map(comment => comment.targetPostEvidenceRefId)).size < 2;
 }
 
-function groundedClosing(input: ParsedHighRiskNarrativeInput) {
-    const comments = input.interactions.comments;
+function groundedClosing(comments: readonly z.infer<typeof sanitizedCommentEvidenceSchema>[]) {
     const question = comments.find(comment => /[?？]/u.test(comment.text));
     const exclamation = comments.find(comment => comment !== question && /[!！]/u.test(comment.text));
     const first = comments[0];
@@ -3689,7 +3705,7 @@ function editInteractionClosing(
     const profileAside = /피드|프로필/u.test(last)
         && !/댓글|좋아요|태그|멘션|질문|반응|답글|응원|말을 걸|관심|눈에 밟/u.test(last);
     if (!profileAside && !hasUnsupportedFrequency(last, input)) return response;
-    const closing = groundedClosing(input);
+    const closing = groundedClosing(input.interactions.comments);
     if (!closing) return response;
     const detail = response.lines[1];
     const refs = [...new Set([...detail.evidenceRefs, ...closing.refs])];
@@ -4206,7 +4222,7 @@ export function createHighRiskNarrativeResultIdentity(
     );
 }
 
-function repairInteractionSummary(input: ParsedHighRiskNarrativeInput) {
+function repairInteractionSummary(input: ParsedHighRiskNarrativeInput, sanitized: SanitizedNarrativeEvidence) {
     const { candidate, target } = v211NarrativeSubjects(input, true);
     const coverage = input.interactions.coverage.evidenceRefId;
     const actions = interactionGroups(input).filter(([, obs]) => observed(obs));
@@ -4222,21 +4238,20 @@ function repairInteractionSummary(input: ParsedHighRiskNarrativeInput) {
     const forward = fact(candidate, target);
     const reverse = fact(target, candidate);
     const first = forward ?? reverse ?? `${candidate}과 ${target}은 서로 팔로우하고 있어요.`;
-    const comment = input.interactions.comments[0];
     const second = forward && reverse ? reverse
-        : comment ? (input.interactions.comments.some(c => /[?？]/u.test(c.text))
-            ? '댓글로 궁금한 점을 직접 물었어요.' : '게시물을 본 뒤 자기 말로 반응을 남겼어요.')
+        : sanitized.comments.length ? '말을 건 곳은 게시물 아래예요.'
         : actions.length ? '두 사람의 피드에서 직접 드러난 접점이에요.'
         : '두 계정의 접점은 맞팔 목록에서 볼 수 있어요.';
-    const closing = groundedClosing(input);
+    const closing = groundedClosing(sanitized.comments);
     const last = closing?.text ?? (forward && reverse
         ? '게시물을 올리는 쪽이 바뀌어도 반응이 오간다는 점이 눈에 띄어요.'
         : actions.length ? '게시물에 직접 반응을 남긴 쪽이 누구인지 눈에 띄어요.'
         : '이 연결은 양쪽 계정의 팔로우 목록에 나란히 남아 있어요.');
-    const refs = actions.map(([, obs]) => obs.evidenceRefIds[0]);
+    const firstRefs = reference(forward ? candidate : target).map(([, obs]) => obs.evidenceRefIds[0]);
+    const secondRefs = forward && reverse ? reference(target).map(([, obs]) => obs.evidenceRefIds[0]) : [];
     return { lines: [
-        { text: first, evidenceRefs: refs.length ? refs : [coverage] },
-        { text: second + ' ' + last, evidenceRefs: [...new Set([...refs, ...(closing?.refs ?? []), coverage])].slice(0, MAX_NARRATIVE_EVIDENCE_REFS) },
+        { text: first, evidenceRefs: firstRefs.length ? firstRefs : [coverage] },
+        { text: second + ' ' + last, evidenceRefs: [...new Set([...secondRefs, ...(closing?.refs ?? []), coverage])] },
     ] };
 }
 
@@ -4249,15 +4264,17 @@ function repairEligibleV211Narrative(
     interactionSummary = false,
 ) {
     if (!(error instanceof GeminiResponseValidationError)) return undefined;
+    if (interactionSummary) {
+        // The replacement uses verified inputs only. A malformed response need
+        // not supply text, and the replacement still passes the full schema.
+        if (error.diagnostics.category !== 'schema_validation') return undefined;
+        return parseRepairedHighRiskNarrative(responseSchema, repairInteractionSummary(input, sanitized));
+    }
     const repair = error.repairContext;
     const candidate = repair?.candidate;
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
         || !Array.isArray((candidate as { lines?: unknown }).lines)) return undefined;
     const lines = (candidate as { lines: Array<{ text?: unknown }> }).lines;
-    if (interactionSummary) {
-        if (lines.length !== 2 || !lines.every(line => typeof line?.text === 'string')) return undefined;
-        return parseRepairedHighRiskNarrative(responseSchema, repairInteractionSummary(input));
-    }
     const contractIssue = lines.length === 2
         && lines.every(line => typeof line?.text === 'string')
         && repair?.issues.some(issue => (

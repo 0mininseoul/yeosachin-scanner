@@ -122,7 +122,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             { label: 'API', value: 'POST /api/analysis/preflight' },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
-        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 수집 대기는 재시도하며, 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
+        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
         code: ['app/api/analysis/preflight/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {
@@ -142,7 +142,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     blite: {
         col: 3, row: 0, kind: 'ai', title: 'B-lite 티저', subtitle: '결제 전 미리보기 · 설정', optional: true,
         does: [
-            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다.',
+            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다. 작업은 현재 예약과 일치하면 큐에서 도착한 즉시 시작할 수 있습니다.',
             '그래프 시연이 끝날 때 결과를 즉시 확인하고, 미리보기가 생성 중이면 12초 동안 서버가 안내한 짧은 간격으로 다시 확인합니다.',
             '실제 분석은 하지 않고, 후보 수는 팔로워·팔로잉 수로 계산한 범위로만 보여줍니다.',
         ],
@@ -337,7 +337,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
     },
     narrative: {
         col: 2, row: 7, kind: 'ai', title: '고위험 총평', subtitle: 'narrative',
-        does: ['대표 고위험 후보의 댓글·좋아요 등 확인된 반응을 바탕으로 총평을 씁니다.', '개인정보가 드러나는 문장은 걸러냅니다.', '원장에 확정된 응답 거절을 다시 읽으면 새 모델 호출 없이 작업을 종료합니다.'],
+        does: ['대표 고위험 후보의 댓글·좋아요 등 확인된 반응을 바탕으로 총평을 씁니다.', '개인정보가 드러나는 문장은 걸러냅니다.', '형식 검증에서 거절된 총평은 확인된 반응만으로 다시 쓰고 동일한 검증을 거칩니다.', '원장에 확정된 응답 거절을 다시 읽으면 새 모델 호출 없이 작업을 종료합니다.'],
         services: 'Gemini',
         numbers: [{ label: '총평 대상', value: `최대 ${people(ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT)}` }],
         failure: '형식이 틀리면 고쳐 쓰기를 시도합니다.',
@@ -382,8 +382,9 @@ const RESULT: Record<string, NodeSpec> = {
         col: 3, row: 0, kind: 'infra', title: '감사 · 원가 기록', subtitle: '주문 감사 메뉴 근거',
         does: [
             '주문별 감사 번들과 원가 스냅샷을 남깁니다.',
-            '분석이 실패하면 새 Vertex 호출을 차단하고, 대기열에서 감사 번들을 저장한 뒤 작업 데이터를 정리합니다.',
-            '복구를 위해 보존이 승인된 쿠폰 시험 주문은 실패 체크포인트 정리를 최대 12시간 유예합니다.',
+            '분석이 실패하면 새 AI 호출을 차단하고 감사 번들을 저장합니다.',
+            '결제가 확인된 정밀 분석 대상은 이미 저장된 수집본과 판독 체크포인트를 실패 시점부터 7일간 보존합니다.',
+            '복구 시 저장된 비공개 판독 이미지 중 검증 가능한 자료를 재사용할 수 있습니다. 시험 주문에는 별도 보존 기한이 적용됩니다.',
             '운영 콘솔 주문 감사 메뉴가 이 기록을 읽습니다.',
         ],
         services: '없음',
