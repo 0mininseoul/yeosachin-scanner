@@ -957,7 +957,12 @@ export async function runApifyRelationshipActor(
         const unique = new Map<string, InstagramFollower>();
         for (const user of mapped) {
             const key = user.username.toLowerCase();
-            if (!unique.has(key)) unique.set(key, user);
+            const existing = unique.get(key);
+            if (!existing) unique.set(key, user);
+            else if (user.providerUserId && existing.providerUserId === user.providerUserId
+                && user.isPrivate && !existing.isPrivate) {
+                unique.set(key, { ...existing, isPrivate: true });
+            }
         }
         const uniqueRatio = mapped.length > 0 ? unique.size / mapped.length : 1;
         if (uniqueRatio < definition.minimumUniqueRatio) {

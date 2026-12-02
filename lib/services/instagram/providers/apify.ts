@@ -18,6 +18,7 @@ import {
 } from './profile-attempt';
 import { INSTAGRAM_USERNAME_PATTERN, mergeInstagramMentions } from '../username';
 import { normalizeInstagramTimestamp } from '../timestamp';
+import { assertConsistentFollowerIdentities } from '../follower-supplement';
 import {
     APIFY_PROVIDER_QUOTA_ERROR_CODE,
     APIFY_PROVIDER_START_REJECTED_ERROR_CODE,
@@ -47,6 +48,10 @@ const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
 export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
 export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
 const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
+export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-scraper';
+const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';
+export const APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD = 0.0013;
+export const APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD = 0.003;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const RESUMABLE_APIFY_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING']);
 export const APIFY_PROFILE_DATASET_HEADROOM_MS = 20_000;
@@ -849,7 +854,8 @@ export function parseApifyRelationshipDataset(
     items: Array<Record<string, unknown>>,
     username: string,
     kind: ApifyRelationshipKind,
-    actorLimit: number
+    actorLimit: number,
+    includeUserIds = false
 ) {
     const expectedTypes = kind === 'followers'
         ? new Set(['followers'])
@@ -858,7 +864,7 @@ export function parseApifyRelationshipDataset(
         throw new Error('SCRAPING_SCHEMA_ERROR: Apify relationship dataset이 resultsLimit를 초과했습니다.');
     }
 
-    return items.map((item, index) => {
+    const rows = items.map((item, index) => {
         const parsed = relationshipItemSchema.safeParse(item);
         if (!parsed.success) {
             throw new Error(
@@ -873,12 +879,15 @@ export function parseApifyRelationshipDataset(
         }
         return {
             username: parsed.data.username,
+            ...(includeUserIds ? { providerUserId: String(parsed.data.id) } : {}),
             fullName: parsed.data.full_name || undefined,
             profilePicUrl: parsed.data.profile_pic_url,
             isPrivate: parsed.data.is_private,
             isVerified: parsed.data.is_verified,
         };
     });
+    if (includeUserIds) assertConsistentFollowerIdentities(rows);
+    return rows;
 }
 
 const officialFollowingRowSchema = z.object({
@@ -922,7 +931,8 @@ export function parseApifyOfficialRelationshipDataset(
 }
 
 function relationshipDefinition(
-    env: Record<string, string | undefined>
+    env: Record<string, string | undefined>,
+    includeUserIds: boolean
 ): ApifyRelationshipActorDefinition {
     return {
         logicalProvider: 'apify',
@@ -976,7 +986,96 @@ function relationshipDefinition(
             resultsLimit,
             dataToScrape: kind === 'followers' ? 'Followers' : 'Followings',
         }),
-        parseDataset: parseApifyRelationshipDataset,
+        parseDataset: (items, username, kind, limit) =>
+            parseApifyRelationshipDataset(items, username, kind, limit, includeUserIds),
+    };
+}
+
+const followerSupplementRowSchema = z.object({
+    sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    listType: z.literal('followers'),
+    username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    id: decimalIdSchema,
+    fullName: z.string().nullish(),
+    profilePicUrl: z.string().nullish(),
+    isPrivate: z.boolean(),
+    isVerified: z.boolean(),
+});
+
+const followerSupplementSummarySchema = z.object({
+    sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    listType: z.literal('followers'),
+    counter: z.number().int(),
+    asked: z.number().int(),
+    delivered: z.number().int().nonnegative(),
+    filteredOut: z.literal(0),
+    isPrivate: z.literal(false),
+});
+
+export function parseApifyFollowerSupplementDataset(
+    items: Array<Record<string, unknown>>,
+    username: string,
+    kind: ApifyRelationshipKind,
+    actorLimit: number
+) {
+    if (kind !== 'followers') throw new Error('SCRAPING_SCHEMA_ERROR: follower supplement received a following request.');
+    const rows = [];
+    let delivered: number | undefined;
+    for (const item of items) {
+        if (item.rowType === 'summary') {
+            const summary = followerSupplementSummarySchema.safeParse(item);
+            if (delivered !== undefined || !summary.success
+                || summary.data.sourceUsername.toLowerCase() !== username.toLowerCase()
+                || summary.data.counter !== actorLimit || summary.data.asked !== actorLimit) {
+                throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement summary differs from the frozen count.');
+            }
+            delivered = summary.data.delivered;
+            continue;
+        }
+        const parsed = followerSupplementRowSchema.safeParse(item);
+        if (!parsed.success || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()) {
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid follower supplement row.');
+        }
+        rows.push({
+            username: parsed.data.username,
+            providerUserId: String(parsed.data.id),
+            fullName: parsed.data.fullName ?? undefined,
+            profilePicUrl: parsed.data.profilePicUrl?.trim() || undefined,
+            isPrivate: parsed.data.isPrivate,
+            isVerified: parsed.data.isVerified,
+        });
+    }
+    if (rows.length > actorLimit || delivered !== rows.length) {
+        throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement rows differ from its summary.');
+    }
+    assertConsistentFollowerIdentities(rows);
+    return rows;
+}
+
+function followerSupplementDefinition(
+    primary: ApifyRelationshipActorDefinition
+): ApifyRelationshipActorDefinition {
+    return {
+        ...primary,
+        actorId: APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+        actorBuild: APIFY_FOLLOWER_SUPPLEMENT_BUILD,
+        minimumLimit: 1,
+        maximumMetadataItems: 1,
+        estimatedCostPerResultUsd: APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD,
+        maximumEstimatedCostUsd: 1.6,
+        buildInput: (username, _kind, resultsLimit) => ({
+            usernames: [username],
+            listType: 'followers',
+            maxPerProfile: resultsLimit,
+            includeProfiles: false,
+            includeEngagement: false,
+            includeContacts: false,
+            includeAbout: false,
+            skipPrivate: false,
+            onlyVerified: false,
+            accountType: 'any',
+        }),
+        parseDataset: parseApifyFollowerSupplementDataset,
     };
 }
 
@@ -1455,11 +1554,17 @@ export function makeApifyProvider(
         kind: ApifyRelationshipKind,
         context?: ProviderCallContext
     ) {
-        const primary = relationshipDefinition(env);
-        const officialRelationship = context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
+        const primary = relationshipDefinition(env, context?.includeRelationshipUserIds === true);
+        let definition = primary;
+        if (context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
+            definition = officialRelationshipDefinition(primary);
+        } else if (context?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+            if (kind !== 'followers') throw new Error('SCRAPING_CONFIG_ERROR: follower supplement is limited to followers.');
+            definition = followerSupplementDefinition(primary);
+        }
         return runApifyRelationshipActor(
             client(context?.credentialSlot),
-            officialRelationship ? officialRelationshipDefinition(primary) : primary,
+            definition,
             username,
             kind,
             limit,

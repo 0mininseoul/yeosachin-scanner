@@ -29,8 +29,27 @@ import {
     apifyProvider,
     getApifyProfile,
     makeApifyProvider,
+    parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('binds partial supplemental rows to their target count and verified summary', () => {
+    const account = {
+        sourceUsername: 'target', listType: 'followers', id: '12',
+        username: 'candidate', isPrivate: false, isVerified: false, fullName: null,
+    };
+    const summary = {
+        rowType: 'summary', sourceUsername: 'target', listType: 'followers',
+        counter: 100, asked: 100, delivered: 1, filteredOut: 0, isPrivate: false,
+    };
+    expect(parseApifyFollowerSupplementDataset([account, summary], 'target', 'followers', 100))
+        .toEqual([expect.objectContaining({ username: 'candidate', providerUserId: '12' })]);
+    expect(() => parseApifyFollowerSupplementDataset(
+        [account, { ...summary, counter: 99 }], 'target', 'followers', 100
+    )).toThrow('SCRAPING_INCOMPLETE_ERROR');
+    expect(() => parseApifyFollowerSupplementDataset([account], 'target', 'followers', 100))
+        .toThrow('SCRAPING_INCOMPLETE_ERROR');
+});
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {
     selectAnalysisV2ApifyCredentialSlot,
