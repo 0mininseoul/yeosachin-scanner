@@ -83,14 +83,15 @@ export function ResultActions({
   kakaoBusy,
   kakaoAvailable,
   shareUrl,
+  instagramShareText,
   onPrepare,
   onShare,
 }: {
   onKakaoShare: () => void;
   kakaoBusy: boolean;
   kakaoAvailable: boolean;
-  /** This result's share link; null while it is still being minted. */
-  shareUrl: string | null;
+  shareUrl: string;
+  instagramShareText: string;
   /** Fired on intent, so the slow work is done before the tap. */
   onPrepare?: () => void;
   /** Fired only after a clipboard-backed share action has confirmed success. */
@@ -143,21 +144,14 @@ export function ResultActions({
     };
   }, [notice]);
 
-  const linkToShare = shareUrl;
-
   const copy = async () => {
-    if (!linkToShare) {
-      setOpen(false);
-      setNotice({ text: '결과 공유 링크를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.' });
-      return;
-    }
     let ok = false;
     if (navigator.clipboard?.writeText) {
       // A rejection here is the real answer; copyTextSync would only paper over
       // it with a success it cannot deliver.
-      ok = await navigator.clipboard.writeText(linkToShare).then(() => true, () => false);
+      ok = await navigator.clipboard.writeText(shareUrl).then(() => true, () => false);
     } else {
-      ok = copyTextSync(linkToShare);
+      ok = copyTextSync(shareUrl);
     }
     if (!ok) {
       setOpen(false);
@@ -182,14 +176,9 @@ export function ResultActions({
      the browser; there is no reliable signal that a scheme hand-off succeeded,
      so the platform decides instead of a guess. */
   const shareToInstagramDm = () => {
-    if (!linkToShare) {
-      setOpen(false);
-      setNotice({ text: '결과 공유 링크를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.' });
-      return;
-    }
     /* The clipboard write must not be awaited — it is *started* inside the
        gesture and left to settle on its own, so nothing delays what follows. */
-    const write = navigator.clipboard?.writeText(linkToShare);
+    const write = navigator.clipboard?.writeText(instagramShareText);
     setOpen(false);
     const failed = () => setNotice({ text: '링크를 복사하지 못했어요. 결과 페이지에서 다시 시도해 주세요.' });
     let copied = false;
@@ -203,7 +192,7 @@ export function ResultActions({
     };
     if (write) {
       write.then(markCopied, failed);
-    } else if (!copyTextSync(linkToShare)) {
+    } else if (!copyTextSync(instagramShareText)) {
       failed();
     } else {
       markCopied();
@@ -218,11 +207,11 @@ export function ResultActions({
       }
       if (opened) {
         destinationReady = true;
-        setNotice({ text: '링크를 복사했어요. DM 입력창에 붙여넣어 주세요.' });
+        setNotice({ text: '공유 문구와 링크를 복사했어요. DM 입력창에 붙여넣어 주세요.' });
         reportIfReady();
       } else {
         setNotice({
-          text: '링크를 복사했어요. 인스타그램을 열어 DM 입력창에 붙여넣어 주세요.',
+          text: '공유 문구와 링크를 복사했어요. 인스타그램을 열어 DM 입력창에 붙여넣어 주세요.',
           action: {
             label: '인스타그램 열기',
             run: () => {
@@ -250,7 +239,7 @@ export function ResultActions({
        the button keeps the navigation inside a real gesture, and the notice
        gets read on the way past instead of being raced. */
     setNotice({
-      text: '링크를 복사했어요. DM 입력창에 붙여넣어 주세요.',
+      text: '공유 문구와 링크를 복사했어요. DM 입력창에 붙여넣어 주세요.',
       action: {
         label: '인스타그램 열기',
         run: () => { window.location.href = INSTAGRAM_DM_APP_URL; },
@@ -299,8 +288,6 @@ export function ResultActions({
       <button
         ref={triggerRef}
         type="button"
-        // On press rather than on click: the token round trip is the slowest
-        // link in the chain, and this buys it the whole press-to-release span.
         onPointerDown={() => { if (!open) onPrepare?.(); }}
         onClick={() => {
           setOpen(value => {
@@ -310,7 +297,7 @@ export function ResultActions({
         }}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="판독 결과 공유하기"
+        aria-label="서비스 공유하기"
         className={`-mr-1.5 inline-flex h-8 w-8 items-center justify-center text-fg-dim transition-colors hover:text-fg ${
           open ? 'text-fg' : ''
         }`}
@@ -339,10 +326,7 @@ export function ResultActions({
               setOpen(false);
               onKakaoShare();
             }}
-            /* Kakao opens its sheet from inside the tap, so the link has to
-               exist before the finger lands. Staying disabled for the extra
-               moment is what keeps this off the OS share sheet. */
-            disabled={kakaoBusy || (kakaoAvailable && !shareUrl)}
+            disabled={kakaoBusy}
             className={itemCls}
           >
             {kakaoAvailable ? (
