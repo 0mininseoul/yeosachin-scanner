@@ -34,7 +34,7 @@ const expiryScanMigration = readFileSync(new URL(
     import.meta.url,
 ), 'utf8');
 const statusDeadlineMigration = readFileSync(new URL(
-    '../../../supabase/migrations/20261202182400_end_expired_precheckout_blite_status_wait.sql',
+    '../../../supabase/migrations/20261203032400_end_expired_precheckout_blite_status_wait.sql',
     import.meta.url,
 ), 'utf8');
 
