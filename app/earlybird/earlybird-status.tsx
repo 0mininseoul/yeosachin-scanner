@@ -253,7 +253,7 @@ export function EarlybirdStatus({
     };
 
     if (currentOrder.analysisFailure) {
-        return <PaidAnalysisFailure outcome={currentOrder.analysisFailure} className="mt-8" />;
+        return <PaidAnalysisFailure className="mt-8" />;
     }
 
     if (currentOrder.requiresSupport) {
