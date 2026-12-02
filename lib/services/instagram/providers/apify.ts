@@ -44,9 +44,9 @@ const APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS = 75;
 export const APIFY_RELATIONSHIP_ACTOR_ID =
     'scraping_solutions/instagram-scraper-followers-following-no-cookies';
 const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
-export const APIFY_OFFICIAL_FOLLOWING_ACTOR_ID = 'apify/instagram-followers-following-scraper';
-export const APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD = 0.002;
-const APIFY_OFFICIAL_FOLLOWING_BUILD = '0.0.227';
+export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
+export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
+const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const RESUMABLE_APIFY_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING']);
 export const APIFY_PROFILE_DATASET_HEADROOM_MS = 20_000;
@@ -891,14 +891,14 @@ const officialFollowingRowSchema = z.object({
     isVerified: z.boolean(),
 });
 
-export function parseApifyOfficialFollowingDataset(
+export function parseApifyOfficialRelationshipDataset(
     items: Array<Record<string, unknown>>,
     username: string,
     kind: ApifyRelationshipKind,
     actorLimit: number
 ) {
-    if (kind !== 'following' || items.length > actorLimit) {
-        throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify following dataset scope.');
+    if (items.length > actorLimit) {
+        throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify relationship dataset scope.');
     }
     if (items.length === 1 && items[0]?.error === 'no_items') return [];
 
@@ -907,9 +907,9 @@ export function parseApifyOfficialFollowingDataset(
         if (
             !parsed.success
             || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()
-            || parsed.data.type.toLowerCase() !== 'following'
+            || parsed.data.type.toLowerCase() !== (kind === 'followers' ? 'follower' : 'following')
         ) {
-            throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify following row.');
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify relationship row.');
         }
         return {
             username: parsed.data.username,
@@ -980,23 +980,23 @@ function relationshipDefinition(
     };
 }
 
-function officialFollowingDefinition(
+function officialRelationshipDefinition(
     primary: ApifyRelationshipActorDefinition
 ): ApifyRelationshipActorDefinition {
     return {
         ...primary,
-        actorId: APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
-        actorBuild: APIFY_OFFICIAL_FOLLOWING_BUILD,
+        actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+        actorBuild: APIFY_OFFICIAL_RELATIONSHIP_BUILD,
         minimumLimit: 1,
         maximumLimit: Math.min(primary.maximumLimit, 1_200),
         maximumEstimatedCostUsd: 2.4,
-        estimatedCostPerResultUsd: APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
-        buildInput: (username, _kind, resultsLimit) => ({
+        estimatedCostPerResultUsd: APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+        buildInput: (username, kind, resultsLimit) => ({
             usernames: [username],
             resultsLimit,
-            dataToScrape: 'following',
+            dataToScrape: kind,
         }),
-        parseDataset: parseApifyOfficialFollowingDataset,
+        parseDataset: parseApifyOfficialRelationshipDataset,
     };
 }
 
@@ -1456,13 +1456,10 @@ export function makeApifyProvider(
         context?: ProviderCallContext
     ) {
         const primary = relationshipDefinition(env);
-        const officialFollowing = context?.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID;
-        if (officialFollowing && kind !== 'following') {
-            throw new Error('SCRAPING_CONFIG_ERROR: official Apify fallback only supports following.');
-        }
+        const officialRelationship = context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
         return runApifyRelationshipActor(
             client(context?.credentialSlot),
-            officialFollowing ? officialFollowingDefinition(primary) : primary,
+            officialRelationship ? officialRelationshipDefinition(primary) : primary,
             username,
             kind,
             limit,

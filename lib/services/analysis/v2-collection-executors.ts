@@ -37,11 +37,12 @@ import {
     parseSelfHostedAuthRelationshipItems,
 } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
-    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
-    APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
+import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
 import {
     getFollowers,
     getFollowing,
@@ -714,8 +715,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         apifyCanonicalInput
                     );
                     if (
-                        side !== 'following'
-                        || request.accessMode !== 'production'
+                        request.accessMode !== 'production'
                         || request.providerExecutionPolicy !== null
                     ) {
                         return executeApify(replacementInput);
@@ -734,13 +734,19 @@ export function createAnalysisV2RelationshipsExecutor(
                             existingReplacement.maxChargeUsd
                         );
                     }
+                    if (side === 'followers' && (
+                        !(error instanceof RelationshipCoverageIncompleteError)
+                        || request.paidCouponProfileReplay || request.paidCouponScoreRecovery
+                    )) {
+                        return executeApify(replacementInput);
+                    }
                     return executeApify(
                         replacementInput,
-                        APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+                        APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
                         checkedMaximumCharge(
-                            declaredCount * APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+                            declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
                             2.4,
-                            'official Apify following fallback'
+                            'official Apify relationship fallback'
                         )
                     );
                 }

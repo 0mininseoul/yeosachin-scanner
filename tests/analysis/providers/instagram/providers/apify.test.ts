@@ -21,7 +21,7 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
 }));
 
 import {
-    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_PROFILE_ACTOR_ID,
     APIFY_PROFILE_NO_ITEMS_ERROR,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
@@ -1446,7 +1446,7 @@ describe('apifyProvider', () => {
         expect(waitForFinish).toHaveBeenCalledWith({ waitSecs: 240 });
     });
 
-    it('starts the official Actor with following-only input and maps its attributed rows', async () => {
+    it('starts the official Actor with side-specific input and maps its attributed rows', async () => {
         const row = {
             sourceUsername: 'target',
             type: 'following',
@@ -1459,7 +1459,7 @@ describe('apifyProvider', () => {
         const { client, call } = mockClient([row]);
         const provider = makeApifyProvider({ client, env: {} });
         const checkpoint = {
-            actorId: APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+            actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
             maxChargeUsd: 0.002,
             recordUsage: vi.fn(),
         };
@@ -1470,14 +1470,25 @@ describe('apifyProvider', () => {
             isPrivate: true,
             isVerified: false,
         }]);
-        expect(client.actor).toHaveBeenCalledWith(APIFY_OFFICIAL_FOLLOWING_ACTOR_ID);
+        expect(client.actor).toHaveBeenCalledWith(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID);
         expect(call).toHaveBeenCalledWith(
             { usernames: ['target'], resultsLimit: 1, dataToScrape: 'following' },
             expect.objectContaining({ build: '0.0.227', maxItems: 1, maxTotalChargeUsd: 0.002 })
         );
-        await expect(provider.getFollowers!('target', 1, checkpoint))
-            .rejects.toThrow('SCRAPING_CONFIG_ERROR');
         expect(call).toHaveBeenCalledOnce();
+
+        const follower = mockClient([{ ...row, type: 'FOLLOWER' }]);
+        const followerProvider = makeApifyProvider({ client: follower.client, env: {} });
+        await expect(followerProvider.getFollowers!('target', 1, checkpoint)).resolves.toEqual([{
+            username: 'alice',
+            profilePicUrl: row.profilePicUrl,
+            isPrivate: true,
+            isVerified: false,
+        }]);
+        expect(follower.call).toHaveBeenCalledExactlyOnceWith(
+            { usernames: ['target'], resultsLimit: 1, dataToScrape: 'followers' },
+            expect.objectContaining({ build: '0.0.227', maxItems: 1, maxTotalChargeUsd: 0.002 }),
+        );
 
         const missingPhoto = makeApifyProvider({
             client: mockClient([{ ...row, profilePicUrl: '  ' }]).client,

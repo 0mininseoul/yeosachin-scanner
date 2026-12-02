@@ -2,13 +2,13 @@ import { ApifyClient } from 'apify-client';
 import { z } from 'zod';
 import {
     APIFY_PROFILE_ACTOR_ID,
-    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
     apifyProfileOmittedAccountError,
     attributedApifyProfileUsername,
     attributedProfileActorErrorUsername,
     parseApifyProfileDataset,
-    parseApifyOfficialFollowingDataset,
+    parseApifyOfficialRelationshipDataset,
     parseApifyRelationshipDataset,
 } from '@/lib/services/instagram/providers/apify';
 import { APIFY_COMMENTS_ACTOR_ID, APIFY_LIKERS_ACTOR_ID, parseApifyCommentDataset, parseApifyLikerDataset } from '@/lib/services/instagram/providers/apify-interactions';
@@ -82,8 +82,7 @@ function assertActorForOperation(run: Run): void {
                     : [];
     if (
         isRelationship
-        && operationKind(run) === 'relationship-following'
-        && run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+        && run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
     ) return;
     if (!allowed.includes(run.actorId)) throw new Error('ANALYSIS_V2_REPLAY_PROVIDER_IDENTITY_MISMATCH');
 }
@@ -333,21 +332,19 @@ export async function loadReplaySourceFromExistingRuns(input: {
     if (!targetProfile) throw new Error('ANALYSIS_V2_REPLAY_TARGET_PROFILE_MISSING');
 
     const relationship: AnalysisV2ReplayBundle['evidence']['relationship'] = [];
-    const usesOfficialFollowing = [...datasets.keys()].some(run => (
-        operationKind(run) === 'relationship-following'
-        && run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
-    ));
+    const officialSides = new Set([...datasets.keys()]
+        .filter(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)
+        .map(operationKind));
     for (const [run, items] of datasets) {
         const kind = operationKind(run);
         if (kind !== 'relationship-followers' && kind !== 'relationship-following') continue;
         if (
-            kind === 'relationship-following'
-            && usesOfficialFollowing
-            && run.actorId !== APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+            officialSides.has(kind)
+            && run.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
         ) continue;
         const side = kind === 'relationship-followers' ? 'followers' as const : 'following' as const;
-        const parseRelationship = run.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
-            ? parseApifyOfficialFollowingDataset
+        const parseRelationship = run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+            ? parseApifyOfficialRelationshipDataset
             : parseApifyRelationshipDataset;
         const parsed = parseRelationship(
             items.map(item => record.parse(item)), targetUsername, side, 1_200
