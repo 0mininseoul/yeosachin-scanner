@@ -282,7 +282,7 @@ export interface VertexAiBudgetSnapshot {
 }
 
 export class VertexAiBudgetCapacityPendingError extends Error {
-    constructor() {
+    constructor(public readonly retryDelaySeconds = 5) {
         super('VERTEX_AI_BUDGET_CAPACITY_PENDING');
     }
 }

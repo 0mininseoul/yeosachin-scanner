@@ -128,6 +128,33 @@ describe('Supabase Vertex AI budget store adapter', () => {
         },
     );
 
+    it.each(['paid', 'temporary-hold', 'preflight', 'dev'] as const)(
+        'waits for a confirmed daily reset only on the production paid worker (%s)', async worker => {
+            vi.stubEnv('NODE_ENV', 'production');
+            vi.stubEnv('K_SERVICE', worker === 'preflight' ? 'analysis-preflight-worker' : 'analysis-paid-worker');
+            vi.stubEnv('ANALYSIS_WORKLOAD_ROLE', worker === 'preflight' ? 'preflight' : 'paid');
+            vi.stubEnv('DEV_LIVE_WORKLOAD', worker === 'dev' ? 'true' : undefined);
+            vi.stubEnv('CLOUD_RUN_JOB', undefined);
+            const rpc = vi.fn().mockResolvedValue({
+                data: null,
+                error: { code: 'P0001', message: 'VERTEX_AI_BUDGET_EXCEEDED:day:2026-12-02',
+                    hint: worker === 'temporary-hold' ? 'VERTEX_AI_BUDGET_CAPACITY_PENDING' : null },
+            });
+            try {
+                const reservation = createSupabaseVertexAiBudgetStore({ rpc }).reserve(input);
+                if (worker === 'paid' || worker === 'temporary-hold') {
+                    await expect(reservation).rejects.toBeInstanceOf(VertexAiBudgetCapacityPendingError);
+                    await expect(reservation).rejects.toMatchObject({ retryDelaySeconds: worker === 'paid' ? 300 : 5 });
+                } else {
+                    await expect(reservation).rejects.toBeInstanceOf(VertexAiBudgetExceededError);
+                }
+                expect(rpc).toHaveBeenCalledTimes(1);
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        },
+    );
+
     it.each([
         ['approved', true], ['outside-worker', false], ['different-run', false], ['unapproved', false],
         ['verification-error', false], ['ordinary-denial', false], ['wrong-code', false],
