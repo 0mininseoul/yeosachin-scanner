@@ -30,11 +30,11 @@ export async function GET(request: Request) {
             row.orderStatus === 'analysis_in_progress' && row.requestId
             && row.paidAmountKrw !== null && row.paidAmountKrw > 0 ? [row.orderId] : []
         ));
-        const failures = await loadEarlybirdFinalAnalysisFailures(activePaidOrders, null);
+        const precisionReviewOrders = await loadEarlybirdFinalAnalysisFailures(activePaidOrders, null);
         return privateJson({
             ...page,
             rows: page.rows.map(row => (
-                failures.get(row.orderId) === 'refund_required' ? { ...row, refundAttention: true } : row
+                precisionReviewOrders.has(row.orderId) ? { ...row, precisionReviewRequired: true } : row
             )),
         });
     } catch (error) {

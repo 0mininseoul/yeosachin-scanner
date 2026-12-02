@@ -20,6 +20,7 @@ import { GET as getOverview } from '../../../../../../app/api/admin/overview/rou
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
+import { adminOrderStatus, adminOrdersSchema } from '@/app/admin/console/console-data';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
@@ -45,6 +46,14 @@ const leadRow = {
     cursorCreatedAt: '2026-11-19T05:05:00.000+00:00',
     cursorId: '723e4567-e89b-42d3-a456-426614174004',
 };
+
+const orderRow = (id: string) => ({
+    orderId: id, requestId: null, orderStatus: 'completed', preflightId: null, preflightScreenArchived: false, planId: 'basic', targetInstagramId: 't.one',
+    excludedInstagramId: null, paidAt: '2026-08-30T10:00:00+00:00', paidAmountKrw: 14900, userName: '이현준',
+    gender: 'male', birthyear: '1994', attributionLabel: null, deviceLabel: null, bundle: null,
+    costSnapshot: { knownUsd: 0.8, conservativeUsd: 1, complete: false, usageUnknown: false },
+    cursorPaidAt: '2026-08-30T10:00:00+00:00', cursorId: id,
+});
 
 describe('operator console routes', () => {
     beforeEach(() => {
@@ -150,14 +159,7 @@ describe('operator console routes', () => {
     });
 
     it('lists paid orders with a cursor and normalized gender', async () => {
-        const order = (id: string) => ({
-            orderId: id, requestId: null, orderStatus: 'completed', preflightId: null, preflightScreenArchived: false, planId: 'basic', targetInstagramId: 't.one',
-            excludedInstagramId: null, paidAt: '2026-08-30T10:00:00+00:00', paidAmountKrw: 14900, userName: '이현준',
-            gender: 'male', birthyear: '1994', attributionLabel: null, deviceLabel: null, bundle: null,
-            costSnapshot: { knownUsd: 0.8, conservativeUsd: 1, complete: false, usageUnknown: false },
-            cursorPaidAt: '2026-08-30T10:00:00+00:00', cursorId: id,
-        });
-        mocks.rpc.mockResolvedValue({ data: { rows: [order('30000000-0000-4000-8000-000000000001'), order('30000000-0000-4000-8000-000000000002')] }, error: null });
+        mocks.rpc.mockResolvedValue({ data: { rows: [orderRow('30000000-0000-4000-8000-000000000001'), orderRow('30000000-0000-4000-8000-000000000002')] }, error: null });
         const response = await getOrders(new Request('https://example.test/api/admin/orders?pageSize=1'));
         expect(response.status).toBe(200);
         const body = await response.json();
@@ -168,6 +170,33 @@ describe('operator console routes', () => {
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders', { p_cursor_paid_at: null, p_cursor_id: null, p_page_size: 2 });
         expect((await getOrders(new Request('https://example.test/api/admin/orders?cursor=bogus'))).status).toBe(400);
         expect((await getOrders(new Request('https://example.test/api/admin/orders?status=paid'))).status).toBe(400);
+    });
+
+    it('shows precise analysis follow-up for the eligible order without changing its order status', async () => {
+        const reviewOrder = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            requestId,
+            orderStatus: 'analysis_in_progress',
+        };
+        const ongoingOrder = {
+            ...reviewOrder,
+            orderId: '30000000-0000-4000-8000-000000000002',
+            cursorId: '30000000-0000-4000-8000-000000000002',
+        };
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders'
+            ? { data: { rows: [reviewOrder, ongoingOrder] }, error: null }
+            : { data: [{ order_id: reviewOrder.orderId, outcome: 'refund_required' }], error: null });
+
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        expect(response.status).toBe(200);
+        const [review, ongoing] = adminOrdersSchema.parse(await response.json()).rows;
+        expect(review.orderStatus).toBe('analysis_in_progress');
+        expect(adminOrderStatus(review)).toMatchObject({
+            tone: 'warn',
+            label: '정밀 분석 필요',
+            reason: expect.stringContaining('1영업일 이내에'),
+        });
+        expect(ongoing.precisionReviewRequired).toBeUndefined();
     });
 
     it('returns every user column without the internal cursor field', async () => {
