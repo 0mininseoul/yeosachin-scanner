@@ -317,7 +317,6 @@ export function EarlybirdStatus({
                     </h1>
                     <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
                         지금 많은 분들이 분석을 진행하고 계셔서 조금 대기가 필요해요.
-                        화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.
                     </p>
                     {position !== undefined && estimatedWaitMinutes !== undefined && (
                         <div className="mt-5 space-y-1.5 border-t border-line pt-4">
@@ -331,11 +330,17 @@ export function EarlybirdStatus({
                             </p>
                         </div>
                     )}
-                    {currentOrder.resultEmailNotificationAvailable === true && (
-                        <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
-                            분석이 끝나면 이메일로 알려드릴게요.
+                    <section aria-label="자동 분석 안내" className="mt-5 border-l-2 border-blood/70 bg-blood/5 p-4 text-left">
+                        <h2 className="text-[15px] font-extrabold tracking-tight text-fg">
+                            화면을 나가도 괜찮아요
+                        </h2>
+                        <p className="mt-1 text-[13px] leading-relaxed text-fg-dim">
+                            내 차례가 되면 자동으로 분석을 시작해요.
+                            {currentOrder.resultEmailNotificationAvailable === true && (
+                                <><br />분석이 끝나면 이메일로 알려드릴게요.</>
+                            )}
                         </p>
-                    )}
+                    </section>
                 </div>
             </CaseCard>
         );

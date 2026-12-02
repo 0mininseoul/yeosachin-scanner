@@ -584,7 +584,9 @@ describe('earlybird mounted payment return recovery', () => {
         render(waiting);
         expect(container.textContent).toContain('현재 대기 순번 2번');
         expect(container.textContent).toContain('예상 대기 시간 약 60분');
-        expect(container.textContent).toContain('화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.');
+        const guidance = container.querySelector('[aria-label="자동 분석 안내"]');
+        expect(guidance?.querySelector('h2')?.textContent?.trim()).toBe('화면을 나가도 괜찮아요');
+        expect(guidance?.textContent).toContain('내 차례가 되면 자동으로 분석을 시작해요.');
         await act(async () => { await Promise.resolve(); });
         expect(container.textContent).toContain('현재 대기 순번 1번');
         expect(container.textContent).toContain('예상 대기 시간 약 30분');
