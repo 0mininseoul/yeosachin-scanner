@@ -103,7 +103,7 @@ export interface AnalysisV2AiJobFence {
     /** Internal terminal safe-fallback fence; production callers must not set it. */
     schedulerTerminalUnavailable?: boolean;
     admittedStandardResolver?: true;
-    drainStartedPlusResolver?: true;
+    drainStartedOptionalResolver?: true;
     /** The exact candidate's feature checkpoint was reused without a new reservation. */
     cachedFeatureForResolver?: true;
     /**
@@ -851,9 +851,9 @@ export function createDurableAnalysisV2AiStageRuntime(
                         if (state.status !== 'pending') return;
                         state = { status: 'cutoff' };
                         controller.abort(reason);
-                        const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedPlusResolver;
+                        const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedOptionalResolver;
                         try {
-                            const commitMargin = fence.drainStartedPlusResolver ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
+                            const commitMargin = fence.drainStartedOptionalResolver ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
                             const maxWaitMs = waitForFencedCutoff
                                 ? Math.min(ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS, Math.max(0,
                                     (fence.handlerDeadlineAtMs ?? Infinity) - performance.now() - commitMargin))

@@ -24,7 +24,7 @@ import {
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
     type AnalysisV2StageId,
 } from '@/lib/services/analysis/v2-worker';
-import { PAID_MINIMUM_GENDER_COVERAGE_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
+import { PAID_BASIC_STARTED_RESOLVER_WAIT_MS, PAID_MINIMUM_GENDER_COVERAGE_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
 
@@ -244,6 +244,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '이미지 준비가 시간 초과되면 대기·다운로드를 취소합니다. 픽셀 한도를 넘은 이미지만 축소해 다시 받고, 배치와 이미지 순서 및 실패 단계를 기록합니다.',
             '지정된 쿠폰 복구는 검증된 판독을 재사용합니다. 결과가 없는 승인 연산 한 건은 이전 예약액을 예산에 포함한 채 한 번 재시도할 수 있습니다.',
             'Plus는 이미 시작한 추가 성별 판독의 응답과 비용 저장, 모델 자리 반환을 워커 마감 시간 안에서 기다립니다.',
+            `운영 유료 Basic은 이미 시작한 추가 성별 판독의 응답을 최대 ${PAID_BASIC_STARTED_RESOLVER_WAIT_MS / 1000}초까지 기다립니다. 대기 중인 새 호출은 시작하지 않습니다.`,
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
         ],
         services: 'Gemini',

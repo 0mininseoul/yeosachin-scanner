@@ -1714,10 +1714,21 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.resultStore.checkpointFeatureBatch).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])('drains a started Plus resolver and cancels queued work (feature failure: %s)', async featureFailure => {
+    it.each([
+        { plan: 'plus', featureFailure: false, payment: 'not_needed' },
+        { plan: 'plus', featureFailure: true, payment: 'not_needed' },
+        { plan: 'basic', featureFailure: false, payment: 'confirmed' },
+        { plan: 'basic', featureFailure: true, payment: 'confirmed' },
+        { plan: 'basic', featureFailure: false, payment: 'unpaid' },
+        { plan: 'basic', featureFailure: false, payment: 'unavailable' },
+    ] as const)('settles started and queued $plan resolvers (feature failure: $featureFailure, payment: $payment)', async ({ plan, featureFailure, payment }) => {
         const accounts = [profile('resolver.started'), profile('resolver.queued')];
         const base = state();
         const deps = dependencies(memory(), {
+            isAutomaticPaidOrder: vi.fn(async () => {
+                if (payment === 'unavailable') throw new Error('database unavailable');
+                return payment === 'confirmed';
+            }),
             profileBatches: {
                 loadExactBatch: vi.fn(async () => ({
                     requestedUsernames: accounts.map(account => account.username),
@@ -1751,9 +1762,9 @@ describe('V2 AI and scoring executors', () => {
 
         const job = context('profile_ai', {
             jobKey: 'track:profile-ai:batch:0', batch: 0,
-            aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
+            aiStagePolicyVersion: plan === 'basic' ? AI_STAGE_POLICY_V211_VERSION : AI_STAGE_POLICY_LATEST_VERSION,
             state: state({
-                planId: 'plus',
+                planId: plan,
                 relationships: {
                     ...base.relationships!,
                     profileBatches: [{ batch: 0, itemCount: 2, inputHash: digest('plus-resolver-topology') }],
@@ -1770,6 +1781,13 @@ describe('V2 AI and scoring executors', () => {
         const outcome = featureFailure
             ? expect(execution).rejects.toThrow('REQUIRED_FEATURE_FAILED')
             : expect(execution).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        if (payment === 'unpaid' || payment === 'unavailable') {
+            settle();
+            await outcome;
+            expect(holdStarted).not.toHaveBeenCalled();
+            expect(queuedCutoff).toHaveBeenCalledOnce();
+            return;
+        }
         try {
             await vi.waitFor(() => expect(holdStarted).toHaveBeenCalledWith(true));
             expect(holdQueued).toHaveBeenCalledWith(true);
