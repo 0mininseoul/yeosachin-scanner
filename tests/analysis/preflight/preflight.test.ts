@@ -276,6 +276,10 @@ describe('B-lite single-collection preflight', () => {
                 }],
             }),
         },
+        {
+            name: 'the public profile has no posts for the preview',
+            collected: profile({ postsCount: 0, latestPosts: [] }),
+        },
     ])('finalizes ordinary eligibility when $name', async ({ collected }) => {
         const claimed = claim({ userId: null, accessMode: 'production' });
         const { plans } = claimed.catalogSnapshot;
