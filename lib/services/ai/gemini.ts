@@ -406,6 +406,43 @@ function sanitizeGenerationError(error: unknown, providerDispatched: boolean): E
     return new Error('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
 }
 
+const VERTEX_403_REASON_CODES = new Set([
+    'ACCESS_TOKEN_SCOPE_INSUFFICIENT',
+    'BILLING_DISABLED',
+    'CONSUMER_INVALID',
+    'IAM_PERMISSION_DENIED',
+    'ORG_RESTRICTION_VIOLATION',
+    'RESOURCE_USAGE_RESTRICTION_VIOLATED',
+    'SECURITY_POLICY_VIOLATED',
+    'SERVICE_DISABLED',
+]);
+
+function readVertexForbiddenReason(error: unknown): string | null {
+    if (!(error instanceof ApiError) || error.status !== 403) return null;
+
+    // The pinned Node SDK serializes the Google RPC error into ApiError.message.
+    // Emit only a known code, never the message or ErrorInfo metadata.
+    try {
+        const body = JSON.parse(error.message) as {
+            error?: { status?: unknown; details?: unknown };
+        } | null;
+        const details = body?.error?.details;
+        if (body?.error?.status !== 'PERMISSION_DENIED' || !Array.isArray(details)) return null;
+
+        for (const detail of details) {
+            if (detail?.['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo'
+                && detail.domain === 'googleapis.com'
+                && typeof detail.reason === 'string'
+                && VERTEX_403_REASON_CODES.has(detail.reason)) {
+                return detail.reason;
+            }
+        }
+    } catch {
+        // Non-JSON provider errors have no structured reason.
+    }
+    return null;
+}
+
 function responseRejectionDiagnostics(
     error: Error
 ): GeminiResponseValidationDiagnostics {
@@ -1363,6 +1400,9 @@ export async function analyzeWithGemini<T>(
                         model: modelName,
                         attempt: attemptNumber,
                         http_status: safeError.httpStatus,
+                        ...(safeError.httpStatus === 403
+                            ? { provider_reason: readVertexForbiddenReason(generationError) }
+                            : {}),
                     }));
                 }
                 throw devRateLimitSettlementError ?? safeError;

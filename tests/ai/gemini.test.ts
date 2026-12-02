@@ -851,9 +851,27 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(mocks.settleDevAttempt).not.toHaveBeenCalled();
     });
 
-    it('records the provider HTTP 403 without retaining its message or dispatching again', async () => {
+    it.each([
+        ['IAM_PERMISSION_DENIED', 'IAM_PERMISSION_DENIED'],
+        ['PRIVATE_UNRECOGNIZED_REASON', null],
+        [null, null],
+    ])('records a provider HTTP 403 and only its allowed reason (%s)', async (reason, safeReason) => {
         const onAttemptTelemetry = vi.fn();
-        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'private provider detail', status: 403 }));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const message = reason ? JSON.stringify({
+            error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                message: 'private provider detail',
+                details: [{
+                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                    domain: 'googleapis.com',
+                    reason,
+                    metadata: { resource: 'private provider resource' },
+                }],
+            },
+        }) : 'private provider detail';
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message, status: 403 }));
         await expect(analyzeWithGemini('prompt', undefined, {
             schema: responseSchema, model: 'gemini-3.1-flash-lite', maxOutputTokens: 128,
             skipTokenLog: true, onAttemptTelemetry,
@@ -864,6 +882,13 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(onAttemptTelemetry.mock.calls[0]?.[0]).toMatchObject({
             disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
         });
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({
+            http_status: 403,
+            provider_reason: safeReason,
+        });
+        expect(diagnostic).not.toMatch(/private provider|PRIVATE_UNRECOGNIZED_REASON/i);
         expect(mocks.generateContent).toHaveBeenCalledOnce();
     });
 
