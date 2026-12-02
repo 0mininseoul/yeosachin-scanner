@@ -2156,6 +2156,7 @@ export async function processPreflight(
         input: Parameters<typeof bindPreflightProviderRunCheckpoint>[0],
     ) => {
         const bound = await bindPreflightProviderRunCheckpoint({
+            freshStartDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
             ...input,
             env: dependencies.env,
             providerAdmissionStore: dependencies.providerAdmissionStore,
@@ -2467,6 +2468,8 @@ export async function processPreflight(
                 identity,
                 freePool: !isBetatest && !betaHold,
                 preferBliteHeadroom: !isBetatest && !betaHold,
+                ...(archive?.mode === 'capture' && bliteProviderDeadlineAtMs !== null
+                    ? { freshStartDeadlineAtMs: bliteProviderDeadlineAtMs } : {}),
                 ...(isBetatest && betaHold
                     ? {
                         providerAdmissionWorkloadRole: 'paid' as const,

@@ -563,12 +563,41 @@ describe('preflight provider-run adapter', () => {
         );
     });
 
-    it('closes a newly selected free row when admission is denied before provider start', async () => {
+    it('defers before reserving and cancels only its own fresh pre-POST reservation if binding runs late', async () => {
+        const now = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        const reserved = row('starting') as StoredPreflightProviderRun;
+        const store = {
+            load: vi.fn(async (): Promise<StoredPreflightProviderRun | null> => null), reserve: vi.fn(),
+            reserveFree: vi.fn(async () => ({ created: true, run: reserved })),
+            cancelUnstarted: vi.fn(async () => {}), checkpointStarted: vi.fn(),
+            checkpointRejected: vi.fn(), checkpointTerminal: vi.fn(),
+        };
+        const options = { store, claim: { preflightId, claimToken }, inputHash,
+            identity: preflightProviderIdentity('primary'), freePool: true, freshStartDeadlineAtMs: now + 20_999 };
+        try {
+            await expect(bindPreflightProviderRunCheckpoint(options)).rejects.toBeInstanceOf(AnalysisProviderAdmissionCapacityPendingError);
+            expect(store.reserveFree).not.toHaveBeenCalled();
+            const bound = await bindPreflightProviderRunCheckpoint({ ...options, freshStartDeadlineAtMs: now + 21_000 });
+            clock.mockReturnValue(now + 1);
+            await expect(bound.checkpoint.checkFreshStartWindow!()).rejects.toBeInstanceOf(AnalysisProviderAdmissionCapacityPendingError);
+            expect(store.cancelUnstarted).toHaveBeenCalledWith(expect.objectContaining({ reservedAt: reserved.reservedAt, claimToken }));
+            store.load.mockResolvedValue(reserved);
+            const replay = await bindPreflightProviderRunCheckpoint(options);
+            expect(replay.checkpoint.startReserved).toBe(true);
+            expect(replay.checkpoint.checkFreshStartWindow).toBeUndefined();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
+    it.each([true, false])('handles a definitive capacity denial after free slot reservation (ordinary worker %s)', async ordinaryWorker => {
         const reserved = row('starting', { credentialSlot: 'octonary' }) as StoredPreflightProviderRun;
         const rejected = row('rejected', { credentialSlot: 'octonary' }) as StoredPreflightProviderRun;
         const store = {
             load: vi.fn(async () => null),
             reserve: vi.fn(),
+            cancelUnstarted: vi.fn(async () => {}),
             reserveFree: vi.fn(async () => ({ created: true, run: reserved })),
             checkpointStarted: vi.fn(),
             checkpointRejected: vi.fn(async () => rejected),
@@ -591,6 +620,7 @@ describe('preflight provider-run adapter', () => {
             inputHash,
             identity: preflightProviderIdentity('primary'),
             freePool: true,
+            ...(ordinaryWorker ? { freshStartDeadlineAtMs: Date.now() + 105_000 } : {}),
             env: {
                 NODE_ENV: 'test',
                 ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true',
@@ -598,9 +628,15 @@ describe('preflight provider-run adapter', () => {
             providerAdmissionStore: admission,
         })).rejects.toBeInstanceOf(AnalysisProviderAdmissionCapacityPendingError);
 
-        expect(store.checkpointRejected).toHaveBeenCalledWith(expect.objectContaining({
-            credentialSlot: 'octonary',
-        }));
+        if (ordinaryWorker) {
+            expect(store.cancelUnstarted).toHaveBeenCalledWith(expect.objectContaining({
+                credentialSlot: 'octonary', reservedAt: reserved.reservedAt,
+            }));
+            expect(store.checkpointRejected).not.toHaveBeenCalled();
+        } else {
+            expect(store.checkpointRejected).toHaveBeenCalledWith(expect.objectContaining({ credentialSlot: 'octonary' }));
+            expect(store.cancelUnstarted).not.toHaveBeenCalled();
+        }
         expect(store.checkpointStarted).not.toHaveBeenCalled();
     });
 

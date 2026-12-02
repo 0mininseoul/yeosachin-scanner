@@ -105,6 +105,8 @@ export interface ProviderRunStartAmbiguous {
 }
 
 interface ProviderRunStartCallbacks {
+    /** Present only on this invocation's newly reserved, unsubmitted ordinary preflight run. */
+    checkFreshStartWindow?(): Promise<void>;
     onRunStartRejected?(input: ProviderRunStartRejected): void | Promise<void>;
     /**
      * The external start crossed the paid boundary but did not return a

@@ -1,3 +1,4 @@
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
 import devRegistry from '@/config/dev-ui-deployment.json';
@@ -2960,6 +2961,19 @@ describe('apifyProvider', () => {
         });
         expect(call).not.toHaveBeenCalled();
         expect(client.run).toHaveBeenCalledWith('StoredRun12345678');
+    });
+
+    it('checks a fresh preflight reservation after admission and before issuing the Actor POST', async () => {
+        const { client, call } = mockClient([profileItem('target')]);
+        const order: string[] = [];
+        const error = new AnalysisProviderAdmissionCapacityPendingError();
+        await expect(makeApifyProvider({ client, env: {} }).getProfile!('target', {
+            recordUsage: vi.fn(),
+            onBeforeRunStart: async () => { order.push('admitted'); },
+            checkFreshStartWindow: async () => { order.push('deferred'); throw error; },
+        })).rejects.toBe(error);
+        expect(order).toEqual(['admitted', 'deferred']);
+        expect(call).not.toHaveBeenCalled();
     });
 
     it('rejects a public profile whose recent-post snapshot is shorter than min(postsCount, 8)', async () => {

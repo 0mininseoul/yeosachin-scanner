@@ -1113,6 +1113,16 @@ describe('ordinary B-lite initial profile budget', () => {
         await isolated.exec(readFileSync(join(process.cwd(),
             'supabase/migrations/20261121130000_blite_apify_initial_profile_budget.sql'), 'utf8'));
         await isolated.exec(admissionAllocatorMigration);
+        await isolated.exec(`
+            ALTER TABLE public.analysis_preflights ADD COLUMN claimed_at timestamptz DEFAULT clock_timestamp();
+            ALTER TABLE public.analysis_provider_admission_leases ADD COLUMN request_id uuid,
+                ADD COLUMN job_key text, ADD COLUMN operation_key text, ADD COLUMN claim_token uuid,
+                ADD COLUMN job_claim_token uuid, ADD COLUMN fence bigint DEFAULT 1,
+                ADD COLUMN acquired_at timestamptz DEFAULT clock_timestamp(), ADD COLUMN admission_id text;
+        `);
+        await isolated.exec(readFileSync(join(process.cwd(),
+            'supabase/migrations/20261202080000_cancel_unstarted_free_preflight_provider_run.sql'), 'utf8'));
+
     });
 
     beforeEach(async () => {
@@ -1123,6 +1133,31 @@ describe('ordinary B-lite initial profile budget', () => {
             target_input_hash=$2`, [freeClaimToken, freeInputHash]);
     });
     afterAll(async () => { await isolated.close(); });
+
+    it.each([false, true])('cancels an exact new reservation and allows a fresh start (lease %s)', async hasLease => {
+        await reserveBlite();
+        const reserved = `(SELECT reserved_at FROM public.analysis_preflight_provider_runs WHERE preflight_id=$1)`;
+        const cancel = (claimToken: string, clock: string = reserved) => isolated.query<{ ok: boolean }>(
+            `SELECT public.cancel_unstarted_free_preflight_provider_run_v1($1,$2,$3,'tenth',0.003,${clock}) AS ok`,
+            [freePreflightId, claimToken, freeInputHash]).then(result => result.rows[0].ok);
+        if (hasLease) await isolated.query(`
+            INSERT INTO public.analysis_provider_admission_leases(workload_role, logical_provider, credential_slot,
+                request_id, job_key, operation_key, state, expires_at, claim_token, job_claim_token, admission_id)
+            VALUES ('preflight','apify','tenth',$1,'preflight:provider','target-profile-fallback',
+                'leased',now()+interval '2 minutes',$2,$2,'lease')`, [freePreflightId, freeClaimToken]);
+        expect(await cancel('00000000-0000-4000-8000-000000000001')).toBe(false);
+        expect(await cancel(freeClaimToken, reserved + " - interval '1 microsecond'")).toBe(false);
+        if (hasLease) {
+            await isolated.exec("UPDATE public.analysis_provider_admission_leases SET fence=2 WHERE admission_id='lease'");
+            expect(await cancel(freeClaimToken)).toBe(false);
+            await isolated.exec("UPDATE public.analysis_provider_admission_leases SET fence=1 WHERE admission_id='lease'");
+        }
+        expect(await cancel(freeClaimToken)).toBe(true);
+        expect((await isolated.query('SELECT 1 FROM public.analysis_provider_admission_leases')).rows).toHaveLength(0);
+        expect(await reserveBlite()).toMatchObject({ created: true });
+        await isolated.exec("UPDATE public.analysis_preflight_provider_runs SET status='running',run_id='ExternalRun123'");
+        expect(await cancel(freeClaimToken)).toBe(false);
+    });
 
     it('charges exact-nine capacity, replays the frozen cap, and records usage up to that cap', async () => {
         await isolated.exec("UPDATE public.analysis_apify_credit_snapshots SET monthly_limit_usd=0.0029 WHERE credential_slot='tenth'");
