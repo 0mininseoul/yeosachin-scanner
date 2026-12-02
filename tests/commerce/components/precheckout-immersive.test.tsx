@@ -268,7 +268,7 @@ describe('PrecheckoutImmersive', () => {
     });
 
     it('backs off once the short preview reveal window has passed', async () => {
-        const fetchMock = vi.fn().mockResolvedValue(jsonResponse(pendingStatus(), 202));
+        const fetchMock = vi.fn(async () => jsonResponse(pendingStatus(), 202));
         vi.stubGlobal('fetch', fetchMock);
 
         await act(async () => {
