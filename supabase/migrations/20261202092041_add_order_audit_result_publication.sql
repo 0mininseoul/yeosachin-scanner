@@ -22,7 +22,8 @@ BEGIN
 
     WITH page AS (
         SELECT orders.*,
-            CASE WHEN orders.status = 'completed' AND orders.result_request_id IS NOT NULL
+            CASE WHEN orders.status = 'completed' AND orders.payment_id IS NOT NULL
+                AND orders.result_request_id IS NOT NULL
                 THEN public.analysis_result_publication_authorized(orders.result_request_id) IS TRUE
                 ELSE FALSE
             END AS result_published
@@ -38,7 +39,8 @@ BEGIN
     )
     SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
         'orderId', page.id,
-        'requestId', COALESCE(bundle.request_id, page.result_request_id),
+        'requestId', CASE WHEN page.result_published THEN page.result_request_id
+            ELSE COALESCE(bundle.request_id, page.result_request_id) END,
         'orderStatus', page.status,
         'resultPublished', page.result_published,
         'preflightId', page.preflight_id,
@@ -105,8 +107,11 @@ BEGIN
     LEFT JOIN LATERAL (
         SELECT candidate.*
         FROM public.analysis_order_audit_bundles AS candidate
-        WHERE candidate.order_id = page.id
-           OR (page.result_request_id IS NOT NULL AND candidate.request_id = page.result_request_id)
+        WHERE (candidate.order_id = page.id OR candidate.request_id = page.result_request_id)
+          AND (NOT page.result_published OR (
+              candidate.request_id = page.result_request_id
+              AND (candidate.order_id IS NULL OR candidate.order_id = page.id)
+          ))
         ORDER BY candidate.version DESC
         LIMIT 1
     ) AS bundle ON TRUE

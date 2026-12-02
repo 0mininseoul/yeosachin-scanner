@@ -235,15 +235,7 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
         costStatus: row.bundle.costStatus,
         retentionState: row.bundle.retentionState,
     });
-    if (row.orderStatus === 'completed' && row.resultPublished === true) {
-        const warning = audit?.tone === 'ok' ? undefined : audit?.reason ?? '감사 번들 없음';
-        return {
-            tone: warning ? 'warn' : 'ok',
-            badgeTone: 'ok',
-            label: '완료',
-            reason: warning ? `주의 · ${warning}` : '결과 공개 완료',
-        };
-    }
+    if (row.orderStatus === 'completed' && row.resultPublished === true) return publishedOrderStatus(audit);
     if (audit) return audit;
     return { tone: 'none', label: '번들 없음', reason: '완료 · 영구 감사 번들이 없는 주문' };
 }
@@ -300,6 +292,16 @@ const RETENTION_LABEL: Record<OrderAuditListRow['retention']['state'], string> =
 
 export type OrderStatusSummary = Readonly<{ tone: Tone; badgeTone?: Tone; label: string; reason: string }>;
 
+export function publishedOrderStatus(audit: OrderStatusSummary | null): OrderStatusSummary {
+    const warning = audit?.tone === 'ok' ? undefined : audit?.reason ?? '감사 번들 없음';
+    return {
+        tone: warning ? 'warn' : 'ok',
+        badgeTone: 'ok',
+        label: '완료',
+        reason: warning ? `주의 · ${warning}` : '결과 공개 완료',
+    };
+}
+
 type StatusInput = {
     completenessStatus: OrderAuditListRow['completenessStatus'];
     costStatus: OrderAuditListRow['cost']['status'];
@@ -342,7 +344,7 @@ export function knownCostLabel(knownUsd: number | null, status: OrderAuditListRo
 
 /* ---------- Apify accounts ---------- */
 
-export type AccountTone = Readonly<{ tone: Tone; badgeTone?: Tone; label: string; reason: string }>;
+export type AccountTone = Readonly<{ tone: Tone; label: string; reason: string }>;
 
 export function accountTone(row: ApifyAccountCreditInventoryRow | undefined): AccountTone {
     if (!row) return { tone: 'block', label: '차단', reason: '스냅샷이 없습니다.' };
