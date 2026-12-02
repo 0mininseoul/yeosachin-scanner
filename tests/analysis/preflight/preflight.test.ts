@@ -254,6 +254,40 @@ describe('betatest preflight credit fence', () => {
 });
 
 describe('B-lite single-collection preflight', () => {
+    it('finalizes ordinary eligibility when the collected profile has no valid post preview', async () => {
+        const store = workerStore(claim());
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const finalizeReadyWithSource = vi.fn();
+        const getFullProfile = vi.fn(async () => ({
+            username: 'target.name', followersCount: 350, followingCount: 300, isPrivate: false,
+        }));
+        const activateBliteCohort = vi.fn(async () => ({
+            submittedAt: new Date(Date.now() - 1_000).toISOString(),
+            deadlineAt: new Date(Date.now() + 59_000).toISOString(),
+            expiresAt: new Date(Date.now() + 29 * 60_000).toISOString(),
+        }));
+
+        await expect(processPreflight(preflightId, {
+            store,
+            providerRunStore: runs,
+            getFullProfile,
+            activateBliteCohort,
+            finalizeReadyWithSource,
+            env: {
+                ...preflightApifyPoolEnv,
+                PRECHECKOUT_BLITE_ENABLED: 'true',
+                PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
+                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
+            },
+        })).resolves.toBe('ready');
+
+        expect(getFullProfile).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.finalizeReady).toHaveBeenCalledOnce();
+        expect(finalizeReadyWithSource).not.toHaveBeenCalled();
+    });
+
     it('bypasses B-lite immediately for a legacy claim without a persisted target hash', async () => {
         const claimed = claim({ targetInputHash: null });
         const store = workerStore(claimed);
