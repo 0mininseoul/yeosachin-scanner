@@ -1,3 +1,4 @@
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -572,6 +573,12 @@ describe('inferPrecheckoutBlite', () => {
         const rollback = new DevLiveVertexBudgetReservationPendingError();
         mocks.analyzeWithGemini.mockRejectedValue(rollback);
         await expect(inferPrecheckoutBlite(source(), inferenceOptions())).rejects.toBe(rollback);
+    });
+
+    it('propagates a Vertex daily budget rejection to the durable runner', async () => {
+        const budget = new VertexAiBudgetExceededError('day', '2026-12-02', 100, 129, 0.01);
+        mocks.analyzeWithGemini.mockRejectedValue(budget);
+        await expect(inferPrecheckoutBlite(source(), inferenceOptions())).rejects.toBe(budget);
     });
 
     it('returns null when the Gemini call throws', async () => {
