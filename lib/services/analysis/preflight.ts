@@ -2289,6 +2289,7 @@ export async function processPreflight(
     };
     try {
         await beginDevStandardArchivePreflight();
+        const archive = currentDevStandardArchive();
         const isBetatest = claim.analysisEntryChannel === 'betatest';
         const isAnonymousPreflight = claim.userId === null;
         if (profileProvider !== undefined && !useFreeApifyPool) {
@@ -2692,7 +2693,6 @@ export async function processPreflight(
             });
             return 'blocked';
         }
-        const archive = currentDevStandardArchive();
         if (archive?.mode === 'capture') {
             await archive.capture(
                 'preflight-profile-v1',
