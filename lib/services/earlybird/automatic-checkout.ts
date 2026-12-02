@@ -7,16 +7,21 @@ import { paidResultEmailEnabled, readResultEmailKey } from './result-email-recip
 
 export function isEarlybirdAutomaticCheckoutEnabled(
     now: string,
-    env: Readonly<Record<string, string | undefined>> = process.env,
-    pilotOrder?: { userId: string; preflightId: string; planId: string },
+    { env, pilotOrder }: {
+        env?: Readonly<Record<string, string | undefined>>;
+        pilotOrder?: { userId: string; preflightId: string; planId: string };
+    } = {},
 ): boolean {
-    if (env.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(env)) return false;
+    const environment = env ?? process.env;
+    if (environment.VERCEL_ENV !== 'production' || !paidResultEmailEnabled(environment)) return false;
+    // Keep Next.js's build-time public flag for production callers of this gate.
+    const publicFlag = env ? env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT : process.env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT;
     try {
-        const config = env.NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT === 'true'
-            ? readEarlybirdAutoAdmissionConfig(env)
-            : pilotOrder && readEarlybirdPilotAutoAdmissionConfig(pilotOrder, env);
+        const config = publicFlag === 'true'
+            ? readEarlybirdAutoAdmissionConfig(environment)
+            : pilotOrder && readEarlybirdPilotAutoAdmissionConfig(pilotOrder, environment);
         if (!config) return false;
-        readResultEmailKey(env);
+        readResultEmailKey(environment);
         return isEarlybirdAutoAdmissionEligible(now, config);
     } catch {
         return false;

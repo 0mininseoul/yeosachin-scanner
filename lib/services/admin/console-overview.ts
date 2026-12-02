@@ -142,7 +142,7 @@ async function loadAnalysisWait(client: RpcClient, now: string): Promise<AdminAn
 }
 
 async function loadCustomerQueue(client: RpcClient, now: string, env?: Record<string, string | undefined>): Promise<PaidAnalysisQueueEstimate | null> {
-    if (!isEarlybirdAutomaticCheckoutEnabled(now, env)) return { waiting: false };
+    if (!isEarlybirdAutomaticCheckoutEnabled(now, { env })) return { waiting: false };
     const { data, error } = await client.rpc('load_admin_paid_analysis_queue_v1', {});
     if (error) return null;
     const parsed = paidAnalysisQueueEstimateSchema.safeParse(data);

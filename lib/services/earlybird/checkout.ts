@@ -194,7 +194,7 @@ export async function createEarlybirdCheckout(input: {
     if (!productId) throw new EarlybirdWaitlistRequiredError();
     const plan = EARLYBIRD_PLAN_CATALOG[input.planId];
     const now = new Date().toISOString();
-    const disclosureVersion = isEarlybirdAutomaticCheckoutEnabled(now, process.env, input)
+    const disclosureVersion = isEarlybirdAutomaticCheckoutEnabled(now, { pilotOrder: input })
         ? EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION : EARLYBIRD_DISCLOSURE_VERSION;
     if ((input.disclosureVersion ?? EARLYBIRD_DISCLOSURE_VERSION) !== disclosureVersion) {
         throw new EarlybirdCheckoutDisclosureChangedError(disclosureVersion);
