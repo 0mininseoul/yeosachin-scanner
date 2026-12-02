@@ -23,6 +23,14 @@ const COPY: Record<PreflightPendingStage, { primary: string; supporting: string 
     },
 };
 
+export function PreflightStatusRetryNotice() {
+    return (
+        <p className="mt-4 border-l-2 border-amber pl-3 text-[13px] text-fg-dim" role="status">
+            사전 점검 상태를 불러오지 못했습니다. 잠시 후 자동으로 다시 확인합니다.
+        </p>
+    );
+}
+
 export function preflightPendingStage(elapsedMs: number): PreflightPendingStage {
     if (!Number.isFinite(elapsedMs) || elapsedMs < LATER_THRESHOLD_MS) return 'initial';
     if (elapsedMs < DELAYED_THRESHOLD_MS) return 'later';
