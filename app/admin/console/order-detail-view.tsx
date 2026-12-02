@@ -382,8 +382,11 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }:
             && order.bundle.relationshipCountGapWithinTolerance,
     });
     let status = auditStatus;
-    if (order?.precisionReviewRequired) status = adminOrderStatus(order);
-    else if (order?.orderStatus === 'completed' && order.resultPublished) status = publishedOrderStatus(auditStatus);
+    if (order && (order.precisionReviewRequired || (order.orderStatus === 'paid' && order.recoveryWaiting))) {
+        status = adminOrderStatus(order);
+    } else if (order?.orderStatus === 'completed' && order.resultPublished) {
+        status = publishedOrderStatus(auditStatus);
+    }
     const firstSpec = divergence ? specs.find(spec => spec.key === divergence.key) : undefined;
     const activeKey = selected ?? firstSpec?.key ?? specs[0]?.key;
     const active = specs.find(spec => spec.key === activeKey);

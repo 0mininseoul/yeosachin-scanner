@@ -142,6 +142,7 @@ export const adminOrdersSchema = z.object({
             'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
             'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
         ]),
+        recoveryWaiting: z.boolean().optional(),
         precisionReviewRequired: z.literal(true).optional(),
         resultPublished: z.boolean().optional(),
         preflightId: z.string().uuid().nullable(),
@@ -218,6 +219,9 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     if (refund) {
         const actionable = row.orderStatus === 'overflow_refund_required' || row.orderStatus === 'refund_pending';
         return { tone: actionable ? 'warn' : 'none', label: refund, reason: actionable ? '환불 처리가 남아 있습니다' : '환불·취소된 주문' };
+    }
+    if (row.orderStatus === 'paid' && row.recoveryWaiting) {
+        return { tone: 'warn', label: '복구 대기', reason: '이전 분석이 중단돼 복구를 기다리고 있습니다.' };
     }
     if (row.orderStatus === 'analysis_in_progress' && row.precisionReviewRequired) {
         return {

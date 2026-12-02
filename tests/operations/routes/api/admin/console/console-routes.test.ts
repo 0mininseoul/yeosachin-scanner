@@ -270,6 +270,28 @@ describe('operator console routes', () => {
         expect((await getOrders(new Request('https://example.test/api/admin/orders?status=paid'))).status).toBe(400);
     });
 
+    it('labels a queued recovery even with unknown cost and leaves ordinary queue labels alone', async () => {
+        const recovery = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            orderStatus: 'paid',
+            recoveryWaiting: true,
+            costSnapshot: null,
+        };
+        const queued = {
+            ...orderRow('30000000-0000-4000-8000-000000000002'),
+            orderStatus: 'paid',
+            recoveryWaiting: false,
+        };
+        mocks.rpc.mockResolvedValue({ data: { rows: [recovery, queued] }, error: null });
+
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        expect(response.status).toBe(200);
+        const [recovering, waiting] = adminOrdersSchema.parse(await response.json()).rows;
+        expect(recovering.orderStatus).toBe('paid');
+        expect(adminOrderStatus(recovering)).toMatchObject({ tone: 'warn', label: '복구 대기' });
+        expect(adminOrderStatus(waiting).label).toBe('분석 대기');
+    });
+
     it('shows precise analysis follow-up for the eligible order without changing its order status', async () => {
         const reviewOrder = {
             ...orderRow('30000000-0000-4000-8000-000000000001'),

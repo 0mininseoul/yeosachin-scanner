@@ -160,6 +160,7 @@ const adminOrderRowSchema = z.object({
     orderId: z.string().uuid(),
     requestId: z.string().uuid().nullable(),
     orderStatus: orderStatusSchema,
+    recoveryWaiting: z.boolean().optional(),
     resultPublished: z.boolean().optional(),
     preflightId: z.string().uuid().nullable(),
     preflightScreenArchived: z.boolean(),
