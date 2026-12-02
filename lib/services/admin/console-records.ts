@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 
 type RpcClient = {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<{
@@ -158,6 +159,7 @@ const orderStatusSchema = z.enum([
 
 const adminOrderRowSchema = z.object({
     orderId: z.string().uuid(),
+    userId: z.string().uuid().nullish(),
     requestId: z.string().uuid().nullable(),
     orderStatus: orderStatusSchema,
     recoveryWaiting: z.boolean().optional(),
@@ -214,23 +216,34 @@ export function decodeOrderCursor(value: string): { paidAt: string; id: string }
 
 export async function loadAdminOrders(
     client: RpcClient,
-    query: { cursor?: string; pageSize: number },
+    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; from?: string; to?: string; orderId?: string; requestId?: string },
 ): Promise<{ rows: AdminOrderRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
-    const { data, error } = await client.rpc('load_admin_orders', {
+    const params = {
         p_cursor_paid_at: cursor?.paidAt ?? null,
         p_cursor_id: cursor?.id ?? null,
         p_page_size: query.pageSize + 1,
-    });
+    };
+    const detail = Boolean(query.orderId || query.requestId);
+    const { data, error } = query.status || query.from || query.to || detail
+        ? await client.rpc('load_admin_orders_filtered', {
+            ...params,
+            p_status: query.status ?? null,
+            p_from: query.from ?? null,
+            p_to: query.to ?? null,
+            p_order_id: query.orderId ?? null,
+            p_request_id: query.requestId ?? null,
+        })
+        : await client.rpc('load_admin_orders', params);
     if (error) throw new Error('ADMIN_ORDERS_UNAVAILABLE');
     const rows = z.object({ rows: z.array(adminOrderRowSchema).max(51) }).parse(data).rows;
     const page = rows.slice(0, query.pageSize);
     const last = page[page.length - 1];
     return {
         rows: page.map(row => {
-            const { cursorPaidAt, cursorId, ...rest } = row;
+            const { cursorPaidAt, cursorId, userId, ...rest } = row;
             void cursorPaidAt; void cursorId;
-            return { ...rest, gender: displayGender(rest.gender) };
+            return { ...rest, ...(detail ? { userId } : {}), gender: displayGender(rest.gender) };
         }),
         nextCursor: rows.length > query.pageSize && last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null,
     };

@@ -204,6 +204,18 @@ describe('console order status', () => {
         expect(adminOrderStatus({ ...base, orderStatus: 'overflow_refund_required' }, now).tone).toBe('warn');
     });
 
+    it('labels failed payments that have a recorded payment time', () => {
+        expect(adminOrderStatus({ ...base, orderStatus: 'payment_failed' }, now))
+            .toMatchObject({ tone: 'block', label: '결제 실패' });
+    });
+
+    it('keeps the filtered analysis badge aligned with the database time', () => {
+        expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress', appliedAnalysisStatus: 'analysis_in_progress' }, now))
+            .toMatchObject({ label: '분석 중' });
+        expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress', appliedAnalysisStatus: 'precision_review' }, now))
+            .toMatchObject({ label: '정밀 분석 필요' });
+    });
+
     it('uses the bundle verdict when one exists', () => {
         expect(adminOrderStatus({ ...base, bundle: {
             version: 1, completenessStatus: 'inconsistent', gapCodes: [], costStatus: 'complete', knownUsd: 1, conservativeUsd: 1,

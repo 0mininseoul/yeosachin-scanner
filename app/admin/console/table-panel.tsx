@@ -18,9 +18,10 @@ function FilterIcon() {
  * behind icon buttons on the right. Active filters stay visible as chips
  * while the filter row is closed.
  */
-export function TableTools({ summary, search, filters, activeFilters = [], actions }: {
+export function TableTools({ summary, search, criteria, filters, activeFilters = [], actions }: {
     summary: ReactNode;
     search?: { value: string; placeholder: string; label: string; onChange: (value: string) => void };
+    criteria?: ReactNode;
     filters?: ReactNode;
     activeFilters?: readonly ActiveFilter[];
     actions?: ReactNode;
@@ -75,6 +76,7 @@ export function TableTools({ summary, search, filters, activeFilters = [], actio
             </button> : null}
             {actions}
         </div>
+        {criteria && <div className="ac-tools-filters">{criteria}</div>}
         {filters && filtersOpen ? <div className="ac-tools-filters" id={filterId}>
             {filters}
             {activeFilters.length > 0 ? <button type="button" className="ac-link ac-tools-reset" onClick={() => activeFilters.forEach(filter => filter.onClear())}>필터 모두 해제</button> : null}

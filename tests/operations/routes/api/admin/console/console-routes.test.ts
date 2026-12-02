@@ -30,6 +30,8 @@ import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
 import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
 import { GET as getResultFeedback } from '@/app/api/admin/result-feedback/route';
 import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin/console/console-data';
+import { setKstDateRange } from '@/app/admin/console/table-date-range';
+import { encodeOrderCursor } from '@/lib/services/admin/console-records';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
@@ -185,13 +187,49 @@ describe('operator console routes', () => {
     it('validates order customer ids and normalizes gender', async () => {
         expect((await getOrderCustomers(new Request('https://example.test/api/admin/order-customers?requestId=nope'))).status).toBe(400);
         mocks.rpc.mockResolvedValue({ data: { rows: [{
-            requestId, userName: '김민연', gender: 'female', birthyear: '1997', deviceLabel: 'iPhone · Safari',
+            requestId, userId: operatorId, userName: '김민연', gender: 'female', birthyear: '1997', deviceLabel: 'iPhone · Safari',
             attributionLabel: '직접 방문', paidAmountKrw: 14900,
         }] }, error: null });
         const response = await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}&requestId=${requestId}`));
         expect(response.status).toBe(200);
-        expect((await response.json()).rows[0]).toMatchObject({ gender: '여성', paidAmountKrw: 14900 });
+        const { rows } = await response.json();
+        expect(rows[0]).toMatchObject({ gender: '여성', paidAmountKrw: 14900 });
+        expect(rows[0]).not.toHaveProperty('userId');
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_order_customers', { p_request_ids: [requestId] });
+    });
+
+    it('combines order status, a KST day, and the paid-at cursor in one database request', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const cursorAt = '2026-12-03T14:59:59.999999Z';
+        const params = new URLSearchParams({ status: 'recovery_waiting', cursor: encodeOrderCursor(cursorAt, id), pageSize: '2' });
+        setKstDateRange(params, '2026-12-03', '2026-12-03');
+        mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
+        const response = await getOrders(new Request(`https://example.test/api/admin/orders?${params}`));
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', {
+            p_status: 'recovery_waiting', p_from: '2026-12-02T15:00:00.000Z', p_to: '2026-12-03T15:00:00.000Z',
+            p_cursor_paid_at: cursorAt, p_cursor_id: id, p_page_size: 3, p_order_id: null, p_request_id: null,
+        });
+        params.set('to', '2026-12-02T15:00:00.000Z');
+        expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
+    });
+
+    it('provides User ID only for operator detail lookups', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const endpoint = 'https://example.test/api/admin/orders';
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getOrders(new Request(`${endpoint}?orderId=${id}`))).status).toBe(403);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+        mocks.rpc.mockResolvedValue({ data: { rows: [{ ...orderRow(id), userId: operatorId }] }, error: null });
+        const detail = await getOrders(new Request(`${endpoint}?orderId=${id}`));
+        expect(detail.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(adminOrdersSchema.parse(await detail.json()).rows[0]?.userId).toBe(operatorId);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        const linkedDetail = await getOrders(new Request(`${endpoint}?requestId=${requestId}`));
+        expect(adminOrdersSchema.parse(await linkedDetail.json()).rows[0]?.userId).toBe(operatorId);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_request_id: requestId }));
+        expect((await getOrders(new Request(`${endpoint}?requestId=${requestId}&status=paid`))).status).toBe(400);
+        expect((await (await getOrders(new Request(endpoint))).json()).rows[0]).not.toHaveProperty('userId');
     });
 
     it('serves the overview with unknown visitors when Amplitude is not configured', async () => {
@@ -289,7 +327,7 @@ describe('operator console routes', () => {
         expect(typeof body.nextCursor).toBe('string');
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders', { p_cursor_paid_at: null, p_cursor_id: null, p_page_size: 2 });
         expect((await getOrders(new Request('https://example.test/api/admin/orders?cursor=bogus'))).status).toBe(400);
-        expect((await getOrders(new Request('https://example.test/api/admin/orders?status=paid'))).status).toBe(400);
+        expect((await getOrders(new Request('https://example.test/api/admin/orders?status=bogus'))).status).toBe(400);
     });
 
     it('labels a queued recovery even with unknown cost and leaves ordinary queue labels alone', async () => {
@@ -387,9 +425,13 @@ describe('operator console routes', () => {
 
     it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {
         mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
-        const response = await getLeadInputs(new Request(`https://example.test/api/admin/lead-inputs?preflightStatus=${status}`));
+        const params = new URLSearchParams({ preflightStatus: status });
+        setKstDateRange(params, '2026-12-02', '2026-12-02');
+        const response = await getLeadInputs(new Request(`https://example.test/api/admin/lead-inputs?${params}`));
         expect(response.status).toBe(200);
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({ p_preflight_status: status }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({
+            p_preflight_status: status, p_from: '2026-12-01T15:00:00.000Z', p_to: '2026-12-02T15:00:00.000Z',
+        }));
     });
 
     it('serves user demographics and daily signups', async () => {
