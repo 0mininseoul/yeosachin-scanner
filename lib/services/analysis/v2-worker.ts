@@ -1325,11 +1325,15 @@ export async function processAnalysisV2TaskDelivery(
         });
     } catch (error) {
         // Some durable stages run directly without the per-operation scheduler.
-        const continuation = error instanceof VertexAiBudgetCapacityPendingError
-            || error instanceof DevLiveVertexBudgetReservationPendingError
-            || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')
-            ? new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5)
-            : error;
+        let continuation = error;
+        if (error instanceof VertexAiBudgetCapacityPendingError) {
+            continuation = new AnalysisV2SchedulerContinuationError(
+                'ANALYSIS_V2_AI_CAPACITY_PENDING', error.retryDelaySeconds,
+            );
+        } else if (error instanceof DevLiveVertexBudgetReservationPendingError
+            || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')) {
+            continuation = new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5);
+        }
         if (continuation instanceof AnalysisV2SchedulerContinuationError) {
             const reservation = await store.continueScheduler(
                 claim,

@@ -129,6 +129,12 @@ async function callRpc(
     const env = process.env;
     const paidWorker = env.NODE_ENV === 'production' && isPaidWorkerService(env)
         && env.ANALYSIS_WORKLOAD_ROLE === 'paid' && !env.DEV_LIVE_WORKLOAD && !env.CLOUD_RUN_JOB;
+    if (reservationRunId && paidWorker && !pendingHold && error?.code === 'P0001'
+        && /^VERTEX_AI_BUDGET_EXCEEDED:day:\d{4}-\d{2}-\d{2}$/.test(error.message ?? '')) {
+        // The shared daily ceiling can reset or be raised while this paid request waits.
+        // Keep the existing reservation fence and use the slowest scheduler retry.
+        throw new VertexAiBudgetCapacityPendingError(300);
+    }
     if (reservationRunId && pendingHold && (paidWorker || await paidStandardBudgetWaitEnabled(reservationRunId))) {
         throw new VertexAiBudgetCapacityPendingError();
     }
