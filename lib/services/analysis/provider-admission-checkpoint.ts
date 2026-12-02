@@ -5,12 +5,14 @@ import type {
 } from '@/lib/services/instagram/providers/types';
 import type { AnalysisWorkloadRole } from './workload-role';
 import {
+    AnalysisProviderAdmissionCapacityPendingError,
     AnalysisProviderAdmissionFenceError,
     AnalysisProviderAdmissionPersistenceError,
     AnalysisProviderAdmissionResolutionPendingError,
     type AnalysisProviderAdmissionInput,
     type AnalysisProviderAdmissionLease,
     type AnalysisProviderAdmissionStore,
+    analysisProviderAdmissionId,
     analysisProviderAdmissionStore,
     isAnalysisProviderAdmissionEnabled,
 } from './provider-admission-store';
@@ -131,6 +133,7 @@ export function withAnalysisProviderAdmissionCheckpoint(
     let releasePromise: Promise<void> | null = null;
     let renewalTimer: ReturnType<typeof setInterval> | undefined;
     let renewalError: Error | null = null;
+    let renewing = false;
     let beforeCompleted = input.storedStatus !== null;
 
     const stopRenewal = (): void => {
@@ -143,14 +146,17 @@ export function withAnalysisProviderAdmissionCheckpoint(
         if (renewalTimer) return;
         const intervalMs = Math.max(10_000, Math.floor(admissionInput.leaseSeconds * 1_000 / 3));
         renewalTimer = setInterval(() => {
-            if (!heldLease || renewalError) return;
-            void admission.renew(heldLease)
+            if (!heldLease || renewalError || renewing) return;
+            const current = heldLease;
+            renewing = true;
+            void admission.renew(current)
                 .then(renewed => {
-                    heldLease = renewed;
+                    if (renewalTimer && heldLease === current) heldLease = renewed;
                 })
                 .catch(() => {
-                    renewalError = new Error('ANALYSIS_PROVIDER_ADMISSION_RENEW_REQUIRED');
-                });
+                    if (renewalTimer && heldLease === current) renewalError = new Error('ANALYSIS_PROVIDER_ADMISSION_RENEW_REQUIRED');
+                })
+                .finally(() => { renewing = false; });
         }, intervalMs);
         // Timers must not keep a completed local/test process alive.
         const timer = renewalTimer as ReturnType<typeof setInterval> & {
@@ -170,7 +176,23 @@ export function withAnalysisProviderAdmissionCheckpoint(
                     // was lost. Replay exactly once with the same durable identity;
                     // typed denials are never replayed and unknown failures retain
                     // the admission if the replay also fails.
-                    if (!(error instanceof AnalysisProviderAdmissionPersistenceError)) {
+                    if (error instanceof AnalysisProviderAdmissionCapacityPendingError
+                        && input.workloadRole === 'paid' && input.storedStatus === 'running'
+                        && base.resumeRunId) {
+                        // An expired but still running admission remains charged to capacity.
+                        // Rotate only this operation into recovery; acquire checks the live job
+                        // and provider ledger before transferring the same slot to this worker.
+                        const recovered = await admission.recoverExpired({
+                            admissionId: analysisProviderAdmissionId(admissionInput),
+                            recoveryToken: randomUUID(),
+                        }).catch((cause: unknown) => {
+                            // A legacy run can predate admission tracking; keep its normal
+                            // capacity wait when there is no expired slot to rotate.
+                            if (cause instanceof AnalysisProviderAdmissionFenceError) return false;
+                            throw cause;
+                        });
+                        if (!recovered) throw error;
+                    } else if (!(error instanceof AnalysisProviderAdmissionPersistenceError)) {
                         throw error;
                     }
                     return admission.acquire(admissionInput);

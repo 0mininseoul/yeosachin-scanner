@@ -148,7 +148,7 @@ function GenderRatioBreakdown({ gr }: { gr: GenderRatio }) {
                     { label: OWNER_GENDER_LABELS.female, c: gr.female, Icon: Venus, txt: 'text-blood-2', align: 'justify-center' },
                     { label: OWNER_GENDER_LABELS.unknown, c: gr.unknown, Icon: CircleHelp, txt: 'text-fg-dim', align: 'justify-end' },
                 ].map((row) => (
-                    <div key={row.label} className={`flex min-w-0 flex-1 ${row.align}`}>
+                    <div key={row.label} className={`flex min-w-0 ${row.align}`}>
                         <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
                             <row.Icon aria-hidden="true"
                                 className={`h-3 w-3 shrink-0 self-center ${row.txt}`}
@@ -162,6 +162,10 @@ function GenderRatioBreakdown({ gr }: { gr: GenderRatio }) {
                     </div>
                 ))}
             </div>
+            <details className="mt-2 text-[11px] text-fg-dim">
+                <summary className="cursor-pointer">기타에는 어떤 계정이 들어가나요?</summary>
+                <p className="mt-1">브랜드·단체 계정과 성별을 판별하기 어려운 개인 계정이 함께 포함돼요.</p>
+            </details>
         </>
     );
 }
@@ -715,7 +719,7 @@ export default function ResultPage({ params }: PageProps) {
                             <span className="break-all">
                                 {targetHeader.displayName}
                             </span>
-                            님의 위장 여사친
+                            님의 위장여사친
                         </h1>
                         {/* The handle already names the account, so it carries
                             the link rather than a separate button competing with
@@ -908,6 +912,9 @@ export default function ResultPage({ params }: PageProps) {
                                         >
                                             @{account.instagramId}
                                         </a> : <span className="block truncate text-[14px] font-bold text-fg">@{account.instagramId}</span>}
+                                        {account.fullName?.trim() && (
+                                            <p className="truncate text-[12px] text-fg-dim">{account.fullName.trim()}</p>
+                                        )}
                                     </div>
                                     {account.instagramUrl && externalProfileLinks && (
                                         <InstaButton url={account.instagramUrl} />
@@ -917,6 +924,7 @@ export default function ResultPage({ params }: PageProps) {
                                             type="button"
                                             onClick={() => setProfilePreview({
                                                 instagramId: account.instagramId,
+                                                fullName: account.fullName,
                                                 profileImage: account.profileImage,
                                             })}
                                             className="shrink-0 border border-line px-3 py-2 text-[11px] font-bold text-fg transition-colors hover:border-fg-dim"

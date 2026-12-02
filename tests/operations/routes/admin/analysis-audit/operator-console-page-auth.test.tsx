@@ -286,7 +286,7 @@ describe('operator console page authentication boundary', () => {
         expect(html).toContain('위장여사친');
         expect(html).toContain('운영 콘솔 · production');
         expect(html).toContain('Apify 계정');
-        expect(html).toContain(`href="${NAMCHIN_ADMIN_CONSOLE_PATH}"`);
+        expect(html).toContain(`href="${NAMCHIN_ADMIN_CONSOLE_PATH}&amp;view=overview"`);
         expect(html).not.toContain('접근 권한이 없습니다');
         expect(boundary.redirect).not.toHaveBeenCalled();
     });
@@ -304,6 +304,16 @@ describe('operator console page authentication boundary', () => {
         const forbidden = renderToStaticMarkup(await reservationsPage());
         expect(forbidden).toContain('관리자 콘솔 접근 권한이 없습니다');
         expect(forbidden).not.toContain('사전 예약 명단');
+    });
+
+    it('renders the Cherry overview with its own KPIs and chart controls', async () => {
+        const html = renderToStaticMarkup(await AnalysisAuditPage({
+            searchParams: Promise.resolve({ workspace: 'namchin', view: 'overview' }),
+        }));
+        for (const label of ['현재 접속 중인 유저', '누적 가입자', '방문자 대비 결제전환율', '추이', '주간']) {
+            expect(html).toContain(label);
+        }
+        expect(html).not.toContain('Apify 계정 풀');
     });
 
     it('retains only the supported reservation workspace through OAuth', () => {

@@ -9,7 +9,7 @@ const migration = readFileSync(new URL(
 const later = [
     '20261123200000_add_namchin_reservation_variant.sql', '20261125120000_add_namchin_reservation_source.sql',
     '20261127200000_allow_namchin_reservation_ex_variant.sql', '20261129120000_allow_namchin_reservation_ig_source.sql',
-    '20261129140000_add_cherry_subscription_attribution.sql',
+    '20261129140000_add_cherry_subscription_attribution.sql', '20261202060000_add_admin_cherry_overview.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -29,6 +29,9 @@ beforeAll(async () => {
         create table public.users (
             id uuid primary key, email text, provider text, lifecycle text not null default 'active',
             phone_number_normalized text, phone_number_verification_source text
+        );
+        create table public.vertex_ai_budget_reservations (
+            run_id text, state text, created_at timestamptz, actual_cost_usd numeric, estimated_cost_usd numeric
         );
         create table public.analysis_requests (id uuid primary key default gen_random_uuid(), user_id uuid);
         create table public.analysis_preflights (id uuid primary key default gen_random_uuid(), user_id uuid);
@@ -469,6 +472,44 @@ describe('cherry provider ledger and messages', () => {
         expect(await one('select * from public.cherry_claim_billing(5)')).toBeUndefined();
         await db.exec(`update public.cherry_subscriptions set billing_next_attempt_at = now()`);
         expect(await one('select * from public.cherry_claim_billing(5)')).toMatchObject({ cycle: 2 });
+    });
+});
+
+describe('Cherry overview', () => {
+    it('counts real payers once per period and isolates signup and provider costs at KST midnight', async () => {
+        await pay(await checkout());
+        const other = await checkout(OTHER);
+        await pay(other, 'evt_2', 'pay_2');
+        await db.exec(`
+            update cherry_payments set paid_at = '2026-11-30 00:10+09';
+            update cherry_payments set refunded_krw = amount_krw, status = 'refunded' where user_id = '${OTHER}';
+            insert into cherry_payments (subscription_id,user_id,cycle,provider,order_ref,offer_code,amount_krw,status,granted,paid_at)
+            select subscription_id,user_id,2,provider,'chr_' || repeat('b',32),offer_code,amount_krw,'paid',true,'2026-12-01 00:01+09'
+            from cherry_payments where user_id = '${USER}';
+            insert into cherry_members(user_id,signed_up_via_cherry,joined_at) values
+                ('${USER}', true,'2026-12-01 00:00+09'), ('${OTHER}', false,'2026-12-01 00:00+09')
+                on conflict (user_id) do update set signed_up_via_cherry = excluded.signed_up_via_cherry, joined_at = excluded.joined_at;
+            insert into vertex_ai_budget_reservations values
+                ('cherry:event:example','settled','2026-12-01 00:00+09',0.25,1),
+                ('cherry:event:example','cancelled','2026-12-01 00:00+09',null,2),
+                ('reader','settled','2026-12-01 00:00+09',99,99);
+            insert into cherry_provider_runs(owner_key,operation,attempt,credential_slot,actor_id,requested_items,max_charge_usd,status,estimated_cost_usd,created_at)
+            select 'check:' || gen_random_uuid(),'example',1,'secondary','example',1,1,status,amount,'2026-12-01 00:00+09'
+            from (values ('succeeded',0.1),('started',null),('rejected',null)) costs(status,amount);
+            set role service_role;
+        `);
+        try {
+            const result = await rpc<{ signups: object; payersSinceConversion: number; daily: object[]; weekly: object[] }>(
+                "load_admin_cherry_overview('2026-12-01 01:00+09', '2026-11-19 00:00+09')");
+            expect(result.signups).toEqual({ total: 1, today: 1, last7Days: 1 });
+            expect(result.payersSinceConversion).toBe(1);
+            expect(result.daily).toHaveLength(14);
+            expect(result.weekly).toHaveLength(8);
+            expect(result.daily.at(-1)).toMatchObject({ start: '2026-12-01', payers: 1, knownCostUsd: 0.35, conservativeCostUsd: 1.35 });
+            expect(result.weekly.at(-1)).toMatchObject({ start: '2026-11-30', payers: 1, unsettledCalls: 1 });
+        } finally {
+            await db.exec('reset role');
+        }
     });
 });
 

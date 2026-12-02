@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { EARLYBIRD_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    EARLYBIRD_DISCLOSURE_VERSION,
+    type PaidEarlybirdPlanId,
+} from '@/lib/domain/earlybird/catalog';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
 import {
     isEarlybirdAutoAdmissionEligible,
@@ -11,6 +15,7 @@ import {
     loadCurrentEarlybirdCheckoutPhone,
 } from './checkout';
 import { earlybirdStore } from './store';
+import { isPaidResultEmailAvailableForOrder } from './result-email';
 
 export const earlybirdOrderSystemStatusSchema = z.enum([
     'payment_pending',
@@ -99,7 +104,21 @@ const DISPLAY_STATUS: Readonly<Record<EarlybirdOrderSystemStatus, string>> = {
 
 const PLAN_NAMES = { basic: 'Basic', standard: 'Standard', plus: 'Plus' } as const;
 
+const capacitySchema = z.object({
+    waiting: z.boolean(),
+    startedAt: z.string().datetime({ offset: true }).nullable(),
+    expectedMaxMinutes: z.number().int().positive().nullable(),
+    queuePosition: z.number().int().positive().nullish(),
+    peopleAhead: z.number().int().nonnegative().nullish(),
+});
+
 export interface EarlybirdOrderStatusDto {
+    capacityWaitStatus?: 'waiting';
+    capacityQueuePosition?: number;
+    capacityPeopleAhead?: number;
+    analysisStartedAt?: string;
+    expectedAnalysisMaxMinutes?: number;
+    resultEmailNotificationAvailable?: true;
     orderId: string;
     preflightId: string;
     targetInstagramId: string;
@@ -112,10 +131,37 @@ export interface EarlybirdOrderStatusDto {
     systemStatus: EarlybirdOrderSystemStatus;
     displayStatus: string;
     requiresSupport: boolean;
+    analysisFailure?: 'refund_required' | 'no_charge';
     deliveryMode: EarlybirdDeliveryMode;
     checkoutRecoverable: boolean;
     progressUrl: string | null;
     resultUrl: string | null;
+}
+
+const finalAnalysisFailureRows = z.array(z.object({
+    order_id: z.string().uuid(),
+    outcome: z.enum(['refund_required', 'no_charge']),
+})).max(50);
+
+export async function loadEarlybirdFinalAnalysisFailures(
+    orderIds: readonly string[],
+    userId: string | null,
+    requestId: string | null = null,
+): Promise<ReadonlyMap<string, 'refund_required' | 'no_charge'>> {
+    if (orderIds.length === 0) return new Map();
+    const { data, error } = await supabaseAdmin.rpc('load_earlybird_final_analysis_failures', {
+        p_order_ids: [...orderIds],
+        p_user_id: userId,
+        p_request_id: requestId,
+    });
+    const parsed = finalAnalysisFailureRows.safeParse(data);
+    if (error || !parsed.success) {
+        console.error('[earlybird-order] final analysis failure state could not be loaded');
+        return new Map();
+    }
+    const requested = new Set(orderIds);
+    return new Map(parsed.data.filter(row => requested.has(row.order_id))
+        .map(row => [row.order_id, row.outcome]));
 }
 
 export class EarlybirdOrderLookupError extends Error {
@@ -127,13 +173,17 @@ export class EarlybirdOrderLookupError extends Error {
 
 export async function loadLatestEarlybirdOrder(
     userId: string,
-    planId?: PaidEarlybirdPlanId
+    planId?: PaidEarlybirdPlanId,
+    orderId?: string,
+    resultRequestId?: string,
 ): Promise<EarlybirdOrderStatusDto | null> {
     let query = supabaseAdmin
         .from('earlybird_orders')
         .select('id, user_id, preflight_id, target_instagram_id, plan_id, pricing_version, expected_amount_krw, expected_groble_product_id, buyer_match_policy, expected_buyer_phone_number_normalized, expected_buyer_phone_verification_source, disclosure_version, disclosure_text, disclosure_accepted_at, groble_seller_reference, seller_reference_confirmed_at, actual_groble_product_id, payment_id, actual_amount_krw, status, paid_at, due_at, plan_sequence, result_request_id, checkout_blocked_at, checkout_blocked_reason, created_at')
         .eq('user_id', userId);
     if (planId) query = query.eq('plan_id', planId);
+    if (orderId) query = query.eq('id', orderId);
+    if (resultRequestId) query = query.eq('result_request_id', resultRequestId);
     const { data, error } = await query
         .order('created_at', { ascending: false })
         .limit(1)
@@ -142,7 +192,8 @@ export async function loadLatestEarlybirdOrder(
     if (!data) return null;
 
     const parsed = orderRowSchema.safeParse(data);
-    if (!parsed.success || parsed.data.user_id !== userId) {
+    if (!parsed.success || parsed.data.user_id !== userId
+        || (resultRequestId && parsed.data.result_request_id !== resultRequestId)) {
         throw new EarlybirdOrderLookupError();
     }
     const order = parsed.data;
@@ -204,6 +255,7 @@ export async function loadLatestEarlybirdOrder(
 
     const manualEmailDelivery = order.disclosure_version === EARLYBIRD_DISCLOSURE_VERSION;
     let requiresSupport = false;
+    let analysisFailure: EarlybirdOrderStatusDto['analysisFailure'];
     let deliveryMode: EarlybirdDeliveryMode = 'concierge';
     let publicationLag = false;
     if (order.status === 'paid' || order.status === 'analysis_in_progress') {
@@ -227,6 +279,19 @@ export async function loadLatestEarlybirdOrder(
             } else if (parsedFulfillmentStatus.data === 'manual_review') {
                 requiresSupport = true;
                 deliveryMode = 'support';
+                if (
+                    order.status === 'analysis_in_progress'
+                    && order.disclosure_version === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+                    && order.result_request_id && order.payment_id && order.paid_at
+                    && order.seller_reference_confirmed_at
+                    && order.actual_groble_product_id === order.expected_groble_product_id
+                    && order.actual_amount_krw !== null
+                ) {
+                    const failure = await loadEarlybirdFinalAnalysisFailures(
+                        [order.id], userId, order.result_request_id
+                    );
+                    analysisFailure = failure.get(order.id);
+                }
             } else if (
                 !manualEmailDelivery
                 && AUTOMATIC_FULFILLMENT_STATUSES.has(parsedFulfillmentStatus.data)
@@ -289,15 +354,34 @@ export async function loadLatestEarlybirdOrder(
         }
     }
 
+    let capacity: z.infer<typeof capacitySchema> | null = null;
+    if (!manualEmailDelivery && (deliveryMode === 'automatic' || effectiveStatus === 'completed')) {
+        const { data, error } = await supabaseAdmin.rpc('load_paid_analysis_capacity_v1', {
+            p_order_id: order.id, p_user_id: userId,
+        });
+        const parsed = capacitySchema.safeParse(data);
+        if (!error && parsed.success) capacity = parsed.data;
+    }
+    const waiting = effectiveStatus === 'paid' && capacity?.waiting === true;
+    const emailAvailable = waiting && await isPaidResultEmailAvailableForOrder(order.id, userId).catch(() => false);
     const progressUrl = !manualEmailDelivery
         && (deliveryMode === 'automatic' || publicationLag)
-        && !requiresSupport
+        && !requiresSupport && !waiting
         && (effectiveStatus === 'paid' || effectiveStatus === 'analysis_in_progress')
         && order.result_request_id
         ? `/progress/${encodeURIComponent(order.result_request_id)}`
         : null;
 
     return Object.freeze({
+        ...(waiting ? { capacityWaitStatus: 'waiting' as const } : {}),
+        ...(waiting && capacity?.queuePosition != null && capacity.peopleAhead != null ? {
+            capacityQueuePosition: capacity.queuePosition,
+            capacityPeopleAhead: capacity.peopleAhead,
+        } : {}),
+        ...(capacity?.startedAt ? { analysisStartedAt: capacity.startedAt } : {}),
+        ...(capacity?.startedAt && capacity.expectedMaxMinutes
+            ? { expectedAnalysisMaxMinutes: capacity.expectedMaxMinutes } : {}),
+        ...(emailAvailable ? { resultEmailNotificationAvailable: true as const } : {}),
         orderId: order.id,
         preflightId: order.preflight_id,
         targetInstagramId: order.target_instagram_id,
@@ -310,6 +394,7 @@ export async function loadLatestEarlybirdOrder(
         systemStatus: effectiveStatus,
         displayStatus: DISPLAY_STATUS[effectiveStatus],
         requiresSupport,
+        ...(analysisFailure ? { analysisFailure } : {}),
         deliveryMode,
         checkoutRecoverable,
         progressUrl,

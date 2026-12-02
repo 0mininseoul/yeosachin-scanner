@@ -933,6 +933,11 @@ describe('V2 AI and scoring executors', () => {
             bundleId: analysisV2CandidateBundleId(analysisV2CandidateId('unknown.account')),
         }));
         const featureCheckpoint = vi.mocked(deps.resultStore.checkpointFeatureBatch);
+        const audits = featureCheckpoint.mock.calls[0][0].rows.map(row => row.resolverAudit);
+        expect(audits[0]).toMatchObject({ skipReason: 'already_verified', reportedPosts: 2,
+            returnedPosts: null, selectedFeedImages: 2, usableFeedImages: 2 });
+        expect(audits[2]).toEqual({ skipReason: 'profile_unavailable', reportedPosts: null,
+            returnedPosts: null, selectedFeedImages: 0, usableFeedImages: 0 });
         expect(featureCheckpoint.mock.calls[0][0].rows.map(row => row.classification)).toEqual([
             'verified_non_female', 'verified_female', 'unavailable',
         ]);
@@ -1191,6 +1196,7 @@ describe('V2 AI and scoring executors', () => {
             feature: null,
             preFeaturePolicyVersion: aiStagePolicyVersion,
             preFeatureAdmission: 'nonpersonal_or_official',
+            resolverAudit: expect.objectContaining({ skipReason: 'official_or_group' }),
         });
         expect(publicRows[3]).toMatchObject({
             classification: 'verified_female',
@@ -1706,6 +1712,75 @@ describe('V2 AI and scoring executors', () => {
         expect(cutoffs.get('feature.fatal')).toHaveBeenCalledOnce();
         expect(memoryState.outcomes).toEqual([]);
         expect(deps.resultStore.checkpointFeatureBatch).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('drains a started Plus resolver and cancels queued work (feature failure: %s)', async featureFailure => {
+        const accounts = [profile('resolver.started'), profile('resolver.queued')];
+        const base = state();
+        const deps = dependencies(memory(), {
+            profileBatches: {
+                loadExactBatch: vi.fn(async () => ({
+                    requestedUsernames: accounts.map(account => account.username),
+                    results: accounts.map(account => ({
+                        username: account.username, status: 'success' as const, profile: account,
+                    })),
+                })),
+            },
+        });
+        if (featureFailure) deps.ai.features = vi.fn().mockRejectedValue(new Error('REQUIRED_FEATURE_FAILED'));
+        const startedCutoff = vi.fn().mockResolvedValue(undefined);
+        const queuedCutoff = vi.fn().mockResolvedValue(undefined);
+        const holdStarted = vi.fn(() => true);
+        const holdQueued = vi.fn(() => false);
+        let settle!: () => void;
+        let finished = false;
+        const completion = new Promise<void>(resolve => {
+            settle = () => { finished = true; resolve(); };
+        });
+        deps.ai.startGenderResolution = vi.fn()
+            .mockReturnValueOnce({
+                operationKey: `gender-resolution:${digest('started')}`, completion,
+                peek: () => ({ status: finished ? 'terminal_unavailable' : 'pending' }),
+                holdActiveAttempt: holdStarted, cutoff: startedCutoff,
+            })
+            .mockReturnValueOnce({
+                operationKey: `gender-resolution:${digest('queued')}`, completion: Promise.resolve(),
+                peek: () => ({ status: queuedCutoff.mock.calls.length ? 'cutoff' : 'pending' }),
+                holdActiveAttempt: holdQueued, cutoff: queuedCutoff,
+            });
+
+        const job = context('profile_ai', {
+            jobKey: 'track:profile-ai:batch:0', batch: 0,
+            aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
+            state: state({
+                planId: 'plus',
+                relationships: {
+                    ...base.relationships!,
+                    profileBatches: [{ batch: 0, itemCount: 2, inputHash: digest('plus-resolver-topology') }],
+                },
+                profileFetchBatches: [{
+                    batch: 0, itemCount: 2, producerInputHash: digest('plus-resolver-producer'),
+                    revision: 1, resultHash: digest('plus-resolver-result'),
+                }],
+            }),
+        });
+        const execution = createAnalysisV2AiScoringExecutorRegistry(deps).profile_ai!({
+            ...job, schedulerCapability: 'scheduler-v1', handlerDeadlineAtMs: performance.now() + 300_000,
+        });
+        const outcome = featureFailure
+            ? expect(execution).rejects.toThrow('REQUIRED_FEATURE_FAILED')
+            : expect(execution).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        try {
+            await vi.waitFor(() => expect(holdStarted).toHaveBeenCalledWith(true));
+            expect(holdQueued).toHaveBeenCalledWith(true);
+            expect(queuedCutoff).toHaveBeenCalledOnce();
+            expect(startedCutoff).not.toHaveBeenCalled();
+            expect(deps.resultStore.checkpointFeatureBatch).not.toHaveBeenCalled();
+        } finally {
+            settle();
+            await outcome;
+        }
+        expect(startedCutoff).not.toHaveBeenCalled();
     });
 
     it('cuts off a pending resolver after feature completion without waiting for it', async () => {
@@ -4451,14 +4526,16 @@ describe('V2 AI and scoring executors', () => {
     });
 
     it.each([
-        { version: AI_STAGE_POLICY_V210_VERSION, named: false },
-        { version: AI_STAGE_POLICY_V211_VERSION, named: true },
-        { version: AI_STAGE_POLICY_V212_VERSION, named: true },
-    ])('reuses exact narrative media and passes the subjects allowed by $version', async ({ version, named }) => {
+        { version: AI_STAGE_POLICY_V210_VERSION, named: false, blankNames: false },
+        { version: AI_STAGE_POLICY_V211_VERSION, named: true, blankNames: false },
+        { version: AI_STAGE_POLICY_V212_VERSION, named: true, blankNames: false },
+        { version: AI_STAGE_POLICY_V211_VERSION, named: true, blankNames: true },
+    ])('reuses exact narrative media and passes the subjects allowed by $version (blank names: $blankNames)', async ({ version, named, blankNames }) => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.one');
         candidate.profile = {
             ...candidate.profile!,
+            ...(blankNames ? { fullName: '   ' } : {}),
             latestPosts: [{
                 ...candidate.profile!.latestPosts![0]!,
                 taggedUsers: ['target.account'],
@@ -4520,6 +4597,7 @@ describe('V2 AI and scoring executors', () => {
                     const target = profile('target.account');
                     return {
                         ...target,
+                        ...(blankNames ? { fullName: '' } : {}),
                         latestPosts: [{
                             ...target.latestPosts![0]!,
                             mentionedUsers: ['woman.one'],
@@ -4545,6 +4623,9 @@ describe('V2 AI and scoring executors', () => {
         }));
         const narrativeInput = narrative.mock.calls[0]![0];
         expect(narrative).toHaveBeenCalledOnce();
+        if (blankNames) {
+            expect(narrativeInput.publicSubjects).toEqual({ targetFullName: null, candidateFullName: null });
+        }
         const checkpointedSubjects = vi.mocked(deps.resultStore.checkpointNarratives)
             .mock.calls[0]![0].v211SubjectsByCandidate;
         expect(checkpointedSubjects).toEqual(named ? new Map([[candidate.candidateId, {

@@ -116,7 +116,7 @@ describe('authenticated self-hosted profile provider', () => {
 
         expect(results).toEqual([
             expect.objectContaining({
-                profile,
+                profile: { ...profile, returnedPostCount: 1 },
                 outcome: expect.objectContaining({
                     requestedUsername: 'available.user',
                     status: 'success',

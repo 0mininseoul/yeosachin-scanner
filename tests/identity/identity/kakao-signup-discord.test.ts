@@ -21,7 +21,7 @@ import {
     kakaoSignupProfileForOutbox,
     maskKakaoName,
     stageKakaoSignupDiscordProfile,
-} from '../../../lib/services/identity/kakao-signup-discord';
+} from '@/lib/services/identity/kakao-signup-discord';
 
 const ITEM = {
     id: '123e4567-e89b-42d3-a456-426614174000',
@@ -120,6 +120,21 @@ describe('Kakao signup Discord notification', () => {
             p_outcome: 'sent', p_outbox_id: ITEM.id,
         }));
         expect(JSON.stringify(errorSpy.mock.calls)).not.toContain('test-bot-token');
+    });
+
+    it('routes a mixed outbox batch to the thread for each signup', async () => {
+        mocks.rpc.mockResolvedValueOnce({
+            data: [ITEM, { ...ITEM, cherry_signup: true }],
+            error: null,
+        }).mockResolvedValue({ error: null });
+        const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+
+        await expect(deliverKakaoSignupDiscordNotifications({ limit: 10, fetcher })).resolves.toBe(2);
+
+        expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+            'https://discord.com/api/v10/channels/thread-123/messages',
+            'https://discord.com/api/v10/channels/1576629037353279628/messages',
+        ]);
     });
 
     it('does not fall back to the retired incoming-webhook configuration', async () => {

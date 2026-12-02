@@ -5,6 +5,7 @@ import {
     APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES,
 } from '@/lib/services/instagram/providers/apify-relationship';
 import { AnalysisV2AiResultRecoveryPendingError } from '../../../lib/services/analysis/v2-ai-result-store';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { OPERATIONAL_ERROR_CODES } from '@/lib/observability/schema';
 import { createResultImageRegistry } from '@/lib/services/media/result-image-registry';
 import { createClient } from '@supabase/supabase-js';
@@ -45,6 +46,13 @@ const PROFILE_AI_RUNTIME_CODES = [
 ] as const;
 
 describe('analysis V2 worker error codes', () => {
+    it.each(['run', 'order', 'day'] as const)('records the exhausted %s budget without its key', scope => {
+        const code = `VERTEX_AI_BUDGET_${scope.toUpperCase()}_EXHAUSTED`;
+        const failure = classifyAnalysisV2JobFailure(new VertexAiBudgetExceededError(scope, 'private-key', 2, 2, 0.1));
+        expect(failure).toMatchObject({ code, disposition: 'permanent' });
+        expect(failure.message).not.toContain('private-key');
+        expect(isAnalysisV2WorkerErrorCode(code)).toBe(true);
+    });
     it.each([
         [{ error: { code: 'P0001', message: 'ANALYSIS_V2_RESULT_IMAGE_MANIFEST_NOT_READY' } },
             'ANALYSIS_V2_RESULT_IMAGE_MANIFEST_NOT_READY', 'transient'],

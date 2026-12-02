@@ -2,6 +2,7 @@ import type { User } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isDevLiveAnalysisRequest, withDevLiveRead } from '@/lib/services/dev-ui/live-analysis';
 import { shouldHandleDevUiRequest } from '@/lib/services/dev-ui/routes';
 import {
@@ -19,6 +20,7 @@ import {
     requireActiveAccountClassification,
 } from '@/lib/services/identity/account-principal-store';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
+import { loadLatestEarlybirdOrder } from '@/lib/services/earlybird/order-status';
 
 const requestIdSchema = z.string().uuid();
 const sequenceSchema = z.string().regex(/^\d{1,16}$/).transform(Number)
@@ -26,6 +28,8 @@ const sequenceSchema = z.string().regex(/^\d{1,16}$/).transform(Number)
 const limitSchema = z.string().regex(/^\d{1,3}$/).transform(Number)
     .pipe(z.number().int().min(1).max(200));
 const reviewStampSchema = z.union([z.literal('-1').transform(() => -1), sequenceSchema]);
+const pendingTrack = { state: 'pending', stageCode: 'PENDING', done: 0, total: 0, progressBp: 0 } as const;
+const pendingTracks = { relationshipAi: pendingTrack, interactions: pendingTrack, finalization: pendingTrack };
 
 const PRIVATE_NO_STORE_HEADERS = {
     'Cache-Control': 'private, no-store, max-age=0',
@@ -58,6 +62,15 @@ async function loadMutualReview(requestId: string) {
     }
 }
 
+async function loadPaidFailureOrder(userId: string, requestId: string) {
+    const order = await loadLatestEarlybirdOrder(userId, undefined, undefined, requestId).catch(() => null);
+    return order?.acceptedAt ? {
+        orderId: order.orderId,
+        planId: order.planId,
+        outcome: order.analysisFailure ?? null,
+    } : undefined;
+}
+
 async function handleGET(
     request: Request,
     { params }: { params: Promise<{ requestId: string }> },
@@ -70,6 +83,7 @@ async function handleGET(
             return json({ error: 'Invalid progress request.' }, 400);
         }
         const url = new URL(request.url);
+        const includePaidFailure = !verifiedDevUser && url.searchParams.get('includePaidFailure') === '1';
 
         const { data: { user }, error } = verifiedDevUser
             ? { data: { user: verifiedDevUser }, error: null }
@@ -130,7 +144,41 @@ async function handleGET(
             includeCandidateMedia: true,
         });
         if (!progress) {
-            return json({ error: 'Analysis progress not found.' }, 404);
+            // A paid order can navigate here as soon as its request exists.
+            // The worker creates the first progress snapshot after dispatch.
+            const ownerRequest = supabaseAdmin.from('analysis_requests')
+                .select('id, status')
+                .eq('id', requestId.data)
+                .eq('user_id', user.id)
+                .eq('pipeline_version', 'v2');
+            const { data: queued, error: lookupError } = await (includePaidFailure
+                ? ownerRequest.or('and(background_processing.eq.true,status.in.(pending,processing)),status.eq.failed')
+                : ownerRequest.eq('background_processing', true).in('status', ['pending', 'processing'])
+            ).maybeSingle();
+            if (lookupError) throw lookupError;
+            if (!queued) return json({ error: 'Analysis progress not found.' }, 404);
+            const status = queued.status === 'failed' ? 'failed' : 'queued';
+            const paidFailureOrder = status === 'failed' && includePaidFailure
+                ? await loadPaidFailureOrder(user.id, requestId.data)
+                : undefined;
+            return json(progressReadV1Schema.parse({
+                schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
+                snapshot: {
+                    schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
+                    requestId: requestId.data,
+                    revision: 0,
+                    status,
+                    progressBp: 0,
+                    backgroundProcessing: status === 'queued',
+                    tracks: pendingTracks,
+                    activeProfile: null,
+                    candidateMedia: [],
+                    etaRange: null,
+                    lastEventSeq: 0,
+                },
+                events: [],
+                ...(paidFailureOrder ? { paidFailureOrder } : {}),
+            }), 200);
         }
 
         const publicationAuthorized = progress.snapshot.status !== 'completed'
@@ -143,29 +191,7 @@ async function handleGET(
                     status: 'queued' as const,
                     progressBp: 0,
                     backgroundProcessing: true,
-                    tracks: {
-                        relationshipAi: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                        interactions: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                        finalization: {
-                            state: 'pending' as const,
-                            stageCode: 'PENDING',
-                            done: 0,
-                            total: 0,
-                            progressBp: 0,
-                        },
-                    },
+                    tracks: pendingTracks,
                     activeProfile: null,
                     candidateMedia: [],
                     etaRange: null,
@@ -175,9 +201,13 @@ async function handleGET(
                 events: [],
             }
             : progress;
+        const paidFailureOrder = pendingProgress.snapshot.status === 'failed' && includePaidFailure
+            ? await loadPaidFailureOrder(user.id, requestId.data)
+            : undefined;
         const response = progressReadV1Schema.parse({
             schemaVersion: ANALYSIS_V2_SCHEMA_VERSION,
             ...pendingProgress,
+            ...(paidFailureOrder ? { paidFailureOrder } : {}),
         });
         const done = response.snapshot.tracks.relationshipAi.done;
         if (reviewStamp.data !== null && response.snapshot.status === 'processing'

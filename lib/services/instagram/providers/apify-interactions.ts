@@ -19,7 +19,7 @@ export const APIFY_LIKERS_ACTOR_ID = 'datadoping/instagram-likes-scraper';
 export const APIFY_COMMENTS_ACTOR_ID = 'apify/instagram-comment-scraper';
 
 const DEFAULT_LIKERS_BUILD = '0.0.9';
-const DEFAULT_COMMENTS_BUILD = '0.0.588';
+const DEFAULT_COMMENTS_BUILD = '0.0.699';
 const MAX_DATASET_PAGE_SIZE = 1_000;
 
 export interface ApifyPostLiker {
@@ -119,7 +119,8 @@ const commentCoreSchema = z.strictObject({
     commentUrl: z.string().url().nullable().optional(),
     parentCommentUrl: z.string().url().nullable().optional(),
     id: z.string().trim().min(1),
-    text: z.string().min(1),
+    // A comment can have a valid author and post without a text body.
+    text: z.string(),
     ownerUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
     ownerProfilePicUrl: z.string().url().nullable().optional(),
     timestamp: z.string().datetime({ offset: true }),

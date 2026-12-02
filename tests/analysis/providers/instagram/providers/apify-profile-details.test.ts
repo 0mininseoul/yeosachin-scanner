@@ -506,6 +506,20 @@ describe('replacement Apify profile details adapter', () => {
         });
     });
 
+    it('records the returned array length before mapping at most ten posts', async () => {
+        const latestPosts = Array.from({ length: 12 }, (_, i) => ({
+            id: `post-${i}`, shortCode: `post${i}`, type: 'Image',
+            displayUrl: `https://example.com/post-${i}.jpg`,
+        }));
+        const { client } = mockClient({ items: [profileItem('alice', { postsCount: 20, latestPosts })] });
+        const [result] = await runReplacementProfileDetails({
+            client, usernames: ['alice'], credentialSlot: 'primary', maxTotalChargeUsd: 0.05,
+        });
+        if (!result || !('profile' in result)) throw new Error('Missing profile');
+        expect(result.profile).toMatchObject({ postsCount: 20, returnedPostCount: 12 });
+        expect(result.profile.latestPosts).toHaveLength(10);
+    });
+
     it('reuses strict reel and carousel media mapping with slide-caption alignment', async () => {
         const { client } = mockClient({
             items: [profileItem('alice', {

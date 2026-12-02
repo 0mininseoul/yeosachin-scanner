@@ -101,7 +101,13 @@ function assignRelativeRiskTiersForVersion(
         }]));
 
     if (eligible.length < 3) {
-        return candidates.map(candidate => excluded.get(candidate.candidateId) ?? naturalAssignment(candidate));
+        return candidates.map(candidate => {
+            const assignment = excluded.get(candidate.candidateId) ?? naturalAssignment(candidate);
+            if (version === 'risk-policy-v2.5' && candidate.personalRiskEligible && !candidate.partnerCapApplied) {
+                assignment.displayScore = calibratedScore(assignment.displayScore, assignment.riskBand);
+            }
+            return assignment;
+        });
     }
 
     const naturalHighCount = eligible
@@ -166,9 +172,19 @@ export function assignRelativeRiskTiers(
     return assignRelativeRiskTiersForVersion(candidates, 'risk-policy-v2.4');
 }
 
+// PostgreSQL rounds the decimal publicScore received in JSON to one place.
+const databaseDisplayFormat = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: 1,
+    useGrouping: false,
+});
+
 /** Forward-only v2.5 successor with evidence-aware two/three high-risk floors. */
 export function assignRelativeRiskTiersV25(
     candidates: readonly RelativeRiskCandidate[]
 ): RelativeRiskAssignment[] {
-    return assignRelativeRiskTiersForVersion(candidates, 'risk-policy-v2.5');
+    const canonicalCandidates = candidates.map(candidate => ({
+        ...candidate,
+        naturalDisplayScore: Number(databaseDisplayFormat.format(candidate.naturalPublicScore)),
+    }));
+    return assignRelativeRiskTiersForVersion(canonicalCandidates, 'risk-policy-v2.5');
 }

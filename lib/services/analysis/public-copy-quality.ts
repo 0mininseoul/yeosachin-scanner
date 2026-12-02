@@ -2,6 +2,7 @@ import {
     containsDefinitiveRelationshipAccusation,
     containsExposedInteractionMetric,
     parseSafePublicRiskNarrative,
+    interactionCardSentences,
 } from './narrative-privacy';
 
 const MAX_OVERVIEW_LENGTH = 110;
@@ -173,13 +174,18 @@ export function v211CopySubjectName(fullName: string | null | undefined, usernam
     return normalized;
 }
 
-export function v211CopySubjectNames(input: V211CopySubjects | undefined): {
+export function v211CopySubjectNames(input: V211CopySubjects | undefined, interactionCard = false): {
     target: string;
     candidate: string;
 } {
     if (!input) throw new Error('CONCIERGE_COPY_SUBJECT_REQUIRED');
-    const target = v211CopySubjectName(input.targetFullName, input.targetUsername);
-    const candidate = v211CopySubjectName(input.candidateFullName, input.candidateUsername);
+    const displayName = (fullName: string | null | undefined, username: string) =>
+        v211CopySubjectName(interactionCard && (fullName?.length ?? 0) > 32 ? null : fullName, username);
+    const target = displayName(input.targetFullName, input.targetUsername);
+    const candidate = displayName(input.candidateFullName, input.candidateUsername);
+    if (interactionCard && target === candidate) {
+        return { target: normalizedUsername(input.targetUsername), candidate: normalizedUsername(input.candidateUsername) };
+    }
     if (target === candidate) throw new Error('CONCIERGE_COPY_SUBJECT_CONFLICT');
     return { target, candidate };
 }
@@ -196,6 +202,10 @@ export function hasV211NarrativeSubjects(
     [first, second]: readonly [string, string],
     subjects: { target: string; candidate: string },
 ): boolean {
+    if (interactionCardSentences([first, second])) {
+        const text = first + second;
+        return !genericRoleLabel(text) && text.includes(subjects.candidate) && text.includes(subjects.target);
+    }
     return !genericRoleLabel(first + second)
         && first.includes(subjects.candidate)
         && second.includes(subjects.candidate)
@@ -210,8 +220,8 @@ export function parseV211NarrativeWithSubjects(
     // approved subject names before the generic metric guard runs, so those
     // digits cannot be mistaken for disclosed interaction counts.
     const masked = lines.map(line => line
-        .replaceAll(subjects.target, 'PERSON')
-        .replaceAll(subjects.candidate, 'PERSON')
+        .replaceAll(subjects.target, 'TARGETPERSON')
+        .replaceAll(subjects.candidate, 'CANDIDATEPERSON')
         // Subject-name particles are grammatical, not interaction counts.
         // Remove them together with the approved-name placeholder so the
         // generic Korean-quantity detector cannot read 이/삼 as a count.

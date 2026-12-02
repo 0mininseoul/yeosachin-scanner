@@ -96,18 +96,17 @@ export function AuthButtons({
                 nextPath
             );
             addAnonymousPreflightOAuthContinuation(callbackUrl, nextUrl);
-            // Dev와 운영 앱에 승인된 동일한 7개 동의항목을 요청한다.
-            // 구글은 기본 scope(email·profile) 사용.
-            const scopes =
-                provider === 'kakao'
-                    ? 'account_email profile_nickname profile_image name gender birthyear phone_number'
-                    : undefined;
+            // Supabase joins its native scopes with spaces. Kakao expects its
+            // consent items to arrive in the provider's comma-separated scope.
+            const queryParams = provider === 'kakao' ? {
+                scope: 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number',
+                ...(promptKakaoLogin ? { prompt: 'login' } : {}),
+            } : undefined;
             const { error } = await performOAuthSignIn({
                 provider,
                 options: {
                     redirectTo: callbackUrl.toString(),
-                    scopes,
-                    ...(provider === 'kakao' && promptKakaoLogin ? { queryParams: { prompt: 'login' } } : {}),
+                    queryParams,
                 },
                 signInWithOAuth: (input) => supabase.auth.signInWithOAuth(input),
                 storage: availableAnalyticsSessionStorage(),

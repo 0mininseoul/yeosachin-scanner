@@ -31,7 +31,10 @@ import {
     AnalysisV2AiResultRecoveredCutoffError,
     AnalysisV2AiResultRecoveryPendingError,
 } from '../../../lib/services/analysis/v2-ai-result-store';
-import type { AnalysisV2SchedulerRuntimeOptions } from '../../../lib/services/analysis/v2-ai-scheduler-runtime';
+import {
+    ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS,
+    type AnalysisV2SchedulerRuntimeOptions,
+} from '../../../lib/services/analysis/v2-ai-scheduler-runtime';
 
 const supabase = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: supabase }));
@@ -343,6 +346,33 @@ describe('durable V2 AI stage runtime', () => {
         }
         expect(handle.peek()).toEqual({ status: 'cutoff' });
         await handle.completion;
+    });
+
+    it('leaves the batch commit margin when a Plus cutoff write is uncertain', async () => {
+        vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+        try {
+            const createAudit = cachedAuditFactory({}).createAudit;
+            const pendingWrite = vi.fn(() => new Promise<void>(() => undefined));
+            const runtime = createDurableAnalysisV2AiStageRuntime({
+                createAudit: options => ({ ...createAudit(options), cutoff: pendingWrite }),
+                runGenderResolution: () => new Promise<never>(() => undefined),
+            });
+            const handle = runtime.startGenderResolution({ media: [] }, {
+                ...fence,
+                aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
+                drainStartedPlusResolver: true,
+                handlerDeadlineAtMs: performance.now() + ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS + 20,
+            });
+            const cutoff = handle.cutoff('resolver_handler_deadline');
+            await vi.advanceTimersByTimeAsync(19);
+            expect(handle.peek()).toEqual({ status: 'cutoff' });
+            await vi.advanceTimersByTimeAsync(1);
+            await cutoff;
+            expect(pendingWrite).toHaveBeenCalledOnce();
+            expect(handle.peek()).toEqual({ status: 'recovery_pending' });
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('preserves an immediate resolver cutoff bookkeeping rejection', async () => {

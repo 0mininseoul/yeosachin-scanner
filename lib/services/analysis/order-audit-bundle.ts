@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { resolverAuditSchema } from './v2-resolver-audit';
 import { apifyCredentialSlotSchema } from '@/lib/contracts/apify-account-credit-inventory';
 
 const uuidSchema = z.string().uuid();
@@ -200,6 +201,7 @@ export const genderAuditRowSchema = z.object({
     isPrivate: z.boolean(),
     initial: genderResultSchema,
     final: genderResultSchema,
+    resolverAudit: resolverAuditSchema.nullable().optional(),
     completeness: z.enum(['complete', 'partial']),
 }).strict();
 

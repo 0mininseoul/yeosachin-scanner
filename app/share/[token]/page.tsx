@@ -1,5 +1,7 @@
 'use client';
 
+import { interactionCardSentences } from '@/lib/services/analysis/narrative-privacy';
+
 import { useEffect, useRef, useState, use } from 'react';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -21,6 +23,7 @@ import {
     ProfileFallback,
     primaryCls,
 } from '@/components/case-ui';
+import { conversationalOverview } from '@/lib/services/analysis/owner-report-copy';
 import { SuspectRow } from '@/components/suspect-row';
 import type { V2SharedResultPage } from '@/lib/services/share/v2-result-share';
 
@@ -78,8 +81,9 @@ function mapV2SharedResult(result: V2SharedResultPage): ResultData {
             recentMutualRank: account.recentMutualRank !== null && account.recentMutualRank <= 5
                 ? account.recentMutualRank as 1 | 2 | 3 | 4 | 5
                 : undefined,
-            riskAnalysis: account.highRiskNarrative ? [...account.highRiskNarrative] : [],
-            oneLineOverview: account.oneLineOverview ?? undefined,
+            riskAnalysis: account.highRiskNarrative
+                ? interactionCardSentences(account.highRiskNarrative) ?? [...account.highRiskNarrative] : [],
+            oneLineOverview: account.oneLineOverview ? conversationalOverview(account.oneLineOverview) : undefined,
             displayScore: account.displayScore,
         })),
         privateAccounts: result.privateAccounts.map(account => ({
@@ -309,9 +313,7 @@ export default function ShareResultPage({ params }: PageProps) {
                         <div className="h-full bg-blood" style={{ width: `${gr.female.percentage}%` }} />
                         <div className="h-full bg-line-2" style={{ width: `${gr.unknown.percentage}%` }} />
                     </div>
-                    {/* Centred under its own bar segment, so position carries the
-                        proportion — same axis treatment as the owner result page. */}
-                    <div className="mt-2 flex w-full">
+                    <div className="mt-2 flex w-full items-baseline justify-between gap-2">
                         {[
                             { label: OWNER_GENDER_LABELS.male, c: gr.male, dot: 'bg-fg-dim', txt: 'text-fg' },
                             { label: OWNER_GENDER_LABELS.female, c: gr.female, dot: 'bg-blood', txt: 'text-blood-2' },
@@ -320,7 +322,6 @@ export default function ShareResultPage({ params }: PageProps) {
                             <div
                                 key={row.label}
                                 className="flex min-w-0 justify-center"
-                                style={{ width: `${row.c.percentage}%` }}
                             >
                                 <span className="inline-flex items-baseline gap-1 whitespace-nowrap">
                                     <span className={`h-1.5 w-1.5 self-center ${row.dot}`} aria-hidden="true" />

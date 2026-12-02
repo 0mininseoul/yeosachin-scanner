@@ -1,3 +1,4 @@
+import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import { createServerApifyCreditClientFactory } from '@/lib/services/analysis/apify-account-credit-inventory';
 import { readApifyAccountCredit } from '@/lib/services/analysis/beta-apify-credit-pool';
 import { supabaseAdmin } from '@/lib/supabase/admin';
@@ -92,6 +93,7 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     });
     await step('payments', () => reconcileCherryPayments(10));
     await step('billing', () => processDueBilling(5));
+    await step('payment_discord', () => deliverCherryPaymentDiscordNotifications({ limit: 10 }));
     await step('refunds', () => processCherryRefunds(5));
     await step('notifications', () => processCherryNotifications(20));
     await step('checks', () => runChecks(deadlineAtMs));

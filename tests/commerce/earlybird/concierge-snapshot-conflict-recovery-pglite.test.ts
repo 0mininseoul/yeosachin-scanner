@@ -11,6 +11,10 @@ const completionPrecheckMigration = readFileSync(new URL(
     '../../../supabase/migrations/20260814000854_concierge_snapshot_completion_precheck_rpc.sql',
     import.meta.url,
 ), 'utf8');
+const fixedRecoveryCutoffMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261130112300_use_fixed_cutoff_for_analysis_recovery_scan.sql',
+    import.meta.url,
+), 'utf8');
 
 const PAID_AT = '2026-08-12T09:07:30.000Z';
 const MANUAL_REVIEW_AT = '2026-08-13T19:00:00.000Z';
@@ -383,6 +387,7 @@ beforeAll(async () => {
         ON CONFLICT (version) DO NOTHING;
     `);
     await db.exec(completionPrecheckMigration);
+    await db.exec(fixedRecoveryCutoffMigration);
 }, 30_000);
 
 beforeEach(async () => {

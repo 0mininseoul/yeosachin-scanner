@@ -25,6 +25,7 @@ import {
     containsDefinitiveRelationshipAccusation,
     containsExposedInteractionMetric,
     hasPublicRiskCoverageCaveat,
+    interactionCardSentences,
     hasPublicRiskInteractionReference,
     parseSafePublicRiskNarrative,
 } from '@/lib/services/analysis/narrative-privacy';
@@ -126,8 +127,8 @@ export const storedRiskNarrativeLinesV1Schema = z.tuple([
     publicCopyFormatSchema(180),
 ]).refine(lines => (
     lines[0] !== lines[1]
-    && hasPublicRiskInteractionReference(lines[1])
-    && hasPublicRiskCoverageCaveat(lines[1])
+    && (interactionCardSentences(lines) !== null
+        || (hasPublicRiskInteractionReference(lines[1]) && hasPublicRiskCoverageCaveat(lines[1])))
 ), { message: 'High-risk narrative does not satisfy the stored two-line format.' });
 
 function resultCursorSchema(list: 'public' | 'private') {
@@ -699,7 +700,19 @@ export const progressReadV1Schema = z.object({
     schemaVersion: z.literal(ANALYSIS_V2_SCHEMA_VERSION),
     snapshot: progressSnapshotV1Schema,
     events: z.array(progressEventV1Schema).max(200),
+    paidFailureOrder: z.object({
+        orderId: uuidSchema,
+        planId: z.enum(['basic', 'standard', 'plus']),
+        outcome: z.enum(['refund_required', 'no_charge']).nullable(),
+    }).strict().optional(),
 }).strict().superRefine((value, context) => {
+    if (value.paidFailureOrder && value.snapshot.status !== 'failed') {
+        context.addIssue({
+            code: 'custom',
+            message: 'A paid failure order must belong to failed progress.',
+            path: ['paidFailureOrder'],
+        });
+    }
     if (value.events.some(event => event.requestId !== value.snapshot.requestId)) {
         context.addIssue({
             code: 'custom',
@@ -861,6 +874,17 @@ export const analysisResultSummaryV1Schema = z.object({
 });
 
 export const femaleResultRowV1Schema = z.object({
+    ownerActivity: z.object({
+        comments: z.array(z.string().max(3000).nullable()).max(90),
+        commentPosts: z.number().int().nonnegative().max(6),
+        spanDays: z.number().int().nonnegative().nullable(),
+        likedPosts: z.number().int().nonnegative().max(4),
+        likeScope: z.number().int().nonnegative().max(4).nullable(),
+    }).strict().optional(),
+    ownerEvidence: z.object({
+        commented: z.boolean(), quote: z.string().min(1).refine(value => [...value].length <= 40).nullable(),
+        liked: z.boolean(), likedBack: z.boolean(),
+    }).strict().optional(),
     instagramId: usernameSchema,
     fullName: z.string().max(200).nullable(),
     profileImage: boundedImageUrlSchema,

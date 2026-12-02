@@ -15,6 +15,7 @@ vi.mock('@sentry/nextjs', () => ({
 
 import {
     buildPaymentDiscordPayload,
+    deliverCherryPaymentDiscordNotifications,
     deliverEarlybirdPaymentDiscordNotifications,
     reconcileStaleEarlybirdPaymentDiscordClaims,
 } from '../../../lib/services/earlybird/payment-discord';
@@ -123,6 +124,21 @@ describe('earlybird payment Discord notification', () => {
             value: expected,
             inline: true,
         });
+    });
+
+    it('sends Cherry payments to the Cherry thread using the same embed', async () => {
+        const cherry = { ...ITEM, plan_id: 'cherry', actual_amount_krw: 9900 };
+        mocks.rpc.mockResolvedValueOnce({ data: [cherry], error: null }).mockResolvedValue({ error: null });
+        const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+
+        await expect(deliverCherryPaymentDiscordNotifications({ fetcher })).resolves.toBe(1);
+
+        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'claim_cherry_payment_discord_outbox', { p_limit: 1 });
+        expect(fetcher).toHaveBeenCalledWith(
+            'https://discord.com/api/v10/channels/1576629511699828807/messages',
+            expect.objectContaining({ body: JSON.stringify(buildPaymentDiscordPayload(cherry)) }),
+        );
+        expect(buildPaymentDiscordPayload(cherry).embeds[0].fields[0].value).toBe('체리 월 이용권');
     });
 
     it('claims once, posts to the configured payment thread, and completes sent', async () => {

@@ -58,7 +58,7 @@ describe('operator console routes', () => {
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {
         mocks.getUser.mockResolvedValueOnce({ data: { user: null }, error: null });
-        expect((await getOverview()).status).toBe(401);
+        expect((await getOverview(new Request('https://example.test/api/admin/overview'))).status).toBe(401);
         mocks.decision.mockReturnValueOnce('forbidden');
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'))).status).toBe(403);
         mocks.decision.mockReturnValueOnce('unavailable');
@@ -115,7 +115,7 @@ describe('operator console routes', () => {
             daily: Array.from({ length: 14 }, (_, i) => bucket(`2026-11-${String(6 + i).padStart(2, '0')}`)),
             weekly: Array.from({ length: 8 }, (_, i) => bucket(`2026-10-${String(1 + i).padStart(2, '0')}`)),
         }, error: null });
-        const response = await getOverview();
+        const response = await getOverview(new Request('https://example.test/api/admin/overview'));
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body.visitorSource).toBe('unavailable');
@@ -125,7 +125,7 @@ describe('operator console routes', () => {
 
     it('fails closed when the overview RPC errors', async () => {
         mocks.rpc.mockResolvedValue({ data: null, error: { message: 'boom' } });
-        expect((await getOverview()).status).toBe(503);
+        expect((await getOverview(new Request('https://example.test/api/admin/overview'))).status).toBe(503);
     });
 
     it('lists paid orders with a cursor and normalized gender', async () => {

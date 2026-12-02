@@ -22,6 +22,7 @@ export interface SuspectRowAccount {
   recentMutualRank?: 1 | 2 | 3 | 4 | 5;
   riskAnalysis: string[];
   oneLineOverview?: string;
+  capturedComments?: (string | null)[];
   displayScore?: number;
   instagramUrl?: string;
 }
@@ -89,6 +90,7 @@ export function SuspectRow({
   targetInstagramId?: string;
 }) {
   const isHighRisk = account.riskGrade === "high_risk";
+  const fullName = account.fullName?.trim();
   // A masked handle plus a link whose href *is* that handle would cancel out, so
   // the profile action goes away with it.
   const showProfileLink = Boolean(account.instagramUrl) && externalProfileLinks && !maskHandle;
@@ -129,14 +131,14 @@ export function SuspectRow({
             )}
             <RiskTag grade={account.riskGrade} className="ml-auto shrink-0" />
           </div>
-          {(account.fullName || account.bio) && (
+          {(fullName || account.bio) && (
             <p className="mt-0.5 truncate text-[12px] text-fg-dim">
               {/* A real name identifies far more directly than a handle does, so
                   on a shared report none of it is left legible. */}
-              {account.fullName && (maskHandle
-                ? <MaskedText value={account.fullName} />
-                : <span>{account.fullName}</span>)}
-              {account.fullName && account.bio && " · "}
+              {fullName && (maskHandle
+                ? <MaskedText value={fullName} />
+                : <span>{fullName}</span>)}
+              {fullName && account.bio && " · "}
               {account.bio}
             </p>
           )}
@@ -145,7 +147,7 @@ export function SuspectRow({
 
       {account.recentMutualRank && <RecentMutualBadge rank={account.recentMutualRank} />}
 
-      {account.oneLineOverview && (
+      {account.oneLineOverview && !account.riskAnalysis.includes(account.oneLineOverview) && (
         <p className="text-[12.5px] leading-[1.7] text-fg-dim">
           {maskHandle
             ? maskIdentifiersInOverview(account.oneLineOverview, [account.instagramId, targetInstagramId])
@@ -155,6 +157,19 @@ export function SuspectRow({
 
       {isHighRisk && account.riskAnalysis.length > 0 && (
         <DeepRiskAnalysis lines={account.riskAnalysis} />
+      )}
+
+      {isHighRisk && !maskHandle && Boolean(account.capturedComments?.length) && (
+        <section aria-label="포착된 댓글" className="border-l-2 border-blood/70 bg-blood/5 px-3 py-2.5">
+          <h3 className="text-[11px] font-bold text-blood-2">포착된 댓글</h3>
+          <ul className="mt-1.5 space-y-1.5 text-[13px] leading-relaxed text-fg">
+            {account.capturedComments?.map((comment, index) => (
+              <li key={index} className="whitespace-pre-wrap break-words">
+                {comment === null ? <span className="text-fg-dim">본문이 없는 댓글</span> : <blockquote>{comment}</blockquote>}
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
 
       {/* The meter and its readout are one unit, so they sit close together and

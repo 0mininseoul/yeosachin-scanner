@@ -18,7 +18,7 @@ function relationshipCapacityLabel(
     if (capacity.followers === capacity.following) {
         const upper = capacity.followers;
         if (lowerBound && lowerBound.followers === lowerBound.following && lowerBound.followers > 0) {
-            return `팔로워·팔로잉 각 ${fmt(lowerBound.followers)}~${fmt(upper)}명`;
+            return `팔로워·팔로잉 중 하나가 ${fmt(lowerBound.followers)}명 초과이고 둘 다 ${fmt(upper)}명 이하`;
         }
         return `팔로워·팔로잉 각 ${fmt(upper)}명 이하`;
     }
@@ -68,7 +68,8 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                 const outsidePlusRange = plan.planId === 'plus' && requiredPlan !== 'plus';
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
-                const lowerBound = index > 0
+                const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
+                const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity
                     : null;
                 return (
@@ -102,9 +103,7 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                                     )}
                                 </div>
                                 <p className="mt-1 text-[12px] text-fg-dim">
-                                    {plan.planId === 'plus' && lowerBound
-                                        ? `팔로워·팔로잉 중 하나 ${lowerBound.followers.toLocaleString('ko-KR')}명 초과 · 둘 다 ${plan.relationshipCapacity.followers.toLocaleString('ko-KR')}명 이하`
-                                        : relationshipCapacityLabel(plan.relationshipCapacity, lowerBound)}
+                                    {relationshipCapacityLabel(plan.relationshipCapacity, lowerBound)}
                                 </p>
                             </div>
                             <span className={`mt-1 block h-[18px] w-[18px] shrink-0 rounded-full border ${

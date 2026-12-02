@@ -2396,6 +2396,90 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
     });
 
+    it('publishes a three-sentence card using the existing model, original media and observed directions', async () => {
+        const input = narrativeInput();
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const prior = createHighRiskNarrativeResultIdentity(input, policy);
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        expect(identity).toMatchObject({ modelName: prior.modelName, mediaSnapshotHash: prior.mediaSnapshotHash,
+            thinkingLevel: prior.thinkingLevel, maxOutputTokens: prior.maxOutputTokens });
+        expect(identity.operationKey).not.toBe(prior.operationKey);
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        mocks.analyzeWithGemini.mockImplementation(async (_prompt, images, options) => {
+            const { schema } = options;
+            expect(options.promptVersion).toBe(identity.promptVersion);
+            expect(images).toEqual(input.media.map(item => item.normalizedJpegBase64));
+            const lines = [
+                { text: '박민지님이 김준호님의 게시물에 반가움을 담아 댓글을 남겼어요.', evidenceRefs: ['comment:1'] },
+                { text: '둘은 서로의 게시물에 좋아요를 눌렀어요. 반응을 남기는 쪽이 바뀐다는 점이 재밌어요.',
+                    evidenceRefs: ['like:candidate-to-target', 'like:target-to-candidate'] },
+            ];
+            for (const [text, index] of [
+                ['박민지님이 김준호님에게 반가워 또 보자 하고 댓글을 남겼어요.', 0],
+                ['박민지님이 김준호님의 글에 댓글을 남겼다고 합니다.', 0],
+                ['박민지님이 김준호님의 게시물에 태그와 댓글을 남겼어요.', 0],
+                ['둘은 서로의 게시물에 좋아요를 눌렀어요. 수집 표본에 누락이 있어요.', 1],
+                ['둘은 서로의 게시물에 좋아요를 눌렀어요.', 1],
+            ] as const) {
+                const edited = lines.map((line, i) => i === index ? { ...line, text } : line);
+                expect(schema.safeParse({ lines: edited }).success).toBe(false);
+            }
+            return schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines[0]).toContain('반가움');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('keeps emphatic attention when comments span distinct posts: %s', async distinctPosts => {
+        const input = narrativeInput();
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        input.interactions.candidateToTargetComment = { status: 'observed', evidenceRefIds: ['comment:1', 'comment:2'] };
+        input.interactions.comments.push({
+            evidenceRefId: 'comment:2', targetPostEvidenceRefId: distinctPosts ? 'target-post:2' : 'target-post:1', text: '연주회였어?',
+        });
+        const final = '피드 속 일상을 하나하나 놓치지 않고 관심을 보이네요.';
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        mocks.analyzeWithGemini.mockImplementation(async (_prompt, _images, options) => {
+            const lines = [
+                { text: '박민지님이 김준호님의 글에 반가움을 담은 댓글을 남겼어요.', evidenceRefs: ['comment:1'] },
+                { text: '무대 이야기를 먼저 꺼내는 말투가 눈에 띄어요. ' + final, evidenceRefs: ['comment:2'] },
+            ];
+            for (const claim of ['글에 댓글을 매번 남겨요.', '모든 게시글에 댓글을 남겨요.']) {
+                expect(options.schema.safeParse({ lines: [{ ...lines[0], text: '박민지님이 김준호님의 ' + claim }, lines[1]] }).success).toBe(false);
+            }
+            return options.schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
+    });
+
+    it.each(['mutual likes', 'no reactions', 'short comment'])('repairs an invalid interaction card locally with %s', async scenario => {
+        const input = narrativeInput();
+        input.interactions.comments = scenario === 'short comment'
+            ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1', text: '반응' }] : [];
+        input.interactions.candidateToTargetComment = scenario === 'short comment' ? observed('comment:1') : notObserved();
+        if (scenario !== 'mutual likes') {
+            input.interactions.candidateToTargetLike = notObserved();
+            input.interactions.targetToCandidateLike = notObserved();
+        }
+        if (scenario === 'no reactions') input.publicSubjects.targetFullName = '길'.repeat(80);
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
+        const invalid = new GeminiResponseValidationError('invalid card', {
+            category: 'schema_validation', issues: [{ path: 'lines', code: 'custom' }], truncated: false,
+        }, { candidate: { lines: [{ text: 'x' }, { text: 'y' }] },
+            issues: [{ code: 'custom', path: ['lines'], message: 'Invalid interaction summary.' }] });
+        mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines.join(' ')).toContain(scenario === 'no reactions' ? '맞팔' : scenario === 'mutual likes' ? '좋아요' : '댓글');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
     it('reuses normalized media for the high-risk call and passes sanitized real comments with refs', async () => {
         mocks.analyzeWithGemini.mockImplementation(async (
             _prompt: string,
