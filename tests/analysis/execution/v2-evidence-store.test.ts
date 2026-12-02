@@ -265,7 +265,7 @@ describe('analysis V2 evidence store', () => {
             username: 'private.friend',
             isPrivate: true,
             isVerified: false,
-            fullName: '  Kim\u0000   Mina  ',
+            fullName: '  Kim\u0000\u0091   Mina\u0085  ',
             profilePicUrl: 'https://cdn.example.com/private.jpg',
         }];
         const following: AnalysisV2RelationshipRowInput[] = [{

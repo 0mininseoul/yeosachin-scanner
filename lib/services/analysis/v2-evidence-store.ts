@@ -45,7 +45,8 @@ const usernameSchema = z.string()
 const relationshipFullNameSchema = z.string()
     .transform(value => value
         .normalize('NFKC')
-        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        // PostgreSQL's relationship validator rejects both C0 and C1 controls.
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim())
     .pipe(z.string().max(200))
