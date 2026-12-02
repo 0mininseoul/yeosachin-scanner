@@ -3,6 +3,7 @@ import {
     canCollect, classifyUnseen, diffBaseline, diffObservations, listGap, requiredCoverage,
     type CherryListAccount, type CherryObservation, type CherryRelation,
 } from '@/lib/services/cherry/detection';
+import { planPricing } from '@/lib/services/cherry/offers';
 
 const NOW = Date.parse('2026-12-10T00:00:00Z');
 const DAY = 86_400_000;
@@ -97,5 +98,14 @@ describe('cherry detection', () => {
     it('accepts a slightly incomplete list only after retries', () => {
         expect([requiredCoverage(1), requiredCoverage(2), requiredCoverage(3)]).toEqual([0.985, 0.96, 0.93]);
         expect([listGap(475, 476), listGap(476, 475)]).toEqual([1, 0]);
+    });
+});
+
+describe('cherry plan pricing', () => {
+    it('derives the monthly price, discount from 10,000 won, and daily price shown on the card', () => {
+        expect(planPricing(7900, 1)).toEqual({ monthlyKrw: 7900, discountPct: 21, perDayKrw: 260 });
+        expect(planPricing(39000, 6)).toEqual({ monthlyKrw: 6500, discountPct: 35, perDayKrw: 214 });
+        expect(planPricing(4900, 1)).toEqual({ monthlyKrw: 4900, discountPct: 51, perDayKrw: 161 });
+        expect(planPricing(27000, 6)).toEqual({ monthlyKrw: 4500, discountPct: 55, perDayKrw: 148 });
     });
 });

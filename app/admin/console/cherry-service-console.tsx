@@ -24,6 +24,17 @@ const OUTCOMES: Record<string, string> = {
     user_not_found: '해당 이메일의 회원이 없습니다.', username_invalid: '아이디 형식을 확인하세요.', checking: '계정을 확인하고 있습니다. 1분 뒤 다시 누르세요.',
     granted: '무료 이용권을 시작했습니다.', already_subscribed: '이미 이용 중인 회원입니다.', limited: '조회 한도를 넘었습니다.',
     payment_unavailable: '토스 설정이 없습니다.', offer_in_use: '이 요금을 약속받은 회원이 있어 금액을 바꿀 수 없습니다. 새 혜택을 추가하세요.', invalid: '지급할 수 없는 상태입니다.',
+    groble_manual: '그로블 결제는 그로블 대시보드에서 환불한 뒤 완료로 표시하세요.', phone_invalid: '휴대폰 번호 형식을 확인하세요.',
+    not_found: '사전예약 명단에 없는 번호입니다.', not_claimed: '이 예약에 연결된 회원이 없습니다.',
+    confirmed: '이미 결제에 쓰인 예약이라 풀 수 없습니다. 회원과 결제를 직접 확인하세요.',
+};
+const REFUND_REASONS: Record<string, string> = {
+    target_private: '등록 계정 비공개 전환', target_not_found: '등록 계정 확인 불가', target_too_large: '확인 인원 초과',
+    target_blocked: '등록 계정 확인 중단', target_reported: '신고 영구 차단', baseline_failed: '첫 목록 24시간 미저장', operator: '고객센터 요청',
+};
+const END_REASONS: Record<string, string> = {
+    operator: '운영자 종료', target_private: '비공개 전환', target_not_found: '확인 불가', target_too_large: '인원 초과',
+    target_blocked: '등록 차단', target_reported: '신고 영구 차단', baseline_failed: '첫 목록 실패', payment_lapsed: '갱신 확인 없음',
 };
 const TOGGLES = [
     ['sales_enabled', '판매'], ['monitoring_enabled', '감시'], ['notifications_enabled', '알림 발송'],
@@ -52,6 +63,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
     const [email, setEmail] = useState('');
     const [username, setUsername] = useState('');
     const [block, setBlock] = useState('');
+    const [reservationPhone, setReservationPhone] = useState('');
 
     const load = useCallback(async () => {
         try {
@@ -117,7 +129,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
             <ErrorNotice message={failed ? '운영 정보를 불러오지 못했습니다.' : null} onRetry={() => void load()} />
             {message ? <p className="ac-alert" role="status">{message}</p> : null}
             {!overview || !settings ? (failed ? null : <Loading label="불러오는 중…" />) : <>
-                <Card title="스위치" description={`테스트 결제 허용 회원 ${settings.tester_count}명 · 결제 수단 ${settings.payment_provider === 'toss' ? '토스 자동결제' : '그로블 1개월 이용권'}`}>
+                <Card title="스위치" description={`테스트 결제 허용 회원 ${settings.tester_count}명 · 결제 수단 ${settings.payment_provider === 'toss' ? '토스 자동결제' : '그로블 정기결제'}`}>
                     <div className="ac-tools-bar">
                         {TOGGLES.map(([key, label]) => <button key={key} type="button" className="ac-btn" disabled={busy} aria-pressed={settings[key]}
                             onClick={() => act({ action: 'settings', patch: { [key]: !settings[key] } }, `${label}을(를) ${settings[key] ? '끌까요' : '켤까요'}?`)}>
@@ -150,11 +162,13 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                         </tr>)}
                     </Table>
                 </Card>
-                <Card title="요금과 혜택" description="새 혜택은 코드와 그로블 상품을 등록한 뒤 켭니다. 회원에게는 쓸 수 있는 요금 중 가장 낮은 요금이 적용됩니다.">
-                    <Table label="요금과 혜택" head={['코드', '이름', '금액', '대상', '가격 유지', '그로블 상품', '상태']} empty="요금이 없습니다.">
+                <Card title="요금과 혜택" description="구독 카드에는 사전예약자면 사전예약 1개월·6개월, 아니면 얼리버드 1개월·6개월이 보입니다. 정가는 할인 기준으로만 씁니다. 그로블 상품 ID는 첫 결제 웹훅에서 채워집니다.">
+                    <Table label="요금과 혜택" head={['코드', '이름', '금액', '주기', '대상', '가격 유지', '결제창', '그로블 상품', '상태']} empty="요금이 없습니다.">
                         {overview.offers.map(offer => <tr key={String(offer.code)}>
                             <td><b>{text(offer.code)}</b></td><td>{text(offer.name)}</td><td className="ac-tabular">{WON.format(Number(offer.price_krw))}원</td>
+                            <td>{text(offer.billing_months)}개월</td>
                             <td>{offer.audience === 'reservation' ? '사전 예약자' : '모두'}</td><td>{offer.lock_months ? `${offer.lock_months}개월` : '-'}</td>
+                            <td>{text(offer.groble_payment_address)}</td>
                             <td><button type="button" className="ac-link" disabled={busy} onClick={() => {
                                 const product = window.prompt('그로블 상품 ID', text(offer.groble_product_id).replace('-', ''));
                                 const address = product ? window.prompt('그로블 결제 주소(groble.im/payment/ 뒤)', text(offer.groble_payment_address).replace(/^-$/, '')) : null;
@@ -180,13 +194,33 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                         <button type="button" className="ac-link" disabled={busy || !email} onClick={() => act({ action: 'tester', email, enabled: false })}>허용 해제</button>
                     </form>
                 </Card>
-                <Card title="환불" description="그로블 환불은 그로블에서 처리한 뒤 완료로 표시합니다.">
-                    <Table label="환불" head={['요청', '금액', '사유', '상태', '처리']} empty="환불 요청이 없습니다.">
-                        {overview.refunds.map(refund => <tr key={String(refund.id)}>
-                            <td>{when(refund.requested_at)}</td><td className="ac-tabular">{WON.format(Number(refund.amount_krw))}원</td><td>{text(refund.reason)}</td>
-                            <td>{text(refund.status)}{refund.failure_code ? ` (${refund.failure_code})` : ''}</td>
-                            <td>{refund.status === 'manual_required' ? <button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'refund_done', refundId: String(refund.id) }, '결제사에서 환불을 마쳤나요?')}>완료로 표시</button>
-                                : refund.status === 'pending' || refund.status === 'processing' ? <button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'refund_approve', refundId: String(refund.id) }, `토스에서 ${WON.format(Number(refund.amount_krw))}원을 환불할까요? 되돌릴 수 없습니다.`)}>토스로 환불</button> : '-'}</td>
+                <Card title="환불" description="그로블은 판매자 환불 API가 없어 그로블 대시보드에서 금액만큼 환불하고, 정기결제도 해지한 뒤 완료로 표시합니다. 신고 영구 차단·비공개 전환은 남은 기간 일할 금액입니다.">
+                    <Table label="환불" head={['요청', '대상', '결제사', '금액', '사유', '상태', '처리']} empty="환불 요청이 없습니다.">
+                        {overview.refunds.map(refund => {
+                            const payment = refund.cherry_payments as { provider?: string; amount_krw?: number } | null;
+                            const subscription = refund.cherry_subscriptions as { target_username?: string; groble_cycle_months?: number | null } | null;
+                            const amount = `${WON.format(Number(refund.amount_krw))}원`;
+                            return <tr key={String(refund.id)}>
+                                <td>{when(refund.requested_at)}</td><td>@{text(subscription?.target_username)}</td>
+                                <td>{payment?.provider === 'groble' ? `그로블${subscription?.groble_cycle_months ? ` ${subscription.groble_cycle_months}개월 정기` : ''}` : text(payment?.provider)}</td>
+                                <td className="ac-tabular">{amount}{payment?.amount_krw && Number(payment.amount_krw) !== Number(refund.amount_krw) ? ` / 결제 ${WON.format(Number(payment.amount_krw))}원` : ''}</td>
+                                <td>{REFUND_REASONS[String(refund.reason)] ?? text(refund.reason)}</td>
+                                <td>{text(refund.status)}{refund.failure_code ? ` (${refund.failure_code})` : ''}</td>
+                                <td>{refund.status === 'manual_required' ? <button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'refund_done', refundId: String(refund.id) },
+                                    payment?.provider === 'groble' ? `그로블에서 ${amount}을 환불하고 정기결제도 해지했나요?` : '결제사에서 환불을 마쳤나요?')}>
+                                    {payment?.provider === 'groble' ? '그로블 환불 후 완료로 표시' : '완료로 표시'}</button>
+                                    : (refund.status === 'pending' || refund.status === 'processing') && payment?.provider === 'toss'
+                                        ? <button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'refund_approve', refundId: String(refund.id) }, `토스에서 ${amount}을 환불할까요? 되돌릴 수 없습니다.`)}>토스로 환불</button> : '-'}</td>
+                            </tr>;
+                        })}
+                    </Table>
+                </Card>
+                <Card title="그로블 정기결제 해지 필요" description="체리에서는 끝났지만 그로블의 해지 요청·종료 알림을 받지 못한 정기결제입니다. 그로블 대시보드에서 정기결제를 해지하면 알림이 와서 목록에서 빠집니다.">
+                    <Table label="그로블 정기결제 해지 필요" head={['계정', '회원', '종료', '사유', '처리']} empty="해지할 정기결제가 없습니다.">
+                        {overview.grobleCancelNeeded.map(row => <tr key={String(row.id)}>
+                            <td><b>@{text(row.target_username)}</b><br />{text(row.groble_cycle_months)}개월 정기</td><td>{text(row.recipient_email)}</td>
+                            <td>{when(row.ended_at)}</td><td>{END_REASONS[String(row.status_reason)] ?? text(row.status_reason)}</td>
+                            <td><button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'groble_cancel_done', subscriptionId: String(row.id) }, '그로블에서 이 정기결제를 해지했나요?')}>해지 완료로 표시</button></td>
                         </tr>)}
                     </Table>
                 </Card>
@@ -197,7 +231,8 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                             <td>{payment.status === 'processing' ? '승인 확인 중' : text(payment.review_reason)}</td><td>{text(payment.provider_payment_id)}</td>
                         </tr>), ...overview.events.map(event => <tr key={String(event.event_id)}>
                             <td>{when(event.received_at)}</td><td>{text(event.provider)}</td><td className="ac-tabular">{event.amount_krw ? `${WON.format(Number(event.amount_krw))}원` : '-'}</td>
-                            <td>{event.disposition === 'cancel_requested' ? '구매자 취소 요청' : event.disposition === 'unmatched' ? '주문을 찾지 못한 결제' : '결제 내용 불일치'}</td><td>{text(event.provider_payment_id)}</td>
+                            <td>{event.disposition === 'cancel_requested' ? '구매자 취소 요청' : event.disposition === 'unmatched' ? '주문을 찾지 못한 결제'
+                                : event.disposition === 'renewal_before_initial' ? '첫 결제보다 먼저 온 갱신 결제' : '결제 내용 불일치'}</td><td>{text(event.provider_payment_id)}</td>
                         </tr>)]}
                     </Table>
                 </Card>
@@ -230,6 +265,12 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                             <td><button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'resend', notificationId: String(item.id) }, '다시 보낼까요?')}>다시 보내기</button></td>
                         </tr>)}
                     </Table>
+                </Card>
+                <Card title="사전예약 연결 풀기" description="다른 회원이 예약 번호를 먼저 연결했다는 문의가 오면, 본인 확인 뒤 연결을 풀어 예약자가 다시 연결하게 합니다. 이미 결제에 쓰인 예약은 풀리지 않습니다.">
+                    <form className="ac-tools-bar" onSubmit={event => { event.preventDefault(); void act({ action: 'reservation_release', phone: reservationPhone }, '이 번호의 사전예약 연결을 풀까요?'); setReservationPhone(''); }}>
+                        <input type="tel" required value={reservationPhone} placeholder="예약한 휴대폰 번호" aria-label="예약한 휴대폰 번호" onChange={event => setReservationPhone(event.target.value)} autoComplete="off" />
+                        <button type="submit" className="ac-btn" disabled={busy}>연결 풀기</button>
+                    </form>
                 </Card>
                 <Card title="등록을 막은 계정" description="삭제·중단 요청을 받은 계정입니다. 이용 중이면 다음 확인 때 종료하고 환불을 만듭니다.">
                     <form className="ac-tools-bar" onSubmit={event => { event.preventDefault(); void act({ action: 'block', username: block, note: '' }, `@${block} 등록을 막을까요?`); setBlock(''); }}>

@@ -949,6 +949,31 @@ describe('signed Groble webhook route', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it('hands a Cherry subscription round to Cherry billing instead of ignoring it', async () => {
+        mocks.rpc.mockResolvedValueOnce({ data: { disposition: 'renewed' }, error: null });
+        const completed = payload();
+        const body = JSON.stringify({
+            ...completed,
+            type: 'subscription_payment.completed',
+            data: {
+                object: {
+                    ...completed.data.object,
+                    sellerReference: `chr_${'a'.repeat(32)}`,
+                    content: { ...completed.data.object.content, id: 'cherry_subscription-01', paymentType: 'SUBSCRIPTION' },
+                    subscription: { billingReason: 'RENEWAL', currentRound: 2, nextBillingDate: '2026-08-17', status: 'ACTIVE', billingCycleMonths: 1 },
+                },
+            },
+        });
+
+        const response = await POST(request(body));
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ received: true, disposition: 'renewed' });
+        expect(mocks.rpc).toHaveBeenCalledWith('cherry_record_subscription_payment', expect.objectContaining({
+            p_billing_reason: 'RENEWAL', p_round: 2, p_next_billing_on: '2026-08-17',
+        }));
+    });
+
     it.each(['production', 'preview'])('captures the checkout email only on %s', async environment => {
         vi.stubEnv('NODE_ENV', 'production');
         vi.stubEnv('VERCEL_ENV', environment);

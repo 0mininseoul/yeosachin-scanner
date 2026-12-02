@@ -9,7 +9,8 @@ import {
 
 const ORDER_NAME = '체리 월 이용권';
 const REFUND_REASONS: Record<string, string> = {
-    target_private: '등록 계정 비공개 전환', target_not_found: '등록 계정 확인 불가', target_blocked: '등록 계정 확인 중단',
+    target_private: '등록 계정 비공개 전환', target_not_found: '등록 계정 확인 불가', target_too_large: '확인 인원 초과',
+    target_blocked: '등록 계정 확인 중단', target_reported: '신고 영구 차단',
     baseline_failed: '첫 목록 준비 실패', operator: '고객센터 요청',
 };
 

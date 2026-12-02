@@ -29,6 +29,7 @@ import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-numbe
 import { parseGrobleSellerReference } from '@/lib/services/earlybird/seller-reference';
 import { paidResultEmailEnabled, sealResultEmailRecipient } from '@/lib/services/earlybird/result-email-recipient';
 import {
+    isGrobleSubscriptionEventType,
     parseGrobleEventEnvelope,
     parseGroblePaymentCancelRequestedEvent,
     parseGroblePaymentCompletedEvent,
@@ -91,6 +92,7 @@ type WebhookEventType =
     | 'payment.completed'
     | 'payment.cancel_requested'
     | 'payment.refunded'
+    | 'subscription'
     | 'other';
 
 interface WebhookLogState {
@@ -144,6 +146,7 @@ function canonicalPaymentDisposition(
 }
 
 function safeWebhookEventType(value: string): WebhookEventType {
+    if (isGrobleSubscriptionEventType(value)) return 'subscription';
     return value === 'payment.completed'
         || value === 'payment.cancel_requested'
         || value === 'payment.refunded'
@@ -287,7 +290,10 @@ async function handlePOST(
             disposition: webhookEventType === 'other' ? 'ignored' : 'accepted',
         },
     });
-    if (envelope.type !== 'payment.completed'
+    // Recurring billing is Cherry's alone; the analyzer sells one-time products only.
+    const subscriptionEvent = isGrobleSubscriptionEventType(envelope.type);
+    if (!subscriptionEvent
+        && envelope.type !== 'payment.completed'
         && envelope.type !== 'payment.cancel_requested'
         && envelope.type !== 'payment.refunded') {
         return response(200, { received: true, disposition: 'ignored' });
@@ -326,6 +332,7 @@ async function handlePOST(
         }
         return response(200, { received: true, disposition: cherryDisposition });
     }
+    if (subscriptionEvent) return response(200, { received: true, disposition: 'ignored' });
 
     let persistence;
     let state: WebhookLogState = { webhookEventType };
