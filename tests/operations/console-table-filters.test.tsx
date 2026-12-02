@@ -51,7 +51,7 @@ it.each([
         });
         expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${status}`), expect.anything());
         await act(async () => {
-            const date = panel()!.querySelector('input[type="date"]')!;
+            const date = panel()!.querySelector<HTMLInputElement>('input[type="date"]')!;
             changeDate(date, '2026-12-03');
         });
         const request = new URL(String(fetch.mock.lastCall?.[0]), 'https://example.test');
