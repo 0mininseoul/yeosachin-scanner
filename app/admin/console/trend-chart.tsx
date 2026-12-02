@@ -54,7 +54,7 @@ function buildPaths(series: readonly TrendSeries[]) {
     return { layers, top, max, length, x, y };
 }
 
-export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note }: {
+export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note, pointTotal }: {
     title: string;
     total: string;
     totalNote: string;
@@ -63,6 +63,7 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
     series: readonly TrendSeries[];
     format: (value: number) => string;
     note: string;
+    pointTotal?: { label: string; values: readonly number[] };
 }) {
     const [hover, setHover] = useState<number | null>(null);
     const titleId = useId();
@@ -70,6 +71,8 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
     const segment = length > 1 ? 100 / (length - 1) : 100;
     const active = hover !== null && hover < length ? hover : null;
     const activeTop = active === null ? null : top[active] ?? null;
+    const pointTotals = pointTotal?.values ?? top;
+    const activeTotal = active === null ? null : pointTotals[active] ?? null;
     const shift = active === null ? '-50%' : active <= 1 ? '0%' : active >= length - 2 ? '-100%' : '-50%';
 
     return <figure className="ac-chart" aria-labelledby={titleId}>
@@ -100,7 +103,7 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
                         <i style={{ background: item.color }} /><span>{item.name}</span>
                         <b>{item.values[active] === null ? '미상' : format(item.values[active]!)}</b>
                     </div>)}
-                    {series.length > 1 ? <div className="ac-tip-total"><span>합계</span><b>{activeTop === null ? '미상' : format(activeTop)}</b></div> : null}
+                    {series.length > 1 ? <div className="ac-tip-total"><span>{pointTotal?.label ?? '합계'}</span><b>{activeTotal === null ? '미상' : format(activeTotal)}</b></div> : null}
                 </div>
             </> : null}
             <div className="ac-hits" style={{ left: `-${segment / 2}%`, right: `-${segment / 2}%` }}>
@@ -108,7 +111,7 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
                     key={i}
                     type="button"
                     className="ac-hit"
-                    aria-label={`${tooltipLabels[i]} ${title} ${top[i] === null ? '미상' : format(top[i]!)}`}
+                    aria-label={`${tooltipLabels[i]} ${pointTotal?.label ?? title} ${pointTotals[i] == null ? '미상' : format(pointTotals[i]!)}`}
                     onMouseEnter={() => setHover(i)}
                     onFocus={() => setHover(i)}
                     onBlur={() => setHover(null)}

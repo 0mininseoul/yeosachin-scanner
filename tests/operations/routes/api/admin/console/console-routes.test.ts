@@ -29,7 +29,7 @@ import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
 import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
 import { GET as getResultFeedback } from '@/app/api/admin/result-feedback/route';
-import { adminOrderStatus, adminOrdersSchema } from '@/app/admin/console/console-data';
+import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin/console/console-data';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
@@ -205,25 +205,32 @@ describe('operator console routes', () => {
             daily: Array.from({ length: 14 }, (_, i) => bucket(`2026-11-${String(6 + i).padStart(2, '0')}`)),
             weekly: Array.from({ length: 8 }, (_, i) => bucket(new Date(Date.UTC(2026, 8, 28 + 7 * i)).toISOString().slice(0, 10))),
         };
+        const analyzerOverview = {
+            ...overview,
+            daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1 })),
+            weekly: overview.weekly.map(row => ({ ...row, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2 })),
+        };
         mocks.rpc.mockImplementation(async (name: string) => {
             if (name === 'load_admin_preflight_trend') return {
                 data: { daily: { '2026-11-19': 5 }, weekly: { '2026-11-16': 24 } }, error: null,
             };
-            return { data: overview, error: null };
+            return { data: name === 'load_admin_cherry_overview' ? overview : analyzerOverview, error: null };
         });
         const response = await getOverview(new Request('https://example.test/api/admin/overview'));
         expect(response.status).toBe(200);
-        const body = await response.json();
+        const body = overviewSchema.parse(await response.json());
         expect(body.visitorSource).toBe('unavailable');
         expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
-        expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5 });
-        expect(body.daily[0].preflightRequests).toBe(0);
-        expect(body.weekly.at(-1).preflightRequests).toBe(24);
+        expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
+        expect(body.daily[0]?.preflightRequests).toBe(0);
+        expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
 
         mocks.rpc.mockClear();
         const cherry = await getOverview(new Request('https://example.test/api/admin/overview?product=cherry'));
-        expect((await cherry.json()).today.preflightRequests).toBeNull();
+        const cherryToday = overviewSchema.parse(await cherry.json()).today;
+        expect(cherryToday.preflightRequests).toBeNull();
+        expect(cherryToday.plusPayers).toBeUndefined();
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_preflight_trend', expect.anything());
 
         mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_preflight_trend'
