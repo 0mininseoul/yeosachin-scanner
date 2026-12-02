@@ -102,11 +102,13 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 series={cherry ? [
                     { name: '체리 결제자', color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)', values: buckets.map(b => b.payers) },
                 ] : [
-                    { name: 'Standard', color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)', values: buckets.map(b => b.standardPayers) },
                     { name: 'Basic', color: '#8ccba5', fill: 'rgba(140,203,165,0.24)', values: buckets.map(b => b.basicPayers) },
+                    { name: 'Standard', color: '#2e9e5b', fill: 'rgba(46,158,91,0.24)', values: buckets.map(b => b.standardPayers) },
+                    { name: 'Plus', color: '#6b49bf', fill: 'rgba(107,73,191,0.24)', values: buckets.map(b => b.plusPayers) },
                 ]}
                 format={value => `${formatCount(value)}명`}
-                note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '실결제일 기준 · 결제 후 환불·취소 포함 · 일·주 결제자 중복 제거'}
+                pointTotal={cherry ? undefined : { label: '전체 결제자', values: buckets.map(b => b.payers) }}
+                note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '실결제일 기준 · 결제 후 환불·취소 포함 · 전체 결제자는 일·주 안에서 중복 제거'}
             />
             <TrendChart
                 title="지출된 원가"

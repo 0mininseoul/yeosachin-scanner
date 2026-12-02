@@ -31,6 +31,7 @@ const bucketSchema = z.object({
     payers: nonNegativeInt,
     basicPayers: nonNegativeInt,
     standardPayers: nonNegativeInt,
+    plusPayers: nonNegativeInt.default(0),
     /** Reconciled Apify usage + metered AI estimates (all calls, paid or not). */
     knownCostUsd: usd,
     /** knownCostUsd plus max charge / pre-call estimate of unsettled calls. */
