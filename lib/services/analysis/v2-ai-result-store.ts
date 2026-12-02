@@ -456,6 +456,13 @@ export class AnalysisV2AiResultReplayBlockedError extends Error {
     }
 }
 
+export class AnalysisV2AiDurableNarrativeRejectionError extends Error {
+    constructor() {
+        super(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`);
+        this.name = 'AnalysisV2AiDurableNarrativeRejectionError';
+    }
+}
+
 export class AnalysisV2AiResultRecoveryPendingError extends Error {
     constructor() {
         super('ANALYSIS_V2_AI_RESULT_RECOVERY_PENDING');
@@ -1371,6 +1378,9 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 }
                 if (last?.status === 'response_rejected') {
                     terminal = true;
+                    if (resultIdentity.stage === 'highRiskNarrative') {
+                        throw new AnalysisV2AiDurableNarrativeRejectionError();
+                    }
                     throw new Error(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
