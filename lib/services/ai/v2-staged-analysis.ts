@@ -4,6 +4,7 @@ import {
     containsDefinitiveRelationshipAccusation,
     containsExposedInteractionMetric,
     extractSafePublicCommentTerms,
+    hasAmbiguousInteractionLikeWording,
     hasPublicRiskCoverageCaveat,
     hasPublicRiskInteractionReference,
     isSafePublicRiskNarrativeLine,
@@ -3758,7 +3759,7 @@ function narrativeResponseSchemaFor(
                 || containsV28UnsupportedRelationshipStyle(text) || /눈매|몸매|이목구비|답장|답글|서로[^.!?]{0,16}댓글|댓글[^.!?]{0,16}(?:주고받|대화를 이어)/u.test(text)) {
                 problem('Unsupported relationship, reply or appearance claim.');
             }
-            if (/하트(?:를|가|도|는|에|로|\s)/u.test(text)) problem('Use the verified like direction.');
+            if (hasAmbiguousInteractionLikeWording(text)) problem('Use the verified like direction.');
             if (hasUnsupportedFrequency(text, input)) problem('Unsupported interaction frequency.');
             if ((mutualLikeCopy && !mutualLikes) || /(?:대부분|매번|빠짐없이|늘|항상)[^.!?]*좋아요|좋아요[^.!?]*(?:대부분|매번|빠짐없이|항상)/u.test(text)) {
                 problem('Unsupported like frequency or reciprocal direction.');
