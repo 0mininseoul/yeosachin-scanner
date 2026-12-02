@@ -2520,17 +2520,22 @@ describe('V2 staged AI services', () => {
                 status: 'observed', evidenceRefIds: ['comment:1', 'comment:2', 'comment:3'],
             };
             const policy = AI_STAGE_POLICY_V211_VERSION;
-            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+            const maxOutputTokens = finishReason === 'STOP' ? 12_288 : undefined;
+            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, maxOutputTokens });
+            expect(identity.maxOutputTokens).toBe(maxOutputTokens ?? 8_192);
             const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
             const invalid = new GeminiResponseValidationError('invalid card', {
                 category: 'schema_validation', issues: [{ path: 'lines', code: 'invalid_type' }], truncated: false,
             }, { candidate: { lines: false }, issues: [] });
             const telemetry = { disposition: 'response_rejected', finishReason, attempt: 1 };
             mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, options) => {
+                expect(options.maxOutputTokens).toBe(maxOutputTokens);
                 await options.onRejectedResponseTelemetry?.(telemetry, invalid);
                 throw new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid });
             });
-            const run = highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+            const run = highRiskNarrative(input, hooks, {
+                aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary', maxOutputTokens,
+            });
             if (finishReason === 'STOP') {
                 const result = await run;
                 const envelope = { lines: result.lines.map((text, i) => ({ text, evidenceRefs: result.evidenceRefs[i] })) };

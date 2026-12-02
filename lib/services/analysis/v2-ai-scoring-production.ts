@@ -39,6 +39,8 @@ import { isPaidWorkerService } from './paid-worker-service';
 
 export type AnalysisV2ProductionEnvironment = Record<string, string | undefined>;
 
+const PAID_V211_NARRATIVE_OUTPUT_TOKENS = 12_288;
+
 function createProductionResultImageCapture(
     env: AnalysisV2ProductionEnvironment
 ): AnalysisV2AiScoringExecutorDependencies['resultImages'] {
@@ -82,6 +84,12 @@ function createProductionResultImageCapture(
 export function createProductionAnalysisV2AiScoringExecutorDependencies(
     env: AnalysisV2ProductionEnvironment = process.env
 ): AnalysisV2AiScoringExecutorDependencies {
+    const paidWorker = isPaidWorkerService(env) && env.ANALYSIS_WORKLOAD_ROLE === 'paid';
+    const narrativeRollout = paidWorker ? env.ANALYSIS_V2_PAID_NARRATIVE_OUTPUT_TOKENS_FROM?.trim() : undefined;
+    const narrativeRolloutMs = narrativeRollout ? Date.parse(narrativeRollout) : null;
+    if (narrativeRolloutMs !== null && (!narrativeRollout?.endsWith('Z') || !Number.isFinite(narrativeRolloutMs))) {
+        throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_VALIDATION_ERROR: invalid narrative rollout time.');
+    }
     const credentialSlot = selectAnalysisV2ApifyCredentialSlot(env);
     selectApifyApiToken(env, credentialSlot);
     const mediaStore = createConfiguredAnalysisV2MediaArtifactStore(env);
@@ -108,7 +116,7 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
             env,
         }),
         normalizeMedia: createAnalysisV2MediaNormalizer(),
-        ...(isPaidWorkerService(env) && env.ANALYSIS_WORKLOAD_ROLE === 'paid' ? {
+        ...(paidWorker ? {
             async isAutomaticPaidOrder(requestId: string) {
                 const { count, error } = await supabaseAdmin.from('earlybird_orders')
                     .select('id', { count: 'exact', head: true })
@@ -123,6 +131,19 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
                 return count > 0;
             },
         } : {}),
+        ...(narrativeRolloutMs === null ? {} : {
+            async loadNarrativeMaxOutputTokens(requestId: string) {
+                const { data, error } = await supabaseAdmin.from('analysis_requests')
+                    .select('created_at').eq('id', requestId).single();
+                const createdAt = typeof data?.created_at === 'string' ? Date.parse(data.created_at) : NaN;
+                if (error || !Number.isFinite(createdAt)) {
+                    throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: narrative rollout lookup failed.');
+                }
+                // The limit is part of the durable attempt identity. All deliveries of
+                // a previously created request must keep its historical limit.
+                return createdAt >= narrativeRolloutMs ? PAID_V211_NARRATIVE_OUTPUT_TOKENS : undefined;
+            },
+        }),
         revenueFinalQualityGate: createAnalysisV2RevenueFinalQualityGate(),
         revenueResolverCapacity: createAnalysisV2RevenueResolverCapacity(),
     };

@@ -4,9 +4,28 @@ import {
     createProductionAnalysisV2AiScoringExecutorRegistry,
 } from '../../../lib/services/analysis/v2-ai-scoring-production';
 
-vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
+const { single } = vi.hoisted(() => ({ single: vi.fn() }));
+vi.mock('@/lib/supabase/admin', () => ({
+    supabaseAdmin: { from: () => ({ select: () => ({ eq: () => ({ single }) }) }) },
+}));
 
 describe('analysis V2 production AI/scoring registry', () => {
+    it('keeps the historical narrative token limit for requests created before the paid rollout', async () => {
+        const rollout = '2026-12-03T00:00:00Z';
+        const dependencies = createProductionAnalysisV2AiScoringExecutorDependencies({
+            K_SERVICE: 'analysis-paid-worker', ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_V2_MEDIA_ARTIFACT_BUCKET: 'analysis-v2-private-media',
+            ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'quinary',
+            APIFY_QUINARY_API_TOKEN: 'unit-test-token', // gitleaks:allow
+            ANALYSIS_V2_PAID_NARRATIVE_OUTPUT_TOKENS_FROM: rollout,
+        });
+        single.mockResolvedValueOnce({ data: { created_at: '2026-12-02T23:59:59Z' }, error: null });
+        single.mockResolvedValueOnce({ data: { created_at: rollout }, error: null });
+        const load = dependencies.loadNarrativeMaxOutputTokens!;
+        await expect(load('existing-request')).resolves.toBeUndefined();
+        await expect(load('new-request')).resolves.toBe(12_288);
+    });
+
     it('always wires strict primary/final quality dependencies so a strict marker cannot auto-finalize through an optional gap', () => {
         const dependencies = createProductionAnalysisV2AiScoringExecutorDependencies({
             ANALYSIS_V2_MEDIA_ARTIFACT_BUCKET: 'analysis-v2-private-media',

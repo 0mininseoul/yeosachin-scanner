@@ -4205,7 +4205,7 @@ function deterministicV211NarrativeRepair(
 export function createHighRiskNarrativeResultIdentity(
     rawInput: HighRiskNarrativeInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_VERSION,
-    options: { escalationReason?: VertexAiEscalationReason | null; interactionSummary?: boolean } = {},
+    options: { escalationReason?: VertexAiEscalationReason | null; interactionSummary?: boolean; maxOutputTokens?: number } = {},
 ): AnalysisV2AiResultIdentity {
     const input = highRiskNarrativeInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
@@ -4217,7 +4217,7 @@ export function createHighRiskNarrativeResultIdentity(
         media,
         'request',
         policyVersion,
-        { escalationReason: options.escalationReason,
+        { escalationReason: options.escalationReason, maxOutputTokens: options.maxOutputTokens,
             ...(options.interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}) },
     );
 }
@@ -4304,6 +4304,7 @@ export async function highRiskNarrative(
         aiStagePolicyVersion?: AiStagePolicyVersion;
         narrativeValidationMode?: HighRiskNarrativeValidationMode;
         escalationReason?: VertexAiEscalationReason | null;
+        maxOutputTokens?: number;
     } = {},
 ): Promise<HighRiskNarrativeResult> {
     const input = highRiskNarrativeInputSchema.parse(rawInput);
@@ -4321,6 +4322,7 @@ export async function highRiskNarrative(
         : narrativePrompt(input, media, sanitized, policyVersion);
     const identity = stagedResultIdentity('highRiskNarrative', prompt, media, 'request', policyVersion, {
         escalationReason: options.escalationReason,
+        maxOutputTokens: options.maxOutputTokens,
         ...(interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}),
     });
     const audit = parseAuditContext(rawAuditContext, identity);
@@ -4366,6 +4368,7 @@ export async function highRiskNarrative(
                         },
                     } : {}),
                     ...costRouteGenerationOptions(costRoute),
+                    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
                     promptVersion: identity.promptVersion,
                     ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                     ...stagedTelemetryOptions(audit, costRoute),
