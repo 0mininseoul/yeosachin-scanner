@@ -266,9 +266,10 @@ describe('PrecheckoutImmersive', () => {
 
     it('keeps the server advised poll interval while the preview is close to the end of the graphs', async () => {
         const readyAt = Date.parse(SUBMITTED_AT) + 21_001;
-        vi.stubGlobal('fetch', vi.fn(async () => Date.now() < readyAt
+        const fetchMock = vi.fn(async () => Date.now() < readyAt
             ? jsonResponse(pendingStatus(), 202)
-            : jsonResponse(completeStatus())));
+            : jsonResponse(completeStatus()));
+        vi.stubGlobal('fetch', fetchMock);
 
         await act(async () => {
             root.render(createElement(PrecheckoutImmersive, {
@@ -278,10 +279,14 @@ describe('PrecheckoutImmersive', () => {
             }));
         });
         await settleUi();
-        await advance(20_000);
+        await advance(19_000);
+        const readsDuringDemo = fetchMock.mock.calls.length;
+        await advance(1_000);
         expect(container.querySelector('[data-precheckout-delayed-state="pending"]')).not.toBeNull();
 
-        await advance(2_000);
+        await advance(999);
+        expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
+        await advance(1_001);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID,

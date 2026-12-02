@@ -403,7 +403,10 @@ export function PrecheckoutImmersive({
 
         // Recheck at the end of the graphs instead of waiting out the previous poll timer.
         // Keep an already scheduled earlier recheck and serialize status reads.
-        refreshAtDemoEndRef.current = () => { void poll(); };
+        refreshAtDemoEndRef.current = () => {
+            if (statusReadInFlight || (pollTimer && pollTimer.atMs <= Date.now())) return;
+            void poll();
+        };
         void poll();
         return () => {
             active = false;
