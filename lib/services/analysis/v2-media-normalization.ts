@@ -26,9 +26,12 @@ export interface AnalysisV2ProfileMediaCoverage {
         selectionId: string;
         reason: AnalysisImagePreparationFailureReason;
         disposition: AnalysisImagePreparationFailureDisposition;
-        phase?: AnalysisImagePreparationPhase;
     }>[];
 }
+
+type MediaPreparationFailure = AnalysisV2ProfileMediaCoverage['failures'][number] & {
+    readonly phase?: AnalysisImagePreparationPhase;
+};
 
 export function isAnalysisV2PartialMediaCoverageAllowed(
     coverage: AnalysisV2ProfileMediaCoverage,
@@ -62,7 +65,7 @@ type PreparedMedia = {
 } | {
     status: 'failure';
     item: SelectedAnalysisMedia;
-    failure: AnalysisV2ProfileMediaCoverage['failures'][number];
+    failure: MediaPreparationFailure;
 };
 
 const archiveMediaSchema = z.discriminatedUnion('status', [
@@ -225,7 +228,7 @@ export async function normalizeAnalysisV2MediaSelections(
     selected: readonly SelectedAnalysisMedia[],
     normalizeMedia: (media: SelectedAnalysisMedia) => Promise<Buffer>,
     aiStagePolicyVersion: string = 'ai-stage-policy-v2.6',
-    onFailures?: (failures: AnalysisV2ProfileMediaCoverage['failures']) => void,
+    onFailures?: (failures: readonly MediaPreparationFailure[]) => void,
 ): Promise<Readonly<NormalizedSelection>> {
     const archive = currentDevStandardArchive();
     const selection = archive ? archiveSelection(selected, aiStagePolicyVersion) : null;
@@ -293,7 +296,11 @@ export async function normalizeAnalysisV2MediaSelections(
         coverage: Object.freeze({
             selectedCount: selected.length,
             normalizedCount: successful.length,
-            failures: Object.freeze(failures),
+            // The phase is diagnostic metadata. Keep the checkpoint payload
+            // identical for fresh normalization and restored media.
+            failures: Object.freeze(failures.map(({ selectionId, reason, disposition }) => ({
+                selectionId, reason, disposition,
+            }))),
         }),
     };
 }
