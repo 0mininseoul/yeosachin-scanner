@@ -1772,6 +1772,20 @@ describe('analyzeWithGemini stage request policy', () => {
         }
     );
 
+    it('uses JSON mode for B-lite and still rejects a response outside the local schema', async () => {
+        mocks.generateContent.mockResolvedValueOnce(responseWithText('{"value":42}'));
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            analysisType: 'precheckout_blite',
+            schema: responseSchema,
+            maxAttempts: 1,
+        })).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED');
+        expect(mocks.generateContent.mock.calls[0][0].config).toMatchObject({
+            responseMimeType: 'application/json',
+        });
+        expect(mocks.generateContent.mock.calls[0][0].config).not.toHaveProperty('responseJsonSchema');
+    });
+
     it('proves the V2 transport uses inline contents and never sends cachedContent', async () => {
         await analyzeWithGemini('inline-only prompt', ['image'], {
             schema: responseSchema,
