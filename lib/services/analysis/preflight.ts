@@ -2724,9 +2724,9 @@ export async function processPreflight(
                 collectedAt,
                 bliteClock.expiresAt,
             );
-            const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
             let finalized = false;
             try {
+                const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
                 finalized = await (dependencies.finalizeReadyWithSource
                     ?? precheckoutBliteSourceStore.finalizeReadyWithSource)({
                     preflightId: claim.preflightId,
@@ -2750,13 +2750,19 @@ export async function processPreflight(
                     expiresAt,
                 });
             } catch (error) {
-                const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
-                    ? 'schema_cache_miss'
-                    : canFailOpenExpiredBliteFence(error, claim)
-                    ? 'fence_lost'
-                    : null;
-                if (!finalizerFailureReason) throw error;
-                bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                const invalidPreview = ordinary && error instanceof Error && (
+                    error.message === 'PRECHECKOUT_BLITE_SOURCE_INVALID'
+                    || error.message === 'PRECHECKOUT_BLITE_SOURCE_TOO_LARGE'
+                );
+                if (!invalidPreview) {
+                    const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
+                        ? 'schema_cache_miss'
+                        : canFailOpenExpiredBliteFence(error, claim)
+                        ? 'fence_lost'
+                        : null;
+                    if (!finalizerFailureReason) throw error;
+                    bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                }
                 await store.finalizeReady(claim, snapshot);
             }
             if (finalized) {
