@@ -49,6 +49,7 @@ const APIFY_OFFICIAL_FOLLOWING_BUILD = '0.0.227';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const RESUMABLE_APIFY_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING']);
 export const APIFY_PROFILE_DATASET_HEADROOM_MS = 20_000;
+export const APIFY_PROFILE_MIN_START_WINDOW_MS = APIFY_PROFILE_DATASET_HEADROOM_MS + 1_000;
 
 async function withinProfileDeadline<T>(pending: Promise<T>, deadlineAtMs?: number): Promise<T> {
     if (deadlineAtMs === undefined) return pending;
@@ -994,6 +995,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                 - Date.now()
                 - APIFY_PROFILE_DATASET_HEADROOM_MS;
             if (waitBudgetMs < 1_000) {
+                await context.checkFreshStartWindow?.();
                 throw profileRunPending(
                     'Apify profile invocation deadline is too close; retry the checkpointed run.'
                 );
@@ -1065,6 +1067,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                     || error.message.startsWith('SCRAPING_RUN_PENDING_ERROR:')
                     || error.message === APIFY_PROVIDER_QUOTA_ERROR_CODE
                     || error.message.startsWith('ANALYSIS_PERSISTENCE_ERROR:')
+                    || error.message.startsWith('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR:')
                     || isApifyProviderLifecycleError(error)
                     || isApifyQueuedStartCancellation(error)
                     || error.message.startsWith('SCRAPING_CONFIG_ERROR:')
