@@ -28,6 +28,8 @@ const ENDED: Record<string, string> = {
 export interface CherryHomeRefund { amountKrw: number; status: string }
 /** What the member sees while a report about the account is open. Nothing about the report itself. */
 const SUSPENDED = '이 계정은 확인이 필요해 알림을 멈췄어요';
+/** The terms and the refund page promise that this screen says how to cancel; Groble stops its own charges. */
+const GROBLE_CANCEL = '정기결제 해지는 결제하신 그로블 구매 내역에서 할 수 있어요. contact@ascentum.co.kr로 요청해도 돼요.';
 
 function PaymentNotice({ pay }: { pay: string | null }) {
     if (pay === 'checking') return <p className="ch-notice" role="status"><strong>결제가 확인되면 바로 시작해요</strong>승인되면 자동으로 시작돼요. 다시 결제하지 마세요.</p>;
@@ -65,7 +67,10 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
     const target = `@${subscription.target_username}`;
     const ended = subscription.status === 'ended';
     const periodEnd = subscription.current_period_end;
-    const renewable = subscription.payment_provider === 'groble' && periodEnd !== null && !subscription.cancel_at_period_end
+    // A Groble recurring plan renews and is cancelled on Groble; only the old one-month pass renews here.
+    const recurring = subscription.payment_provider === 'groble'
+        && (subscription as unknown as Record<string, unknown>).groble_cycle_months != null;
+    const renewable = subscription.payment_provider === 'groble' && !recurring && periodEnd !== null && !subscription.cancel_at_period_end
         && ['active', 'past_due'].includes(subscription.status) && Date.parse(periodEnd) - nowMs < 7 * 86_400_000;
     const automatic = subscription.payment_provider === 'toss' && !subscription.cancel_at_period_end;
     const declined = automatic && subscription.status === 'past_due';
@@ -90,7 +95,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
             {subscription.status === 'preparing' ? '지금의 맞팔 목록을 저장하고 있어요. 보통 10분 안에 끝나요.' : null}
             {subscription.status === 'active' ? `맞팔 ${won.format(overview.mutuals)}명을 기준으로 매일 확인하고 있어요.` : null}
             {subscription.status === 'paused' ? (suspended ? SUSPENDED : '확인을 잠시 멈췄어요.') : null}
-            {subscription.status === 'past_due' ? declined
+            {subscription.status === 'past_due' ? recurring ? '정기 결제가 승인되지 않아 확인을 멈췄어요. 결제 수단을 확인해 주세요.' : declined
                 ? '결제가 승인되지 않아 확인을 멈췄어요. 4일 안에 카드를 바꾸면 이어서 확인해요.'
                 : '이용권이 끝나 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.' : null}
             {ended ? ENDED[subscription.status_reason ?? ''] ?? '이용이 끝났어요.' : null}
@@ -141,14 +146,16 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
                 <div><dt>요금</dt><dd>{subscription.payment_provider === 'grant' ? '무료 제공'
                     : `${cycleMonths > 1 ? `${cycleMonths}개월` : '월'} ${won.format(subscription.price_krw)}원`}</dd></div>
                 {subscription.price_lock_until && Date.parse(subscription.price_lock_until) > nowMs ? <div><dt>혜택 요금 적용</dt><dd>{fullDay.format(new Date(subscription.price_lock_until))}까지 결제분</dd></div> : null}
-                {periodEnd && !ended ? <div><dt>{subscription.payment_provider === 'toss' && !subscription.cancel_at_period_end ? '다음 결제' : '이용 종료'}</dt><dd>{day.format(new Date(periodEnd))}</dd></div> : null}
+                {periodEnd && !ended ? <div><dt>{(automatic || recurring) && !subscription.cancel_at_period_end ? '다음 결제' : '이용 종료'}</dt><dd>{day.format(new Date(periodEnd))}</dd></div> : null}
+                {recurring && subscription.cancel_at_period_end && !ended ? <div><dt>다음 결제</dt><dd>없음</dd></div> : null}
                 {overview.cardLabel && subscription.payment_provider === 'toss' ? <div><dt>결제 카드</dt><dd>{overview.cardLabel}</dd></div> : null}
                 {subscription.recipient_phone ? <div><dt>알림 받는 번호</dt><dd>{subscription.recipient_phone.replace(/^\+82(\d{2})(\d{4})(\d{4})$/, '0$1-****-$3')}</dd></div> : null}
             </dl>
             <div className="ch-actions">
                 {automatic && subscription.status === 'active' ? <CherryRenewButton label="결제 카드 바꾸기" amountKrw={renewalPriceKrw} quiet /> : null}
-                {['active', 'past_due'].includes(subscription.status) && !subscription.cancel_at_period_end ? <CherryActionButton action="cancel" label="해지하기" /> : null}
-                {subscription.status === 'active' && subscription.cancel_at_period_end && subscription.payment_provider !== 'grant'
+                {['active', 'past_due'].includes(subscription.status) && !subscription.cancel_at_period_end
+                    ? recurring ? <p className="ch-note">{GROBLE_CANCEL}</p> : <CherryActionButton action="cancel" label="해지하기" /> : null}
+                {subscription.status === 'active' && subscription.cancel_at_period_end && subscription.payment_provider !== 'grant' && !recurring
                     ? <CherryActionButton action="resume" label="해지 취소하기" /> : null}
                 <a className="ch-text-button" href="mailto:contact@ascentum.co.kr">문의하기</a>
             </div>
