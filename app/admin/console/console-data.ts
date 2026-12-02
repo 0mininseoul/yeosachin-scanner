@@ -154,6 +154,7 @@ export const adminOrdersSchema = z.object({
             version: z.number().int(),
             completenessStatus: z.enum(['complete', 'partial', 'inconsistent', 'failed']),
             gapCodes: z.array(z.string()),
+            relationshipCountGapWithinTolerance: z.boolean().optional(),
             costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']),
             knownUsd: nullableUsd,
             conservativeUsd: nullableUsd,
@@ -230,6 +231,7 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     if (row.bundle) {
         return orderStatus({
             completenessStatus: row.bundle.completenessStatus,
+            relationshipCountGapWithinTolerance: row.bundle.relationshipCountGapWithinTolerance,
             costStatus: row.bundle.costStatus,
             retentionState: row.bundle.retentionState,
         });
@@ -293,15 +295,19 @@ type StatusInput = {
     completenessStatus: OrderAuditListRow['completenessStatus'];
     costStatus: OrderAuditListRow['cost']['status'];
     retentionState: OrderAuditListRow['retention']['state'];
+    relationshipCountGapWithinTolerance?: boolean;
 };
 
 /** Evidence, cost and retention folded into one 정상/주의/차단 status. */
 export function orderStatus(input: StatusInput): OrderStatusSummary {
-    const blocked = input.completenessStatus === 'inconsistent'
+    const tolerableRelationshipGap = input.completenessStatus === 'inconsistent'
+        && input.relationshipCountGapWithinTolerance === true;
+    const blocked = (input.completenessStatus === 'inconsistent' && !tolerableRelationshipGap)
         || input.completenessStatus === 'failed'
         || input.retentionState === 'fenced';
     const parts: string[] = [];
-    if (input.completenessStatus !== 'complete') parts.push(`증거 ${EVIDENCE_LABEL[input.completenessStatus]}`);
+    if (tolerableRelationshipGap) parts.push('팔로워·팔로잉 수집 기준 충족');
+    else if (input.completenessStatus !== 'complete') parts.push(`증거 ${EVIDENCE_LABEL[input.completenessStatus]}`);
     if (input.costStatus !== 'complete') parts.push(`원가 ${COST_LABEL[input.costStatus]}`);
     if (input.retentionState !== 'retained') parts.push(RETENTION_LABEL[input.retentionState]);
     const tone: Tone = blocked ? 'block' : parts.length > 0 ? 'warn' : 'ok';

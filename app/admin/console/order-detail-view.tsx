@@ -313,7 +313,13 @@ export function OrderDetailView({ requestId, order, onSummary }: {
 
     const status = order?.precisionReviewRequired
         ? adminOrderStatus(order)
-        : orderStatus({ completenessStatus: summary.completeness, costStatus: summary.cost.status, retentionState: summary.retention.state });
+        : orderStatus({
+            completenessStatus: summary.completeness,
+            costStatus: summary.cost.status,
+            retentionState: summary.retention.state,
+            relationshipCountGapWithinTolerance: order?.bundle?.version === summary.version
+                && order.bundle.relationshipCountGapWithinTolerance,
+        });
     const firstSpec = divergence ? specs.find(spec => spec.key === divergence.key) : undefined;
     const activeKey = selected ?? firstSpec?.key ?? specs[0]?.key;
     const active = specs.find(spec => spec.key === activeKey);

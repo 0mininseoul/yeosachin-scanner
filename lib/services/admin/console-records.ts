@@ -176,6 +176,7 @@ const adminOrderRowSchema = z.object({
         version: z.number().int().positive(),
         completenessStatus: z.enum(['complete', 'partial', 'inconsistent', 'failed']),
         gapCodes: z.array(z.string().max(96)).max(32),
+        relationshipCountGapWithinTolerance: z.boolean().optional(),
         costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']),
         knownUsd: usdValue.nullable(),
         conservativeUsd: usdValue.nullable(),

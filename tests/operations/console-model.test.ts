@@ -171,3 +171,30 @@ describe("order-audit-console-model", () => {
         });
     });
 });
+
+describe('published relationship count tolerance', () => {
+    const auditStatus = {
+        completenessStatus: 'inconsistent',
+        costStatus: 'unknown',
+        retentionState: 'retained',
+    } as const;
+
+    it('shows a warning for a verified in-tolerance relationship count gap', async () => {
+        const { orderStatus } = await import('../../app/admin/console/console-data');
+        expect(orderStatus({ ...auditStatus, relationshipCountGapWithinTolerance: true })).toMatchObject({
+            tone: 'warn',
+            label: '주의',
+            reason: expect.stringContaining('팔로워·팔로잉 수집 기준 충족'),
+        });
+    });
+
+    it('keeps unverified gaps and retention fences blocked', async () => {
+        const { orderStatus } = await import('../../app/admin/console/console-data');
+        expect(orderStatus(auditStatus).label).toBe('차단');
+        expect(orderStatus({
+            ...auditStatus,
+            retentionState: 'fenced',
+            relationshipCountGapWithinTolerance: true,
+        }).label).toBe('차단');
+    });
+});
