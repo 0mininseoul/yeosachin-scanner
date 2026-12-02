@@ -2310,7 +2310,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 && Number.isFinite(context.handlerDeadlineAtMs);
             const drainStartedPaidBasicResolver = hasSchedulerDeadline && context.state.planId === 'basic'
                 && !strictRevenueResolverDeferred && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
-                && await dependencies.isAutomaticPaidOrder?.(context.claim.requestId) === true;
+                // A lookup failure only disables this optional wait. The publication
+                // quality gate performs its own required lookup when the result is below the floor.
+                && await dependencies.isAutomaticPaidOrder?.(context.claim.requestId).catch(() => false) === true;
             const drainStartedOptionalResolver = hasSchedulerDeadline
                 && (context.state.planId === 'plus' || drainStartedPaidBasicResolver);
             const optionalResolverDrainDeadline = () => drainStartedPaidBasicResolver
