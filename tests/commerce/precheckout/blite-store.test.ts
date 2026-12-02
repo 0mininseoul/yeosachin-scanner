@@ -106,6 +106,29 @@ describe('precheckout B-lite v2 terminal store', () => {
         });
     });
 
+    it('defers a fenced capacity wait with its original generation and both tokens', async () => {
+        const database = client(true);
+        const store = createPrecheckoutBliteTerminalStore(database);
+        const dispatchToken = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+        const lease = { preflightId: PREFLIGHT, leaseToken: LEASE };
+
+        await expect(store.deferCapacity({ ...lease, dispatchGeneration: 3, dispatchToken }))
+            .resolves.toBe(true);
+        expect(database.rpc).toHaveBeenCalledWith('defer_precheckout_blite_v2_capacity_v2', {
+            p_preflight_id: PREFLIGHT, p_lease_token: LEASE, p_dispatch_generation: 3,
+            p_dispatch_token: dispatchToken, p_workload_role: 'preflight', p_contract_version: 2,
+        });
+
+        await expect(store.deferCapacity(lease)).resolves.toBe(true);
+        expect(database.rpc).toHaveBeenCalledWith('defer_precheckout_blite_v2_capacity', {
+            p_preflight_id: PREFLIGHT, p_lease_token: LEASE,
+        });
+        for (const fence of [{ dispatchGeneration: 3 }, { dispatchToken }, { dispatchGeneration: 101, dispatchToken }]) {
+            await expect(store.deferCapacity({ ...lease, ...fence })).rejects.toThrow('PRECHECKOUT_BLITE_PERSISTENCE_ERROR');
+        }
+        expect(database.rpc).toHaveBeenCalledTimes(2);
+    });
+
     it('uses lease-fenced v2 complete/fail RPCs and validates every terminal response', async () => {
         const database = {
             rpc: vi.fn()
