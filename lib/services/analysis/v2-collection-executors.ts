@@ -37,6 +37,9 @@ import {
     parseSelfHostedAuthRelationshipItems,
 } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+    APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
+    coregentFollowingMaximumCharge,
     APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
     APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD,
     APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
@@ -641,11 +644,14 @@ export function createAnalysisV2RelationshipsExecutor(
             const getter = side === 'followers'
                 ? dependencies.getFollowers
                 : dependencies.getFollowing;
-            const canSupplementFollowers = side === 'followers'
-                && request.accessMode === 'production'
+            const ordinaryProduction = request.accessMode === 'production'
                 && request.providerExecutionPolicy === null
                 && !request.paidCouponProfileReplay
                 && !request.paidCouponScoreRecovery;
+            const canSupplementFollowers = side === 'followers' && ordinaryProduction;
+            const followingCoregentEnabled = side === 'following' && ordinaryProduction
+                && request.orderScopedCredentialSlot == null
+                && dependencies.env.ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED === 'true';
             const followerSupplementEnabled = canSupplementFollowers
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
@@ -670,7 +676,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     inputHash,
                     actorId,
                     maxChargeUsd,
-                    ...(supplement ? { requireCurrentProviderRun: true } : {}),
+                    ...(supplement || actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                        ? { requireCurrentProviderRun: true }
+                        : {}),
                 });
                 let rows: InstagramFollower[];
                 try {
@@ -776,32 +784,26 @@ export function createAnalysisV2RelationshipsExecutor(
                     });
                     // Keep the original replacement key. An existing charge remains bound
                     // to its Actor on redelivery, including runs created before the switch.
-                    if (existingReplacement) {
-                        if (existingReplacement.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
-                            if (!canSupplementFollowers || !isReconciledSucceededRun(initialRun)) throw error;
-                            if (!primaryFollowerRows) {
-                                try {
-                                    await executeApify(apifyCanonicalInput, initialRun.actorId, initialRun.maxChargeUsd, true);
-                                } catch (replayError) {
-                                    if (!(replayError instanceof RelationshipCoverageIncompleteError)) throw replayError;
-                                }
+                    if (existingReplacement?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+                        if (!canSupplementFollowers || !isReconciledSucceededRun(initialRun)) throw error;
+                        if (!primaryFollowerRows) {
+                            try {
+                                await executeApify(apifyCanonicalInput, initialRun.actorId, initialRun.maxChargeUsd, true);
+                            } catch (replayError) {
+                                if (!(replayError instanceof RelationshipCoverageIncompleteError)) throw replayError;
                             }
-                            return readFollowerSupplement(replacementInput, initialRun, existingReplacement.maxChargeUsd);
                         }
-                        return executeApify(
-                            replacementInput,
-                            existingReplacement.actorId,
-                            existingReplacement.maxChargeUsd
-                        );
+                        return readFollowerSupplement(replacementInput, initialRun, existingReplacement.maxChargeUsd);
                     }
-                    if (side === 'followers' && (
+                    if (!existingReplacement && side === 'followers' && (
                         !(error instanceof RelationshipCoverageIncompleteError)
                         || request.paidCouponProfileReplay || request.paidCouponScoreRecovery
                     )) {
                         return executeApify(replacementInput);
                     }
                     if (
-                        followerSupplementEnabled
+                        !existingReplacement
+                        && followerSupplementEnabled
                         && isReconciledSucceededRun(initialRun)
                         && primaryFollowerRows?.length
                         && primaryFollowerRows.every(row => row.providerUserId)
@@ -815,15 +817,48 @@ export function createAnalysisV2RelationshipsExecutor(
                             'Apify follower supplement'
                         ));
                     }
-                    return executeApify(
-                        replacementInput,
-                        APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
-                        checkedMaximumCharge(
-                            declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
-                            2.4,
-                            'official Apify relationship fallback'
-                        )
-                    );
+                    const replacementActor = existingReplacement?.actorId ?? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
+                    try {
+                        return await executeApify(
+                            replacementInput,
+                            replacementActor,
+                            existingReplacement?.maxChargeUsd ?? checkedMaximumCharge(
+                                declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+                                2.4,
+                                'official Apify relationship fallback'
+                            )
+                        );
+                    } catch (replacementError) {
+                        if (!followingCoregentEnabled
+                            || replacementActor !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+                            || !(error instanceof RelationshipCoverageIncompleteError)
+                            || !(replacementError instanceof RelationshipCoverageIncompleteError)
+                            || !isReconciledSucceededRun(initialRun)
+                            || initialRun.actorId !== APIFY_RELATIONSHIP_ACTOR_ID) {
+                            throw replacementError;
+                        }
+                        const officialRun = await dependencies.providerRunStore.load({
+                            requestId: claim.requestId,
+                            jobKey: claim.jobKey,
+                            operationKey: createAnalysisV2ProviderOperationKey(operation, replacementInput),
+                        });
+                        if (!isReconciledSucceededRun(officialRun)) {
+                            if (officialRun?.status === 'succeeded' && officialRun.runId !== null) {
+                                throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                            }
+                            throw replacementError;
+                        }
+                        if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
+                        return executeApify(
+                            canonicalProviderInput(['relationship-coregent-following-v1', apifyCanonicalInput]),
+                            APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                            checkedMaximumCharge(
+                                coregentFollowingMaximumCharge(declaredCount),
+                                APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
+                                'Coregent following fallback'
+                            )
+                        );
+                    }
                 }
             };
             const executeSelfHostedAuth = async () => {

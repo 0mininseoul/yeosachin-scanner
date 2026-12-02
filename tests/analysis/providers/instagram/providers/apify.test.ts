@@ -29,9 +29,33 @@ import {
     apifyProvider,
     getApifyProfile,
     makeApifyProvider,
+    parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('attributes Coregent rows to one following list and one stable account ID per username', () => {
+    const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWING' };
+    const row = {
+        ...scope, rowType: 'relationship',
+        user: { id: '12', username: 'candidate', isPrivate: true, isVerified: false },
+    };
+    const summary = {
+        ...scope, rowType: 'summary', coverage: { rowsReturned: 1, filteredOut: 0 },
+    };
+    expect(parseApifyCoregentFollowingDataset([row, summary], 'target', 'following', 1)).toEqual([
+        expect.objectContaining({ username: 'candidate', providerUserId: '12', isPrivate: true }),
+    ]);
+    expect(() => parseApifyCoregentFollowingDataset([row, summary], 'target', 'followers', 1))
+        .toThrow('invalid Coregent following summary');
+    expect(() => parseApifyCoregentFollowingDataset([
+        { ...row, sourceProfile: { username: 'target', id: '2' } }, summary,
+    ], 'target', 'following', 1)).toThrow('invalid Coregent following row');
+    expect(() => parseApifyCoregentFollowingDataset([
+        row, { ...row, user: { ...row.user, id: '13' } },
+        { ...summary, coverage: { rowsReturned: 2, filteredOut: 0 } },
+    ], 'target', 'following', 2)).toThrow('identities conflict');
+});
 
 it('binds partial supplemental rows to their target count and verified summary', () => {
     const account = {
