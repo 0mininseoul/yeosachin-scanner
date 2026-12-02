@@ -1,6 +1,7 @@
 'use client';
 
 import { z } from 'zod';
+import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
 import {
     apifyAccountCreditInventorySchema,
     type ApifyAccountCreditInventoryRow,
@@ -75,6 +76,7 @@ export const overviewSchema = z.object({
     generatedAt: z.string(),
     conversionSince: z.string(),
     activeUsersNow: count.nullable(),
+    analysisWait: adminAnalysisWaitSchema.nullable().default(null),
     signups: z.object({ total: count, today: count, last7Days: count }),
     conversion: z.object({ payers: count, visitors: count.nullable(), ratePercent: z.number().nullable() }),
     today: overviewBucketSchema,
