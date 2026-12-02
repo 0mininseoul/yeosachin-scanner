@@ -31,7 +31,7 @@ import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import type { PipelineMap } from '@/lib/services/admin/pipeline-map';
 
 type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline' | 'feedback';
-type Selection = { requestId: string | null; order: AdminOrderRow | null };
+type Selection = { requestId: string | null; order: AdminOrderRow | null; pageCursor?: string };
 
 const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -103,6 +103,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersLoading, setOrdersLoading] = useState(true);
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
+    const orderPageCursors = useRef(new Map<string, string>());
 
     const loadOverview = useCallback(async () => {
         setOverviewError(null);
@@ -134,6 +135,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         try {
             const payload = await requestJson(`/api/admin/orders?${params.toString()}`, adminOrdersSchema);
             if (ordersSequence.current !== sequence) return;
+            if (!cursor) orderPageCursors.current.clear();
+            else for (const row of payload.rows) orderPageCursors.current.set(row.orderId, cursor);
             setOrders(previous => (cursor ? [...previous, ...payload.rows] : payload.rows));
             setOrdersCursor(payload.nextCursor);
         } catch (caught) {
@@ -151,6 +154,24 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     }, [loadInventory, loadOrders, loadOverview]);
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
+
+    const refreshVisible = () => {
+        const orderId = selection?.order?.orderId;
+        const cursor = selection?.pageCursor;
+        setRefreshVersion(version => version + 1);
+        refreshAll();
+        if (!cursor || !orderId) return;
+
+        const sequence = ordersSequence.current;
+        const params = new URLSearchParams({ cursor, pageSize: String(PAGE_SIZE) });
+        void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema).then(page => {
+            if (ordersSequence.current !== sequence) return;
+            const order = page.rows.find(row => row.orderId === orderId);
+            if (order) {
+                setSelection(current => current?.order?.orderId === orderId ? { ...current, order, requestId: order.requestId } : current);
+            }
+        }).catch(() => {});
+    };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
         setBusySlot(row.credentialSlot);
@@ -206,7 +227,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const openOrder = useCallback((order: AdminOrderRow) => {
         setView('orders');
-        setSelection({ requestId: order.requestId, order });
+        setSelection({ requestId: order.requestId, order, pageCursor: orderPageCursors.current.get(order.orderId) });
         setDetailSummary(null);
         writeLocation('orders', order.requestId);
         scrollTop();
@@ -362,7 +383,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                         <span>주문 바로 열기</span>
                     </button>}
                     <span className="ac-meta">{syncedAt ? `동기화 ${formatDateTime(syncedAt)}` : '동기화 중'}</span>
-                    <button type="button" className="ac-btn" onClick={() => { setRefreshVersion(version => version + 1); refreshAll(); }}>새로고침</button>
+                    <button type="button" className="ac-btn" onClick={refreshVisible}>새로고침</button>
                 </div>
             </header>
             {view === 'users' && !selection ? <div className="ac-subtabs" role="tablist" aria-label="유저 화면">

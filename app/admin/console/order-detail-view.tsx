@@ -344,6 +344,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }:
         requestJson(`/api/admin/order-audit/${encodeURIComponent(requestId)}?${params.toString()}`, orderAuditLoadPayloadSchema, { signal: controller.signal })
             .then(payload => {
                 if (controller.signal.aborted) return;
+                setError(null);
                 setSummary(payload.summary);
                 onSummary(payload.summary);
             })
@@ -396,7 +397,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }:
             <span className="ac-push"><PreflightScreenLink order={order} /></span>
         </div>
 
-        <CustomerFacts customer={customer} planId={summary.planId} />
+        <CustomerFacts customer={order ? orderCustomerOf(order) : customer} planId={summary.planId} />
 
         <div className="ac-kpis">
             <OrderCostCards key={`${summary.requestId}:${costRefreshKey}`} requestId={summary.requestId} showConservative fallback={{
