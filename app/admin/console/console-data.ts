@@ -123,6 +123,7 @@ export type LeadInputRow = z.infer<typeof leadInputsSchema>['rows'][number];
 export const orderCustomersSchema = z.object({
     rows: z.array(z.object({
         requestId: z.string().uuid(),
+        userId: z.string().uuid().nullish(),
         userName: z.string().nullable(),
         gender: z.string().nullable(),
         birthyear: z.string().nullable(),
@@ -139,6 +140,7 @@ const nullableUsd = z.number().finite().nonnegative().nullable();
 export const adminOrdersSchema = z.object({
     rows: z.array(z.object({
         orderId: z.string().uuid(),
+        userId: z.string().uuid().nullish(),
         requestId: z.string().uuid().nullable(),
         orderStatus: z.enum([
             'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
@@ -185,6 +187,7 @@ export type AdminOrderRow = z.infer<typeof adminOrdersSchema>['rows'][number];
 export function orderCustomerOf(row: AdminOrderRow): OrderCustomer {
     return {
         requestId: row.requestId ?? row.orderId,
+        userId: row.userId,
         userName: row.userName,
         gender: row.gender,
         birthyear: row.birthyear,

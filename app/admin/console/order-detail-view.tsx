@@ -231,6 +231,7 @@ function ResultEmbed({ requestId }: { requestId: string }) {
 function CustomerFacts({ customer, planId }: { customer: OrderCustomer | undefined; planId: string }) {
     return <Card className="ac-facts ac-facts--customer">
         <div className="ac-fact"><span>고객</span><strong>{customer?.userName ?? '미상'}</strong></div>
+        <div className="ac-fact"><span>User ID</span><code className="ac-customer-id">{customer?.userId ?? '미상'}</code></div>
         <div className="ac-fact"><span>성별 · 출생연도</span><strong>{[customer?.gender, customer?.birthyear].filter(Boolean).join(' · ') || '미상'}</strong></div>
         <div className="ac-fact"><span>디바이스</span><strong>{customer?.deviceLabel ?? '미상'}</strong></div>
         <div className="ac-fact"><span>유입 경로</span><strong>{customer?.attributionLabel ?? '미상'}</strong></div>

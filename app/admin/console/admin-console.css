@@ -229,6 +229,7 @@ td.ac-empty { text-align: center; }
 .ac-fact { display: flex; flex-direction: column; gap: 4px; }
 .ac-fact span { font-size: 12px; font-weight: 500; color: var(--ac-muted); }
 .ac-fact strong { font-size: 16px; font-weight: 650; }
+.ac-customer-id { overflow-wrap: anywhere; user-select: all; }
 .ac-fact small { font-size: 12px; color: var(--ac-muted); }
 .ac-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--ac-line); border-radius: 10px; background: #fff; font-size: 13px; }
 .ac-retention--ok { border-color: #d3e9db; background: #f1f7f3; }

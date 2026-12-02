@@ -14,6 +14,7 @@ import {
 } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
+import { setKstDateRange, TableDateRange } from './table-date-range';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
 type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
@@ -58,12 +59,6 @@ export function preflightStatusOf(row: LeadInputRow): { tone: Tone | 'restricted
     return { tone: 'none', label: '기록 없음' };
 }
 
-function dayBoundary(value: string, endOfDay: boolean): string | null {
-    if (!value) return null;
-    const date = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+09:00`);
-    return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
 function ResultCell({ row }: { row: LeadInputRow }) {
     if (row.preflightStatus === 'failed') {
         const code = row.preflightErrorCode ?? 'ANALYSIS_FAILED';
@@ -90,7 +85,7 @@ function ResultCell({ row }: { row: LeadInputRow }) {
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;
 }
 
-export function PreflightView() {
+export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
     const [mapping, setMapping] = useState<MappingFilter>('');
     const [status, setStatus] = useState<StatusFilter>('');
     const [instagramId, setInstagramId] = useState('');
@@ -114,14 +109,16 @@ export function PreflightView() {
         setLoading(true);
         setError(null);
         if (!cursor) { setRows([]); setNextCursor(null); }
+        if (from && to && from > to) {
+            setError('종료일은 시작일보다 빠를 수 없습니다.');
+            setLoading(false);
+            return;
+        }
         const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
         if (mapping) params.set('mappingStatus', mapping);
         if (status) params.set('preflightStatus', status);
         if (debouncedId) params.set('instagramId', debouncedId);
-        const fromIso = dayBoundary(from, false);
-        const toIso = dayBoundary(to, true);
-        if (fromIso) params.set('from', fromIso);
-        if (toIso) params.set('to', toIso);
+        setKstDateRange(params, from, to);
         if (cursor) params.set('cursor', cursor);
         try {
             const body = await requestJson(`/api/admin/lead-inputs?${params.toString()}`, leadInputsSchema);
@@ -136,34 +133,33 @@ export function PreflightView() {
         }
     }, [debouncedId, from, mapping, status, to]);
 
-    useEffect(() => { void load(null); }, [load]);
+    useEffect(() => { void load(null); }, [load, refreshVersion]);
 
     const activeFilters: ActiveFilter[] = [
-        ...(status ? [{ key: 'status', label: STATUS_FILTER_LABEL[status], onClear: () => setStatus('') }] : []),
         ...(mapping ? [{ key: 'mapping', label: MAPPING_LABEL[mapping], onClear: () => setMapping('') }] : []),
-        ...(from || to ? [{ key: 'date', label: `${from || '처음'} ~ ${to || '오늘'}`, onClear: () => { setFrom(''); setTo(''); } }] : []),
     ];
 
     return <TablePanel
         tools={<TableTools
-            summary={<><b>Preflight 입력</b><span className="ac-muted">입력 1회 = 1행 · 입력 최신순</span></>}
+            summary={<><b>Preflight 입력</b><span className="ac-muted">입력 최신순 · 한국시간</span></>}
             search={{ value: instagramId, onChange: setInstagramId, label: '인스타 아이디 검색', placeholder: '대상 또는 제외 계정 아이디' }}
             activeFilters={activeFilters}
-            filters={<>
+            criteria={<>
                 <label className="ac-field">Preflight 상태
                     <select value={status} onChange={event => setStatus(event.target.value as StatusFilter)}>
                         <option value="">전체</option>
                         {(Object.keys(STATUS_FILTER_LABEL) as Exclude<StatusFilter, ''>[]).map(value => <option key={value} value={value}>{STATUS_FILTER_LABEL[value]}</option>)}
                     </select>
                 </label>
+                <TableDateRange basis="입력" from={from} to={to} onChange={(start, end) => { setFrom(start); setTo(end); }} />
+            </>}
+            filters={<>
                 <label className="ac-field">유저 구분
                     <select value={mapping} onChange={event => setMapping(event.target.value as MappingFilter)}>
                         <option value="">전체</option>
                         {Object.entries(MAPPING_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
                 </label>
-                <label className="ac-field">시작일<input type="date" value={from} onChange={event => setFrom(event.target.value)} /></label>
-                <label className="ac-field">종료일<input type="date" value={to} onChange={event => setTo(event.target.value)} /></label>
                 <span className="ac-meta">연결 기록이 없는 입력은 사전 점검 요청 여부를 확인할 수 없습니다.</span>
             </>}
         />}
@@ -171,7 +167,7 @@ export function PreflightView() {
         onRetry={() => void load(null)}
         loading={loading}
         loadedLabel={`${rows.length}건 불러옴`}
-        hasNext={nextCursor !== null}
+        hasNext={!error && nextCursor !== null}
         onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
     >
         <table className="ac-table">

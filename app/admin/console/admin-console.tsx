@@ -22,7 +22,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
-import { OrdersView } from './orders-view';
+import { OrdersView, type OrderFilters } from './orders-view';
 import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
 import { UsersView, type UsersTab } from './users-view';
@@ -31,7 +31,7 @@ import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import type { PipelineMap } from '@/lib/services/admin/pipeline-map';
 
 type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline' | 'feedback';
-type Selection = { requestId: string | null; order: AdminOrderRow | null; pageCursor?: string };
+type Selection = { requestId: string | null; order: AdminOrderRow | null };
 
 const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -103,7 +103,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersLoading, setOrdersLoading] = useState(true);
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
-    const orderPageCursors = useRef(new Map<string, string>());
+    const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const selectedOrderId = selection?.order?.orderId;
 
     const loadOverview = useCallback(async () => {
         setOverviewError(null);
@@ -135,8 +136,6 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         try {
             const payload = await requestJson(`/api/admin/orders?${params.toString()}`, adminOrdersSchema);
             if (ordersSequence.current !== sequence) return;
-            if (!cursor) orderPageCursors.current.clear();
-            else for (const row of payload.rows) orderPageCursors.current.set(row.orderId, cursor);
             setOrders(previous => (cursor ? [...previous, ...payload.rows] : payload.rows));
             setOrdersCursor(payload.nextCursor);
         } catch (caught) {
@@ -155,22 +154,21 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
 
+    useEffect(() => {
+        if (!selectedOrderId) return;
+        const controller = new AbortController();
+        const params = new URLSearchParams({ orderId: selectedOrderId });
+        void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema, { signal: controller.signal }).then(page => {
+            const order = page.rows.find(row => row.orderId === selectedOrderId);
+            if (!controller.signal.aborted && order) setSelection(current => current?.order?.orderId === selectedOrderId
+                ? { order, requestId: order.requestId } : current);
+        }).catch(() => {});
+        return () => controller.abort();
+    }, [refreshVersion, selectedOrderId]);
+
     const refreshVisible = () => {
-        const orderId = selection?.order?.orderId;
-        const cursor = selection?.pageCursor;
         setRefreshVersion(version => version + 1);
         refreshAll();
-        if (!cursor || !orderId) return;
-
-        const sequence = ordersSequence.current;
-        const params = new URLSearchParams({ cursor, pageSize: String(PAGE_SIZE) });
-        void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema).then(page => {
-            if (ordersSequence.current !== sequence) return;
-            const order = page.rows.find(row => row.orderId === orderId);
-            if (order) {
-                setSelection(current => current?.order?.orderId === orderId ? { ...current, order, requestId: order.requestId } : current);
-            }
-        }).catch(() => {});
     };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
@@ -227,7 +225,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const openOrder = useCallback((order: AdminOrderRow) => {
         setView('orders');
-        setSelection({ requestId: order.requestId, order, pageCursor: orderPageCursors.current.get(order.orderId) });
+        setSelection({ requestId: order.requestId, order });
         setDetailSummary(null);
         writeLocation('orders', order.requestId);
         scrollTop();
@@ -268,8 +266,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         accounts: accountAttention,
     };
 
-    const selectedOrderId = selection?.order?.orderId;
-    const currentOrder = orders.find(row => row.orderId === selectedOrderId) ?? selection?.order ?? null;
+    const currentOrder = selection?.order ?? null;
     const currentRequestId = currentOrder ? currentOrder.requestId : selection?.requestId ?? null;
     const selectedTarget = currentOrder?.targetInstagramId ?? detailSummary?.targetInstagramId;
     const header = selection
@@ -307,6 +304,9 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
             onRetry={() => void loadOrders(null)}
             onOpen={openOrder}
+            orderFilters={orderFilters}
+            onOrderFiltersChange={setOrderFilters}
+            refreshVersion={refreshVersion}
         />;
     } else if (view === 'users') {
         body = <UsersView tab={usersTab} />;
@@ -326,7 +326,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     } else if (view === 'pipeline') {
         body = pipelineMap ? <PipelineView map={pipelineMap} /> : <p className="ac-alert ac-alert--soft">파이프라인 맵을 불러오지 못했습니다.</p>;
     } else {
-        body = <PreflightView />;
+        body = <PreflightView refreshVersion={refreshVersion} />;
     }
 
     const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || view === 'feedback' || (view === 'users' && usersTab === 'table'));

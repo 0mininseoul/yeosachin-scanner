@@ -1,20 +1,27 @@
 'use client';
 
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
+    PAGE_SIZE,
     adminOrderStatus,
+    adminOrdersSchema,
+    errorMessage,
     formatDateTime,
     formatKrw,
     orderCost,
     orderCustomerOf,
+    requestJson,
     type AdminOrderRow,
     type OrderCustomer,
 } from './console-data';
 import { Chip, EmptyRow, Segmented } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
+import { setKstDateRange, TableDateRange } from './table-date-range';
 
-type StatusFilter = 'all' | 'attention' | 'ok';
+type AuditFilter = 'all' | 'attention' | 'ok';
 type PlanFilter = 'all' | 'basic' | 'standard' | 'plus';
+export type OrderFilters = { status: AdminOrderStatusFilter | ''; from: string; to: string };
 
 export function CustomerCell({ customer }: { customer: OrderCustomer | undefined }) {
     if (!customer) return <span className="ac-muted">미상</span>;
@@ -26,9 +33,14 @@ export function CustomerCell({ customer }: { customer: OrderCustomer | undefined
     </>;
 }
 
-const STATUS_LABEL: Record<StatusFilter, string> = { all: '전체', attention: '확인 필요', ok: '정상' };
+const AUDIT_LABEL: Record<AuditFilter, string> = { all: '전체', attention: '확인 필요', ok: '정상' };
+const STATUS_LABEL: Record<AdminOrderStatusFilter, string> = {
+    paid: '분석 대기', recovery_waiting: '복구 대기', analysis_in_progress: '분석 중', analysis_delayed: '분석 지연',
+    precision_review: '정밀 분석 필요', completed: '완료 주문', refund_pending: '환불 대기',
+    overflow_refund_required: '환불 필요', refunded: '환불 완료', cancelled: '취소',
+};
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen }: {
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, refreshVersion }: {
     rows: readonly AdminOrderRow[];
     loading: boolean;
     error: string | null;
@@ -36,17 +48,72 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     onNext: () => void;
     onRetry: () => void;
     onOpen: (row: AdminOrderRow) => void;
+    orderFilters: OrderFilters;
+    onOrderFiltersChange: (filters: OrderFilters) => void;
+    refreshVersion: number;
 }) {
-    const [status, setStatus] = useState<StatusFilter>('all');
+    const [audit, setAudit] = useState<AuditFilter>('all');
     const [plan, setPlan] = useState<PlanFilter>('all');
     const [query, setQuery] = useState('');
-    const decorated = rows.map(row => ({ row, status: adminOrderStatus(row), customer: orderCustomerOf(row) }));
+    const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
+    const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
+    const activeFetch = useRef<AbortController | null>(null);
+    const [filterLoading, setFilterLoading] = useState(false);
+    const { status, from, to } = orderFilters;
+    const serverFiltered = Boolean(status || from || to);
+    const invalidRange = Boolean(from && to && from > to);
+    const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
+    if (status) params.set('status', status);
+    if (serverFiltered && !invalidRange) setKstDateRange(params, from, to);
+    const filterParams = params.toString();
+    const filterKey = `${refreshVersion}:${filterParams}`;
+
+    const loadFiltered = useCallback(async (cursor: string | null) => {
+        if (!serverFiltered || invalidRange || activeFetch.current) return;
+        const controller = new AbortController();
+        activeFetch.current = controller;
+        setFilterLoading(true);
+        setFilteredError(undefined);
+        const search = new URLSearchParams(filterParams);
+        if (cursor) search.set('cursor', cursor);
+        try {
+            const result = await requestJson(`/api/admin/orders?${search}`, adminOrdersSchema, { signal: controller.signal });
+            if (!controller.signal.aborted) setFilteredPage(previous => ({
+                key: filterKey,
+                rows: cursor && previous?.key === filterKey ? [...previous.rows, ...result.rows] : result.rows,
+                nextCursor: result.nextCursor,
+            }));
+        } catch (caught) {
+            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught) });
+        } finally {
+            if (activeFetch.current === controller) {
+                activeFetch.current = null;
+                setFilterLoading(false);
+            }
+        }
+    }, [filterKey, filterParams, invalidRange, serverFiltered]);
+
+    useEffect(() => {
+        void loadFiltered(null);
+        return () => {
+            activeFetch.current?.abort();
+            activeFetch.current = null;
+        };
+    }, [loadFiltered]);
+
+    const activePage = filteredPage?.key === filterKey ? filteredPage : undefined;
+    const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
+    const listError = invalidRange ? '종료일은 시작일보다 빠를 수 없습니다.'
+        : serverFiltered ? filteredError?.key === filterKey ? filteredError.message : null : error;
+    const listLoading = serverFiltered ? !invalidRange && (filterLoading || (!activePage && !listError)) : loading;
+    const more = serverFiltered ? Boolean(activePage?.nextCursor) : hasNext;
+    const decorated = listedRows.map(row => ({ row, status: adminOrderStatus(row), customer: orderCustomerOf(row) }));
     const attentionCount = decorated.filter(item => item.status.tone === 'warn' || item.status.tone === 'block').length;
     const okCount = decorated.filter(item => item.status.tone === 'ok').length;
     const needle = query.trim().replace(/^@+/, '').toLowerCase();
     const visible = decorated.filter(item => {
         const tone = item.status.tone;
-        const statusMatch = status === 'all' || (status === 'attention' ? tone === 'warn' || tone === 'block' : tone === 'ok');
+        const statusMatch = audit === 'all' || (audit === 'attention' ? tone === 'warn' || tone === 'block' : tone === 'ok');
         const textMatch = !needle
             || item.row.targetInstagramId.toLowerCase().includes(needle)
             || (item.row.excludedInstagramId ?? '').toLowerCase().includes(needle)
@@ -54,23 +121,32 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         return statusMatch && textMatch && (plan === 'all' || item.row.planId === plan);
     });
     const activeFilters: ActiveFilter[] = [
-        ...(status !== 'all' ? [{ key: 'status', label: STATUS_LABEL[status], onClear: () => setStatus('all') }] : []),
+        ...(audit !== 'all' ? [{ key: 'audit', label: AUDIT_LABEL[audit], onClear: () => setAudit('all') }] : []),
         ...(plan !== 'all' ? [{ key: 'plan', label: `요금제 ${plan}`, onClear: () => setPlan('all') }] : []),
     ];
-    const filtered = visible.length !== rows.length;
+    const filtered = visible.length !== listedRows.length;
 
     return <TablePanel
         tools={<TableTools
-            summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${rows.length}건` : `${rows.length}건`} · 결제 시각 최신순</span></>}
+            summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
             search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '대상 · 제외 계정 · 고객 이름' }}
             activeFilters={activeFilters}
+            criteria={<>
+                <label className="ac-field">주문 상태
+                    <select value={status} onChange={event => onOrderFiltersChange({ ...orderFilters, status: event.target.value as OrderFilters['status'] })}>
+                        <option value="">전체</option>
+                        {Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                </label>
+                <TableDateRange basis="결제" from={from} to={to} onChange={(start, end) => onOrderFiltersChange({ ...orderFilters, from: start, to: end })} />
+            </>}
             filters={<>
                 <Segmented
-                    label="주문 상태 필터"
-                    value={status}
-                    onChange={setStatus}
+                    label="감사 판정 필터"
+                    value={audit}
+                    onChange={setAudit}
                     options={[
-                        { value: 'all', label: <>전체 <em>{rows.length}</em></> },
+                        { value: 'all', label: <>전체 <em>{listedRows.length}</em></> },
                         { value: 'attention', label: <>확인 필요 <em>{attentionCount}</em></> },
                         { value: 'ok', label: <>정상 <em>{okCount}</em></> },
                     ]}
@@ -80,15 +156,15 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                         <option value="all">전체</option><option value="basic">basic</option><option value="standard">standard</option><option value="plus">plus</option>
                     </select>
                 </label>
-                <span className="ac-meta">검색·필터는 불러온 주문에 적용됩니다</span>
+                <span className="ac-meta">검색·감사 판정·요금제는 불러온 주문에 적용됩니다</span>
             </>}
         />}
-        error={error}
-        onRetry={onRetry}
-        loading={loading}
-        loadedLabel={`${rows.length}건 불러옴`}
-        hasNext={hasNext}
-        onLoadMore={onNext}
+        error={listError}
+        onRetry={serverFiltered ? () => void loadFiltered(activePage?.nextCursor ?? null) : onRetry}
+        loading={listLoading}
+        loadedLabel={`${listedRows.length}건 불러옴`}
+        hasNext={!listError && more}
+        onLoadMore={serverFiltered ? () => { if (activePage?.nextCursor) void loadFiltered(activePage.nextCursor); } : onNext}
     >
         <table className="ac-table">
             <caption className="ac-sr">결제 주문 목록</caption>
@@ -99,7 +175,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 <th scope="col"><span className="ac-sr">열기</span></th>
             </tr></thead>
             <tbody>
-                {visible.length === 0 && !loading ? <EmptyRow colSpan={8}>{error ? '주문 목록을 확인할 수 없습니다.' : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
+                {visible.length === 0 && !listLoading ? <EmptyRow colSpan={8}>{listError ? '주문 목록을 확인할 수 없습니다.' : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>
