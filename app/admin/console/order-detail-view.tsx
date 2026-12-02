@@ -243,7 +243,17 @@ function PreflightScreenLink({ order }: { order: AdminOrderRow | null }) {
     return <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${order.preflightId}`} target="_blank" rel="noreferrer">결제 전 본 preflight 화면 ↗</a>;
 }
 
-function OrderProviderCostCards({ requestId }: { requestId: string | null }) {
+function formatProviderUsd(amount: number | null | undefined): string {
+    if (amount == null) return '미확정';
+    if (amount > 0 && amount < 0.000001) return '< $0.000001';
+    return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
+}
+
+function OrderCostCards({ requestId, fallback, showConservative = false }: {
+    requestId: string | null;
+    fallback: { known: string; conservative: string | null; label: string };
+    showConservative?: boolean;
+}) {
     const [costs, setCosts] = useState<OrderProviderCosts | null>(null);
     const [loading, setLoading] = useState(Boolean(requestId));
     const [failed, setFailed] = useState(false);
@@ -258,22 +268,36 @@ function OrderProviderCostCards({ requestId }: { requestId: string | null }) {
         return () => controller.abort();
     }, [requestId]);
 
-    return <>{[
+    const total = costs?.total;
+    const conservative = total ? formatProviderUsd(total.conservativeUsd) : fallback.conservative;
+    const providers = [
         { title: 'Apify 원가', cost: costs?.apify, basis: 'Preflight 및 분석 정산액' },
         { title: 'Vertex 원가', cost: costs?.vertex, basis: '토큰 사용량 기반 추정액' },
-    ].map(({ title, cost, basis }) => {
-        const amount = cost?.knownUsd;
-        const value = amount == null ? '미확정'
-            : amount > 0 && amount < 0.000001 ? '< $0.000001'
-            : `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
-        const note = failed ? '원가를 불러오지 못했습니다' : !cost ? '귀속된 원가 기록 없음'
-            : cost.partial ? (amount == null ? '사용량 일부 미확인' : `${basis} · 일부 미확정`) : basis;
-        return <Card key={title} className="ac-kpi">
-            <div className="ac-kpi-l">{title}</div>
-            <div className="ac-kpi-v">{loading ? '…' : value}</div>
-            <div className="ac-meta">{loading ? '불러오는 중' : note}</div>
-        </Card>;
-    })}</>;
+    ];
+    return <>
+        <Card className="ac-kpi">
+            <div className="ac-kpi-l">합산 원가</div>
+            <div className="ac-kpi-v">{loading ? '…' : total ? formatProviderUsd(total.knownUsd) : fallback.known}</div>
+            <div className="ac-meta">{loading ? '불러오는 중' : total
+                ? (total.partial ? '저장된 집계 · 일부 미확정' : '저장된 집계') : fallback.label}</div>
+            {!loading && !showConservative && conservative && (total?.partial || !total)
+                ? <div className="ac-meta">보수 추정 {conservative}</div> : null}
+        </Card>
+        {providers.map(({ title, cost, basis }) => {
+            const note = failed ? '원가를 불러오지 못했습니다' : !cost ? '저장된 원가 집계 없음'
+                : cost.partial ? `${basis} · 일부 미확정` : basis;
+            return <Card key={title} className="ac-kpi">
+                <div className="ac-kpi-l">{title}</div>
+                <div className="ac-kpi-v">{loading ? '…' : formatProviderUsd(cost?.knownUsd)}</div>
+                <div className="ac-meta">{loading ? '불러오는 중' : note}</div>
+            </Card>;
+        })}
+        {showConservative && <Card className="ac-kpi">
+            <div className="ac-kpi-l">보수 추정 상한</div>
+            <div className="ac-kpi-v">{loading ? '…' : conservative ?? '미상'}</div>
+            <div className="ac-meta">{loading ? '불러오는 중' : total ? '저장된 집계' : fallback.label}</div>
+        </Card>}
+    </>;
 }
 
 /** Paid order without a permanent audit bundle: show the order facts honestly. */
@@ -290,8 +314,9 @@ function OrderOnlyView({ order, note }: { order: AdminOrderRow; note: string }) 
         <CustomerFacts customer={orderCustomerOf(order)} planId={order.planId} />
         <div className="ac-kpis">
             <Card className="ac-kpi"><div className="ac-kpi-l">분석 대상</div><div className="ac-kpi-v ac-kpi-v--text">@{order.targetInstagramId}</div><div className="ac-meta">{order.excludedInstagramId ? `제외 @${order.excludedInstagramId}` : '제외 계정 없음'}</div></Card>
-            <Card className="ac-kpi"><div className="ac-kpi-l">합산 원가</div><div className="ac-kpi-v">{cost.known}</div><div className="ac-meta">{cost.conservative ? `보수 추정 ${cost.conservative}` : order.costSnapshot || order.bundle ? '귀속된 금액' : '원가 기록 없음'}</div></Card>
-            <OrderProviderCostCards key={order.requestId} requestId={order.requestId} />
+            <OrderCostCards key={order.requestId} requestId={order.requestId} fallback={{
+                ...cost, label: order.bundle ? '감사 번들 기준' : order.costSnapshot ? '주문 목록 집계 기준' : '원가 기록 없음',
+            }} />
             <Card className="ac-kpi"><div className="ac-kpi-l">요청 ID</div><div className="ac-kpi-v ac-kpi-v--text ac-tabular">{shortId(order.requestId)}</div><div className="ac-meta">주문 {shortId(order.orderId)}</div></Card>
         </div>
         <p className="ac-alert ac-alert--soft" role="note">{note}</p>
@@ -373,10 +398,12 @@ export function OrderDetailView({ requestId, order, onSummary }: {
         <CustomerFacts customer={customer} planId={summary.planId} />
 
         <div className="ac-kpis">
-            <Card className="ac-kpi"><div className="ac-kpi-l">합산 원가</div><div className="ac-kpi-v">{knownCostLabel(summary.cost.knownUsd, summary.cost.status)}</div><div className="ac-meta">직접 귀속된 알려진 USD</div></Card>
-            <OrderProviderCostCards key={summary.requestId} requestId={summary.requestId} />
-            <Card className="ac-kpi"><div className="ac-kpi-l">보수 추정 상한</div><div className="ac-kpi-v">{formatUsd(summary.cost.conservativeUsd)}</div><div className="ac-meta">확정 원가와 별도 표시</div></Card>
-            <Card className="ac-kpi"><div className="ac-kpi-l">원가 귀속</div><div className="ac-kpi-v">{COST_LABEL[summary.cost.status]}</div><div className="ac-meta">{summary.cost.missingSourceCodes?.join(', ') || '누락 소스 없음'}</div></Card>
+            <OrderCostCards key={summary.requestId} requestId={summary.requestId} showConservative fallback={{
+                known: knownCostLabel(summary.cost.knownUsd, summary.cost.status),
+                conservative: formatUsd(summary.cost.conservativeUsd),
+                label: '감사 번들 기준',
+            }} />
+            <Card className="ac-kpi"><div className="ac-kpi-l">감사 번들 원가 귀속</div><div className="ac-kpi-v">{COST_LABEL[summary.cost.status]}</div><div className="ac-meta">{summary.cost.missingSourceCodes?.join(', ') || '누락 소스 없음'}</div></Card>
             <Card className="ac-kpi"><div className="ac-kpi-l">과금 계정</div><div className="ac-kpi-v ac-kpi-v--text">{slots[0]?.split(': ')[1] ?? '미상'}</div><div className="ac-meta">{slots.join(' · ') || 'Apify 슬롯 귀속 없음'}</div></Card>
         </div>
 

@@ -5,10 +5,14 @@ const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
     decision: vi.fn(),
     rpc: vi.fn(),
+    from: vi.fn(),
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
-vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc } }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc, from: mocks.from } }));
 vi.mock('@/lib/services/analysis/score-audit', async () => {
     const actual = await vi.importActual<typeof import('@/lib/services/analysis/score-audit')>(
         '@/lib/services/analysis/score-audit',
@@ -64,6 +68,9 @@ describe('operator console routes', () => {
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: operatorId } }, error: null });
         mocks.decision.mockReturnValue('authorized');
+        mocks.from.mockReturnValue({ select: mocks.select });
+        mocks.select.mockReturnValue({ eq: mocks.eq });
+        mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
     });
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {
@@ -76,10 +83,13 @@ describe('operator console routes', () => {
         mocks.decision.mockReturnValueOnce('forbidden');
         expect((await getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) })).status).toBe(403);
         expect(mocks.rpc).not.toHaveBeenCalled();
+        expect(mocks.from).not.toHaveBeenCalled();
     });
 
     it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {
         const rollup = {
+            total_known_cost_usd: 0.75135, total_conservative_cost_usd: 0.75135,
+            directly_attributable_cost_complete: true, usage_unknown: false,
             preflight_apify_actual_charge_usd: 0.25, apify_actual_charge_usd: 0.5,
             preflight_coverage_unknown: false, preflight_attribution_gap_count: 0, preflight_usage_unknown_count: 0,
             provider_active_count: 0, provider_usage_unknown_count: 0, provider_coverage_gap_count: 0,
@@ -88,15 +98,27 @@ describe('operator console routes', () => {
             vertex_budget_mismatch_count: 0, vertex_budget_coverage_gap_count: 0, cost_provenance: ['internal'],
         };
         const costs = () => getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) });
-        mocks.rpc.mockResolvedValueOnce({ data: rollup, error: null });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: rollup, error: null });
         const response = await costs();
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
-        expect(await response.json()).toEqual({ apify: { knownUsd: 0.75, partial: false }, vertex: { knownUsd: 0.00135, partial: false } });
-        expect(mocks.rpc).toHaveBeenCalledWith('load_analysis_v2_cost_rollup', { p_request_id: requestId });
+        expect(await response.json()).toEqual({
+            total: { knownUsd: 0.75135, conservativeUsd: 0.75135, partial: false },
+            apify: { knownUsd: 0.75, partial: false }, vertex: { knownUsd: 0.00135, partial: false },
+        });
+        expect(mocks.from).toHaveBeenCalledWith('analysis_v2_cost_rollup_history');
+        expect(mocks.eq).toHaveBeenCalledWith('request_id', requestId);
+        expect(mocks.select.mock.calls[0]?.[0]).not.toContain('cost_provenance');
 
-        mocks.rpc.mockResolvedValueOnce({ data: { ...rollup, provider_active_count: 1, metered_estimated_cost_usd: 0, ai_usage_unknown_count: 1 }, error: null });
-        expect(await (await costs()).json()).toEqual({ apify: { knownUsd: 0.75, partial: true }, vertex: { knownUsd: null, partial: true } });
-        mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: {
+            ...rollup, total_known_cost_usd: 0.75, total_conservative_cost_usd: 0.8,
+            directly_attributable_cost_complete: false, usage_unknown: true,
+            provider_active_count: 1, metered_estimated_cost_usd: 0, ai_usage_unknown_count: 1,
+        }, error: null });
+        expect(await (await costs()).json()).toEqual({
+            total: { knownUsd: 0.75, conservativeUsd: 0.8, partial: true },
+            apify: { knownUsd: 0.75, partial: true }, vertex: { knownUsd: null, partial: true },
+        });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
         expect(await (await costs()).json()).toBeNull();
     });
 

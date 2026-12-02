@@ -6,6 +6,7 @@ const providerCostSchema = z.object({
 });
 
 export const orderProviderCostsSchema = z.object({
+    total: providerCostSchema.extend({ conservativeUsd: z.number().nonnegative() }),
     apify: providerCostSchema,
     vertex: providerCostSchema,
 });

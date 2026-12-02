@@ -5,7 +5,11 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 
 const amount = z.number().nonnegative();
 const count = z.number().int().nonnegative();
-const rollupSchema = z.object({
+const snapshotSchema = z.object({
+    total_known_cost_usd: amount,
+    total_conservative_cost_usd: amount,
+    directly_attributable_cost_complete: z.boolean(),
+    usage_unknown: z.boolean(),
     preflight_apify_actual_charge_usd: amount,
     apify_actual_charge_usd: amount,
     preflight_coverage_unknown: z.boolean(),
@@ -36,10 +40,13 @@ export async function GET(_request: Request, { params }: { params: Promise<{ req
     if (!z.string().uuid().safeParse(requestId).success) return privateJson({ error: 'Invalid audit request' }, 400);
 
     try {
-        const { data, error } = await supabaseAdmin.rpc('load_analysis_v2_cost_rollup', { p_request_id: requestId });
+        const { data, error } = await supabaseAdmin.from('analysis_v2_cost_rollup_history')
+            .select(Object.keys(snapshotSchema.shape).join(','))
+            .eq('request_id', requestId)
+            .maybeSingle();
         if (error) throw error;
         if (data === null) return privateJson(null);
-        const row = rollupSchema.parse(data);
+        const row = snapshotSchema.parse(data);
         const apifyPartial = row.preflight_coverage_unknown || row.preflight_attribution_gap_count > 0
             || row.preflight_usage_unknown_count > 0 || row.provider_active_count > 0
             || row.provider_usage_unknown_count > 0 || row.provider_coverage_gap_count > 0;
@@ -47,6 +54,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ req
             || row.vertex_budget_unmatched_count > 0 || row.vertex_budget_usage_unknown_count > 0
             || row.vertex_budget_duplicate_count > 0 || row.vertex_budget_mismatch_count > 0 || row.vertex_budget_coverage_gap_count > 0;
         const costs: OrderProviderCosts = {
+            total: {
+                ...providerCost(row.total_known_cost_usd, row.usage_unknown || !row.directly_attributable_cost_complete),
+                conservativeUsd: row.total_conservative_cost_usd,
+            },
             apify: providerCost(row.preflight_apify_actual_charge_usd + row.apify_actual_charge_usd, apifyPartial),
             vertex: providerCost(row.metered_estimated_cost_usd, vertexPartial),
         };
