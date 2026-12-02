@@ -279,7 +279,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [EVENTS.RESULT_SHARED]: ['request_id', 'share_channel'],
     [EVENTS.RESULT_FEEDBACK_SUBMITTED]: ['request_id'],
     [PRECHECKOUT_EVENTS.BLITE_AVAILABLE]: ['preflight_id'],
-    [PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED]: ['preflight_id'],
+    [PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED]: ['preflight_id', 'duration_ms'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_SELECTED]: ['preflight_id', 'fallback_reason'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_CTA_CLICKED]: [
         'preflight_id',

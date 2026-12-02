@@ -12,6 +12,7 @@ import { PrecheckoutDemo } from '@/components/precheckout-demo';
 import { PRECHECKOUT_DEMO_DURATION_MS } from '@/components/precheckout-stage-graphs';
 import { PrecheckoutDelayedStatus } from '@/components/preflight-pending-status';
 import { PRECHECKOUT_EVENTS, trackPrecheckoutEvent } from '@/lib/services/analytics';
+import { trustedDurationMs } from '@/lib/services/analytics-funnel';
 import { isDevUiPresentation } from '@/lib/constants/dev-ui';
 import { createDevUiPrecheckoutPresentation } from '@/lib/services/dev-ui/precheckout-presentation';
 import {
@@ -21,6 +22,7 @@ import {
 
 const FETCH_DEADLINE_MS = 5_000;
 const TRANSIENT_STATUS_RETRY_MS = 1_000;
+const PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS = 12_000;
 const PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS = 5_000;
 const MAX_ANALYTICS_DURATION_MS = 86_400_000;
 
@@ -177,6 +179,7 @@ export function PrecheckoutImmersive({
     preflightId,
     devLive = false,
     claimToken,
+    submittedAtMs,
     targetUsername = null,
     targetProfileImage = null,
     onGoToPlans,
@@ -188,6 +191,7 @@ export function PrecheckoutImmersive({
     /** Mount-local clock, always fresh, so every mount/remount/reload plays S1 first. */
     const [visibleEntryAtMs] = useState(() => Date.now());
     const [view, setView] = useState<ImmersiveView>('demo');
+    const showingDelayedStatus = view === 'delayed';
     const [dto, setDto] = useState<PrecheckoutBliteV1 | null>(null);
     const dtoRef = useRef<PrecheckoutBliteV1 | null>(null);
     const exitRef = useRef<DemoExit | null>(null);
@@ -306,11 +310,13 @@ export function PrecheckoutImmersive({
             if (initialPassCompleteRef.current && exitRef.current === null) setView('delayed');
         };
 
-        const schedulePendingPoll = (retryAfterMs: number) => {
+        const schedulePendingPoll = (retryAfterMs: number, previewPending = false) => {
             const fastDelay = Math.max(250, Math.min(retryAfterMs, 2_000));
-            schedulePoll(initialPassCompleteRef.current
-                ? PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS
-                : fastDelay);
+            const revealWindowEndsAt = visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS
+                + PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS;
+            const keepFastPolling = !showingDelayedStatus
+                || (previewPending && Date.now() < revealWindowEndsAt);
+            schedulePoll(keepFastPolling ? fastDelay : PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS);
         };
 
         async function poll(): Promise<void> {
@@ -370,7 +376,7 @@ export function PrecheckoutImmersive({
                     return;
                 case 'pending':
                     keepDelayed('pending', 'ready');
-                    schedulePendingPoll(status.retryAfterMs);
+                    schedulePendingPoll(status.retryAfterMs, true);
                     return;
                 case 'transient':
                     if (parentStateRef.current === 'pending' || parentStateRef.current === 'processing') {
@@ -383,12 +389,14 @@ export function PrecheckoutImmersive({
             }
         }
 
+        // Recheck at the end of the graphs instead of waiting out the previous poll timer.
+        // A read already in flight is shared by fetchPrecheckoutBlite.
         void poll();
         return () => {
             active = false;
             if (pollTimer) clearTimeout(pollTimer);
         };
-    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit]);
+    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit, showingDelayedStatus, visibleEntryAtMs]);
 
     /**
      * The page withdraws its own heading eyebrow on this announcement, so the announcement has
@@ -420,8 +428,10 @@ export function PrecheckoutImmersive({
     useEffect(() => {
         if (view !== 'result' || !dtoRef.current || resultViewedRef.current) return;
         resultViewedRef.current = true;
-        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED);
-    }, [emitPrecheckoutEvent, view]);
+        const durationMs = trustedDurationMs(submittedAtMs, Date.now());
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED,
+            durationMs === undefined ? undefined : { duration_ms: durationMs });
+    }, [emitPrecheckoutEvent, submittedAtMs, view]);
 
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');
