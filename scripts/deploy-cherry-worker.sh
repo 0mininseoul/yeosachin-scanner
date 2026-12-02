@@ -87,7 +87,7 @@ jq -c --arg audience "$URL" --arg callers "$SCHEDULER_SA,$TASK_SA" --arg from "$
   }
   + (if $from == "" then {} else {CHERRY_EMAIL_FROM: $from} end)
   + (if $channel == "" then {} else {CHERRY_KAKAO_CHANNEL_ID: $channel} end)
-  + (if $sender == "" then {} else {CHERRY_SOLAPI_SENDER: ($sender | gsub("[^0-9]"; ""))} end)
+  + (($sender | gsub("[^0-9]"; "")) as $digits | if $digits == "" then {} else {CHERRY_SOLAPI_SENDER: $digits} end)
   + (if $templates == "" then {} else {CHERRY_ALIMTALK_TEMPLATES: $templates} end)' "$WORK/shared.json" > "$WORK/env.json"
 SECRETS="$(jq -r '
   [.spec.template.spec.containers[0].env[] | select(has("valueFrom"))
@@ -119,6 +119,23 @@ if grep -qx "$SERVICE" <<<"$EXISTING"; then
     [[ -z "$reference" || ",$SECRETS" == *",${reference%%=*}="* ]] || SECRETS="$SECRETS,$reference"
   done <<<"$KEPT"
 fi
+
+# Cloud Run rejects a name that is both a plain setting and a secret. The sender number used to be passed as a
+# secret; an explicit CHERRY_SOLAPI_SENDER now replaces that reference, and any other overlap stops the deploy.
+PLAIN_NAMES="$(jq -r 'keys[]' "$WORK/env.json")"
+FILTERED=""
+IFS=',' read -ra REFERENCES <<<"$SECRETS"
+for reference in "${REFERENCES[@]}"; do
+  name="${reference%%=*}"
+  if grep -qxF "$name" <<<"$PLAIN_NAMES"; then
+    [[ "$name" == CHERRY_SOLAPI_SENDER && -n "${CHERRY_SOLAPI_SENDER:-}" ]] \
+      || die "$name is set both as a plain setting and as a secret"
+    printf 'note: %s now comes from the plain setting; its secret reference is dropped\n' "$name"
+    continue
+  fi
+  FILTERED="${FILTERED:+$FILTERED,}$reference"
+done
+SECRETS="$FILTERED"
 
 printf 'commit %s\nservice %s (%s)\n' "$COMMIT" "$SERVICE" "$URL"
 printf 'settings: %s\n' "$(jq -r 'keys | join(", ")' "$WORK/env.json")"
