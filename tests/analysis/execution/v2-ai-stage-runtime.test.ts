@@ -360,7 +360,7 @@ describe('durable V2 AI stage runtime', () => {
             const handle = runtime.startGenderResolution({ media: [] }, {
                 ...fence,
                 aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
-                drainStartedPlusResolver: true,
+                drainStartedOptionalResolver: true,
                 handlerDeadlineAtMs: performance.now() + ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS + 20,
             });
             const cutoff = handle.cutoff('resolver_handler_deadline');

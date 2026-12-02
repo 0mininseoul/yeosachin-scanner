@@ -1714,10 +1714,16 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.resultStore.checkpointFeatureBatch).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])('drains a started Plus resolver and cancels queued work (feature failure: %s)', async featureFailure => {
+    it.each([
+        { plan: 'plus', featureFailure: false },
+        { plan: 'plus', featureFailure: true },
+        { plan: 'basic', featureFailure: false },
+        { plan: 'basic', featureFailure: true },
+    ] as const)('drains a started $plan resolver and cancels queued work (feature failure: $featureFailure)', async ({ plan, featureFailure }) => {
         const accounts = [profile('resolver.started'), profile('resolver.queued')];
         const base = state();
         const deps = dependencies(memory(), {
+            isAutomaticPaidOrder: vi.fn(async () => plan === 'basic'),
             profileBatches: {
                 loadExactBatch: vi.fn(async () => ({
                     requestedUsernames: accounts.map(account => account.username),
@@ -1751,9 +1757,9 @@ describe('V2 AI and scoring executors', () => {
 
         const job = context('profile_ai', {
             jobKey: 'track:profile-ai:batch:0', batch: 0,
-            aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
+            aiStagePolicyVersion: plan === 'basic' ? AI_STAGE_POLICY_V211_VERSION : AI_STAGE_POLICY_LATEST_VERSION,
             state: state({
-                planId: 'plus',
+                planId: plan,
                 relationships: {
                     ...base.relationships!,
                     profileBatches: [{ batch: 0, itemCount: 2, inputHash: digest('plus-resolver-topology') }],
