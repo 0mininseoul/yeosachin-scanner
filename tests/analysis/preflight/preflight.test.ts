@@ -277,7 +277,19 @@ describe('B-lite single-collection preflight', () => {
             }),
         },
     ])('finalizes ordinary eligibility when $name', async ({ collected }) => {
-        const store = workerStore(claim());
+        const claimed = claim({ userId: null, accessMode: 'production' });
+        const { plans } = claimed.catalogSnapshot;
+        const store = workerStore({
+            ...claimed,
+            catalogSnapshot: {
+                ...claimed.catalogSnapshot,
+                plans: {
+                    basic: { ...plans.basic, launchStatus: 'production' },
+                    standard: { ...plans.standard, launchStatus: 'production' },
+                    plus: { ...plans.plus, launchStatus: 'production' },
+                },
+            },
+        });
         const runs = providerRunStore();
         vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
         const finalizeReadyWithSource = vi.fn();
