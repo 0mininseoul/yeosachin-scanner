@@ -15,6 +15,11 @@ import {
     type ResolvedResultImage,
 } from '@/lib/services/media/result-image-resolver';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
+import {
+    isAnalysisResultOperator,
+    resolveAnalysisResultOwner,
+} from '@/lib/services/analysis/result-operator-access';
+import { requireActiveAccountClassification } from '@/lib/services/identity/account-principal-store';
 import { createClient } from '@/lib/supabase/server';
 import {
     conciergeImageProxyCacheEnabled,
@@ -330,9 +335,22 @@ async function handleGET(request: NextRequest, devOwnerId?: string) {
                 return errorResponse('Image proxy token rejected', 403);
             }
         }
+        let authorizedOwnerId = user.id;
+        if (!devOwnerId && isAnalysisResultOperator({ id: user.id, email: user.email })) {
+            // The result page already grants this operator read access to the
+            // published report. Its signed image locators use the same owner.
+            try {
+                await requireActiveAccountClassification(user.id);
+                const owner = await resolveAnalysisResultOwner(locator.requestId);
+                if (!owner) return errorResponse('Image proxy token rejected', 403);
+                authorizedOwnerId = owner;
+            } catch {
+                return errorResponse('Image proxy token rejected', 403);
+            }
+        }
         resolvedResult = await resolveAnalysisV2ResultImageLocator(
             locator,
-            user.id
+            authorizedOwnerId
         );
         authorizedUrl = resolvedResult?.source === 'legacy_url'
             ? resolvedResult.url
