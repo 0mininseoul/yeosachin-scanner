@@ -12,6 +12,7 @@ import {
     type AnalysisImagePolicy,
 } from '@/lib/services/ai/image-preprocessing';
 import { BLITE_INFERENCE_DEADLINE_MS } from './blite-deadline';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { PRECHECKOUT_BLITE_SOURCE_MAX_HASHTAG_LENGTH } from './blite-source';
 import {
     createAnalysisV2GeminiLeaseStore,
@@ -666,6 +667,7 @@ export async function inferPrecheckoutBlite(
         if (
             error instanceof AnalysisProviderAdmissionCapacityPendingError
             || error instanceof DevLiveVertexBudgetReservationPendingError
+            || error instanceof VertexAiBudgetExceededError
             || isAnalysisV2AiAdmissionSignal(error)
         ) {
             throw error;
@@ -702,5 +704,10 @@ export async function inferLegacyPrecheckoutBlite(
     } catch {
         return null;
     }
-    return inferPrecheckoutBlite(source, options);
+    try {
+        return await inferPrecheckoutBlite(source, options);
+    } catch (error) {
+        if (error instanceof VertexAiBudgetExceededError) return null;
+        throw error;
+    }
 }
