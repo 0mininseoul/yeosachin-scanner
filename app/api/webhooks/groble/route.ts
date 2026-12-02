@@ -1,3 +1,4 @@
+import { deliverEarlybirdPaymentAnalytics } from '@/lib/services/earlybird/payment-analytics';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { after, NextResponse } from 'next/server';
@@ -709,6 +710,8 @@ async function handlePOST(
     });
 
     if (finalization.disposition === 'accepted' || admittedIdentity !== null) {
+        const recordApprovedPayment = envelope.type === 'payment.completed' && orderId !== null
+            && finalization.disposition === 'accepted';
         const admitted = admittedIdentity;
         const deliver = async () => {
             if (finalization.disposition !== 'accepted') return;
@@ -721,7 +724,13 @@ async function handlePOST(
                 .catch(() => undefined);
         };
         const runAfter = async () => {
-            await Promise.all([deliver(), advance()]);
+            await Promise.all([
+                deliver(),
+                advance(),
+                recordApprovedPayment
+                    ? deliverEarlybirdPaymentAnalytics({ orderId, limit: 1 }).catch(() => undefined)
+                    : Promise.resolve(),
+            ]);
         };
         try {
             after(runAfter);

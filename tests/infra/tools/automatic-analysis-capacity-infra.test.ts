@@ -1297,6 +1297,17 @@ describe('automatic-analysis infrastructure contracts', () => {
         expect(output).not.toContain('--update-env-vars');
     });
 
+    it('preserves an explicitly pinned Amplitude ingestion key in a paid deployment', () => {
+        const output = runQueue('deploy-analysis-capacity-workers.sh', [
+            '--role=paid', '--dry-run',
+        ], {
+            ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_CAPACITY_ROLE: 'paid',
+            ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION: '3',
+        });
+        expect(output).toContain('AMPLITUDE_API_KEY=yeosachin-amplitude-ingestion-key:3');
+    });
+
     describe('paid retained result images', () => {
         const enabled = { manifestOverrides: RESULT_IMAGE_MANIFEST, environment: RESULT_IMAGE_VERSIONS };
         const observed = {
