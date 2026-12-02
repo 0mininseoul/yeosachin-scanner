@@ -118,8 +118,11 @@ describe('earlybird final analysis failure', () => {
 
             expect(markup).toContain('정밀 분석이 필요해요');
             expect(markup).toContain('이 남자 어려운 남자네요.<br/>');
-            expect(markup).toContain('1영업일 이내에 분석 결과를 이메일로 보내드릴게요.');
-            expect(markup).toContain('고객센터 문의');
+            expect(markup).toContain('조금 더 꼼꼼하게 살펴보고,<br/>1영업일 이내에 분석 결과를 이메일로 보내드릴게요.');
+            expect(markup).toMatch(/<a [^>]*href="\/"[^>]*>확인했어요<\/a>/);
+            expect(markup).toContain('border-blood bg-blood');
+            expect(markup).toContain('href="mailto:contact@ascentum.co.kr"');
+            expect(markup.indexOf('확인했어요')).toBeLessThan(markup.indexOf('고객센터 문의'));
             expect(markup).not.toContain('판독을 완료하지 못했어요');
             expect(markup).not.toContain('환불');
             expect(markup).not.toContain('새 분석 시작하기');

@@ -22,7 +22,7 @@ function completedAnalysisEntry(): ArchiveEntry {
     return { kind: 'analysis', item };
 }
 
-function awaitingDeliveryEntry(): ArchiveEntry {
+function awaitingDeliveryEntry(): Extract<ArchiveEntry, { kind: 'awaiting_delivery' }> {
     return {
         kind: 'awaiting_delivery',
         orderId: '223e4567-e89b-42d3-a456-426614174000',
@@ -60,6 +60,16 @@ describe('mypage archive list rendering', () => {
 
         expect(markup).not.toContain('<button');
         expect(markup).not.toContain('<a');
+    });
+
+    it('shows a paid order eligible for precision review as in progress and links to its notice', () => {
+        const order = awaitingDeliveryEntry();
+        const markup = renderToStaticMarkup(createElement(AnalysisList, {
+            initialEntries: [{ ...order, analysisFailed: true }],
+        }));
+
+        expect(markup).toContain('분석 진행 중');
+        expect(markup).toContain(`href="/earlybird?plan=basic&amp;orderId=${order.orderId}"`);
     });
 
     it('still renders a completed analysis entry as a button', () => {
