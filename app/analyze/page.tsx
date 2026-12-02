@@ -223,8 +223,9 @@ export default function AnalyzePage() {
         const nextUrl = new URL(window.location.href);
         if (!nextUrl.searchParams.has(AUTO_CHECKOUT_QUERY_PARAM)) return;
         nextUrl.searchParams.delete(AUTO_CHECKOUT_QUERY_PARAM);
-        router.replace(`${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
-    }, [router]);
+        // A router navigation here can compete with the checkout document navigation.
+        window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
+    }, []);
 
     const clearAutoCheckoutContinuation = useCallback(() => {
         setAutoCheckoutRequested(false);
