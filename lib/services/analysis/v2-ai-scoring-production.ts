@@ -35,6 +35,7 @@ import { createAnalysisV2RevenueFinalQualityGate } from './revenue-final-quality
 import { createAnalysisV2RevenueResolverCapacity } from './revenue-resolver-capacity';
 import { enqueueAnalysisOrderAuditBundle } from './order-audit-bundle';
 import { createDevStandardEvalCapture } from '@/lib/services/dev-ui/standard-eval-capture';
+import { isPaidWorkerService } from './paid-worker-service';
 
 export type AnalysisV2ProductionEnvironment = Record<string, string | undefined>;
 
@@ -107,6 +108,21 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
             env,
         }),
         normalizeMedia: createAnalysisV2MediaNormalizer(),
+        ...(isPaidWorkerService(env) && env.ANALYSIS_WORKLOAD_ROLE === 'paid' ? {
+            async isAutomaticPaidOrder(requestId: string) {
+                const { count, error } = await supabaseAdmin.from('earlybird_orders')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('result_request_id', requestId)
+                    .eq('status', 'analysis_in_progress')
+                    .eq('disclosure_version', 'earlybird-auto-email-v4')
+                    .not('paid_at', 'is', null)
+                    .not('payment_id', 'is', null);
+                if (error || count === null) {
+                    throw new Error('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR');
+                }
+                return count > 0;
+            },
+        } : {}),
         revenueFinalQualityGate: createAnalysisV2RevenueFinalQualityGate(),
         revenueResolverCapacity: createAnalysisV2RevenueResolverCapacity(),
     };

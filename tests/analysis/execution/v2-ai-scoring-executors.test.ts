@@ -3960,6 +3960,51 @@ describe('V2 AI and scoring executors', () => {
         });
     });
 
+    it.each([
+        { checked: 7, unknown: 50, official: 0, blocked: true },
+        { checked: 2, unknown: 8, official: 0, blocked: false },
+        { checked: 1, unknown: 9, official: 0, blocked: true },
+        { checked: 7, unknown: 0, official: 50, blocked: false },
+        { checked: 0, unknown: 0, official: 0, blocked: false },
+        { checked: 7, unknown: 50, official: 0, paid: false, blocked: false },
+    ])('uses durable paid classification coverage before scoring ($checked checked, $unknown unknown, $official official, paid $paid)', async ({ checked, unknown, official, paid = true, blocked }) => {
+        const memoryState = memory();
+        const total = checked + unknown + official;
+        const usernames = Array.from({ length: total }, (_, index) => `account.${index}`);
+        memoryState.outcomes = usernames.map((username, index) => {
+            const verified = verifiedOutcome(username);
+            if (index < checked) return verified;
+            return {
+                ...verified,
+                status: 'unresolved',
+                baselineClassification: 'unresolved',
+                classificationSource: 'unknown',
+                ...(index >= checked + unknown ? { v29FeatureAdmission: 'nonpersonal_or_official' } : {}),
+            };
+        });
+        const isAutomaticPaidOrder = vi.fn(async () => paid);
+        const deps = dependencies(memoryState, {
+            isAutomaticPaidOrder,
+            evidence: {
+                loadRelationships: vi.fn(async () => relationshipSnapshot({ usernames })),
+                loadTargetEvidence: vi.fn(async () => targetEvidence([])),
+            },
+        });
+        const initial = state();
+        const relationships = { ...initial.relationships!, detailedSelectedPublicCount: total };
+        const run = createAnalysisV2AiScoringExecutorRegistry(deps).primary_join!(context('primary_join', {
+            state: { ...initial, relationships },
+        }));
+        if (blocked) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+            expect(memoryState.primary).toBeNull();
+        } else {
+            await expect(run).resolves.toMatchObject({ checkpoint: { kind: 'primary_join' } });
+            expect(memoryState.primary?.candidates).toHaveLength(checked);
+        }
+        expect(isAutomaticPaidOrder).toHaveBeenCalledTimes(blocked || !paid ? 1 : 0);
+    });
+
     it('defensively excludes the girlfriend and preserves the actual sanitized comment', async () => {
         const memoryState = memory();
         memoryState.outcomes = [verifiedOutcome('girlfriend'), verifiedOutcome('woman.one')];

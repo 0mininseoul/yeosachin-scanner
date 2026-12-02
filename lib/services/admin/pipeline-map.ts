@@ -24,6 +24,7 @@ import {
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
     type AnalysisV2StageId,
 } from '@/lib/services/analysis/v2-worker';
+import { PAID_MINIMUM_GENDER_COVERAGE_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
 
@@ -265,11 +266,13 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 2, row: 3, kind: 'join', title: '예비 점수 조인', subtitle: 'primary_join',
         does: [
             '관계·대상 상호작용·프로필 AI 결과를 합칩니다.',
+            '운영 유료 분석은 남성·여성 판정과 근거를 확인한 브랜드·단체를 합산해 공개 맞팔 후보의 판정 완료율을 검사합니다.',
             '품질 검사가 적용된 요청에서 미확정 비율이 기준을 넘으면 저장된 AI 정책에 따라 성별을 재판독합니다.',
             '검증된 여성 후보마다 예비 점수를 계산합니다 (대상→후보 좋아요 제외).',
         ],
         services: 'Gemini (재판독 시)',
         numbers: [
+            { label: '운영 유료 판정 완료율 하한', value: `${PAID_MINIMUM_GENDER_COVERAGE_PERCENT}%` },
             { label: '예비 점수 상한', value: points(PRE_SCORE_MAX) },
             { label: '후보→대상 좋아요', value: points(W.candidateToTargetLikes) },
             { label: '후보→대상 댓글', value: points(W.candidateToTargetComments) },
@@ -278,7 +281,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '최근 맞팔', value: points(W.recentMutual) },
             { label: '외모·노출', value: points(W.appearanceExposure) },
         ],
-        failure: '모든 배치가 완료돼야 시작하며 재판독 후에도 품질 기준을 충족하지 못하면 수동 검토로 보냅니다.',
+        failure: '모든 배치가 완료돼야 시작합니다. 적용되는 품질 기준을 충족하지 못한 운영 주문은 결과를 공개하기 전에 정밀 분석으로 보냅니다.',
         code: ['lib/domain/analysis/risk-policy.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     screening: {
