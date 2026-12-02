@@ -335,11 +335,9 @@ export default function ProgressPage({ params }: PageProps) {
 
     if (data.status === 'failed') {
         if (data.paidFailureOrder) {
-            const { orderId, planId } = data.paidFailureOrder;
-            const orderUrl = `/earlybird?plan=${encodeURIComponent(planId)}&orderId=${encodeURIComponent(orderId)}`;
             return (
                 <div className="flex min-h-dvh flex-col items-center justify-center px-5">
-                    <PaidAnalysisFailure orderUrl={orderUrl} className="w-full max-w-[400px]" />
+                    <PaidAnalysisFailure className="w-full max-w-[400px]" />
                 </div>
             );
         }
