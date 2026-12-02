@@ -190,12 +190,13 @@ describe('console order status', () => {
         expect(adminOrderStatus(base, now)).toMatchObject({ tone: 'none', label: '번들 없음' });
     });
 
-    it('flags analysis that is still running a day after payment', () => {
+    it('distinguishes waiting, running, and delayed analyses', () => {
         expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress' }, now)).toMatchObject({ tone: 'warn', label: '분석 지연' });
-        for (const orderStatus of ['paid', 'analysis_in_progress'] as const) {
-            expect(adminOrderStatus({ ...base, orderStatus, paidAt: '2026-11-19T20:00:00.000Z' }, now))
-                .toMatchObject({ tone: 'none', badgeTone: 'info', label: '분석 중' });
-        }
+        expect(adminOrderStatus({ ...base, orderStatus: 'paid' }, now)).toMatchObject({ tone: 'warn', label: '분석 대기' });
+        const recentOrder = { ...base, paidAt: '2026-11-19T20:00:00.000Z' };
+        expect(adminOrderStatus({ ...recentOrder, orderStatus: 'paid' }, now)).toMatchObject({ tone: 'none', label: '분석 대기' });
+        expect(adminOrderStatus({ ...recentOrder, orderStatus: 'analysis_in_progress' }, now))
+            .toMatchObject({ tone: 'none', badgeTone: 'info', label: '분석 중' });
     });
 
     it('separates finished refunds from refunds that still need action', () => {

@@ -20,6 +20,7 @@ import { GET as getOverview } from '../../../../../../app/api/admin/overview/rou
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
+import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
 import { adminOrderStatus, adminOrdersSchema } from '@/app/admin/console/console-data';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
@@ -72,7 +73,31 @@ describe('operator console routes', () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'))).status).toBe(403);
         mocks.decision.mockReturnValueOnce('unavailable');
         expect((await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}`))).status).toBe(503);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) })).status).toBe(403);
         expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
+    it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {
+        const rollup = {
+            preflight_apify_actual_charge_usd: 0.25, apify_actual_charge_usd: 0.5,
+            preflight_coverage_unknown: false, preflight_attribution_gap_count: 0, preflight_usage_unknown_count: 0,
+            provider_active_count: 0, provider_usage_unknown_count: 0, provider_coverage_gap_count: 0,
+            metered_estimated_cost_usd: 0.00135, ai_reserved_count: 0, ai_usage_unknown_count: 0, ai_coverage_gap_count: 0,
+            vertex_budget_unmatched_count: 0, vertex_budget_usage_unknown_count: 0, vertex_budget_duplicate_count: 0,
+            vertex_budget_mismatch_count: 0, vertex_budget_coverage_gap_count: 0, cost_provenance: ['internal'],
+        };
+        const costs = () => getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) });
+        mocks.rpc.mockResolvedValueOnce({ data: rollup, error: null });
+        const response = await costs();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({ apify: { knownUsd: 0.75, partial: false }, vertex: { knownUsd: 0.00135, partial: false } });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_analysis_v2_cost_rollup', { p_request_id: requestId });
+
+        mocks.rpc.mockResolvedValueOnce({ data: { ...rollup, provider_active_count: 1, metered_estimated_cost_usd: 0, ai_usage_unknown_count: 1 }, error: null });
+        expect(await (await costs()).json()).toEqual({ apify: { knownUsd: 0.75, partial: true }, vertex: { knownUsd: null, partial: true } });
+        mocks.rpc.mockResolvedValueOnce({ data: null, error: null });
+        expect(await (await costs()).json()).toBeNull();
     });
 
     it('returns lead inputs with a next-page cursor and private caching', async () => {
