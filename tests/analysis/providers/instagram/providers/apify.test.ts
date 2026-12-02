@@ -1,3 +1,4 @@
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
 import devRegistry from '@/config/dev-ui-deployment.json';
@@ -2911,6 +2912,18 @@ describe('apifyProvider', () => {
         });
         expect(call).not.toHaveBeenCalled();
         expect(client.run).toHaveBeenCalledWith('StoredRun12345678');
+    });
+
+    it('returns the original pre-POST capacity defer from the summary adapter', async () => {
+        const { client, call } = mockClient([profileItem('target')]);
+        const deferred = new AnalysisProviderAdmissionCapacityPendingError();
+        const guard = vi.fn(async () => { throw deferred; });
+        await expect(makeApifyProvider({ client, env: {} }).getProfileSummary!('target', {
+            recordUsage: vi.fn(),
+            checkFreshStartWindow: guard,
+        })).rejects.toBe(deferred);
+        expect(guard).toHaveBeenCalledOnce();
+        expect(call).not.toHaveBeenCalled();
     });
 
     it('rejects a public profile whose recent-post snapshot is shorter than min(postsCount, 8)', async () => {
