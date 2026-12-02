@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
 import type {
     ProfileAttemptResult,
     ScrapeRequestOptions,
@@ -12,7 +13,7 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import {
-    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import {
@@ -1501,25 +1502,31 @@ describe('analysis V2 concrete collection executors', () => {
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
-    it.each(['new', 'existing'] as const)(
-        'binds the %s following replacement to one durable identity',
-        async (replacementState) => {
+    it.each([
+        ['new', 'following'], ['existing', 'following'],
+        ['new', 'followers'], ['existing', 'followers'],
+    ] as const)(
+        'binds the %s %s replacement to one durable identity',
+        async (replacementState, side) => {
             const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
             const providers = providerStore();
-            const incomplete = new Error('SCRAPING_INCOMPLETE_ERROR: collected fewer following rows.');
+            const incomplete = side === 'followers'
+                ? new RelationshipCoverageIncompleteError(0, 1)
+                : new Error('SCRAPING_INCOMPLETE_ERROR: collected fewer following rows.');
+            const operationPrefix = `relationship-${side}:`;
             const originalLoad = providers.load.getMockImplementation()!;
-            const boundFollowing = () => providers.bindAdapterCheckpoint.mock.calls
+            const bound = () => providers.bindAdapterCheckpoint.mock.calls
                 .map(([binding]) => binding)
-                .filter(binding => binding.operationKey.startsWith('relationship-following:'));
+                .filter(binding => binding.operationKey.startsWith(operationPrefix));
             providers.load.mockImplementation(async (input) => {
                 if (
                     replacementState === 'existing'
-                    && input.operationKey.startsWith('relationship-following:')
-                    && boundFollowing().length === 1
-                    && boundFollowing()[0]?.operationKey !== input.operationKey
+                    && input.operationKey.startsWith(operationPrefix)
+                    && bound().length === 1
+                    && bound()[0]?.operationKey !== input.operationKey
                 ) {
                     return storedRun({
-                        ...boundFollowing()[0]!,
+                        ...bound()[0]!,
                         operationKey: input.operationKey,
                         actorId: APIFY_RELATIONSHIP_ACTOR_ID,
                         maxChargeUsd: 0.02125,
@@ -1533,8 +1540,8 @@ describe('analysis V2 concrete collection executors', () => {
                     followingDeclaredCount: 1,
                 })),
                 providerRunStore: providers.value,
-                getFollowers: vi.fn(async () => rows),
-                getFollowing: vi.fn(async () => { throw incomplete; }),
+                getFollowers: vi.fn(async () => { if (side === 'followers') throw incomplete; return rows; }),
+                getFollowing: vi.fn(async () => { if (side === 'following') throw incomplete; return rows; }),
                 evidenceStore: {
                     checkpointRelationshipSide: vi.fn(async (input) => input),
                     freezeRelationships: vi.fn(),
@@ -1545,16 +1552,16 @@ describe('analysis V2 concrete collection executors', () => {
             await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
 
             const actorId = replacementState === 'new'
-                ? APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+                ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                 : APIFY_RELATIONSHIP_ACTOR_ID;
             const maximumCharge = replacementState === 'new' ? 0.002 : 0.02125;
-            expect(boundFollowing()).toEqual([
+            expect(bound()).toEqual([
                 expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
                 expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
                 expect.objectContaining({ actorId: APIFY_RELATIONSHIP_ACTOR_ID }),
                 expect.objectContaining({ actorId, maxChargeUsd: maximumCharge }),
             ]);
-            expect(new Set(boundFollowing().map(binding => binding.operationKey)).size).toBe(2);
+            expect(new Set(bound().map(binding => binding.operationKey)).size).toBe(2);
         }
     );
 
