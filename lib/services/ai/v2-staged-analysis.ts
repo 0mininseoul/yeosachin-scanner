@@ -52,6 +52,7 @@ import {
     type ReplayStatelessCapability,
 } from './replay-stateless-capability';
 import {
+    AnalysisV2AiFeatureOverviewUnavailableError,
     isAnalysisV2AiDeterministicFallbackError,
     isAnalysisV2RejectedRequestFallback,
 } from '@/lib/services/analysis/v2-ai-fallback-policy';
@@ -1565,6 +1566,8 @@ function normalizeFeatureResponse(
         profileEvidence: string | null;
         feedEvidence: readonly string[];
     },
+    repairOverview: boolean,
+    canonicalSubject?: string | null,
 ): z.input<typeof featureAnalysisModelResponseSchema> {
     const evidenceSelectionIds = {
         gender: distinctAllowedEvidenceIds(value.evidenceSelectionIds.gender, allowedIds),
@@ -1617,7 +1620,22 @@ function normalizeFeatureResponse(
     const accountContext = evidenceSelectionIds.accountContext.length === 0
         ? 'uncertain' as const
         : value.accountContext;
-    const safeOverview = safeOverviewSchemaFor(policyVersion).safeParse(value.oneLineOverview);
+    const decisiveOverview = usesDecisiveSummaryPresentation(policyVersion);
+    const safeOverview = safeOverviewSchemaFor(
+        policyVersion, repairOverview ? canonicalSubject : undefined,
+    ).safeParse(value.oneLineOverview);
+    let oneLineOverview = value.oneLineOverview;
+    if (!safeOverview.success && (!decisiveOverview || repairOverview)) {
+        try {
+            oneLineOverview = featureOverviewFallback({ accountContext, evidenceSelectionIds, policyVersion, evidence });
+        } catch (error) {
+            // Keep the original schema rejection when there is no usable text evidence.
+            if (!decisiveOverview || !(error instanceof Error) || (
+                error.message !== 'CONCIERGE_COPY_EVIDENCE_UNAVAILABLE'
+                && error.message !== 'CONCIERGE_COPY_OVERVIEW_CONTRACT_FAILED'
+            )) throw error;
+        }
+    }
     return {
         ...value,
         gender,
@@ -1640,17 +1658,7 @@ function normalizeFeatureResponse(
         partnerEvidence,
         partnerExclusionContext,
         evidenceSelectionIds,
-        // A v2.11 overview is public concierge copy. Reject an invalid Gemini
-        // sentence at the grounded schema boundary instead of composing a
-        // repetitive deterministic substitute.
-        oneLineOverview: safeOverview.success || usesDecisiveSummaryPresentation(policyVersion)
-            ? value.oneLineOverview
-            : featureOverviewFallback({
-                accountContext,
-                evidenceSelectionIds,
-                policyVersion,
-                evidence,
-            }),
+        oneLineOverview,
     };
 }
 
@@ -1662,6 +1670,7 @@ function featureResponseSchemaFor(
         feedEvidence: readonly string[];
     },
     canonicalSubject?: string | null,
+    repairOverview = false,
 ) {
     const allowedIds = new Set(media.map(item => item.selectionId));
     const groundedSchema = featureAnalysisModelResponseSchemaFor(policyVersion, canonicalSubject)
@@ -1726,7 +1735,9 @@ function featureResponseSchemaFor(
         }
         });
     return featureAnalysisStructuralResponseSchema
-        .transform(value => normalizeFeatureResponse(value, allowedIds, policyVersion, evidence))
+        .transform(value => normalizeFeatureResponse(
+            value, allowedIds, policyVersion, evidence, repairOverview, canonicalSubject,
+        ))
         .pipe(groundedSchema);
 }
 
@@ -2607,12 +2618,13 @@ export function createFeatureAnalysisResultIdentity(
 function featureSchemaForProjection(
     projection: ReturnType<typeof projectFeatureAnalysis>,
     policyVersion: AiStagePolicyVersion,
+    repairOverview = false,
 ) {
     const { input, media } = projection;
     return featureResponseSchemaFor(media, policyVersion, {
         profileEvidence: input.bio,
         feedEvidence: input.captions.map(caption => caption.text),
-    }, input.accountProfile?.fullName);
+    }, input.accountProfile?.fullName, repairOverview);
 }
 
 function finalizeFeatureAnalysis(
@@ -2893,14 +2905,15 @@ export async function featureAnalysis(
     const { input, media, escalationReason, prompt, identity } = projection;
     const costRoute = costRouteForStage('featureAnalysis', policyVersion, escalationReason);
     const audit = parseAuditContext(rawAuditContext, identity);
-    const responseSchema = featureSchemaForProjection(projection, policyVersion);
-    const prepared = await prepareStagedResult(audit, responseSchema);
-    if (thinkingLevel !== undefined && (prepared.cached !== null || prepared.startingAttempt !== 1)) {
-        throw new Error('DEV_STANDARD_EVAL_FEATURE_ATTEMPT_INVALID');
-    }
-    let features;
+    const repairOverview = policyVersion === AI_STAGE_POLICY_V211_VERSION && !options.replayCapability;
+    const responseSchema = featureSchemaForProjection(projection, policyVersion, repairOverview);
     try {
-        features = prepared.cached ?? responseSchema.parse(await analyzeWithGemini(
+        const checkpointSchema = repairOverview ? featureSchemaForProjection(projection, policyVersion) : responseSchema;
+        const prepared = await prepareStagedResult(audit, checkpointSchema);
+        if (thinkingLevel !== undefined && (prepared.cached !== null || prepared.startingAttempt !== 1)) {
+            throw new Error('DEV_STANDARD_EVAL_FEATURE_ATTEMPT_INVALID');
+        }
+        const features = prepared.cached ?? responseSchema.parse(await analyzeWithGemini(
             prompt,
             media.map(item => item.normalizedJpegBase64),
             {
@@ -2927,12 +2940,22 @@ export async function featureAnalysis(
                     : {}),
             }
         ));
+        return finalizeFeatureAnalysis(projection, features);
     } catch (error) {
         if (thinkingLevel !== undefined) throw error;
+        if (repairOverview && error instanceof z.ZodError && error.issues.length > 0
+            && error.issues.every(issue => {
+                const path = issue.path.join('.');
+                return path === 'oneLineOverview' || path === 'features.oneLineOverview';
+            })) {
+            throw new AnalysisV2AiFeatureOverviewUnavailableError();
+        }
         const validation = error instanceof Error && error.cause instanceof GeminiResponseValidationError
             ? error.cause
             : null;
         const repair = validation?.repairContext;
+        const overviewOnly = repairOverview && !!repair?.issues.length
+            && repair.issues.every(item => item.path.length === 1 && item.path[0] === 'oneLineOverview');
         const issue = repair?.issues.find(candidate => (
             candidate.code === 'custom'
             && candidate.path.length === 1
@@ -2950,7 +2973,10 @@ export async function featureAnalysis(
             || typeof candidate !== 'object'
             || Array.isArray(candidate)
             || typeof (candidate as { oneLineOverview?: unknown }).oneLineOverview !== 'string'
-        ) throw error;
+        ) {
+            if (overviewOnly) throw new AnalysisV2AiFeatureOverviewUnavailableError();
+            throw error;
+        }
         // The invalid value is generated data already rejected by the stage
         // schema.  Do not issue an untracked second Gemini call: compose a
         // deterministic, evidence-specific overview and re-run the complete
@@ -2960,14 +2986,13 @@ export async function featureAnalysis(
                 profileEvidence: input.bio,
                 feedEvidence: input.captions.map(caption => caption.text),
             });
-            features = responseSchema.parse({ ...(candidate as Record<string, unknown>), oneLineOverview });
+            const features = responseSchema.parse({ ...(candidate as Record<string, unknown>), oneLineOverview });
+            return finalizeFeatureAnalysis(projection, features);
         } catch {
-            // Preserve the typed rejection so the caller can classify this one
-            // profile as unavailable and finish the rest of the batch.
+            if (overviewOnly) throw new AnalysisV2AiFeatureOverviewUnavailableError();
             throw error;
         }
     }
-    return finalizeFeatureAnalysis(projection, features);
 }
 
 function partnerSafetyResponseSchemaFor(

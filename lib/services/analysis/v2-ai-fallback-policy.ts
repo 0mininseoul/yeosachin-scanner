@@ -19,6 +19,13 @@ export class AnalysisV2AiTerminalUnavailableError extends Error {
     }
 }
 
+export class AnalysisV2AiFeatureOverviewUnavailableError extends AnalysisV2AiTerminalUnavailableError {
+    constructor() {
+        super();
+        this.name = 'AnalysisV2AiFeatureOverviewUnavailableError';
+    }
+}
+
 export function isAnalysisV2AiDeterministicFallbackError(error: unknown): boolean {
     return isRecoverableGeminiResponseError(error)
         || isGeminiRateLimitError(error)

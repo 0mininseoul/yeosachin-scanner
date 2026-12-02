@@ -247,6 +247,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             `운영 유료 Basic은 이미 시작한 추가 성별 판독의 응답을 최대 ${PAID_BASIC_STARTED_RESOLVER_WAIT_MS / 1000}초까지 기다립니다. 대기 중인 새 호출은 시작하지 않습니다.`,
             '모델이 1차 성별 판독의 일부 요청을 명시적으로 거절하면 해당 묶음을 미확정으로 남기고 공개 후보 전체의 판정 완료율을 검사합니다.',
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
+            '한 줄 개요만 검증에서 거절되면 저장된 소개나 캡션으로 개요를 다시 구성합니다. 근거가 없으면 해당 후보의 특징 판독만 미확정으로 남깁니다.',
         ],
         services: 'Gemini',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
