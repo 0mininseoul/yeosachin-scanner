@@ -164,7 +164,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         if (!selectedOrderId && !selectedRequestId) return;
         const controller = new AbortController();
         const params = selectedOrderId ? new URLSearchParams({ orderId: selectedOrderId })
-            : new URLSearchParams({ requestId: selectedRequestId! });
+            : new URLSearchParams({ requestId: selectedRequestId ?? '' });
         void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema, { signal: controller.signal }).then(page => {
             if (!controller.signal.aborted) setOrderDetail({ key: detailKey, order: page.rows[0] ?? null });
         }).catch(caught => {
@@ -233,6 +233,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const openOrder = useCallback((order: AdminOrderRow) => {
         setView('orders');
         setSelection({ requestId: order.requestId, order });
+        setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         writeLocation('orders', order.requestId);
         scrollTop();
@@ -243,6 +244,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         if (known) { openOrder(known); return; }
         setView('orders');
         setSelection({ requestId, order: null });
+        setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         writeLocation('orders', requestId);
         scrollTop();

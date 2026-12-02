@@ -54,12 +54,14 @@ BEGIN
         WHERE orders.paid_at IS NOT NULL
           AND public.admin_console_is_real_order(orders.actual_amount_krw, orders.expected_amount_krw, orders.preflight_id)
           AND (p_order_id IS NULL OR orders.id = p_order_id)
-          AND (p_request_id IS NULL OR orders.result_request_id = p_request_id OR orders.id = (
-              SELECT bundle.order_id
-              FROM public.analysis_order_audit_bundles AS bundle
-              WHERE bundle.request_id = p_request_id
-              ORDER BY bundle.version DESC
-              LIMIT 1
+          AND (p_request_id IS NULL OR COALESCE(
+              orders.id = (
+                  SELECT bundle.order_id
+                  FROM public.analysis_order_audit_bundles AS bundle
+                  WHERE bundle.request_id = p_request_id
+                  ORDER BY bundle.version DESC
+                  LIMIT 1
+              ), orders.result_request_id = p_request_id
           ))
           AND (p_from IS NULL OR orders.paid_at >= p_from)
           AND (p_to IS NULL OR orders.paid_at < p_to)
@@ -76,6 +78,7 @@ BEGIN
         SELECT candidate.*,
             CASE WHEN candidate.status = 'completed' AND candidate.payment_id IS NOT NULL
                 AND candidate.result_request_id IS NOT NULL
+                AND (p_request_id IS NULL OR candidate.result_request_id = p_request_id)
                 THEN public.analysis_result_publication_authorized(candidate.result_request_id) IS TRUE
                 ELSE FALSE
             END AS result_published
