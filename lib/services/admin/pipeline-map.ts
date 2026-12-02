@@ -122,7 +122,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             { label: 'API', value: 'POST /api/analysis/preflight' },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
-        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 수집 대기는 재시도하며, 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
+        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
         code: ['app/api/analysis/preflight/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {
@@ -142,7 +142,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     blite: {
         col: 3, row: 0, kind: 'ai', title: 'B-lite 티저', subtitle: '결제 전 미리보기 · 설정', optional: true,
         does: [
-            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다.',
+            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다. 작업은 현재 예약과 일치하면 큐에서 도착한 즉시 시작할 수 있습니다.',
             '그래프 시연이 끝날 때 결과를 즉시 확인하고, 미리보기가 생성 중이면 12초 동안 서버가 안내한 짧은 간격으로 다시 확인합니다.',
             '실제 분석은 하지 않고, 후보 수는 팔로워·팔로잉 수로 계산한 범위로만 보여줍니다.',
         ],
