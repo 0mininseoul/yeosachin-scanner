@@ -62,6 +62,8 @@ export interface InstagramComment {
 
 export interface InstagramFollower {
     username: string;
+    /** Internal relationship collection identity. Result rows do not retain it. */
+    providerUserId?: string;
     fullName?: string;
     profilePicUrl?: string;
     isPrivate: boolean;

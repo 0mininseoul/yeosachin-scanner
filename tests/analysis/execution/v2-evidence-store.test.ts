@@ -331,6 +331,32 @@ describe('analysis V2 evidence store', () => {
         expect(rpc).not.toHaveBeenCalled();
     });
 
+    it('commits a supplemented follower side through the two-receipt RPC', async () => {
+        const rows = relationshipRows(2);
+        const { rpc, client } = rpcClient();
+        rpc.mockResolvedValueOnce({ data: sideResponse('followers', rows), error: null });
+        const store = createAnalysisV2EvidenceStore(client);
+        const primaryOperation = `relationship-followers:${'f'.repeat(64)}`;
+        await expect(store.checkpointRelationshipSide({
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers', declaredCount: 2, rows,
+            source: {
+                status: 'collected', inputHash, provider: 'apify',
+                providerRunId: 'ApifyRun1234',
+                providerOperationKey: validOperationKey('followers'),
+                primaryProviderRun: { runId: 'PrimaryRun1234', operationKey: primaryOperation },
+            },
+        })).resolves.toEqual(sideResponse('followers', rows));
+        expect(rpc).toHaveBeenCalledExactlyOnceWith(
+            ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointSupplementedFollowersRpc,
+            expect.objectContaining({
+                p_provider_run_id: 'ApifyRun1234',
+                p_primary_run_id: 'PrimaryRun1234',
+                p_primary_operation_key: primaryOperation,
+            })
+        );
+    });
+
     it('checkpoints an exact side identity and verifies the database echo', async () => {
         const rows = relationshipRows(2);
         const { rpc, client } = rpcClient();

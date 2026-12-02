@@ -37,12 +37,19 @@ import {
     parseSelfHostedAuthRelationshipItems,
 } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
+    APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+    APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD,
+    APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
+import {
+    FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS,
+    mergeFollowerSnapshots,
+} from '@/lib/services/instagram/follower-supplement';
 import {
     getFollowers,
     getFollowing,
@@ -634,11 +641,21 @@ export function createAnalysisV2RelationshipsExecutor(
             const getter = side === 'followers'
                 ? dependencies.getFollowers
                 : dependencies.getFollowing;
+            const canSupplementFollowers = side === 'followers'
+                && request.accessMode === 'production'
+                && request.providerExecutionPolicy === null
+                && !request.paidCouponProfileReplay
+                && !request.paidCouponScoreRecovery;
+            const followerSupplementEnabled = canSupplementFollowers
+                && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
+            let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const executeApify = async (
                 providerInput: string,
                 actorId = APIFY_RELATIONSHIP_ACTOR_ID,
-                maxChargeUsd = relationshipMaximumCharge(declaredCount, dependencies.env)
+                maxChargeUsd = relationshipMaximumCharge(declaredCount, dependencies.env),
+                capturePrimaryFollowers = followerSupplementEnabled && actorId === APIFY_RELATIONSHIP_ACTOR_ID
             ) => {
+                const supplement = actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID;
                 const operationKey = createAnalysisV2ProviderOperationKey(
                     operation,
                     providerInput
@@ -653,13 +670,19 @@ export function createAnalysisV2RelationshipsExecutor(
                     inputHash,
                     actorId,
                     maxChargeUsd,
+                    ...(supplement ? { requireCurrentProviderRun: true } : {}),
                 });
                 let rows: InstagramFollower[];
                 try {
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: 'apify',
                         fallback: false,
-                        expectedResultCount: declaredCount,
+                        ...(supplement ? {} : { expectedResultCount: declaredCount }),
+                        ...(capturePrimaryFollowers
+                            ? { onIncompleteFollowerRows: (partial: readonly InstagramFollower[]) => {
+                                primaryFollowerRows = partial;
+                            } }
+                            : {}),
                         requestId: claim.requestId,
                         providerRun: { ...binding.checkpoint, startCancellationSignal },
                     });
@@ -683,7 +706,33 @@ export function createAnalysisV2RelationshipsExecutor(
                         operationKey,
                     }
                 );
-                return { provider: 'apify' as const, inputHash, operationKey, rows, run };
+                return { provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined };
+            };
+            const readFollowerSupplement = async (
+                replacementInput: string,
+                original: StoredAnalysisV2ProviderRun,
+                maxChargeUsd: number
+            ) => {
+                if (!original.runId || !original.runStartedAt || !primaryFollowerRows?.length) {
+                    throw new Error('SCRAPING_INCOMPLETE_ERROR: primary follower snapshot is unavailable.');
+                }
+                const replacement = await executeApify(
+                    replacementInput,
+                    APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+                    maxChargeUsd
+                );
+                if (!('runStartedAt' in replacement.run)) {
+                    throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement has no current receipt.');
+                }
+                const gap = Date.parse(replacement.run.runStartedAt ?? '') - Date.parse(original.runStartedAt);
+                if (!Number.isFinite(gap) || gap < 0 || gap > FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS) {
+                    throw new Error('SCRAPING_INCOMPLETE_ERROR: follower snapshots are too far apart.');
+                }
+                return {
+                    ...replacement,
+                    rows: mergeFollowerSnapshots(primaryFollowerRows, replacement.rows, declaredCount),
+                    primaryProviderRun: { runId: original.runId, operationKey: original.operationKey },
+                };
             };
             const executeApifyWithReplacement = async () => {
                 const initialOperationKey = createAnalysisV2ProviderOperationKey(
@@ -728,6 +777,17 @@ export function createAnalysisV2RelationshipsExecutor(
                     // Keep the original replacement key. An existing charge remains bound
                     // to its Actor on redelivery, including runs created before the switch.
                     if (existingReplacement) {
+                        if (existingReplacement.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+                            if (!canSupplementFollowers || !isReconciledSucceededRun(initialRun)) throw error;
+                            if (!primaryFollowerRows) {
+                                try {
+                                    await executeApify(apifyCanonicalInput, initialRun.actorId, initialRun.maxChargeUsd, true);
+                                } catch (replayError) {
+                                    if (!(replayError instanceof RelationshipCoverageIncompleteError)) throw replayError;
+                                }
+                            }
+                            return readFollowerSupplement(replacementInput, initialRun, existingReplacement.maxChargeUsd);
+                        }
                         return executeApify(
                             replacementInput,
                             existingReplacement.actorId,
@@ -739,6 +799,21 @@ export function createAnalysisV2RelationshipsExecutor(
                         || request.paidCouponProfileReplay || request.paidCouponScoreRecovery
                     )) {
                         return executeApify(replacementInput);
+                    }
+                    if (
+                        followerSupplementEnabled
+                        && isReconciledSucceededRun(initialRun)
+                        && primaryFollowerRows?.length
+                        && primaryFollowerRows.every(row => row.providerUserId)
+                        && initialRun.runStartedAt
+                        && Date.now() - Date.parse(initialRun.runStartedAt) <= FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS
+                    ) {
+                        return readFollowerSupplement(replacementInput, initialRun, checkedMaximumCharge(
+                            declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                                + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
+                            1.6,
+                            'Apify follower supplement'
+                        ));
                     }
                     return executeApify(
                         replacementInput,
@@ -835,6 +910,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     provider: completed.provider,
                     providerRunId: completed.run.runId,
                     providerOperationKey: completed.operationKey,
+                    ...('primaryProviderRun' in completed && completed.primaryProviderRun
+                        ? { primaryProviderRun: completed.primaryProviderRun }
+                        : {}),
                 },
                 rows: relationshipRows(completed.rows),
             });

@@ -3,6 +3,7 @@ import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-me
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
+import { mergeFollowerSnapshots } from '@/lib/services/instagram/follower-supplement';
 import type {
     ProfileAttemptResult,
     ScrapeRequestOptions,
@@ -14,6 +15,7 @@ import type {
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+    APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import {
@@ -1564,6 +1566,73 @@ describe('analysis V2 concrete collection executors', () => {
             expect(new Set(bound().map(binding => binding.operationKey)).size).toBe(2);
         }
     );
+
+    it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
+        const rows = Array.from({ length: 101 }, (_, index) => ({
+            username: `account_${index}`,
+            providerUserId: String(index + 1),
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const primary = rows.slice(0, 98);
+        expect(() => mergeFollowerSnapshots(primary, rows.slice(80, 98), 100))
+            .toThrow(RelationshipCoverageIncompleteError);
+        expect(() => mergeFollowerSnapshots(primary, rows.slice(80, 101), 100))
+            .toThrow('follower snapshots cannot be attributed to the same list');
+        expect(() => mergeFollowerSnapshots(primary, [
+            ...rows.slice(80, 99),
+            { ...rows[97]!, providerUserId: '9001' },
+        ], 100)).toThrow('follower snapshot identities conflict');
+    });
+
+    it('supplements a recent paid follower snapshot once and checkpoints both provider receipts', async () => {
+        const rows = Array.from({ length: 100 }, (_, index) => ({
+            username: `account_${index}`,
+            providerUserId: String(index + 1),
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const providers = providerStore();
+        const load = providers.load.getMockImplementation()!;
+        const startedAt = new Date().toISOString();
+        providers.load.mockImplementation(async input => {
+            const stored = await load(input);
+            return stored && { ...stored, runStartedAt: startedAt };
+        });
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                followersDeclaredCount: 100, followingDeclaredCount: 0,
+            })),
+            providerRunStore: providers.value,
+            getFollowers: async (_username, _count, options) => {
+                if (options?.providerRun?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+                    expect(options.expectedResultCount).toBeUndefined();
+                    return rows.slice(80, 99);
+                }
+                options?.onIncompleteFollowerRows?.(rows.slice(0, 98));
+                throw new RelationshipCoverageIncompleteError(98, 100);
+            },
+            evidenceStore: {
+                checkpointRelationshipSide,
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+            env: { ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true' },
+        });
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow('stop after checkpoint');
+        expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
+            side: 'followers',
+            rows: expect.arrayContaining([expect.objectContaining({ username: 'account_98' })]),
+            source: expect.objectContaining({
+                primaryProviderRun: expect.objectContaining({ operationKey: expect.stringMatching(/^relationship-followers:/) }),
+            }),
+        }));
+        const followerCheckpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers');
+        expect(followerCheckpoint?.[0].rows).toHaveLength(99);
+        expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId)).toEqual([
+            APIFY_RELATIONSHIP_ACTOR_ID, APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+        ]);
+    });
 
     it('bounds repeated incomplete relationship retries to the same two operation identities', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
