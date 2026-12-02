@@ -42,9 +42,9 @@ function LatePreparing() {
     </div>;
 }
 
-export function CherryHomeView({ subscription, overview, refund, pay, nowMs, renewalPriceKrw, suspended, progress, channelUrl }: {
+export function CherryHomeView({ subscription, overview, refund, pay, nowMs, renewalPriceKrw, suspended, progress }: {
     subscription: CherrySubscription | null; overview: MemberOverview | null; refund: CherryHomeRefund | null; pay: string | null; nowMs: number;
-    renewalPriceKrw: number; suspended: boolean; progress: Omit<CherryProgressInput, 'subscription' | 'mutuals'> | null; channelUrl: string | null;
+    renewalPriceKrw: number; suspended: boolean; progress: Omit<CherryProgressInput, 'subscription' | 'mutuals'> | null;
 }) {
     // Groble returns here right after paying; the webhook usually lands within seconds.
     if (pay === 'checking' && (!subscription || subscription.status === 'ended')) {
@@ -75,7 +75,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
     const steps = progress && !suspended && ['preparing', 'active'].includes(subscription.status)
         ? { ...progress, subscription, mutuals: overview.mutuals } : null;
     if (pay === 'checking' && steps) {
-        return <CherryAfterPay progress={steps} channelUrl={channelUrl} late={latePreparing ? <LatePreparing /> : null} />;
+        return <CherryAfterPay progress={steps} late={latePreparing ? <LatePreparing /> : null} />;
     }
     // Until the first new-mutual report the member keeps seeing where things stand.
     const onboarding = steps && (subscription.status === 'preparing' || overview.reports.length === 0) ? steps : null;
@@ -102,7 +102,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
         {ended ? <div className="ch-form"><Link href="/cherry/start" className="ch-button">계정 다시 등록하기</Link></div> : null}
 
         {onboarding ? <CherryProgressSteps {...onboarding} /> : null}
-        {onboarding ? <CherryChannelButton url={channelUrl} /> : null}
+        {onboarding ? <CherryChannelButton /> : null}
 
         {subscription.baseline_at && !suspended ? <section className="ch-section">
             <h2 className="ch-heading">맞팔 계정 리포트</h2>

@@ -34,10 +34,6 @@ async function loadProgress(subscription: CherrySubscription, nowMs: number) {
     return { paid, firstCheckAt };
 }
 
-function kakaoChannelUrl(): string | null {
-    const url = process.env.NEXT_PUBLIC_CHERRY_KAKAO_CHANNEL_URL?.trim();
-    return url && /^https:\/\/pf\.kakao\.com\/[\w-]+(?:\/friend)?$/.test(url) ? url : null;
-}
 
 async function loadHome(userId: string) {
     const nowMs = Date.now();
@@ -47,7 +43,7 @@ async function loadHome(userId: string) {
         isCherrySubscriptionSuspended(subscription.id),
         ['preparing', 'active'].includes(subscription.status) ? loadProgress(subscription, nowMs) : null,
     ]) : [null, null, 0, false, null];
-    return { subscription, overview, refund, renewalPriceKrw, nowMs, suspended, progress, channelUrl: kakaoChannelUrl() };
+    return { subscription, overview, refund, renewalPriceKrw, nowMs, suspended, progress };
 }
 
 export default async function CherryHomePage({ searchParams }: { searchParams: Promise<{ pay?: string | string[] }> }) {

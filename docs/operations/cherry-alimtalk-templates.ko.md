@@ -50,4 +50,4 @@
 
 ## 그 밖의 운영 값
 
-- 홈의 "카카오톡 채널 @cherry 추가" 버튼은 `NEXT_PUBLIC_CHERRY_KAKAO_CHANNEL_URL`(`https://pf.kakao.com/_xxxx/friend` 꼴)이 있을 때만 보인다.
+- 홈의 "카카오톡 채널 @cherry 추가" 버튼은 공개 채널 주소 `https://pf.kakao.com/_aBIeX/friend`(코드 상수 `CHERRY_KAKAO_CHANNEL_URL`)로 항상 보인다.

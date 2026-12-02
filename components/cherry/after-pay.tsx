@@ -4,6 +4,8 @@ import type { CherrySubscription } from '@/lib/services/cherry/store';
 import { koreanDayTime } from './format';
 
 const won = new Intl.NumberFormat('ko-KR');
+/** Cherry's KakaoTalk channel @cherry (public id _aBIeX, capital I). */
+export const CHERRY_KAKAO_CHANNEL_URL = 'https://pf.kakao.com/_aBIeX/friend';
 
 /**
  * Months one charge pays for. Groble subscriptions carry their cycle once the billing track adds
@@ -107,7 +109,7 @@ const CONFETTI = [
 ];
 
 /** Mockup 06: the screen Groble returns to once the payment is confirmed. */
-export function CherryAfterPay({ progress, channelUrl, late }: { progress: CherryProgressInput; channelUrl: string | null; late: React.ReactNode }) {
+export function CherryAfterPay({ progress, late }: { progress: CherryProgressInput; late: React.ReactNode }) {
     return <>
         <section className="ch-celebrate">
             <div className="ch-confetti" aria-hidden="true">{CONFETTI.map((style, index) => <i key={index} style={style} />)}</div>
@@ -118,16 +120,15 @@ export function CherryAfterPay({ progress, channelUrl, late }: { progress: Cherr
         </section>
         {late}
         <CherryProgressSteps {...progress} />
-        <CherryChannelButton url={channelUrl} />
+        <CherryChannelButton />
         <CherryAlertPreview />
         <Link className="ch-button ch-button--quiet ch-home-link" href="/cherry/home" prefetch={false}>내 서비스로 가기</Link>
     </>;
 }
 
-export function CherryChannelButton({ url }: { url: string | null }) {
-    if (!url) return null;
+export function CherryChannelButton() {
     return <div className="ch-channel">
-        <a className="ch-button ch-button--kakao" href={url} target="_blank" rel="noopener noreferrer"><KakaoSymbol />카카오톡 채널 @cherry 추가</a>
+        <a className="ch-button ch-button--kakao" href={CHERRY_KAKAO_CHANNEL_URL} target="_blank" rel="noopener noreferrer"><KakaoSymbol />카카오톡 채널 @cherry 추가</a>
         <p className="ch-note">채널을 추가해 두면 알림을 바로 찾을 수 있어요</p>
     </div>;
 }
