@@ -1,22 +1,22 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AuthButtons } from '@/components/auth-buttons';
-import {
-    CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
-} from '@/lib/services/cherry/contracts';
+import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
-import { CherryFace } from './shell';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
-import { openTossBilling } from './toss-billing';
+import { CherryLoginSheet } from './login-sheet';
+import { CherryPlanCard } from './plan-card';
+import { cherryStartPath, type CherryStartStep, type CherrySubject } from './start-flow-state';
+import styles from './start-flow.module.css';
+import { CherryTargetResult } from './target-result';
 
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
-const won = new Intl.NumberFormat('ko-KR');
+const EXPIRED = '계정 확인 시간이 지났어요. 아이디를 다시 입력해 주세요.';
 
 const RESULT_MESSAGES: Record<string, string> = {
-    private: '비공개 계정이에요. 공개 계정만 등록할 수 있어요.',
     not_found: '찾을 수 없는 아이디예요. 철자를 다시 확인해 주세요.',
     too_large: '팔로워와 팔로잉을 합쳐 1,500명이 넘는 계정은 아직 등록할 수 없어요.',
     too_small: '맞팔을 확인하기에는 팔로워와 팔로잉이 너무 적어요.',
@@ -24,21 +24,8 @@ const RESULT_MESSAGES: Record<string, string> = {
     blocked: '등록할 수 없는 계정이에요.',
     unavailable: '지금은 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
 };
-const OUTCOME_MESSAGES: Record<string, string> = {
-    sales_closed: '지금은 신규 등록을 받지 않고 있어요.',
-    account_unavailable: '이용할 수 없는 계정이에요. contact@ascentum.co.kr로 문의해 주세요.',
-    phone_required: '알림을 받을 휴대폰 번호가 필요해요. 카카오로 다시 로그인하고 전화번호 제공에 동의해 주세요.',
-    already_subscribed: '이미 이용 중인 계정이 있어요. 내 서비스에서 확인해 주세요.',
-    target_check_required: '계정 확인 시간이 지났어요. 아이디를 다시 확인해 주세요.',
-    target_blocked: '등록할 수 없는 계정이에요.',
-    capacity_wait: '지금 등록할 수 있는 자리가 모두 찼어요. 청구된 금액은 없어요. 나중에 다시 시도해 주세요.',
-    price_changed: '요금이 바뀌었어요. 화면을 새로고침해 금액을 다시 확인해 주세요.',
-    reservation_in_use: '이 사전 예약 혜택은 다른 계정에서 사용 중이에요. 예약한 카카오 계정으로 로그인해 주세요.',
-    payment_unavailable: '지금은 결제를 시작할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
-    payment_in_progress: '앞서 시작한 결제를 확인하고 있어요. 잠시 뒤 내 서비스에서 확인해 주세요.',
-};
 
-export interface CherryStartOffer { code: string; name: string; priceKrw: number; lockMonths: number | null }
+const CHECK_STEPS = ['계정 찾기', '공개 여부 확인', '팔로워·팔로잉 규모 확인', '최근 활동 살펴보기'];
 
 async function postJson(url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
     const response = await fetch(url, {
@@ -47,80 +34,75 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
     return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, unknown> };
 }
 
-export function CherryAccountCard({ target }: { target: CherryTargetView }) {
-    return <div className="ch-account">
-        <CherryFace src={target.imagePath} name={target.username} />
-        <div>
-            <h2>@{target.username}</h2>
-            {target.fullName ? <p className="ch-note">{target.fullName}</p> : null}
-            <dl className="ch-counts">
-                <div><dt>팔로워</dt><dd>{won.format(target.followersCount ?? 0)}</dd></div>
-                <div><dt>팔로잉</dt><dd>{won.format(target.followingCount ?? 0)}</dd></div>
-            </dl>
+function currentQuery(): URLSearchParams {
+    return new URLSearchParams(window.location.search);
+}
+
+/** Mockup 02. The lookup reports no stages, so the steps advance on time alone and never claim a result. */
+function CheckingProfile({ username }: { username: string | null }) {
+    const [seconds, setSeconds] = useState(0);
+    useEffect(() => {
+        const timer = setInterval(() => setSeconds(value => value + 1), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const current = Math.min(CHECK_STEPS.length - 1, Math.floor(seconds / 3));
+    const progress = Math.min(92, 12 + seconds * 7);
+    const initial = username ? username.slice(0, 1).toUpperCase() : '';
+    return <section className={styles.load} aria-live="polite">
+        <div className="ch-pair">
+            <svg viewBox="0 0 188 150" aria-hidden="true">
+                <path d="M42 70C46 40 76 14 108 10M146 56C144 36 130 18 108 10" fill="none" stroke="#5c7a3a" strokeWidth="5" strokeLinecap="round" />
+                <path d="M108 10c14-12 34-11 48 0-14 9-33 11-48 0Z" fill="#7a9a4b" />
+            </svg>
+            <span className={`ch-face ${styles.pulse}`} aria-hidden="true">{initial}</span>
+            <span className="ch-face ch-face--open" aria-hidden="true">?</span>
         </div>
-    </div>;
-}
-
-export function CherryPrice({ offer }: { offer: CherryStartOffer | null }) {
-    const price = offer?.priceKrw ?? CHERRY_LIST_PRICE_KRW;
-    return <div className="ch-price">
-        <strong>월 {won.format(price)}원</strong>
-        {price < CHERRY_LIST_PRICE_KRW ? <del>월 {won.format(CHERRY_LIST_PRICE_KRW)}원</del> : null}
-        {offer && price < CHERRY_LIST_PRICE_KRW
-            ? <span>{offer.name}{offer.lockMonths ? `, 첫 결제일부터 ${offer.lockMonths === 12 ? '1년간' : `${offer.lockMonths}개월간`} 적용돼요` : '이 적용돼요'}</span>
-            : null}
-    </div>;
-}
-
-function Consents({ accepted, onChange }: {
-    accepted: ReadonlySet<CherryConsentId>; onChange: (next: Set<CherryConsentId>) => void;
-}) {
-    const [open, setOpen] = useState<CherryConsentId | null>(null);
-    const all = CHERRY_CONSENTS.every(item => accepted.has(item.id));
-    return <div className="ch-consents">
-        <div className="ch-consent ch-consent-row ch-consent-all">
-            <input id="ch-all" type="checkbox" checked={all} onChange={event =>
-                onChange(new Set(event.target.checked ? CHERRY_CONSENTS.map(item => item.id) : []))} />
-            <label htmlFor="ch-all">모두 확인했고 동의해요</label>
+        {username ? <span className={styles.chip}><span className="ch-face" aria-hidden="true">{initial}</span>@{username}</span> : null}
+        <h1 className="ch-title">프로필을 확인하고 있어요</h1>
+        <p className="ch-lead">보통 10초 안에 끝나요.<br />이 계정에는 아무 알림도 가지 않아요.</p>
+        <div className={styles.bar} role="progressbar" aria-label="프로필 확인 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
+            <span style={{ width: `${progress}%` }} />
         </div>
-        {CHERRY_CONSENTS.map(item => <div className="ch-consent" key={item.id}>
-            <div className="ch-consent-row">
-                <input id={`ch-${item.id}`} type="checkbox" checked={accepted.has(item.id)} onChange={event => {
-                    const next = new Set(accepted);
-                    if (event.target.checked) next.add(item.id); else next.delete(item.id);
-                    onChange(next);
-                }} />
-                <label htmlFor={`ch-${item.id}`}>{item.label}</label>
-                <button type="button" aria-expanded={open === item.id} aria-controls={`ch-${item.id}-detail`}
-                    onClick={() => setOpen(open === item.id ? null : item.id)}>{open === item.id ? '접기' : '내용 보기'}</button>
-            </div>
-            <div className="ch-consent-detail" id={`ch-${item.id}-detail`} hidden={open !== item.id}>
-                {item.detail.map(line => <p key={line}>{line}</p>)}
-            </div>
-        </div>)}
-    </div>;
+        <ol className={styles.ticks}>
+            {CHECK_STEPS.map((label, index) => index < current
+                ? <li key={label}><span className={styles.dot} aria-hidden="true">✓</span>{label}<small>완료</small></li>
+                : index === current
+                    ? <li key={label}><span className={`${styles.dot} ${styles.run}`} aria-hidden="true" />{label}<small>확인 중</small></li>
+                    : <li key={label} className={styles.waiting}><span className={`${styles.dot} ${styles.wait}`} aria-hidden="true" />{label}</li>)}
+        </ol>
+        <p className={styles.safe}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7.5a5 5 0 0 1 10 0V10" /><rect x="4.5" y="10" width="15" height="11" rx="3" /><path d="M12 14.5v2.5" /></svg>
+            <span>로그인하거나 팔로우하지 않아요. 누구나 볼 수 있는 공개 프로필만 확인해요.</span>
+        </p>
+    </section>;
 }
 
-/** Who the screen talks about, matching the landing the visitor came from. */
-const VARIANT_SUBJECT = { bf: '남친', crush: '짝남', ex: '전남친' } as const;
-
-export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialCheckId, paymentFailed, variant = null }: {
-    signedIn: boolean; salesOpen: boolean; offer: CherryStartOffer | null; email: string | null;
-    initialCheckId: string | null; paymentFailed: boolean; variant?: keyof typeof VARIANT_SUBJECT | null;
+/**
+ * The free check and the way into a subscription (design §3): ID → profile check → result →
+ * (Kakao login sheet) → subscription card. Kakao login comes back here with `step=plan`.
+ */
+export function CherryStartFlow({
+    signedIn, salesOpen, offers, email, initialCheckId, initialUsername, initialStep, initialTerm, paymentFailed, subject,
+}: {
+    signedIn: boolean; salesOpen: boolean; offers: CherryPlanOffers | null; email: string | null;
+    initialCheckId: string | null; initialUsername: string | null; initialStep: CherryStartStep | null;
+    initialTerm: CherryPlanTerm; paymentFailed: boolean; subject: CherrySubject;
 }) {
-    const subject = variant ? VARIANT_SUBJECT[variant] : null;
-    const [username, setUsername] = useState('');
+    const router = useRouter();
+    const [username, setUsername] = useState(initialUsername ?? '');
     const [checkId, setCheckId] = useState(initialCheckId);
+    const [checking, setChecking] = useState<string | null>(initialUsername);
     const [target, setTarget] = useState<CherryTargetView | null>(null);
+    // Kakao login and a failed Groble payment both come back to this account's card.
+    const [planOpen, setPlanOpen] = useState(signedIn && (initialStep === 'plan' || paymentFailed));
+    const [sheetOpen, setSheetOpen] = useState(false);
     const [error, setError] = useState<string | null>(paymentFailed ? '결제가 완료되지 않았어요. 다시 시도하거나 다른 카드를 사용해 주세요.' : null);
-    const [accepted, setAccepted] = useState<Set<CherryConsentId>>(new Set());
-    const [busy, setBusy] = useState(false);
-    const [relogin, setRelogin] = useState(false);
-    const submitted = useRef(false);
+    const [busy, setBusy] = useState(Boolean(salesOpen && !initialCheckId && initialUsername?.trim()));
+    const autoStarted = useRef(false);
 
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     useEffect(() => {
-        const query = new URLSearchParams(window.location.search);
+        const query = currentQuery();
         const attribution = cherryAttribution({ variant: query.get('v'), source: query.get('utm_source') });
         if (!attribution) return;
         try {
@@ -133,9 +115,18 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
     const restart = useCallback((message: string | null = null) => {
         setCheckId(null);
         setTarget(null);
+        setChecking(null);
+        setPlanOpen(false);
+        setSheetOpen(false);
         setError(message);
-        setAccepted(new Set());
-        window.history.replaceState(null, '', '/cherry/start');
+        const query = currentQuery();
+        const kept = new URLSearchParams();
+        for (const key of ['v', 'concept', 'plan']) {
+            const value = query.get(key);
+            if (value) kept.set(key, value);
+        }
+        const rest = kept.toString();
+        window.history.replaceState(null, '', rest ? `/cherry/start?${rest}` : '/cherry/start');
     }, []);
 
     useEffect(() => {
@@ -146,10 +137,11 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
         const poll = async () => {
             try {
                 const response = await fetch(`/api/cherry/target-checks/${checkId}`, { cache: 'no-store', signal: controller.signal });
-                if (response.status === 404) return restart('계정 확인 시간이 지났어요. 아이디를 다시 입력해 주세요.');
+                if (response.status === 404) return restart(EXPIRED);
                 if (response.ok) {
                     const view = await response.json() as CherryTargetView;
                     if (view.status === 'done') return setTarget(view);
+                    setChecking(view.username);
                 }
             } catch {
                 if (controller.signal.aborted) return;
@@ -164,54 +156,42 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
         };
     }, [checkId, restart, target]);
 
-    async function findAccount() {
-        if (busy) return;
+    const findAccount = useCallback(async (input: string) => {
         setBusy(true);
         setError(null);
+        setChecking(input.trim().replace(/^@/, '') || null);
         try {
-            const { status, data } = await postJson('/api/cherry/target-checks', { username });
+            const { status, data } = await postJson('/api/cherry/target-checks', { username: input });
             if (status === 200 && typeof data.id === 'string') {
                 setTarget(null);
                 setCheckId(data.id);
-                window.history.replaceState(null, '', `/cherry/start?check=${data.id}`);
-            } else {
-                setError(status === 400 ? '인스타그램 아이디를 다시 확인해 주세요. 영문, 숫자, 마침표, 밑줄만 쓸 수 있어요.'
-                    : status === 429 ? '오늘 확인할 수 있는 횟수를 모두 썼어요. 내일 다시 시도해 주세요.'
-                        : RESULT_MESSAGES.unavailable);
+                return window.history.replaceState(null, '', cherryStartPath(data.id, null, currentQuery()));
             }
+            setChecking(null);
+            setError(status === 400 ? '인스타그램 아이디를 다시 확인해 주세요. 영문, 숫자, 마침표, 밑줄만 쓸 수 있어요.'
+                : status === 429 ? '오늘 확인할 수 있는 횟수를 모두 썼어요. 내일 다시 시도해 주세요.'
+                    : RESULT_MESSAGES.unavailable);
         } catch {
+            setChecking(null);
             setError('인터넷 연결을 확인하고 다시 시도해 주세요.');
         } finally {
             setBusy(false);
         }
-    }
+    }, []);
 
-    async function pay() {
-        if (submitted.current || !checkId) return;
-        submitted.current = true;
-        setBusy(true);
-        setError(null);
-        try {
-            const { status, data } = await postJson('/api/cherry/checkout', {
-                targetCheckId: checkId, expectedAmountKrw: offer?.priceKrw ?? CHERRY_LIST_PRICE_KRW, termsVersion: CHERRY_TERMS_VERSION,
-                consents: Object.fromEntries(CHERRY_CONSENTS.map(item => [item.id, accepted.has(item.id)])),
-            });
-            if (status === 401) return window.location.reload();
-            if (data.outcome === 'ready' && data.provider === 'groble' && typeof data.redirectUrl === 'string') {
-                return window.location.assign(data.redirectUrl);
-            }
-            if (data.outcome === 'ready' && data.provider === 'toss') {
-                return await openTossBilling({
-                    clientKey: String(data.clientKey), customerKey: String(data.customerKey), email, checkId,
-                });
-            }
-            setRelogin(data.outcome === 'phone_required');
-            setError(OUTCOME_MESSAGES[String(data.outcome)] ?? OUTCOME_MESSAGES.payment_unavailable);
-        } catch {
-            setError('결제창을 열지 못했어요. 잠시 뒤 다시 시도해 주세요.');
-        }
-        submitted.current = false;
-        setBusy(false);
+    // The landing's form sends the ID here (`?username=`), so the check starts without a second tap.
+    useEffect(() => {
+        if (autoStarted.current || !salesOpen || initialCheckId || !initialUsername?.trim()) return;
+        autoStarted.current = true;
+        void findAccount(initialUsername);
+    }, [findAccount, initialCheckId, initialUsername, salesOpen]);
+
+    function notify() {
+        if (!target) return;
+        if (!signedIn) return setSheetOpen(true);
+        setPlanOpen(true);
+        window.history.replaceState(null, '', cherryStartPath(target.id, 'plan', currentQuery()));
+        window.scrollTo(0, 0);
     }
 
     if (!salesOpen) {
@@ -222,53 +202,39 @@ export function CherryStartFlow({ signedIn, salesOpen, offer, email, initialChec
         </>;
     }
 
-    if (checkId && !target) {
-        return <section aria-live="polite">
-            <h1 className="ch-title">공개 프로필을 확인하고 있어요</h1>
-            <p className="ch-lead">보통 30초 안에 끝나요. 이 계정에는 아무 알림도 가지 않아요.</p>
-            <div className="ch-spinner" role="status"><span className="sr-only">확인 중</span></div>
-        </section>;
-    }
+    // From the tap (or the landing's hand-off) until the lookup is done.
+    if ((checkId && !target) || (!checkId && busy && checking)) return <CheckingProfile username={checking} />;
 
-    if (target && target.result === 'ok') {
-        const price = offer?.priceKrw ?? CHERRY_LIST_PRICE_KRW;
-        const ready = CHERRY_CONSENTS.every(item => accepted.has(item.id));
+    if (target && (target.result === 'ok' || target.isPrivate)) {
+        if (planOpen && signedIn && target.result === 'ok') {
+            if (!offers) {
+                return <>
+                    <h1 className="ch-title">지금은 신규 등록을 받지 않고 있어요</h1>
+                    <p className="ch-lead">등록이 열리면 이 화면에서 바로 시작할 수 있어요.</p>
+                </>;
+            }
+            return <>
+                {error ? <p className="ch-error" role="alert">{error}</p> : null}
+                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email}
+                    target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
+                    onOffersChanged={() => router.refresh()} />
+            </>;
+        }
+        const returnTo = typeof window === 'undefined' ? cherryStartPath(target.id, 'plan') : cherryStartPath(target.id, 'plan', currentQuery());
         return <>
-            <h1 className="ch-title">이 계정이 맞나요?</h1>
-            <CherryAccountCard target={target} />
-            <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>
-            <section className="ch-section">
-                <h2 className="ch-heading">이용 요금</h2>
-                <CherryPrice offer={offer} />
-                <p className="ch-note">등록 계정 1개의 매일 확인, 새 맞팔 알림, 상세 리포트가 포함돼요. 부가세 포함 금액이에요.</p>
-            </section>
-            {signedIn ? <section className="ch-section">
-                <h2 className="ch-heading">결제 전 확인</h2>
-                <Consents accepted={accepted} onChange={setAccepted} />
-                <p className="ch-note" style={{ margin: '14px 0' }}>
-                    <Link href="/terms" target="_blank" className="underline">이용약관</Link>과{' '}
-                    <Link href="/privacy" target="_blank" className="underline">개인정보처리방침</Link>도 함께 적용돼요.
-                </p>
-                {error ? <p className="ch-error" role="alert" style={{ marginBottom: 14 }}>{error}</p> : null}
-                {relogin
-                    ? <div className="ch-kakao"><AuthButtons redirectTo={`/cherry/start?check=${target.id}`} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
-                    : <button type="button" className="ch-button" disabled={!ready || busy} onClick={pay}>
-                        {busy ? '결제창을 여는 중' : `월 ${won.format(price)}원 결제하기`}
-                    </button>}
-            </section> : <section className="ch-section">
-                <h2 className="ch-heading">알림 받을 카카오 계정</h2>
-                <p className="ch-note" style={{ margin: '6px 0 14px' }}>카카오 계정의 휴대폰 번호로 알림을 보내요. 사전 예약 혜택도 이 번호로 확인해요.</p>
-                <div className="ch-kakao"><AuthButtons redirectTo={`/cherry/start?check=${target.id}`} kakaoLabel="카카오로 계속하기" /></div>
-            </section>}
+            <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
+                reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />
+            <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
+                redirectTo={returnTo} onClose={() => setSheetOpen(false)} />
         </>;
     }
 
     const problem = target?.result ? RESULT_MESSAGES[target.result] ?? RESULT_MESSAGES.unavailable : null;
     return <>
-        <h1 className="ch-title">{subject ? `${subject} 인스타 아이디를 알려주세요` : '어떤 계정의 새\u00a0맞팔을 확인할까요?'}</h1>
-        <form className="ch-form" onSubmit={event => { event.preventDefault(); void findAccount(); }}>
+        <h1 className="ch-title">{subject} 인스타 아이디를 알려주세요</h1>
+        <form className="ch-form" onSubmit={event => { event.preventDefault(); if (!busy) void findAccount(username); }}>
             <div className="ch-field">
-                <label htmlFor="ch-username">{subject ? `${subject} 인스타그램 아이디` : '인스타그램 아이디'}</label>
+                <label htmlFor="ch-username">{subject} 인스타그램 아이디</label>
                 <div className="ch-input">
                     <span aria-hidden="true">@</span>
                     <input id="ch-username" name="username" value={username} autoCapitalize="none" autoCorrect="off" spellCheck={false}

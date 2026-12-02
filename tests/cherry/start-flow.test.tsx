@@ -1,0 +1,171 @@
+/** @vitest-environment jsdom */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const seen = vi.hoisted(() => ({
+    result: null as null | { onNotify: () => void; subject: string; reservationVerified: boolean },
+    sheet: null as null | { open: boolean; redirectTo: string },
+    card: null as null | { initialTerm: string },
+}));
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+vi.mock('@/components/cherry/target-result', () => ({
+    CherryTargetResult: (props: { onNotify: () => void; subject: string; reservationVerified: boolean }) => {
+        seen.result = props;
+        return <p>result</p>;
+    },
+}));
+vi.mock('@/components/cherry/login-sheet', () => ({
+    CherryLoginSheet: (props: { open: boolean; redirectTo: string }) => {
+        seen.sheet = props;
+        return props.open ? <p>login sheet</p> : null;
+    },
+}));
+vi.mock('@/components/cherry/plan-card', () => ({
+    CherryPlanCard: (props: { initialTerm: string }) => {
+        seen.card = props;
+        return <p>plan card</p>;
+    },
+}));
+
+import { CherryStartFlow } from '@/components/cherry/start-flow';
+import { cherryInitialTerm, cherryStartPath, cherryStartSubject } from '@/components/cherry/start-flow-state';
+import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
+
+const CHECK = '33333333-3333-4333-8333-333333333333';
+const option = (code: CherryPlanOption['code'], priceKrw: number): CherryPlanOption => {
+    const term = code.endsWith('6m') ? '6m' : '1m';
+    return { code, term, priceKrw, ...planPricing(priceKrw, term === '6m' ? 6 : 1) };
+};
+const OFFERS: CherryPlanOffers = {
+    audience: 'earlybird', options: { '1m': option('earlybird_monthly', 7900), '6m': option('earlybird_6m', 39000) },
+};
+const VIEW = {
+    id: CHECK, status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루', followersCount: 412,
+    followingCount: 388, postsCount: 52, imagePath: null, isPrivate: false, analysis: null,
+};
+
+let container: HTMLDivElement;
+let root: Root;
+const fetchMock = vi.fn();
+
+function json(body: unknown, status = 200) {
+    return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', fetchMock);
+    window.scrollTo = vi.fn();
+    fetchMock.mockReset();
+    seen.result = null;
+    seen.sheet = null;
+    seen.card = null;
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+});
+afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    window.history.replaceState(null, '', '/');
+});
+
+type Props = Parameters<typeof CherryStartFlow>[0];
+async function render(overrides: Partial<Props> = {}) {
+    const props: Props = {
+        signedIn: false, salesOpen: true, offers: OFFERS, email: null, initialCheckId: CHECK, initialUsername: null,
+        initialStep: null, initialTerm: '6m', paymentFailed: false, subject: '남친', ...overrides,
+    };
+    await act(async () => root.render(<CherryStartFlow {...props} />));
+    // Let the first poll settle.
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+}
+const text = () => container.textContent ?? '';
+
+describe('cherry start flow', () => {
+    it('sends an expired check back to the ID input, even on the way to the card', async () => {
+        fetchMock.mockResolvedValue(json({ error: 'not_found' }, 404));
+        window.history.replaceState(null, '', `/cherry/start?check=${CHECK}&step=plan`);
+        await render({ signedIn: true, initialStep: 'plan' });
+        expect(text()).toContain('계정 확인 시간이 지났어요. 아이디를 다시 입력해 주세요.');
+        expect(container.querySelector('input[name="username"]')).not.toBeNull();
+        expect(window.location.search).toBe('');
+    });
+
+    it('opens the Kakao sheet for a signed-out visitor, returning to this account’s card', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render();
+        expect(text()).toContain('result');
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('login sheet');
+        expect(seen.sheet).toMatchObject({ open: true, redirectTo: `/cherry/start?check=${CHECK}&step=plan` });
+        expect(seen.card).toBeNull();
+    });
+
+    it('keeps the Groble entry plan through the login round trip', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        window.history.replaceState(null, '', `/cherry/start?check=${CHECK}&plan=monthly&v=ex`);
+        await render();
+        act(() => seen.result!.onNotify());
+        expect(seen.sheet!.redirectTo).toBe(`/cherry/start?check=${CHECK}&step=plan&v=ex&plan=monthly`);
+    });
+
+    it('shows the card right away for a signed-in member', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, initialTerm: '1m' });
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(seen.card).toMatchObject({ initialTerm: '1m' });
+        expect(window.location.search).toBe(`?check=${CHECK}&step=plan`);
+    });
+
+    it('returns from Kakao login straight to the card', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, initialStep: 'plan' });
+        expect(text()).toContain('plan card');
+        expect(seen.result).toBeNull();
+    });
+
+    it('passes the reservation check to the result screen', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, offers: { ...OFFERS, audience: 'reservation' } });
+        expect(seen.result).toMatchObject({ reservationVerified: true, subject: '남친' });
+    });
+
+    it('starts the check from the landing’s ID without a second tap', async () => {
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'POST'
+            ? json({ id: CHECK })
+            : json({ ...VIEW, status: 'pending', result: null }));
+        window.history.replaceState(null, '', '/cherry/start?username=maru.onair_&concept=crush');
+        await render({ initialCheckId: null, initialUsername: 'maru.onair_', subject: '짝남' });
+        expect(fetchMock).toHaveBeenCalledWith('/api/cherry/target-checks', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ username: 'maru.onair_' }),
+        }));
+        expect(text()).toContain('프로필을 확인하고 있어요');
+        expect(text()).toContain('@maru.onair_');
+        expect(window.location.search).toBe(`?check=${CHECK}&concept=crush`);
+    });
+});
+
+describe('cherry start choices', () => {
+    it('opens the card on six months unless the entry page asks for monthly', () => {
+        expect(cherryInitialTerm('monthly')).toBe('1m');
+        expect(cherryInitialTerm('6months')).toBe('6m');
+        expect(cherryInitialTerm(null)).toBe('6m');
+    });
+
+    it('words the screens from the link, then the concept, then the cookie', () => {
+        expect(cherryStartSubject({})).toBe('남친');
+        expect(cherryStartSubject({ variant: 'ex', concept: 'crush', cookieVariant: 'bf' })).toBe('전남친');
+        expect(cherryStartSubject({ variant: 'nope', concept: 'crush', cookieVariant: 'ex' })).toBe('짝남');
+        expect(cherryStartSubject({ cookieVariant: 'ex' })).toBe('전남친');
+        expect(cherryStartSubject({ concept: 'toString' })).toBe('남친');
+    });
+
+    it('never carries the landing ID into a start address', () => {
+        const from = new URLSearchParams('username=maru&v=crush&plan=monthly&utm_source=meta');
+        expect(cherryStartPath(CHECK, 'plan', from)).toBe(`/cherry/start?check=${CHECK}&step=plan&v=crush&plan=monthly`);
+    });
+});
