@@ -314,6 +314,7 @@ ${FORBIDDEN_CONCEPT_GUARDRAILS}
 - signals: 정확히 4개. 각 항목은 claim(120자 이내, 게시물 행동/성격 추론 1개), category(24자 이내의 짧은 라벨, 예: "관계 노출 성향"), confidence(0~1, 소수 둘째 자리까지)로 구성하세요.
 - genderRead: likelyFemale(boolean), confidence(0~1, 소수 둘째 자리까지), reasons(정확히 3개, 각 90자 이내). 각 이유는 반드시 이미지 속 외모, 계정 이름, 캡션 어투 중에서만 근거를 드세요. 그 외 정보는 절대 근거로 쓰지 마세요.
 - 모든 텍스트는 한국어로 작성하고, URL이나 @멘션은 포함하지 마세요.
+- persona, signals, genderRead를 최상위 키로 가진 JSON 객체 하나를 반환하세요.
 
 분석 대상 게시물/프로필 요약 JSON:
 ${JSON.stringify(digest)}
