@@ -50,6 +50,11 @@ import {
     createAnalysisV2ProviderOperationKey,
     type AnalysisV2ProviderRunStore,
 } from './v2-provider-run-store';
+import {
+    adoptedProviderCheckpoint,
+    analysisV2ProviderRunAdoptionStore,
+    type AnalysisV2ProviderRunAdoptionStore,
+} from './v2-provider-run-adoption-store';
 import type {
     AnalysisV2ProfileBatchReadModel,
     AnalysisV2RelationshipEvidenceReadModel,
@@ -389,6 +394,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     adapter?: ApifyInteractionAdapter;
     selfHostedAuthAdapter?: ApifyInteractionAdapter;
     providerRunStore?: AnalysisV2ProviderRunStore;
+    adoptionStore?: AnalysisV2ProviderRunAdoptionStore;
     providerAdmissionStore?: AnalysisProviderAdmissionStore;
     revenueCostOperationStore?: RevenueCostOperationStore;
     /** Injected only for the strict Basic/Standard test-entitlement cohort. */
@@ -503,6 +509,18 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     credentialSlot: providerBinding.credentialSlot,
                     maxChargeUsd,
                 } as const;
+                if (requestContext.paidCouponScoreRecovery && !isStrictFreshRequest) {
+                    const adoption = await (input.adoptionStore ?? analysisV2ProviderRunAdoptionStore)
+                        .resolve(providerRunIdentity);
+                    if (adoption) {
+                        const likers = await adapter.getPostLikers(
+                            candidates.map(row => row.postUrl),
+                            REVERSE_LIKE_LIMIT,
+                            providerContext(adoptedProviderCheckpoint(adoption))
+                        );
+                        return { operationKey, likers };
+                    }
+                }
                 const rawBinding = isStrictFreshRequest
                     ? await providerRunStore.bindAdapterCheckpoint(providerRunIdentity, {
                         revenueCostOperationStore,

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { loadCherryAdminOverview, CherryAdminAction } from '@/lib/services/cherry/admin';
+import { CherryOverviewView } from './cherry-overview-view';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import { Card, Chip, EmptyRow, ErrorNotice, Loading } from './console-ui';
 import { CherryMembersView, CherrySubscriptionsView } from './cherry-records-console';
@@ -13,9 +14,9 @@ type Overview = Awaited<ReturnType<typeof loadCherryAdminOverview>>;
 const DATE_TIME = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
 const WON = new Intl.NumberFormat('ko-KR');
 export const CHERRY_SERVICE_CONSOLE_PATH = `${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`;
-export type CherryConsoleView = 'service' | 'members' | 'subscriptions';
+export type CherryConsoleView = 'overview' | 'service' | 'members' | 'subscriptions';
 const VIEWS: readonly { view: CherryConsoleView; label: string }[] = [
-    { view: 'service', label: '서비스 운영' }, { view: 'members', label: '회원' }, { view: 'subscriptions', label: '구독 기록' },
+    { view: 'overview', label: '개요' }, { view: 'service', label: '서비스 운영' }, { view: 'members', label: '회원' }, { view: 'subscriptions', label: '구독 기록' },
 ];
 
 const OUTCOMES: Record<string, string> = {
@@ -116,11 +117,12 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                 <div>
                     <div className="ac-crumb"><span>운영 콘솔</span><span aria-hidden="true">/</span><span>체리(남친 맞팔 알리미)</span></div>
                     <h1>{VIEWS.find(item => item.view === view)?.label}</h1>
-                    <p>{view === 'service' ? '판매와 감시를 켜고 끄며 구독, 수집, 알림, 환불을 처리합니다.'
+                    <p>{view === 'overview' ? '체리 방문, 가입, 결제와 운영 원가를 확인합니다.' : view === 'service' ? '판매와 감시를 켜고 끄며 구독, 수집, 알림, 환불을 처리합니다.'
                         : view === 'members' ? '체리에서 로그인한 회원을 판독기 회원과 따로 봅니다.' : '구독과 회차별 결제를 변형·유입 경로와 함께 봅니다.'}</p>
                 </div>
                 {view === 'service' ? <button type="button" className="ac-btn" onClick={() => void load()}>새로고침</button> : null}
             </header>
+            {view === 'overview' ? <CherryOverviewView /> : null}
             {view === 'members' ? <CherryMembersView /> : null}
             {view === 'subscriptions' ? <CherrySubscriptionsView /> : null}
             {view === 'service' ? <>

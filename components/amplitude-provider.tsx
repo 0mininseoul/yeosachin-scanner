@@ -2,10 +2,12 @@
 
 import { type ReactNode, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
+import { productForPage, PRODUCT_PAGE_EVENTS } from '@/lib/services/analytics-product-visits';
 import { useAuth } from '@/hooks/useAuth';
 import {
     enforceAmplitudeReplayRoutePrivacy,
     initAmplitude,
+    trackEvent,
     installAmplitudeReplayNavigationGuards,
     isCanonicalAnalyticsUserId,
     markAnalyticsIdentityPending,
@@ -134,6 +136,12 @@ function AmplitudeReplayRouteObserver() {
         void searchParams;
         enforceAmplitudeReplayRoutePrivacy();
     }, [pathname, searchParams]);
+
+    const product = pathname ? productForPage(typeof window === 'undefined' ? '' : window.location.hostname,
+        pathname, searchParams?.get('redirectTo') ?? null) : null;
+    useEffect(() => {
+        if (product) trackEvent(PRODUCT_PAGE_EVENTS[product]);
+    }, [pathname, product]);
 
     return null;
 }
