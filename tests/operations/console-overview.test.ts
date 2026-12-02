@@ -232,6 +232,7 @@ describe('preflight status labels', () => {
         expect(preflightStatusOf(lead({}))).toEqual({ tone: 'none', label: '기록 없음' });
         expect(preflightStatusOf(lead({ preflightId: '50000000-0000-4000-8000-000000000001' }))).toEqual({ tone: 'none', label: '기록 없음' });
         expect(preflightStatusOf(lead({ preflightId: '50000000-0000-4000-8000-000000000001', preflightStatus: 'completed' })).label).toBe('완료');
-        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'RATE_LIMITED' })).label).toBe('실패');
+        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'PROVIDER_TEMPORARY_FAILURE' }))).toEqual({ tone: 'block', label: '실패' });
+        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'TARGET_PRIVATE', preflightRestricted: true }))).toEqual({ tone: 'restricted', label: '제한' });
     });
 });

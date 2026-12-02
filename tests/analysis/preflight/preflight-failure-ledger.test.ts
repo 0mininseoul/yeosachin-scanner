@@ -13,6 +13,7 @@ describe('preflight failure ledger', () => {
         expect(preflightFailureReason('OVER_PLUS_CAPACITY')).toBe('PLAN_CAPACITY_EXCEEDED');
         expect(preflightFailureReason('INVALID_EXCLUSION')).toBe('EXCLUSION_RULE_VIOLATION');
         expect(preflightFailureReason('PROVIDER_ERROR')).toBe('PROVIDER_TEMPORARY_FAILURE');
+        expect(preflightFailureReason('ACCOUNT_ADMISSION_DENIED')).toBe('UNAUTHORIZED');
     });
 
     it('writes only UUID ownership, stage, and reason', async () => {

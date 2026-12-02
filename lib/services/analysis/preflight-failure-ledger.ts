@@ -67,7 +67,7 @@ export function preflightFailureReason(value: unknown): PreflightFailureReason {
         return 'EXCLUSION_RULE_VIOLATION';
     }
     if (candidate === 'PREFLIGHT_RATE_LIMITED') return 'RATE_LIMITED';
-    if (candidate === 'UNAUTHORIZED') return 'UNAUTHORIZED';
+    if (candidate === 'ACCOUNT_ADMISSION_DENIED') return 'UNAUTHORIZED';
     if (
         candidate === 'QUEUE_UNAVAILABLE'
         || candidate === 'JOB_DISPATCH_NOT_READY'

@@ -26,6 +26,7 @@ const leadInputRowSchema = z.object({
     excludedInstagramId: instagramId.nullable(),
     preflightId: z.string().uuid().nullable(),
     preflightStatus: z.enum(['processing', 'completed', 'failed']).nullable(),
+    preflightRestricted: z.boolean().optional(),
     preflightStage: z.enum(['request', 'profile', 'exclusion', 'preflight']).nullable(),
     preflightErrorCode: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/).nullable(),
     preflightOutcomeAt: timestamp.nullable(),
@@ -40,7 +41,7 @@ const leadInputRowSchema = z.object({
 
 export type AdminLeadInput = Omit<z.infer<typeof leadInputRowSchema>, 'cursorCreatedAt' | 'cursorId'>;
 
-export const leadPreflightFilterSchema = z.enum(['processing', 'completed', 'failed', 'not_requested', 'unknown']);
+export const leadPreflightFilterSchema = z.enum(['processing', 'completed', 'failed', 'restricted', 'not_requested', 'unknown']);
 
 export type AdminLeadInputQuery = Readonly<{
     mappingStatus?: z.infer<typeof leadMappingStatusSchema>;
@@ -101,6 +102,7 @@ export async function loadAdminLeadInputs(
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,
             preflightStatus: row.preflightStatus,
+            preflightRestricted: row.preflightRestricted,
             preflightStage: row.preflightStage,
             preflightErrorCode: row.preflightErrorCode,
             preflightOutcomeAt: row.preflightOutcomeAt,

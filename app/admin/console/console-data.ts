@@ -65,6 +65,7 @@ const overviewBucketSchema = z.object({
     aiCostUsd: usd,
     unsettledCalls: count,
     visitors: count.nullable(),
+    preflightRequests: count.nullable().default(null),
 });
 
 export const overviewSchema = z.object({
@@ -97,6 +98,7 @@ export const leadInputsSchema = z.object({
         excludedInstagramId: z.string().nullable(),
         preflightId: z.string().uuid().nullable(),
         preflightStatus: z.enum(['processing', 'completed', 'failed']).nullable(),
+        preflightRestricted: z.boolean().optional(),
         preflightStage: z.string().nullable(),
         preflightErrorCode: z.string().nullable(),
         preflightOutcomeAt: z.string().nullable(),
