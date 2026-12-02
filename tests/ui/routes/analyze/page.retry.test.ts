@@ -19,6 +19,8 @@ const pageMocks = vi.hoisted(() => {
     const clearPreflightDisplayTarget = vi.fn();
     const clearPendingAnalysisTarget = vi.fn();
     const bindPendingAnalysisTarget = vi.fn();
+    const readyPreflight = vi.fn<() => unknown>(() => null);
+    const queryPlan = vi.fn<() => string | null>(() => null);
     const preflight = {
         schemaVersion: 1 as const,
         preflightId: '11111111-1111-4111-8111-111111111111',
@@ -34,6 +36,8 @@ const pageMocks = vi.hoisted(() => {
         clearPreflightDisplayTarget,
         clearPendingAnalysisTarget,
         bindPendingAnalysisTarget,
+        readyPreflight,
+        queryPlan,
         preflight,
         hook: {
             targetInstagramId: 'old_target',
@@ -78,7 +82,7 @@ vi.mock('@/hooks/useAnalysisV2Preflight', () => ({
 vi.mock('@/hooks/useHydrationSafePlanQuery', () => ({
     HydrationSafePlanQueryObserver: () => null,
     useHydrationSafeCheckoutPlanQuery: () => null,
-    useHydrationSafePlanQuery: () => null,
+    useHydrationSafePlanQuery: pageMocks.queryPlan,
 }));
 
 vi.mock('@/lib/domain/earlybird/catalog', async (importOriginal) => ({
@@ -89,17 +93,17 @@ vi.mock('@/lib/domain/earlybird/catalog', async (importOriginal) => ({
 
 vi.mock('@/lib/services/earlybird/ui-state', () => ({
     buildEarlybirdPlanPresentation: () => ({ title: 'fixture' }),
-    canSubmitEarlybirdSelection: () => false,
+    canSubmitEarlybirdSelection: (_plan: string, accepted: boolean, available: boolean) => accepted && available,
     emitCurrentEarlybirdPricingEvent: vi.fn(),
     earlybirdCheckoutLineageStatusAction: () => null,
     applyEarlybirdPricingRefreshBoundary: vi.fn(),
-    isEarlybirdPlanSelectable: () => false,
+    isEarlybirdPlanSelectable: () => true,
     isEarlybirdPlanSoldOut: () => false,
     isCurrentEarlybirdCheckoutStatusCta: () => false,
     recoverPendingEarlybirdCheckout: vi.fn(),
     recoverOrRefreshStaleEarlybirdPricing: vi.fn(),
     resolveEarlybirdPricingBoundary: () => ({
-        readyPreflight: null,
+        readyPreflight: pageMocks.readyPreflight(),
         stalePricingPreflightId: null,
     }),
     parseEarlybirdPlanParam: () => null,
@@ -138,15 +142,6 @@ vi.mock('@/lib/services/analytics-funnel', () => ({
 vi.mock('@/lib/services/earlybird/analytics-state', () => ({
     planSelectedEventKey: () => 'plan-selected',
     planViewEventKey: () => 'plan-viewed',
-}));
-
-vi.mock('@/lib/services/earlybird/post-login-checkout', () => ({
-    AUTO_CHECKOUT_QUERY_PARAM: 'checkout',
-    checkoutContinuationKey: () => 'checkout-key',
-    checkoutContinuationPlan: () => null,
-    hasCheckoutContinuationIntent: () => false,
-    shouldClearAutoCheckoutUiPending: () => false,
-    shouldAutoSubmitEarlybirdAction: () => false,
 }));
 
 function Box({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) {
@@ -202,7 +197,7 @@ function acceptedPreflight(extra: Record<string, unknown> = {}) {
     };
 }
 
-describe('explicit terminal/expiry retry acceptance', () => {
+describe('analyze page preflight transitions', () => {
     let container: HTMLDivElement;
     let root: Root;
 
@@ -217,11 +212,14 @@ describe('explicit terminal/expiry retry acceptance', () => {
         pageMocks.clearPreflightDisplayTarget.mockReset();
         pageMocks.clearPendingAnalysisTarget.mockReset();
         pageMocks.bindPendingAnalysisTarget.mockReset();
+        pageMocks.readyPreflight.mockReset();
+        pageMocks.queryPlan.mockReset();
     });
 
     afterEach(async () => {
         await act(async () => root.unmount());
         container.remove();
+        vi.unstubAllGlobals();
     });
 
     async function renderAndClickRetry(): Promise<void> {
@@ -233,6 +231,51 @@ describe('explicit terminal/expiry retry acceptance', () => {
             await Promise.resolve();
         });
     }
+
+    it.each(['basic', 'standard', 'plus'] as const)(
+        'consumes the %s checkout intent without starting a second page navigation',
+        async (plan) => {
+            const { preflightId } = pageMocks.preflight;
+            window.history.replaceState(null, '', `/analyze?preflight=${preflightId}&claim=${NEW_CLAIM_TOKEN}&plan=${plan}&checkout=1#plans`);
+            pageMocks.queryPlan.mockReturnValue(plan);
+            pageMocks.readyPreflight.mockReturnValue({
+                ...pageMocks.preflight,
+                status: 'ready',
+                requiredPlan: 'basic',
+                pricingVersion: 'test',
+                target: {
+                    username: 'test_target',
+                    isPrivate: false,
+                    followersCount: 100,
+                    followingCount: 100,
+                },
+                plans: [{
+                    planId: plan,
+                    selectionState: 'selectable',
+                    relationshipCapacity: { followers: 500, following: 500 },
+                    price: { status: 'quoted', amountKrw: 1000 },
+                }],
+            });
+            const checkoutRequest = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+                .mockResolvedValue(Response.json({ error: 'checkout temporarily unavailable' }, { status: 503 }));
+            vi.stubGlobal('fetch', checkoutRequest);
+
+            await act(async () => root.render(createElement(AnalyzePage)));
+
+            expect(pageMocks.router.replace).not.toHaveBeenCalled();
+            expect(window.location.pathname + window.location.search + window.location.hash)
+                .toBe(`/analyze?preflight=${preflightId}&claim=${NEW_CLAIM_TOKEN}&plan=${plan}#plans`);
+            expect(checkoutRequest).toHaveBeenCalledExactlyOnceWith('/api/earlybird/checkout', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: expect.any(String),
+            });
+            expect(JSON.parse(String(checkoutRequest.mock.calls[0][1].body)))
+                .toMatchObject({ planId: plan, preflightId });
+            expect(container.textContent).not.toContain('결제창으로 이동하고 있어요');
+            expect(pageMocks.hook.setError).toHaveBeenLastCalledWith('checkout temporarily unavailable');
+        },
+    );
 
     it('clears the old display target, resets before exactly one start, and clears the authenticated pending target on null acceptance', async () => {
         const order: string[] = [];
