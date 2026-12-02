@@ -24,7 +24,7 @@ export type PrecheckoutBliteProfileFailureCategory =
     | 'deadline'
     | 'provider';
 
-export type PrecheckoutBliteInferenceFailureReason = 'provider' | 'timeout' | 'invalid';
+export type PrecheckoutBliteInferenceFailureReason = 'provider' | 'timeout' | 'invalid' | 'rate_limited';
 
 export type PrecheckoutBliteFinalizerFailureReason = 'schema_cache_miss' | 'fence_lost';
 
@@ -85,7 +85,8 @@ export function precheckoutBliteProfileFailureCategory(
 
 function inferenceFailureDisposition(
     reason: PrecheckoutBliteInferenceFailureReason,
-): { disposition: 'failure'; errorCode: 'VALIDATION_ERROR' | 'TIMEOUT' | 'PROVIDER_ERROR' } {
+): { disposition: 'failure'; errorCode: 'VALIDATION_ERROR' | 'TIMEOUT' | 'PROVIDER_ERROR' | 'RATE_LIMITED' } {
+    if (reason === 'rate_limited') return { disposition: 'failure', errorCode: 'RATE_LIMITED' };
     if (reason === 'timeout') return { disposition: 'failure', errorCode: 'TIMEOUT' };
     if (reason === 'invalid') return { disposition: 'failure', errorCode: 'VALIDATION_ERROR' };
     return { disposition: 'failure', errorCode: 'PROVIDER_ERROR' };

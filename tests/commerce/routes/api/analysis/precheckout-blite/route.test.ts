@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
@@ -80,12 +80,15 @@ function dto() {
 describe('POST /api/analysis/precheckout-blite', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(submittedAt));
         process.env.PRECHECKOUT_BLITE_ENABLED = 'true';
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
         mocks.findForOwner.mockResolvedValue(ready());
         mocks.shouldHandleDevUiRequest.mockReturnValue(false);
     });
+
+    afterEach(() => vi.restoreAllMocks());
 
     it('reads the existing Dev preview only through the owner-bound live read guard', async () => {
         mocks.withDevLiveRead.mockImplementationOnce(async (_request, _resource, read) => read({ id: userId }));
@@ -136,6 +139,25 @@ describe('POST /api/analysis/precheckout-blite', () => {
             retryAfterMs: 1_000,
         });
         expect(mocks.readStatus).toHaveBeenCalledWith({ preflightId });
+    });
+
+    it('allows plans after the preview deadline while the ready parent still has a pending cache', async () => {
+        vi.mocked(Date.now).mockReturnValue(Date.parse(deadlineAt));
+        mocks.findForOwner.mockResolvedValue(ready());
+        mocks.readStatus.mockResolvedValue({ state: 'pending', submittedAt, deadlineAt });
+        const response = await POST(request());
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ state: 'unavailable' });
+    });
+
+    it('keeps polling when a pending read began before the deadline', async () => {
+        mocks.readStatus.mockImplementationOnce(async () => {
+            vi.mocked(Date.now).mockReturnValue(Date.parse(deadlineAt));
+            return { state: 'pending', submittedAt, deadlineAt };
+        });
+        const response = await POST(request());
+        expect(response.status).toBe(202);
+        expect((await response.json()).state).toBe('pending');
     });
 
     it('returns complete and terminal failed cache states without any generation work', async () => {

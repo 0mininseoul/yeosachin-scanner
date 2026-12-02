@@ -101,12 +101,17 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     if (verifiedDevUserId && process.env.PRECHECKOUT_BLITE_ENABLED !== 'true') {
         return statusResponse({ state: 'unavailable' }, 200);
     }
+    const statusReadStartedAtMs = Date.now();
     const durable = await precheckoutBliteTerminalStore.readStatus({
         preflightId,
     });
     if (!durable) return statusResponse({ state: 'unavailable' }, 200);
     const body = parseBliteBrowserStatusV1(toBliteStatusV1(durable));
     if (!body) return empty();
+    if (body.state === 'pending' && statusReadStartedAtMs >= Date.parse(body.deadlineAt)) {
+        // Only a read started after the deadline can rule out a just-committed result.
+        return statusResponse({ state: 'unavailable' }, 200);
+    }
     return NextResponse.json(body, {
         status: body.state === 'pending' ? 202 : 200,
         headers: noStoreHeaders,

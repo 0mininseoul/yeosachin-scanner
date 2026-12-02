@@ -2,6 +2,7 @@ import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-u
 import { describe, expect, it, vi } from 'vitest';
 import { runPrecheckoutBlite } from '../../../lib/services/precheckout/blite-runner';
 import { AnalysisV2AiCapacityPendingError } from '@/lib/services/analysis/v2-gemini-lease-store';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 
 const PREFLIGHT = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const LEASE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -38,6 +39,29 @@ function sharedGeminiLeaseStore() {
 }
 
 describe('runPrecheckoutBlite', () => {
+    it('settles a shared budget rejection as a limit and releases the inference lease', async () => {
+        const terminal = {
+            claim: vi.fn().mockResolvedValue({
+                disposition: 'claimed', leaseToken: LEASE, source, submittedAt,
+                deadlineAt: '2026-08-13T00:01:30.000Z', followersCount: 1200, followingCount: 900,
+            }),
+            complete: vi.fn(),
+            fail: vi.fn(async () => true),
+        };
+        const geminiLeaseStore = sharedGeminiLeaseStore();
+        const telemetry = observability();
+        const infer = vi.fn().mockRejectedValue(new VertexAiBudgetExceededError('day', '2026-08-13', 100, 129, 1));
+        await expect(runPrecheckoutBlite(PREFLIGHT, {
+            terminalStore: terminal, geminiLeaseStore: geminiLeaseStore as never, infer,
+            observability: telemetry, now: () => Date.parse(submittedAt) + 1_000,
+        })).resolves.toBe('failed');
+        expect(terminal.fail).toHaveBeenCalledWith({
+            preflightId: PREFLIGHT, leaseToken: LEASE, reason: 'inference_rate_limited',
+        });
+        expect(telemetry.inferenceFailed).toHaveBeenCalledWith('rate_limited');
+        expect(geminiLeaseStore.release).toHaveBeenCalledOnce();
+    });
+
     function observability() {
         return {
             completed: vi.fn(),

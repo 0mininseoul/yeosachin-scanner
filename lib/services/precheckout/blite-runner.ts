@@ -1,4 +1,5 @@
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import 'server-only';
 import { computePrecheckoutBliteCandidateRange } from './blite-range';
 import { inferPrecheckoutBlite } from './blite-inference';
@@ -121,6 +122,8 @@ export async function runPrecheckoutBlite(
                 ? 'timeout'
                 : reason === 'inference_response_invalid'
                 ? 'invalid'
+                : reason === 'inference_rate_limited'
+                ? 'rate_limited'
                 : 'provider',
         ));
         return 'failed';
@@ -233,6 +236,12 @@ export async function runPrecheckoutBlite(
         await releaseGeminiLease();
         return 'complete';
     } catch (error) {
+        if (error instanceof VertexAiBudgetExceededError) {
+            const reason = 'inference_rate_limited';
+            const outcome = await failInference(reason);
+            await releaseGeminiLease();
+            return outcome;
+        }
         if (await deferCapacity(error)) return 'capacity_pending';
         // An uncertain cache rearm must retain the Gemini fence. All other failures release
         // only once and preserve the durable slot fence if the response is ambiguous.
