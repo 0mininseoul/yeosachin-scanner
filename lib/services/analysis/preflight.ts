@@ -2521,10 +2521,10 @@ export async function processPreflight(
                 throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: provider lineage is incomplete.');
             }
             // After the teaser cutoff the same collection can still finish ordinary plan eligibility.
-            // A public profile with posts but no returned samples also uses the ordinary flow.
+            // Without any returned post samples the preview cannot generate a result.
             if (archive?.mode !== 'capture' && (
                 Date.now() >= bliteProviderDeadlineAtMs!
-                || (profile && 'postsCount' in profile && profile.postsCount > 0 && profile.latestPosts?.length === 0)
+                || (profile && 'postsCount' in profile && profile.latestPosts?.length === 0)
             )) {
                 bliteClock = null;
             }
