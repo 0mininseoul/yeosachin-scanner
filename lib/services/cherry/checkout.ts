@@ -1,5 +1,6 @@
 import { ensureCustomerKey } from './billing';
 import { CHERRY_TERMS_VERSION, type CherryCheckoutOutcome } from './contracts';
+import { resolveCherryPlanOffers } from './offers';
 import type { CherryPlanCode } from './plan-pricing';
 import { cherryRpc } from './rpc';
 import { loadCherrySettings } from './store';
@@ -45,12 +46,14 @@ async function toCheckout(row: CheckoutRow, userId: string): Promise<CherryCheck
 
 /** Opens the order for the plan picked on the card; the database decides whether this member may buy it. */
 export async function beginCherryCheckout(
-    userId: string, plan: { targetCheckId: string; offerCode: CherryPlanCode; expectedAmountKrw: number },
+    userId: string, plan: { targetCheckId: string; offerCode?: CherryPlanCode; expectedAmountKrw: number },
     attribution: { variant?: string; source?: string } = {},
 ): Promise<CherryCheckout> {
+    const offerCode = plan.offerCode ?? (await resolveCherryPlanOffers(userId))?.options['1m'].code;
+    if (!offerCode) return { outcome: 'offer_unavailable' };
     return toCheckout(await cherryRpc<CheckoutRow>('cherry_begin_plan_checkout', {
         p_user: userId, p_target_check: plan.targetCheckId, p_terms_version: CHERRY_TERMS_VERSION,
-        p_offer_code: plan.offerCode, p_expected_amount: plan.expectedAmountKrw,
+        p_offer_code: offerCode, p_expected_amount: plan.expectedAmountKrw,
         p_variant: attribution.variant ?? null, p_source: attribution.source ?? null,
     }), userId);
 }

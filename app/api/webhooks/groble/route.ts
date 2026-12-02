@@ -92,6 +92,7 @@ type WebhookEventType =
     | 'payment.completed'
     | 'payment.cancel_requested'
     | 'payment.refunded'
+    | 'subscription'
     | 'other';
 
 interface WebhookLogState {
@@ -145,6 +146,7 @@ function canonicalPaymentDisposition(
 }
 
 function safeWebhookEventType(value: string): WebhookEventType {
+    if (isGrobleSubscriptionEventType(value)) return 'subscription';
     return value === 'payment.completed'
         || value === 'payment.cancel_requested'
         || value === 'payment.refunded'

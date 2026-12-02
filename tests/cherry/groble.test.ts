@@ -12,6 +12,7 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {
         upsert: db.upsert,
     }),
 } }));
+import { beginCherryCheckout } from '@/lib/services/cherry/checkout';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
 
 const at = '2026-12-01T00:00:00Z';
@@ -91,8 +92,24 @@ describe('cherry groble subscription events', () => {
         db.rpc.mockClear();
         expect(await handleCherryGrobleEvent('subscription_payment.completed', paid('RENEWAL', 2, undefined, 'someone_else'), ['basic'])).toBeNull();
         expect(await handleCherryGrobleEvent('subscription_payment.completed', paid('INITIAL', 1, `ord.${'b'.repeat(32)}`), ['basic'])).toBeNull();
-        expect(await handleCherryGrobleEvent('subscription_payment.completed', '{"broken":true}', ['basic'])).toBeNull();
         expect(db.rpc).not.toHaveBeenCalled();
+    });
+
+    it('fails so Groble retries when a recurring event cannot be read, instead of dropping a paid round', async () => {
+        await expect(handleCherryGrobleEvent('subscription_payment.completed', '{"broken":true}', ['basic'])).rejects.toThrow();
+        await expect(handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', { merchantUid: 'mu_2' }), ['basic'])).rejects.toThrow();
+        expect(db.rpc).not.toHaveBeenCalled();
+    });
+
+    it('reads a next billing date sent with a time, and an end without its own time', async () => {
+        const withTime = JSON.parse(paid('RENEWAL', 2, ref));
+        withTime.data.object.subscription.nextBillingDate = '2027-06-01T00:00:00+09:00';
+        await handleCherryGrobleEvent('subscription_payment.completed', JSON.stringify(withTime), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_payment', expect.objectContaining({ p_next_billing_on: '2027-06-01' }));
+        await handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', {
+            merchantUid: 'mu_2', sellerReference: ref, content: subscriptionContent('cherry_product'), termination: { reason: 'PERIOD_END' },
+        }), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_event', expect.objectContaining({ p_occurred_at: at }));
     });
 
     it('records failures, cancel requests and the end by their documented idempotency keys', async () => {
@@ -140,5 +157,18 @@ describe('cherry groble subscription events', () => {
         db.rpc.mockClear();
         expect(await handleCherryGrobleEvent('subscription_payment.refunded', refunded('someone_else'), ['basic'])).toBeNull();
         expect(db.rpc).not.toHaveBeenCalled();
+    });
+});
+
+describe('cherry checkout from the start page that predates the plan card', () => {
+    it('opens the one-month plan the page showed when no plan is named', async () => {
+        db.rpc.mockReset()
+            .mockResolvedValueOnce({ data: [
+                { code: 'earlybird_monthly', price_krw: 7900, billing_months: 1, audience: 'everyone' },
+                { code: 'earlybird_6m', price_krw: 39000, billing_months: 6, audience: 'everyone' },
+            ], error: null })
+            .mockResolvedValueOnce({ data: { outcome: 'sales_closed' }, error: null });
+        expect(await beginCherryCheckout('user', { targetCheckId: 'check', expectedAmountKrw: 7900 })).toEqual({ outcome: 'sales_closed' });
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_begin_plan_checkout', expect.objectContaining({ p_offer_code: 'earlybird_monthly', p_expected_amount: 7900 }));
     });
 });

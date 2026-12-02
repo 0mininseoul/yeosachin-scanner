@@ -89,10 +89,11 @@ export async function loadCherryAdminOverview() {
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
         cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
-        // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble.
+        // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble. No age limit,
+        // since a six-month plan is billed again months later; Groble's cancel or end takes a row off, oldest first.
         rows('cherry_subscriptions', table => table.select('id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at')
             .eq('status', 'ended').not('groble_cycle_months', 'is', null).is('groble_terminated_at', null).eq('cancel_at_period_end', false)
-            .gte('ended_at', new Date(Date.now() - 60 * 86_400_000).toISOString()).order('ended_at', { ascending: false }).limit(50)),
+            .order('ended_at', { ascending: true }).limit(100)),
     ]);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },

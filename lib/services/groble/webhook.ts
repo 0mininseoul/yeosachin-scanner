@@ -291,7 +291,8 @@ const subscriptionPaymentCompletedSchema = z.object({
             subscription: z.object({
                 billingReason: z.enum(['INITIAL', 'RENEWAL']),
                 currentRound: z.number().int().min(1).max(10_000),
-                nextBillingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+                // A date (YYYY-MM-DD); a date with a time is read by its date part.
+                nextBillingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}(?:$|T)/).optional(),
                 billingCycleMonths: z.number().int().min(1).max(12).optional(),
             }),
         }),
@@ -337,8 +338,8 @@ const subscriptionLifecycleSchema = z.object({
             sellerReference,
             content: subscriptionContent,
             pricing: subscriptionPricing.optional(),
-            cancelRequest: z.object({ requestedAt: isoTimestamp }).optional(),
-            termination: z.object({ terminatedAt: isoTimestamp }).optional(),
+            cancelRequest: z.object({ requestedAt: isoTimestamp.optional() }).optional(),
+            termination: z.object({ terminatedAt: isoTimestamp.optional() }).optional(),
         }),
     }),
 });
@@ -410,7 +411,7 @@ export function parseGrobleSubscriptionPaymentCompletedEvent(rawBody: string): G
         paidAt: payment.payment?.purchasedAt ?? event.occurredAt,
         billingReason: payment.subscription.billingReason,
         round: payment.subscription.currentRound,
-        nextBillingDate: payment.subscription.nextBillingDate ?? null,
+        nextBillingDate: payment.subscription.nextBillingDate?.slice(0, 10) ?? null,
         cycleMonths: payment.subscription.billingCycleMonths ?? null,
     });
 }
@@ -447,9 +448,9 @@ export function parseGrobleSubscriptionPaymentRefundedEvent(rawBody: string): Gr
 export function parseGrobleSubscriptionLifecycleEvent(rawBody: string): GrobleSubscriptionLifecycleEvent {
     const event = subscriptionLifecycleSchema.parse(JSON.parse(rawBody));
     const subscription = event.data.object;
-    const at = event.type === 'subscription.cancel_requested'
-        ? subscription.cancelRequest?.requestedAt : subscription.termination?.terminatedAt;
-    if (!at) throw new Error('Groble subscription event without its time.');
+    // The event time stands in when the request or end time itself is missing.
+    const at = (event.type === 'subscription.cancel_requested'
+        ? subscription.cancelRequest?.requestedAt : subscription.termination?.terminatedAt) ?? event.occurredAt;
     return Object.freeze({
         eventId: event.id,
         type: event.type,

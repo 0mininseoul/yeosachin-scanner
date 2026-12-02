@@ -70,8 +70,11 @@ export const privateConnectionConsentSchema = z.object({
 
 export const checkoutRequestSchema = z.object({
     targetCheckId: z.string().uuid(),
-    /** The plan picked on the card; the server checks the member may buy it. */
-    offerCode: z.enum(['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m']),
+    /**
+     * The plan picked on the card; the server checks the member may buy it. The start page from before the
+     * card sends none and means the one-month plan it showed (until the page is connected to the card).
+     */
+    offerCode: z.enum(['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m']).optional(),
     /** The price the member saw; a different one is never charged. */
     expectedAmountKrw: z.number().int().positive(),
     termsVersion: z.literal(CHERRY_TERMS_VERSION),

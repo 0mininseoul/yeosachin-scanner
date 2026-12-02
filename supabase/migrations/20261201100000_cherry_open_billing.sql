@@ -509,11 +509,13 @@ begin
             delete from public.cherry_reservation_claims where user_id = p_user and not confirmed and reservation_hash <> v_hash;
             -- Only an expired hold of another member can remain on this reservation here.
             delete from public.cherry_reservation_claims where reservation_hash = v_hash and user_id <> p_user and not confirmed;
+            -- A checkout hold another member made after the check above stays theirs: this member gets in_use.
             insert into public.cherry_reservation_claims as claim (reservation_hash, user_id, confirmed, locked_until)
             values (v_hash, p_user, false, coalesce((select pg_catalog.max(offer.ends_at) from public.cherry_offers as offer
                 where offer.audience = 'reservation' and offer.active), v_now + interval '1 year'))
-            on conflict (reservation_hash) do update set locked_until = greatest(claim.locked_until, excluded.locked_until);
-            v_outcome := 'claimed';
+            on conflict (reservation_hash) do update set locked_until = greatest(claim.locked_until, excluded.locked_until)
+                where claim.user_id = excluded.user_id;
+            v_outcome := case when found then 'claimed' else 'in_use' end;
         end if;
     end if;
     insert into public.cherry_reservation_claim_attempts (user_id, ip_hash, outcome) values (p_user, p_ip_hash, v_outcome);

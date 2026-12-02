@@ -79,11 +79,12 @@ export async function handleCherryGrobleEvent(
     return null;
 }
 
-function parsed<T>(parse: (rawBody: string) => T, rawBody: string): T | null {
+/** Only Cherry sells recurring plans, so an unreadable recurring event must be retried, never dropped. */
+function parsed<T>(parse: (rawBody: string) => T, rawBody: string): T {
     try {
         return parse(rawBody);
     } catch {
-        return null;
+        throw new Error('CHERRY_GROBLE_SUBSCRIPTION_PAYLOAD_INVALID');
     }
 }
 
@@ -104,7 +105,7 @@ async function handleSubscriptionEvent(
 
     if (type === 'subscription_payment.completed') {
         const payment = parsed(parseGrobleSubscriptionPaymentCompletedEvent, rawBody);
-        if (!payment || !await isCherry(payment.productId, payment.paymentId, payment.sellerReference)) return null;
+        if (!await isCherry(payment.productId, payment.paymentId, payment.sellerReference)) return null;
         return disposition('cherry_record_subscription_payment', {
             p_event_id: payment.eventId, p_order_ref: orderRefOf(payment.sellerReference), p_provider_payment_id: payment.paymentId,
             p_product_id: payment.productId, p_amount_krw: payment.amountKrw, p_paid_at: payment.paidAt,
@@ -114,7 +115,7 @@ async function handleSubscriptionEvent(
     }
     if (type === 'subscription_payment.refunded') {
         const refund = parsed(parseGrobleSubscriptionPaymentRefundedEvent, rawBody);
-        if (!refund || !await isCherry(refund.productId, refund.paymentId, null)) return null;
+        if (!await isCherry(refund.productId, refund.paymentId, null)) return null;
         return disposition('cherry_record_subscription_refund', {
             p_event_id: `gsub-refund:${refund.paymentId}:${refund.refundedAt}`, p_provider_payment_id: refund.paymentId,
             p_amount_krw: refund.refundAmountKrw, p_partial: refund.partialRefund,
@@ -122,7 +123,7 @@ async function handleSubscriptionEvent(
     }
     if (type === 'subscription_payment.failed') {
         const failure = parsed(parseGrobleSubscriptionPaymentFailedEvent, rawBody);
-        if (!failure || !await isCherry(failure.productId, failure.attemptId, failure.sellerReference)) return null;
+        if (!await isCherry(failure.productId, failure.attemptId, failure.sellerReference)) return null;
         return disposition('cherry_record_subscription_event', {
             p_event_id: `gsub-failed:${failure.attemptId}:${failure.attemptNumber}`, p_event_type: type,
             p_order_ref: orderRefOf(failure.sellerReference), p_provider_payment_id: failure.attemptId,
@@ -130,7 +131,7 @@ async function handleSubscriptionEvent(
         });
     }
     const change = parsed(parseGrobleSubscriptionLifecycleEvent, rawBody);
-    if (!change || !await isCherry(change.productId, change.paymentId, change.sellerReference)) return null;
+    if (!await isCherry(change.productId, change.paymentId, change.sellerReference)) return null;
     const reference = orderRefOf(change.sellerReference);
     return disposition('cherry_record_subscription_event', {
         p_event_id: change.type === 'subscription.cancel_requested'
