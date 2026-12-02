@@ -65,6 +65,7 @@ const overviewBucketSchema = z.object({
     aiCostUsd: usd,
     unsettledCalls: count,
     visitors: count.nullable(),
+    preflightRequests: count.nullable().default(null),
 });
 
 export const overviewSchema = z.object({

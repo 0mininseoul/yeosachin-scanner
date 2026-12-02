@@ -50,7 +50,17 @@ export const overviewRpcSchema = z.object({
 
 export type OverviewRpcPayload = z.infer<typeof overviewRpcSchema>;
 
-export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & { visitors: number | null };
+const preflightTrendSchema = z.object({
+    daily: z.record(day, z.number().int().nonnegative()),
+    weekly: z.record(day, z.number().int().nonnegative()),
+});
+
+type PreflightTrend = z.infer<typeof preflightTrendSchema>;
+
+export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & {
+    visitors: number | null;
+    preflightRequests: number | null;
+};
 
 export type ConsoleOverview = Readonly<{
     generatedAt: string;
@@ -64,23 +74,29 @@ export type ConsoleOverview = Readonly<{
     visitorSource: 'amplitude' | 'unavailable';
 }>;
 
-function attachVisitors(
+function attachTrendMetrics(
     buckets: OverviewRpcPayload['daily'],
     visitors: AmplitudeVisitorMetrics['daily'],
+    preflight: PreflightTrend['daily'] | undefined,
 ): ConsoleOverviewBucket[] {
     const byDay = new Map(visitors?.map(point => [point.start, point.visitors]));
-    return buckets.map(bucket => ({ ...bucket, visitors: byDay.get(bucket.start) ?? null }));
+    return buckets.map(bucket => ({
+        ...bucket,
+        visitors: byDay.get(bucket.start) ?? null,
+        preflightRequests: preflight ? (preflight[bucket.start] ?? 0) : null,
+    }));
 }
 
 /** Pure assembly so the arithmetic is testable without network or DB. */
 export function assembleConsoleOverview(input: {
     rpc: OverviewRpcPayload;
     visitors: AmplitudeVisitorMetrics;
+    preflight?: PreflightTrend;
     now: Date;
     conversionSince: Date;
 }): ConsoleOverview {
-    const daily = attachVisitors(input.rpc.daily, input.visitors.daily);
-    const weekly = attachVisitors(input.rpc.weekly, input.visitors.weekly);
+    const daily = attachTrendMetrics(input.rpc.daily, input.visitors.daily, input.preflight?.daily);
+    const weekly = attachTrendMetrics(input.rpc.weekly, input.visitors.weekly, input.preflight?.weekly);
     const visitors = input.visitors.visitorsSinceConversion;
     const payers = input.rpc.payersSinceConversion;
     return {
@@ -100,6 +116,13 @@ export function assembleConsoleOverview(input: {
     };
 }
 
+async function loadPreflightTrend(client: RpcClient, now: string): Promise<PreflightTrend | undefined> {
+    const { data, error } = await client.rpc('load_admin_preflight_trend', { p_now: now });
+    if (error) return undefined;
+    const parsed = preflightTrendSchema.safeParse(data);
+    return parsed.success ? parsed.data : undefined;
+}
+
 export async function loadConsoleOverview(input: {
     client: RpcClient;
     product?: OverviewProduct;
@@ -108,15 +131,18 @@ export async function loadConsoleOverview(input: {
 }): Promise<ConsoleOverview> {
     const now = input.now ?? new Date();
     const since = conversionSince(input.env);
-    const [rpcResult, visitors] = await Promise.all([
-        input.client.rpc(input.product === 'cherry' ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
-            p_now: now.toISOString(),
+    const nowIso = now.toISOString();
+    const cherry = input.product === 'cherry';
+    const [rpcResult, visitors, preflight] = await Promise.all([
+        input.client.rpc(cherry ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
+            p_now: nowIso,
             p_conversion_since: since.toISOString(),
         }),
         loadAmplitudeVisitorMetrics({ product: input.product, now, conversionSince: since, env: input.env })
             .catch(() => EMPTY_VISITOR_METRICS),
+        cherry ? undefined : loadPreflightTrend(input.client, nowIso).catch(() => undefined),
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
-    return assembleConsoleOverview({ rpc, visitors, now, conversionSince: since });
+    return assembleConsoleOverview({ rpc, visitors, preflight, now, conversionSince: since });
 }

@@ -109,18 +109,39 @@ describe('operator console routes', () => {
             start, payers: 1, basicPayers: 0, standardPayers: 1, knownCostUsd: 1, conservativeCostUsd: 1.2,
             preflightCostUsd: 0.2, analysisCostUsd: 0.6, aiCostUsd: 0.2, unsettledCalls: 1,
         });
-        mocks.rpc.mockResolvedValue({ data: {
+        const overview = {
             signups: { total: 10, today: 1, last7Days: 4 },
             payersSinceConversion: 2,
             daily: Array.from({ length: 14 }, (_, i) => bucket(`2026-11-${String(6 + i).padStart(2, '0')}`)),
-            weekly: Array.from({ length: 8 }, (_, i) => bucket(`2026-10-${String(1 + i).padStart(2, '0')}`)),
-        }, error: null });
+            weekly: Array.from({ length: 8 }, (_, i) => bucket(new Date(Date.UTC(2026, 8, 28 + 7 * i)).toISOString().slice(0, 10))),
+        };
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_admin_preflight_trend') return {
+                data: { daily: { '2026-11-19': 5 }, weekly: { '2026-11-16': 24 } }, error: null,
+            };
+            return { data: overview, error: null };
+        });
         const response = await getOverview(new Request('https://example.test/api/admin/overview'));
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body.visitorSource).toBe('unavailable');
         expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
-        expect(body.today.start).toBe('2026-11-19');
+        expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5 });
+        expect(body.daily[0].preflightRequests).toBe(0);
+        expect(body.weekly.at(-1).preflightRequests).toBe(24);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
+
+        mocks.rpc.mockClear();
+        const cherry = await getOverview(new Request('https://example.test/api/admin/overview?product=cherry'));
+        expect((await cherry.json()).today.preflightRequests).toBeNull();
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_preflight_trend', expect.anything());
+
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_preflight_trend'
+            ? { data: null, error: { code: 'PGRST202' } }
+            : { data: overview, error: null });
+        const missingTrend = await getOverview(new Request('https://example.test/api/admin/overview'));
+        expect(missingTrend.status).toBe(200);
+        expect((await missingTrend.json()).today.preflightRequests).toBeNull();
     });
 
     it('fails closed when the overview RPC errors', async () => {
