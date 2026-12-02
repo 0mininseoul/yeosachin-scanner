@@ -189,6 +189,7 @@ td.ac-empty { text-align: center; }
 .ac-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .ac-table th { padding: 10px 14px; border-bottom: 1px solid var(--ac-line); background: #fafbfc; color: var(--ac-muted); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
 .ac-table td { padding: 11px 14px; border-bottom: 1px solid var(--ac-line-soft); vertical-align: middle; white-space: nowrap; }
+.ac-table .ac-feedback-body { min-width: 210px; width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ac-table tbody tr:last-child td { border-bottom: 0; }
 .ac-table tbody tr:hover td { background: #f8fafd; }
 .ac-table tr.is-flag td:first-child { box-shadow: inset 3px 0 0 #d98b0b; }

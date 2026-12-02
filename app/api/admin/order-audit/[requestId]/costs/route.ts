@@ -10,8 +10,7 @@ const snapshotSchema = z.object({
     total_conservative_cost_usd: amount,
     directly_attributable_cost_complete: z.boolean(),
     usage_unknown: z.boolean(),
-    preflight_apify_actual_charge_usd: amount,
-    apify_actual_charge_usd: amount,
+    provider_actual_total_usd: amount,
     preflight_coverage_unknown: z.boolean(),
     preflight_attribution_gap_count: count,
     preflight_usage_unknown_count: count,
@@ -58,7 +57,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ req
                 ...providerCost(row.total_known_cost_usd, row.usage_unknown || !row.directly_attributable_cost_complete),
                 conservativeUsd: row.total_conservative_cost_usd,
             },
-            apify: providerCost(row.preflight_apify_actual_charge_usd + row.apify_actual_charge_usd, apifyPartial),
+            // Both logical providers in the paid run ledgers, Apify and CoderX, bill through Apify.
+            apify: providerCost(row.provider_actual_total_usd, apifyPartial),
             vertex: providerCost(row.metered_estimated_cost_usd, vertexPartial),
         };
         return privateJson(costs);

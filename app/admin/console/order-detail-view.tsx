@@ -301,7 +301,7 @@ function OrderCostCards({ requestId, fallback, showConservative = false }: {
 }
 
 /** Paid order without a permanent audit bundle: show the order facts honestly. */
-function OrderOnlyView({ order, note }: { order: AdminOrderRow; note: string }) {
+function OrderOnlyView({ order, note, costRefreshKey }: { order: AdminOrderRow; note: string; costRefreshKey: string | null }) {
     const status = adminOrderStatus(order);
     const cost = orderCost(order);
     return <div className="ac-stack">
@@ -314,7 +314,7 @@ function OrderOnlyView({ order, note }: { order: AdminOrderRow; note: string }) 
         <CustomerFacts customer={orderCustomerOf(order)} planId={order.planId} />
         <div className="ac-kpis">
             <Card className="ac-kpi"><div className="ac-kpi-l">분석 대상</div><div className="ac-kpi-v ac-kpi-v--text">@{order.targetInstagramId}</div><div className="ac-meta">{order.excludedInstagramId ? `제외 @${order.excludedInstagramId}` : '제외 계정 없음'}</div></Card>
-            <OrderCostCards key={order.requestId} requestId={order.requestId} fallback={{
+            <OrderCostCards key={`${order.requestId}:${costRefreshKey}`} requestId={order.requestId} fallback={{
                 ...cost, label: order.bundle ? '감사 번들 기준' : order.costSnapshot ? '주문 목록 집계 기준' : '원가 기록 없음',
             }} />
             <Card className="ac-kpi"><div className="ac-kpi-l">요청 ID</div><div className="ac-kpi-v ac-kpi-v--text ac-tabular">{shortId(order.requestId)}</div><div className="ac-meta">주문 {shortId(order.orderId)}</div></Card>
@@ -324,10 +324,11 @@ function OrderOnlyView({ order, note }: { order: AdminOrderRow; note: string }) 
     </div>;
 }
 
-export function OrderDetailView({ requestId, order, onSummary }: {
+export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }: {
     requestId: string | null;
     order: AdminOrderRow | null;
     onSummary: (summary: OrderAuditSummary | null) => void;
+    costRefreshKey: string | null;
 }) {
     const [summary, setSummary] = useState<OrderAuditSummary | null>(null);
     const [customer, setCustomer] = useState<OrderCustomer | undefined>(order ? orderCustomerOf(order) : undefined);
@@ -365,7 +366,7 @@ export function OrderDetailView({ requestId, order, onSummary }: {
     const divergence = useMemo(() => deriveFirstDivergence(specs.map(spec => ({ key: spec.key, declared: spec.declared, collected: spec.collected }))), [specs]);
 
     if (order && (order.bundle === null || !requestId)) {
-        return <OrderOnlyView order={order} note={order.orderStatus === 'completed'
+        return <OrderOnlyView order={order} costRefreshKey={costRefreshKey} note={order.orderStatus === 'completed'
             ? '이 주문은 영구 감사 번들이 없어 증거 단계별 목록을 볼 수 없습니다. (감사 번들은 2026-09-04 이후 조립된 주문부터 있습니다.)'
             : '분석이 끝나지 않았거나 환불된 주문이라 감사 번들이 없습니다.'} />;
     }
@@ -398,7 +399,7 @@ export function OrderDetailView({ requestId, order, onSummary }: {
         <CustomerFacts customer={customer} planId={summary.planId} />
 
         <div className="ac-kpis">
-            <OrderCostCards key={summary.requestId} requestId={summary.requestId} showConservative fallback={{
+            <OrderCostCards key={`${summary.requestId}:${costRefreshKey}`} requestId={summary.requestId} showConservative fallback={{
                 known: knownCostLabel(summary.cost.knownUsd, summary.cost.status),
                 conservative: formatUsd(summary.cost.conservativeUsd),
                 label: '감사 번들 기준',
