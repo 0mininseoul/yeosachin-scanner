@@ -3576,13 +3576,13 @@ function containsForbiddenPublicIdentifier(
     allowedSubjects?: { target: string; candidate: string },
 ): boolean {
     let normalized = value.normalize('NFKC').toLowerCase();
+    if (PUBLIC_IDENTIFIER_PATTERN.test(normalized)) return true;
     if (allowedSubjects) {
         normalized = normalized
             .replaceAll(allowedSubjects.target.normalize('NFKC').toLowerCase(), ' ')
             .replaceAll(allowedSubjects.candidate.normalize('NFKC').toLowerCase(), ' ');
     }
-    return PUBLIC_IDENTIFIER_PATTERN.test(normalized)
-        || normalized.includes(identifiers.targetUsername)
+    return normalized.includes(identifiers.targetUsername)
         || normalized.includes(identifiers.candidateUsername);
 }
 
@@ -4247,10 +4247,11 @@ function repairInteractionSummary(input: ParsedHighRiskNarrativeInput, sanitized
         ? '게시물을 올리는 쪽이 바뀌어도 반응이 오간다는 점이 눈에 띄어요.'
         : actions.length ? '게시물에 직접 반응을 남긴 쪽이 누구인지 눈에 띄어요.'
         : '이 연결은 양쪽 계정의 팔로우 목록에 나란히 남아 있어요.');
-    const refs = actions.map(([, obs]) => obs.evidenceRefIds[0]);
+    const firstRefs = reference(forward ? candidate : target).map(([, obs]) => obs.evidenceRefIds[0]);
+    const secondRefs = forward && reverse ? reference(target).map(([, obs]) => obs.evidenceRefIds[0]) : [];
     return { lines: [
-        { text: first, evidenceRefs: refs.length ? refs : [coverage] },
-        { text: second + ' ' + last, evidenceRefs: [...new Set([...refs, ...(closing?.refs ?? []), coverage])].slice(0, MAX_NARRATIVE_EVIDENCE_REFS) },
+        { text: first, evidenceRefs: firstRefs.length ? firstRefs : [coverage] },
+        { text: second + ' ' + last, evidenceRefs: [...new Set([...secondRefs, ...(closing?.refs ?? []), coverage])] },
     ] };
 }
 

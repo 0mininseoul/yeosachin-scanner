@@ -2508,6 +2508,17 @@ describe('V2 staged AI services', () => {
         'uses a malformed interaction response only for billed repair telemetry after a complete %s finish',
         async finishReason => {
             const input = narrativeInput();
+            input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+            input.interactions.targetToCandidateTag = observed('tag:target-to-candidate');
+            input.interactions.candidateToTargetMention = observed('mention:candidate-to-target');
+            input.interactions.targetToCandidateMention = observed('mention:target-to-candidate');
+            input.interactions.comments.push(
+                { evidenceRefId: 'comment:2', targetPostEvidenceRefId: 'target-post:1', text: '언제 도착해요?' },
+                { evidenceRefId: 'comment:3', targetPostEvidenceRefId: 'target-post:1', text: '드디어 봤어요!' },
+            );
+            input.interactions.candidateToTargetComment = {
+                status: 'observed', evidenceRefIds: ['comment:1', 'comment:2', 'comment:3'],
+            };
             const policy = AI_STAGE_POLICY_V211_VERSION;
             const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
             const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
@@ -2525,6 +2536,7 @@ describe('V2 staged AI services', () => {
                 const envelope = { lines: result.lines.map((text, i) => ({ text, evidenceRefs: result.evidenceRefs[i] })) };
                 expect(result.lines.join(' ')).toContain('좋아요');
                 expect(result.lines.join(' ')).toContain('댓글');
+                expect(result.evidenceRefs[1]).toEqual(expect.arrayContaining(['comment:2', 'comment:3']));
                 expect(hooks.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(telemetry, undefined, envelope);
             } else {
                 await expect(run).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
@@ -3253,6 +3265,30 @@ describe('V2 staged AI services', () => {
         expect(prompt).toContain('tag:candidate-to-target');
         expect(prompt).toContain('JSON 반환 직전에 lines의 모든 text를 다시 검사하고');
         expect(prompt).toContain('실제로 수집된 좋아요·댓글·태그·멘션 방향');
+    });
+
+    it('allows a canonical bare subject but rejects an explicitly exposed handle in strict copy', async () => {
+        const input = narrativeInput();
+        input.publicSubjects.candidateFullName = null;
+        input.forbiddenIdentifiers.candidateUsername = 'candidate_reliable';
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        input.interactions.candidateToTargetComment = notObserved();
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+        mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, { schema }) => {
+            const response = { lines: [
+                { text: 'candidate_reliable의 여행과 일상 기록은 차분하게 이어지는 피드입니다.', evidenceRefs: ['profile:bio'] },
+                { text: 'candidate_reliable가 김준호님을 태그한 흔적은 확인되지만, 수집 표본 밖 누락 가능성은 남습니다.',
+                    evidenceRefs: ['tag:candidate-to-target', 'coverage:target-interactions'] },
+            ] };
+            const withHandle = { lines: [{ ...response.lines[0], text: '@' + response.lines[0].text }, response.lines[1]] };
+            expect(schema.safeParse(withHandle).success).toBe(false);
+            return schema.parse(response);
+        });
+        await expect(highRiskNarrative(input, audit('highRiskNarrative', input, AI_STAGE_POLICY_V211_VERSION), {
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+        })).resolves.toMatchObject({ source: 'gemini' });
     });
 
     it('repairs only a custom-invalid v2.11 narrative field deterministically and revalidates both lines', async () => {
