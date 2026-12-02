@@ -663,7 +663,21 @@ function mapOrdinaryPreflightProfile(
             }
         }
     }
-    return mapProfile(item, mode);
+    try {
+        return mapProfile(item, mode);
+    } catch (error) {
+        if (
+            mode !== 'preview'
+            || !(error instanceof Error)
+            || !error.message.startsWith('SCRAPING_SCHEMA_ERROR: Apify latestPosts ')
+        ) {
+            throw error;
+        }
+        // An invalid post sample cannot invalidate an otherwise complete profile summary.
+        const { username, fullName, bio, profilePicUrl, followersCount, followingCount, isPrivate } =
+            mapProfile(item, 'summary');
+        return { username, fullName, bio, profilePicUrl, followersCount, followingCount, isPrivate };
+    }
 }
 
 export interface ParsedApifyProfileDataset {

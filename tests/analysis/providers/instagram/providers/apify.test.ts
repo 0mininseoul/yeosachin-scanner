@@ -2754,6 +2754,39 @@ describe('apifyProvider', () => {
         }
     });
 
+    it('uses a verified summary when an ordinary preview carousel has no children', async () => {
+        const row = {
+            ...profileItem('target'),
+            postsCount: 1,
+            latestPosts: [{
+                id: '123456789',
+                shortCode: 'example',
+                type: 'Sidecar',
+                displayUrl: 'https://example.test/cover.jpg',
+                timestamp: '2026-12-01T12:00:00Z',
+            }],
+        };
+        const { client, call } = mockClient([row]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true,
+        } as const;
+
+        const summary = await provider.getOrdinaryPreflightProfile('target', context);
+        expect(summary).toMatchObject({
+            username: 'target', followersCount: row.followersCount,
+            followingCount: row.followsCount, isPrivate: row.private,
+        });
+        expect(summary).not.toHaveProperty('latestPosts');
+        expect(summary).not.toHaveProperty('postsCount');
+        await expect(provider.getProfile!('target', context)).rejects.toThrow('childPosts');
+        await expect(provider.getOrdinaryPreflightProfile('another-target', context))
+            .rejects.toThrow('username이 요청과 다릅니다');
+        expect(call).not.toHaveBeenCalled();
+    });
+
     it.each(['getProfile', 'getProfileSummary'] as const)(
         'treats an attributed no_items receipt in %s as incomplete without starting another run',
         async method => {
