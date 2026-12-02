@@ -29,6 +29,10 @@ BEGIN
     ) THEN
         RAISE EXCEPTION USING MESSAGE = 'PRECHECKOUT_BLITE_DISPATCH_ROLE_MISMATCH', ERRCODE = 'P0001';
     END IF;
+    -- Account deletion locks the preflight before clearing dispatch. While holding
+    -- dispatch, retry any conflicting parent lock instead of waiting on deletion.
+    PERFORM 1 FROM public.analysis_preflights AS preflight
+    WHERE preflight.id = p_preflight_id FOR UPDATE NOWAIT;
     v_result := public.claim_precheckout_blite_v2(p_preflight_id);
     IF v_result->>'disposition' = 'claimed' THEN
         UPDATE public.precheckout_blite_cache AS cache
@@ -36,5 +40,9 @@ BEGIN
         WHERE cache.preflight_id = p_preflight_id;
     END IF;
     RETURN v_result;
+EXCEPTION
+    WHEN lock_not_available THEN
+        -- This subtransaction rolls back the early acknowledgement before retry.
+        RETURN pg_catalog.jsonb_build_object('disposition', 'pending');
 END;
 $$;
