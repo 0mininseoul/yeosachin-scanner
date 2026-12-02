@@ -2668,6 +2668,43 @@ describe('apifyProvider', () => {
         expect(waitForFinish).toHaveBeenCalledWith({ waitSecs: 75 });
     });
 
+    it('uses an attributed ID and real counts for ordinary eligibility when the post total is absent', async () => {
+        const item = {
+            ...profileItem('target'), id: '123456789', postsCount: undefined,
+            inputUrl: 'https://www.instagram.com/target/',
+        };
+        const { client, call } = mockClient([item]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+        } as const;
+
+        const summary = await provider.getOrdinaryPreflightProfile('target', context);
+        expect(summary).toMatchObject({
+            username: 'target', followersCount: item.followersCount,
+            followingCount: item.followsCount, isPrivate: item.private,
+        });
+        expect(summary).not.toHaveProperty('postsCount');
+        expect(summary).not.toHaveProperty('latestPosts');
+        await expect(provider.getOrdinaryPreflightProfile('target', { ...context, preflightPreview: true }))
+            .resolves.toEqual(summary);
+        await expect(provider.getProfile!('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+        await expect(provider.getProfileSummary!('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+        expect(call).not.toHaveBeenCalled();
+
+        for (const invalid of [
+            { id: undefined }, { id: 'invalid' }, { username: 'different' },
+            { inputUrl: 'https://www.instagram.com/different/' },
+            { private: undefined }, { followsCount: -1 }, { postsCount: null }, { error: 'no_items' },
+        ]) {
+            const other = mockClient([{ ...item, ...invalid }]);
+            await expect(makeApifyProvider({ client: other.client, env: {} })
+                .getOrdinaryPreflightProfile('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+            expect(other.call).not.toHaveBeenCalled();
+        }
+    });
+
     it.each(['getProfile', 'getProfileSummary'] as const)(
         'treats an attributed no_items receipt in %s as incomplete without starting another run',
         async method => {

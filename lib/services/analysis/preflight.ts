@@ -44,7 +44,13 @@ import {
     assertAnalysisTestEntitlementConfiguration,
 } from './test-entitlement';
 import { getSelfHostedProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
-import { APIFY_PROFILE_NO_ITEMS_ERROR, getApifyProfile, getApifyProfileSummary } from '@/lib/services/instagram/providers/apify';
+import {
+    APIFY_PROFILE_NO_ITEMS_ERROR,
+    getApifyOrdinaryPreflightProfile,
+    getApifyProfile,
+    getApifyProfileSummary,
+    type OrdinaryPreflightProfile,
+} from '@/lib/services/instagram/providers/apify';
 import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
 import {
@@ -1690,7 +1696,7 @@ function safeProfileImageUrl(value: string | undefined): string | null {
     }
 }
 
-function assertProfileCounts(profile: InstagramProfile): void {
+function assertProfileCounts(profile: Pick<InstagramProfile, 'followersCount' | 'followingCount'>): void {
     for (const [field, value] of [
         ['followersCount', profile.followersCount],
         ['followingCount', profile.followingCount],
@@ -1702,7 +1708,8 @@ function assertProfileCounts(profile: InstagramProfile): void {
 }
 
 export function buildReadyPreflightSnapshot(
-    profile: InstagramProfile,
+    profile: Partial<InstagramProfile> & Pick<InstagramProfile,
+        'username' | 'followersCount' | 'followingCount' | 'isPrivate'>,
     accessMode: PlanAccessMode,
     catalogSnapshot: PreflightCatalogSnapshot = currentPreflightCatalogSnapshot()
 ): ReadyPreflightSnapshot | PreflightBusinessBlockedCode {
@@ -1945,7 +1952,7 @@ function canFailOpenExpiredBliteFence(
     return Number.isFinite(leaseExpiresAtMs) && leaseExpiresAtMs > Date.now();
 }
 
-function assertMatchingProfile(profile: InstagramProfile, username: string): void {
+function assertMatchingProfile(profile: Pick<InstagramProfile, 'username'>, username: string): void {
     if (profile.username.toLowerCase() !== username) {
         throw new Error('SCRAPING_SCHEMA_ERROR: provider summary username mismatch.');
     }
@@ -2090,9 +2097,9 @@ export async function processPreflight(
             username: string,
             context: ProviderCallContext
         ) => Promise<InstagramProfile | null>;
-        getFallbackProfile?: typeof getApifyProfileSummary;
+        getFallbackProfile?: typeof getApifyOrdinaryPreflightProfile;
         /** Full profile collection for the B-lite single-collection cohort path. */
-        getFullProfile?: typeof getApifyProfile;
+        getFullProfile?: typeof getApifyOrdinaryPreflightProfile;
         providerRunStore?: PreflightProviderRunStore;
         providerAdmissionStore?: import('./provider-admission-store').AnalysisProviderAdmissionStore;
         anonymousProfileCache?: AnonymousProfileCache;
@@ -2292,6 +2299,11 @@ export async function processPreflight(
         await beginDevStandardArchivePreflight();
         const archive = currentDevStandardArchive();
         const isBetatest = claim.analysisEntryChannel === 'betatest';
+        const ordinary = !isBetatest && claim.accessMode === 'production' && !archive;
+        const readFullProfile = dependencies.getFullProfile
+            ?? (ordinary ? getApifyOrdinaryPreflightProfile : getApifyProfile);
+        const readSummary = dependencies.getFallbackProfile
+            ?? (ordinary ? getApifyOrdinaryPreflightProfile : getApifyProfileSummary);
         const isAnonymousPreflight = claim.userId === null;
         if (profileProvider !== undefined && !useFreeApifyPool) {
             throw new Error('SCRAPING_CONFIG_ERROR: PREFLIGHT_PROFILE_PROVIDER must be apify_pool.');
@@ -2368,7 +2380,7 @@ export async function processPreflight(
             && !isBetatest
             && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
 
-        let profile: InstagramProfile | null;
+        let profile: OrdinaryPreflightProfile | null;
         let bliteProviderRun: StoredPreflightProviderRun | null = null;
         if (bliteClock !== null) {
             if (
@@ -2405,7 +2417,7 @@ export async function processPreflight(
                     : {}),
             });
             try {
-                profile = await (dependencies.getFullProfile ?? getApifyProfile)(
+                profile = await readFullProfile(
                     claim.targetInstagramId,
                     {
                         ...fallbackCallContext(bound.checkpoint, workerStartedAt,
@@ -2440,7 +2452,7 @@ export async function processPreflight(
             // A public profile with posts but no returned samples also uses the ordinary flow.
             if (archive?.mode !== 'capture' && (
                 Date.now() >= bliteProviderDeadlineAtMs!
-                || (profile && profile.postsCount > 0 && profile.latestPosts?.length === 0)
+                || (profile && 'postsCount' in profile && profile.postsCount > 0 && profile.latestPosts?.length === 0)
             )) {
                 bliteClock = null;
             }
@@ -2511,7 +2523,7 @@ export async function processPreflight(
                         ),
                         freePool: true,
                     });
-                    profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                    profile = await readSummary(
                         claim.targetInstagramId,
                         fallbackCallContext(bound.checkpoint, workerStartedAt)
                     );
@@ -2526,12 +2538,12 @@ export async function processPreflight(
                         identity,
                         freePool: true,
                     });
-                    profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                    profile = await readSummary(
                         claim.targetInstagramId,
                         fallbackCallContext(bound.checkpoint, workerStartedAt)
                     );
                 }
-                if (profile && !profileWasCached) {
+                if (profile && 'postsCount' in profile && !profileWasCached) {
                     await cache.store(inputHash, profile);
                 }
             } finally {
@@ -2581,7 +2593,7 @@ export async function processPreflight(
                     }
                     : {}),
             });
-            profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+            profile = await readSummary(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
@@ -2599,7 +2611,7 @@ export async function processPreflight(
                     }
                     : {}),
             });
-            profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+            profile = await readSummary(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
@@ -2647,7 +2659,7 @@ export async function processPreflight(
                     identity,
                     freePool: !betaHold,
                 });
-                profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                profile = await readSummary(
                     claim.targetInstagramId,
                     fallbackCallContext(bound.checkpoint, workerStartedAt)
                 );
@@ -2703,7 +2715,7 @@ export async function processPreflight(
                 projectDevStandardArchivePreflightTarget(snapshot.target),
             );
         }
-        if (bliteClock !== null) {
+        if (bliteClock !== null && 'postsCount' in profile) {
             if (!bliteProviderRun?.runId) {
                 throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: provider lineage is missing.');
             }
