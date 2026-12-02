@@ -1110,7 +1110,10 @@ export async function analyzeWithGemini<T>(
         ? stagePolicy.profileImageLimit + stagePolicy.feedImageLimit
         : imagePolicy.maxImages;
     const selectedImages = images?.slice(0, maxImages ?? policyMaxImages) ?? [];
-    const responseJsonSchema = zodToGeminiResponseJsonSchema(schema);
+    // B-lite uses Vertex JSON mode. The local parser below still validates the full contract.
+    const responseJsonSchema = !stage && analysisType === 'precheckout_blite'
+        ? undefined
+        : zodToGeminiResponseJsonSchema(schema);
     const analysisStartedAt = performance.now();
 
     console.log('Gemini analysis started:', {
@@ -1190,7 +1193,7 @@ export async function analyzeWithGemini<T>(
 
                 const config: GenerateContentConfig = {
                     responseMimeType: 'application/json',
-                    responseJsonSchema,
+                    ...(responseJsonSchema ? { responseJsonSchema } : {}),
                     httpOptions: {
                         timeout: AI_GEMINI_SDK_TIMEOUT_MS,
                         ...(devLiveBudget ? { retryOptions: { attempts: 1 } } : {}),
