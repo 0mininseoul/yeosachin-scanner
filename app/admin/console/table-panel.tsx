@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import { ErrorNotice } from './console-ui';
 
 export type ActiveFilter = { key: string; label: string; onClear: () => void };
@@ -89,7 +89,7 @@ function noopSubscribe() { return () => {}; }
  * next page when the operator scrolls near the bottom. Browsers without
  * IntersectionObserver get a plain "더 불러오기" button instead.
  */
-export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNext, onLoadMore, children }: {
+export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNext, onLoadMore, children, hidden, scrollRef: externalScrollRef }: {
     tools: ReactNode;
     error: string | null;
     onRetry?: () => void;
@@ -98,8 +98,11 @@ export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNex
     hasNext: boolean;
     onLoadMore: () => void;
     children: ReactNode;
+    hidden?: boolean;
+    scrollRef?: RefObject<HTMLDivElement | null>;
 }) {
-    const scrollRef = useRef<HTMLDivElement>(null);
+    const internalScrollRef = useRef<HTMLDivElement>(null);
+    const scrollRef = externalScrollRef ?? internalScrollRef;
     const sentinelRef = useRef<HTMLDivElement>(null);
     const loadMoreRef = useRef(onLoadMore);
     const observerSupported = useSyncExternalStore(
@@ -111,7 +114,7 @@ export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNex
     useEffect(() => { loadMoreRef.current = onLoadMore; }, [onLoadMore]);
 
     useEffect(() => {
-        if (!observerSupported || !hasNext || loading || error) return;
+        if (hidden || !observerSupported || !hasNext || loading || error) return;
         const root = scrollRef.current;
         const sentinel = sentinelRef.current;
         if (!root || !sentinel) return;
@@ -120,9 +123,9 @@ export function TablePanel({ tools, error, onRetry, loading, loadedLabel, hasNex
         }, { root, rootMargin: '0px 0px 320px 0px' });
         observer.observe(sentinel);
         return () => observer.disconnect();
-    }, [error, hasNext, loading, observerSupported]);
+    }, [error, hasNext, hidden, loading, observerSupported, scrollRef]);
 
-    return <section className="ac-card ac-tpanel">
+    return <section className="ac-card ac-tpanel" hidden={hidden}>
         {tools}
         <ErrorNotice message={error} onRetry={onRetry} />
         <div className="ac-tscroll" ref={scrollRef} tabIndex={0} aria-label="테이블 스크롤 영역">
