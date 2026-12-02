@@ -72,7 +72,7 @@ it.each([
     }
 });
 
-it('returns from a second-page order to the same filtered table and scroll position', async () => {
+it.each(['console', 'browser'] as const)('returns via %s navigation to the same filtered second-page order and scroll position', async navigation => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('scrollY', 120);
     const scrollTo = vi.fn();
@@ -137,7 +137,20 @@ it('returns from a second-page order to the same filtered table and scroll posit
         table().scrollLeft = 0;
         fetch.mockClear();
 
-        await act(async () => button('← 주문 감사').click());
+        async function traverseHistory(navigate: () => void) {
+            await act(async () => {
+                const popped = new Promise<void>(resolve => {
+                    window.addEventListener('popstate', () => resolve(), { once: true });
+                });
+                navigate();
+                await popped;
+            });
+        }
+
+        await traverseHistory(() => {
+            if (navigation === 'browser') window.history.back();
+            else button('← 주문 감사').click();
+        });
         expect(panel().hidden).toBe(false);
         expect(status().value).toBe('paid');
         expect(start().value).toBe('2026-12-02');
@@ -147,6 +160,24 @@ it('returns from a second-page order to the same filtered table and scroll posit
         expect(table().scrollLeft).toBe(42);
         expect(scrollTo).toHaveBeenLastCalledWith({ top: 120 });
         expect(fetch).not.toHaveBeenCalled();
+
+        if (navigation === 'browser') {
+            table().scrollTop = 940;
+            await traverseHistory(() => window.history.forward());
+            expect(panel().hidden).toBe(true);
+            expect(container.querySelector('h1')?.textContent).toBe('@second.example');
+            table().scrollTop = 0;
+            table().scrollLeft = 0;
+            await traverseHistory(() => window.history.back());
+            expect(table().scrollTop).toBe(940);
+            expect(table().scrollLeft).toBe(42);
+
+            await act(async () => button('유저').click());
+            await traverseHistory(() => window.history.back());
+            expect(container.querySelector('h1')?.textContent).toBe('주문 감사');
+            await traverseHistory(() => window.history.forward());
+            expect(container.querySelector('h1')?.textContent).toBe('유저');
+        }
     } finally {
         await act(async () => root.unmount());
         window.history.replaceState(null, '', originalLocation);
