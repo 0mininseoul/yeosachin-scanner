@@ -2,6 +2,8 @@
 import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import { AdminConsole } from '@/app/admin/console/admin-console';
+import type { AdminOrderRow } from '@/app/admin/console/console-data';
 import { OrdersView, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 
@@ -15,6 +17,11 @@ function Orders() {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+function changeDate(date: HTMLInputElement, value: string) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(date, value);
+    date.dispatchEvent(new Event('input', { bubbles: true }));
+}
 
 it.each([
     { View: Orders, status: 'paid', label: '주문 상태', existing: '요금제', basis: '결제', key: 'status' },
@@ -44,9 +51,8 @@ it.each([
         });
         expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${status}`), expect.anything());
         await act(async () => {
-            const date = panel()!.querySelector('input[type="date"]')!;
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(date, '2026-12-03');
-            date.dispatchEvent(new Event('input', { bubbles: true }));
+            const date = panel()!.querySelector<HTMLInputElement>('input[type="date"]')!;
+            changeDate(date, '2026-12-03');
         });
         const request = new URL(String(fetch.mock.lastCall?.[0]), 'https://example.test');
         expect(request.searchParams.get(key)).toBe(status);
@@ -63,5 +69,86 @@ it.each([
         expect(panel()?.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('');
     } finally {
         await act(async () => root.unmount());
+    }
+});
+
+it('returns from a second-page order to the same filtered table and scroll position', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('scrollY', 120);
+    const scrollTo = vi.fn();
+    vi.stubGlobal('scrollTo', scrollTo);
+    const firstOrder: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000001', requestId: null, orderStatus: 'paid',
+        targetInstagramId: 'first.example', excludedInstagramId: null, planId: 'basic',
+        paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, preflightId: null, preflightScreenArchived: false,
+        userName: null, gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const secondOrder: AdminOrderRow = {
+        ...firstOrder, orderId: '30000000-0000-4000-8000-000000000002', targetInstagramId: 'second.example',
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/orders') {
+            const detail = url.searchParams.has('orderId');
+            const nextPage = url.searchParams.has('cursor');
+            const filtered = url.searchParams.has('status');
+            return Response.json({
+                rows: [detail || nextPage ? secondOrder : firstOrder],
+                nextCursor: filtered && !nextPage ? 'next-page' : null,
+            });
+        }
+        if (url.pathname === '/api/admin/apify-accounts') return Response.json({ inventory: [] });
+        return Response.json(null, { status: 503 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const button = (text: string) => [...container.querySelectorAll('button')].find(el => el.textContent === text)!;
+    const panel = () => container.querySelector<HTMLElement>('.ac-tpanel')!;
+    const table = () => panel().querySelector<HTMLDivElement>('.ac-tscroll')!;
+    const start = () => panel().querySelectorAll<HTMLInputElement>('input[type="date"]')[0];
+    const end = () => panel().querySelectorAll<HTMLInputElement>('input[type="date"]')[1];
+    const status = () => panel().querySelector<HTMLSelectElement>('select')!;
+    const originalLocation = window.location.href;
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="orders" />));
+        await act(async () => button('필터').click());
+        await act(async () => {
+            status().value = 'paid';
+            status().dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await act(async () => changeDate(start(), '2026-12-02'));
+        await act(async () => changeDate(end(), '2026-12-03'));
+        await act(async () => button('더 불러오기').click());
+
+        table().scrollTop = 880;
+        table().scrollLeft = 42;
+        await act(async () => button('@second.example').click());
+        expect(panel().hidden).toBe(true);
+        expect(container.querySelector('h1')?.textContent).toBe('@second.example');
+        expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+        fetch.mockClear();
+        await act(async () => button('새로고침').click());
+        const orderRequests = fetch.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/admin/orders?'));
+        expect(orderRequests).toEqual([`/api/admin/orders?orderId=${secondOrder.orderId}`]);
+        // A hidden table may lose its scroll offsets during the layout change.
+        table().scrollTop = 0;
+        table().scrollLeft = 0;
+        fetch.mockClear();
+
+        await act(async () => button('← 주문 감사').click());
+        expect(panel().hidden).toBe(false);
+        expect(status().value).toBe('paid');
+        expect(start().value).toBe('2026-12-02');
+        expect(end().value).toBe('2026-12-03');
+        expect(button('@second.example')).toBeDefined();
+        expect(table().scrollTop).toBe(880);
+        expect(table().scrollLeft).toBe(42);
+        expect(scrollTo).toHaveBeenLastCalledWith({ top: 120 });
+        expect(fetch).not.toHaveBeenCalled();
+    } finally {
+        await act(async () => root.unmount());
+        window.history.replaceState(null, '', originalLocation);
     }
 });

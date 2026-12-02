@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     PAGE_SIZE,
@@ -92,7 +92,7 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
         filterLoading, loadFiltered };
 }
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders }: {
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders, hidden, scrollRef }: {
     rows: readonly AdminOrderRow[];
     loading: boolean;
     error: string | null;
@@ -103,6 +103,8 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     orderFilters: OrderFilters;
     onOrderFiltersChange: Dispatch<SetStateAction<OrderFilters>>;
     filteredOrders: ReturnType<typeof useFilteredOrders>;
+    hidden?: boolean;
+    scrollRef?: RefObject<HTMLDivElement | null>;
 }) {
     const [audit, setAudit] = useState<AuditFilter>('all');
     const [plan, setPlan] = useState<PlanFilter>('all');
@@ -136,6 +138,8 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     const filtered = visible.length !== listedRows.length;
 
     return <TablePanel
+        hidden={hidden}
+        scrollRef={scrollRef}
         tools={<TableTools
             summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
             search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '대상 · 제외 계정 · 고객 이름' }}

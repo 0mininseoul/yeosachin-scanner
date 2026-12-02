@@ -2,7 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
 import type { OrderAuditSummary } from '@/lib/services/analysis/order-audit-bundle';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
@@ -78,12 +78,37 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [searchOpen, setSearchOpen] = useState(false);
     const mainRef = useRef<HTMLElement>(null);
     const scrollTop = useCallback(() => {
-        mainRef.current?.scrollTo({ top: 0 });
+        if (mainRef.current) mainRef.current.scrollTop = 0;
         window.scrollTo({ top: 0 });
     }, []);
     const [selection, setSelection] = useState<Selection | null>(
         UUID.test(initialRequestId) ? { requestId: initialRequestId, order: null } : null,
     );
+    const showingOrderList = view === 'orders' && !selection;
+    const orderListRef = useRef<HTMLDivElement>(null);
+    const savedOrderScroll = useRef<{ tableTop: number; tableLeft: number; mainTop: number; pageTop: number }>(null);
+    const saveOrderScroll = useCallback(() => {
+        const table = orderListRef.current;
+        if (!showingOrderList || !table) return;
+        savedOrderScroll.current = {
+            tableTop: table.scrollTop,
+            tableLeft: table.scrollLeft,
+            mainTop: mainRef.current?.scrollTop ?? 0,
+            pageTop: window.scrollY,
+        };
+    }, [showingOrderList]);
+
+    useLayoutEffect(() => {
+        const position = savedOrderScroll.current;
+        const table = orderListRef.current;
+        if (!showingOrderList || !position || !table) return;
+        savedOrderScroll.current = null;
+        table.scrollTop = position.tableTop;
+        table.scrollLeft = position.tableLeft;
+        if (mainRef.current) mainRef.current.scrollTop = position.mainTop;
+        window.scrollTo({ top: position.pageTop });
+    }, [showingOrderList]);
+
     const [detailSummary, setDetailSummary] = useState<OrderAuditSummary | null>(null);
     const [search, setSearch] = useState('');
     const [searchError, setSearchError] = useState<string | null>(null);
@@ -105,7 +130,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
-    const filteredOrders = useFilteredOrders(orderFilters, refreshVersion);
+    const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
+    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion);
     const [detailAttempt, setDetailAttempt] = useState(0);
     const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.order?.orderId;
@@ -153,8 +179,10 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         }
     }, []);
 
-    const refreshAll = useCallback(() => {
-        void Promise.allSettled([loadOverview(), loadInventory(), loadOrders(null)])
+    const refreshAll = useCallback((includeOrderList = true) => {
+        const requests = [loadOverview(), loadInventory()];
+        if (includeOrderList) requests.push(loadOrders(null));
+        void Promise.allSettled(requests)
             .then(() => setSyncedAt(new Date().toISOString()));
     }, [loadInventory, loadOrders, loadOverview]);
 
@@ -175,7 +203,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const refreshVisible = () => {
         setRefreshVersion(version => version + 1);
-        refreshAll();
+        if (!selection) setOrderListRefreshVersion(version => version + 1);
+        refreshAll(!selection);
     };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
@@ -215,6 +244,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     }, [loadInventory]);
 
     const go = useCallback((next: View) => {
+        if (next !== 'orders') savedOrderScroll.current = null;
         setView(next);
         setSelection(null);
         setDetailSummary(null);
@@ -231,22 +261,24 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     }, [scrollTop]);
 
     const openOrder = useCallback((order: AdminOrderRow) => {
+        saveOrderScroll();
         setView('orders');
         setSelection({ requestId: order.requestId, order });
         setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         writeLocation('orders', order.requestId);
         scrollTop();
-    }, [scrollTop]);
+    }, [saveOrderScroll, scrollTop]);
 
     const openRequest = useCallback((requestId: string) => {
+        saveOrderScroll();
         setView('orders');
         setSelection({ requestId, order: null });
         setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         writeLocation('orders', requestId);
         scrollTop();
-    }, [scrollTop]);
+    }, [saveOrderScroll, scrollTop]);
 
     const onSearch = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -309,19 +341,6 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             onOpenAccounts={() => go('accounts')}
             onOpenOrders={() => go('orders')}
         />;
-    } else if (view === 'orders') {
-        body = <OrdersView
-            rows={orders}
-            loading={ordersLoading}
-            error={ordersError}
-            hasNext={ordersCursor !== null}
-            onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
-            onRetry={() => void loadOrders(null)}
-            onOpen={openOrder}
-            orderFilters={orderFilters}
-            onOrderFiltersChange={setOrderFilters}
-            filteredOrders={filteredOrders}
-        />;
     } else if (view === 'users') {
         body = <UsersView tab={usersTab} />;
     } else if (view === 'feedback') {
@@ -339,7 +358,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         />;
     } else if (view === 'pipeline') {
         body = pipelineMap ? <PipelineView map={pipelineMap} /> : <p className="ac-alert ac-alert--soft">파이프라인 맵을 불러오지 못했습니다.</p>;
-    } else {
+    } else if (view === 'preflight') {
         body = <PreflightView refreshVersion={refreshVersion} />;
     }
 
@@ -411,6 +430,20 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                 >{tab === 'stats' ? '통계' : 'DB 테이블'}</button>)}
             </div> : null}
             {searchError ? <p className="ac-alert ac-alert--soft" role="status">{searchError}</p> : null}
+            {view === 'orders' && <OrdersView
+                rows={orders}
+                loading={ordersLoading}
+                error={ordersError}
+                hasNext={ordersCursor !== null}
+                onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
+                onRetry={() => void loadOrders(null)}
+                onOpen={openOrder}
+                orderFilters={orderFilters}
+                onOrderFiltersChange={setOrderFilters}
+                filteredOrders={filteredOrders}
+                hidden={!showingOrderList}
+                scrollRef={orderListRef}
+            />}
             {body}
         </div></main>
     </div>;
