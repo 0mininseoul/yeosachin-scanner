@@ -3431,6 +3431,18 @@ function highRiskNarrativeIssueField(path: readonly PropertyKey[]): string {
 }
 
 function highRiskNarrativeIssueSubpredicate(message: string): string {
+    switch (message) {
+        case 'Invalid interaction summary format or subjects.': return 'interaction_summary_format';
+        case 'Unknown interaction summary reference.': return 'interaction_summary_reference';
+        case 'Unsupported relationship, reply or appearance claim.': return 'interaction_summary_unsupported_claim';
+        case 'Use the verified like direction.': return 'interaction_summary_like_wording';
+        case 'Unsupported interaction frequency.': return 'interaction_summary_frequency';
+        case 'Unsupported like frequency or reciprocal direction.': return 'interaction_summary_like_frequency_or_direction';
+        case 'Unobserved interaction in summary.': return 'interaction_summary_unobserved_signal';
+        case 'Missing grounded interaction direction.': return 'interaction_summary_missing_grounded_direction';
+        case 'Unobserved direction in interaction summary.': return 'interaction_summary_unobserved_direction';
+        case 'Comment text belongs in the separate card.': return 'interaction_summary_comment_in_copy';
+    }
     if (message === 'Narrative violates the public two-line contract.') {
         return 'public_two_line_contract';
     }
@@ -4249,15 +4261,17 @@ function repairEligibleV211Narrative(
     interactionSummary = false,
 ) {
     if (!(error instanceof GeminiResponseValidationError)) return undefined;
+    if (interactionSummary) {
+        // The replacement uses verified inputs only. A malformed response need
+        // not supply text, and the replacement still passes the full schema.
+        if (error.diagnostics.category !== 'schema_validation') return undefined;
+        return parseRepairedHighRiskNarrative(responseSchema, repairInteractionSummary(input));
+    }
     const repair = error.repairContext;
     const candidate = repair?.candidate;
     if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)
         || !Array.isArray((candidate as { lines?: unknown }).lines)) return undefined;
     const lines = (candidate as { lines: Array<{ text?: unknown }> }).lines;
-    if (interactionSummary) {
-        if (lines.length !== 2 || !lines.every(line => typeof line?.text === 'string')) return undefined;
-        return parseRepairedHighRiskNarrative(responseSchema, repairInteractionSummary(input));
-    }
     const contractIssue = lines.length === 2
         && lines.every(line => typeof line?.text === 'string')
         && repair?.issues.some(issue => (

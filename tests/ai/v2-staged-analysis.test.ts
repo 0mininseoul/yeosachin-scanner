@@ -2489,6 +2489,36 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['STOP', 'MAX_TOKENS'] as const)(
+        'uses a malformed interaction response only for billed repair telemetry after a complete %s finish',
+        async finishReason => {
+            const input = narrativeInput();
+            const policy = AI_STAGE_POLICY_V211_VERSION;
+            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+            const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
+            const invalid = new GeminiResponseValidationError('invalid card', {
+                category: 'schema_validation', issues: [{ path: 'lines', code: 'invalid_type' }], truncated: false,
+            }, { candidate: { lines: false }, issues: [] });
+            const telemetry = { disposition: 'response_rejected', finishReason, attempt: 1 };
+            mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, options) => {
+                await options.onRejectedResponseTelemetry?.(telemetry, invalid);
+                throw new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid });
+            });
+            const run = highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+            if (finishReason === 'STOP') {
+                const result = await run;
+                const envelope = { lines: result.lines.map((text, i) => ({ text, evidenceRefs: result.evidenceRefs[i] })) };
+                expect(result.lines.join(' ')).toContain('좋아요');
+                expect(result.lines.join(' ')).toContain('댓글');
+                expect(hooks.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(telemetry, undefined, envelope);
+            } else {
+                await expect(run).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+                expect(hooks.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(telemetry);
+            }
+            expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it('reuses normalized media for the high-risk call and passes sanitized real comments with refs', async () => {
         mocks.analyzeWithGemini.mockImplementation(async (
             _prompt: string,
