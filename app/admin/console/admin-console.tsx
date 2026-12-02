@@ -240,15 +240,13 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     }, [scrollTop]);
 
     const openRequest = useCallback((requestId: string) => {
-        const known = orders.find(row => row.requestId === requestId);
-        if (known) { openOrder(known); return; }
         setView('orders');
         setSelection({ requestId, order: null });
         setDetailAttempt(value => value + 1);
         setDetailSummary(null);
         writeLocation('orders', requestId);
         scrollTop();
-    }, [openOrder, orders, scrollTop]);
+    }, [scrollTop]);
 
     const onSearch = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -296,6 +294,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             order={currentOrder}
             onSummary={setDetailSummary}
             costRefreshKey={refreshVersion}
+            onRetryOrder={currentOrder ? undefined : () => setDetailAttempt(value => value + 1)}
         />;
     } else if (view === 'overview') {
         body = <OverviewView

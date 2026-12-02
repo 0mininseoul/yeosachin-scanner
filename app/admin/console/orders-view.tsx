@@ -167,7 +167,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
             </>}
         />}
         error={listError}
-        onRetry={serverFiltered ? () => void loadFiltered(activePage?.nextCursor ?? null) : onRetry}
+        onRetry={invalidRange ? undefined : serverFiltered ? () => void loadFiltered(activePage?.nextCursor ?? null) : onRetry}
         loading={listLoading}
         loadedLabel={`${listedRows.length}건 불러옴`}
         hasNext={!listError && more}

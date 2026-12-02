@@ -325,11 +325,12 @@ function OrderOnlyView({ order, note, costRefreshKey }: { order: AdminOrderRow; 
     </div>;
 }
 
-export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }: {
+export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, onRetryOrder }: {
     requestId: string | null;
     order: AdminOrderRow | null;
     onSummary: (summary: OrderAuditSummary | null) => void;
     costRefreshKey: number;
+    onRetryOrder?: () => void;
 }) {
     const [summary, setSummary] = useState<OrderAuditSummary | null>(null);
     const [customer, setCustomer] = useState<OrderCustomer | undefined>(order ? orderCustomerOf(order) : undefined);
@@ -373,7 +374,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }:
             : '분석이 끝나지 않았거나 환불된 주문이라 감사 번들이 없습니다.'} />;
     }
     if (loading && !summary) return <Loading label="주문 번들을 불러오는 중…" />;
-    if (error || !summary) return <ErrorNotice message={error ?? '주문 번들을 찾지 못했습니다.'} onRetry={() => { setLoading(true); setError(null); setReload(value => value + 1); }} />;
+    if (error || !summary) return <ErrorNotice message={error ?? '주문 번들을 찾지 못했습니다.'} onRetry={onRetryOrder ?? (() => { setLoading(true); setError(null); setReload(value => value + 1); })} />;
 
     const auditStatus = orderStatus({
         completenessStatus: summary.completeness,
