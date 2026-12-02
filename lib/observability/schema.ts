@@ -188,6 +188,7 @@ export const OPERATIONAL_ERROR_NAMES = [
     'AnalysisV2AiAttemptFenceError',
     'AnalysisV2AiAttemptNotReadyError',
     'AnalysisV2AiAttemptNotRetryableError',
+    'AnalysisV2AiDurableNarrativeRejectionError',
     'AnalysisV2AiResultConflictError',
     'AnalysisV2AiResultFenceError',
     'AnalysisV2AiResultNotReadyError',
