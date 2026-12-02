@@ -130,7 +130,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
-    const filteredOrders = useFilteredOrders(orderFilters, refreshVersion);
+    const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
+    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion);
     const [detailAttempt, setDetailAttempt] = useState(0);
     const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.order?.orderId;
@@ -178,8 +179,10 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         }
     }, []);
 
-    const refreshAll = useCallback(() => {
-        void Promise.allSettled([loadOverview(), loadInventory(), loadOrders(null)])
+    const refreshAll = useCallback((includeOrderList = true) => {
+        const requests = [loadOverview(), loadInventory()];
+        if (includeOrderList) requests.push(loadOrders(null));
+        void Promise.allSettled(requests)
             .then(() => setSyncedAt(new Date().toISOString()));
     }, [loadInventory, loadOrders, loadOverview]);
 
@@ -200,7 +203,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const refreshVisible = () => {
         setRefreshVersion(version => version + 1);
-        refreshAll();
+        if (!selection) setOrderListRefreshVersion(version => version + 1);
+        refreshAll(!selection);
     };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {

@@ -128,6 +128,10 @@ it('returns from a second-page order to the same filtered table and scroll posit
         expect(panel().hidden).toBe(true);
         expect(container.querySelector('h1')?.textContent).toBe('@second.example');
         expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+        fetch.mockClear();
+        await act(async () => button('새로고침').click());
+        const orderRequests = fetch.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/admin/orders?'));
+        expect(orderRequests).toEqual([`/api/admin/orders?orderId=${secondOrder.orderId}`]);
         // A hidden table may lose its scroll offsets during the layout change.
         table().scrollTop = 0;
         table().scrollLeft = 0;
