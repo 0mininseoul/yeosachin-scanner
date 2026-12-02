@@ -93,6 +93,7 @@ export interface AnalysisV2AiJobFence {
     jobKey: string;
     claimToken: string;
     aiStagePolicyVersion: string;
+    narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -1071,10 +1072,12 @@ export function createDurableAnalysisV2AiStageRuntime(
         async narrative(input, fence) {
             const policyVersion = assertAiStagePolicyVersion(fence);
             const interactionSummary = policyVersion === 'ai-stage-policy-v2.11';
+            const outputLimit = interactionSummary && fence.narrativeMaxOutputTokens !== undefined
+                ? { maxOutputTokens: fence.narrativeMaxOutputTokens } : {};
             const identity = createHighRiskNarrativeResultIdentity(
                 input,
                 policyVersion,
-                { interactionSummary, ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
+                { interactionSummary, ...outputLimit, ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                     ? { escalationReason: 'high_value' as const } : {}) },
             );
             const audit = adapter(
@@ -1088,6 +1091,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                 audit,
                 {
                     aiStagePolicyVersion: policyVersion,
+                    ...outputLimit,
                     ...(interactionSummary ? { narrativeValidationMode: 'interaction_summary' as const } : {}),
                     ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                         ? { escalationReason: 'high_value' as const }

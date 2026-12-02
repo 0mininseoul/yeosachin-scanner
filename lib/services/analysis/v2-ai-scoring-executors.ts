@@ -794,6 +794,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     profileAiConcurrency?: number;
     partnerSafetyConcurrency?: number;
     narrativeConcurrency?: number;
+    loadNarrativeMaxOutputTokens?: (requestId: string) => Promise<number | undefined>;
     isAutomaticPaidOrder?: (requestId: string) => Promise<boolean>;
     analysisLifecycleEventEmitter?: typeof emitAnalysisLifecycleEvent;
     /**
@@ -3922,12 +3923,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
         },
 
         async narrative(context) {
-            const [finalScores, outcomes, targetEvidence, reverse, target] = await Promise.all([
+            const [finalScores, outcomes, targetEvidence, reverse, target, narrativeMaxOutputTokens] = await Promise.all([
                 dependencies.stageStore.loadFinalScores(checkpointClaim(context)),
                 dependencies.stageStore.loadProfileAiOutcomes(checkpointClaim(context)),
                 dependencies.evidence.loadTargetEvidence(checkpointClaim(context)),
                 dependencies.stageStore.loadReverseLikes(checkpointClaim(context)),
                 dependencies.targetProfiles.loadTargetProfile(checkpointClaim(context)),
+                context.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                    ? dependencies.loadNarrativeMaxOutputTokens?.(context.claim.requestId) : undefined,
             ]);
             if (!finalScores || !reverse) {
                 throw new Error('ANALYSIS_V2_NARRATIVE_DEPENDENCY_MISSING');
@@ -3937,7 +3940,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             }
             const outcomeById = new Map(outcomes.map(row => [row.candidateId, row]));
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
-            const fence = aiJobFence(context);
+            const fence = { ...aiJobFence(context), narrativeMaxOutputTokens };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')
                 ? new Map<string, V211CopySubjects>()
                 : undefined;
