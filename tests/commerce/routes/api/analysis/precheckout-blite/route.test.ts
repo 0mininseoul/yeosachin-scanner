@@ -150,6 +150,16 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect(await response.json()).toEqual({ state: 'unavailable' });
     });
 
+    it('keeps polling when a pending read began before the deadline', async () => {
+        mocks.readStatus.mockImplementationOnce(async () => {
+            vi.mocked(Date.now).mockReturnValue(Date.parse(deadlineAt));
+            return { state: 'pending', submittedAt, deadlineAt };
+        });
+        const response = await POST(request());
+        expect(response.status).toBe(202);
+        expect((await response.json()).state).toBe('pending');
+    });
+
     it('returns complete and terminal failed cache states without any generation work', async () => {
         mocks.readStatus.mockResolvedValueOnce({
             state: 'complete', submittedAt, deadlineAt,
