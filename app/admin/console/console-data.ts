@@ -123,7 +123,6 @@ export type LeadInputRow = z.infer<typeof leadInputsSchema>['rows'][number];
 export const orderCustomersSchema = z.object({
     rows: z.array(z.object({
         requestId: z.string().uuid(),
-        userId: z.string().uuid().nullish(),
         userName: z.string().nullable(),
         gender: z.string().nullable(),
         birthyear: z.string().nullable(),
@@ -133,7 +132,7 @@ export const orderCustomersSchema = z.object({
     })),
 });
 
-export type OrderCustomer = z.infer<typeof orderCustomersSchema>['rows'][number];
+export type OrderCustomer = z.infer<typeof orderCustomersSchema>['rows'][number] & { userId?: string | null };
 
 const nullableUsd = z.number().finite().nonnegative().nullable();
 
@@ -148,6 +147,7 @@ export const adminOrdersSchema = z.object({
         ]),
         recoveryWaiting: z.boolean().optional(),
         precisionReviewRequired: z.literal(true).optional(),
+        appliedAnalysisStatus: z.enum(['analysis_in_progress', 'analysis_delayed', 'precision_review']).optional(),
         resultPublished: z.boolean().optional(),
         preflightId: z.string().uuid().nullable(),
         preflightScreenArchived: z.boolean(),
@@ -220,6 +220,9 @@ const REFUND_LABEL: Partial<Record<AdminOrderRow['orderStatus'], string>> = {
 
 /** One status per paid order: refunds, in-flight analysis, missing bundle, or the bundle verdict. */
 export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderStatusSummary {
+    if (row.orderStatus === 'payment_failed') {
+        return { tone: 'block', label: '결제 실패', reason: '결제 처리 확인이 필요합니다.' };
+    }
     const refund = REFUND_LABEL[row.orderStatus];
     if (refund) {
         const actionable = row.orderStatus === 'overflow_refund_required' || row.orderStatus === 'refund_pending';
@@ -228,7 +231,7 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     if (row.orderStatus === 'paid' && row.recoveryWaiting) {
         return { tone: 'warn', label: '복구 대기', reason: '이전 분석이 중단돼 복구를 기다리고 있습니다.' };
     }
-    if (row.orderStatus === 'analysis_in_progress' && row.precisionReviewRequired) {
+    if (row.orderStatus === 'analysis_in_progress' && (row.appliedAnalysisStatus === 'precision_review' || row.precisionReviewRequired)) {
         return {
             tone: 'warn',
             label: '정밀 분석 필요',
@@ -237,8 +240,8 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     }
     if (row.orderStatus === 'paid' || row.orderStatus === 'analysis_in_progress') {
         const hours = Math.max(0, (now - Date.parse(row.paidAt)) / 3_600_000);
-        if (hours >= 24) {
-            const days = Math.floor(hours / 24);
+        if (row.appliedAnalysisStatus === 'analysis_delayed' || (!row.appliedAnalysisStatus && hours >= 24)) {
+            const days = Math.max(1, Math.floor(hours / 24));
             return { tone: 'warn', label: row.orderStatus === 'paid' ? '분석 대기' : '분석 지연', reason: `결제 후 ${days}일째 ${row.orderStatus === 'paid' ? '분석 시작 전' : '분석 중'}` };
         }
         return row.orderStatus === 'paid'

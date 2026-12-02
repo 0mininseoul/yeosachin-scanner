@@ -36,25 +36,11 @@ export function CustomerCell({ customer }: { customer: OrderCustomer | undefined
 const AUDIT_LABEL: Record<AuditFilter, string> = { all: '전체', attention: '확인 필요', ok: '정상' };
 const STATUS_LABEL: Record<AdminOrderStatusFilter, string> = {
     paid: '분석 대기', recovery_waiting: '복구 대기', analysis_in_progress: '분석 중', analysis_delayed: '분석 지연',
-    precision_review: '정밀 분석 필요', completed: '완료 주문', refund_pending: '환불 대기',
+    precision_review: '정밀 분석 필요', completed: '완료 주문', payment_failed: '결제 실패', refund_pending: '환불 대기',
     overflow_refund_required: '환불 필요', refunded: '환불 완료', cancelled: '취소',
 };
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, refreshVersion }: {
-    rows: readonly AdminOrderRow[];
-    loading: boolean;
-    error: string | null;
-    hasNext: boolean;
-    onNext: () => void;
-    onRetry: () => void;
-    onOpen: (row: AdminOrderRow) => void;
-    orderFilters: OrderFilters;
-    onOrderFiltersChange: (filters: OrderFilters) => void;
-    refreshVersion: number;
-}) {
-    const [audit, setAudit] = useState<AuditFilter>('all');
-    const [plan, setPlan] = useState<PlanFilter>('all');
-    const [query, setQuery] = useState('');
+export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number) {
     const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
     const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
     const activeFetch = useRef<AbortController | null>(null);
@@ -102,9 +88,30 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     }, [loadFiltered]);
 
     const activePage = filteredPage?.key === filterKey ? filteredPage : undefined;
+    return { serverFiltered, invalidRange, activePage, filteredError: filteredError?.key === filterKey ? filteredError.message : null,
+        filterLoading, loadFiltered };
+}
+
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders }: {
+    rows: readonly AdminOrderRow[];
+    loading: boolean;
+    error: string | null;
+    hasNext: boolean;
+    onNext: () => void;
+    onRetry: () => void;
+    onOpen: (row: AdminOrderRow) => void;
+    orderFilters: OrderFilters;
+    onOrderFiltersChange: (filters: OrderFilters) => void;
+    filteredOrders: ReturnType<typeof useFilteredOrders>;
+}) {
+    const [audit, setAudit] = useState<AuditFilter>('all');
+    const [plan, setPlan] = useState<PlanFilter>('all');
+    const [query, setQuery] = useState('');
+    const { status, from, to } = orderFilters;
+    const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered } = filteredOrders;
     const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
     const listError = invalidRange ? '종료일은 시작일보다 빠를 수 없습니다.'
-        : serverFiltered ? filteredError?.key === filterKey ? filteredError.message : null : error;
+        : serverFiltered ? filteredError : error;
     const listLoading = serverFiltered ? !invalidRange && (filterLoading || (!activePage && !listError)) : loading;
     const more = serverFiltered ? Boolean(activePage?.nextCursor) : hasNext;
     const decorated = listedRows.map(row => ({ row, status: adminOrderStatus(row), customer: orderCustomerOf(row) }));

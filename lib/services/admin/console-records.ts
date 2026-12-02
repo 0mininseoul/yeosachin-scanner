@@ -119,7 +119,6 @@ export async function loadAdminLeadInputs(
 
 const orderCustomerRowSchema = z.object({
     requestId: z.string().uuid(),
-    userId: z.string().uuid().nullish(),
     userName: z.string().max(255).nullable(),
     gender: z.string().max(20).nullable(),
     birthyear: z.string().regex(/^\d{4}$/).nullable(),
@@ -217,7 +216,7 @@ export function decodeOrderCursor(value: string): { paidAt: string; id: string }
 
 export async function loadAdminOrders(
     client: RpcClient,
-    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; from?: string; to?: string; orderId?: string },
+    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; from?: string; to?: string; orderId?: string; requestId?: string },
 ): Promise<{ rows: AdminOrderRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
     const params = {
@@ -225,13 +224,15 @@ export async function loadAdminOrders(
         p_cursor_id: cursor?.id ?? null,
         p_page_size: query.pageSize + 1,
     };
-    const { data, error } = query.status || query.from || query.to || query.orderId
+    const detail = Boolean(query.orderId || query.requestId);
+    const { data, error } = query.status || query.from || query.to || detail
         ? await client.rpc('load_admin_orders_filtered', {
             ...params,
             p_status: query.status ?? null,
             p_from: query.from ?? null,
             p_to: query.to ?? null,
             p_order_id: query.orderId ?? null,
+            p_request_id: query.requestId ?? null,
         })
         : await client.rpc('load_admin_orders', params);
     if (error) throw new Error('ADMIN_ORDERS_UNAVAILABLE');
@@ -242,7 +243,7 @@ export async function loadAdminOrders(
         rows: page.map(row => {
             const { cursorPaidAt, cursorId, userId, ...rest } = row;
             void cursorPaidAt; void cursorId;
-            return { ...rest, ...(query.orderId ? { userId } : {}), gender: displayGender(rest.gender) };
+            return { ...rest, ...(detail ? { userId } : {}), gender: displayGender(rest.gender) };
         }),
         nextCursor: rows.length > query.pageSize && last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null,
     };

@@ -14,6 +14,7 @@ const querySchema = z.object({
     from: z.string().datetime({ offset: true }).optional(),
     to: z.string().datetime({ offset: true }).optional(),
     orderId: z.string().uuid().optional(),
+    requestId: z.string().uuid().optional(),
 }).strict();
 
 /** GET /api/admin/orders — every paid order, newest first, with its audit bundle when one exists. */
@@ -26,15 +27,19 @@ export async function GET(request: Request) {
     }
     const parsed = querySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success) return privateJson({ error: 'Invalid order request' }, 400);
-    const { cursor, pageSize, status, from, to, orderId } = parsed.data;
-    if ((from && to && Date.parse(from) >= Date.parse(to)) || (orderId && (cursor || status || from || to))) {
+    const { cursor, pageSize, status, from, to, orderId, requestId } = parsed.data;
+    const detail = Boolean(orderId || requestId);
+    if ((from && to && Date.parse(from) >= Date.parse(to)) || (orderId && requestId) || (detail && (cursor || status || from || to))) {
         return privateJson({ error: 'Invalid order request' }, 400);
     }
     try {
         const page = await loadAdminOrders(supabaseAdmin, {
-            cursor, status, from, to, orderId,
-            pageSize: orderId ? 1 : pageSize ? Number(pageSize) : 25,
+            cursor, status, from, to, orderId, requestId,
+            pageSize: detail ? 1 : pageSize ? Number(pageSize) : 25,
         });
+        if (status === 'analysis_in_progress' || status === 'analysis_delayed' || status === 'precision_review') {
+            return privateJson({ ...page, rows: page.rows.map(row => ({ ...row, appliedAnalysisStatus: status })) });
+        }
         const activePaidOrders = page.rows.flatMap(row => (
             row.orderStatus === 'analysis_in_progress' && row.requestId
             && row.paidAmountKrw !== null && row.paidAmountKrw > 0 ? [row.orderId] : []

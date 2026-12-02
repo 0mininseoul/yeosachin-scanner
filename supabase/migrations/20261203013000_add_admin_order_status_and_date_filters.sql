@@ -9,7 +9,8 @@ CREATE FUNCTION public.load_admin_orders_filtered(
     p_status TEXT,
     p_from TIMESTAMPTZ,
     p_to TIMESTAMPTZ,
-    p_order_id UUID
+    p_order_id UUID,
+    p_request_id UUID
 )
 RETURNS JSONB
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
@@ -22,7 +23,7 @@ BEGIN
        OR (p_from IS NOT NULL AND p_to IS NOT NULL AND p_from >= p_to)
        OR (p_status IS NOT NULL AND p_status NOT IN (
            'paid', 'recovery_waiting', 'analysis_in_progress', 'analysis_delayed',
-           'precision_review', 'completed', 'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded'
+           'precision_review', 'completed', 'payment_failed', 'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded'
        )) THEN
         RAISE EXCEPTION 'ADMIN_ORDERS_FILTER_INVALID';
     END IF;
@@ -53,6 +54,13 @@ BEGIN
         WHERE orders.paid_at IS NOT NULL
           AND public.admin_console_is_real_order(orders.actual_amount_krw, orders.expected_amount_krw, orders.preflight_id)
           AND (p_order_id IS NULL OR orders.id = p_order_id)
+          AND (p_request_id IS NULL OR orders.result_request_id = p_request_id OR orders.id = (
+              SELECT bundle.order_id
+              FROM public.analysis_order_audit_bundles AS bundle
+              WHERE bundle.request_id = p_request_id
+              ORDER BY bundle.version DESC
+              LIMIT 1
+          ))
           AND (p_from IS NULL OR orders.paid_at >= p_from)
           AND (p_to IS NULL OR orders.paid_at < p_to)
           AND (p_status IS NULL OR orders.status = CASE p_status
@@ -86,7 +94,8 @@ BEGIN
     )
     SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
         'orderId', page.id,
-        'requestId', CASE WHEN page.result_published THEN page.result_request_id
+        'requestId', CASE WHEN p_request_id IS NOT NULL THEN p_request_id
+            WHEN page.result_published THEN page.result_request_id
             ELSE COALESCE(bundle.request_id, page.result_request_id) END,
         'orderStatus', page.status,
         'recoveryWaiting', page.recovery_waiting,
@@ -148,7 +157,7 @@ BEGIN
         ) END,
         'cursorPaidAt', page.paid_at,
         'cursorId', page.id
-    ) || CASE WHEN p_order_id IS NOT NULL THEN pg_catalog.jsonb_build_object('userId', page.user_id)
+    ) || CASE WHEN p_order_id IS NOT NULL OR p_request_id IS NOT NULL THEN pg_catalog.jsonb_build_object('userId', page.user_id)
         ELSE '{}'::JSONB END ORDER BY page.paid_at DESC, page.id DESC), '[]'::JSONB)
     INTO v_rows
     FROM page
@@ -157,7 +166,8 @@ BEGIN
         SELECT candidate.*
         FROM public.analysis_order_audit_bundles AS candidate
         WHERE (candidate.order_id = page.id OR candidate.request_id = page.result_request_id)
-          AND (NOT page.result_published OR (
+          AND (p_request_id IS NULL OR candidate.request_id = p_request_id)
+          AND (p_request_id IS NOT NULL OR NOT page.result_published OR (
               candidate.request_id = page.result_request_id
               AND (candidate.order_id IS NULL OR candidate.order_id = page.id)
           ))
@@ -173,9 +183,9 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.load_admin_orders_filtered(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID)
+REVOKE ALL ON FUNCTION public.load_admin_orders_filtered(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID, UUID)
     FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.load_admin_orders_filtered(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID)
+GRANT EXECUTE ON FUNCTION public.load_admin_orders_filtered(TIMESTAMPTZ, UUID, INTEGER, TEXT, TIMESTAMPTZ, TIMESTAMPTZ, UUID, UUID)
     TO service_role;
 
 -- Existing callers retain the original signature and projection.
@@ -186,49 +196,7 @@ CREATE OR REPLACE FUNCTION public.load_admin_orders(
 )
 RETURNS JSONB
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-    SELECT public.load_admin_orders_filtered(p_cursor_paid_at, p_cursor_id, p_page_size, NULL, NULL, NULL, NULL);
-$$;
-
-CREATE OR REPLACE FUNCTION public.load_admin_order_customers(p_request_ids UUID[])
-RETURNS JSONB
-LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
-AS $$
-DECLARE
-    v_rows JSONB;
-BEGIN
-    IF p_request_ids IS NULL OR pg_catalog.cardinality(p_request_ids) > 50 THEN
-        RAISE EXCEPTION 'ADMIN_ORDER_CUSTOMER_FILTER_INVALID';
-    END IF;
-    WITH latest AS (
-        SELECT DISTINCT ON (bundle.request_id)
-               bundle.request_id, bundle.order_id
-        FROM public.analysis_order_audit_bundles AS bundle
-        WHERE bundle.request_id = ANY (p_request_ids)
-        ORDER BY bundle.request_id, bundle.version DESC
-    )
-    SELECT COALESCE(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
-        'requestId', latest.request_id,
-        'userId', CASE WHEN pg_catalog.cardinality(p_request_ids) = 1 THEN orders.user_id END,
-        'userName', account.name,
-        'gender', account.gender,
-        'birthyear', account.birthyear,
-        'deviceLabel', orders.client_device_label,
-        'attributionLabel', account.signup_attribution_label,
-        'paidAmountKrw', orders.actual_amount_krw
-    )), '[]'::JSONB)
-    INTO v_rows
-    FROM latest
-    LEFT JOIN LATERAL (
-        SELECT candidate.*
-        FROM public.earlybird_orders AS candidate
-        WHERE candidate.id = latest.order_id
-           OR (latest.order_id IS NULL AND candidate.result_request_id = latest.request_id)
-        ORDER BY candidate.paid_at DESC NULLS LAST, candidate.id DESC
-        LIMIT 1
-    ) AS orders ON TRUE
-    LEFT JOIN public.users AS account ON account.id = orders.user_id;
-    RETURN pg_catalog.jsonb_build_object('rows', v_rows);
-END;
+    SELECT public.load_admin_orders_filtered(p_cursor_paid_at, p_cursor_id, p_page_size, NULL, NULL, NULL, NULL, NULL);
 $$;
 
 COMMIT;

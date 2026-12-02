@@ -192,7 +192,9 @@ describe('operator console routes', () => {
         }] }, error: null });
         const response = await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}&requestId=${requestId}`));
         expect(response.status).toBe(200);
-        expect((await response.json()).rows[0]).toMatchObject({ userId: operatorId, gender: '여성', paidAmountKrw: 14900 });
+        const { rows } = await response.json();
+        expect(rows[0]).toMatchObject({ gender: '여성', paidAmountKrw: 14900 });
+        expect(rows[0]).not.toHaveProperty('userId');
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_order_customers', { p_request_ids: [requestId] });
     });
 
@@ -206,7 +208,7 @@ describe('operator console routes', () => {
         expect(response.status).toBe(200);
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', {
             p_status: 'recovery_waiting', p_from: '2026-12-02T15:00:00.000Z', p_to: '2026-12-03T15:00:00.000Z',
-            p_cursor_paid_at: cursorAt, p_cursor_id: id, p_page_size: 3, p_order_id: null,
+            p_cursor_paid_at: cursorAt, p_cursor_id: id, p_page_size: 3, p_order_id: null, p_request_id: null,
         });
         params.set('to', '2026-12-02T15:00:00.000Z');
         expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
@@ -223,6 +225,10 @@ describe('operator console routes', () => {
         expect(detail.headers.get('Cache-Control')).toBe('private, no-store');
         expect(adminOrdersSchema.parse(await detail.json()).rows[0]?.userId).toBe(operatorId);
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        const linkedDetail = await getOrders(new Request(`${endpoint}?requestId=${requestId}`));
+        expect(adminOrdersSchema.parse(await linkedDetail.json()).rows[0]?.userId).toBe(operatorId);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_request_id: requestId }));
+        expect((await getOrders(new Request(`${endpoint}?requestId=${requestId}&status=paid`))).status).toBe(400);
         expect((await (await getOrders(new Request(endpoint))).json()).rows[0]).not.toHaveProperty('userId');
     });
 

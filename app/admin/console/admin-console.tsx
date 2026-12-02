@@ -22,7 +22,8 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
-import { OrdersView, type OrderFilters } from './orders-view';
+import { OrdersView, useFilteredOrders, type OrderFilters } from './orders-view';
+import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
 import { UsersView, type UsersTab } from './users-view';
@@ -104,7 +105,12 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const filteredOrders = useFilteredOrders(orderFilters, refreshVersion);
+    const [detailAttempt, setDetailAttempt] = useState(0);
+    const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.order?.orderId;
+    const selectedRequestId = selectedOrderId ? null : selection?.requestId;
+    const detailKey = `${selectedOrderId ?? ''}:${selectedRequestId ?? ''}:${refreshVersion}:${detailAttempt}`;
 
     const loadOverview = useCallback(async () => {
         setOverviewError(null);
@@ -155,16 +161,17 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     useEffect(() => { refreshAll(); }, [refreshAll]);
 
     useEffect(() => {
-        if (!selectedOrderId) return;
+        if (!selectedOrderId && !selectedRequestId) return;
         const controller = new AbortController();
-        const params = new URLSearchParams({ orderId: selectedOrderId });
+        const params = selectedOrderId ? new URLSearchParams({ orderId: selectedOrderId })
+            : new URLSearchParams({ requestId: selectedRequestId! });
         void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema, { signal: controller.signal }).then(page => {
-            const order = page.rows.find(row => row.orderId === selectedOrderId);
-            if (!controller.signal.aborted && order) setSelection(current => current?.order?.orderId === selectedOrderId
-                ? { order, requestId: order.requestId } : current);
-        }).catch(() => {});
+            if (!controller.signal.aborted) setOrderDetail({ key: detailKey, order: page.rows[0] ?? null });
+        }).catch(caught => {
+            if (!controller.signal.aborted) setOrderDetail({ key: detailKey, order: null, error: errorMessage(caught) });
+        });
         return () => controller.abort();
-    }, [refreshVersion, selectedOrderId]);
+    }, [detailKey, selectedOrderId, selectedRequestId]);
 
     const refreshVisible = () => {
         setRefreshVersion(version => version + 1);
@@ -266,16 +273,22 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         accounts: accountAttention,
     };
 
-    const currentOrder = selection?.order ?? null;
+    const loadedOrderDetail = orderDetail?.key === detailKey ? orderDetail : undefined;
+    const currentOrder = loadedOrderDetail?.order ?? null;
     const currentRequestId = currentOrder ? currentOrder.requestId : selection?.requestId ?? null;
-    const selectedTarget = currentOrder?.targetInstagramId ?? detailSummary?.targetInstagramId;
+    const selectedTarget = currentOrder?.targetInstagramId ?? selection?.order?.targetInstagramId ?? detailSummary?.targetInstagramId;
     const header = selection
         ? { title: `@${selectedTarget ?? '주문'}`, description: currentRequestId ? `주문 · 요청 ${currentRequestId}` : `주문 ${selectedOrderId ?? ''}` }
         : TITLES[view];
 
     let body: ReactNode;
     if (selection) {
-        body = <OrderDetailView
+        if (!loadedOrderDetail) body = <Loading label="주문 상세를 불러오는 중…" />;
+        else if (loadedOrderDetail.error || (selectedOrderId && !currentOrder)) body = <ErrorNotice
+            message={loadedOrderDetail.error ? '주문 상세를 불러오지 못했습니다.' : '해당 주문을 찾지 못했습니다.'}
+            onRetry={() => setDetailAttempt(value => value + 1)}
+        />;
+        else body = <OrderDetailView
             key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
             requestId={currentRequestId}
             order={currentOrder}
@@ -306,7 +319,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             onOpen={openOrder}
             orderFilters={orderFilters}
             onOrderFiltersChange={setOrderFilters}
-            refreshVersion={refreshVersion}
+            filteredOrders={filteredOrders}
         />;
     } else if (view === 'users') {
         body = <UsersView tab={usersTab} />;
