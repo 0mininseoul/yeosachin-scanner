@@ -25,6 +25,7 @@ import {
 import { recoverPendingEarlybirdCheckout } from '@/lib/services/earlybird/ui-state';
 import { formatKstDateTime } from '@/lib/services/date-time-presentation';
 import { analysisDurationProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
+import { paidAnalysisQueueLabels } from '@/lib/contracts/paid-analysis-queue';
 
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
@@ -305,9 +306,7 @@ export function EarlybirdStatus({
 
     if (isAutomaticPendingBridge && currentOrder.systemStatus === 'paid'
         && currentOrder.capacityWaitStatus === 'waiting') {
-        const position = currentOrder.capacityQueuePosition;
-        const peopleAhead = currentOrder.capacityPeopleAhead;
-        const estimatedWaitMinutes = peopleAhead === undefined ? undefined : peopleAhead * 30;
+        const queue = paidAnalysisQueueLabels(currentOrder.capacityQueuePosition, currentOrder.capacityPeopleAhead);
         return (
             <CaseCard className="mt-8 p-7 text-center">
                 <div role="status" aria-live="polite">
@@ -318,15 +317,13 @@ export function EarlybirdStatus({
                     <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
                         지금 많은 분들이 분석을 진행하고 계셔서 조금 대기가 필요해요.
                     </p>
-                    {position !== undefined && estimatedWaitMinutes !== undefined && (
+                    {queue && (
                         <div className="mt-5 space-y-1.5 border-t border-line pt-4">
                             <p className="text-[14px] font-semibold text-fg">
-                                현재 대기 순번 <span className="num">{position.toLocaleString('ko-KR')}번</span>
+                                현재 대기 순번 <span className="num">{queue.position}</span>
                             </p>
                             <p className="text-[13px] text-fg-dim">
-                                예상 대기 시간 {estimatedWaitMinutes === 0
-                                    ? '곧 시작'
-                                    : `약 ${estimatedWaitMinutes.toLocaleString('ko-KR')}분`}
+                                예상 대기 시간 {queue.time}
                             </p>
                         </div>
                     )}
