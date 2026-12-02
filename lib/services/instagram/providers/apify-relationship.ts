@@ -1,6 +1,7 @@
 import { ApifyApiError, ApifyClient } from 'apify-client';
 import { createHash } from 'node:crypto';
 import { isDevUiDeploymentContext } from '@/lib/constants/dev-ui';
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import type { InstagramFollower } from '@/lib/types/instagram';
 import type {
     ApifyCredentialSlot,
@@ -83,7 +84,8 @@ function durableProviderCallbackCode(error: unknown): string | undefined {
 }
 
 export function isApifyProviderLifecycleError(error: unknown): boolean {
-    return durableProviderCallbackCode(error) !== undefined;
+    return error instanceof AnalysisProviderAdmissionCapacityPendingError
+        || durableProviderCallbackCode(error) !== undefined;
 }
 
 export function isApifyQueuedStartCancellation(error: unknown): boolean {
