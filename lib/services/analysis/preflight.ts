@@ -2796,12 +2796,12 @@ export async function processPreflight(
                 collectedAt,
                 bliteClock.expiresAt,
             );
-            const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
-            if (archive?.mode === 'capture') {
-                await archive.capture('preflight-blite-policy-v1', [claim.targetInstagramId], true);
-            }
             let finalized = false;
             try {
+                const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
+                if (archive?.mode === 'capture') {
+                    await archive.capture('preflight-blite-policy-v1', [claim.targetInstagramId], true);
+                }
                 finalized = await (dependencies.finalizeReadyWithSource
                     ?? precheckoutBliteSourceStore.finalizeReadyWithSource)({
                     preflightId: claim.preflightId,
@@ -2827,13 +2827,21 @@ export async function processPreflight(
             } catch (error) {
                 // A capture cannot switch to ordinary readiness after persisting its cohort policy.
                 if (archive?.mode === 'capture') throw error;
-                const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
-                    ? 'schema_cache_miss'
-                    : canFailOpenExpiredBliteFence(error, claim)
-                    ? 'fence_lost'
-                    : null;
-                if (!finalizerFailureReason) throw error;
-                bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                const invalidPreview = ordinary && error instanceof Error && (
+                    error.message === 'PRECHECKOUT_BLITE_SOURCE_INVALID'
+                    || error.message === 'PRECHECKOUT_BLITE_SOURCE_TOO_LARGE'
+                );
+                if (invalidPreview) {
+                    bliteObservability?.profileCollectionFailed('schema');
+                } else {
+                    const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
+                        ? 'schema_cache_miss'
+                        : canFailOpenExpiredBliteFence(error, claim)
+                        ? 'fence_lost'
+                        : null;
+                    if (!finalizerFailureReason) throw error;
+                    bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                }
                 await store.finalizeReady(claim, snapshot);
             }
             if (!finalized && archive?.mode === 'capture') return archive.fail();
