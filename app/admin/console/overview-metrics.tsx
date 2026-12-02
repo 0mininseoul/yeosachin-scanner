@@ -106,7 +106,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                     { name: 'Basic', color: '#8ccba5', fill: 'rgba(140,203,165,0.24)', values: buckets.map(b => b.basicPayers) },
                 ]}
                 format={value => `${formatCount(value)}명`}
-                note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '결제 완료 기준 · 환불·취소 제외 · 같은 기간 중복 결제자는 1명'}
+                note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '실결제일 기준 · 결제 후 환불·취소 포함 · 일·주 결제자 중복 제거'}
             />
             <TrendChart
                 title="지출된 원가"
