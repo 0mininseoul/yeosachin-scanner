@@ -240,7 +240,6 @@ export async function runPrecheckoutBlite(
             const reason = 'inference_rate_limited';
             const outcome = await failInference(reason);
             await releaseGeminiLease();
-            if (captureOutcome && outcome === 'failed') await captureOutcome({ state: 'failed', reason });
             return outcome;
         }
         if (await deferCapacity(error)) return 'capacity_pending';
