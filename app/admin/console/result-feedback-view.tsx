@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminResultFeedbackSchema } from '@/lib/contracts/admin-result-feedback';
-import { errorMessage, formatDateTime, requestJson, shortId } from './console-data';
+import { errorMessage, formatDateTime, requestJson } from './console-data';
 import { EmptyRow } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
 
@@ -59,10 +59,9 @@ export function ResultFeedbackView() {
             <tbody>
                 {!loading && !page.rows.length ? <EmptyRow colSpan={3}>{error ? '피드백을 확인할 수 없습니다.' : '접수된 피드백이 없습니다.'}</EmptyRow> : null}
                 {page.rows.map(row => <tr key={row.id}>
-                    <td className="ac-muted">{formatDateTime(row.created_at)}</td>
+                    <td className="ac-muted"><time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time></td>
                     <td className="ac-feedback-body">{row.body}</td>
-                    <td><a className="ac-link ac-tabular" href={`/admin0min?view=orders&requestId=${row.request_id}`} target="_blank" rel="noreferrer" title={row.request_id}
-                        aria-label={`분석 요청 ${row.request_id}의 주문 감사 열기`}>{shortId(row.request_id)} ↗</a></td>
+                    <td className="ac-feedback-request"><code>{row.request_id}</code></td>
                 </tr>)}
             </tbody>
         </table>

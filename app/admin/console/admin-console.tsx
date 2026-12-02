@@ -87,6 +87,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [search, setSearch] = useState('');
     const [searchError, setSearchError] = useState<string | null>(null);
     const [syncedAt, setSyncedAt] = useState<string | null>(null);
+    const [refreshVersion, setRefreshVersion] = useState(0);
 
     const [overview, setOverview] = useState<ConsoleOverview | null>(null);
     const [overviewError, setOverviewError] = useState<string | null>(null);
@@ -246,19 +247,22 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         accounts: accountAttention,
     };
 
-    const selectedTarget = selection?.order?.targetInstagramId ?? detailSummary?.targetInstagramId;
+    const selectedOrderId = selection?.order?.orderId;
+    const currentOrder = orders.find(row => row.orderId === selectedOrderId) ?? selection?.order ?? null;
+    const currentRequestId = currentOrder ? currentOrder.requestId : selection?.requestId ?? null;
+    const selectedTarget = currentOrder?.targetInstagramId ?? detailSummary?.targetInstagramId;
     const header = selection
-        ? { title: `@${selectedTarget ?? '주문'}`, description: selection.requestId ? `주문 · 요청 ${selection.requestId}` : `주문 ${selection.order?.orderId ?? ''}` }
+        ? { title: `@${selectedTarget ?? '주문'}`, description: currentRequestId ? `주문 · 요청 ${currentRequestId}` : `주문 ${selectedOrderId ?? ''}` }
         : TITLES[view];
 
     let body: ReactNode;
     if (selection) {
         body = <OrderDetailView
-            key={selection.order?.orderId ?? selection.requestId ?? 'order'}
-            requestId={selection.requestId}
-            order={selection.order}
+            key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
+            requestId={currentRequestId}
+            order={currentOrder}
             onSummary={setDetailSummary}
-            costRefreshKey={syncedAt}
+            costRefreshKey={refreshVersion}
         />;
     } else if (view === 'overview') {
         body = <OverviewView
@@ -286,7 +290,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     } else if (view === 'users') {
         body = <UsersView tab={usersTab} />;
     } else if (view === 'feedback') {
-        body = <ResultFeedbackView key={syncedAt} />;
+        body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
         body = <AccountsView
             inventory={inventory}
@@ -358,7 +362,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                         <span>주문 바로 열기</span>
                     </button>}
                     <span className="ac-meta">{syncedAt ? `동기화 ${formatDateTime(syncedAt)}` : '동기화 중'}</span>
-                    <button type="button" className="ac-btn" onClick={refreshAll}>새로고침</button>
+                    <button type="button" className="ac-btn" onClick={() => { setRefreshVersion(version => version + 1); refreshAll(); }}>새로고침</button>
                 </div>
             </header>
             {view === 'users' && !selection ? <div className="ac-subtabs" role="tablist" aria-label="유저 화면">

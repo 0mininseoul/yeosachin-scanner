@@ -301,7 +301,7 @@ function OrderCostCards({ requestId, fallback, showConservative = false }: {
 }
 
 /** Paid order without a permanent audit bundle: show the order facts honestly. */
-function OrderOnlyView({ order, note, costRefreshKey }: { order: AdminOrderRow; note: string; costRefreshKey: string | null }) {
+function OrderOnlyView({ order, note, costRefreshKey }: { order: AdminOrderRow; note: string; costRefreshKey: number }) {
     const status = adminOrderStatus(order);
     const cost = orderCost(order);
     return <div className="ac-stack">
@@ -328,7 +328,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey }:
     requestId: string | null;
     order: AdminOrderRow | null;
     onSummary: (summary: OrderAuditSummary | null) => void;
-    costRefreshKey: string | null;
+    costRefreshKey: number;
 }) {
     const [summary, setSummary] = useState<OrderAuditSummary | null>(null);
     const [customer, setCustomer] = useState<OrderCustomer | undefined>(order ? orderCustomerOf(order) : undefined);
