@@ -1313,11 +1313,15 @@ describe('V2 staged AI services', () => {
             oneLineOverview: '공개 단서가 부족해 관계의 맥락을 단정하기 어렵습니다.',
         })));
 
-        await expect(featureAnalysis(
+        const result = await featureAnalysis(
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow();
+        );
+        expect(result.features.oneLineOverview).toContain('여행');
+        expect(result.features.oneLineOverview).not.toContain('단정');
+        expect(result.finalGenderDecision).toBe('verified_female');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
 
         const [prompt] = mocks.analyzeWithGemini.mock.calls[0];
         expect(prompt).toContain('분석 방법이나 자료의 한계를 직접 말하지 마세요');
@@ -1430,7 +1434,7 @@ describe('V2 staged AI services', () => {
             featureInput(),
             audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1456,7 +1460,7 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
-    it('still rejects the same relationship word outside the exact canonical account full name', async () => {
+    it('replaces a relationship word used outside the exact canonical account full name', async () => {
         const input = {
             ...featureInput(),
             accountProfile: { fullName: '김부부', hasProfileImage: true },
@@ -1469,11 +1473,13 @@ describe('V2 staged AI services', () => {
             oneLineOverview: '김부부님의 여행 기록은 부부의 다정한 일상을 보여주는 피드입니다.',
         })));
 
-        await expect(featureAnalysis(
+        const result = await featureAnalysis(
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('v2.8 public copy must not assert or speculate about a relationship.');
+        );
+        expect(result.features.oneLineOverview).toContain('여행');
+        expect(result.features.oneLineOverview).not.toContain('부부');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1526,7 +1532,7 @@ describe('V2 staged AI services', () => {
             featureInput(),
             audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1549,11 +1555,12 @@ describe('V2 staged AI services', () => {
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toBe(rejection);
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledOnce();
     });
 
-    it('rejects an invalid v2.11 individual-creator overview rather than publishing fallback copy', async () => {
+    it('keeps an overview-only rejection candidate-scoped when no copy can be grounded', async () => {
+        const input = { ...featureInput(), bio: null, captions: [] };
         mocks.analyzeWithGemini.mockImplementationOnce(async (
             _prompt: string,
             _images: string[],
@@ -1564,10 +1571,11 @@ describe('V2 staged AI services', () => {
         })));
 
         await expect(featureAnalysis(
-            featureInput(),
-            audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
+            input,
+            audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow();
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
     it('keeps shipped v2.9 overview acceptance and legacy prompt bytes immutable', async () => {

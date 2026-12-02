@@ -4,7 +4,7 @@ import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-u
 import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, type PaidStandardCapacityJob } from './paid-standard-capacity';
 import type { AiSchedulerCapability } from '@/lib/services/ai/scheduler-policy';
 import { AI_GEMINI_SDK_TIMEOUT_MS } from '@/lib/services/ai/stage-policy';
-import { AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
+import { AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
 import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 
 export const ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS = 15_000;
@@ -503,8 +503,8 @@ export async function runAnalysisV2FairAiScheduler<T>(
                 })
                 .catch(async error => {
                     if (
-                        claim.terminalUnavailable
-                        && error instanceof AnalysisV2AiTerminalUnavailableError
+                        (claim.terminalUnavailable && error instanceof AnalysisV2AiTerminalUnavailableError)
+                        || (task.stage === 'featureAnalysis' && error instanceof AnalysisV2AiFeatureOverviewUnavailableError)
                     ) {
                         terminalUnavailable.add(task.key);
                         remaining.delete(task.key);
