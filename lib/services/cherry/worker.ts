@@ -3,7 +3,7 @@ import { createServerApifyCreditClientFactory } from '@/lib/services/analysis/ap
 import { readApifyAccountCredit } from '@/lib/services/analysis/beta-apify-credit-pool';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from './billing';
-import { processCherryCheck } from './checks';
+import { collectCherryProfiles, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
 import { processCherryNotifications } from './notifications';
@@ -61,6 +61,33 @@ async function runReports(deadlineAtMs: number): Promise<number> {
     return done;
 }
 
+/**
+ * A report under a handle nothing here has seen carries no account id, so subscriptions kept under an
+ * older handle of the same account would keep running. One profile lookup finds the id and stops them.
+ */
+async function resolveReportAccounts(deadlineAtMs: number): Promise<number> {
+    const pending = await cherryRpc<{ id: string; username: string }[]>('cherry_report_accounts_pending', { p_limit: 5 });
+    let resolved = 0;
+    for (const report of pending) {
+        try {
+            const { profiles } = await collectCherryProfiles({
+                ownerKey: `target:${report.id}`, operation: 'report_account', subscriptionId: null, slot: 'secondary',
+                usernames: [report.username], deadlineAtMs,
+            });
+            const found = profiles.get(report.username.toLowerCase());
+            // An unreadable answer is tried again next minute; a missing handle is recorded once.
+            if (!found || found.status === 'unavailable') continue;
+            await cherryRpc('cherry_set_report_account', {
+                p_report: report.id, p_instagram_id: found.status === 'found' ? found.profile.id : null,
+            });
+            resolved += 1;
+        } catch {
+            // Budget, capacity or provider trouble: the next minute tries again.
+        }
+    }
+    return resolved;
+}
+
 async function runRetention(nowMs: number): Promise<unknown> {
     // Once a day in the quiet early morning (04:00-04:10 KST).
     const kst = new Date(nowMs + 9 * 3_600_000);
@@ -91,6 +118,7 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
         const ids = await pendingTargetChecks(5);
         return (await Promise.all(ids.map(id => processTargetCheck(id, Math.min(deadlineAtMs, Date.now() + 120_000))))).length;
     });
+    await step('report_accounts', () => resolveReportAccounts(Math.min(deadlineAtMs, Date.now() + 120_000)));
     await step('payments', () => reconcileCherryPayments(10));
     await step('billing', () => processDueBilling(5));
     await step('payment_discord', () => deliverCherryPaymentDiscordNotifications({ limit: 10 }));

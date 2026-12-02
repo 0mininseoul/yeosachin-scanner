@@ -8,8 +8,10 @@ set local statement_timeout = '2min';
 create table public.cherry_target_reports (
     id uuid primary key default gen_random_uuid(),
     username text not null check (username = lower(username) and char_length(username) between 1 and 30),
-    -- Looked up from earlier subscriptions or lookups, so the stop survives a handle change.
+    -- Looked up from earlier subscriptions or lookups, so the stop survives a handle change. When neither
+    -- knows the handle, the worker looks the profile up once (account_checked_at).
     instagram_id text,
+    account_checked_at timestamptz,
     reporter_contact text not null check (char_length(reporter_contact) between 3 and 120),
     reporter_relation text not null check (reporter_relation in ('self', 'proxy')),
     body text not null default '' check (char_length(body) <= 2000),
@@ -62,7 +64,7 @@ begin
             raise exception 'CHERRY_CHECK_MISSING %', v_item.constraint_name;
         end if;
         select pg_catalog.array_agg(found.value[1]) into v_values
-        from pg_catalog.regexp_matches(v_definition, '''([a-z_]+)''', 'g') as found (value);
+        from pg_catalog.regexp_matches(v_definition, '''([^'']+)''', 'g') as found (value);
         if not (v_item.added = any (v_values)) then
             execute pg_catalog.format('alter table public.%I drop constraint %I', v_item.table_name, v_item.constraint_name);
             -- An IN list is stored as ARRAY['a'::text, ...], the same form the original checks have.
@@ -195,6 +197,45 @@ begin
 end;
 $$;
 
+-- A report under a handle nobody here has seen (the account may have been renamed since it was
+-- registered) carries no account id yet. The worker looks the profile up once and records the id here,
+-- which stops subscriptions kept under the old handle as well.
+create function public.cherry_report_accounts_pending(p_limit integer) returns table (id uuid, username text)
+language sql stable security definer set search_path = '' as $$
+    select report.id, report.username from public.cherry_target_reports as report
+    where report.status = 'suspended' and report.instagram_id is null and report.account_checked_at is null
+        and report.received_at > pg_catalog.now() - interval '7 days'
+    order by report.received_at limit p_limit
+$$;
+
+create function public.cherry_set_report_account(p_report uuid, p_instagram_id text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare
+    v_report public.cherry_target_reports%rowtype;
+    v_subscription uuid;
+    v_held integer := 0;
+begin
+    perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cherry-target-reports', 0));
+    select * into v_report from public.cherry_target_reports where id = p_report for update;
+    if not found then return pg_catalog.jsonb_build_object('held', 0); end if;
+    update public.cherry_target_reports set account_checked_at = pg_catalog.now(),
+        instagram_id = coalesce(instagram_id, nullif(p_instagram_id, ''))
+    where id = p_report;
+    if v_report.status <> 'suspended' or v_report.instagram_id is not null or coalesce(p_instagram_id, '') = '' then
+        return pg_catalog.jsonb_build_object('held', 0);
+    end if;
+    for v_subscription in
+        select subscription.id from public.cherry_subscriptions as subscription
+        where subscription.status in ('preparing', 'active', 'past_due') and subscription.target_instagram_id = p_instagram_id
+        order by subscription.id
+    loop
+        if public.cherry_hold_subscription(v_subscription, p_report) then v_held := v_held + 1; end if;
+    end loop;
+    update public.cherry_target_reports set held_count = held_count + v_held where id = p_report;
+    return pg_catalog.jsonb_build_object('held', v_held);
+end;
+$$;
+
 -- ---------------------------------------------------------------------------
 -- Operator resolution
 -- ---------------------------------------------------------------------------
@@ -266,6 +307,8 @@ declare
     v_now timestamptz := pg_catalog.clock_timestamp();
     v_report public.cherry_target_reports%rowtype;
     v_hold public.cherry_target_holds%rowtype;
+    v_subscription public.cherry_subscriptions%rowtype;
+    v_paused interval;
     v_resumed integer := 0;
 begin
     perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('cherry-target-reports', 0));
@@ -288,13 +331,28 @@ begin
         order by hold.subscription_id
         for update of hold
     loop
-        update public.cherry_subscriptions set status = v_hold.prior_status, status_reason = v_hold.prior_reason,
+        delete from public.cherry_target_holds where subscription_id = v_hold.subscription_id;
+        select * into v_subscription from public.cherry_subscriptions where id = v_hold.subscription_id for update;
+        -- A subscription that ended meanwhile stays ended, and its held notices stay held.
+        continue when v_subscription.status <> 'paused';
+        -- The paid time did not run while stopped: every period still open when the hold began is moved
+        -- on by the time it was held.
+        v_paused := v_now - v_hold.held_at;
+        update public.cherry_payments set period_end = period_end + v_paused, updated_at = v_now
+        where subscription_id = v_hold.subscription_id and granted and period_end > v_hold.held_at;
+        update public.cherry_subscriptions set
+            -- A lapsed plan that was paid for during the hold comes back active.
+            status = case when v_hold.prior_status = 'past_due' and current_period_end > v_hold.held_at then 'active'
+                else v_hold.prior_status end,
+            status_reason = case when v_hold.prior_status = 'past_due' and current_period_end > v_hold.held_at then null
+                else v_hold.prior_reason end,
+            current_period_end = case when current_period_end > v_hold.held_at then current_period_end + v_paused
+                else current_period_end end,
             updated_at = v_now
-        where id = v_hold.subscription_id and status = 'paused';
+        where id = v_hold.subscription_id;
         -- Notices older than 36 hours are dropped by the next claim, as for any late notice.
         update public.cherry_notifications set status = 'queued', error_code = null
         where subscription_id = v_hold.subscription_id and status = 'blocked' and error_code = 'target_reported';
-        delete from public.cherry_target_holds where subscription_id = v_hold.subscription_id;
         v_resumed := v_resumed + 1;
     end loop;
     return pg_catalog.jsonb_build_object('outcome', 'done', 'resumed', v_resumed);
@@ -376,11 +434,13 @@ revoke all on function public.cherry_target_suspended(text, text), public.cherry
     public.cherry_submit_target_report(text, text, text, text, text, integer, integer),
     public.cherry_hold_reported_subscription(uuid), public.cherry_confirm_target_report(uuid, uuid, text),
     public.cherry_release_target_report(uuid, uuid, text), public.cherry_mutual_report(uuid, uuid),
-    public.cherry_member_image(uuid, integer, uuid), public.cherry_queue_welcome(integer)
+    public.cherry_member_image(uuid, integer, uuid), public.cherry_queue_welcome(integer),
+    public.cherry_report_accounts_pending(integer), public.cherry_set_report_account(uuid, text)
     from public, anon, authenticated, service_role;
 grant execute on function public.cherry_target_suspended(text, text), public.cherry_subscription_suspended(uuid),
     public.cherry_submit_target_report(text, text, text, text, text, integer, integer),
     public.cherry_hold_reported_subscription(uuid), public.cherry_confirm_target_report(uuid, uuid, text),
     public.cherry_release_target_report(uuid, uuid, text), public.cherry_mutual_report(uuid, uuid),
-    public.cherry_member_image(uuid, integer, uuid), public.cherry_queue_welcome(integer)
+    public.cherry_member_image(uuid, integer, uuid), public.cherry_queue_welcome(integer),
+    public.cherry_report_accounts_pending(integer), public.cherry_set_report_account(uuid, text)
     to service_role;

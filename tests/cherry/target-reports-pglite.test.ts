@@ -255,6 +255,63 @@ describe('cherry target reports', () => {
         expect(await rpc('cherry_mutual_report($1,$2)', [mine, OTHER])).toBeNull();
     });
 
+    it('gives the paused time back on release and keeps a payment made during the hold', async () => {
+        const mine = await activate(USER);
+        await report();
+        // Ten days on hold, and the paid month ran out five days ago.
+        await db.exec(`update public.cherry_target_holds set held_at = now() - interval '10 days';
+            update public.cherry_subscriptions set current_period_end = now() - interval '5 days' where id = '${mine}';
+            update public.cherry_payments set period_end = now() - interval '5 days' where subscription_id = '${mine}'`);
+        expect(await rpc('cherry_release_target_report($1,$2,$3)', [await openReport(), OPERATOR, null])).toMatchObject({ resumed: 1 });
+        const back = await one<{ status: string; days: number; paid_days: number }>(`select status,
+            round(extract(epoch from current_period_end - now()) / 86400) as days,
+            (select round(extract(epoch from period_end - now()) / 86400) from public.cherry_payments where subscription_id = $1) as paid_days
+            from public.cherry_subscriptions where id = $1`, [mine]);
+        expect({ ...back, days: Number(back.days), paid_days: Number(back.paid_days) }).toEqual({ status: 'active', days: 5, paid_days: 5 });
+        await rpc('cherry_enqueue_due(now())');
+        expect((await status(mine)).status).toBe('active');
+        expect(await count(`public.cherry_notifications where kind in ('subscription_lapsed', 'payment_failed')`)).toBe(0);
+
+        // A lapsed plan renewed while on hold comes back active, not lapsed.
+        const theirs = await activate(OTHER);
+        await db.exec(`update public.cherry_subscriptions set status = 'past_due', status_reason = 'renewal_required',
+            current_period_end = now() - interval '1 day' where id = '${theirs}'`);
+        await report('ip-2');
+        expect(await status(theirs)).toEqual({ status: 'paused', status_reason: 'target_reported' });
+        await db.exec(`update public.cherry_subscriptions set status_reason = null, current_period_end = now() + interval '30 days' where id = '${theirs}'`);
+        expect(await rpc('cherry_release_target_report($1,$2,$3)', [
+            (await one<{ id: string }>(`select id from public.cherry_target_reports where status = 'suspended'`)).id, OPERATOR, null,
+        ])).toMatchObject({ resumed: 2 });
+        expect(await status(theirs)).toEqual({ status: 'active', status_reason: null });
+    });
+
+    it('does not bring back notices of a subscription that ended while on hold', async () => {
+        const mine = await activate(USER);
+        await report();
+        await db.exec(`update public.cherry_subscriptions set status = 'ended', status_reason = 'target_private' where id = '${mine}'`);
+        expect(await rpc('cherry_release_target_report($1,$2,$3)', [await openReport(), OPERATOR, null])).toEqual({ outcome: 'done', resumed: 0 });
+        expect(await status(mine)).toEqual({ status: 'ended', status_reason: 'target_private' });
+        expect(await count(`public.cherry_notifications where kind = 'baseline_ready' and status = 'blocked'`)).toBe(1);
+        expect(await count('public.cherry_target_holds')).toBe(0);
+    });
+
+    it('stops subscriptions under an old handle once the worker finds the reported account', async () => {
+        const mine = await activate(USER);
+        await report('ip-1', 'new_handle');
+        expect((await status(mine)).status).toBe('active');
+        expect(await db.query('select username from public.cherry_report_accounts_pending(5)').then(result => result.rows))
+            .toEqual([{ username: 'new_handle' }]);
+        expect(await rpc('cherry_set_report_account($1,$2)', [await openReport(), '9001'])).toEqual({ held: 1 });
+        expect(await status(mine)).toEqual({ status: 'paused', status_reason: 'target_reported' });
+        expect(await one('select instagram_id, held_count from public.cherry_target_reports')).toEqual({ instagram_id: '9001', held_count: 1 });
+        expect(await count('public.cherry_report_accounts_pending(5)')).toBe(0);
+        // A handle that does not exist is looked up once.
+        await report('ip-2', 'no_such_handle');
+        const missing = (await one<{ id: string }>(`select id from public.cherry_target_reports where username = 'no_such_handle'`)).id;
+        expect(await rpc('cherry_set_report_account($1,$2)', [missing, null])).toEqual({ held: 0 });
+        expect(await count('public.cherry_report_accounts_pending(5)')).toBe(0);
+    });
+
     it('limits reports per visitor and per day', async () => {
         for (let index = 0; index < 5; index += 1) expect((await report('ip-x', `name_${index}`)).outcome).toBe('accepted');
         expect((await report('ip-x', 'name_5')).outcome).toBe('limited');
@@ -281,4 +338,28 @@ describe('cherry target reports', () => {
         await expect(db.query(`select public.cherry_target_suspended(null, 'x')`)).resolves.toBeTruthy();
         await db.exec('reset role');
     });
+});
+
+describe('cherry target report migration', () => {
+    it('keeps every value another migration already added to a check', async () => {
+        const fresh = await PGlite.create();
+        await fresh.exec(`
+            create role anon nologin; create role authenticated nologin; create role service_role nologin;
+            create table public.users (id uuid primary key, email text, provider text, lifecycle text not null default 'active',
+                phone_number_normalized text, phone_number_verification_source text);
+            create table public.analysis_requests (id uuid primary key default gen_random_uuid(), user_id uuid);
+            create table public.analysis_preflights (id uuid primary key default gen_random_uuid(), user_id uuid);
+            create table public.earlybird_orders (id uuid primary key default gen_random_uuid(), user_id uuid);
+            create table public.namchin_launch_reservations (email text primary key, phone text not null unique, consented_at timestamptz not null default now());
+        `);
+        for (const sql of migrations.slice(0, -1)) await fresh.exec(sql);
+        await fresh.exec(`alter table public.cherry_refunds drop constraint cherry_refunds_reason_check;
+            alter table public.cherry_refunds add constraint cherry_refunds_reason_check
+                check (reason in ('operator', 'baseline_failed', 'target_blocked', 'groble_6m_refund', 'TargetX'))`);
+        await fresh.exec(migrations.at(-1)!);
+        const definition = (await fresh.query<{ d: string }>(`select pg_get_constraintdef(oid) as d from pg_constraint
+            where conname = 'cherry_refunds_reason_check'`)).rows[0].d;
+        for (const value of ['groble_6m_refund', 'TargetX', 'target_reported', 'operator']) expect(definition).toContain(`'${value}'`);
+        await fresh.close();
+    }, 60_000);
 });

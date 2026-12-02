@@ -55,7 +55,9 @@ export function CherryTargetReportPanel() {
             ? `@${report.username}을(를) 본인 확인으로 영구 차단할까요? 이 계정의 모든 구독을 종료하고 남은 기간을 환불합니다. 되돌릴 수 없습니다.`
             : `@${report.username} 신고를 해제할까요? 같은 계정의 다른 신고가 없으면 수집과 알림을 다시 시작합니다.`;
         if (busy || !window.confirm(question)) return;
-        const note = window.prompt('처리 메모(선택, 500자 이내)') ?? '';
+        const note = window.prompt('처리 메모(선택, 500자 이내)', '');
+        // Cancel here means stop, not "no note".
+        if (note === null) return;
         setBusy(true);
         setMessage(null);
         try {
