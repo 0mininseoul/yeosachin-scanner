@@ -50,6 +50,7 @@ export type PreflightEnqueueFailureCode =
     | 'VERCEL_OIDC_EXCHANGE_REJECTED'
     | 'WIF_STS_REJECTED'
     | 'SERVICE_ACCOUNT_IMPERSONATION_REJECTED'
+    | 'CLOUD_TASKS_BILLING_DISABLED'
     | 'CLOUD_TASKS_PERMISSION_DENIED'
     | 'CLOUD_TASKS_UNAUTHENTICATED'
     | 'CLOUD_TASKS_DEADLINE'
@@ -150,7 +151,8 @@ export function preflightEnqueueFailureCode(error: unknown): PreflightEnqueueFai
     for (let depth = 0; depth < 5 && current && !seen.has(current); depth += 1) {
         seen.add(current);
         if (typeof current !== 'object') break;
-        const value = current as { code?: unknown; message?: unknown; cause?: unknown };
+        const value = current as { code?: unknown; reason?: unknown; message?: unknown; cause?: unknown };
+        if (value.reason === 'BILLING_DISABLED') return 'CLOUD_TASKS_BILLING_DISABLED';
         const message = typeof value.message === 'string'
             ? value.message.toLowerCase()
             : '';
@@ -495,10 +497,20 @@ export async function enqueuePreflightTask(
             return 'enqueued';
         } catch (error) {
             if (isAlreadyExists(error)) return 'exists';
+            const failureCode = preflightEnqueueFailureCode(error);
+            if (failureCode === 'CLOUD_TASKS_BILLING_DISABLED') {
+                // Billing restoration can replay the same reservation through maintenance.
+                // A second create call in this request cannot restore project billing.
+                throw new PreflightTaskEnqueueError(
+                    'replayable',
+                    failureCode,
+                    preflightEnqueueFailureMetadata(error),
+                );
+            }
             if (attempt === 0 && isTerminalCreateFailure(error)) {
                 throw new PreflightTaskEnqueueError(
                     'terminal',
-                    preflightEnqueueFailureCode(error),
+                    failureCode,
                     preflightEnqueueFailureMetadata(error),
                 );
             }
@@ -506,7 +518,7 @@ export async function enqueuePreflightTask(
                 // Do not terminalize retryable or outcome-ambiguous failures.
                 throw new PreflightTaskEnqueueError(
                     'replayable',
-                    preflightEnqueueFailureCode(error),
+                    failureCode,
                     preflightEnqueueFailureMetadata(error),
                 );
             }

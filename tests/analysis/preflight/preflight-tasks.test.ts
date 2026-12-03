@@ -277,6 +277,22 @@ describe('preflight Cloud Tasks', () => {
         expect(createTask).toHaveBeenCalledOnce();
     });
 
+    it('preserves the dispatch reservation when Google disables project billing', async () => {
+        const createTask = vi.fn().mockRejectedValue({ code: 7, reason: 'BILLING_DISABLED' });
+        const client = {
+            queuePath: vi.fn(() => 'queue-path'),
+            taskPath: vi.fn(() => 'queue-path/tasks/preflight'),
+            createTask,
+        };
+
+        await expect(enqueuePreflightTask(preflightId, 1, { config, client }))
+            .rejects.toMatchObject({
+                disposition: 'replayable',
+                failureCode: 'CLOUD_TASKS_BILLING_DISABLED',
+            });
+        expect(createTask).toHaveBeenCalledOnce();
+    });
+
     it('keeps resource exhaustion replayable after the bounded retry', async () => {
         const createTask = vi.fn().mockRejectedValue({ code: 8 });
         const client = {
