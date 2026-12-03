@@ -94,11 +94,13 @@ function GenderTable({ rows, phase }: { rows: readonly GenderAuditRow[]; phase: 
         <thead><tr><th>계정</th><th>공개 여부</th><th>판정</th><th className="ac-num">확신도</th><th>모델</th><th>근거</th><th>결과 해시</th></tr></thead>
         <tbody>{rows.map(row => {
             const result = row[phase];
-            const tone: Tone = result.output === null ? 'block' : result.output === 'female' ? 'ok' : 'none';
-            return <tr key={`${row.candidateId}:${phase}`} className={result.output === null ? 'is-block' : undefined}>
+            const confirmedNonpersonal = phase === 'final' && row.nonpersonalEvidence !== undefined;
+            const tone: Tone = confirmedNonpersonal || result.output === 'female' ? 'ok' : result.output === null ? 'block' : 'none';
+            const label = confirmedNonpersonal ? '비개인 확인' : result.output === null ? '판정 없음' : GENDER_LABEL[result.output];
+            return <tr key={`${row.candidateId}:${phase}`} className={!confirmedNonpersonal && result.output === null ? 'is-block' : undefined}>
                 <td className="ac-strong">@{row.username}</td>
                 <td>{row.isPrivate ? '비공개' : '공개'}</td>
-                <td><Chip tone={tone}>{result.output === null ? '판정 없음' : GENDER_LABEL[result.output]}</Chip></td>
+                <td><Chip tone={tone}>{label}</Chip></td>
                 <td className="ac-num">{result.confidence ?? '미상'}</td>
                 <td className="ac-tabular">{result.model ?? '미상'}</td>
                 <td className="ac-muted ac-wrap">{result.reason ?? '근거 미상'}</td>

@@ -107,6 +107,8 @@ export const retentionSchema = z.object({
 export const genderCountsSchema = z.object({
     initialResolved: countSchema,
     finalResolved: countSchema,
+    publicNonpersonalConfirmed: countSchema.optional(),
+    publicUnresolved: countSchema.optional(),
 }).strict();
 
 export const riskCountsSchema = z.object({
@@ -202,6 +204,7 @@ export const genderAuditRowSchema = z.object({
     initial: genderResultSchema,
     final: genderResultSchema,
     resolverAudit: resolverAuditSchema.nullable().optional(),
+    nonpersonalEvidence: z.enum(['pre_feature_admission', 'corroborated_official']).optional(),
     completeness: z.enum(['complete', 'partial']),
 }).strict();
 
