@@ -2546,11 +2546,11 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
-    it('repairs a like-only card when the only saved profile cue would look like another like', async () => {
+    it.each(['하트', '답장', '눈매', '누락', '항상'])('repairs a like-only card when a saved cue would invalidate the summary: %s', async cue => {
         const input = narrativeInput();
         input.interactions.comments = [];
         input.interactions.candidateToTargetComment = notObserved();
-        input.bio = '하트';
+        input.bio = cue;
         input.captions = [];
         input.media = [];
         const policy = AI_STAGE_POLICY_V211_VERSION;
@@ -2565,7 +2565,7 @@ describe('V2 staged AI services', () => {
             ...style, aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
         });
         expect(result.lines[0].match(/좋아요/gu)).toHaveLength(1);
-        expect(result.lines[1]).not.toContain('하트');
+        expect(result.lines[1]).not.toContain(cue);
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 

@@ -9,6 +9,7 @@ import {
     hasPublicRiskCoverageCaveat,
     hasPublicRiskInteractionReference,
     isSafePublicRiskNarrativeLine,
+    isSafeInteractionCardSubject,
     MAX_PUBLIC_RISK_NARRATIVE_LINE_LENGTH,
     parseSafePublicRiskNarrative,
     interactionCardSentences,
@@ -3362,6 +3363,7 @@ evidence(JSON): ${JSON.stringify(evidence)}
 type InteractionSummaryVersion = 'v2' | 'v3' | 'v4';
 const FOLLOW_SUMMARY_TERM = /맞팔|팔로우|팔로잉/u;
 const PROFILE_ANALYSIS_REF = 'profile:analysis';
+const unsupportedInteractionClaim = /눈매|몸매|이목구비|답장|답글|서로[^.!?]{0,16}댓글|댓글[^.!?]{0,16}(?:주고받|대화를 이어)/u;
 
 function narrativeHonorific(name: string): string {
     return name.endsWith('님') ? name : name + '님';
@@ -3386,11 +3388,21 @@ function narrativeProfileCues(
             .filter(term => !FOLLOW_SUMMARY_TERM.test(term)
                 && !/댓글|좋아요|태그|멘션|프로필|게시물|사진|외모|비밀|링크|계정명|연락처|이메일|제거/u.test(term)
                 && !/(?:함께한|함께했던|기록해요|보여줘요|담아요|나와요)$/u.test(term)
-                && (!varied || (!hasAmbiguousInteractionLikeWording(`${term} 얘기`)
-                    && !containsV28UnsupportedRelationshipFact(term)
-                    && !containsV28UnsupportedRelationshipStyle(term))));
+                && (!varied || isReusableInteractionCue(term, input)));
         return terms.length ? [{ evidenceRefId, source, text, terms }] : [];
     });
+}
+
+function isReusableInteractionCue(term: string, input: ParsedHighRiskNarrativeInput) {
+    const copy = `${term} 얘기가 눈에 띄어요.`;
+    return isSafeInteractionCardSubject(term)
+        && isSafePublicRiskNarrativeLine(copy)
+        && !hasAmbiguousInteractionLikeWording(copy)
+        && !unsupportedInteractionClaim.test(copy)
+        && !METHODOLOGICAL_DISCLAIMER_PATTERN.test(copy)
+        && !containsV28UnsupportedRelationshipFact(copy)
+        && !containsV28UnsupportedRelationshipStyle(copy)
+        && !hasUnsupportedFrequency(copy, input);
 }
 
 function interactionSummaryPrompt(
@@ -3877,7 +3889,7 @@ function narrativeResponseSchemaFor(
             const mutualLikes = observed(signals.candidateToTargetLike) && observed(signals.targetToCandidateLike);
             const mutualLikeCopy = mutualLikeSummary.test(prose);
             if (METHODOLOGICAL_DISCLAIMER_PATTERN.test(prose) || containsV28UnsupportedRelationshipFact(prose)
-                || containsV28UnsupportedRelationshipStyle(prose) || /눈매|몸매|이목구비|답장|답글|서로[^.!?]{0,16}댓글|댓글[^.!?]{0,16}(?:주고받|대화를 이어)/u.test(prose)) {
+                || containsV28UnsupportedRelationshipStyle(prose) || unsupportedInteractionClaim.test(prose)) {
                 problem('Unsupported relationship, reply or appearance claim.');
             }
             if (hasAmbiguousInteractionLikeWording(prose)) problem('Use the verified like direction.');
