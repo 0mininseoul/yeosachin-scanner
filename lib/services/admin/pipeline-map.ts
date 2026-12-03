@@ -207,6 +207,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         does: [
             '팔로워·팔로잉을 수집해 맞팔을 뽑고 제외 계정을 뺍니다.',
             '공개·비공개로 나누고 프로필 배치와 비공개 이름 배치를 계획합니다.',
+            '팔로워가 부족했던 지정 복구 주문은 저장된 팔로잉을 재사용하고 팔로워만 새로 수집합니다. 필요하면 같은 시간대의 NoLogin 결과를 한 번 확인합니다.',
         ],
         services: 'Apify (기존 관계 수집기 · 공식 수집기 · NoLogin 팔로워 보완 · Coregent 팔로잉 보완)',
         numbers: [

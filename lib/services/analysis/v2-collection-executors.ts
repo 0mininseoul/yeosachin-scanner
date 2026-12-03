@@ -50,6 +50,7 @@ import {
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
 import {
+    assertConsistentFollowerIdentities,
     FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS,
     mergeFollowerSnapshots,
 } from '@/lib/services/instagram/follower-supplement';
@@ -654,6 +655,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED === 'true';
             const followerSupplementEnabled = canSupplementFollowers
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
+            const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const executeApify = async (
                 providerInput: string,
@@ -753,12 +755,18 @@ export function createAnalysisV2RelationshipsExecutor(
                 };
             };
             const executeApifyWithReplacement = async () => {
+                const initialInput = paidFollowerPair
+                    ? canonicalProviderInput(['relationship-paid-follower-pair-primary-v1', apifyCanonicalInput])
+                    : apifyCanonicalInput;
                 const initialOperationKey = createAnalysisV2ProviderOperationKey(
                     operation,
-                    apifyCanonicalInput
+                    initialInput
                 );
                 try {
-                    return await executeApify(apifyCanonicalInput);
+                    return paidFollowerPair
+                        ? await executeApify(initialInput, APIFY_RELATIONSHIP_ACTOR_ID,
+                            checkedMaximumCharge(declaredCount * 0.00085, 0.26, 'paid follower recovery'), true, true)
+                        : await executeApify(initialInput);
                 } catch (error) {
                     if (!isRelationshipIncompleteError(error)) throw error;
                     // Some Actors report SUCCEEDED while publishing a partial Dataset. Prove the
@@ -778,9 +786,32 @@ export function createAnalysisV2RelationshipsExecutor(
                         }
                         throw error;
                     }
-                    const replacementInput = relationshipIncompleteReplacementIdentity(
-                        apifyCanonicalInput
-                    );
+                    if (paidFollowerPair) {
+                        if (!(error instanceof RelationshipCoverageIncompleteError)
+                            || !isReconciledSucceededRun(initialRun)
+                            || !primaryFollowerRows?.length
+                            || !initialRun.runStartedAt) throw error;
+                        assertConsistentFollowerIdentities(primaryFollowerRows);
+                        const replacementInput = canonicalProviderInput([
+                            'relationship-paid-follower-pair-supplement-v1', apifyCanonicalInput,
+                        ]);
+                        const existingSupplement = await dependencies.providerRunStore.load({
+                            requestId: claim.requestId,
+                            jobKey: claim.jobKey,
+                            operationKey: createAnalysisV2ProviderOperationKey(operation, replacementInput),
+                        });
+                        if (!existingSupplement
+                            && Date.now() - Date.parse(initialRun.runStartedAt) > FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS) {
+                            throw error;
+                        }
+                        return readFollowerSupplement(replacementInput, initialRun, checkedMaximumCharge(
+                            declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                                + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
+                            0.40,
+                            'paid follower recovery supplement'
+                        ));
+                    }
+                    const replacementInput = relationshipIncompleteReplacementIdentity(initialInput);
                     if (
                         side === 'followers'
                         && request.paidVertexIncidentRecovery
@@ -982,9 +1013,11 @@ export function createAnalysisV2RelationshipsExecutor(
             });
         };
 
+        // The database authorizes this only when the current request already holds
+        // a verified following checkpoint for the same relationship job and count.
         await awaitSettledBranches([
             signal => collect('followers', signal),
-            signal => collect('following', signal),
+            signal => request.paidBasicFollowerPair ? Promise.resolve() : collect('following', signal),
         ] as const);
         const manifest = await dependencies.evidenceStore.freezeRelationships({
             ...claim,
