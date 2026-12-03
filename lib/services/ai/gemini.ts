@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
     ApiError,
+    FinishReason,
     GoogleGenAI,
     MediaResolution,
     ThinkingLevel,
@@ -461,7 +462,7 @@ function emitResponseRejectionDiagnostic(
     telemetry: GeminiAttemptTelemetry
 ): void {
     if (
-        telemetry.stage !== 'featureAnalysis'
+        !telemetry.stage
         || telemetry.disposition !== 'response_rejected'
         || !telemetry.responseRejection
     ) {
@@ -479,6 +480,8 @@ function emitResponseRejectionDiagnostic(
         })
     );
 }
+
+const GEMINI_FINISH_REASONS: ReadonlySet<string> = new Set(Object.values(FinishReason));
 
 const SUPPORTED_RESPONSE_SCHEMA_KEYS = new Set([
     '$id',
@@ -666,7 +669,8 @@ function readSingleCandidateFinishReason(response: GeminiResponseShape): string 
     const value = response.candidates[0];
     if (!value || typeof value !== 'object') return null;
     const candidate = value as GeminiResponseCandidateShape;
-    return typeof candidate.finishReason === 'string' ? candidate.finishReason : null;
+    if (typeof candidate.finishReason !== 'string') return null;
+    return GEMINI_FINISH_REASONS.has(candidate.finishReason) ? candidate.finishReason : 'OTHER';
 }
 
 function extractSuccessfulCandidateText(response: GeminiResponseShape): string {

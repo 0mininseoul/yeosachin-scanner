@@ -93,6 +93,7 @@ export interface AnalysisV2AiJobFence {
     jobKey: string;
     claimToken: string;
     aiStagePolicyVersion: string;
+    followupOutputHeadroom?: boolean;
     narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
@@ -719,7 +720,7 @@ export function createDurableAnalysisV2AiStageRuntime(
         startGenderResolution(input, fence) {
             assertGenderResolutionPolicyVersion(fence);
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const identity = createGenderResolutionResultIdentity(input, policyVersion);
+            const identity = createGenderResolutionResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
             const audit = adapter(
                 createAudit,
                 fence,
@@ -747,6 +748,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                     const run = () => runGenderResolution(input, audit, {
                         abortSignal: controller.signal,
                         aiStagePolicyVersion: policyVersion,
+                        followupOutputHeadroom: fence.followupOutputHeadroom,
                     });
                     if (fence.admittedStandardResolver && fence.handlerDeadlineAtMs !== undefined
                         && fence.handlerDeadlineAtMs - performance.now() < AI_GEMINI_MIN_REMAINING_MS) {
@@ -1034,7 +1036,7 @@ export function createDurableAnalysisV2AiStageRuntime(
 
         async partnerSafety(input, fence) {
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const identity = createPartnerSafetyResultIdentity(input, policyVersion);
+            const identity = createPartnerSafetyResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
             if (!identity) {
                 const result = await runPartnerSafety(
                     input,
@@ -1057,7 +1059,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const result = await runPartnerSafety(
                 input,
                 audit,
-                { aiStagePolicyVersion: policyVersion },
+                { aiStagePolicyVersion: policyVersion, followupOutputHeadroom: fence.followupOutputHeadroom },
             );
             return {
                 result,

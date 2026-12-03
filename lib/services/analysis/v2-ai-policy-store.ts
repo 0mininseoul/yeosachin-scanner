@@ -23,7 +23,16 @@ export interface AnalysisV2AiPolicyStore {
     loadRiskPolicyVersion(requestId: string): Promise<string | null>;
     /** The immutable full snapshot is required to opt into scheduler behaviour. */
     loadPolicyVersionsSnapshot?(requestId: string): Promise<Record<string, string> | null>;
+    loadAiRuntimePolicy?(requestId: string): Promise<{
+        snapshot: Record<string, string>;
+        followupOutputHeadroom: boolean;
+    } | null>;
 }
+
+const runtimePolicySchema = z.object({
+    snapshot: z.record(z.string(), aiPolicyVersionSchema),
+    followupOutputHeadroom: z.boolean(),
+}).strict().nullable();
 
 function safeRpcCode(error: RpcError): string {
     return typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/i.test(error.code)
@@ -60,6 +69,28 @@ export function createSupabaseAnalysisV2AiPolicyStore(
         },
         async loadRiskPolicyVersion(requestId) {
             return loadVersion(requestId, 'load_analysis_v2_risk_policy_version');
+        },
+        async loadAiRuntimePolicy(requestId) {
+            if (!UUID_PATTERN.test(requestId)) {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_VALIDATION_ERROR');
+            }
+            let response: RpcResult;
+            try {
+                response = await client.rpc('load_analysis_v2_ai_runtime_policy_v1', {
+                    p_request_id: requestId.toLowerCase(),
+                });
+            } catch {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: policy load failed (transport).');
+            }
+            if (response.error) {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: '
+                    + `policy load failed (${safeRpcCode(response.error)}).`);
+            }
+            const parsed = runtimePolicySchema.safeParse(response.data);
+            if (!parsed.success) {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: invalid policy response.');
+            }
+            return parsed.data;
         },
         async loadPolicyVersionsSnapshot(requestId) {
             if (!UUID_PATTERN.test(requestId)) {

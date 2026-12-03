@@ -47,6 +47,23 @@ describe('analysis V2 AI policy store', () => {
             .rejects.toThrow('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR');
     });
 
+    it.each([false, true])('loads an order’s frozen output policy (%s) with its request snapshot', async followupOutputHeadroom => {
+        const snapshot = { pipeline: 'v2', risk: 'risk-policy-v2.5', aiStage: 'ai-stage-policy-v2.11' };
+        const data = { snapshot, followupOutputHeadroom };
+        const rpc = vi.fn(async () => ({ data, error: null }));
+        const store = createSupabaseAnalysisV2AiPolicyStore({ rpc });
+
+        await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
+        expect(rpc).toHaveBeenCalledExactlyOnceWith('load_analysis_v2_ai_runtime_policy_v1', { p_request_id: requestId });
+    });
+
+    it('fails closed if the runtime reader is unavailable', async () => {
+        const store = createSupabaseAnalysisV2AiPolicyStore({
+            rpc: vi.fn(async () => ({ data: null, error: { code: 'PGRST202' } })),
+        });
+        await expect(store.loadAiRuntimePolicy!(requestId)).rejects.toThrow('policy load failed (PGRST202)');
+    });
+
     it('rejects invalid input and malformed policy values without leaking database details', async () => {
         const rpc = vi.fn(async () => ({ data: 'invalid policy value', error: null }));
         const store = createSupabaseAnalysisV2AiPolicyStore({ rpc });

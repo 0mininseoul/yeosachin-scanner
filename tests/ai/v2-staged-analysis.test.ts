@@ -480,6 +480,37 @@ describe('V2 staged AI services', () => {
         });
     });
 
+    it('reuses the original resolver checkpoint for an existing order and gives a new order more room', async () => {
+        const input = { media: media() };
+        const policy = 'ai-stage-policy-v2.11';
+        const original = audit('genderResolution', input, policy);
+        const response = {
+            inferredGender: 'female', confidence: 'medium', ownerConsistency: 'same_person',
+            evidenceSelectionIds: ['resolver-media:1'],
+        };
+        original.prepare = vi.fn().mockResolvedValue({ result: response, source: 'request', startingAttempt: 1 });
+        expect(original.resultIdentity.maxOutputTokens).toBe(512);
+        expect(createGenderResolutionResultIdentity(input, policy, false)).toEqual(original.resultIdentity);
+        await expect(genderResolution(input, original, { aiStagePolicyVersion: policy })).resolves.toMatchObject({
+            assessment: { inferredGender: 'female' },
+        });
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+
+        const nextIdentity = createGenderResolutionResultIdentity(input, policy, true);
+        expect(nextIdentity.operationKey).not.toBe(original.operationKey);
+        expect(nextIdentity.maxOutputTokens).toBe(1_024);
+        mocks.analyzeWithGemini.mockResolvedValueOnce(response);
+        await expect(genderResolution(input, {
+            ...audit('genderResolution', input, policy),
+            resultIdentity: nextIdentity, operationKey: nextIdentity.operationKey,
+        }, { aiStagePolicyVersion: policy, followupOutputHeadroom: true })).resolves.toMatchObject({
+            assessment: { inferredGender: 'female' },
+        });
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String), expect.any(Array), expect.objectContaining({ maxOutputTokens: 1_024 }),
+        );
+    });
+
     it('never lets a resolver overwrite an already verified baseline', () => {
         const oppositeResolver = genderResolutionResult({
             inferredGender: 'male',

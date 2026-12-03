@@ -34,6 +34,7 @@ import {
     AI_STAGE_POLICY_V29_VERSION,
     AI_STAGE_POLICY_V210_VERSION,
     AI_STAGE_POLICY_V211_VERSION,
+    paidFollowupOutputLimit,
     AI_STAGE_POLICY_V212_VERSION,
     aiStagePolicySupports,
     getAiStagePolicy,
@@ -2576,6 +2577,7 @@ export async function genderTriageMicrobatch(
 export function createGenderResolutionResultIdentity(
     rawInput: GenderResolutionInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_LATEST_VERSION,
+    followupOutputHeadroom?: boolean,
 ): AnalysisV2AiResultIdentity {
     const input = genderResolutionInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_TRIAGE_FEED_MEDIA);
@@ -2586,6 +2588,7 @@ export function createGenderResolutionResultIdentity(
         media,
         'request',
         policyVersion,
+        { maxOutputTokens: paidFollowupOutputLimit(policyVersion, 'genderResolution', followupOutputHeadroom) },
     );
 }
 
@@ -2807,6 +2810,7 @@ export async function genderResolution(
         abortSignal?: AbortSignal;
         replayCapability?: ReplayStatelessCapability;
         aiStagePolicyVersion?: AiStagePolicyVersion;
+        followupOutputHeadroom?: boolean;
     } = {},
 ): Promise<GenderResolutionResult> {
     const prepared = await prepareGenderResolutionGeneration(
@@ -2826,6 +2830,7 @@ async function prepareGenderResolutionGeneration(
         abortSignal?: AbortSignal;
         replayCapability?: ReplayStatelessCapability;
         aiStagePolicyVersion?: AiStagePolicyVersion;
+        followupOutputHeadroom?: boolean;
     },
 ) {
     const input = genderResolutionInputSchema.parse(rawInput);
@@ -2834,9 +2839,10 @@ async function prepareGenderResolutionGeneration(
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_LATEST_VERSION;
     const prompt = projection.prompt;
     const costRoute = costRouteForStage('genderResolution', policyVersion);
+    const outputLimit = paidFollowupOutputLimit(policyVersion, 'genderResolution', options.followupOutputHeadroom);
     const identity = stagedResultIdentity(
         'genderResolution', prompt, media, 'request', policyVersion,
-        { escalationReason: null },
+        { escalationReason: null, maxOutputTokens: outputLimit },
     );
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = genderResolutionModelResponseSchemaFor(
@@ -2872,11 +2878,11 @@ async function prepareGenderResolutionGeneration(
             startingAttempt: prepared.startingAttempt,
             abortSignal: options.abortSignal,
             replayCapability: options.replayCapability,
+            maxOutputTokens: outputLimit ?? costRoute?.maxOutputTokens,
             ...(costRoute ? {
                 model: costRoute.modelName,
                 thinkingLevel: costRoute.thinkingLevel,
                 mediaResolution: costRoute.mediaResolution,
-                maxOutputTokens: costRoute.maxOutputTokens,
                 maxAttempts: costRoute.maxAttempts,
                 retryResponseRejections: costRoute.retryResponseRejections,
             } : {}),
@@ -3105,6 +3111,7 @@ function buildPartnerSafetyResult(input: {
 export function createPartnerSafetyResultIdentity(
     rawInput: PartnerSafetyInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_VERSION,
+    followupOutputHeadroom?: boolean,
 ): AnalysisV2AiResultIdentity | null {
     const input = partnerSafetyInputSchema.parse(rawInput);
     if (!input.contactSheet) return null;
@@ -3112,7 +3119,9 @@ export function createPartnerSafetyResultIdentity(
         selectionId: input.contactSheet.selectionId,
         kind: 'contact_sheet',
         normalizedJpegBase64: input.contactSheet.normalizedJpegBase64,
-    }], 'request', policyVersion);
+    }], 'request', policyVersion, {
+        maxOutputTokens: paidFollowupOutputLimit(policyVersion, 'partnerSafety', followupOutputHeadroom),
+    });
 }
 
 /**
@@ -3122,7 +3131,7 @@ export function createPartnerSafetyResultIdentity(
 export async function partnerSafetyAnalysis(
     rawInput: PartnerSafetyInput,
     rawAuditContext?: StagedAiAuditContext,
-    options: { aiStagePolicyVersion?: AiStagePolicyVersion } = {},
+    options: { aiStagePolicyVersion?: AiStagePolicyVersion; followupOutputHeadroom?: boolean } = {},
 ): Promise<PartnerSafetyResult> {
     const input = partnerSafetyInputSchema.parse(rawInput);
     if (!input.contactSheet) {
@@ -3135,6 +3144,7 @@ export async function partnerSafetyAnalysis(
     }
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION;
     const costRoute = costRouteForStage('partnerSafety', policyVersion);
+    const outputLimit = paidFollowupOutputLimit(policyVersion, 'partnerSafety', options.followupOutputHeadroom);
 
     if (!rawAuditContext) {
         throw new Error('A durable partner-safety audit context is required.');
@@ -3144,7 +3154,7 @@ export async function partnerSafetyAnalysis(
         selectionId: input.contactSheet.selectionId,
         kind: 'contact_sheet',
         normalizedJpegBase64: input.contactSheet.normalizedJpegBase64,
-    }], 'request', policyVersion, { escalationReason: null });
+    }], 'request', policyVersion, { escalationReason: null, maxOutputTokens: outputLimit });
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = partnerSafetyResponseSchemaFor(input.contactSheet);
     let assessment: z.infer<typeof partnerSafetyModelResponseSchema>;
@@ -3163,6 +3173,7 @@ export async function partnerSafetyAnalysis(
                 onBeforeAttempt: audit.onBeforeAttempt,
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
+                ...(outputLimit === undefined ? {} : { maxOutputTokens: outputLimit }),
                 ...stagedTelemetryOptions(audit, costRoute),
                 }
             ));

@@ -172,10 +172,12 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     aiStagePolicyVersion: string | null;
     /** Parsed once from this request's immutable policy snapshot. */
     schedulerCapability?: AiSchedulerCapability;
+    followupOutputHeadroom?: boolean;
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
         schedulerCapability: AiSchedulerCapability;
+        followupOutputHeadroom?: boolean;
     }>;
     riskPolicyVersion: 'risk-policy-v2.3' | 'risk-policy-v2.4' | 'risk-policy-v2.5' | null;
     handlerDeadlineAtMs?: number;
@@ -655,7 +657,9 @@ export async function executeAnalysisV2DagJob(
     }
 
     const loadAiPolicy = async () => {
-        const loaded = await aiPolicyStore.loadAiStagePolicyVersion(claim.requestId);
+        const runtimePolicy = await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId);
+        const loaded = runtimePolicy?.snapshot.aiStage
+            ?? await aiPolicyStore.loadAiStagePolicyVersion(claim.requestId);
         let aiStagePolicyVersion: AiStagePolicyVersion;
         try {
             aiStagePolicyVersion = assertSupportedAiStagePolicyVersion(loaded);
@@ -666,8 +670,9 @@ export async function executeAnalysisV2DagJob(
         // runtime. A production store supplies the full immutable snapshot; parsing it here
         // makes scheduler admission independent of an environment value that can change mid-job.
         let schedulerCapability: AiSchedulerCapability = 'legacy';
-        if (aiPolicyStore.loadPolicyVersionsSnapshot) {
-            const snapshot = await aiPolicyStore.loadPolicyVersionsSnapshot(claim.requestId);
+        if (runtimePolicy || aiPolicyStore.loadPolicyVersionsSnapshot) {
+            const snapshot = runtimePolicy?.snapshot
+                ?? await aiPolicyStore.loadPolicyVersionsSnapshot?.(claim.requestId);
             if (!snapshot || snapshot.aiStage !== aiStagePolicyVersion) {
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
@@ -677,7 +682,7 @@ export async function executeAnalysisV2DagJob(
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
         }
-        return { aiStagePolicyVersion, schedulerCapability };
+        return { aiStagePolicyVersion, schedulerCapability, followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom };
     };
     dependencies.onPhase?.('policy_load');
     const aiPolicy = AI_PROVIDER_STAGES.has(current.stage) ? await loadAiPolicy() : null;
@@ -742,6 +747,7 @@ export async function executeAnalysisV2DagJob(
         state,
         aiStagePolicyVersion: aiPolicy?.aiStagePolicyVersion ?? null,
         schedulerCapability: aiPolicy?.schedulerCapability ?? 'legacy',
+        followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,
