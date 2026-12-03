@@ -1838,6 +1838,79 @@ describe('analysis V2 concrete collection executors', () => {
         ]);
     });
 
+    it.each([
+        { mode: 'complete', primaryCount: 99, expectedCount: 99, receiptCount: 1 },
+        { mode: 'supplement', primaryCount: 98, expectedCount: 99, receiptCount: 2 },
+        { mode: 'window expired', primaryCount: 98, expectedCount: 0, receiptCount: 1 },
+    ])('limits the scoped paid follower repair to fresh receipts ($mode)', async ({
+        mode, primaryCount, expectedCount, receiptCount,
+    }) => {
+        const rows = Array.from({ length: 100 }, (_, index) => ({
+            username: `account_${index}`,
+            providerUserId: String(index + 1),
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const providers = providerStore();
+        const load = providers.load.getMockImplementation()!;
+        const ageMs = mode === 'window expired' ? 7 * 60_000 : 0;
+        const startedAt = new Date(Date.now() - ageMs).toISOString();
+        providers.load.mockImplementation(async input => {
+            const stored = await load(input);
+            return stored && { ...stored, runStartedAt: startedAt };
+        });
+        const adoption = adoptedRelationshipStore();
+        const getFollowing = vi.fn();
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const freezeRelationships = vi.fn(async () => { throw new Error('stop after checkpoint'); });
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                followersDeclaredCount: 100,
+                followingDeclaredCount: 250,
+                paidVertexIncidentRecovery: true,
+                paidBasicFollowerPair: true,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            providerRunStore: providers.value,
+            providerRunAdoptionStore: adoption.value,
+            getFollowing,
+            getFollowers: async (_username, _count, options) => {
+                if (options?.providerRun?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+                    expect(options.expectedResultCount).toBeUndefined();
+                    return rows.slice(80, 99);
+                }
+                expect(options?.expectedResultCount).toBe(100);
+                if (primaryCount === 99) return rows.slice(0, primaryCount);
+                options?.onIncompleteFollowerRows?.(rows.slice(0, primaryCount));
+                throw new RelationshipCoverageIncompleteError(primaryCount, 100);
+            },
+            evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            env: {},
+        });
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
+            expectedCount ? 'stop after checkpoint' : '99% coverage is required',
+        );
+        expect(getFollowing).not.toHaveBeenCalled();
+        expect(adoption.resolve).not.toHaveBeenCalled();
+        const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        expect(bindings.map(input => [input.actorId, input.credentialSlot, input.maxChargeUsd])).toEqual([
+            [APIFY_RELATIONSHIP_ACTOR_ID, 'secondary', 0.085],
+            ...(receiptCount === 2 ? [[APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, 'secondary', 0.133]] : []),
+        ]);
+        if (expectedCount) {
+            expect(checkpointRelationshipSide).toHaveBeenCalledOnce();
+            const [checkpoint] = checkpointRelationshipSide.mock.calls[0]!;
+            expect(checkpoint.side).toBe('followers');
+            expect(checkpoint.rows).toHaveLength(expectedCount);
+            expect(checkpoint.source.primaryProviderRun?.operationKey).toBe(
+                receiptCount === 2 ? bindings[0]?.operationKey : undefined,
+            );
+        } else {
+            expect(checkpointRelationshipSide).not.toHaveBeenCalled();
+            expect(freezeRelationships).not.toHaveBeenCalled();
+        }
+    });
+
     it('bounds repeated incomplete relationship retries to the same two operation identities', async () => {
         const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
         const providers = providerStore();
