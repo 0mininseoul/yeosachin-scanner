@@ -566,27 +566,27 @@ export function PrecheckoutImmersive({
     const genderConfirmation = dto && !genderAnswered && needsGenderConfirmation(dto) ? (
         <GenderConfirmScreen
             dto={dto}
+            compact={view === 'demo'}
             onYes={() => answerGenderConfirmation('confirmed')}
             onNo={() => answerGenderConfirmation('rejected')}
         />
     ) : null;
 
-    if (view === 'demo' || view === 'genderConfirm') {
+    if (view === 'demo') {
         return (
-            <>
-                {view === 'demo' && (
-                    <PrecheckoutDemo
-                        mode="waiting"
-                        startedAtMs={visibleEntryAtMs}
-                        onInitialPassComplete={handleInitialPassComplete}
-                        onComplete={handleDemoComplete}
-                        onError={handleDemoError}
-                    />
-                )}
+            <PrecheckoutDemo
+                mode="waiting"
+                startedAtMs={visibleEntryAtMs}
+                onInitialPassComplete={handleInitialPassComplete}
+                onComplete={handleDemoComplete}
+                onError={handleDemoError}
+            >
                 {genderConfirmation}
-            </>
+            </PrecheckoutDemo>
         );
     }
+
+    if (view === 'genderConfirm') return genderConfirmation;
 
     if (view === 'delayed') {
         const delayedParentState = parentState === 'processing' || parentState === 'ready'
@@ -636,39 +636,55 @@ export function PrecheckoutImmersive({
 
 function GenderConfirmScreen({
     dto,
+    compact,
     onYes,
     onNo,
 }: {
     dto: PrecheckoutBliteV1;
+    compact: boolean;
     onYes: () => void;
     onNo: () => void;
 }) {
     return (
-        <CaseCard bracket="var(--color-amber)" className="mt-7 p-6 text-center">
+        <CaseCard
+            bracket="var(--color-amber)"
+            className={compact ? 'mt-3 shrink-0 p-3 text-center' : 'mt-7 p-6 text-center'}
+        >
             <Eyebrow className="justify-center">판독 방향 확인</Eyebrow>
-            <h2 className="mt-3 text-[19px] font-extrabold leading-snug text-fg">
+            <h2 className={compact
+                ? 'mt-1 text-sm font-extrabold text-fg'
+                : 'mt-3 text-[19px] font-extrabold leading-snug text-fg'}
+            >
                 이 계정의 인물이 남자가 맞나요?
             </h2>
-            <p data-amp-block className="mt-2.5 text-[13px] leading-relaxed text-fg-dim">
-                공개 게시물과 프로필 신호를 1차로 추론한 결과, 이 계정의 인물이{' '}
-                <span className="font-bold text-fg">여성일 가능성이 높다는 고신뢰 판독</span>이 나왔습니다.
-                판독 방향이 어긋나지 않도록, 시작 전에 한 번만 확인이 필요해요.
-            </p>
+            {compact ? (
+                <p data-amp-block className="mt-1 text-xs text-fg-dim">
+                    공개 정보에서 여성일 가능성이 높게 나왔어요. 판독 방향을 확인해 주세요.
+                </p>
+            ) : (
+                <>
+                    <p data-amp-block className="mt-2.5 text-[13px] leading-relaxed text-fg-dim">
+                        공개 게시물과 프로필 신호를 1차로 추론한 결과, 이 계정의 인물이{' '}
+                        <span className="font-bold text-fg">여성일 가능성이 높다는 고신뢰 판독</span>이 나왔습니다.
+                        판독 방향이 어긋나지 않도록, 시작 전에 한 번만 확인이 필요해요.
+                    </p>
 
-            <div data-amp-block className="mt-4 border border-line bg-ink-2 p-3.5 text-left">
-                <p className="label-ko">이렇게 본 이유</p>
-                <ul className="mt-2 list-disc space-y-1.5 pl-4 text-[12px] leading-relaxed text-fg-dim">
-                    {dto.genderRead.reasons.map(reason => (
-                        <li key={reason}>{reason}</li>
-                    ))}
-                </ul>
-            </div>
+                    <div data-amp-block className="mt-4 border border-line bg-ink-2 p-3.5 text-left">
+                        <p className="label-ko">이렇게 본 이유</p>
+                        <ul className="mt-2 list-disc space-y-1.5 pl-4 text-[12px] leading-relaxed text-fg-dim">
+                            {dto.genderRead.reasons.map(reason => (
+                                <li key={reason}>{reason}</li>
+                            ))}
+                        </ul>
+                    </div>
+                </>
+            )}
 
-            <div className="mt-5 flex gap-2.5">
+            <div className={compact ? 'mt-2 flex gap-2.5' : 'mt-5 flex gap-2.5'}>
                 <button
                     type="button"
                     onClick={onNo}
-                    className="flex-1 border border-line-2 bg-transparent px-5 py-4 text-[15px] font-bold text-fg transition-colors duration-150 hover:border-fg-dim hover:bg-panel"
+                    className={`flex-1 border border-line-2 bg-transparent px-5 text-[15px] font-bold text-fg transition-colors duration-150 hover:border-fg-dim hover:bg-panel ${compact ? 'py-2' : 'py-4'}`}
                 >
                     아니오
                 </button>
@@ -676,7 +692,7 @@ function GenderConfirmScreen({
                     예
                 </PrimaryButton>
             </div>
-            <p className="mt-2.5 text-[11px] text-fg-mute">
+            <p className={compact ? 'mt-1 text-[11px] text-fg-mute' : 'mt-2.5 text-[11px] text-fg-mute'}>
                 &quot;아니오&quot;를 선택하면 이 미리보기는 안전하게 종료돼요.
             </p>
         </CaseCard>

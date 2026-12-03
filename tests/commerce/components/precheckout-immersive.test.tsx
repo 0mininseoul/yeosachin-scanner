@@ -1050,7 +1050,9 @@ describe('PrecheckoutImmersive', () => {
             }));
         });
         await settleUi();
-        clickButton(container, '예');
+        const demo = container.querySelector<HTMLElement>('[data-precheckout-demo-mode="waiting"]');
+        expect(demo).not.toBeNull();
+        clickButton(demo!, '예');
         expect(container.querySelector('[data-precheckout-result]')).toBeNull();
         await advance(20_000);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
