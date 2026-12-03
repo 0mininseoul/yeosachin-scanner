@@ -2,6 +2,7 @@ import { currentStandardResolverAdmission } from './standard-resolver-admission'
 import { acquirePaidFeatureSlot, acquireResolverGenerationSlots, acquireCachedResolverSlots, AsyncSemaphore, getGeminiGenerationLimiter, getStageGenerationSemaphore, runWithMixedFeatureSlot } from './gemini-generation-limiter';
 import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, paidStandardFeaturePoolEnabled, paidStandardFeatureAdmissionDeadline } from '@/lib/services/analysis/paid-standard-capacity';
 import { VertexDispatchAuthorizationError, VertexDispatchWindow, vertexDispatchFetch } from './vertex-dispatch-window';
+import { generateWithMonogpt, readMonogptKey } from './monogpt-transport';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
@@ -1008,6 +1009,10 @@ export async function analyzeWithGemini<T>(
         ? await import('@/lib/services/dev-ui/live-budget')
         : null;
     const devLiveApproval = devLiveBudget?.requireDevLiveProviderApproval();
+    const monogpt = !devLiveBudget && !statelessReplay
+        && (stage !== undefined || analysisType === 'precheckout_blite')
+        && process.env.ANALYSIS_GEMINI_PROVIDER === 'monogpt';
+    const monogptKey = monogpt ? readMonogptKey(modelName) : null;
     // Run the current owner-start Standard grant under the normal stage and shared
     // limits. Its database ledger reserves the maximum atomically across workers.
     const useDevStandardConcurrency = process.env.DEV_LIVE_WORKLOAD === 'paid'
@@ -1089,6 +1094,7 @@ export async function analyzeWithGemini<T>(
         let providerDispatchStarted = false;
         let responseReceivedBeforeAbort = false;
         let receivedCostUsd: number | null = null;
+        let monogptCostUsd: number | null = null;
         let committedFence: Error | undefined;
         let budgetSettled = false;
         let devUnusedSettlementFailed = false;
@@ -1145,7 +1151,7 @@ export async function analyzeWithGemini<T>(
                 // Keep client initialization and request assembly inside the settlement boundary:
                 // a failed credential/project lookup must release its pre-dispatch reservation
                 // because the provider was never reached.
-                const client = getGenAIClient();
+                const client = monogptKey ? null : getGenAIClient();
                 const parts: Part[] = [{ text: prompt }];
 
                 // 이미지가 있으면 추가
@@ -1188,6 +1194,17 @@ export async function analyzeWithGemini<T>(
                     model: modelName,
                     contents: [{ role: 'user', parts }],
                     config,
+                };
+                const generate = async () => {
+                    if (client) return client.models.generateContent(generationRequest);
+                    const result = await generateWithMonogpt({
+                        apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
+                        schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
+                        mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
+                        temperature, signal: abortSignal,
+                    });
+                    monogptCostUsd = result.costUsd;
+                    return result;
                 };
                 const dispatch = async () => {
                     if (cachedResolver && performance.now() >= cachedResolver.latestStart) {
@@ -1258,8 +1275,8 @@ export async function analyzeWithGemini<T>(
                         assertNotAborted();
                         providerDispatchStarted = true;
                         const generated = intent || window.needsAuthorization
-                            ? await window.run(() => client.models.generateContent(generationRequest))
-                            : await client.models.generateContent(generationRequest);
+                            ? await window.run(generate)
+                            : await generate();
                         responseReceivedBeforeAbort = !abortSignal?.aborted;
                         if (responseReceivedBeforeAbort && devLiveBudget && devReservation) {
                             const { tokenUsage, status } = extractStrictUsageMetadata(generated.usageMetadata);
@@ -1418,14 +1435,14 @@ export async function analyzeWithGemini<T>(
                 throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
             }
             const usage = extractStrictUsageMetadata(response.usageMetadata);
-            const costEstimate = usage.tokenUsage
+            const costEstimate = !monogpt && usage.tokenUsage
                 ? estimateGeminiRequestCost(
                     usage.tokenUsage,
                     modelName,
                     GOOGLE_CLOUD_LOCATION
                 )
                 : null;
-            receivedCostUsd = costEstimate?.totalCostUsd ?? null;
+            receivedCostUsd = monogpt ? monogptCostUsd : costEstimate?.totalCostUsd ?? null;
             if (budgetReservation && !budgetSettled) {
                 await resolvedBudgetGuard?.settle(budgetReservation, {
                     actualCostUsd: receivedCostUsd,
@@ -1459,7 +1476,7 @@ export async function analyzeWithGemini<T>(
                 schemaVersion: resolvedSchemaVersion ?? null,
                 maxOutputTokens: resolvedMaxOutputTokens ?? null,
                 latencyMs: Math.max(0, Math.round(performance.now() - attemptStartedAt)),
-                estimatedCostUsd: costEstimate?.totalCostUsd ?? null,
+                estimatedCostUsd: usage.status === 'complete' ? receivedCostUsd : null,
                 attempt: attemptNumber,
                 retryCount: attemptNumber - 1,
                 disposition: completionError ? 'response_rejected' : 'success',

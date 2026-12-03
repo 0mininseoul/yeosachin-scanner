@@ -280,6 +280,7 @@ function runQueue(script: string, args: string[], extra: Record<string, string> 
         Object.entries({
             ANALYSIS_CAPACITY_STAGE: extra.ANALYSIS_CAPACITY_STAGE,
             ANALYSIS_CAPACITY_EXPANSION_CANARY: extra.ANALYSIS_CAPACITY_EXPANSION_CANARY,
+            ANALYSIS_GEMINI_PROVIDER: extra.ANALYSIS_GEMINI_PROVIDER,
             ANALYSIS_CAPACITY_PUBLIC_FREEZE_ENABLED: extra.ANALYSIS_CAPACITY_STAGE === 'bootstrap' ? 'false' : 'true',
         }).filter(([, value]) => value !== undefined),
     );
@@ -1306,6 +1307,47 @@ describe('automatic-analysis infrastructure contracts', () => {
             ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION: '3',
         });
         expect(output).toContain('AMPLITUDE_API_KEY=yeosachin-amplitude-ingestion-key:3');
+    });
+
+    it.each(['paid', 'preflight'])('pins the MonoGPT secret for the %s worker', role => {
+        const output = runQueue('deploy-analysis-capacity-workers.sh', [
+            `--role=${role}`, '--dry-run',
+        ], {
+            ANALYSIS_WORKLOAD_ROLE: role,
+            ANALYSIS_CAPACITY_ROLE: role,
+            ANALYSIS_GEMINI_PROVIDER: 'monogpt',
+            ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION: '3',
+        });
+        expect(output).toContain('ANALYSIS_MONOGPT_OPENROUTER_KEY=analysis-monogpt-openrouter:3');
+    });
+
+    it('refuses to deploy the MonoGPT route with an unpinned secret version', () => {
+        expect(() => runQueue('deploy-analysis-capacity-workers.sh', [
+            '--role=paid', '--dry-run',
+        ], {
+            ANALYSIS_WORKLOAD_ROLE: 'paid',
+            ANALYSIS_CAPACITY_ROLE: 'paid',
+            ANALYSIS_GEMINI_PROVIDER: 'monogpt',
+            ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION: 'latest',
+        })).toThrow('ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION must be an exact positive numeric');
+    });
+
+    it.each(['paid', 'preflight'] as const)('protects the serving %s MonoGPT configuration from a stale manifest', role => {
+        const result = fakeRun({
+            role,
+            args: ['--apply'],
+            serviceJsonPatch: '.status.latestCreatedRevisionName = "unserved-revision"',
+            priorServingRevisionPatch: `.spec.containers[0].env += ${JSON.stringify([
+                { name: 'ANALYSIS_GEMINI_PROVIDER', value: 'monogpt' },
+                {
+                    name: 'ANALYSIS_MONOGPT_OPENROUTER_KEY',
+                    valueFrom: { secretKeyRef: { name: 'analysis-monogpt-openrouter', key: '3' } },
+                },
+            ])}`,
+        });
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/serving revision Gemini provider contract drifted/i);
+        expect(result.calls).not.toContain('run deploy');
     });
 
     describe('paid retained result images', () => {

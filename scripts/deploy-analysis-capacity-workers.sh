@@ -16,6 +16,7 @@ readonly R2_SECRET_ACCESS_KEY_SECRET_ID="ai-baram-v2-r2-writer-secret-access-key
 readonly RESULT_IMAGE_OBJECT_HMAC_SECRET_ID="ai-baram-v2-result-image-object-hmac"
 readonly PREFLIGHT_IDENTITY_HMAC_SECRET_ID="ai-baram-v2-preflight-identity-hmac"
 readonly AMPLITUDE_INGESTION_SECRET_ID="yeosachin-amplitude-ingestion-key"
+readonly MONOGPT_SECRET_ID="analysis-monogpt-openrouter"
 readonly GENDER_ROUTING_HMAC_SECRET_ID="ai-baram-v2-gender-routing-hmac"
 readonly APIFY_SLOTS=(primary secondary tertiary quaternary quinary senary septenary octonary nonary tenth)
 readonly PREFLIGHT_APIFY_API_TOKEN_SLOTS_VALUE="primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth"
@@ -70,6 +71,11 @@ Required inputs:
 Paid Amplitude ingestion:
   ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION pins an exact numeric
   Secret Manager version. The canonical production paid worker defaults to 1.
+
+MonoGPT routing:
+  Set ANALYSIS_GEMINI_PROVIDER=monogpt in the role's runtime manifest and
+  supply ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION as an exact numeric version
+  of the analysis-monogpt-openrouter Secret Manager secret.
 
 Paid result-image retention (optional):
   Set ANALYSIS_V2_RESULT_IMAGES_ENABLED=true in the paid runtime manifest with
@@ -570,7 +576,7 @@ validate_runtime_manifest() {
   fi
   while IFS= read -r key; do
     case "$key" in
-      AMPLITUDE_API_KEY|NEXT_PUBLIC_AMPLITUDE_API_KEY|APIFY_*_API_TOKEN|APIFY_API_TOKEN|SUPABASE_SERVICE_ROLE_KEY|IMAGE_PROXY_SIGNING_SECRET|ANALYSIS_V2_RESULT_IMAGE_R2_ACCESS_KEY_ID|ANALYSIS_V2_RESULT_IMAGE_R2_SECRET_ACCESS_KEY|ANALYSIS_V2_*_HMAC_SECRET|*_PASSWORD|*_PRIVATE_KEY|*_ACCESS_TOKEN|*_REFRESH_TOKEN|*_SECRET)
+      AMPLITUDE_API_KEY|NEXT_PUBLIC_AMPLITUDE_API_KEY|ANALYSIS_MONOGPT_OPENROUTER_KEY|APIFY_*_API_TOKEN|APIFY_API_TOKEN|SUPABASE_SERVICE_ROLE_KEY|IMAGE_PROXY_SIGNING_SECRET|ANALYSIS_V2_RESULT_IMAGE_R2_ACCESS_KEY_ID|ANALYSIS_V2_RESULT_IMAGE_R2_SECRET_ACCESS_KEY|ANALYSIS_V2_*_HMAC_SECRET|*_PASSWORD|*_PRIVATE_KEY|*_ACCESS_TOKEN|*_REFRESH_TOKEN|*_SECRET)
         die "runtime manifest contains a plaintext credential key: $key"
         ;;
     esac
@@ -678,6 +684,18 @@ numeric_version ANALYSIS_V2_APIFY_API_TOKEN_SECRET_VERSION "$apify_secret_versio
 numeric_version ANALYSIS_V2_IMAGE_PROXY_SIGNING_SECRET_VERSION "$image_signing_secret_version"
 numeric_version ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET_VERSION "$identity_hmac_secret_version"
 numeric_version ANALYSIS_V2_GENDER_ROUTING_HMAC_SECRET_VERSION "$gender_hmac_secret_version"
+
+gemini_provider="$(jq -er '
+  if has("ANALYSIS_GEMINI_PROVIDER") then
+    .ANALYSIS_GEMINI_PROVIDER | select(. == "vertex" or . == "monogpt")
+  else "vertex" end
+' "$env_file")" || die "runtime manifest ANALYSIS_GEMINI_PROVIDER must be vertex or monogpt"
+monogpt_secret_version="${ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION:-}"
+if [[ "$gemini_provider" == "monogpt" ]]; then
+  numeric_version ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION "$monogpt_secret_version"
+elif [[ -n "$monogpt_secret_version" ]]; then
+  die "ANALYSIS_CAPACITY_MONOGPT_SECRET_VERSION requires ANALYSIS_GEMINI_PROVIDER=monogpt"
+fi
 
 result_images_enabled="$(jq -er '
   if has("ANALYSIS_V2_RESULT_IMAGES_ENABLED") then
@@ -1383,6 +1401,9 @@ secret_ref_entries=(
   "ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET|$PREFLIGHT_IDENTITY_HMAC_SECRET_ID|$identity_hmac_secret_version"
   "ANALYSIS_V2_GENDER_ROUTING_HMAC_SECRET|$GENDER_ROUTING_HMAC_SECRET_ID|$gender_hmac_secret_version"
 )
+if [[ "$gemini_provider" == "monogpt" ]]; then
+  secret_ref_entries+=("ANALYSIS_MONOGPT_OPENROUTER_KEY|$MONOGPT_SECRET_ID|$monogpt_secret_version")
+fi
 if [[ "$role" == "paid" ]]; then
   amplitude_secret_version="${ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION:-}"
   if [[ -z "$amplitude_secret_version" && "$service" == "analysis-paid-worker" \
@@ -1971,17 +1992,36 @@ ready_revision_belongs_to_service() {
   ' <<<"$revision_json" >/dev/null
 }
 
-verify_paid_serving_result_image_environment() {
-  local predeploy="$1"
+read_ready_serving_revision() {
   local revision
   local revision_json
   revision="$(jq -r '.status.latestReadyRevisionName' <<<"$service_json")"
   revision_json="$(describe_cloud_run_revision "$revision")" \
-    || die "Cloud Run paid serving revision could not be observed for the result image contract"
+    || die "Cloud Run serving revision could not be observed"
   ready_revision_belongs_to_service "$revision" "$revision_json" \
-    || die "Cloud Run paid result image contract requires the exact Ready serving revision"
-  verify_result_image_environment "$revision_json" "$predeploy" \
-    || die "Cloud Run serving revision result image contract drifted"
+    || die "Cloud Run requires the exact Ready serving revision"
+  printf '%s\n' "$revision_json"
+}
+
+verify_gemini_provider_environment() {
+  local config="$1"
+  jq -e --arg provider "$gemini_provider" --arg secret "$MONOGPT_SECRET_ID" \
+    --arg version "$monogpt_secret_version" '
+    (.spec.containers[0].env // .spec.template.spec.containers[0].env) as $env
+    | [$env[]? | select(.name == "ANALYSIS_GEMINI_PROVIDER")] as $routes
+    | [$env[]? | select(.name == "ANALYSIS_MONOGPT_OPENROUTER_KEY")] as $refs
+    | (($env | type) == "array")
+      and (($routes | length) <= 1)
+      and (if ($routes | length) == 0 then $provider == "vertex"
+           else $routes[0].value == $provider and ($routes[0] | has("valueFrom") | not)
+           end)
+      and (if $provider == "monogpt" then
+             (($refs | length) == 1)
+             and ($refs[0] | has("value") | not)
+             and ($refs[0].valueFrom.secretKeyRef.name == $secret)
+             and (($refs[0].valueFrom.secretKeyRef.key | tostring) == $version)
+           else ($refs | length) == 0 end)
+  ' <<<"$config" >/dev/null
 }
 
 verify_staged_revision() {
@@ -1997,6 +2037,8 @@ verify_staged_revision() {
     || die "Cloud Run staged revision is not the exact Ready revision for this service"
   verify_result_image_environment "$revision_json" \
     || die "Cloud Run staged revision result image contract drifted"
+  verify_gemini_provider_environment "$revision_json" \
+    || die "Cloud Run staged revision Gemini provider contract drifted"
   local revision_env_value
   revision_env_value() {
     local key="$1"
@@ -2410,6 +2452,7 @@ verify_service_contract() {
   local observed_source_sha
   local observed_task_identity
   local observed_runtime_identity
+  local serving_revision_json
   local source_roll_forward_observed="false"
   local preflight_secret_ref_roll_forward_observed="false"
   local paid_secret_ref_roll_forward_observed="false"
@@ -2513,14 +2556,20 @@ verify_service_contract() {
     || die "Cloud Run canonical service URL does not match the target origin"
   if [[ "$require_traffic" == "true" ]]; then
     verify_traffic_revision
+    serving_revision_json="$(read_ready_serving_revision)" || exit 1
+  else
+    serving_revision_json="$service_json"
   fi
   if [[ "$role" == "paid" && "$require_traffic" == "true" ]]; then
     # The service template can hold a newer revision that never served.
-    verify_paid_serving_result_image_environment "$allow_existing_service_predeploy_source_roll_forward"
+    verify_result_image_environment "$serving_revision_json" "$allow_existing_service_predeploy_source_roll_forward" \
+      || die "Cloud Run serving revision result image contract drifted"
   else
     verify_result_image_environment "$service_json" \
       || die "Cloud Run observed result image contract drifted"
   fi
+  verify_gemini_provider_environment "$serving_revision_json" \
+    || die "Cloud Run serving revision Gemini provider contract drifted"
   [[ "$(env_value "$project_var")" == "$project" ]] || die "Cloud Run observed project drifted"
   [[ "$(env_value "${prefix}_LOCATION")" == "$location" ]] || die "Cloud Run observed location drifted"
   [[ "$(env_value "$queue_var")" == "$queue" ]] || die "Cloud Run observed queue drifted"
@@ -2614,7 +2663,7 @@ verify_service_contract() {
   [[ "$(jq -r '.spec.template.spec.containers[0].resources.limits.memory // empty' <<<"$service_json")" == "$worker_memory" ]] \
     || die "Cloud Run memory contract drifted"
   while IFS= read -r manifest_key; do
-    if is_result_image_key "$manifest_key"; then continue; fi
+    if is_result_image_key "$manifest_key" || [[ "$manifest_key" == "ANALYSIS_GEMINI_PROVIDER" ]]; then continue; fi
     manifest_expected="$(manifest_value "$env_file" "$manifest_key")"
     observed_value="$(observed_manifest_value "$manifest_key")"
     if [[ "$observed_value" == "$manifest_expected" ]]; then
@@ -2668,7 +2717,7 @@ verify_service_contract() {
   fi
   for entry in "${secret_ref_entries[@]}"; do
     secret_env="${entry%%|*}"
-    if is_result_image_key "$secret_env"; then continue; fi
+    if is_result_image_key "$secret_env" || [[ "$secret_env" == "ANALYSIS_MONOGPT_OPENROUTER_KEY" ]]; then continue; fi
     remainder="${entry#*|}"
     secret_id="${remainder%%|*}"
     secret_version="${remainder#*|}"
