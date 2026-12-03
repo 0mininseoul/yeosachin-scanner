@@ -15,6 +15,7 @@ import {
     isCherryTargetBlocked, loadCherryRelations, loadCherrySettings, loadCherrySubscription,
     type CherryCheck, type CherrySettings, type CherrySubscription,
 } from './store';
+import { isCherryTargetSuspended } from './target-reports';
 
 /** Public lists above this are not read; the provider cost and completeness both degrade. */
 const HARD_LIST_LIMIT = 2000;
@@ -37,6 +38,8 @@ export interface CherryCheckDeps {
     loadRelations(id: string): Promise<Map<string, CherryRelation>>;
     loadSettings(): Promise<CherrySettings>;
     isBlocked(instagramId: string, username: string): Promise<boolean>;
+    /** An open report or a block. Checked right before anything is bought. */
+    isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     rowsUsed(subscriptionId: string, since: string, checkId: string): Promise<number>;
     now(): number;
 }
@@ -49,6 +52,7 @@ const defaultDeps: CherryCheckDeps = {
     loadRelations: loadCherryRelations,
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
+    isSuspended: isCherryTargetSuspended,
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
 };
@@ -178,6 +182,12 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
             p_payload: { code: 'blocked', refundKrw: ended?.refundKrw ?? 0 }, p_report: null,
         });
         throw new CherryDeferError('target_blocked', { delaySeconds: 0, terminal: true });
+    }
+    // A report stops the account before anyone checks who sent it. The paused subscription is not
+    // claimed again until an operator releases it, so this attempt is not counted.
+    if (await deps.isSuspended({ instagramId: subscription.target_instagram_id, username: subscription.target_username })) {
+        await deps.rpc('cherry_hold_reported_subscription', { p_subscription: subscription.id });
+        throw new CherryDeferError('target_reported', { delaySeconds: 600, countAttempt: false });
     }
     const { profiles, ledgerId } = await collectCherryProfiles({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),

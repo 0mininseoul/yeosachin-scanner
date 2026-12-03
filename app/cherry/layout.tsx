@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { CherryFooter } from '@/components/cherry/shell';
+import { isCherryDomainLive } from '@/lib/services/cherry/public-domain';
 import { NOINDEX_METADATA } from '@/lib/services/seo/discovery';
 import './cherry.css';
 
@@ -15,5 +17,5 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { themeColor: '#fcfaf6', width: 'device-width', initialScale: 1 };
 
 export default function CherryLayout({ children }: { children: ReactNode }) {
-    return <div className="ch-app">{children}</div>;
+    return <div className="ch-app">{children}<CherryFooter live={isCherryDomainLive()} /></div>;
 }
