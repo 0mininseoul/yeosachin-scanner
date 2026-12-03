@@ -12,6 +12,27 @@ const querySchema = z.object({
     pageSize: z.string().regex(/^(?:[1-9]|[1-4][0-9]|50)$/).optional(),
 }).strict();
 
+const exactUserQuerySchema = z.object({
+    userId: z.string().trim().uuid().transform(id => id.toLowerCase()),
+}).strict();
+
+async function exactUserResponse(userId: string) {
+    const { rows } = await loadAdminUsers(supabaseAdmin, { userId, pageSize: 1 });
+    return privateJson({ rows: rows.filter(row => row.id === userId), nextCursor: null });
+}
+
+export async function POST(request: Request) {
+    const operator = await requireConsoleOperator();
+    if (!operator.ok) return operator.response;
+    const input = exactUserQuerySchema.safeParse(await request.json().catch(() => null));
+    if (!input.success) return privateJson({ error: 'Invalid user request' }, 400);
+    try {
+        return await exactUserResponse(input.data.userId);
+    } catch {
+        return privateJson({ error: 'User service unavailable' }, 503);
+    }
+}
+
 /** GET /api/admin/users — every users column plus order/lead totals, newest signup first. */
 export async function GET(request: Request) {
     const operator = await requireConsoleOperator();
@@ -28,8 +49,7 @@ export async function GET(request: Request) {
         if (orderId) {
             const orders = await loadAdminOrders(supabaseAdmin, { orderId, pageSize: 1 });
             const userId = orders.rows[0]?.userId;
-            const user = userId ? await loadAdminUsers(supabaseAdmin, { userId, pageSize: 1 }) : null;
-            return privateJson({ rows: user?.rows.filter(row => row.id === userId) ?? [], nextCursor: null });
+            return userId ? await exactUserResponse(userId) : privateJson({ rows: [], nextCursor: null });
         }
         return privateJson(await loadAdminUsers(supabaseAdmin, {
             search,

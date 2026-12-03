@@ -124,6 +124,7 @@ CREATE TABLE public.earlybird_orders (
  expected_buyer_phone_verification_source text, expected_buyer_phone_verified_at timestamptz,
  buyer_match_policy text, groble_buyer_email text, groble_buyer_phone_number text,
  groble_buyer_display_name text, disclosure_text text not null, result_request_id uuid, status text not null,
+ paid_at timestamptz, actual_amount_krw int, payment_id text,
  updated_at timestamptz default now()
 );
 CREATE TABLE public.earlybird_waitlist (id uuid primary key, user_id uuid references public.users(id));
@@ -147,6 +148,10 @@ describe('account deletion migration', () => {
         await db.query(`INSERT INTO public.earlybird_orders(id,user_id,target_instagram_id,target_followers_count,target_following_count,
             exclusion_decision,buyer_match_policy,groble_buyer_email,disclosure_text,status,result_request_id)
             VALUES ('3d809496-1cb8-4e4f-a081-8efc14a7a64c',$1,'target_owner',10,11,'skip','legacy_email','owner@example.test','accepted','payment_pending',$2)`, [owner, ownerRequest]);
+        await db.query(`INSERT INTO public.earlybird_orders(id,user_id,target_instagram_id,target_followers_count,target_following_count,
+            exclusion_decision,buyer_match_policy,groble_buyer_email,disclosure_text,status,result_request_id,paid_at,actual_amount_krw,payment_id)
+            VALUES ('3d809496-1cb8-4e4f-a081-8efc14a7a64d',$1,'target_owner',10,11,'skip','legacy_email','owner@example.test','accepted',
+                'refunded',$2,'2026-08-10T00:00:00Z',14900,'test-payment')`, [owner, ownerRequest]);
         await db.query(`INSERT INTO public.analysis_preflights(
             id,user_id,target_instagram_id,target_full_name,target_bio,target_profile_image_url,
             exclusion_decision,status
@@ -182,10 +187,18 @@ describe('account deletion migration', () => {
             `SELECT lifecycle,name,phone_number FROM public.users WHERE id=$1`, [owner],
         )).rows[0];
         const order = (await db.query<{ status: string; target_instagram_id: string; groble_buyer_email: string | null }>(
-            `SELECT status,target_instagram_id,groble_buyer_email FROM public.earlybird_orders WHERE user_id=$1`, [owner],
+            `SELECT status,target_instagram_id,groble_buyer_email FROM public.earlybird_orders WHERE user_id=$1 AND status='payment_pending'`, [owner],
         )).rows[0];
         expect(account).toEqual({ lifecycle: 'retired', name: null, phone_number: null });
         expect(order).toEqual({ status: 'payment_pending', target_instagram_id: 'deleted', groble_buyer_email: null });
+        expect((await db.query(`SELECT status,actual_amount_krw,payment_id,paid_at,groble_buyer_email
+            FROM public.earlybird_orders WHERE user_id=$1 AND status='refunded'`, [owner])).rows[0]).toEqual({
+            status: 'refunded', actual_amount_krw: 14900, payment_id: 'test-payment',
+            paid_at: new Date('2026-08-10T00:00:00Z'), groble_buyer_email: null,
+        });
+        await db.query(`SELECT public.complete_account_deletion_v1($1)`, [owner]);
+        expect((await db.query(`SELECT state,completed_at FROM public.account_deletion_jobs WHERE account_id=$1`, [owner])).rows[0])
+            .toEqual({ state: 'completed', completed_at: expect.any(Date) });
         expect((await db.query(`SELECT 1 FROM public.analysis_results WHERE request_id=$1`, [ownerRequest])).rows).toHaveLength(0);
         expect((await db.query(`SELECT share_token FROM public.analysis_requests WHERE id=$1`, [ownerRequest])).rows[0]).toEqual({ share_token: null });
         expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [otherRequest])).rows[0]).toEqual({ suspect_instagram_id: 'candidate_other' });

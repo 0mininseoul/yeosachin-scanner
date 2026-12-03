@@ -386,3 +386,48 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
         container.remove();
     }
 });
+
+it.each([
+    ['completed', '탈퇴한 유저', '2026-12-04T01:35:00Z'],
+    ['database_purged', '탈퇴 처리 중인 유저', null],
+])('finds a %s account by ID and opens retained orders without showing the scrubbed identity', async (withdrawalState, label, withdrawnAt) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const userId = '30000000-0000-4000-8000-000000000021';
+    const orderId = '30000000-0000-4000-8000-000000000022';
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/users' && init?.method === 'POST') {
+            expect(url.search).toBe('');
+            expect(JSON.parse(String(init.body))).toEqual({ userId });
+            return Response.json({ rows: [{
+                id: userId, lifecycle: 'retired', withdrawal_state: withdrawalState, withdrawn_at: withdrawnAt,
+                email: 'retired+fixture@deleted.invalid', paid_order_count: 1, refunded_order_count: 1,
+            }], nextCursor: null });
+        }
+        if (url.pathname === '/api/admin/user-order-history') return Response.json({ rows: [{
+            orderId, orderStatus: 'refunded', targetInstagramId: 'deleted', planId: 'basic',
+            paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, partiallyRefunded: false,
+        }], nextCursor: null });
+        return Response.json({ rows: [], nextCursor: null });
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialTab="table" />));
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="유저 검색"]')!.click());
+        const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        await act(async () => changeInput(search, userId));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 310)); });
+        const opener = [...container.querySelectorAll('button')].find(button => button.textContent === label)!;
+        expect(container.textContent).toContain('1건(환불)');
+        await act(async () => opener.click());
+        const drawer = container.querySelector('dialog[open]')!;
+        expect(drawer.textContent).toContain('탈퇴 시각');
+        expect(drawer.textContent).toContain('환불 완료');
+        expect(drawer.textContent).not.toContain('retired+fixture@deleted.invalid');
+        expect([...drawer.querySelectorAll('a')].find(link => link.textContent === '주문 감사 열기')?.getAttribute('href'))
+            .toBe(`/admin0min?view=orders&orderId=${orderId}`);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
