@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { loadWaitingEarlybirdOrder } from '@/lib/services/earlybird/waiting-order';
 import {
     EarlybirdOrderLookupError,
     loadLatestEarlybirdOrder,
@@ -43,6 +44,17 @@ export async function GET(request: Request): Promise<NextResponse> {
     }
 
     const params = new URL(request.url).searchParams;
+    if (params.get('view') === 'waiting') {
+        try {
+            return response(200, { order: await loadWaitingEarlybirdOrder(user.id) });
+        } catch {
+            return response(503, {
+                code: 'ORDER_LOOKUP_FAILED',
+                error: '구매 상태를 불러오지 못했습니다.',
+            });
+        }
+    }
+
     const requestedPlan = params.get('plan');
     const selectedOrder = params.get('orderId');
     if (selectedOrder !== null && !z.string().uuid().safeParse(selectedOrder).success) {
