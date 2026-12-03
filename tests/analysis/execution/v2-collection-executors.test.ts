@@ -1911,19 +1911,24 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short', 'unsettled', 'nologin-missing', 'official-unavailable'] as const)(
+    it.each(['covered', 'short', 'unsettled', 'nologin-missing', 'official-unavailable', 'second-covered', 'second-short'] as const)(
         'uses one independent Coregent follower identity after the three retained lists (%s)', async scenario => {
             const providers = providerStore();
+            const second = scenario.startsWith('second-');
+            const declared = second ? 358 : 363;
+            const qualifying = second ? 355 : 360;
+            const covered = scenario === 'covered' || scenario === 'second-covered';
+            const short = scenario === 'short' || scenario === 'second-short';
             const request = requestContext({
                 planId: 'basic', detailedMutualLimit: 300, paidVertexIncidentRecovery: true,
                 paidBasicCoregentFollowers: true, orderScopedCredentialSlot: 'secondary',
-                followersDeclaredCount: 363, followingDeclaredCount: 263,
+                followersDeclaredCount: declared, followingDeclaredCount: second ? 331 : 263,
             });
             const nologin = storedRun({
                 requestId: request.requestId, jobKey: 'track:relationships:collect', claimToken,
                 operationKey: `relationship-followers:${'a'.repeat(64)}`, inputHash: 'a'.repeat(64),
                 actorId: APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, logicalProvider: 'apify',
-                credentialSlot: 'secondary', maxChargeUsd: 0.4749,
+                credentialSlot: 'secondary', maxChargeUsd: second ? 0.4684 : 0.4749,
             });
             const loadStored = providers.load.getMockImplementation()!;
             providers.load.mockImplementation(async input => {
@@ -1951,19 +1956,19 @@ describe('analysis V2 concrete collection executors', () => {
                 requestContextStore: contextStore(request),
                 providerRunStore: providers.value, providerRunAdoptionStore: adoption, getFollowing,
                 getFollowers: async (_username, count, options) => {
-                    expect(count).toBe(363);
+                    expect(count).toBe(declared);
                     switch (options?.providerRun?.actorId) {
                         case APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID:
                             expect(options.expectedResultCount).toBeUndefined();
                             return rows('old', 300);
                         case APIFY_COREGENT_FOLLOWING_ACTOR_ID:
-                            expect(options.expectedResultCount).toBe(363);
-                            return rows('coregent', scenario === 'short' ? 359 : 360);
+                            expect(options.expectedResultCount).toBe(declared);
+                            return rows('coregent', short ? qualifying - 1 : qualifying);
                         case APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID:
                             if (scenario === 'official-unavailable') throw new Error('dataset unavailable');
-                            throw new RelationshipCoverageIncompleteError(357, 363);
+                            throw new RelationshipCoverageIncompleteError(qualifying - 3, declared);
                         default:
-                            throw new RelationshipCoverageIncompleteError(357, 363);
+                            throw new RelationshipCoverageIncompleteError(qualifying - 3, declared);
                     }
                 },
                 evidenceStore: {
@@ -1971,8 +1976,8 @@ describe('analysis V2 concrete collection executors', () => {
                     freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
                 } as unknown as AnalysisV2EvidenceStore,
             });
-            const expected = scenario === 'covered' ? 'stop after checkpoint'
-                : scenario === 'short' ? '359 unique of 363'
+            const expected = covered ? 'stop after checkpoint'
+                : short ? `${qualifying - 1} unique of ${declared}`
                     : scenario === 'unsettled' ? 'RECONCILIATION_NOT_READY' : 'ADOPTION_DATASET_UNAVAILABLE';
             for (let delivery = 0; delivery < 2; delivery++) {
                 await expect(execute(stageContext('relationships', state()))).rejects.toThrow(expected);
@@ -1982,11 +1987,12 @@ describe('analysis V2 concrete collection executors', () => {
             const reachesCoregent = !['nologin-missing', 'official-unavailable'].includes(scenario);
             expect(coregentBindings).toHaveLength(reachesCoregent ? 2 : 0);
             expect(new Set(coregentBindings.map(input => input.operationKey)).size).toBe(reachesCoregent ? 1 : 0);
-            expect(coregentBindings.every(input => input.maxChargeUsd === 0.55375 && input.credentialSlot === 'secondary')).toBe(true);
+            expect(coregentBindings.every(input => input.maxChargeUsd === (second ? 0.5475 : 0.55375)
+                && input.credentialSlot === 'secondary')).toBe(true);
             expect(getFollowing).not.toHaveBeenCalled();
-            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'covered' ? 2 : 0);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(covered ? 2 : 0);
             expect(checkpointRelationshipSide.mock.calls.every(([input]) => input.side === 'followers'
-                && input.rows.length === 360 && input.rows.every((row: InstagramFollower) => row.username.startsWith('coregent_'))
+                && input.rows.length === qualifying && input.rows.every((row: InstagramFollower) => row.username.startsWith('coregent_'))
                 && !input.source.primaryProviderRun)).toBe(true);
         }
     );

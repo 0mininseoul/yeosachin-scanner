@@ -107,6 +107,22 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
+    it.each([[363, 263, true], [358, 331, true], [358, 263, false], [193, 343, false]] as const)(
+        'requires an exact Coregent follower recovery admission (%s / %s)', async (followers, following, allowed) => {
+            const fake = client({
+                requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+                providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
+                paidVertexIncidentRecovery: true, paidBasicCoregentFollowers: true, detailedMutualLimit: 300,
+                followersDeclaredCount: followers, followingDeclaredCount: following,
+            });
+            const context = createAnalysisV2CollectionRequestContextStore(fake.value).load({
+                requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect',
+            });
+            if (allowed) await expect(context).resolves.toMatchObject({ paidBasicCoregentFollowers: true });
+            else await expect(context).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+    );
+
     it('emits only a structural code when the context RPC payload is invalid', async () => {
         const invalid = client({ requestId });
 
