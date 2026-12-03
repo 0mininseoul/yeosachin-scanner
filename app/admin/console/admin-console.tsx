@@ -74,6 +74,8 @@ function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab
     const url = new URL(window.location.href);
     if (view === 'overview' && !requestId) url.searchParams.delete('view'); else url.searchParams.set('view', view);
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
+    if (!requestId && orderEntry && orderEntry !== 'list' && orderEntry.orderId) url.searchParams.set('orderId', orderEntry.orderId);
+    else url.searchParams.delete('orderId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
     url.searchParams.delete('customerOrderId');
     if (view === 'orders' && orderSearch) url.searchParams.set('orderSearch', orderSearch);
@@ -84,15 +86,16 @@ function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab
     history[push ? 'pushState' : 'replaceState'](state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-export function AdminConsole({ initialRequestId, initialView, initialTab, initialCustomerOrderId, initialOrderSearch, pipelineMap }: {
+export function AdminConsole({ initialRequestId, initialOrderId, initialView, initialTab, initialCustomerOrderId, initialOrderSearch, pipelineMap }: {
     initialRequestId: string;
+    initialOrderId?: string;
     initialView?: string;
     initialTab?: string;
     initialCustomerOrderId?: string;
     initialOrderSearch?: string;
     pipelineMap?: PipelineMap;
 }) {
-    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : initialOrderSearch || isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
+    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : initialOrderId || initialOrderSearch || isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
     const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId || initialTab === 'table' ? 'table' : 'stats'));
     const [customerOrderId, setCustomerOrderId] = useState(initialCustomerOrderId);
     const [searchOpen, setSearchOpen] = useState(false);
@@ -101,9 +104,11 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
         if (mainRef.current) mainRef.current.scrollTop = 0;
         window.scrollTo({ top: 0 });
     }, []);
-    const [selection, setSelection] = useState<Selection | null>(
-        !initialCustomerOrderId && isAdminConsoleId(initialRequestId) ? { requestId: initialRequestId, orderId: null } : null,
-    );
+    const [selection, setSelection] = useState<Selection | null>(() => {
+        if (initialCustomerOrderId) return null;
+        if (initialOrderId) return { requestId: null, orderId: initialOrderId };
+        return isAdminConsoleId(initialRequestId) ? { requestId: initialRequestId, orderId: null } : null;
+    });
     const showingOrderList = view === 'orders' && !selection;
     const orderListRef = useRef<HTMLDivElement>(null);
     const savedOrderScroll = useRef<{ tableTop: number; tableLeft: number; mainTop: number; pageTop: number }>(null);
@@ -342,6 +347,11 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
             if (entry && entry !== 'list') {
                 saveOrderScroll();
                 showDetail(entry, false);
+                return;
+            }
+            const auditOrderId = params.get('orderId') ?? '';
+            if (isAdminConsoleId(auditOrderId)) {
+                showDetail({ requestId: null, orderId: auditOrderId }, false);
                 return;
             }
             const requestId = params.get('requestId') ?? '';

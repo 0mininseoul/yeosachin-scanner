@@ -279,3 +279,57 @@ it('keeps the bookmarked order search current and offers the exact audit when no
         window.history.replaceState(null, '', originalLocation);
     }
 });
+
+it('shows reversed orders in the expanded user and opens an audit by order ID without an analysis request', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const userId = '30000000-0000-4000-8000-000000000011';
+    const cancelledOrder: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000012', requestId: null, orderStatus: 'cancelled',
+        targetInstagramId: 'cancelled.example', excludedInstagramId: null, planId: 'standard',
+        paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 49000, preflightId: null, preflightScreenArchived: false,
+        userName: '고객', gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const refunded = { ...cancelledOrder, orderId: '30000000-0000-4000-8000-000000000013',
+        orderStatus: 'refunded', targetInstagramId: 'refunded.example', partiallyRefunded: false };
+    const partial = { ...cancelledOrder, orderId: '30000000-0000-4000-8000-000000000014',
+        orderStatus: 'completed', targetInstagramId: 'partial.example', partiallyRefunded: true };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/user-order-history') {
+            expect(init?.method).toBe('POST');
+            const request = JSON.parse(String(init?.body));
+            expect(request.userId).toBe(userId);
+            return Response.json(request.cursor
+                ? { rows: [partial], nextCursor: null }
+                : { rows: [refunded, { ...cancelledOrder, partiallyRefunded: false }], nextCursor: 'next-page' });
+        }
+        if (url.pathname === '/api/admin/users') return Response.json({ rows: [{ id: userId, name: '고객' }], nextCursor: null });
+        if (url.pathname === '/api/admin/orders' && url.searchParams.get('orderId') === cancelledOrder.orderId) {
+            return Response.json({ rows: [cancelledOrder], nextCursor: null });
+        }
+        return Response.json({ rows: [], nextCursor: null });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialTab="table" />));
+        const button = (label: string) => [...container.querySelectorAll('button')].find(el => el.textContent === label)!;
+        expect(fetch.mock.calls.some(([input]) => input === '/api/admin/user-order-history')).toBe(false);
+        await act(async () => button('전체 보기').click());
+        expect(container.textContent).toContain('환불 완료');
+        expect(container.textContent).toContain('취소');
+        await act(async () => button('주문 더 불러오기').click());
+        expect(container.textContent).toContain('부분 환불');
+        const order = [...container.querySelectorAll('a')].find(link => link.textContent === '@cancelled.example');
+        const href = new URL(order!.href);
+        expect(href.searchParams.get('orderId')).toBe(cancelledOrder.orderId);
+
+        await act(async () => root.render(<AdminConsole key="audit" initialRequestId="" initialOrderId={href.searchParams.get('orderId')!} />));
+        expect(fetch.mock.calls.some(([input]) => input === `/api/admin/orders?orderId=${cancelledOrder.orderId}`)).toBe(true);
+        expect(container.querySelector('h1')?.textContent).toBe('@cancelled.example');
+    } finally {
+        await act(async () => root.unmount());
+    }
+});

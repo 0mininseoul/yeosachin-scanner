@@ -6,6 +6,7 @@ import { ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { PAGE_SIZE, errorMessage, formatCount, formatDateTime, formatKrw, requestJson } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
+import { UserOrderHistory } from './user-order-history';
 import { UserStatsPanel } from './user-stats-panel';
 
 type UserRow = Record<string, string | number | boolean | null> & { id: string };
@@ -138,6 +139,7 @@ function UsersTable({ orderId }: { orderId?: string }) {
                             <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpen(expanded ? null : row.id)}>{expanded ? '접기' : '전체 보기'}</button></td>
                         </tr>
                         {expanded ? <tr id={panelId}><td colSpan={9} className="ac-ledger-cell">
+                            <UserOrderHistory userId={row.id} />
                             <dl className="ac-user-fields">
                                 {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
                                     <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>

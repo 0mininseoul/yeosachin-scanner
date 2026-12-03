@@ -1,5 +1,8 @@
 import { z } from 'zod';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
+import {
+    ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
+} from '@/lib/contracts/admin-user-order-history';
 
 type RpcClient = {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<{
@@ -152,16 +155,11 @@ export async function loadAdminOrderCustomers(
 /* ---------- paid order list (every paid order, bundle when present) ---------- */
 
 const usdValue = z.coerce.number().finite().nonnegative();
-const orderStatusSchema = z.enum([
-    'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
-    'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
-]);
-
 const adminOrderRowSchema = z.object({
     orderId: z.string().uuid(),
     userId: z.string().uuid().nullish(),
     requestId: z.string().uuid().nullable(),
-    orderStatus: orderStatusSchema,
+    orderStatus: adminPaidOrderStatusSchema,
     recoveryWaiting: z.boolean().optional(),
     resultPublished: z.boolean().optional(),
     preflightId: z.string().uuid().nullable(),
@@ -246,6 +244,32 @@ export async function loadAdminOrders(
             return { ...rest, ...(detail ? { userId } : {}), gender: displayGender(rest.gender) };
         }),
         nextCursor: rows.length > query.pageSize && last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null,
+    };
+}
+
+const userOrderHistoryRowsSchema = z.object({
+    rows: z.array(adminUserOrderHistoryRowSchema).max(ADMIN_USER_ORDER_PAGE_SIZE + 1),
+});
+
+export async function loadAdminUserOrderHistory(
+    client: RpcClient,
+    query: { userId: string; cursor?: string },
+): Promise<AdminUserOrderHistory> {
+    const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
+    const { data, error } = await client.rpc('load_admin_user_order_history', {
+        p_user_id: query.userId,
+        p_cursor_paid_at: cursor?.paidAt ?? null,
+        p_cursor_id: cursor?.id ?? null,
+        p_page_size: ADMIN_USER_ORDER_PAGE_SIZE + 1,
+    });
+    if (error) throw new Error('ADMIN_USER_ORDER_HISTORY_UNAVAILABLE');
+
+    const { rows } = userOrderHistoryRowsSchema.parse(data);
+    const page = rows.slice(0, ADMIN_USER_ORDER_PAGE_SIZE);
+    const last = page.at(-1);
+    return {
+        rows: page,
+        nextCursor: last && rows.length > page.length ? encodeOrderCursor(last.paidAt, last.orderId) : null,
     };
 }
 
