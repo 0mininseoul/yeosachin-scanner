@@ -6,7 +6,12 @@ import {
     precheckoutBliteV1Schema,
     type PrecheckoutBliteV1,
 } from '@/lib/services/precheckout/blite-contract';
-import { BliteResultScreen } from '@/components/blite-result';
+import { BliteProfileResultScreen, BliteResultScreen } from '@/components/blite-result';
+import {
+    BLITE_PROFILE_RESULT_HEADER,
+    bliteProfileResultSchema,
+    type BliteProfileResult,
+} from '@/lib/services/precheckout/blite-status-contract';
 import { CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
 import { PrecheckoutDemo } from '@/components/precheckout-demo';
 import { PRECHECKOUT_DEMO_DURATION_MS } from '@/components/precheckout-stage-graphs';
@@ -22,7 +27,7 @@ import {
 
 const FETCH_DEADLINE_MS = 5_000;
 const TRANSIENT_STATUS_RETRY_MS = 1_000;
-const PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS = 12_000;
+const PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS = 30_000;
 const PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS = 5_000;
 const MAX_ANALYTICS_DURATION_MS = 86_400_000;
 
@@ -42,6 +47,7 @@ type BrowserBliteStatus =
     | { state: 'parent_pending'; parentState: 'pending' | 'processing'; retryAfterMs: number }
     | { state: 'pending'; retryAfterMs: number }
     | { state: 'complete'; dto: PrecheckoutBliteV1 }
+    | { state: 'profile_result'; profile: BliteProfileResult }
     | { state: 'failed' }
     | { state: 'unavailable' }
     | { state: 'terminal' }
@@ -83,6 +89,7 @@ async function fetchPrecheckoutBlite(
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    [BLITE_PROFILE_RESULT_HEADER]: '1',
                     ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}),
                 },
                 body: JSON.stringify({ preflightId }),
@@ -123,11 +130,17 @@ async function fetchPrecheckoutBlite(
                     : { state: 'transient' as const };
             }
             if (response.status !== 200) return { state: 'transient' as const };
-            const value = await response.json() as { state?: unknown; dto?: unknown };
+            const value = await response.json() as { state?: unknown; dto?: unknown; profile?: unknown };
             if (value.state === 'complete') {
                 const parsed = precheckoutBliteV1Schema.safeParse(value.dto);
                 return parsed.success
                     ? { state: 'complete' as const, dto: parsed.data }
+                    : { state: 'transient' as const };
+            }
+            if (value.state === 'profile_result') {
+                const parsed = bliteProfileResultSchema.safeParse(value.profile);
+                return parsed.success
+                    ? { state: 'profile_result' as const, profile: parsed.data }
                     : { state: 'transient' as const };
             }
             if (value.state === 'failed') return { state: 'failed' as const };
@@ -193,10 +206,11 @@ export function PrecheckoutImmersive({
     const [view, setView] = useState<ImmersiveView>('demo');
     const [dto, setDto] = useState<PrecheckoutBliteV1 | null>(null);
     const dtoRef = useRef<PrecheckoutBliteV1 | null>(null);
+    const profileResultRef = useRef<BliteProfileResult | null>(null);
     const exitRef = useRef<DemoExit | null>(null);
     const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const settledExitRef = useRef(false);
-    const initialPassCompleteRef = useRef(false);
+    const initialPassCompletedAtRef = useRef<number | null>(null);
     const refreshAtDemoEndRef = useRef<(() => void) | null>(null);
     const [delayedState, setDelayedState] = useState<DelayedState>('pending');
     const [parentState, setParentState] = useState<ParentState>('unknown');
@@ -221,12 +235,19 @@ export function PrecheckoutImmersive({
             : trackPrecheckoutEvent(eventName, preflightId, properties);
     }, [devPresentation, preflightId]);
 
+    const afterGraphMs = useCallback((now: number) => boundedDemoDurationMs(
+        visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS,
+        now,
+    ), [visibleEntryAtMs]);
+
     const finishExit = useCallback((finalExit: DemoExit) => {
         if (settledExitRef.current) return;
         settledExitRef.current = true;
+        const now = Date.now();
         emitPrecheckoutEvent(PRECHECKOUT_EVENTS.DEMO_COMPLETED, {
-            demo_mode: finalExit === 'result' ? 'result' : 'fallback',
-            duration_ms: boundedDemoDurationMs(visibleEntryAtMs, Date.now()),
+            demo_mode: finalExit,
+            duration_ms: boundedDemoDurationMs(visibleEntryAtMs, now),
+            after_graph_ms: afterGraphMs(now),
         });
         const resultDto = finalExit === 'result' ? dtoRef.current : null;
         if (resultDto) {
@@ -235,8 +256,8 @@ export function PrecheckoutImmersive({
             setView(needsGenderConfirm ? 'genderConfirm' : 'result');
             return;
         }
-        setView('fallback');
-    }, [emitPrecheckoutEvent, visibleEntryAtMs]);
+        setView(finalExit === 'result' && profileResultRef.current ? 'result' : 'fallback');
+    }, [afterGraphMs, emitPrecheckoutEvent, visibleEntryAtMs]);
 
     const requestExit = useCallback((
         nextExit: DemoExit,
@@ -256,7 +277,7 @@ export function PrecheckoutImmersive({
                 fallback_reason: fallbackReason,
             });
         }
-        const targetAtMs = forceImmediate || initialPassCompleteRef.current
+        const targetAtMs = forceImmediate || initialPassCompletedAtRef.current !== null
             ? Date.now()
             : nextGraphTransitionAt(visibleEntryAtMs, Date.now());
         const settle = () => {
@@ -270,7 +291,7 @@ export function PrecheckoutImmersive({
     }, [emitPrecheckoutEvent, finishExit, visibleEntryAtMs]);
 
     const handleInitialPassComplete = useCallback(() => {
-        initialPassCompleteRef.current = true;
+        initialPassCompletedAtRef.current = Date.now();
         if (exitRef.current !== null) {
             finishExit(exitRef.current);
             return;
@@ -294,7 +315,7 @@ export function PrecheckoutImmersive({
         let recheckAfterRead = false;
 
         const schedulePoll = (delayMs: number) => {
-            if (!active || exitRef.current !== null) return;
+            if (!active || exitRef.current !== null || document.hidden) return;
             const atMs = Date.now() + delayMs;
             if (pollTimer && pollTimer.atMs <= atMs) return;
             if (pollTimer) clearTimeout(pollTimer.handle);
@@ -313,22 +334,21 @@ export function PrecheckoutImmersive({
         const keepDelayed = (nextState: DelayedState, nextParentState: ParentState) => {
             setDelayedState(nextState);
             setAuthoritativeParentState(nextParentState);
-            if (initialPassCompleteRef.current && exitRef.current === null) setView('delayed');
+            if (initialPassCompletedAtRef.current !== null && exitRef.current === null) setView('delayed');
         };
 
-        const schedulePendingPoll = (retryAfterMs: number, previewPending = false) => {
-            const fastDelay = Math.max(250, Math.min(retryAfterMs, 2_000));
-            const revealWindowEndsAt = visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS
-                + PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS;
-            const keepFastPolling = !initialPassCompleteRef.current
-                || (previewPending && Date.now() < revealWindowEndsAt);
+        const schedulePendingPoll = (retryAfterMs: number) => {
+            const fastDelay = Math.max(500, Math.min(retryAfterMs, 2_000));
+            const completedAt = initialPassCompletedAtRef.current;
+            const keepFastPolling = completedAt === null
+                || Date.now() < completedAt + PRECHECKOUT_BLITE_FAST_REVEAL_WINDOW_MS;
             const delay = keepFastPolling ? fastDelay : PRECHECKOUT_BLITE_SLOW_POLL_INTERVAL_MS;
             schedulePoll(recheckAfterRead ? 0 : delay);
             recheckAfterRead = false;
         };
 
         async function poll(): Promise<void> {
-            if (!active || exitRef.current !== null) return;
+            if (!active || exitRef.current !== null || document.hidden) return;
             if (statusReadInFlight) {
                 recheckAfterRead = true;
                 return;
@@ -344,6 +364,11 @@ export function PrecheckoutImmersive({
                     dtoRef.current = status.dto;
                     setDto(status.dto);
                     emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_AVAILABLE);
+                    requestExit('result');
+                    return;
+                case 'profile_result':
+                    setAuthoritativeParentState('ready');
+                    profileResultRef.current = status.profile;
                     requestExit('result');
                     return;
                 case 'failed':
@@ -388,7 +413,7 @@ export function PrecheckoutImmersive({
                     return;
                 case 'pending':
                     keepDelayed('pending', 'ready');
-                    schedulePendingPoll(status.retryAfterMs, true);
+                    schedulePendingPoll(status.retryAfterMs);
                     return;
                 case 'transient':
                     if (parentStateRef.current === 'pending' || parentStateRef.current === 'processing') {
@@ -401,19 +426,54 @@ export function PrecheckoutImmersive({
             }
         }
 
-        // Recheck at the end of the graphs instead of waiting out the previous poll timer.
-        // Keep an already scheduled earlier recheck and serialize status reads.
-        refreshAtDemoEndRef.current = () => {
-            if (statusReadInFlight || (pollTimer && pollTimer.atMs <= Date.now())) return;
+        const requestRefresh = () => {
+            if (document.hidden || exitRef.current !== null) return;
+            if (statusReadInFlight) {
+                recheckAfterRead = true;
+                return;
+            }
+            if (pollTimer && pollTimer.atMs <= Date.now()) return;
+            // Keep an earlier scheduled read in case this immediate read is still pending.
             void poll();
         };
+        const resumePolling = () => {
+            if (document.hidden) {
+                if (pollTimer) clearTimeout(pollTimer.handle);
+                pollTimer = undefined;
+                return;
+            }
+            if (exitRef.current !== null) {
+                if (Date.now() >= visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS) {
+                    finishExit(exitRef.current);
+                }
+                return;
+            }
+            // Focus, pageshow and visibilitychange can all report a single resume.
+            if (statusReadInFlight) {
+                recheckAfterRead = true;
+                return;
+            }
+            if (pollTimer && pollTimer.atMs < Date.now()) {
+                clearTimeout(pollTimer.handle);
+                pollTimer = undefined;
+            }
+            schedulePoll(0);
+        };
+
+        refreshAtDemoEndRef.current = requestRefresh;
+        document.addEventListener('visibilitychange', resumePolling);
+        window.addEventListener('pageshow', resumePolling);
+        window.addEventListener('focus', resumePolling);
         void poll();
         return () => {
             active = false;
             refreshAtDemoEndRef.current = null;
+            document.removeEventListener('visibilitychange', resumePolling);
+            window.removeEventListener('pageshow', resumePolling);
+            window.removeEventListener('focus', resumePolling);
             if (pollTimer) clearTimeout(pollTimer.handle);
         };
-    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit, visibleEntryAtMs]);
+    }, [claimToken, devLive, emitPrecheckoutEvent, finishExit, preflightId, requestExit, visibleEntryAtMs]);
 
     /**
      * The page withdraws its own heading eyebrow on this announcement, so the announcement has
@@ -432,7 +492,7 @@ export function PrecheckoutImmersive({
      * render on the server), so the layout effect never runs during a prerender.
      */
     useLayoutEffect(() => {
-        if (view !== 'result' || !dtoRef.current || resultAnnouncedRef.current) return;
+        if (view !== 'result' || resultAnnouncedRef.current) return;
         resultAnnouncedRef.current = true;
         onBliteResultShown?.();
     }, [onBliteResultShown, view]);
@@ -443,12 +503,17 @@ export function PrecheckoutImmersive({
      * exactly-once guarantee independent of the announcement above.
      */
     useEffect(() => {
-        if (view !== 'result' || !dtoRef.current || resultViewedRef.current) return;
+        if (view !== 'result' || resultViewedRef.current) return;
         resultViewedRef.current = true;
-        const durationMs = trustedDurationMs(submittedAtMs, Date.now());
-        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED,
-            durationMs === undefined ? undefined : { duration_ms: durationMs });
-    }, [emitPrecheckoutEvent, submittedAtMs, view]);
+        const now = Date.now();
+        const durationMs = trustedDurationMs(submittedAtMs, now);
+        emitPrecheckoutEvent(profileResultRef.current
+            ? PRECHECKOUT_EVENTS.BLITE_PROFILE_RESULT_VIEWED
+            : PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED, {
+            ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
+            after_graph_ms: afterGraphMs(now),
+        });
+    }, [afterGraphMs, emitPrecheckoutEvent, submittedAtMs, view]);
 
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');
@@ -523,17 +588,23 @@ export function PrecheckoutImmersive({
         );
     }
 
+    const goToPlansFromResult = () => {
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED);
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.PLAN_GATE_REACHED, { demo_mode: 'result' });
+        onGoToPlans();
+    };
+
+    if (view === 'result' && profileResultRef.current) {
+        return <BliteProfileResultScreen profile={profileResultRef.current} onContinue={goToPlansFromResult} />;
+    }
+
     if (view === 'result' && dto) {
         return (
             <BliteResultScreen
                 targetUsername={targetUsername}
                 targetProfileImage={targetProfileImage}
                 dto={dto}
-                onContinue={() => {
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED);
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.PLAN_GATE_REACHED, { demo_mode: 'result' });
-                    onGoToPlans();
-                }}
+                onContinue={goToPlansFromResult}
             />
         );
     }

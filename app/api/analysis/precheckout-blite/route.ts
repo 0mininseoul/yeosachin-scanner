@@ -13,6 +13,7 @@ import {
 import { readAnonymousAnalysisV2Preflight } from '@/lib/services/analysis/anonymous-preflight';
 import { precheckoutBliteTerminalStore } from '@/lib/services/precheckout/blite-store';
 import {
+    BLITE_PROFILE_RESULT_HEADER,
     parseBliteBrowserStatusV1,
     toBliteStatusV1,
 } from '@/lib/services/precheckout/blite-status-contract';
@@ -105,13 +106,30 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     const durable = await precheckoutBliteTerminalStore.readStatus({
         preflightId,
     });
+    // A missing status also covers parents outside the persisted B-lite cohort.
+    // Offer a profile result only when the durable read confirms cohort membership.
     if (!durable) return statusResponse({ state: 'unavailable' }, 200);
     const body = parseBliteBrowserStatusV1(toBliteStatusV1(durable));
     if (!body) return empty();
+    if (body.state === 'complete') return NextResponse.json(body, { status: 200, headers: noStoreHeaders });
+
+    const snapshot = stored.readySnapshot;
+    const profileResult = request.headers.get(BLITE_PROFILE_RESULT_HEADER) === '1'
+        && !verifiedDevUserId && snapshot?.accessMode === 'production'
+        && snapshot.target.isPrivate === false
+        ? {
+            state: 'profile_result',
+            profile: {
+                followersCount: snapshot.target.followersCount,
+                followingCount: snapshot.target.followingCount,
+            },
+        }
+        : null;
     if (body.state === 'pending' && statusReadStartedAtMs >= Date.parse(body.deadlineAt)) {
         // Only a read started after the deadline can rule out a just-committed result.
-        return statusResponse({ state: 'unavailable' }, 200);
+        return statusResponse(profileResult ?? { state: 'unavailable' }, 200);
     }
+    if (body.state === 'failed' && profileResult) return statusResponse(profileResult, 200);
     return NextResponse.json(body, {
         status: body.state === 'pending' ? 202 : 200,
         headers: noStoreHeaders,

@@ -157,6 +157,7 @@ describe('Amplitude analytics adapter', () => {
         expect(PRECHECKOUT_EVENTS).toEqual({
             BLITE_AVAILABLE: 'precheckout_blite_available',
             BLITE_RESULT_VIEWED: 'precheckout_blite_result_viewed',
+            BLITE_PROFILE_RESULT_VIEWED: 'precheckout_blite_profile_result_viewed',
             BLITE_FALLBACK_SELECTED: 'precheckout_blite_fallback_selected',
             BLITE_FALLBACK_CTA_CLICKED: 'precheckout_blite_fallback_cta_clicked',
             BLITE_GENDER_CONFIRMATION_COMPLETED: 'precheckout_blite_gender_confirmation_completed',
