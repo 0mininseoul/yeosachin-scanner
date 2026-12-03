@@ -22,10 +22,10 @@ it('shows three changing fractional digits and disappears at the Seoul deadline'
         await act(async () => root.render(createElement(PromotionFixture)));
         expect(container.querySelector('[role="timer"]')?.textContent).toBe('0일 0시간 0분 01.350초');
 
-        await act(async () => vi.advanceTimersByTimeAsync(47));
-        expect(container.querySelector('[role="timer"]')?.textContent).toBe('0일 0시간 0분 01.303초');
+        await act(async () => vi.advanceTimersByTimeAsync(50));
+        expect(container.querySelector('[role="timer"]')?.textContent).toBe('0일 0시간 0분 01.300초');
 
-        await act(async () => vi.advanceTimersByTimeAsync(1_303));
+        await act(async () => vi.advanceTimersByTimeAsync(1_300));
         expect(container.querySelector('[role="timer"]')).toBeNull();
         expect(vi.getTimerCount()).toBe(0);
     } finally {

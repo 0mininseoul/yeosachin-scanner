@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { EARLYBIRD_PROMOTION_ENDS_AT_MS } from '@/lib/domain/earlybird/catalog';
 
 const SECOND_MS = 1_000;
+const TIMER_REFRESH_MS = 50;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 function isEarlybirdPromotionActive() {
@@ -48,7 +49,7 @@ export function EarlybirdPlanCountdown() {
         let interval: number;
         const updateInterval = () => {
             window.clearInterval(interval);
-            interval = window.setInterval(tick, motion?.matches ? SECOND_MS : 47);
+            interval = window.setInterval(tick, motion?.matches ? SECOND_MS : TIMER_REFRESH_MS);
         };
         updateInterval();
         motion?.addEventListener?.('change', updateInterval);
@@ -75,7 +76,7 @@ export function EarlybirdPlanCountdown() {
                     <Clock3 size={16} aria-hidden="true" className="shrink-0" />
                     <span role="timer" aria-live="off">
                         {days}일 {hours}시간 {minutes}분 {seconds}
-                        <span aria-hidden="true" className="motion-reduce:hidden">.{milliseconds}</span>
+                        <span aria-hidden="true">.{milliseconds}</span>
                         초
                     </span>
                 </span>
