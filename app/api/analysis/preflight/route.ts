@@ -674,13 +674,11 @@ async function handlePOST(
                     provider_code: metadata.providerCode,
                 });
                 if (
-                    error instanceof PreflightTaskEnqueueError
+                    !devLive && accessMode === 'production'
+                    && error instanceof PreflightTaskEnqueueError
                     && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
                 ) {
-                    if (devLive) {
-                        return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
-                    }
-                    if (accessMode === 'production') return accept(true);
+                    return accept(true);
                 }
                 if (
                     error instanceof PreflightTaskEnqueueError
