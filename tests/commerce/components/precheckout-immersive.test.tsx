@@ -350,6 +350,29 @@ describe('PrecheckoutImmersive', () => {
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
     });
 
+    it('reveals an already cached result on resume when the graph timer was suspended', async () => {
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+        const fetchMock = vi.fn(async () => jsonResponse(completeStatus()));
+        vi.stubGlobal('fetch', fetchMock);
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        vi.setSystemTime(new Date(Date.parse(SUBMITTED_AT) + 120_000));
+
+        hidden.mockReturnValue(false);
+        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+
+        expect(fetchMock).toHaveBeenCalledOnce();
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+    });
+
     it('queues the graph-end refresh behind an in-flight parent read', async () => {
         let resolveRead!: (response: Response) => void;
         const slowRead = new Promise<Response>(resolve => { resolveRead = resolve; });

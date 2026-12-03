@@ -242,7 +242,7 @@ export function BliteProfileResultScreen({
             <CaseCard data-precheckout-result-card className="p-5">
                 <Eyebrow>사전 분석 결과</Eyebrow>
                 <h2 className="mt-3 text-lg font-bold text-fg">공개 프로필 사전 분석</h2>
-                <dl className="mt-4 grid grid-cols-2 gap-4">
+                <dl data-amp-block className="mt-4 grid grid-cols-2 gap-4">
                     <div>
                         <dt className="text-xs text-fg-mute">팔로워</dt>
                         <dd className="num mt-1 text-xl font-bold text-fg">{countFormat.format(followersCount)}</dd>
@@ -253,7 +253,7 @@ export function BliteProfileResultScreen({
                     </div>
                 </dl>
                 {range && (
-                    <p className="mt-4 text-sm text-fg">
+                    <p data-amp-block className="mt-4 text-sm text-fg">
                         팔로워·팔로잉 규모로 추정한 판독 후보 범위
                         <strong className="ml-2">{range.min}~{range.max}명</strong>
                     </p>

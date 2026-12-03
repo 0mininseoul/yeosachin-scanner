@@ -437,6 +437,12 @@ export function PrecheckoutImmersive({
                 pollTimer = undefined;
                 return;
             }
+            if (exitRef.current !== null) {
+                if (Date.now() >= visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS) {
+                    finishExit(exitRef.current);
+                }
+                return;
+            }
             // Focus, pageshow and visibilitychange can all report a single resume.
             if (statusReadInFlight) {
                 recheckAfterRead = true;
@@ -458,7 +464,7 @@ export function PrecheckoutImmersive({
             window.removeEventListener('focus', resumePolling);
             if (pollTimer) clearTimeout(pollTimer.handle);
         };
-    }, [claimToken, devLive, emitPrecheckoutEvent, preflightId, requestExit]);
+    }, [claimToken, devLive, emitPrecheckoutEvent, finishExit, preflightId, requestExit, visibleEntryAtMs]);
 
     /**
      * The page withdraws its own heading eyebrow on this announcement, so the announcement has
