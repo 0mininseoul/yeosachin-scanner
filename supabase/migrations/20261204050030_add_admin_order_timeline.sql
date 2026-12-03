@@ -70,7 +70,10 @@ BEGIN
                         END
                     )
                     ELSE detail.row_data
-                END) || pg_catalog.jsonb_build_object('timeline', timeline.events) ORDER BY detail.position
+                END) || pg_catalog.jsonb_build_object(
+                    'timeline', timeline.events,
+                    'timelineRequestId', CASE WHEN orders.disclosure_text <> 'retained_order_ledger' THEN analysis.id END
+                ) ORDER BY detail.position
             ), '[]'::JSONB)
         )
         FROM pg_catalog.jsonb_array_elements(v_detail->'rows') WITH ORDINALITY AS detail(row_data, position)
@@ -108,7 +111,7 @@ BEGIN
           ON snapshot.request_id = retained.request_id AND (snapshot.order_id IS NULL OR snapshot.order_id = orders.id)
         LEFT JOIN public.analysis_requests AS analysis
           ON analysis.user_id = orders.user_id AND analysis.id = CASE
-              WHEN orders.disclosure_text = 'retained_order_ledger' THEN retained.request_id
+              WHEN orders.disclosure_text = 'retained_order_ledger' THEN COALESCE(p_request_id, retained.request_id)
               ELSE COALESCE(p_request_id, orders.result_request_id, CASE
                   WHEN orders.status IN ('completed', 'refunded', 'cancelled') THEN (detail.row_data->>'requestId')::UUID
               END)
@@ -121,20 +124,31 @@ BEGIN
                 SELECT DISTINCT
                     CASE event.disposition
                         WHEN 'cancel_requested' THEN 'cancellation_requested'
-                        WHEN 'partial_refund_recorded' THEN 'partial_refund'
                         WHEN 'refunded' THEN 'refund_completed'
+                        ELSE 'partial_refund'
                     END AS kind,
-                    CASE WHEN event.disposition = 'cancel_requested' THEN event.occurred_at ELSE event.refunded_at END AS at
+                    CASE WHEN event.event_type = 'payment.cancel_requested' THEN event.occurred_at ELSE event.refunded_at END AS at,
+                    CASE WHEN event.disposition IN ('partial_refund_recorded', 'refund_unmatched') THEN event.event_id ELSE '' END AS event_key
                 FROM public.earlybird_webhook_events AS event
-                WHERE event.order_id = orders.id AND event.payment_id = orders.payment_id
+                WHERE event.payment_id = orders.payment_id
+                  AND event.product_id = orders.expected_groble_product_id
+                  AND event.product_id = orders.actual_groble_product_id
+                  AND event.amount_krw = orders.actual_amount_krw
                   AND (
-                      (event.event_type = 'payment.cancel_requested' AND event.disposition = 'cancel_requested')
-                      OR (event.event_type = 'payment.refunded' AND event.disposition IN ('partial_refund_recorded', 'refunded'))
+                      (event.order_id = orders.id AND event.event_type = 'payment.cancel_requested'
+                       AND event.disposition = 'cancel_requested')
+                      OR (event.event_type = 'payment.refunded'
+                          AND event.refunded_at <= pg_catalog.now()
+                          AND event.refund_amount_krw > 0 AND event.refund_amount_krw <= orders.actual_amount_krw
+                          AND (
+                              (event.order_id = orders.id AND event.disposition IN ('partial_refund_recorded', 'refunded'))
+                              OR (event.order_id IS NULL AND event.disposition = 'refund_unmatched' AND event.partial_refund IS TRUE)
+                          ))
                   )
-                ORDER BY at DESC NULLS LAST, kind
+                ORDER BY at DESC NULLS LAST, kind, event_key
                 LIMIT 20
             ), milestones AS (
-                SELECT milestone.kind, milestone.at, milestone.sequence
+                SELECT milestone.kind, milestone.at, milestone.sequence, '' AS event_key
                 FROM (VALUES
                     ('order_created', orders.created_at, 1),
                     ('payment_completed', orders.paid_at, 2),
@@ -145,10 +159,10 @@ BEGIN
                 UNION ALL
                 SELECT kind, at, CASE kind
                     WHEN 'cancellation_requested' THEN 6 WHEN 'partial_refund' THEN 7 ELSE 8
-                END FROM payment_changes
+                END, event_key FROM payment_changes
             )
             SELECT COALESCE(pg_catalog.jsonb_agg(
-                pg_catalog.jsonb_build_object('kind', kind, 'at', at) ORDER BY at, sequence
+                pg_catalog.jsonb_build_object('kind', kind, 'at', at) ORDER BY at, sequence, event_key
             ), '[]'::JSONB) AS events
             FROM milestones WHERE pg_catalog.isfinite(at)
         ) AS timeline

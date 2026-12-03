@@ -187,6 +187,7 @@ const adminOrderRowSchema = z.object({
         retentionState: z.enum(['retained', 'pending', 'fenced', 'unknown']),
     }).nullable(),
     timeline: adminOrderTimelineSchema.optional(),
+    timelineRequestId: z.string().uuid().nullish(),
     retainedOrder: z.boolean().optional(),
     costSnapshot: z.object({
         knownUsd: usdValue.nullable(),

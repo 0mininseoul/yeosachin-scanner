@@ -336,6 +336,7 @@ it('shows the recorded completion time and timeline on an exact paid order witho
         orderId, requestId: null, orderStatus: 'completed', targetInstagramId: 'timeline.example',
         excludedInstagramId: null, planId: 'basic', paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900,
         preflightId: null, preflightScreenArchived: false, userName: null, gender: null, birthyear: null,
+        timelineRequestId: '30000000-0000-4000-8000-000000000047',
         attributionLabel: null, deviceLabel: null, bundle: null, costSnapshot: null,
         timeline: [
             { kind: 'payment_completed', at: '2026-12-03T08:00:00Z' },
@@ -352,6 +353,7 @@ it('shows the recorded completion time and timeline on an exact paid order witho
     try {
         await act(async () => root.render(<AdminConsole initialRequestId="" initialOrderId={orderId} />));
         expect(container.textContent).toContain('주문 타임라인');
+        expect(container.textContent).toContain('타임라인 분석 요청 30000000-0000-4000-8000-000000000047');
         const timeline = container.querySelector('ol.ac-order-timeline')!;
         expect([...timeline.querySelectorAll('time')].map(time => time.getAttribute('datetime')))
             .toEqual(['2026-12-03T08:00:00Z', completedAt, '2026-12-03T08:13:00Z']);
