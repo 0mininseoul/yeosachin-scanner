@@ -392,6 +392,22 @@ async function loadRetainedReverseLikeSources(claim: AnalysisV2StageReadClaim) {
     return data === null ? null : retainedReverseLikeSources.parse(data);
 }
 
+async function canRetryPaidBasicReverseLikes(
+    claim: AnalysisV2StageReadClaim,
+    operationKey: string,
+    inputHash: string
+): Promise<boolean> {
+    const { data, error } = await supabaseAdmin.rpc('can_retry_paid_basic_reverse_likes', {
+        p_request_id: claim.requestId,
+        p_job_key: claim.jobKey,
+        p_claim_token: claim.claimToken,
+        p_operation_key: operationKey,
+        p_input_hash: inputHash,
+    });
+    if (error) throw new Error(`PAID_BASIC_REVERSE_LIKE_SCOPE_UNAVAILABLE: ${safeRpcCode(error)}`);
+    return data === true;
+}
+
 function providerContext(
     checkpoint: Awaited<ReturnType<AnalysisV2ProviderRunStore['bindAdapterCheckpoint']>>['checkpoint']
 ): ProviderCallContext {
@@ -418,6 +434,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     providerRunStore?: AnalysisV2ProviderRunStore;
     adoptionStore?: AnalysisV2ProviderRunAdoptionStore;
     loadRetainedReverseLikeSources?: typeof loadRetainedReverseLikeSources;
+    canRetryPaidBasicReverseLikes?: typeof canRetryPaidBasicReverseLikes;
     providerAdmissionStore?: AnalysisProviderAdmissionStore;
     revenueCostOperationStore?: RevenueCostOperationStore;
     /** Injected only for the strict Basic/Standard test-entitlement cohort. */
@@ -438,6 +455,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     const contextStore = input.contextStore ?? analysisV2CollectionRequestContextStore;
     const adoptionStore = input.adoptionStore ?? analysisV2ProviderRunAdoptionStore;
     const loadRetainedSources = input.loadRetainedReverseLikeSources ?? loadRetainedReverseLikeSources;
+    const canRetryReverseLikes = input.canRetryPaidBasicReverseLikes ?? canRetryPaidBasicReverseLikes;
     const env = input.env ?? process.env;
     return {
         async collect(rawInput) {
@@ -583,14 +601,33 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                         return { operationKey, likers };
                     }
                 }
+                let providerIdentity = providerRunIdentity;
+                if ((rawInput.dispatchGeneration ?? 1) > 1
+                    && requestContext.accessMode === 'production'
+                    && requestContext.planId === 'basic'
+                    && requestContext.orderScopedCredentialSlot === 'secondary') {
+                    // Inspect an interrupted receipt without rebinding it to the new lease.
+                    const prior = await providerRunStore.load(providerRunIdentity);
+                    if (prior?.status === 'aborted'
+                        && await canRetryReverseLikes(claim, operationKey, providerRunIdentity.inputHash)) {
+                        const retryInput = ['paid-basic-reverse-like-retry-v1', providerRunIdentity.inputHash]
+                            .map(lengthPrefixed).join('\n');
+                        providerIdentity = {
+                            ...providerRunIdentity,
+                            operationKey: createAnalysisV2ProviderOperationKey('candidate-likers', retryInput),
+                            inputHash: createAnalysisV2ProviderInputHash(retryInput),
+                        };
+                    }
+                }
+                const activeOperationKey = providerIdentity.operationKey;
                 const rawBinding = isStrictFreshRequest
-                    ? await providerRunStore.bindAdapterCheckpoint(providerRunIdentity, {
+                    ? await providerRunStore.bindAdapterCheckpoint(providerIdentity, {
                         revenueCostOperationStore,
                         freshProvenanceStore: injectedFreshProvenanceStore
                             ?? analysisRevenueFreshProvenanceStore,
                         jobInputHash: claim.jobInputHash,
                     })
-                    : await providerRunStore.bindAdapterCheckpoint(providerRunIdentity);
+                    : await providerRunStore.bindAdapterCheckpoint(providerIdentity);
                 const binding = {
                     ...rawBinding,
                     checkpoint: await withAnalysisProviderAdmissionCheckpoint({
@@ -602,7 +639,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                         workloadRole: 'paid',
                         requestId: claim.requestId,
                         jobKey: claim.jobKey,
-                        operationKey,
+                        operationKey: activeOperationKey,
                         claimToken: claim.claimToken,
                         env,
                         store: providerAdmissionStore,
@@ -617,12 +654,12 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                 const stored = await providerRunStore.load({
                     requestId: claim.requestId,
                     jobKey: claim.jobKey,
-                    operationKey,
+                    operationKey: activeOperationKey,
                 });
                 if (!stored || stored.status !== 'succeeded' || !stored.runId) {
                     throw new Error('ANALYSIS_V2_REVERSE_LIKE_PROVIDER_RUN_NOT_SUCCEEDED');
                 }
-                return { operationKey, likers };
+                return { operationKey: activeOperationKey, likers };
             };
             const executeSelfHostedAuth = async () => {
                 const canonicalInput = [
