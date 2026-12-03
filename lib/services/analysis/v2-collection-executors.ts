@@ -366,6 +366,7 @@ function collectionProviderForRequest(
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
+        || request.paidStandardCoregentFollowers
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
@@ -737,6 +738,17 @@ export function createAnalysisV2RelationshipsExecutor(
                     'Coregent following fallback'
                 )
             );
+            const executeCoregentFollowers = async () => {
+                const coregent = await executeApify(
+                    canonicalProviderInput(['relationship-coregent-followers-v1', apifyCanonicalInput]),
+                    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                    Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5)), false, true
+                );
+                if (!('status' in coregent.run) || !isReconciledSucceededRun(coregent.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                return { ...coregent, rows: validateRelationshipCompleteness(coregent.rows, declaredCount) };
+            };
             const readFollowerSupplement = async (
                 replacementInput: string,
                 original: StoredAnalysisV2ProviderRun,
@@ -764,6 +776,27 @@ export function createAnalysisV2RelationshipsExecutor(
                 };
             };
             const executeApifyWithReplacement = async () => {
+                if (side === 'followers' && request.paidStandardCoregentFollowers) {
+                    for (const [providerInput, actorId] of [
+                        [apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID],
+                        [relationshipIncompleteReplacementIdentity(apifyCanonicalInput), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
+                    ] as const) {
+                        const prior = await dependencies.providerRunStore.load({
+                            requestId: claim.requestId, jobKey: claim.jobKey,
+                            operationKey: createAnalysisV2ProviderOperationKey(operation, providerInput),
+                        });
+                        if (!isReconciledSucceededRun(prior) || prior.actorId !== actorId || prior.credentialSlot !== 'secondary') {
+                            throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                        }
+                        try {
+                            const saved = await executeApify(providerInput, actorId, prior.maxChargeUsd, false, true);
+                            return { ...saved, rows: validateRelationshipCompleteness(saved.rows, declaredCount) };
+                        } catch (error) {
+                            if (!(error instanceof RelationshipCoverageIncompleteError)) throw adoptionDatasetUnavailable(error);
+                        }
+                    }
+                    return executeCoregentFollowers();
+                }
                 const initialInput = paidFollowerPair
                     ? canonicalProviderInput(['relationship-paid-follower-pair-primary-v1', apifyCanonicalInput])
                     : apifyCanonicalInput;
@@ -875,15 +908,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             } catch (error) {
                                 if (!request.paidBasicCoregentFollowers
                                     || !(error instanceof RelationshipCoverageIncompleteError)) throw error;
-                                const coregent = await executeApify(
-                                    canonicalProviderInput(['relationship-coregent-followers-v1', apifyCanonicalInput]),
-                                    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
-                                    Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5)), false, true
-                                );
-                                if (!('status' in coregent.run) || !isReconciledSucceededRun(coregent.run)) {
-                                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
-                                }
-                                return { ...coregent, rows: validateRelationshipCompleteness(coregent.rows, declaredCount) };
+                                return executeCoregentFollowers();
                             }
                         }
                         return executeApify(
@@ -1081,7 +1106,7 @@ export function createAnalysisV2RelationshipsExecutor(
         // a verified following checkpoint for the same relationship job and count.
         await awaitSettledBranches([
             signal => collect('followers', signal),
-            signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers
+            signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers || request.paidStandardCoregentFollowers
                 ? Promise.resolve() : collect('following', signal),
         ] as const);
         const manifest = await dependencies.evidenceStore.freezeRelationships({
