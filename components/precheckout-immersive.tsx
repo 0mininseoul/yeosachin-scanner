@@ -232,7 +232,7 @@ export function PrecheckoutImmersive({
     const resultAnnouncedRef = useRef(false);
     const resultViewedRef = useRef(false);
     const screenRecordedRef = useRef(false);
-    const recordedViewIdRef = useRef<string | null>(null);
+    const recordedViewRef = useRef<{ id: string; startedAtMs: number } | null>(null);
     const imageRecordedRef = useRef(false);
     const [loadedProfileImage, setLoadedProfileImage] = useState<string | null>(null);
 
@@ -547,12 +547,14 @@ export function PrecheckoutImmersive({
             if (document.hidden) return;
             const imageVisible = screen === 'result' && Boolean(loadedProfileImage && loadedProfileImage === targetProfileImage);
             if (screenRecordedRef.current && (!imageVisible || imageRecordedRef.current)) return;
-            const viewId = recordedViewIdRef.current ?? globalThis.crypto?.randomUUID?.();
-            if (!viewId) return;
-            recordedViewIdRef.current = viewId;
+            if (!recordedViewRef.current) {
+                const id = globalThis.crypto?.randomUUID?.();
+                if (!id) return;
+                recordedViewRef.current = { id, startedAtMs: Date.now() };
+            }
             screenRecordedRef.current = true;
             imageRecordedRef.current = imageVisible;
-            recordBliteViewedScreen(preflightId, claimToken, screen, imageVisible, viewId);
+            recordBliteViewedScreen(preflightId, claimToken, screen, imageVisible, recordedViewRef.current);
         };
         if (!document.hidden) {
             recordWhenVisible();

@@ -9,18 +9,11 @@ const mocks = vi.hoisted(() => ({
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
     recordViewedScreen: vi.fn(),
-    updateViewedScreen: vi.fn(),
-    filterUpdate: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
 vi.mock('@/lib/supabase/admin', () => ({
-    supabaseAdmin: {
-        from: (table: string) => {
-            expect(table).toBe('admin_preflight_blite_views');
-            return { upsert: mocks.recordViewedScreen, update: mocks.updateViewedScreen };
-        },
-    },
+    supabaseAdmin: { rpc: mocks.recordViewedScreen },
 }));
 vi.mock('@/lib/services/analysis/preflight', () => ({
     preflightStore: { findForOwner: mocks.findForOwner },
@@ -71,7 +64,7 @@ function viewedScreenRequest({
     return new Request('https://example.com/api/analysis/precheckout-blite', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
-        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId }),
+        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId, startedAtMs: Date.parse(submittedAt) }),
     });
 }
 
@@ -121,26 +114,31 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect((await PUT(viewedScreenRequest())).status).toBe(204);
         expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
-            { preflight_id: preflightId, view_id: viewId, screen: 'fallback_plans', show_profile_image: false },
-            { onConflict: 'preflight_id', ignoreDuplicates: true },
+            'record_admin_preflight_blite_view_v1',
+            { p_preflight_id: preflightId, p_view_id: viewId, p_started_at_ms: Date.parse(submittedAt), p_screen: 'fallback_plans', p_image_visible: false },
         );
         expect(mocks.readStatus).not.toHaveBeenCalled();
     });
 
-    it('updates the image flag only on the recorded result with an authorized image', async () => {
-        mocks.filterUpdate.mockReturnValue({ eq: mocks.filterUpdate });
-        mocks.updateViewedScreen.mockReturnValue({ eq: mocks.filterUpdate });
+    it('reports a loaded profile photo only when an authorized image was available', async () => {
         const imageViewed = { screen: 'result', showProfileImage: true };
+        const expectedView = {
+            p_preflight_id: preflightId,
+            p_view_id: viewId,
+            p_started_at_ms: Date.parse(submittedAt),
+            p_screen: 'result',
+        };
 
         expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
-        expect(mocks.updateViewedScreen).not.toHaveBeenCalled();
+        expect(mocks.recordViewedScreen).toHaveBeenLastCalledWith(
+            'record_admin_preflight_blite_view_v1', { ...expectedView, p_image_visible: false },
+        );
 
         mocks.findForOwner.mockResolvedValue({ ...ready(), readySnapshot: { target: { profileImageUrl: 'https://example.com/photo.jpg' } } });
         expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
-        expect(mocks.updateViewedScreen).toHaveBeenCalledExactlyOnceWith({ show_profile_image: true });
-        expect(mocks.filterUpdate.mock.calls).toEqual([
-            ['preflight_id', preflightId], ['view_id', viewId], ['screen', 'result'], ['show_profile_image', false],
-        ]);
+        expect(mocks.recordViewedScreen).toHaveBeenLastCalledWith(
+            'record_admin_preflight_blite_view_v1', { ...expectedView, p_image_visible: true },
+        );
     });
 
     it('uses the anonymous claim and discards a cross-origin or unauthorized record', async () => {
@@ -153,8 +151,8 @@ describe('POST /api/analysis/precheckout-blite', () => {
         await PUT(viewedScreenRequest({ claimToken: 'claim', screen: 'profile' }));
         expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
-            { preflight_id: preflightId, view_id: viewId, screen: 'profile', show_profile_image: false },
-            { onConflict: 'preflight_id', ignoreDuplicates: true },
+            'record_admin_preflight_blite_view_v1',
+            { p_preflight_id: preflightId, p_view_id: viewId, p_started_at_ms: Date.parse(submittedAt), p_screen: 'profile', p_image_visible: false },
         );
     });
 
