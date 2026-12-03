@@ -270,6 +270,23 @@ async function handleAnonymousPOST(
         if (created.status === 'expired') throw new PreflightExpiredError();
         if (created.status === 'consumed') throw new PreflightConsumedError();
 
+        const accept = (deferred = false) => {
+            operationalLogger.emit({
+                event: 'preflight.requested',
+                severity: 'info',
+                fields: {
+                    ...context,
+                    preflight_id: created.preflightId,
+                    operation: 'anonymous_preflight',
+                    disposition: 'requested',
+                    provider: 'apify',
+                },
+            });
+            return NextResponse.json(acceptedPreflightDto(created, claim.token), {
+                status: deferred || created.created ? 202 : 200,
+            });
+        };
+
         const reservation = await reserveAnonymousAnalysisV2PreflightDispatch(
             created.preflightId,
             claim.token,
@@ -306,8 +323,8 @@ async function handleAnonymousPOST(
                     provider_code: metadata.providerCode,
                 });
                 if (error instanceof PreflightTaskEnqueueError
-                    && error.disposition === 'replayable') {
-                    return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED') {
+                    return accept(true);
                 }
                 return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
             }
@@ -336,20 +353,7 @@ async function handleAnonymousPOST(
             });
         }
 
-        operationalLogger.emit({
-            event: 'preflight.requested',
-            severity: 'info',
-            fields: {
-                ...context,
-                preflight_id: created.preflightId,
-                operation: 'anonymous_preflight',
-                disposition: 'requested',
-                provider: 'apify',
-            },
-        });
-        return NextResponse.json(acceptedPreflightDto(created, claim.token), {
-            status: created.created ? 202 : 200,
-        });
+        return accept();
     } catch (error) {
         if (error instanceof AnonymousPreflightLandingCaptureError) {
             preflightId = error.preflightId;
@@ -625,6 +629,25 @@ async function handlePOST(
             },
         );
 
+        const accept = (deferred = false) => {
+            if (!devLive) operationalLogger.emit({
+                event: 'preflight.requested',
+                severity: 'info',
+                fields: {
+                    ...context,
+                    user_id: user.id,
+                    preflight_id: created.preflightId,
+                    target_instagram_id: parsed.data.targetInstagramId,
+                    provider,
+                    operation: 'preflight',
+                    disposition: 'requested',
+                },
+            });
+            return NextResponse.json(acceptedPreflightDto(created), {
+                status: deferred || created.created ? 202 : 200,
+            });
+        };
+
         const reservation = await preflightStore.reserveDispatch(
             created.preflightId,
             user.id
@@ -650,6 +673,13 @@ async function handlePOST(
                     missing_module: metadata.missingModule,
                     provider_code: metadata.providerCode,
                 });
+                if (
+                    !devLive && accessMode === 'production'
+                    && error instanceof PreflightTaskEnqueueError
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
+                ) {
+                    return accept(true);
+                }
                 if (
                     error instanceof PreflightTaskEnqueueError
                     && error.disposition === 'terminal'
@@ -732,22 +762,7 @@ async function handlePOST(
             });
         }
 
-        if (!devLive) operationalLogger.emit({
-            event: 'preflight.requested',
-            severity: 'info',
-            fields: {
-                ...context,
-                user_id: user.id,
-                preflight_id: created.preflightId,
-                target_instagram_id: parsed.data.targetInstagramId,
-                provider,
-                operation: 'preflight',
-                disposition: 'requested',
-            },
-        });
-        return NextResponse.json(acceptedPreflightDto(created), {
-            status: created.created ? 202 : 200,
-        });
+        return accept();
     } catch (error) {
         if (demoCandidate) {
             return suppressOperationalObservation(demoErrorResponse(
