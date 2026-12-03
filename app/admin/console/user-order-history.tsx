@@ -20,7 +20,7 @@ const STATUS: Record<Order['orderStatus'], { label: string; tone: ChipTone }> = 
     refunded: { label: '환불 완료', tone: 'none' },
 };
 
-export function UserOrderHistory({ userId }: { userId: string }) {
+export function UserOrderHistory({ userId, refreshVersion }: { userId: string; refreshVersion: number }) {
     const [page, setPage] = useState<AdminUserOrderHistory>({ rows: [], nextCursor: null });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -58,7 +58,7 @@ export function UserOrderHistory({ userId }: { userId: string }) {
             activeRequest.current?.abort();
             activeRequest.current = null;
         };
-    }, [load]);
+    }, [load, refreshVersion]);
 
     return <section className="ac-user-order-history" aria-labelledby={`user-order-history-${userId}`}>
         <header className="ac-card-h"><h2 id={`user-order-history-${userId}`}>결제 주문 내역</h2></header>

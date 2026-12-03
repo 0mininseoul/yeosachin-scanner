@@ -329,6 +329,11 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
         expect(container.textContent).toContain('취소');
         await act(async () => button('주문 더 불러오기').click());
         expect(container.textContent).toContain('부분 환불');
+        fetch.mockClear();
+        await act(async () => button('새로고침').click());
+        expect(fetch.mock.calls.some(([input]) => input === '/api/admin/user-order-history')).toBe(true);
+        expect(fetch.mock.calls.some(([input]) => String(input).startsWith('/api/admin/users?'))).toBe(true);
+        expect(container.textContent).toContain('환불 완료');
         const order = [...container.querySelectorAll('a')].find(link => link.textContent === '@cancelled.example');
         const href = new URL(order!.href);
         expect(href.searchParams.get('orderId')).toBe(cancelledOrder.orderId);

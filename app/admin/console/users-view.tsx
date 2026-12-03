@@ -64,11 +64,11 @@ function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none'
 
 export type UsersTab = 'stats' | 'table';
 
-export function UsersView({ tab, customerOrderId }: { tab: UsersTab; customerOrderId?: string }) {
-    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} />;
+export function UsersView({ tab, customerOrderId, refreshVersion }: { tab: UsersTab; customerOrderId?: string; refreshVersion: number }) {
+    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} refreshVersion={refreshVersion} />;
 }
 
-function UsersTable({ orderId }: { orderId?: string }) {
+function UsersTable({ orderId, refreshVersion }: { orderId?: string; refreshVersion: number }) {
     const [search, setSearch] = useState('');
     const [debounced, setDebounced] = useState('');
     const [rows, setRows] = useState<UserRow[]>([]);
@@ -106,7 +106,7 @@ function UsersTable({ orderId }: { orderId?: string }) {
         }
     }, [debounced, orderId]);
 
-    useEffect(() => { void load(null); }, [load]);
+    useEffect(() => { void load(null); }, [load, refreshVersion]);
 
     return <TablePanel
         tools={<TableTools
@@ -149,7 +149,7 @@ function UsersTable({ orderId }: { orderId?: string }) {
                             <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpen(expanded ? null : row.id)}>{expanded ? '접기' : '전체 보기'}</button></td>
                         </tr>
                         {expanded ? <tr id={panelId}><td colSpan={9} className="ac-ledger-cell">
-                            <UserOrderHistory userId={row.id} />
+                            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} />
                             <dl className="ac-user-fields">
                                 {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
                                     <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>

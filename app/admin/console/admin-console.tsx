@@ -435,7 +435,7 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             onOpenOrders={() => go('orders')}
         />;
     } else if (view === 'users') {
-        body = <UsersView tab={usersTab} customerOrderId={customerOrderId} />;
+        body = <UsersView tab={usersTab} customerOrderId={customerOrderId} refreshVersion={refreshVersion} />;
     } else if (view === 'feedback') {
         body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
