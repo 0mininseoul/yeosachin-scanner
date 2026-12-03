@@ -223,7 +223,13 @@ export async function loadAdminOrders(
         p_page_size: query.pageSize + 1,
     };
     const detail = Boolean(query.orderId || query.requestId);
-    const { data, error } = query.status || query.from || query.to || detail
+    const { data, error } = detail
+        ? await client.rpc('load_admin_order_detail_with_retained_link', {
+            p_order_id: query.orderId ?? null,
+            p_request_id: query.requestId ?? null,
+            p_page_size: params.p_page_size,
+        })
+        : query.status || query.from || query.to
         ? await client.rpc('load_admin_orders_filtered', {
             ...params,
             p_status: query.status ?? null,

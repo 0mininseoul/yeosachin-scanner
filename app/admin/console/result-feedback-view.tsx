@@ -93,7 +93,7 @@ export function UserFeedbackHistory({ userId, refreshVersion }: { userId: string
             {page.rows.map(row => <li key={row.id}>
                 <div className="ac-user-feedback-meta">
                     <time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time>
-                    <a className="ac-link" href={adminOrderSearchPath(row.request_id)}>분석 요청 열기</a>
+                    <a className="ac-link" href={adminOrderSearchPath(row.request_id)} aria-label={`분석 요청 ${row.request_id}`}><code>{row.request_id}</code></a>
                 </div>
                 <p>{row.body}</p>
             </li>)}

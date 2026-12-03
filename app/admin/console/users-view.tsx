@@ -88,17 +88,38 @@ function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none'
     return 'none';
 }
 
-function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
+function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose, onDemographicsRemoved }: {
     row: UserRow;
     refreshVersion: number;
     error: string | null;
     onRefresh: () => void;
     onClose: () => void;
+    onDemographicsRemoved: (userId: string) => void;
 }) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const pressedBackdrop = useRef(false);
     const withdrawal = withdrawalStatus(row.withdrawal_state);
-    const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
+    const extraKeys = Object.keys(row).filter(key => key !== 'retained_demographics' && !FIELD_ORDER.includes(key)).sort();
+    const [removingDemographics, setRemovingDemographics] = useState(false);
+    const [demographicsError, setDemographicsError] = useState<string | null>(null);
+
+    const removeDemographics = async () => {
+        if (removingDemographics || !window.confirm('이 탈퇴 계정의 보관된 성별과 출생연도를 삭제할까요?')) return;
+        setRemovingDemographics(true);
+        setDemographicsError(null);
+        try {
+            await requestJson('/api/admin/users/retained-demographics', z.object({ removed: z.literal(true) }), {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ userId: row.id }),
+            });
+            onDemographicsRemoved(row.id);
+        } catch (caught) {
+            setDemographicsError(errorMessage(caught, '보관 정보를 삭제하지 못했습니다.'));
+        } finally {
+            setRemovingDemographics(false);
+        }
+    };
 
     useEffect(() => {
         const dialog = dialogRef.current;
@@ -139,8 +160,16 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
         </header>
         <div className="ac-user-drawer-body">
             <section aria-labelledby="admin-user-account-title">
-                <header className="ac-card-h"><h3 id="admin-user-account-title">계정 정보</h3></header>
+                <header className="ac-card-h">
+                    <h3 id="admin-user-account-title">계정 정보</h3>
+                    {row.retained_demographics === true
+                        ? <button type="button" className="ac-btn ac-btn--sm" disabled={removingDemographics} onClick={() => void removeDemographics()}>
+                            {removingDemographics ? '삭제 중…' : '보관된 성별·출생연도 삭제'}
+                        </button>
+                        : null}
+                </header>
                 <ErrorNotice message={error} onRetry={onRefresh} />
+                <ErrorNotice message={demographicsError} />
                 <dl className="ac-user-fields">
                     {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
                         <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
@@ -274,6 +303,20 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                 </tbody>
             </table>
         </TablePanel>
-        {selectedUser ? <UserDetailDrawer key={selectedUser.id} row={selectedUser} refreshVersion={refreshVersion} error={error} onRefresh={onRefresh} onClose={() => setOpen(null)} /> : null}
+        {selectedUser ? <UserDetailDrawer
+            key={selectedUser.id}
+            row={selectedUser}
+            refreshVersion={refreshVersion}
+            error={error}
+            onRefresh={onRefresh}
+            onClose={() => setOpen(null)}
+            onDemographicsRemoved={userId => {
+                sequence.current += 1;
+                setRows(previous => previous.map(row => row.id === userId
+                    ? { ...row, gender: null, birthyear: null, retained_demographics: false }
+                    : row));
+                onRefresh();
+            }}
+        /> : null}
     </>;
 }

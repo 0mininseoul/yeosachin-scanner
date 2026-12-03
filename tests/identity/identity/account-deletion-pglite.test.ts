@@ -12,6 +12,14 @@ const hotfixMigration = readFileSync(new URL(
     '../../../supabase/migrations/20260812153818_fix_account_deletion_preflight_scrub.sql',
     import.meta.url,
 ), 'utf8');
+const adminWithdrawalLookupMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261204025231_add_admin_withdrawal_status_lookup.sql',
+    import.meta.url,
+), 'utf8');
+const retainedRecordsMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261204030900_keep_withdrawn_order_request_links.sql',
+    import.meta.url,
+), 'utf8');
 const bliteMigrationName = readdirSync(new URL('../../../supabase/migrations/', import.meta.url))
     .find(name => name.endsWith('_precheckout_blite_single_collection.sql'));
 if (!bliteMigrationName) throw new Error('PRECHECKOUT_BLITE_MIGRATION_MISSING');
@@ -27,7 +35,7 @@ const ownerRequest = '8d809496-1cb8-4e4f-a081-8efc14a7a64c';
 const otherRequest = '9d809496-1cb8-4e4f-a081-8efc14a7a64c';
 
 await db.exec(`
-CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
 CREATE SCHEMA extensions;
 CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
 CREATE OR REPLACE FUNCTION extensions.gen_random_uuid() RETURNS uuid LANGUAGE sql AS $$
@@ -38,7 +46,7 @@ CREATE TABLE public.users (
  is_paid_user boolean default false, is_unlimited boolean default false, created_at timestamptz default now(),
  updated_at timestamptz default now(), name text, nickname text, profile_image text, phone_number text,
  phone_number_normalized text, phone_number_verification_source text, phone_number_verified_at timestamptz,
- gender text, birthyear text, account_class text not null, traffic_class text not null, lifecycle text not null
+ gender text, birthyear text, signup_attribution_label text, account_class text not null, traffic_class text not null, lifecycle text not null
 );
 CREATE TABLE public.account_classification_audit (
  id bigint generated always as identity primary key, account_id uuid not null references public.users(id),
@@ -124,14 +132,40 @@ CREATE TABLE public.earlybird_orders (
  expected_buyer_phone_verification_source text, expected_buyer_phone_verified_at timestamptz,
  buyer_match_policy text, groble_buyer_email text, groble_buyer_phone_number text,
  groble_buyer_display_name text, disclosure_text text not null, result_request_id uuid, status text not null,
- paid_at timestamptz, actual_amount_krw int, payment_id text,
+ paid_at timestamptz, actual_amount_krw int, expected_amount_krw int, preflight_id uuid, payment_id text,
  updated_at timestamptz default now()
 );
 CREATE TABLE public.earlybird_waitlist (id uuid primary key, user_id uuid references public.users(id));
+CREATE TABLE public.result_feedback (
+ id uuid PRIMARY KEY, user_id uuid REFERENCES public.users(id) ON DELETE CASCADE,
+ request_id uuid REFERENCES public.analysis_requests(id) ON DELETE CASCADE, body text
+);
+CREATE TABLE public.earlybird_fulfillments (
+ order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id), request_id uuid UNIQUE REFERENCES public.analysis_requests(id), status text
+);
+CREATE FUNCTION public.admin_console_is_real_order(integer,integer,uuid) RETURNS boolean LANGUAGE sql STABLE AS
+$$ SELECT coalesce($1,$2,0) > 0 $$;
+CREATE FUNCTION public.load_admin_orders_filtered(timestamptz,uuid,integer,text,timestamptz,timestamptz,uuid,uuid)
+RETURNS jsonb LANGUAGE sql STABLE AS $$
+ SELECT jsonb_build_object('rows',coalesce(jsonb_agg(jsonb_build_object(
+    'orderId', o.id, 'requestId', o.result_request_id, 'bundle', jsonb_build_object('placeholder', true),
+    'resultPublished', o.result_request_id IS NOT NULL, 'preflightId', o.preflight_id, 'preflightScreenArchived', true
+  )), '[]'::jsonb))
+ FROM public.earlybird_orders o WHERE o.paid_at IS NOT NULL
+    AND ($7 IS NULL OR o.id=$7) AND ($8 IS NULL OR o.result_request_id=$8)
+$$;
+CREATE FUNCTION public.load_admin_users_filtered(uuid,text,timestamptz,uuid,integer) RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+ SELECT jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(account)),'[]'::jsonb))
+ FROM public.users account WHERE $1 IS NULL OR account.id=$1
+$$;
+GRANT SELECT ON public.earlybird_orders,public.earlybird_fulfillments,public.analysis_requests,public.users TO service_role;
 `);
 await db.exec(migration);
 await db.exec(hotfixMigration);
 await db.exec(bliteMigration);
+await db.exec(adminWithdrawalLookupMigration);
+await db.exec(retainedRecordsMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -140,8 +174,11 @@ describe('account deletion migration', () => {
         await db.query(`INSERT INTO public.users(id,email,provider,name,phone_number,account_class,traffic_class,lifecycle)
             VALUES ($1,'owner@example.test','kakao','Owner','01012345678','production','external','active'),
                    ($2,'other@example.test','kakao','Other','01087654321','production','external','active')`, [owner, other]);
+        await db.query(`UPDATE public.users SET gender='female',birthyear='1997',signup_attribution_label='UTM: 카카오' WHERE id=$1`, [owner]);
         await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,share_enabled,share_token)
             VALUES ($1,$2,'target_owner',true,'secret'),($3,$4,'target_other',true,'other-secret')`, [ownerRequest, owner, otherRequest, other]);
+        await db.query(`INSERT INTO public.result_feedback(id,user_id,request_id,body)
+            VALUES ('a0000000-0000-4000-8000-000000000001',$1,$2,'결과 검토를 요청합니다.')`, [owner, ownerRequest]);
         await db.query(`INSERT INTO public.analysis_results(id,request_id,suspect_instagram_id) VALUES
             ('1d809496-1cb8-4e4f-a081-8efc14a7a64c',$1,'candidate_owner'),
             ('2d809496-1cb8-4e4f-a081-8efc14a7a64c',$2,'candidate_other')`, [ownerRequest, otherRequest]);
@@ -199,6 +236,29 @@ describe('account deletion migration', () => {
         await db.query(`SELECT public.complete_account_deletion_v1($1)`, [owner]);
         expect((await db.query(`SELECT state,completed_at FROM public.account_deletion_jobs WHERE account_id=$1`, [owner])).rows[0])
             .toEqual({ state: 'completed', completed_at: expect.any(Date) });
+        expect((await db.query(`SELECT request_id,body FROM public.result_feedback WHERE user_id=$1`, [owner])).rows)
+            .toEqual([{ request_id: ownerRequest, body: '결과 검토를 요청합니다.' }]);
+        expect((await db.query(`SELECT request_id,order_id FROM public.admin_retained_order_request_links`)).rows)
+            .toEqual([{ request_id: ownerRequest, order_id: '3d809496-1cb8-4e4f-a081-8efc14a7a64d' }]);
+        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows)
+            .toEqual([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
+                resultPublished: false, preflightId: null, preflightScreenArchived: false }] }]);
+        expect((await db.query(`SELECT gender,birthyear,signup_attribution_label FROM public.users WHERE id=$1`, [owner])).rows)
+            .toEqual([{ gender: null, birthyear: null, signup_attribution_label: 'UTM: 카카오' }]);
+        expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
+            .toEqual([{ gender: 'female', birthyear: '1997' }]);
+        expect((await db.query(`SELECT public.load_admin_users_with_withdrawal($1,NULL,NULL,NULL,1)->'rows' AS rows`, [owner])).rows[0])
+            .toMatchObject({ rows: [{ retained_demographics: true, gender: 'female', birthyear: '1997' }] });
+        await db.query(`SET ROLE service_role`);
+        try {
+            await db.query(`DELETE FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner]);
+        } finally {
+            await db.query(`RESET ROLE`);
+        }
+        expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
+            .toEqual([]);
+        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows[0])
+            .toMatchObject({ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d' }] });
         expect((await db.query(`SELECT 1 FROM public.analysis_results WHERE request_id=$1`, [ownerRequest])).rows).toHaveLength(0);
         expect((await db.query(`SELECT share_token FROM public.analysis_requests WHERE id=$1`, [ownerRequest])).rows[0]).toEqual({ share_token: null });
         expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [otherRequest])).rows[0]).toEqual({ suspect_instagram_id: 'candidate_other' });
@@ -216,6 +276,23 @@ describe('account deletion migration', () => {
             (SELECT count(*)::int FROM public.precheckout_blite_cache
              WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS caches`)).rows[0])
             .toEqual({ sources: 0, caches: 0 });
+    });
+
+    it('uses the verified fulfillment link when an older retained order has no saved request link', async () => {
+        const oldOrder = '3d809496-1cb8-4e4f-a081-8efc14a7a64e';
+        await db.query(`INSERT INTO public.earlybird_orders(
+            id,user_id,target_instagram_id,target_followers_count,target_following_count,exclusion_decision,
+            disclosure_text,status,paid_at,actual_amount_krw)
+            VALUES ($1,$2,'deleted',0,0,'skip','retained_order_ledger','completed','2026-08-10T00:00:00Z',14900)`, [oldOrder, other]);
+        await db.query(`INSERT INTO public.earlybird_fulfillments VALUES ($1,$2,'completed')`, [oldOrder, otherRequest]);
+        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows[0])
+            .toMatchObject({ rows: [{ orderId: oldOrder, requestId: null, bundle: null }] });
+
+        await db.query(`UPDATE public.earlybird_fulfillments SET request_id=$1 WHERE order_id=$2`, [ownerRequest, oldOrder]);
+        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows)
+            .toEqual([{ rows: [] }]);
+        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows[0])
+            .toMatchObject({ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null }] });
     });
 
     it('rejects operator self-deletion', async () => {
