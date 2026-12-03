@@ -30,6 +30,7 @@ const admissionMigrations = [
     '20261122020200_rearm_unstarted_apify_admissions',
     '20261122020300_rearm_unstarted_gemini_admissions',
     '20261122130000_restore_preflight_apify_admission_pool',
+    '20261203093000_skip_expired_preflight_dispatch_recovery',
 ].map(readMigration);
 
 // gitleaks:allow -- deterministic UUID fixtures
@@ -1339,6 +1340,17 @@ describe('provider admission migration PGlite contract', () => {
         await expect(acquire(value)).resolves.toEqual(
             expect.objectContaining({ outcome: 'acquired' }),
         );
+    });
+
+    it('returns an empty claim for an ordinary task whose preflight was removed', async () => {
+        const missing = preflightInput(5);
+        const result = await asService(
+            `SELECT * FROM public.claim_analysis_v2_preflight_v2(
+                $1::uuid, 1, $2::uuid, $3::uuid, 120, 'preflight'::text, 2::smallint
+            )`,
+            [missing.requestId, randomUUID(), missing.claimToken],
+        );
+        expect(result.rows).toEqual([]);
     });
 
     it('returns the beta channel in the legacy ordinary claim position through v2 fencing', async () => {
