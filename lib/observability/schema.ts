@@ -105,6 +105,7 @@ export const OPERATIONAL_EVENT_NAMES = [
     'precheckout_blite.profile_collection_failed',
     'precheckout_blite.inference_failed',
     'precheckout_blite.finalizer_failed',
+    'precheckout_blite.source_skipped',
     'precheckout_blite.fallback_latched',
     'precheckout_blite.demo_completed',
     'precheckout_blite.demo_failed',

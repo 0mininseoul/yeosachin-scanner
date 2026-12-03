@@ -111,6 +111,7 @@ import {
     BLITE_PROVIDER_DEADLINE_MS,
     selectBliteCohort,
 } from '@/lib/services/precheckout/blite-runtime-policy';
+import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
 import {
     createPrecheckoutBliteObservability,
     precheckoutBliteProfileFailureCategory,
@@ -2408,7 +2409,8 @@ export async function processPreflight(
         }
         const bliteProviderDeadlineAtMs = bliteClock === null
             ? null
-            : Date.parse(bliteClock.submittedAt) + BLITE_PROVIDER_DEADLINE_MS;
+            : Date.parse(bliteClock.submittedAt) + (archive?.mode === 'capture'
+                ? BLITE_PROVIDER_DEADLINE_MS : BLITE_PRODUCTION_SOURCE_CUTOFF_MS);
         if (bliteClock !== null && !Number.isFinite(bliteProviderDeadlineAtMs)) {
             throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: invalid cohort clock.');
         }
@@ -2473,6 +2475,7 @@ export async function processPreflight(
                 claim,
                 inputHash,
                 identity,
+                loadedRun: existingRun,
                 freePool: !isBetatest && !betaHold,
                 preferBliteHeadroom: !isBetatest && !betaHold,
                 ...(archive?.mode === 'capture' && bliteProviderDeadlineAtMs !== null
@@ -2515,14 +2518,6 @@ export async function processPreflight(
                 || !bliteProviderRun.runId
             ) {
                 throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: provider lineage is incomplete.');
-            }
-            // After the teaser cutoff the same collection can still finish ordinary plan eligibility.
-            // Without any returned post samples the preview cannot generate a result.
-            if (archive?.mode !== 'capture' && (
-                Date.now() >= bliteProviderDeadlineAtMs!
-                || (profile && 'postsCount' in profile && profile.latestPosts?.length === 0)
-            )) {
-                bliteClock = null;
             }
         } else if (isAnonymousPreflight) {
             const cache = dependencies.anonymousProfileCache ?? anonymousProfileCache;
@@ -2782,6 +2777,15 @@ export async function processPreflight(
                 [claim.targetInstagramId],
                 projectDevStandardArchivePreflightTarget(snapshot.target),
             );
+        }
+        if (bliteClock && archive?.mode !== 'capture') {
+            const skipped = !('postsCount' in profile) || profile.latestPosts?.length === 0
+                ? 'no_usable_posts'
+                : Date.now() >= bliteProviderDeadlineAtMs! ? 'collection_cutoff' : null;
+            if (skipped) {
+                bliteObservability?.sourceSkipped?.(skipped);
+                bliteClock = null;
+            }
         }
         if (bliteClock !== null && 'postsCount' in profile) {
             if (!bliteProviderRun?.runId) {

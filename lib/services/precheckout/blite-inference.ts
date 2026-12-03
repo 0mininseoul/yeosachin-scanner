@@ -47,6 +47,24 @@ const MAX_HASHTAGS_PER_POST = 15;
 const PRECHECKOUT_BLITE_MAX_OUTPUT_TOKENS = 3072;
 const PRECHECKOUT_BLITE_IMAGE_BUDGET_MS = 2_000;
 
+export function preparePrecheckoutBliteImages(
+    source: PrecheckoutBliteSourceAdapter,
+    inferenceDeadlineAtMs: number,
+    abortSignal: AbortSignal | undefined,
+) {
+    const profileImageUrl = source.media.find(media => media.role === 'profile')?.url;
+    const postImageUrls = source.media
+        .filter(media => media.role === 'post')
+        .slice(0, PRECHECKOUT_BLITE_MAX_GENDER_EVIDENCE_POST_IMAGES)
+        .map(media => media.url);
+    return prepareAnalysisImages(profileImageUrl, postImageUrls, {
+        policy: precheckoutBliteImagePolicy(),
+        abortSignal,
+        returnReadyOnAbort: true,
+        deadlineAtMs: Math.min(Date.now() + PRECHECKOUT_BLITE_IMAGE_BUDGET_MS, inferenceDeadlineAtMs),
+    });
+}
+
 function toMonotonicDeadline(epochDeadlineAtMs: number): number {
     return performance.now() + Math.max(0, epochDeadlineAtMs - Date.now());
 }
@@ -398,6 +416,8 @@ export interface PrecheckoutBliteInferenceOptions {
      * terminal commit has succeeded or failed.
      */
     geminiLease?: AnalysisV2GeminiLease;
+    /** The runner may prepare the claimed source's media while acquiring admission. */
+    preparedImages?: ReturnType<typeof preparePrecheckoutBliteImages>;
     env?: Record<string, string | undefined>;
     abortSignal?: AbortSignal;
     /** Original preflight snapshot metadata; never reconstructed from the source artifact. */
@@ -592,24 +612,9 @@ export async function inferPrecheckoutBlite(
 
         const work = (async (): Promise<PrecheckoutBliteModelResponse> => {
             assertInferenceActive(effectiveDeadline.signal, inferenceDeadlineAtMs);
-            const profileImageUrl = durableSource.media.find(media => media.role === 'profile')?.url;
-            const postImageUrls = durableSource.media
-                .filter(media => media.role === 'post')
-                .slice(0, PRECHECKOUT_BLITE_MAX_GENDER_EVIDENCE_POST_IMAGES)
-                .map(media => media.url);
-            const preparedImages = await prepareAnalysisImages(
-                profileImageUrl,
-                postImageUrls,
-                {
-                    policy: precheckoutBliteImagePolicy(),
-                    abortSignal: effectiveDeadline.signal,
-                    returnReadyOnAbort: true,
-                    deadlineAtMs: Math.min(
-                        Date.now() + PRECHECKOUT_BLITE_IMAGE_BUDGET_MS,
-                        inferenceDeadlineAtMs ?? Infinity,
-                    ),
-                },
-            );
+            const preparedImages = await (options.preparedImages ?? preparePrecheckoutBliteImages(
+                durableSource, inferenceDeadlineAtMs, effectiveDeadline.signal,
+            ));
             assertInferenceActive(effectiveDeadline.signal, inferenceDeadlineAtMs);
             const images = preparedImages.map(image => image.base64);
             const imageEvidence: PrecheckoutBliteImageEvidence = {

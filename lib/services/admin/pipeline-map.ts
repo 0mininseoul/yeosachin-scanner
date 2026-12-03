@@ -27,6 +27,7 @@ import {
 import { PAID_BASIC_STARTED_RESOLVER_WAIT_MS, PAID_MINIMUM_GENDER_COVERAGE_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
+import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
 
 /**
  * Operator-console map of the analysis pipeline, from the target-account input
@@ -143,13 +144,16 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     blite: {
         col: 3, row: 0, kind: 'ai', title: 'B-lite 티저', subtitle: '결제 전 미리보기 · 설정', optional: true,
         does: [
-            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다. 큐 작업은 현재 예약과 일치하면 즉시 시작하고, 이미지 준비는 최대 2초 동안 진행합니다.',
+            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다. 큐 예약이 유효하면 Gemini 실행 슬롯을 확보하는 동안 이미지 준비를 최대 2초간 병행합니다.',
             '그래프 시연이 끝나거나 화면으로 돌아오면 즉시 확인합니다. 프로필 또는 미리보기가 준비 중이면 시연 종료 후 30초 동안 서버가 안내한 짧은 간격으로 다시 확인합니다. 시연 중 결과가 준비되면 필요한 판독 방향 확인을 먼저 받을 수 있습니다.',
             '실제 분석은 하지 않고, 후보 수는 팔로워·팔로잉 수로 계산한 범위로만 보여줍니다.',
             '유저에게 처음 표시한 결과 또는 대체 안내 유형을 운영자 보관본에 기록합니다.',
         ],
         services: 'Gemini (Vertex AI 또는 MonoGPT 키로 연결한 OpenRouter)',
-        numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
+        numbers: [
+            { label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' },
+            { label: '운영 게시물 수집 인정 시한', value: `${n(BLITE_PRODUCTION_SOURCE_CUTOFF_MS / 1_000)}초` },
+        ],
         failure: '검증된 게시물로 성향과 관계 신호를 생성합니다. B-lite 대상으로 선정된 공개 계정의 미리보기 생성이 실패하면 확인된 팔로워·팔로잉 수와 조건이 맞을 때 판독 후보 범위를 표시합니다.',
         code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts', 'components/precheckout-immersive.tsx'],
     },

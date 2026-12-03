@@ -369,13 +369,9 @@ describe('B-lite single-collection preflight', () => {
         const runs = providerRunStore();
         expect(selectPreflightApifyCredentialSlot(preflightId, preflightApifyPoolEnv))
             .toBe('septenary');
-        let loadCount = 0;
-        vi.mocked(runs.load).mockImplementation(async () => {
-            loadCount += 1;
-            return loadCount <= 2
-                ? null
-                : { ...storedRun('succeeded'), credentialSlot: 'septenary' };
-        });
+        vi.mocked(runs.load)
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ ...storedRun('succeeded'), credentialSlot: 'septenary' });
         vi.mocked(runs.reserve).mockImplementation(async input => ({
             created: true,
             run: {
@@ -516,21 +512,26 @@ describe('B-lite single-collection preflight', () => {
         },
     );
 
-    it('uses the worker budget to finish a slow profile after the teaser cutoff on the same run', async () => {
+    it.each([
+        { elapsedMs: 42_000, generate: true },
+        { elapsedMs: 67_000, generate: true },
+        { elapsedMs: 68_000, generate: false },
+    ])('uses the same Apify run and its generation budget at $elapsedMs ms', async ({ elapsedMs, generate }) => {
         const claimed = claim();
         const store = workerStore(claimed);
         const runs = providerRunStore();
         vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
-        const submittedAt = Date.now() - 42_000;
+        const submittedAt = Date.now() - elapsedMs;
         const getFullProfile = vi.fn(async (_username: string, context?: ProviderCallContext) => {
             expect(context?.resumeRunId).toBe('StoredRun12345678');
             expect(context?.invocationDeadlineAtMs).toBeGreaterThan(Date.now() + 60_000);
             expect(context?.preflightPreview).toBe(true);
             return profile();
         });
-        const finalizeReadyWithSource = vi.fn();
+        const finalizeReadyWithSource = vi.fn(async () => true);
+        const enqueueBliteInference = vi.fn(async () => 'enqueued' as const);
         await expect(processPreflight(preflightId, {
-            store, providerRunStore: runs, getFullProfile, finalizeReadyWithSource,
+            store, providerRunStore: runs, getFullProfile, finalizeReadyWithSource, enqueueBliteInference,
             activateBliteCohort: async () => ({
                 submittedAt: new Date(submittedAt).toISOString(),
                 deadlineAt: new Date(submittedAt + 90_000).toISOString(), expiresAt,
@@ -538,8 +539,10 @@ describe('B-lite single-collection preflight', () => {
             env: { ...preflightApifyPoolEnv, PRECHECKOUT_BLITE_ENABLED: 'true', PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100' },
         })).resolves.toBe('ready');
         expect(getFullProfile).toHaveBeenCalledOnce();
-        expect(store.finalizeReady).toHaveBeenCalledOnce();
-        expect(finalizeReadyWithSource).not.toHaveBeenCalled();
+        expect(runs.load).toHaveBeenCalledTimes(2);
+        expect(store.finalizeReady).toHaveBeenCalledTimes(generate ? 0 : 1);
+        expect(finalizeReadyWithSource).toHaveBeenCalledTimes(generate ? 1 : 0);
+        expect(enqueueBliteInference).toHaveBeenCalledTimes(generate ? 1 : 0);
         expect(runs.reserve).not.toHaveBeenCalled();
     });
 
@@ -807,7 +810,6 @@ describe('B-lite single-collection preflight', () => {
             },
         }));
         vi.mocked(runs.load)
-            .mockResolvedValueOnce(null)
             .mockResolvedValueOnce(null)
             .mockResolvedValueOnce(completedRun)
             .mockResolvedValueOnce(completedRun);

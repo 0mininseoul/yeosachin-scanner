@@ -4,7 +4,7 @@ import 'server-only';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import type { ArchivedBliteOutcome, PrecheckoutBliteFailureReason } from './blite-contract';
 import { computePrecheckoutBliteCandidateRange } from './blite-range';
-import { inferPrecheckoutBlite } from './blite-inference';
+import { inferPrecheckoutBlite, preparePrecheckoutBliteImages } from './blite-inference';
 import { BLITE_INFERENCE_DEADLINE_MS } from './blite-deadline';
 import {
     precheckoutBliteTerminalStore,
@@ -214,7 +214,12 @@ export async function runPrecheckoutBlite(
         return true;
     };
 
+    const imagePreparationController = new AbortController();
     try {
+        const preparedImages = claimed.source.posts.length && claimed.source.media.length
+            ? preparePrecheckoutBliteImages(claimed.source, deadlineAtMs, imagePreparationController.signal)
+            : undefined;
+        void preparedImages?.catch(() => undefined);
         geminiLease = await geminiLeaseStore.acquire({
             requestId: preflightId,
             jobKey: 'preflight:blite',
@@ -229,6 +234,7 @@ export async function runPrecheckoutBlite(
                 jobClaimToken: claimed.leaseToken,
                 geminiLeaseStore,
                 ...(geminiLease ? { geminiLease } : {}),
+                ...(preparedImages ? { preparedImages } : {}),
                 env: dependencies.env,
                 submittedAtMs,
                 deadlineAtMs,
@@ -261,6 +267,7 @@ export async function runPrecheckoutBlite(
         if (captureOutcome) await captureOutcome({ state: 'complete', dto });
         return 'complete';
     } catch (error) {
+        imagePreparationController.abort();
         if (error instanceof VertexAiBudgetExceededError) {
             const reason = 'inference_rate_limited';
             const outcome = await failInference(reason);
@@ -273,5 +280,7 @@ export async function runPrecheckoutBlite(
         // only once and preserve the durable slot fence if the response is ambiguous.
         if (!capacityDeferInFlight) await releaseGeminiLease();
         throw error;
+    } finally {
+        imagePreparationController.abort();
     }
 }
