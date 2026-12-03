@@ -75,7 +75,7 @@ BEGIN
               AND public.admin_console_is_real_order(orders.actual_amount_krw, orders.expected_amount_krw, orders.preflight_id)
         ) AS retained;
 
-        IF pg_catalog.cardinality(v_linked_orders) = 1 THEN
+        IF pg_catalog.cardinality(v_linked_orders) = 1 AND (p_order_id IS NULL OR p_order_id = v_linked_orders[1]) THEN
             v_detail := public.load_admin_orders_filtered(NULL,NULL,p_page_size,NULL,NULL,NULL,v_linked_orders[1],NULL);
         END IF;
     END IF;
@@ -90,15 +90,22 @@ BEGIN
                         'retainedOrder', TRUE,
                         'requestId', NULL, 'bundle', NULL, 'resultPublished', FALSE,
                         'preflightId', NULL, 'preflightScreenArchived', FALSE,
-                        'costSnapshot', CASE WHEN detail.row_data->>'bundle' IS NULL
-                            THEN detail.row_data->'costSnapshot'
-                            ELSE pg_catalog.jsonb_build_object(
-                                'knownUsd', detail.row_data->'bundle'->'knownUsd',
-                                'conservativeUsd', detail.row_data->'bundle'->'conservativeUsd',
-                                'complete', detail.row_data->'bundle'->>'costStatus' = 'complete',
-                                'usageUnknown', detail.row_data->'bundle'->>'costStatus' = 'unknown',
-                                'costStatus', detail.row_data->'bundle'->>'costStatus'
-                            ) END
+                        'costSnapshot', CASE
+                            WHEN cost.bundle IS NOT NULL THEN pg_catalog.jsonb_build_object(
+                                'knownUsd', cost.bundle->'knownUsd',
+                                'conservativeUsd', cost.bundle->'conservativeUsd',
+                                'complete', cost.bundle->>'costStatus' = 'complete',
+                                'usageUnknown', cost.bundle->>'costStatus' = 'unknown',
+                                'costStatus', cost.bundle->>'costStatus'
+                            )
+                            WHEN snapshot.request_id IS NOT NULL THEN pg_catalog.jsonb_build_object(
+                                'knownUsd', CASE WHEN snapshot.usage_unknown THEN NULL ELSE snapshot.total_known_cost_usd END,
+                                'conservativeUsd', snapshot.total_conservative_cost_usd,
+                                'complete', snapshot.directly_attributable_cost_complete AND NOT snapshot.usage_unknown,
+                                'usageUnknown', snapshot.usage_unknown
+                            )
+                            ELSE detail.row_data->'costSnapshot'
+                        END
                     )
                     ELSE detail.row_data
                 END ORDER BY detail.position
@@ -106,6 +113,37 @@ BEGIN
         )
         FROM pg_catalog.jsonb_array_elements(v_detail->'rows') WITH ORDINALITY AS detail(row_data, position)
         LEFT JOIN public.earlybird_orders AS orders ON orders.id = (detail.row_data->>'orderId')::UUID
+        LEFT JOIN LATERAL (
+            SELECT COALESCE(
+                (SELECT (pg_catalog.array_agg(link.request_id))[1]
+                 FROM public.admin_retained_order_request_links AS link
+                 WHERE link.order_id = orders.id HAVING count(*) = 1),
+                (SELECT fulfillment.request_id
+                 FROM public.earlybird_fulfillments AS fulfillment
+                 JOIN public.analysis_requests AS request
+                   ON request.id = fulfillment.request_id AND request.user_id = orders.user_id
+                 WHERE fulfillment.order_id = orders.id AND fulfillment.status = 'completed'),
+                p_request_id
+            ) AS request_id
+            WHERE orders.disclosure_text = 'retained_order_ledger'
+        ) AS retained ON TRUE
+        LEFT JOIN LATERAL (
+            SELECT pg_catalog.jsonb_build_object(
+                'knownUsd', bundle.cost_known_usd,
+                'conservativeUsd', bundle.cost_conservative_usd,
+                'costStatus', bundle.cost_status
+            ) AS bundle_cost
+            FROM public.analysis_order_audit_bundles AS bundle
+            WHERE bundle.request_id = retained.request_id AND (bundle.order_id IS NULL OR bundle.order_id = orders.id)
+            ORDER BY bundle.version DESC
+            LIMIT 1
+        ) AS retained_bundle ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT CASE WHEN retained.request_id IS NULL THEN NULLIF(detail.row_data->'bundle', 'null'::JSONB)
+                        ELSE retained_bundle.bundle_cost END AS bundle
+        ) AS cost
+        LEFT JOIN public.analysis_v2_cost_rollup_snapshots AS snapshot
+          ON snapshot.request_id = retained.request_id AND (snapshot.order_id IS NULL OR snapshot.order_id = orders.id)
     );
 END;
 $$;

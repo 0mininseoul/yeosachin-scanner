@@ -143,13 +143,20 @@ CREATE TABLE public.result_feedback (
 CREATE TABLE public.earlybird_fulfillments (
  order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id), request_id uuid UNIQUE REFERENCES public.analysis_requests(id), status text
 );
+CREATE TABLE public.analysis_order_audit_bundles (
+ request_id uuid, order_id uuid, version integer, cost_known_usd numeric, cost_conservative_usd numeric, cost_status text
+);
+CREATE TABLE public.analysis_v2_cost_rollup_snapshots (
+ request_id uuid PRIMARY KEY, order_id uuid, total_known_cost_usd numeric, total_conservative_cost_usd numeric,
+ directly_attributable_cost_complete boolean, usage_unknown boolean
+);
 CREATE FUNCTION public.admin_console_is_real_order(integer,integer,uuid) RETURNS boolean LANGUAGE sql STABLE AS
 $$ SELECT coalesce($1,$2,0) > 0 $$;
 CREATE FUNCTION public.load_admin_orders_filtered(timestamptz,uuid,integer,text,timestamptz,timestamptz,uuid,uuid)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('rows',coalesce(jsonb_agg(jsonb_build_object(
     'orderId', o.id, 'requestId', o.result_request_id, 'bundle', jsonb_build_object(
-        'knownUsd', 0.30, 'conservativeUsd', 0.50, 'costStatus', 'partial'
+        'knownUsd', 0.20, 'conservativeUsd', 0.30, 'costStatus', 'partial'
     ), 'costSnapshot', NULL,
     'resultPublished', o.result_request_id IS NOT NULL, 'preflightId', o.preflight_id, 'preflightScreenArchived', true
   )), '[]'::jsonb))
@@ -193,6 +200,9 @@ describe('account deletion migration', () => {
             exclusion_decision,buyer_match_policy,groble_buyer_email,disclosure_text,status,result_request_id,paid_at,actual_amount_krw,payment_id)
             VALUES ('3d809496-1cb8-4e4f-a081-8efc14a7a64d',$1,'target_owner',10,11,'skip','legacy_email','owner@example.test','accepted',
                 'refunded',$2,'2026-08-10T00:00:00Z',14900,'test-payment')`, [owner, ownerRequest]);
+        await db.query(`INSERT INTO public.analysis_order_audit_bundles VALUES
+            ('8d809496-1cb8-4e4f-a081-8efc14a7a64e','3d809496-1cb8-4e4f-a081-8efc14a7a64d',2,0.20,0.30,'partial'),
+            ($1,'3d809496-1cb8-4e4f-a081-8efc14a7a64d',1,0.30,0.50,'partial')`, [ownerRequest]);
         await db.query(`INSERT INTO public.analysis_preflights(
             id,user_id,target_instagram_id,target_full_name,target_bio,target_profile_image_url,
             exclusion_decision,status
@@ -250,6 +260,9 @@ describe('account deletion migration', () => {
                 .toEqual([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
                     retainedOrder: true, resultPublished: false, preflightId: null, preflightScreenArchived: false,
                     costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50, complete: false, usageUnknown: false, costStatus: 'partial' } }] }]);
+            expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows' AS rows`,
+                ['3d809496-1cb8-4e4f-a081-8efc14a7a64d'])).rows[0])
+                .toMatchObject({ rows: [{ costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50 } }] });
         } finally {
             await db.exec('RESET ROLE');
         }
@@ -295,11 +308,13 @@ describe('account deletion migration', () => {
             disclosure_text,status,paid_at,actual_amount_krw)
             VALUES ($1,$2,'deleted',0,0,'skip','retained_order_ledger','completed','2026-08-10T00:00:00Z',14900)`, [oldOrder, other]);
         await db.query(`INSERT INTO public.earlybird_fulfillments VALUES ($1,$2,'completed')`, [oldOrder, otherRequest]);
+        await db.query(`INSERT INTO public.analysis_v2_cost_rollup_snapshots VALUES ($1,$2,0.80,0.80,true,false)`, [otherRequest, oldOrder]);
         await db.exec('SET ROLE service_role');
         try {
             await expect(db.query('SELECT 1 FROM public.earlybird_fulfillments')).rejects.toThrow(/permission denied/);
             expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows[0])
-                .toMatchObject({ rows: [{ orderId: oldOrder, requestId: null, bundle: null }] });
+                .toMatchObject({ rows: [{ orderId: oldOrder, requestId: null, bundle: null,
+                    costSnapshot: { knownUsd: 0.80, conservativeUsd: 0.80, complete: true, usageUnknown: false } }] });
         } finally {
             await db.exec('RESET ROLE');
         }
