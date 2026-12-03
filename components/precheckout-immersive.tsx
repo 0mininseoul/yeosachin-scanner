@@ -571,16 +571,18 @@ export function PrecheckoutImmersive({
         />
     ) : null;
 
-    if (view === 'demo') {
+    if (view === 'demo' || view === 'genderConfirm') {
         return (
             <>
-                <PrecheckoutDemo
-                    mode="waiting"
-                    startedAtMs={visibleEntryAtMs}
-                    onInitialPassComplete={handleInitialPassComplete}
-                    onComplete={handleDemoComplete}
-                    onError={handleDemoError}
-                />
+                {view === 'demo' && (
+                    <PrecheckoutDemo
+                        mode="waiting"
+                        startedAtMs={visibleEntryAtMs}
+                        onInitialPassComplete={handleInitialPassComplete}
+                        onComplete={handleDemoComplete}
+                        onError={handleDemoError}
+                    />
+                )}
                 {genderConfirmation}
             </>
         );
@@ -598,8 +600,6 @@ export function PrecheckoutImmersive({
             />
         );
     }
-
-    if (view === 'genderConfirm') return genderConfirmation;
 
     const goToPlansFromResult = () => {
         emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED);
