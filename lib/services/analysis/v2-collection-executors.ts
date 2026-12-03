@@ -51,7 +51,10 @@ import {
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import { PAID_BASIC_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
-import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
+import {
+    RelationshipCoverageIncompleteError,
+    validateRelationshipCompleteness,
+} from '@/lib/services/instagram/completeness';
 import {
     assertConsistentFollowerIdentities,
     FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS,
@@ -572,7 +575,7 @@ function adoptionDatasetUnavailable(cause: unknown): Error {
 }
 
 class AuthorizedAdoptedRelationshipIncompleteError extends Error {
-    constructor(cause: Error) {
+    constructor(cause: Error, readonly allowStandaloneFollowerSupplement = false) {
         super(cause.message, { cause });
         this.name = 'AuthorizedAdoptedRelationshipIncompleteError';
     }
@@ -707,7 +710,9 @@ export function createAnalysisV2RelationshipsExecutor(
                             binding.evidenceRun.allowRelationshipIncompleteReplacement
                             && isRelationshipIncompleteError(error)
                         ) {
-                            throw new AuthorizedAdoptedRelationshipIncompleteError(error);
+                            throw new AuthorizedAdoptedRelationshipIncompleteError(
+                                error, binding.evidenceRun.allowStandaloneFollowerSupplement
+                            );
                         }
                         throw adoptionDatasetUnavailable(error);
                     }
@@ -822,14 +827,41 @@ export function createAnalysisV2RelationshipsExecutor(
                         && error instanceof AuthorizedAdoptedRelationshipIncompleteError
                     ) {
                         if (!(error.cause instanceof RelationshipCoverageIncompleteError)) throw error;
+                        const officialCharge = checkedMaximumCharge(
+                            declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+                            2.4,
+                            'official Apify relationship fallback'
+                        );
+                        if (error.allowStandaloneFollowerSupplement) {
+                            try {
+                                return await executeApify(
+                                    replacementInput, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, officialCharge
+                                );
+                            } catch (officialError) {
+                                if (!(officialError instanceof AuthorizedAdoptedRelationshipIncompleteError)
+                                    || !officialError.allowStandaloneFollowerSupplement
+                                    || !(officialError.cause instanceof RelationshipCoverageIncompleteError)) {
+                                    throw officialError;
+                                }
+                            }
+                            // The retained lists are historical. The new list must clear coverage by itself.
+                            const maximumCharge = checkedMaximumCharge(Number((
+                                declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                                + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD
+                            ).toFixed(4)), 1.6, 'paid follower standalone recovery');
+                            const supplement = await executeApify(
+                                canonicalProviderInput(['relationship-paid-follower-standalone-v1', apifyCanonicalInput]),
+                                APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, maximumCharge, false, true
+                            );
+                            return {
+                                ...supplement,
+                                rows: validateRelationshipCompleteness(supplement.rows, declaredCount),
+                            };
+                        }
                         return executeApify(
                             canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]),
                             APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
-                            checkedMaximumCharge(
-                                declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
-                                2.4,
-                                'official Apify relationship fallback'
-                            ),
+                            officialCharge,
                             false,
                             true
                         );
