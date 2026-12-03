@@ -298,6 +298,22 @@ describe('earlybird analyze UI state', () => {
         expect(renderPlans('standard')).toContain('팔로워·팔로잉 중 하나가 800명 초과이고 둘 다 1,200명 이하');
     });
 
+    it('shows the promotion deadline on each displayed offer and retains sold-out messaging', () => {
+        const { plans } = readyPreflight('pricing-fixture', 3900, 6900, 10900);
+        const render = (currentPlans: typeof plans, showEarlybirdDeadline: boolean) =>
+            renderToStaticMarkup(createElement(AnalysisPlanCards, {
+                plans: currentPlans, requiredPlan: 'basic', selectedPlan: 'basic', showEarlybirdDeadline,
+            }));
+        const label = '얼리버드 선착순 할인 (~12월 10일 23:59)';
+        expect(render(plans, true).split(label)).toHaveLength(4);
+        expect(render(plans, false)).not.toContain(label);
+
+        const soldOut = plans.map(plan => plan.planId === 'basic'
+            ? { ...plan, remainingSlots: 0 } : plan);
+        expect(render(soldOut, true).split(label)).toHaveLength(3);
+        expect(render(soldOut, true)).toContain('얼리버드 물량이 모두 소진되었어요.');
+    });
+
     it('orders the plan card ternary so the sold-out copy branch precedes the not-yet-open branch', () => {
         const source = readFileSync(new URL('../../../components/analysis-plan-selection.tsx', import.meta.url), 'utf8');
         const soldOutCardCopyIndex = source.indexOf('얼리버드 물량이 모두 소진되었어요.');
