@@ -659,7 +659,8 @@ export function createAnalysisV2RelationshipsExecutor(
                 providerInput: string,
                 actorId = APIFY_RELATIONSHIP_ACTOR_ID,
                 maxChargeUsd = relationshipMaximumCharge(declaredCount, dependencies.env),
-                capturePrimaryFollowers = followerSupplementEnabled && actorId === APIFY_RELATIONSHIP_ACTOR_ID
+                capturePrimaryFollowers = followerSupplementEnabled && actorId === APIFY_RELATIONSHIP_ACTOR_ID,
+                requireCurrentProviderRun = false
             ) => {
                 const supplement = actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID;
                 const operationKey = createAnalysisV2ProviderOperationKey(
@@ -676,7 +677,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     inputHash,
                     actorId,
                     maxChargeUsd,
-                    ...(supplement || actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                    ...(requireCurrentProviderRun || supplement || actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID
                         ? { requireCurrentProviderRun: true }
                         : {}),
                 });
@@ -780,6 +781,24 @@ export function createAnalysisV2RelationshipsExecutor(
                     const replacementInput = relationshipIncompleteReplacementIdentity(
                         apifyCanonicalInput
                     );
+                    if (
+                        side === 'followers'
+                        && request.paidVertexIncidentRecovery
+                        && error instanceof AuthorizedAdoptedRelationshipIncompleteError
+                    ) {
+                        if (!(error.cause instanceof RelationshipCoverageIncompleteError)) throw error;
+                        return executeApify(
+                            canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]),
+                            APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+                            checkedMaximumCharge(
+                                declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+                                2.4,
+                                'official Apify relationship fallback'
+                            ),
+                            false,
+                            true
+                        );
+                    }
                     if (
                         request.accessMode !== 'production'
                         || request.providerExecutionPolicy !== null

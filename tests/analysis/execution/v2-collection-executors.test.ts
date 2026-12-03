@@ -1711,6 +1711,66 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each([true, false])('resumes an approved follower shortfall with at most one official identity (typed=%s)', async typed => {
+        const providers = providerStore();
+        const adoptedKeys: string[] = [];
+        const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
+        const adoption: AnalysisV2ProviderRunAdoptionStore = {
+            resolve: vi.fn(async input => {
+                const followers = input.operationKey.startsWith('relationship-followers:');
+                adoptedKeys.push(input.operationKey);
+                return {
+                    sourceRequestId: '8df77338-2672-4ef2-93fe-13a0683ec9b4',
+                    sourceJobKey: input.jobKey,
+                    operationKey: input.operationKey,
+                    inputHash: input.inputHash,
+                    logicalProvider: input.logicalProvider,
+                    actorId: input.actorId,
+                    credentialSlot: input.credentialSlot,
+                    maxChargeUsd: input.maxChargeUsd,
+                    runId: followers ? 'SavedFollowers123' : 'SavedFollowing123',
+                    actualUsageUsd: 0.01,
+                    usageReconciledAt: capturedAt,
+                    ...(followers ? { allowRelationshipIncompleteReplacement: true as const } : {}),
+                };
+            }),
+        };
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                paidVertexIncidentRecovery: true,
+                orderScopedCredentialSlot: 'secondary',
+                followersDeclaredCount: 1,
+                followingDeclaredCount: 1,
+            })),
+            providerRunStore: providers.value,
+            providerRunAdoptionStore: adoption,
+            getFollowers: async (_username, _count, options) => {
+                if (options?.providerRun?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) return rows;
+                expect(options?.providerRun?.resumeRunId).toBe('SavedFollowers123');
+                throw typed ? new RelationshipCoverageIncompleteError(0, 1)
+                    : new Error('SCRAPING_INCOMPLETE_ERROR: missing source evidence.');
+            },
+            getFollowing: async (_username, _count, options) => {
+                expect(options?.providerRun?.resumeRunId).toBe('SavedFollowing123');
+                return rows;
+            },
+            evidenceStore: {
+                checkpointRelationshipSide: vi.fn(async input => input),
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        for (let delivery = 0; delivery < 2; delivery++) {
+            await expect(executor(stageContext('relationships', state())))
+                .rejects.toThrow(typed ? 'stop after checkpoint' : 'missing source evidence');
+        }
+        const fresh = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        expect(fresh.map(input => input.actorId)).toEqual(typed
+            ? [APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID] : []);
+        expect(new Set(fresh.map(input => input.operationKey)).size).toBe(typed ? 1 : 0);
+        expect(fresh.every(input => !adoptedKeys.includes(input.operationKey))).toBe(true);
+    });
+
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({
             username: `account_${index}`,
