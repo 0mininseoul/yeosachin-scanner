@@ -59,7 +59,7 @@ import { planGenderTriageMicrobatches } from '@/lib/services/ai/gender-triage-mi
 import type { DevStandardProfileDelivery } from '@/lib/services/dev-ui/standard-profile-delivery';
 import type { ProfileReadySnapshot } from './v2-profile-media-inputs';
 import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from './v2-profile-gender-plan';
-import { AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
+import { AnalysisV2AiFeatureUnavailableError, AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
 import {
     AnalysisV2AiResultRecoveredCutoffError,
     AnalysisV2AiResultRecoveryPendingError,
@@ -946,7 +946,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                 }).catch(error => {
                     if (activeFence.paidVertexIncidentRecovery
                         && error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403) {
-                        throw new AnalysisV2AiTerminalUnavailableError();
+                        throw new AnalysisV2AiFeatureUnavailableError();
                     }
                     throw error;
                 });

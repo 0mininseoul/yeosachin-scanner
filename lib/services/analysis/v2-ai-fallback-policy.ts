@@ -19,7 +19,14 @@ export class AnalysisV2AiTerminalUnavailableError extends Error {
     }
 }
 
-export class AnalysisV2AiFeatureOverviewUnavailableError extends AnalysisV2AiTerminalUnavailableError {
+export class AnalysisV2AiFeatureUnavailableError extends AnalysisV2AiTerminalUnavailableError {
+    constructor() {
+        super();
+        this.name = 'AnalysisV2AiFeatureUnavailableError';
+    }
+}
+
+export class AnalysisV2AiFeatureOverviewUnavailableError extends AnalysisV2AiFeatureUnavailableError {
     constructor() {
         super();
         this.name = 'AnalysisV2AiFeatureOverviewUnavailableError';
