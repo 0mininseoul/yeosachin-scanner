@@ -9,6 +9,7 @@ import { precheckoutBliteV1Schema } from '@/lib/services/precheckout/blite-contr
 import { bliteViewedScreenSchema } from '@/lib/services/precheckout/blite-status-contract';
 import { NOINDEX_METADATA } from '@/lib/services/seo/discovery';
 import { PreflightScreen } from './preflight-screen';
+import { PrecheckoutFallbackScreen } from '@/components/blite-result';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { ...NOINDEX_METADATA, title: 'Preflight 화면 — 운영' };
@@ -46,10 +47,18 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
         return <Shell title="잘못된 preflight ID"><p className="mt-4 text-[14px] text-fg-dim">주소를 확인해 주세요.</p></Shell>;
     }
 
-    const [live, archived] = await Promise.all([
+    const [live, archived, observed] = await Promise.all([
         supabaseAdmin.from('analysis_preflights').select('*').eq('id', preflightId).maybeSingle(),
         supabaseAdmin.from('admin_preflight_screen_archive').select('*').eq('preflight_id', preflightId).maybeSingle(),
+        supabaseAdmin.from('admin_preflight_blite_views').select('screen, show_profile_image')
+            .eq('preflight_id', preflightId).maybeSingle(),
     ]);
+    const viewed = bliteViewedScreenSchema.safeParse(observed.data?.screen);
+    if (viewed.data === 'fallback_plans' || viewed.data === 'fallback_retry') {
+        return <Shell title="대체 안내">
+            <PrecheckoutFallbackScreen action={viewed.data === 'fallback_retry' ? 'retry' : 'plans'} />
+        </Shell>;
+    }
     if (live.error && archived.error) {
         return <Shell title="불러오지 못했습니다"><p className="mt-4 text-[14px] text-fg-dim">잠시 후 다시 시도해 주세요.</p></Shell>;
     }
@@ -83,7 +92,6 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
     }
 
     if (!screen) return <Shell title="화면을 다시 만들 수 없습니다"><p className="mt-4 text-[14px] text-fg-dim">{reason}</p></Shell>;
-    const viewed = bliteViewedScreenSchema.safeParse(archive?.blite_viewed_screen);
     const cached = viewed.data === 'result'
         ? await supabaseAdmin.from('precheckout_blite_cache').select('dto')
             .eq('preflight_id', preflightId).eq('state', 'complete').maybeSingle()
@@ -93,6 +101,6 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
         {source === 'archive'
             ? <p className="mt-2 text-[12px] text-fg-dim">운영자 보관본 · 유저 화면은 만료됐습니다{archive?.captured_at ? ` · 보관 ${new Date(String(archive.captured_at)).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''} · 프로필 사진은 인스타그램 링크 만료로 안 보일 수 있습니다</p>
             : null}
-        <PreflightScreen preflight={screen} viewedScreen={viewed.data} dto={dto.data} />
+        <PreflightScreen preflight={screen} viewedScreen={viewed.data} dto={dto.data} showProfileImage={observed.data?.show_profile_image === true} />
     </Shell>;
 }

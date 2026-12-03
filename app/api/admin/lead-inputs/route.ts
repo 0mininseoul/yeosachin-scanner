@@ -59,7 +59,19 @@ export async function GET(request: Request) {
         return privateJson({ error: 'Invalid lead request' }, 400);
     }
     try {
-        return privateJson(await loadAdminLeadInputs(supabaseAdmin, query));
+        const page = await loadAdminLeadInputs(supabaseAdmin, query);
+        const missingScreens = page.rows.flatMap(row =>
+            row.preflightId && !row.preflightScreenAvailable ? [row.preflightId] : []);
+        if (missingScreens.length === 0) return privateJson(page);
+        const observed = await supabaseAdmin.from('admin_preflight_blite_views').select('preflight_id')
+            .in('preflight_id', missingScreens).in('screen', ['fallback_plans', 'fallback_retry']);
+        const fallbackIds = new Set(observed.data?.map(row => row.preflight_id));
+        return privateJson({
+            ...page,
+            rows: page.rows.map(row => row.preflightId && fallbackIds.has(row.preflightId)
+                ? { ...row, preflightScreenAvailable: true }
+                : row),
+        });
     } catch (error) {
         if (error instanceof AdminConsoleCursorInvalidError) {
             return privateJson({ error: 'Invalid lead request' }, 400);

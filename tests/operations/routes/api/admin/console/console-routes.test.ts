@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
     order: vi.fn(),
     limit: vi.fn(),
     or: vi.fn(),
+    filterIds: vi.fn(),
+    filterScreens: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
@@ -75,7 +77,9 @@ describe('operator console routes', () => {
         mocks.getUser.mockResolvedValue({ data: { user: { id: operatorId } }, error: null });
         mocks.decision.mockReturnValue('authorized');
         mocks.from.mockReturnValue({ select: mocks.select });
-        mocks.select.mockReturnValue({ eq: mocks.eq });
+        mocks.select.mockReturnValue({ eq: mocks.eq, in: mocks.filterIds });
+        mocks.filterIds.mockReturnValue({ in: mocks.filterScreens });
+        mocks.filterScreens.mockResolvedValue({ data: [], error: null });
         mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
     });
 
@@ -182,6 +186,15 @@ describe('operator console routes', () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?preflightStatus=done'))).status).toBe(400);
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?cursor=bogus'))).status).toBe(400);
         expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
+    it('links a failed preflight to a recorded fallback even without a plan snapshot', async () => {
+        mocks.rpc.mockResolvedValue({ data: { rows: [leadRow] }, error: null });
+        mocks.filterScreens.mockResolvedValue({ data: [{ preflight_id: leadRow.preflightId }], error: null });
+        const result = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'));
+        expect((await result.json()).rows[0].preflightScreenAvailable).toBe(true);
+        expect(mocks.filterIds).toHaveBeenCalledWith('preflight_id', [leadRow.preflightId]);
+        expect(mocks.filterScreens).toHaveBeenCalledWith('screen', ['fallback_plans', 'fallback_retry']);
     });
 
     it('validates order customer ids and normalizes gender', async () => {

@@ -8,17 +8,15 @@ const mocks = vi.hoisted(() => ({
     readStatus: vi.fn(),
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
-    updateArchive: vi.fn(),
-    updateId: vi.fn(),
-    onlyUnrecorded: vi.fn(),
+    recordViewedScreen: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
 vi.mock('@/lib/supabase/admin', () => ({
     supabaseAdmin: {
         from: (table: string) => {
-            expect(table).toBe('admin_preflight_screen_archive');
-            return { update: mocks.updateArchive };
+            expect(table).toBe('admin_preflight_blite_views');
+            return { upsert: mocks.recordViewedScreen };
         },
     },
 }));
@@ -110,9 +108,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
         mocks.findForOwner.mockResolvedValue(ready());
         mocks.shouldHandleDevUiRequest.mockReturnValue(false);
-        mocks.updateArchive.mockReturnValue({ eq: mocks.updateId });
-        mocks.updateId.mockReturnValue({ is: mocks.onlyUnrecorded });
-        mocks.onlyUnrecorded.mockResolvedValue({ error: null });
+        mocks.recordViewedScreen.mockResolvedValue({ error: null });
     });
 
     afterEach(() => vi.restoreAllMocks());
@@ -120,9 +116,10 @@ describe('POST /api/analysis/precheckout-blite', () => {
     it('records only the first viewed fallback for an authorized preflight', async () => {
         expect((await PUT(viewedScreenRequest())).status).toBe(204);
         expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
-        expect(mocks.updateArchive).toHaveBeenCalledWith({ blite_viewed_screen: 'fallback_plans' });
-        expect(mocks.updateId).toHaveBeenCalledWith('preflight_id', preflightId);
-        expect(mocks.onlyUnrecorded).toHaveBeenCalledWith('blite_viewed_screen', null);
+        expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
+            { preflight_id: preflightId, screen: 'fallback_plans', show_profile_image: false },
+            { onConflict: 'preflight_id', ignoreDuplicates: true },
+        );
         expect(mocks.readStatus).not.toHaveBeenCalled();
     });
 
@@ -132,10 +129,13 @@ describe('POST /api/analysis/precheckout-blite', () => {
         mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
         mocks.readAnonymous.mockResolvedValueOnce(null).mockResolvedValueOnce(ready());
         await PUT(viewedScreenRequest({ claimToken: 'claim' }));
-        expect(mocks.updateArchive).not.toHaveBeenCalled();
+        expect(mocks.recordViewedScreen).not.toHaveBeenCalled();
         await PUT(viewedScreenRequest({ claimToken: 'claim', screen: 'profile' }));
         expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
-        expect(mocks.updateArchive).toHaveBeenCalledWith({ blite_viewed_screen: 'profile' });
+        expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
+            { preflight_id: preflightId, screen: 'profile', show_profile_image: false },
+            { onConflict: 'preflight_id', ignoreDuplicates: true },
+        );
     });
 
     it('reads the existing Dev preview only through the owner-bound live read guard', async () => {

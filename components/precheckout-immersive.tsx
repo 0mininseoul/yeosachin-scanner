@@ -540,9 +540,18 @@ export function PrecheckoutImmersive({
         } else {
             return;
         }
-        screenRecordedRef.current = true;
-        recordBliteViewedScreen(preflightId, claimToken, screen);
-    }, [claimToken, devPresentation, preflightId, view]);
+        const recordWhenVisible = () => {
+            if (document.hidden || screenRecordedRef.current) return;
+            screenRecordedRef.current = true;
+            recordBliteViewedScreen(preflightId, claimToken, screen, screen === 'result' && Boolean(targetProfileImage));
+        };
+        if (!document.hidden) {
+            recordWhenVisible();
+            return;
+        }
+        document.addEventListener('visibilitychange', recordWhenVisible);
+        return () => document.removeEventListener('visibilitychange', recordWhenVisible);
+    }, [claimToken, devPresentation, preflightId, targetProfileImage, view]);
 
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');

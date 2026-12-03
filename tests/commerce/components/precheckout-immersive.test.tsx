@@ -242,7 +242,7 @@ describe('PrecheckoutImmersive', () => {
         await advance(1);
         expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
-        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result');
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false);
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 23_000, after_graph_ms: 0 },
         );
@@ -375,6 +375,7 @@ describe('PrecheckoutImmersive', () => {
 
         expect(fetchMock).toHaveBeenCalledOnce();
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false);
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID, { after_graph_ms: 100_000 },
         );
@@ -920,7 +921,7 @@ describe('PrecheckoutImmersive', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(container.querySelector('[data-precheckout-fallback]')).not.toBeNull();
-        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'fallback_plans');
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'fallback_plans', false);
         expect(container.querySelector('[data-precheckout-result-card]')).toBeNull();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_fallback_selected', PREFLIGHT_ID,

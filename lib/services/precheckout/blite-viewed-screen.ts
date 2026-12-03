@@ -4,6 +4,7 @@ export function recordBliteViewedScreen(
     preflightId: string,
     claimToken: string | null,
     screen: BliteViewedScreen,
+    showProfileImage: boolean,
 ): void {
     void fetch('/api/analysis/precheckout-blite', {
         method: 'PUT',
@@ -11,7 +12,7 @@ export function recordBliteViewedScreen(
             'Content-Type': 'application/json',
             ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}),
         },
-        body: JSON.stringify({ preflightId, screen }),
+        body: JSON.stringify({ preflightId, screen, showProfileImage }),
         keepalive: true,
     }).catch(() => undefined);
 }

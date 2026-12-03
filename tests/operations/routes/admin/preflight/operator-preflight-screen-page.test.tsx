@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDevUiPrecheckoutPresentation } from '@/lib/services/dev-ui/precheckout-presentation';
 
 const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
@@ -85,25 +86,44 @@ describe('operator preflight screen page', () => {
         expect(mocks.dto).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready', expiresAt: '2999-01-01T00:00:00.000Z' }));
     });
 
-    it.each(['fallback_plans', 'fallback_retry', 'profile'])('replays the recorded %s without consulting a later result', async viewedScreen => {
-        mocks.maybeSingle.mockImplementation(async (table: string) => (table === 'analysis_preflights'
-            ? { data: null, error: null }
-            : { data: { preflight_id: id, blite_viewed_screen: viewedScreen }, error: null }));
+    it.each([['fallback_plans', '상세 분석 보기'], ['fallback_retry', '다시 확인하기']])(
+        'replays the recorded %s even before a plan snapshot exists', async (screen, button) => {
+            mocks.maybeSingle.mockImplementation(async (table: string) => ({
+                data: table === 'admin_preflight_blite_views' ? { screen } : null, error: null,
+            }));
+            const html = await render();
+            expect(html).toContain('data-precheckout-fallback');
+            expect(html).toContain(button);
+            expect(mocks.maybeSingle).not.toHaveBeenCalledWith('precheckout_blite_cache');
+        },
+    );
+
+    it('replays the recorded profile screen without consulting a later result', async () => {
+        mocks.maybeSingle.mockImplementation(async (table: string) => ({
+            data: table === 'admin_preflight_blite_views' ? { screen: 'profile' } : { preflight_id: id },
+            error: null,
+        }));
         mocks.stored.mockReturnValue({ readySnapshot: {} });
         mocks.dto.mockReturnValue({ status: 'ready', target: { username: 'target.one' } });
         await render();
-        expect(mocks.screen).toHaveBeenCalledWith(expect.objectContaining({ viewedScreen, dto: undefined }));
+        expect(mocks.screen).toHaveBeenCalledWith(expect.objectContaining({ viewedScreen: 'profile', dto: undefined }));
         expect(mocks.maybeSingle).not.toHaveBeenCalledWith('precheckout_blite_cache');
     });
 
     it('looks up the retained result only when the result screen was recorded', async () => {
-        mocks.maybeSingle.mockImplementation(async (table: string) => (table === 'admin_preflight_screen_archive'
-            ? { data: { preflight_id: id, blite_viewed_screen: 'result' }, error: null }
-            : { data: null, error: null }));
+        const dto = createDevUiPrecheckoutPresentation();
+        const records: Record<string, unknown> = {
+            admin_preflight_screen_archive: { preflight_id: id },
+            admin_preflight_blite_views: { screen: 'result', show_profile_image: false },
+            precheckout_blite_cache: { dto },
+        };
+        mocks.maybeSingle.mockImplementation(async (table: string) => ({
+            data: records[table] ?? null, error: null,
+        }));
         mocks.stored.mockReturnValue({ readySnapshot: {} });
         mocks.dto.mockReturnValue({ status: 'ready', target: { username: 'target.one' } });
         await render();
         expect(mocks.maybeSingle).toHaveBeenCalledWith('precheckout_blite_cache');
-        expect(mocks.screen).toHaveBeenCalledWith(expect.objectContaining({ viewedScreen: 'result', dto: undefined }));
+        expect(mocks.screen).toHaveBeenCalledWith(expect.objectContaining({ viewedScreen: 'result', dto, showProfileImage: false }));
     });
 });

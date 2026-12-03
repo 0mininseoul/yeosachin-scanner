@@ -24,7 +24,10 @@ import {
 export const maxDuration = 15;
 
 const requestBodySchema = z.object({ preflightId: z.string().uuid() }).strict();
-const viewedScreenBodySchema = requestBodySchema.extend({ screen: bliteViewedScreenSchema });
+const viewedScreenBodySchema = requestBodySchema.extend({
+    screen: bliteViewedScreenSchema,
+    showProfileImage: z.boolean().default(false),
+});
 const noStoreHeaders = { 'Cache-Control': 'no-store' };
 
 function empty(): NextResponse {
@@ -89,13 +92,15 @@ export async function PUT(request: Request): Promise<NextResponse> {
         return empty();
     }
     try {
-        const { preflightId, screen } = viewedScreenBodySchema.parse(await request.json());
-        if (!await readAuthorizedPreflight(request, preflightId)) return empty();
+        const { preflightId, screen, showProfileImage } = viewedScreenBodySchema.parse(await request.json());
+        const stored = await readAuthorizedPreflight(request, preflightId);
+        if (!stored) return empty();
         // The first screen wins even if the browser reloads once a late result is ready.
-        await supabaseAdmin.from('admin_preflight_screen_archive')
-            .update({ blite_viewed_screen: screen })
-            .eq('preflight_id', preflightId)
-            .is('blite_viewed_screen', null);
+        await supabaseAdmin.from('admin_preflight_blite_views').upsert({
+            preflight_id: preflightId,
+            screen,
+            show_profile_image: screen === 'result' && showProfileImage && Boolean(stored.readySnapshot?.target.profileImageUrl),
+        }, { onConflict: 'preflight_id', ignoreDuplicates: true });
     } catch {
         // Recording must never delay or change the preview shown to the browser.
     }
