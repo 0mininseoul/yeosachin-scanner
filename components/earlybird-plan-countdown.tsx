@@ -75,9 +75,8 @@ export function EarlybirdPlanCountdown() {
                 <span className="flex items-center gap-1.5 whitespace-nowrap font-extrabold tabular-nums text-[#ff777b]">
                     <Clock3 size={16} aria-hidden="true" className="shrink-0" />
                     <span role="timer" aria-live="off">
-                        {days}일 {hours}시간 {minutes}분 {seconds}
-                        <span aria-hidden="true">.{milliseconds}</span>
-                        초
+                        {days}일 {hours}시간 {minutes}분 {seconds}초
+                        <span aria-hidden="true"> {milliseconds}</span>
                     </span>
                 </span>
             </div>
