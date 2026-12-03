@@ -135,7 +135,7 @@ gcloud scheduler jobs resume analysis-v2-recovery \
 | 작업 | 주기 | 경로 | gate별 상태 | deadline |
 | --- | --- | --- | --- | --- |
 | 멈춘 V2 job 복구 | 매 1분 | `/api/analysis/v2/recover` | recovery `false`: `PAUSED`, `true`: `ENABLED` | 300초 |
-| preflight PII scrub/purge | 매 5분 | `/api/analysis/preflight/retention` | 항상 `ENABLED` | 60초 |
+| Preflight 사용액 정산 및 PII 정리 | 매분 | `/api/analysis/preflight/retention` | 항상 `ENABLED` | 60초 |
 
 두 작업은 retry 3회, 최대 retry 기간 300초, 10~60초 backoff를 사용한다. recovery gate가 꺼진 동안 job 정의는 보존하되 pause하여 의도된 503 재시도를 만들지 않는다. gate 전환에 따른 pause/resume은 정상 reconciliation이므로 `--reconcile-jobs`가 필요 없다. schedule·URI·OIDC·retry 같은 구조적 drift가 발견되면 잘못된 작업이 계속 실행되지 않도록 apply가 해당 job을 먼저 pause하고, 명시적 `--reconcile-jobs` 승인 없이는 구조를 바꾸지 않는다. retention route는 한 번에 expired 항목 250개와 terminal 항목 250개만 요청한다. 두 route는 maintenance 서비스 계정 이메일과 Cloud Run origin audience를 모두 검증하며 브라우저 세션과 무관하게 동작한다.
 
