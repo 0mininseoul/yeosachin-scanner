@@ -15,7 +15,7 @@ vi.mock('@/lib/observability/server', () => ({
 }));
 
 import { parseSafePublicRiskNarrative } from '@/lib/services/analysis/narrative-privacy';
-import { createDurableAnalysisV2AiStageRuntime } from '@/lib/services/analysis/v2-ai-stage-runtime';
+import { createDurableAnalysisV2AiStageRuntime, type AnalysisV2AiStageRuntimeDependencies } from '@/lib/services/analysis/v2-ai-stage-runtime';
 import {
     AnalysisV2AiResultRateLimitExhaustedError,
     createAnalysisV2AiAuditAdapter,
@@ -2552,7 +2552,7 @@ describe('V2 staged AI services', () => {
             lines: ['첫 문장이에요.', '다음 문장이에요. 마지막 문장이에요.'],
             evidenceRefs: [[], []], source: 'gemini',
         });
-        const createAudit: NonNullable<Parameters<typeof createDurableAnalysisV2AiStageRuntime>[0]['createAudit']> =
+        const createAudit: NonNullable<AnalysisV2AiStageRuntimeDependencies['createAudit']> =
             options => ({
                 requestId: options.requestId, operationKey: options.resultIdentity.operationKey,
                 resultIdentity: options.resultIdentity, resultSchema: options.resultSchema,
