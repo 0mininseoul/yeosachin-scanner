@@ -64,7 +64,7 @@ function viewedScreenRequest({
     return new Request('https://example.com/api/analysis/precheckout-blite', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
-        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId, startedAtMs: Date.parse(submittedAt) }),
+        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId }),
     });
 }
 
@@ -115,7 +115,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
             'record_admin_preflight_blite_view_v1',
-            { p_preflight_id: preflightId, p_view_id: viewId, p_started_at_ms: Date.parse(submittedAt), p_screen: 'fallback_plans', p_image_visible: false },
+            { p_preflight_id: preflightId, p_view_id: viewId, p_screen: 'fallback_plans', p_image_visible: false },
         );
         expect(mocks.readStatus).not.toHaveBeenCalled();
     });
@@ -125,7 +125,6 @@ describe('POST /api/analysis/precheckout-blite', () => {
         const expectedView = {
             p_preflight_id: preflightId,
             p_view_id: viewId,
-            p_started_at_ms: Date.parse(submittedAt),
             p_screen: 'result',
         };
 
@@ -152,7 +151,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
             'record_admin_preflight_blite_view_v1',
-            { p_preflight_id: preflightId, p_view_id: viewId, p_started_at_ms: Date.parse(submittedAt), p_screen: 'profile', p_image_visible: false },
+            { p_preflight_id: preflightId, p_view_id: viewId, p_screen: 'profile', p_image_visible: false },
         );
     });
 

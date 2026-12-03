@@ -27,7 +27,6 @@ const requestBodySchema = z.object({ preflightId: z.string().uuid() }).strict();
 const viewedScreenBodySchema = requestBodySchema.extend({
     screen: bliteViewedScreenSchema,
     viewId: z.string().uuid(),
-    startedAtMs: z.number().int().positive(),
     showProfileImage: z.boolean().default(false),
 });
 const noStoreHeaders = { 'Cache-Control': 'no-store' };
@@ -94,13 +93,12 @@ export async function PUT(request: Request): Promise<NextResponse> {
         return empty();
     }
     try {
-        const { preflightId, screen, showProfileImage, viewId, startedAtMs } = viewedScreenBodySchema.parse(await request.json());
+        const { preflightId, screen, showProfileImage, viewId } = viewedScreenBodySchema.parse(await request.json());
         const stored = await readAuthorizedPreflight(request, preflightId);
         if (!stored) return empty();
         await supabaseAdmin.rpc('record_admin_preflight_blite_view_v1', {
             p_preflight_id: preflightId,
             p_view_id: viewId,
-            p_started_at_ms: startedAtMs,
             p_screen: screen,
             p_image_visible: screen === 'result' && showProfileImage && Boolean(stored.readySnapshot?.target.profileImageUrl),
         });
