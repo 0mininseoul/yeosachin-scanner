@@ -2124,11 +2124,7 @@ export async function processPreflight(
         activateBliteCohort?: (input: {
             preflightId: string;
             claimToken: string;
-        }) => Promise<{
-            submittedAt: string;
-            deadlineAt: string;
-            expiresAt: string;
-        }>;
+        }) => ReturnType<typeof precheckoutBliteSourceStore.activateCohort>;
         projectBliteSource?: (profile: InstagramProfile) => PrecheckoutBliteSourceV1;
         /** Optional server-only sink for B-lite provider outcomes. */
         bliteObservability?: PrecheckoutBliteObservability;

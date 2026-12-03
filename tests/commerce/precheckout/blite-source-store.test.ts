@@ -63,7 +63,35 @@ describe('precheckout B-lite source store', () => {
                 deadlineAt: '2026-08-13T00:01:00.000Z',
                 expiresAt: '2026-08-13T00:30:00.000Z',
             });
-        expect(database.rpc).toHaveBeenCalledWith('activate_precheckout_blite_cohort_v1', {
+        expect(database.rpc).toHaveBeenCalledWith('activate_precheckout_blite_cohort_v2', {
+            p_preflight_id: PREFLIGHT,
+            p_claim_token: CLAIM,
+        });
+    });
+
+    it('returns an ordinary skip after the preview deadline and does not call the old RPC', async () => {
+        const database = { rpc: vi.fn().mockResolvedValue({ data: null, error: null }) };
+        const store = createPrecheckoutBliteSourceStore(database);
+
+        await expect(store.activateCohort({ preflightId: PREFLIGHT, claimToken: CLAIM }))
+            .resolves.toBeNull();
+        expect(database.rpc).toHaveBeenCalledOnce();
+    });
+
+    it('uses the legacy activation only until the new RPC is available', async () => {
+        const database = {
+            rpc: vi.fn()
+                .mockResolvedValueOnce({ data: null, error: { code: 'PGRST202' } })
+                .mockResolvedValueOnce({
+                    data: null,
+                    error: { code: 'P0001', message: 'PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST' },
+                }),
+        };
+        const store = createPrecheckoutBliteSourceStore(database);
+
+        await expect(store.activateCohort({ preflightId: PREFLIGHT, claimToken: CLAIM }))
+            .rejects.toMatchObject({ message: 'PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST' });
+        expect(database.rpc).toHaveBeenNthCalledWith(2, 'activate_precheckout_blite_cohort_v1', {
             p_preflight_id: PREFLIGHT,
             p_claim_token: CLAIM,
         });
