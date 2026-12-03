@@ -30,6 +30,7 @@ const adoptedRunSchema = z.object({
     // relationship executor to open its one existing replacement identity after
     // an adopted terminal Dataset proves incomplete.
     allowRelationshipIncompleteReplacement: z.literal(true).optional(),
+    allowStandaloneFollowerSupplement: z.literal(true).optional(),
 }).strict();
 
 export interface AdoptedAnalysisV2ProviderRun {
@@ -46,6 +47,7 @@ export interface AdoptedAnalysisV2ProviderRun {
     usageReconciledAt: string;
     relationshipSourceDeclaredCount?: number;
     allowRelationshipIncompleteReplacement?: true;
+    allowStandaloneFollowerSupplement?: true;
 }
 
 export interface AnalysisV2ProviderRunAdoptionStore {
