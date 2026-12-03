@@ -109,7 +109,9 @@ BEGIN
         LEFT JOIN public.analysis_requests AS analysis
           ON analysis.user_id = orders.user_id AND analysis.id = CASE
               WHEN orders.disclosure_text = 'retained_order_ledger' THEN retained.request_id
-              ELSE COALESCE((detail.row_data->>'requestId')::UUID, orders.result_request_id)
+              ELSE COALESCE(p_request_id, orders.result_request_id, CASE
+                  WHEN orders.status IN ('completed', 'refunded', 'cancelled') THEN (detail.row_data->>'requestId')::UUID
+              END)
           END
         LEFT JOIN public.earlybird_fulfillments AS fulfillment
           ON fulfillment.order_id = orders.id AND fulfillment.request_id = analysis.id

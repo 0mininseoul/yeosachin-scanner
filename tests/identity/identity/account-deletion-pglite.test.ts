@@ -167,13 +167,19 @@ $$ SELECT coalesce($1,$2,0) > 0 $$;
 CREATE FUNCTION public.load_admin_orders_filtered(timestamptz,uuid,integer,text,timestamptz,timestamptz,uuid,uuid)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('rows',coalesce(jsonb_agg(jsonb_build_object(
-    'orderId', o.id, 'requestId', o.result_request_id, 'bundle', jsonb_build_object(
+    'orderId', o.id, 'requestId', COALESCE($8,
+        (SELECT bundle.request_id FROM public.analysis_order_audit_bundles AS bundle
+         WHERE bundle.order_id=o.id ORDER BY bundle.version DESC LIMIT 1), o.result_request_id),
+    'bundle', jsonb_build_object(
         'knownUsd', 0.20, 'conservativeUsd', 0.30, 'costStatus', 'partial'
     ), 'costSnapshot', NULL,
     'resultPublished', o.result_request_id IS NOT NULL, 'preflightId', o.preflight_id, 'preflightScreenArchived', true
   )), '[]'::jsonb))
  FROM public.earlybird_orders o WHERE o.paid_at IS NOT NULL
-    AND ($7 IS NULL OR o.id=$7) AND ($8 IS NULL OR o.result_request_id=$8)
+    AND ($7 IS NULL OR o.id=$7)
+    AND ($8 IS NULL OR o.result_request_id=$8 OR EXISTS(
+        SELECT 1 FROM public.analysis_order_audit_bundles AS bundle WHERE bundle.order_id=o.id AND bundle.request_id=$8
+    ))
 $$;
 CREATE TABLE public.cherry_members (user_id uuid, signed_up_via_cherry boolean);
 CREATE TABLE public.landing_leads (auth_user_id uuid, input_context text);
@@ -393,6 +399,33 @@ describe('account deletion migration', () => {
         }
         await db.query(`UPDATE public.analysis_requests SET status='failed' WHERE id=$1`, [linkedRequest]);
         expect((await detail()).timeline.some(event => event.kind === 'analysis_completed')).toBe(false);
+    });
+
+    it('uses the current analysis attempt for order ID lookup and the chosen attempt for request ID lookup', async () => {
+        const accountId = '3d809496-1cb8-4e4f-a081-8efc14a7a660';
+        const orderId = '3d809496-1cb8-4e4f-a081-8efc14a7a661';
+        const previous = '3d809496-1cb8-4e4f-a081-8efc14a7a662';
+        const current = '3d809496-1cb8-4e4f-a081-8efc14a7a663';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
+            VALUES ($1,'timeline-retry@example.test','kakao','production','external','active')`, [accountId]);
+        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status,created_at,completed_at)
+            VALUES ($1,$3,'example','completed','2026-08-10 00:02Z','2026-08-10 00:20Z'),
+                   ($2,$3,'example','processing','2026-08-10 01:02Z',NULL)`, [previous, current, accountId]);
+        await db.query(`INSERT INTO public.earlybird_orders(
+            id,user_id,target_instagram_id,target_followers_count,target_following_count,exclusion_decision,
+            disclosure_text,status,created_at,paid_at,actual_amount_krw,payment_id,result_request_id
+        ) VALUES ($1,$2,'example',10,11,'skip','accepted','analysis_in_progress',
+            '2026-08-09 23:55Z','2026-08-10 00:00Z',14900,'timeline-retry-payment',$3)`, [orderId, accountId, current]);
+        await db.query(`INSERT INTO public.analysis_order_audit_bundles VALUES ($1,$2,1,0.30,0.50,'partial')`, [previous, orderId]);
+
+        const readTimeline = async (order: string | null, request: string | null) =>
+            (await db.query<{ timeline: { kind: string; at: string }[] }>(
+                `SELECT public.load_admin_order_detail_with_retained_link($1,$2,1)->'rows'->0->'timeline' AS timeline`, [order, request],
+            )).rows[0].timeline;
+        const orderTimeline = await readTimeline(orderId, null);
+        expect(orderTimeline.map(event => event.kind)).toEqual(['order_created', 'payment_completed', 'analysis_requested']);
+        expect(new Date(orderTimeline[2].at).toISOString()).toBe('2026-08-10T01:02:00.000Z');
+        expect((await readTimeline(null, previous)).map(event => event.kind)).toContain('analysis_completed');
     });
 
     it('filters withdrawn accounts before paging and preserves exact account search', async () => {
