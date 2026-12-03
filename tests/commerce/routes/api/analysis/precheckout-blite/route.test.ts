@@ -42,6 +42,7 @@ import { POST, PUT, maxDuration } from '../../../../../../app/api/analysis/prech
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const userId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const viewId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const submittedAt = '2026-08-13T00:00:00.000Z';
 const deadlineAt = '2026-08-13T00:01:30.000Z';
 
@@ -70,7 +71,7 @@ function viewedScreenRequest({
     return new Request('https://example.com/api/analysis/precheckout-blite', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
-        body: JSON.stringify({ preflightId, screen, showProfileImage }),
+        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId }),
     });
 }
 
@@ -120,7 +121,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect((await PUT(viewedScreenRequest())).status).toBe(204);
         expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
-            { preflight_id: preflightId, screen: 'fallback_plans', show_profile_image: false },
+            { preflight_id: preflightId, view_id: viewId, screen: 'fallback_plans', show_profile_image: false },
             { onConflict: 'preflight_id', ignoreDuplicates: true },
         );
         expect(mocks.readStatus).not.toHaveBeenCalled();
@@ -138,7 +139,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
         expect(mocks.updateViewedScreen).toHaveBeenCalledExactlyOnceWith({ show_profile_image: true });
         expect(mocks.filterUpdate.mock.calls).toEqual([
-            ['preflight_id', preflightId], ['screen', 'result'], ['show_profile_image', false],
+            ['preflight_id', preflightId], ['view_id', viewId], ['screen', 'result'], ['show_profile_image', false],
         ]);
     });
 
@@ -152,7 +153,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
         await PUT(viewedScreenRequest({ claimToken: 'claim', screen: 'profile' }));
         expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
         expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
-            { preflight_id: preflightId, screen: 'profile', show_profile_image: false },
+            { preflight_id: preflightId, view_id: viewId, screen: 'profile', show_profile_image: false },
             { onConflict: 'preflight_id', ignoreDuplicates: true },
         );
     });
