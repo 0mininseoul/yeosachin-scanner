@@ -65,6 +65,7 @@ const overviewBucketSchema = z.object({
     plusPayers: count.optional(),
     knownCostUsd: usd,
     conservativeCostUsd: usd,
+    apifyConservativeCostUsd: usd.optional(),
     preflightCostUsd: usd,
     analysisCostUsd: usd,
     aiCostUsd: usd,
