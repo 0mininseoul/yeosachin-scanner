@@ -22,14 +22,15 @@ describe('V1 route isolation from durable V2 requests', () => {
         expect(preflightHook).toContain('X-Analysis-Test-Entitlement');
     });
 
-    it('preserves landing autostart through authentication and renders server plan limits', () => {
+    it('preserves analysis autostart and renders server plan limits', () => {
         const landingPage = source('components/landing-page.tsx');
         const landingEntry = source('app/page.tsx');
         const analyzePage = source('app/analyze/page.tsx');
         const planCards = source('components/analysis-plan-selection.tsx');
         const proxy = source('proxy.ts');
 
-        expect(landingEntry).toContain('<LandingPage />');
+        expect(landingEntry).toContain('<LandingPage loginRedirectTo="/" showPaidQueueReminder />');
+        expect(landingPage).toContain("router.push('/analyze?autostart=1')");
         expect(landingPage).toContain("loginRedirectTo = '/analyze?autostart=1'");
         expect(landingPage).toContain('redirectTo={loginRedirectTo}');
         expect(landingPage).toContain('국내 유일 위장여사친 판독 서비스');

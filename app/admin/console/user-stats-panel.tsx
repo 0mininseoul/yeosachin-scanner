@@ -3,12 +3,13 @@
 import { useEffect, useState } from 'react';
 import { z } from 'zod';
 import { errorMessage, formatCount, requestJson } from './console-data';
-import { Card, ErrorNotice, Loading } from './console-ui';
+import { Card, ErrorNotice, Loading, Segmented } from './console-ui';
 import { TrendChart } from './trend-chart';
 
 const statsSchema = z.object({
     total: z.number().int(),
     paidUsers: z.number().int(),
+    refundedOrCancelledUsers: z.number().int().nonnegative().nullable().default(null),
     byGenderAge: z.array(z.object({
         gender: z.enum(['female', 'male', 'unknown']),
         ageBand: z.enum(['10s', '20_24', '25_29', '30_34', '35_39', '40_plus', 'unknown']),
@@ -31,6 +32,11 @@ const GENDERS = [
     { key: 'male', label: '남성', color: '#2f5bea' },
     { key: 'unknown', label: '미상', color: '#9aa4b2' },
 ] as const;
+const SIGNUP_PERIODS = [
+    { value: '7', label: '7일' },
+    { value: '14', label: '14일' },
+    { value: '30', label: '30일' },
+] as const;
 
 function pct(part: number, whole: number): string {
     return whole > 0 ? `${Math.round((part / whole) * 1000) / 10}%` : '—';
@@ -40,6 +46,7 @@ export function UserStatsPanel() {
     const [stats, setStats] = useState<Stats | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [reload, setReload] = useState(0);
+    const [signupPeriod, setSignupPeriod] = useState<(typeof SIGNUP_PERIODS)[number]['value']>('30');
 
     useEffect(() => {
         const controller = new AbortController();
@@ -53,7 +60,13 @@ export function UserStatsPanel() {
 
     const genderTotals = GENDERS.map(gender => ({
         ...gender,
-        users: stats.byGenderAge.filter(row => row.gender === gender.key).reduce((t, row) => t + row.users, 0),
+        ...stats.byGenderAge.filter(row => row.gender === gender.key).reduce(
+            (total, row) => ({
+                users: total.users + row.users,
+                paidUsers: total.paidUsers + row.paidUsers,
+            }),
+            { users: 0, paidUsers: 0 },
+        ),
     }));
     const bandRows = AGE_BANDS.map(band => {
         const cells = GENDERS.map(gender => stats.byGenderAge.find(row => row.ageBand === band.key && row.gender === gender.key));
@@ -63,15 +76,32 @@ export function UserStatsPanel() {
     }).filter(row => row.users > 0);
     const maxBand = Math.max(1, ...bandRows.map(row => row.users));
     const maxSource = Math.max(1, ...stats.bySource.map(row => row.users));
-    const last = stats.daily.length - 1;
+    const visibleDays = stats.daily.slice(-Number(signupPeriod));
+    const last = visibleDays.length - 1;
+    const labelInterval = Math.ceil(visibleDays.length / 6);
     const dayLabel = (day: string) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
     const signupTotal = stats.daily.reduce((t, row) => t + row.signups, 0);
+    const visibleSignupTotal = visibleDays.reduce((t, row) => t + row.signups, 0);
 
     return <div className="ac-stack">
         <div className="ac-kpis">
             <Card className="ac-kpi"><div className="ac-kpi-l">전체 가입자</div><div className="ac-kpi-v">{formatCount(stats.total)}<small>명</small></div><div className="ac-meta">최근 30일 +{formatCount(signupTotal)}명</div></Card>
-            <Card className="ac-kpi"><div className="ac-kpi-l">결제 유저</div><div className="ac-kpi-v">{formatCount(stats.paidUsers)}<small>명</small></div><div className="ac-meta">가입자 대비 {pct(stats.paidUsers, stats.total)} · 0원·테스트 결제 제외</div></Card>
-            {genderTotals.map(gender => <Card key={gender.key} className="ac-kpi"><div className="ac-kpi-l">{gender.label}</div><div className="ac-kpi-v">{formatCount(gender.users)}<small>명</small></div><div className="ac-meta">{pct(gender.users, stats.total)}</div></Card>)}
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">결제 유저</div>
+                <div className="ac-kpi-v">{formatCount(stats.paidUsers)}<small>명</small></div>
+                <div className="ac-meta">
+                    {stats.refundedOrCancelledUsers === null
+                        ? '환불·취소 집계 미상'
+                        : `이 중 환불·취소 ${formatCount(stats.refundedOrCancelledUsers)}명 (${pct(stats.refundedOrCancelledUsers, stats.paidUsers)})`}
+                </div>
+                <div className="ac-meta">가입자 대비 {pct(stats.paidUsers, stats.total)} · 0원·테스트 결제 제외</div>
+            </Card>
+            {genderTotals.map(gender => <Card key={gender.key} className="ac-kpi">
+                <div className="ac-kpi-l">{gender.label}</div>
+                <div className="ac-kpi-v">{formatCount(gender.users)}<small>명</small></div>
+                <div className="ac-meta">전체 가입자 중 {pct(gender.users, stats.total)}</div>
+                <div className="ac-meta">결제 유저 {formatCount(gender.paidUsers)}명 · 전체 결제 유저 중 {pct(gender.paidUsers, stats.paidUsers)}</div>
+            </Card>)}
         </div>
         <div className="ac-cols ac-cols--even">
             <Card title="성별 · 연령대" description="카카오 동의항목 기준 · 올해 기준 나이(출생연도로 계산) · 막대 오른쪽은 결제 유저 수">
@@ -98,15 +128,19 @@ export function UserStatsPanel() {
                 </ul>
             </Card>
         </div>
-        <Card title="일별 가입자" description="최근 30일 · KST · 마지막 지점은 오늘">
+        <Card
+            title="일별 가입자"
+            description={`최근 ${signupPeriod}일 · KST · 마지막 지점은 오늘`}
+            actions={<Segmented label="일별 가입자 기간" value={signupPeriod} options={SIGNUP_PERIODS} onChange={setSignupPeriod} />}
+        >
             <div className="ac-charts ac-charts--single">
                 <TrendChart
                     title="가입자"
-                    total={`${formatCount(signupTotal)}명`}
-                    totalNote="최근 30일 합계"
-                    labels={stats.daily.map((row, i) => (i === last ? '오늘' : i % 5 === 0 && i < last - 2 ? dayLabel(row.day) : ''))}
-                    tooltipLabels={stats.daily.map((row, i) => (i === last ? `${dayLabel(row.day)} · 오늘` : dayLabel(row.day)))}
-                    series={[{ name: '가입자', color: '#2e9e5b', fill: 'rgba(46,158,91,0.2)', values: stats.daily.map(row => row.signups) }]}
+                    total={`${formatCount(visibleSignupTotal)}명`}
+                    totalNote={`최근 ${signupPeriod}일 합계`}
+                    labels={visibleDays.map((row, i) => (i === last ? '오늘' : i % labelInterval === 0 && i < last - 1 ? dayLabel(row.day) : ''))}
+                    tooltipLabels={visibleDays.map((row, i) => (i === last ? `${dayLabel(row.day)} · 오늘` : dayLabel(row.day)))}
+                    series={[{ name: '가입자', color: '#2e9e5b', fill: 'rgba(46,158,91,0.2)', values: visibleDays.map(row => row.signups) }]}
                     format={value => `${formatCount(value)}명`}
                     note="users.created_at 기준 신규 가입 수"
                 />

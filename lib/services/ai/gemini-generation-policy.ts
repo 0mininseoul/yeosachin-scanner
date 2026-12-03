@@ -8,6 +8,14 @@ export const AI_AMBIGUOUS_GENERATION_ERROR_PREFIX =
 export const AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX =
     'AI_GENERATION_RESPONSE_REJECTED_ERROR:';
 export const AI_RATE_LIMIT_ERROR_PREFIX = 'AI_RATE_LIMIT_ERROR:';
+export const GEMINI_HTTP_FORBIDDEN_FINISH_REASON = 'REQUEST_HTTP_403';
+
+export class GeminiGenerationRequestRejectedError extends Error {
+    constructor(readonly httpStatus: number | null) {
+        super('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
+        this.name = 'GeminiGenerationRequestRejectedError';
+    }
+}
 
 export function isAmbiguousGeminiGenerationError(error: unknown): boolean {
     return error instanceof Error
@@ -47,7 +55,7 @@ function numericStatus(value: unknown): number | null {
     return null;
 }
 
-function readStatus(error: unknown, depth = 0): number | null {
+export function readGeminiHttpStatus(error: unknown, depth = 0): number | null {
     if (!error || typeof error !== 'object' || depth > 2) {
         return null;
     }
@@ -61,7 +69,7 @@ function readStatus(error: unknown, depth = 0): number | null {
     return numericStatus(candidate.status)
         ?? numericStatus(candidate.statusCode)
         ?? numericStatus(candidate.response?.status)
-        ?? readStatus(candidate.cause, depth + 1);
+        ?? readGeminiHttpStatus(candidate.cause, depth + 1);
 }
 
 function readMessages(error: unknown, depth = 0): string[] {
@@ -83,7 +91,7 @@ function readMessages(error: unknown, depth = 0): string[] {
 export function classifyGeminiGenerationError(
     error: unknown
 ): GeminiGenerationErrorDisposition {
-    const status = readStatus(error);
+    const status = readGeminiHttpStatus(error);
     if (status === 429) return 'rate_limited';
     if (status === 408 || (status !== null && status >= 500)) return 'ambiguous';
 

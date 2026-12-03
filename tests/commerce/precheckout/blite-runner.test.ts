@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { runPrecheckoutBlite } from '../../../lib/services/precheckout/blite-runner';
 import { AnalysisV2AiCapacityPendingError } from '@/lib/services/analysis/v2-gemini-lease-store';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
+import * as imagePreprocessing from '@/lib/services/ai/image-preprocessing';
+import type { PrecheckoutBliteSourceV1 } from '@/lib/services/precheckout/blite-source';
 
 vi.mock('@/lib/services/dev-ui/standard-archive-runtime', () => ({
     currentDevStandardArchive: vi.fn(() => null),
@@ -43,6 +46,29 @@ function sharedGeminiLeaseStore() {
 }
 
 describe('runPrecheckoutBlite', () => {
+    it('settles a shared budget rejection as a limit and releases the inference lease', async () => {
+        const terminal = {
+            claim: vi.fn().mockResolvedValue({
+                disposition: 'claimed', leaseToken: LEASE, source, submittedAt,
+                deadlineAt: '2026-08-13T00:01:30.000Z', followersCount: 1200, followingCount: 900,
+            }),
+            complete: vi.fn(),
+            fail: vi.fn(async () => true),
+        };
+        const geminiLeaseStore = sharedGeminiLeaseStore();
+        const telemetry = observability();
+        const infer = vi.fn().mockRejectedValue(new VertexAiBudgetExceededError('day', '2026-08-13', 100, 129, 1));
+        await expect(runPrecheckoutBlite(PREFLIGHT, {
+            terminalStore: terminal, geminiLeaseStore: geminiLeaseStore as never, infer,
+            observability: telemetry, now: () => Date.parse(submittedAt) + 1_000,
+        })).resolves.toBe('failed');
+        expect(terminal.fail).toHaveBeenCalledWith({
+            preflightId: PREFLIGHT, leaseToken: LEASE, reason: 'inference_rate_limited',
+        });
+        expect(telemetry.inferenceFailed).toHaveBeenCalledWith('rate_limited');
+        expect(geminiLeaseStore.release).toHaveBeenCalledOnce();
+    });
+
     function observability() {
         return {
             completed: vi.fn(),
@@ -85,6 +111,51 @@ describe('runPrecheckoutBlite', () => {
         }));
         expect(terminal.complete).toHaveBeenCalledWith({ preflightId: PREFLIGHT, leaseToken: LEASE, dto });
         expect(terminal.fail).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('only starts media before Gemini admission on the first delivery (retry %s)', async retry => {
+        const media = { role: 'profile' as const, url: 'https://scontent.cdninstagram.com/profile.jpg' };
+        const sourceWithMedia: PrecheckoutBliteSourceV1 = {
+            ...source,
+            media: [media],
+            posts: [{
+                type: 'image', captionExcerpt: null, hashtags: [], carouselDepth: null,
+                likesCount: 0, likesHidden: false, commentsCount: 0, commentsHidden: false,
+                taggedUsernames: [], mentionedUsernames: [],
+            }],
+        };
+        const terminal = {
+            claim: vi.fn().mockResolvedValue({
+                disposition: 'claimed', leaseToken: LEASE, source: sourceWithMedia, submittedAt,
+                deadlineAt: '2026-08-13T00:01:30.000Z', followersCount: 1_200, followingCount: 900,
+            }),
+            complete: vi.fn(async () => true),
+            fail: vi.fn(async () => true),
+        };
+        const prepareImages = vi.spyOn(imagePreprocessing, 'prepareAnalysisImages').mockResolvedValue([]);
+        const geminiLeaseStore = sharedGeminiLeaseStore();
+        geminiLeaseStore.acquire.mockImplementation(async () => {
+            expect(prepareImages).toHaveBeenCalledTimes(retry ? 0 : 1);
+            return GEMINI_LEASE;
+        });
+        const infer = vi.fn<typeof import('@/lib/services/precheckout/blite-inference').inferPrecheckoutBlite>()
+            .mockImplementation(async (_source, options) => {
+                expect(options.geminiLease).toBe(GEMINI_LEASE);
+                if (retry) expect(options.preparedImages).toBeUndefined();
+                else await expect(options.preparedImages).resolves.toEqual([]);
+                return dto;
+            });
+        try {
+            await expect(runPrecheckoutBlite(PREFLIGHT, {
+                terminalStore: terminal, geminiLeaseStore: geminiLeaseStore as never, infer,
+                deferImagePreparationUntilAdmission: retry,
+                observability: observability(), now: () => Date.parse(submittedAt) + 68_000,
+            })).resolves.toBe('complete');
+            expect(prepareImages).toHaveBeenCalledTimes(retry ? 0 : 1);
+            expect(infer).toHaveBeenCalledOnce();
+        } finally {
+            prepareImages.mockRestore();
+        }
     });
 
     it('emits one completion event only for the owner that durably checkpoints success', async () => {
@@ -237,7 +308,7 @@ describe('runPrecheckoutBlite', () => {
         expect(telemetry.inferenceFailed).toHaveBeenCalledWith('invalid');
     });
 
-    it('terminalizes an expired original T+86 deadline without starting inference', async () => {
+    it.each([72_000, 86_000])('terminalizes at %s ms when there is too little inference time', async elapsedMs => {
         const terminal = {
             claim: vi.fn(async () => ({
                 disposition: 'claimed' as const,
@@ -258,7 +329,7 @@ describe('runPrecheckoutBlite', () => {
             terminalStore: terminal,
             infer,
             observability: telemetry,
-            now: () => Date.parse(submittedAt) + 86_000,
+            now: () => Date.parse(submittedAt) + elapsedMs,
         })).resolves.toBe('failed');
         expect(infer).not.toHaveBeenCalled();
         expect(terminal.fail).toHaveBeenCalledWith({

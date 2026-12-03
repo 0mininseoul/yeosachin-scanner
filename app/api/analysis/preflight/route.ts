@@ -66,6 +66,7 @@ import {
 import {
     preflightFailureReason,
     recordPreflightFailure,
+    type PreflightRateLimitSource,
 } from '@/lib/services/analysis/preflight-failure-ledger';
 import {
     AnonymousPreflightClaimInvalidError,
@@ -75,7 +76,6 @@ import {
     createAnonymousAnalysisV2Preflight,
     markAnonymousAnalysisV2PreflightDispatched,
     reserveAnonymousAnalysisV2PreflightDispatch,
-    reserveAnonymousPreflightBudget,
     type AnonymousPreflightClient,
 } from '@/lib/services/analysis/anonymous-preflight';
 import {
@@ -171,12 +171,15 @@ async function handleAnonymousPOST(
 ): Promise<NextResponse> {
     let targetInstagramId: string | undefined;
     let preflightId: string | undefined;
-    const failed = (status: number, code: string, message: string): NextResponse => {
+    const failed = (
+        status: number, code: string, message: string, rateLimitSource?: PreflightRateLimitSource,
+    ): NextResponse => {
         void recordPreflightFailure({
             ...(preflightId ? { preflightId } : {}),
             landingJourneyId: landingJourneyIdFromCaptureToken(request.headers.get('x-landing-lead-capture-token')),
             stage: 'request',
             errorCode: preflightFailureReason(code),
+            ...(rateLimitSource ? { rateLimitSource } : {}),
         });
         operationalLogger.emit({
             event: status >= 500 ? 'preflight.failed' : 'preflight.blocked',
@@ -189,6 +192,7 @@ async function handleAnonymousPOST(
                     ? 'rate_limited'
                     : status >= 500 ? 'failed' : 'rejected',
                 error_code: preflightErrorCode(code),
+                ...(rateLimitSource ? { failure_reason: rateLimitSource } : {}),
             },
         });
         return errorResponse(status, code, message);
@@ -247,28 +251,7 @@ async function handleAnonymousPOST(
 
         const env = process.env;
         const targetInputHash = preflightTargetInputHash(targetInstagramId, env);
-        const deviceValue = request.headers.get('x-anonymous-device-id')?.trim();
-        if (!deviceValue || !STABLE_DEVICE_ID_PATTERN.test(deviceValue)) {
-            return failed(400, 'DEVICE_ID_REQUIRED', '분석을 계속하려면 브라우저 식별자가 필요합니다.');
-        }
         const landingCaptureToken = request.headers.get('x-landing-lead-capture-token')?.trim() || undefined;
-        const budget = await reserveAnonymousPreflightBudget({
-            ipHash: hashAnonymousRateLimitValue(requestClientIp(request), 'ip', env),
-            deviceHash: hashAnonymousRateLimitValue(deviceValue, 'device', env),
-            targetInputHash,
-            dailyLimit: anonymousPreflightDailyLimit(env),
-            // The budget RPC is intentionally service-role-only because it writes
-            // the abuse-prevention attempt ledger. Keep the public create/dispatch
-            // RPCs claim-bound to the anonymous client, but execute this server-side
-            // accounting call with the admin client.
-            client: supabaseAdmin,
-        });
-        if (!budget.allowed) {
-            throw new AnonymousPreflightRateLimitedError(budget.reason === 'daily_cap'
-                ? 'daily_cap'
-                : 'rate_limited');
-        }
-
         const claim = createAnonymousPreflightClaim({ env });
         const created = await createAnonymousAnalysisV2Preflight({
             targetInstagramId,
@@ -276,13 +259,33 @@ async function handleAnonymousPOST(
             idempotencyKey,
             claimToken: claim.token,
             landingCaptureToken,
-            anonymousDeviceId: deviceValue,
+            anonymousDeviceId: landingDeviceId,
+            ipHash: hashAnonymousRateLimitValue(requestClientIp(request), 'ip', env),
+            deviceHash: hashAnonymousRateLimitValue(landingDeviceId, 'device', env),
+            dailyLimit: anonymousPreflightDailyLimit(env),
             attributionLabel: attributionLabelFromCookieHeader(request.headers.get('cookie')),
             env,
-        }, { client, landingClient: supabaseAdmin, env });
+        }, { client: supabaseAdmin, landingClient: supabaseAdmin, env });
         preflightId = created.preflightId;
         if (created.status === 'expired') throw new PreflightExpiredError();
         if (created.status === 'consumed') throw new PreflightConsumedError();
+
+        const accept = (deferred = false) => {
+            operationalLogger.emit({
+                event: 'preflight.requested',
+                severity: 'info',
+                fields: {
+                    ...context,
+                    preflight_id: created.preflightId,
+                    operation: 'anonymous_preflight',
+                    disposition: 'requested',
+                    provider: 'apify',
+                },
+            });
+            return NextResponse.json(acceptedPreflightDto(created, claim.token), {
+                status: deferred || created.created ? 202 : 200,
+            });
+        };
 
         const reservation = await reserveAnonymousAnalysisV2PreflightDispatch(
             created.preflightId,
@@ -320,8 +323,8 @@ async function handleAnonymousPOST(
                     provider_code: metadata.providerCode,
                 });
                 if (error instanceof PreflightTaskEnqueueError
-                    && error.disposition === 'replayable') {
-                    return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED') {
+                    return accept(true);
                 }
                 return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
             }
@@ -350,26 +353,16 @@ async function handleAnonymousPOST(
             });
         }
 
-        operationalLogger.emit({
-            event: 'preflight.requested',
-            severity: 'info',
-            fields: {
-                ...context,
-                preflight_id: created.preflightId,
-                operation: 'anonymous_preflight',
-                disposition: 'requested',
-                provider: 'apify',
-            },
-        });
-        return NextResponse.json(acceptedPreflightDto(created, claim.token), {
-            status: created.created ? 202 : 200,
-        });
+        return accept();
     } catch (error) {
         if (error instanceof AnonymousPreflightLandingCaptureError) {
             preflightId = error.preflightId;
         }
         if (error instanceof AnonymousPreflightRateLimitedError) {
-            return failed(429, 'PREFLIGHT_RATE_LIMITED', '사전 점검 요청이 너무 많습니다. 로그인 후 계속할 수 있습니다.');
+            return failed(
+                429, 'PREFLIGHT_RATE_LIMITED', '사전 점검 요청이 너무 많습니다. 로그인 후 계속할 수 있습니다.',
+                error.reason,
+            );
         }
         if (error instanceof AnonymousPreflightIdempotencyConflictError) {
             return failed(409, 'IDEMPOTENCY_CONFLICT', '같은 Idempotency-Key가 다른 요청에 사용되었습니다.');
@@ -398,7 +391,9 @@ async function handlePOST(
     let provider: PreflightAuthProvider | null = null;
     let preflightId: string | undefined;
     let demoCandidate = false;
-    const failed = (status: number, code: string, message: string): NextResponse => {
+    const failed = (
+        status: number, code: string, message: string, rateLimitSource?: PreflightRateLimitSource,
+    ): NextResponse => {
         if (devLive) return errorResponse(status, code, message);
         void recordPreflightFailure({
             ...(userId ? { userId } : {}),
@@ -406,6 +401,7 @@ async function handlePOST(
             landingJourneyId: landingJourneyIdFromCaptureToken(request.headers.get('x-landing-lead-capture-token')),
             stage: 'request',
             errorCode: preflightFailureReason(code),
+            ...(rateLimitSource ? { rateLimitSource } : {}),
         });
         operationalLogger.emit({
             event: status >= 500 ? 'preflight.failed' : 'preflight.blocked',
@@ -421,6 +417,7 @@ async function handlePOST(
                     ? 'rate_limited'
                     : status >= 500 ? 'failed' : 'rejected',
                 error_code: preflightErrorCode(code),
+                ...(rateLimitSource ? { failure_reason: rateLimitSource } : {}),
             },
         });
         return errorResponse(status, code, message);
@@ -632,6 +629,25 @@ async function handlePOST(
             },
         );
 
+        const accept = (deferred = false) => {
+            if (!devLive) operationalLogger.emit({
+                event: 'preflight.requested',
+                severity: 'info',
+                fields: {
+                    ...context,
+                    user_id: user.id,
+                    preflight_id: created.preflightId,
+                    target_instagram_id: parsed.data.targetInstagramId,
+                    provider,
+                    operation: 'preflight',
+                    disposition: 'requested',
+                },
+            });
+            return NextResponse.json(acceptedPreflightDto(created), {
+                status: deferred || created.created ? 202 : 200,
+            });
+        };
+
         const reservation = await preflightStore.reserveDispatch(
             created.preflightId,
             user.id
@@ -657,6 +673,13 @@ async function handlePOST(
                     missing_module: metadata.missingModule,
                     provider_code: metadata.providerCode,
                 });
+                if (
+                    !devLive && accessMode === 'production'
+                    && error instanceof PreflightTaskEnqueueError
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
+                ) {
+                    return accept(true);
+                }
                 if (
                     error instanceof PreflightTaskEnqueueError
                     && error.disposition === 'terminal'
@@ -739,22 +762,7 @@ async function handlePOST(
             });
         }
 
-        if (!devLive) operationalLogger.emit({
-            event: 'preflight.requested',
-            severity: 'info',
-            fields: {
-                ...context,
-                user_id: user.id,
-                preflight_id: created.preflightId,
-                target_instagram_id: parsed.data.targetInstagramId,
-                provider,
-                operation: 'preflight',
-                disposition: 'requested',
-            },
-        });
-        return NextResponse.json(acceptedPreflightDto(created), {
-            status: created.created ? 202 : 200,
-        });
+        return accept();
     } catch (error) {
         if (demoCandidate) {
             return suppressOperationalObservation(demoErrorResponse(
@@ -774,7 +782,8 @@ async function handlePOST(
             return failed(
                 429,
                 'PREFLIGHT_RATE_LIMITED',
-                '사전 점검 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.'
+                '사전 점검 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.',
+                'signed_in_owner',
             );
         }
         if (error instanceof PreflightExpiredError) {

@@ -1,10 +1,13 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { PAGE_SIZE, errorMessage, formatCount, formatDateTime, formatKrw, requestJson } from './console-data';
-import { Chip, EmptyRow } from './console-ui';
+import { Chip, EmptyRow, ErrorNotice } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
+import { UserOrderHistory } from './user-order-history';
+import { UserFeedbackHistory } from './result-feedback-view';
 import { UserStatsPanel } from './user-stats-panel';
 
 type UserRow = Record<string, string | number | boolean | null> & { id: string };
@@ -24,7 +27,9 @@ const FIELD_LABEL: Record<string, string> = {
     account_class: '계정 분류', traffic_class: '트래픽 분류', lifecycle: '계정 상태',
     classification_version: '분류 버전', first_paid_at: '첫 결제 시각', signup_attribution_label: '가입 유입 경로',
     created_at: '가입 시각', updated_at: '수정 시각',
-    paid_order_count: '결제 주문 수', paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
+    paid_order_count: '결제 주문 수', refunded_order_count: '환불 주문 수',
+    partially_refunded_order_count: '부분 환불 주문 수', cancelled_order_count: '취소 주문 수',
+    paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
     lead_input_count: '분석 입력 수',
 };
 
@@ -44,19 +49,93 @@ function displayValue(key: string, value: UserRow[string]): string {
     return value;
 }
 
+function paidOrderCountLabel(row: UserRow): string {
+    const total = Number(row.paid_order_count ?? 0);
+    const reversals = [
+        { label: '환불', count: Number(row.refunded_order_count ?? 0) },
+        { label: '부분 환불', count: Number(row.partially_refunded_order_count ?? 0) },
+        { label: '취소', count: Number(row.cancelled_order_count ?? 0) },
+    ].filter(({ count }) => count > 0).map(({ label, count }) => total === 1 ? label : `${label} ${formatCount(count)}건`);
+    return `${formatCount(total)}건${reversals.length ? `(${reversals.join(' · ')})` : ''}`;
+}
+
 function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none' {
     if (value === 'active') return 'ok';
     if (typeof value === 'string' && /(retired|deleted|blocked|suspend)/.test(value)) return 'block';
     return 'none';
 }
 
-export type UsersTab = 'stats' | 'table';
+function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
+    row: UserRow;
+    refreshVersion: number;
+    error: string | null;
+    onRefresh: () => void;
+    onClose: () => void;
+}) {
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    const pressedBackdrop = useRef(false);
+    const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
 
-export function UsersView({ tab }: { tab: UsersTab }) {
-    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable />;
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const opener = document.activeElement;
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+
+        return () => {
+            if (typeof dialog.close === 'function') dialog.close();
+            else dialog.removeAttribute('open');
+            if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+        };
+    }, []);
+
+    return <dialog
+        ref={dialogRef}
+        className="ac-user-drawer"
+        aria-modal="true"
+        aria-labelledby="admin-user-drawer-title"
+        onCancel={event => { event.preventDefault(); onClose(); }}
+        onPointerDown={event => { pressedBackdrop.current = event.button === 0 && event.target === event.currentTarget; }}
+        onPointerCancel={() => { pressedBackdrop.current = false; }}
+        onPointerUp={event => {
+            if (pressedBackdrop.current && event.target === event.currentTarget) onClose();
+            pressedBackdrop.current = false;
+        }}
+    >
+        <header className="ac-user-drawer-header">
+            <h2 id="admin-user-drawer-title">{str(row.name) ?? str(row.nickname) ?? '유저 상세'}</h2>
+            <div className="ac-user-drawer-actions">
+                <button type="button" className="ac-btn ac-btn--sm" onClick={onRefresh} aria-label="유저 상세 새로고침">새로고침</button>
+                <button type="button" className="ac-btn ac-btn--sm" onClick={onClose} aria-label="유저 상세 닫기">닫기</button>
+            </div>
+        </header>
+        <div className="ac-user-drawer-body">
+            <section aria-labelledby="admin-user-account-title">
+                <header className="ac-card-h"><h3 id="admin-user-account-title">계정 정보</h3></header>
+                <ErrorNotice message={error} onRetry={onRefresh} />
+                <dl className="ac-user-fields">
+                    {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
+                        <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
+                        <dd>{key === 'profile_image' && str(row[key])
+                            ? <a href={str(row[key])!} target="_blank" rel="noreferrer noopener">사진 열기</a>
+                            : displayValue(key, row[key] ?? null)}</dd>
+                    </div>)}
+                </dl>
+            </section>
+            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} />
+            <UserFeedbackHistory userId={row.id} refreshVersion={refreshVersion} />
+        </div>
+    </dialog>;
 }
 
-function UsersTable() {
+export type UsersTab = 'stats' | 'table';
+
+export function UsersView({ tab, customerOrderId, refreshVersion, onRefresh }: { tab: UsersTab; customerOrderId?: string; refreshVersion: number; onRefresh: () => void }) {
+    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} refreshVersion={refreshVersion} onRefresh={onRefresh} />;
+}
+
+function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; refreshVersion: number; onRefresh: () => void }) {
     const [search, setSearch] = useState('');
     const [debounced, setDebounced] = useState('');
     const [rows, setRows] = useState<UserRow[]>([]);
@@ -65,87 +144,97 @@ function UsersTable() {
     const [error, setError] = useState<string | null>(null);
     const [open, setOpen] = useState<string | null>(null);
     const sequence = useRef(0);
+    const loadedPages = useRef(0);
+    const lastRefresh = useRef(refreshVersion);
+    const openedFromOrder = useRef(false);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebounced(search.trim()), 300);
         return () => window.clearTimeout(timer);
     }, [search]);
 
-    const load = useCallback(async (cursor: string | null) => {
+    const load = useCallback(async (cursor: string | null, pages = 1, keepRowsOnError = false) => {
         const current = sequence.current + 1;
         sequence.current = current;
         setLoading(true);
         setError(null);
-        const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
+        const params = orderId ? new URLSearchParams({ orderId }) : new URLSearchParams({ pageSize: String(PAGE_SIZE) });
         if (debounced) params.set('search', debounced.slice(0, 100));
-        if (cursor) params.set('cursor', cursor);
         try {
-            const body = await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
-            if (sequence.current !== current) return;
-            setRows(previous => (cursor ? [...previous, ...body.rows as UserRow[]] : body.rows as UserRow[]));
-            setNextCursor(body.nextCursor);
+            const fetched: UserRow[] = [];
+            let next = cursor;
+            let pageCount = 0;
+            do {
+                if (next) params.set('cursor', next); else params.delete('cursor');
+                const body = await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
+                if (sequence.current !== current) return;
+                fetched.push(...body.rows);
+                next = body.nextCursor;
+                pageCount += 1;
+            } while (next && pageCount < pages);
+            loadedPages.current = cursor ? loadedPages.current + pageCount : pageCount;
+            setRows(previous => cursor ? [...previous, ...fetched] : fetched);
+            setNextCursor(next);
+            if (orderId && !openedFromOrder.current && fetched[0]) {
+                openedFromOrder.current = true;
+                setOpen(fetched[0].id);
+            }
         } catch (caught) {
             if (sequence.current !== current) return;
-            if (!cursor) { setRows([]); setNextCursor(null); }
+            if (!cursor && !keepRowsOnError) { setRows([]); setNextCursor(null); }
             setError(errorMessage(caught, '유저 목록을 불러오지 못했습니다.'));
         } finally {
             if (sequence.current === current) setLoading(false);
         }
-    }, [debounced]);
+    }, [debounced, orderId]);
 
-    useEffect(() => { void load(null); }, [load]);
+    useEffect(() => {
+        const refreshing = lastRefresh.current !== refreshVersion;
+        lastRefresh.current = refreshVersion;
+        void load(null, refreshing ? Math.max(1, loadedPages.current) : 1, refreshing);
+    }, [load, refreshVersion]);
 
-    return <TablePanel
-        tools={<TableTools
-            summary={<><b>유저 DB</b><span className="ac-muted">가입 최신순 · 행을 펼치면 모든 컬럼</span></>}
-            search={{ value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
-        />}
-        error={error}
-        onRetry={() => void load(null)}
-        loading={loading}
-        loadedLabel={`${rows.length}명 불러옴`}
-        hasNext={nextCursor !== null}
-        onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
-    >
-        <table className="ac-table">
-            <caption className="ac-sr">유저 목록</caption>
-            <thead><tr>
-                <th scope="col">가입 시각</th><th scope="col">이름</th><th scope="col">연락처</th>
-                <th scope="col">성별 · 출생</th><th scope="col">유입 경로</th>
-                <th scope="col" className="ac-num">결제</th><th scope="col" className="ac-num">분석 입력</th>
-                <th scope="col">계정 상태</th><th scope="col"><span className="ac-sr">전체 보기</span></th>
-            </tr></thead>
-            <tbody>
-                {rows.length === 0 && !loading ? <EmptyRow colSpan={9}>{error ? '유저 목록을 확인할 수 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
-                {rows.map(row => {
-                    const expanded = open === row.id;
-                    const panelId = `user-${row.id}`;
-                    const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
-                    return <Fragment key={row.id}>
-                        <tr>
+    const selectedUser = rows.find(row => row.id === open);
+    return <>
+        <TablePanel
+            tools={<TableTools
+                summary={orderId
+                    ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
+                    : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 이름을 눌러 상세 보기</span></>}
+                search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
+            />}
+            error={error}
+            onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}
+            loading={loading}
+            loadedLabel={`${rows.length}명 불러옴`}
+            hasNext={!error && nextCursor !== null}
+            onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
+        >
+            <table className="ac-table">
+                <caption className="ac-sr">유저 목록</caption>
+                <thead><tr>
+                    <th scope="col">가입 시각</th><th scope="col">이름</th><th scope="col">연락처</th>
+                    <th scope="col">성별 · 출생</th><th scope="col">유입 경로</th>
+                    <th scope="col" className="ac-num">결제</th><th scope="col" className="ac-num">분석 입력</th>
+                    <th scope="col">계정 상태</th>
+                </tr></thead>
+                <tbody>
+                    {rows.length === 0 && !loading ? <EmptyRow colSpan={8}>{error ? '유저 정보를 확인할 수 없습니다.' : orderId ? '이 주문에 연결된 유저가 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
+                    {rows.map(row => (
+                        <tr key={row.id}>
                             <td className="ac-muted">{displayValue('created_at', row.created_at ?? null)}</td>
-                            <td><b className="ac-strong">{str(row.name) ?? '이름 없음'}</b><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
+                            <td><button type="button" className="ac-link" aria-haspopup="dialog" onClick={() => setOpen(row.id)}>{str(row.name) ?? '이름 없음'}</button><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
                             <td><span>{str(row.email) ?? '—'}</span><span className="ac-sub">{str(row.phone_number) ?? '전화번호 없음'}</span></td>
                             <td>{[displayValue('gender', row.gender ?? null), str(row.birthyear)].filter(value => value && value !== '—').join(' · ') || '—'}</td>
                             <td>{str(row.signup_attribution_label) ?? <span className="ac-muted">미상</span>}</td>
-                            <td className="ac-num"><b className="ac-strong">{formatCount(Number(row.paid_order_count ?? 0))}건</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
+                            <td className="ac-num"><b className="ac-strong">{paidOrderCountLabel(row)}</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
                             <td className="ac-num">{formatCount(Number(row.lead_input_count ?? 0))}</td>
                             <td><Chip tone={lifecycleTone(row.lifecycle ?? null)}>{str(row.lifecycle) ?? '미상'}</Chip><span className="ac-sub">{[str(row.account_class), str(row.traffic_class)].filter(Boolean).join(' · ')}</span></td>
-                            <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpen(expanded ? null : row.id)}>{expanded ? '접기' : '전체 보기'}</button></td>
                         </tr>
-                        {expanded ? <tr id={panelId}><td colSpan={9} className="ac-ledger-cell">
-                            <dl className="ac-user-fields">
-                                {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
-                                    <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
-                                    <dd>{key === 'profile_image' && str(row[key])
-                                        ? <a href={str(row[key])!} target="_blank" rel="noreferrer noopener">사진 열기</a>
-                                        : displayValue(key, row[key] ?? null)}</dd>
-                                </div>)}
-                            </dl>
-                        </td></tr> : null}
-                    </Fragment>;
-                })}
-            </tbody>
-        </table>
-    </TablePanel>;
+                    ))}
+                </tbody>
+            </table>
+        </TablePanel>
+        {selectedUser ? <UserDetailDrawer key={selectedUser.id} row={selectedUser} refreshVersion={refreshVersion} error={error} onRefresh={onRefresh} onClose={() => setOpen(null)} /> : null}
+    </>;
 }

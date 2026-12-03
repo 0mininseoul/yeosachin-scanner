@@ -8,7 +8,8 @@ import { ResultActions } from '../../../../components/result-actions';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
     .IS_REACT_ACT_ENVIRONMENT = true;
 
-const shareUrl = 'https://yeosachin.com/share/result-token';
+const shareUrl = 'https://yeosachin.com/?utm_content=clipboard';
+const instagramShareText = '서비스를 확인해보세요.\nhttps://yeosachin.com/?utm_content=instagram_dm';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -21,6 +22,7 @@ function render(onShare: (channel: 'clipboard' | 'instagram_dm') => void) {
             kakaoBusy: false,
             kakaoAvailable: false,
             shareUrl,
+            instagramShareText,
             onShare,
         }));
     });
@@ -82,7 +84,7 @@ describe('ResultActions share analytics callbacks', () => {
             await Promise.resolve();
         });
 
-        expect(writeText).toHaveBeenCalledWith(shareUrl);
+        expect(writeText).toHaveBeenCalledWith(instagramShareText);
         expect(onShare).toHaveBeenCalledWith('instagram_dm');
     });
 
@@ -111,7 +113,7 @@ describe('ResultActions share analytics callbacks', () => {
             await Promise.resolve();
         });
 
-        expect(writeText).toHaveBeenCalledWith(shareUrl);
+        expect(writeText).toHaveBeenCalledWith(instagramShareText);
         expect(onShare).not.toHaveBeenCalled();
     });
 

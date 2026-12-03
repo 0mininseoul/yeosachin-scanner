@@ -27,7 +27,7 @@ export interface ApifyPostLiker {
     id: string;
     username: string;
     fullName?: string;
-    profilePicUrl: string;
+    profilePicUrl?: string;
     isPrivate: boolean;
     isVerified: boolean;
     totalLikes: number;
@@ -99,7 +99,7 @@ const likerCoreSchema = z.strictObject({
     id: decimalIdSchema,
     is_private: z.boolean(),
     is_verified: z.boolean(),
-    profile_pic_url: z.string().url(),
+    profile_pic_url: z.string().url().nullable().optional(),
     username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
     liked_post: z.string().trim().min(1),
     total_likes: z.number().int().nonnegative(),
@@ -551,7 +551,7 @@ function projectLiker(
         id: String(parsed.data.id),
         username: parsed.data.username,
         fullName: parsed.data.full_name || undefined,
-        profilePicUrl: parsed.data.profile_pic_url,
+        profilePicUrl: parsed.data.profile_pic_url ?? undefined,
         isPrivate: parsed.data.is_private,
         isVerified: parsed.data.is_verified,
         totalLikes: parsed.data.total_likes,

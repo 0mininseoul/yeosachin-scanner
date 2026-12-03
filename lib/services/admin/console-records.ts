@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
+import {
+    ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
+} from '@/lib/contracts/admin-user-order-history';
 
 type RpcClient = {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<{
@@ -26,6 +30,7 @@ const leadInputRowSchema = z.object({
     excludedInstagramId: instagramId.nullable(),
     preflightId: z.string().uuid().nullable(),
     preflightStatus: z.enum(['processing', 'completed', 'failed']).nullable(),
+    preflightRestricted: z.boolean().optional(),
     preflightStage: z.enum(['request', 'profile', 'exclusion', 'preflight']).nullable(),
     preflightErrorCode: z.string().regex(/^[A-Z][A-Z0-9_]{1,63}$/).nullable(),
     preflightOutcomeAt: timestamp.nullable(),
@@ -40,7 +45,7 @@ const leadInputRowSchema = z.object({
 
 export type AdminLeadInput = Omit<z.infer<typeof leadInputRowSchema>, 'cursorCreatedAt' | 'cursorId'>;
 
-export const leadPreflightFilterSchema = z.enum(['processing', 'completed', 'failed', 'not_requested', 'unknown']);
+export const leadPreflightFilterSchema = z.enum(['processing', 'completed', 'failed', 'restricted', 'not_requested', 'unknown']);
 
 export type AdminLeadInputQuery = Readonly<{
     mappingStatus?: z.infer<typeof leadMappingStatusSchema>;
@@ -101,6 +106,7 @@ export async function loadAdminLeadInputs(
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,
             preflightStatus: row.preflightStatus,
+            preflightRestricted: row.preflightRestricted,
             preflightStage: row.preflightStage,
             preflightErrorCode: row.preflightErrorCode,
             preflightOutcomeAt: row.preflightOutcomeAt,
@@ -149,15 +155,13 @@ export async function loadAdminOrderCustomers(
 /* ---------- paid order list (every paid order, bundle when present) ---------- */
 
 const usdValue = z.coerce.number().finite().nonnegative();
-const orderStatusSchema = z.enum([
-    'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
-    'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
-]);
-
 const adminOrderRowSchema = z.object({
     orderId: z.string().uuid(),
+    userId: z.string().uuid().nullish(),
     requestId: z.string().uuid().nullable(),
-    orderStatus: orderStatusSchema,
+    orderStatus: adminPaidOrderStatusSchema,
+    recoveryWaiting: z.boolean().optional(),
+    resultPublished: z.boolean().optional(),
     preflightId: z.string().uuid().nullable(),
     preflightScreenArchived: z.boolean(),
     planId: z.string().max(16),
@@ -174,6 +178,7 @@ const adminOrderRowSchema = z.object({
         version: z.number().int().positive(),
         completenessStatus: z.enum(['complete', 'partial', 'inconsistent', 'failed']),
         gapCodes: z.array(z.string().max(96)).max(32),
+        relationshipCountGapWithinTolerance: z.boolean().optional(),
         costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']),
         knownUsd: usdValue.nullable(),
         conservativeUsd: usdValue.nullable(),
@@ -209,25 +214,62 @@ export function decodeOrderCursor(value: string): { paidAt: string; id: string }
 
 export async function loadAdminOrders(
     client: RpcClient,
-    query: { cursor?: string; pageSize: number },
+    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; from?: string; to?: string; orderId?: string; requestId?: string },
 ): Promise<{ rows: AdminOrderRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
-    const { data, error } = await client.rpc('load_admin_orders', {
+    const params = {
         p_cursor_paid_at: cursor?.paidAt ?? null,
         p_cursor_id: cursor?.id ?? null,
         p_page_size: query.pageSize + 1,
-    });
+    };
+    const detail = Boolean(query.orderId || query.requestId);
+    const { data, error } = query.status || query.from || query.to || detail
+        ? await client.rpc('load_admin_orders_filtered', {
+            ...params,
+            p_status: query.status ?? null,
+            p_from: query.from ?? null,
+            p_to: query.to ?? null,
+            p_order_id: query.orderId ?? null,
+            p_request_id: query.requestId ?? null,
+        })
+        : await client.rpc('load_admin_orders', params);
     if (error) throw new Error('ADMIN_ORDERS_UNAVAILABLE');
     const rows = z.object({ rows: z.array(adminOrderRowSchema).max(51) }).parse(data).rows;
     const page = rows.slice(0, query.pageSize);
     const last = page[page.length - 1];
     return {
         rows: page.map(row => {
-            const { cursorPaidAt, cursorId, ...rest } = row;
+            const { cursorPaidAt, cursorId, userId, ...rest } = row;
             void cursorPaidAt; void cursorId;
-            return { ...rest, gender: displayGender(rest.gender) };
+            return { ...rest, ...(detail ? { userId } : {}), gender: displayGender(rest.gender) };
         }),
         nextCursor: rows.length > query.pageSize && last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null,
+    };
+}
+
+const userOrderHistoryRowsSchema = z.object({
+    rows: z.array(adminUserOrderHistoryRowSchema).max(ADMIN_USER_ORDER_PAGE_SIZE + 1),
+});
+
+export async function loadAdminUserOrderHistory(
+    client: RpcClient,
+    query: { userId: string; cursor?: string },
+): Promise<AdminUserOrderHistory> {
+    const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
+    const { data, error } = await client.rpc('load_admin_user_order_history', {
+        p_user_id: query.userId,
+        p_cursor_paid_at: cursor?.paidAt ?? null,
+        p_cursor_id: cursor?.id ?? null,
+        p_page_size: ADMIN_USER_ORDER_PAGE_SIZE + 1,
+    });
+    if (error) throw new Error('ADMIN_USER_ORDER_HISTORY_UNAVAILABLE');
+
+    const { rows } = userOrderHistoryRowsSchema.parse(data);
+    const page = rows.slice(0, ADMIN_USER_ORDER_PAGE_SIZE);
+    const last = page.at(-1);
+    return {
+        rows: page,
+        nextCursor: last && rows.length > page.length ? encodeOrderCursor(last.paidAt, last.orderId) : null,
     };
 }
 
@@ -259,10 +301,11 @@ export function decodeUserCursor(value: string): { createdAt: string; id: string
 
 export async function loadAdminUsers(
     client: RpcClient,
-    query: { search?: string; cursor?: string; pageSize: number },
+    query: { search?: string; userId?: string; cursor?: string; pageSize: number },
 ): Promise<{ rows: AdminUserRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeUserCursor(query.cursor) : null;
-    const { data, error } = await client.rpc('load_admin_users', {
+    const { data, error } = await client.rpc(query.userId ? 'load_admin_users_filtered' : 'load_admin_users', {
+        ...(query.userId ? { p_user_id: query.userId } : {}),
         p_search: query.search ?? null,
         p_cursor_created_at: cursor?.createdAt ?? null,
         p_cursor_id: cursor?.id ?? null,
@@ -287,6 +330,7 @@ export async function loadAdminUsers(
 const userStatsSchema = z.object({
     total: z.coerce.number().int().nonnegative(),
     paidUsers: z.coerce.number().int().nonnegative(),
+    refundedOrCancelledUsers: z.coerce.number().int().nonnegative().nullable().default(null),
     byGenderAge: z.array(z.object({
         gender: z.enum(['female', 'male', 'unknown']),
         ageBand: z.enum(['10s', '20_24', '25_29', '30_34', '35_39', '40_plus', 'unknown']),

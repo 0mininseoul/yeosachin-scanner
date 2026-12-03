@@ -23,6 +23,7 @@ const ids = (from: number, count: number) => Array.from({ length: count }, (_, i
 function setup(options: {
     profile?: Record<string, unknown> | null; followers?: number[]; following?: number[]; subscription?: Partial<CherrySubscription>;
     settings?: Partial<CherrySettings>; relations?: Map<string, CherryRelation>; attempt?: number; rowsUsed?: number;
+    suspended?: boolean;
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
@@ -30,6 +31,7 @@ function setup(options: {
     const deps: CherryCheckDeps = {
         now: () => NOW,
         isBlocked: async () => false,
+        isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
         loadRelations: async () => options.relations ?? new Map(),
         loadSettings: async () => ({ monthly_item_limit: 6000, ...options.settings }) as CherrySettings,
@@ -146,6 +148,15 @@ describe('cherry check', () => {
         const { deps, runs } = setup({});
         await processCherryCheck({ ...check('daily'), series: 2 }, NOW + 500_000, deps);
         expect(runs[0].operation).toBe('profile_s2');
+    });
+
+    it('stops a reported target before buying anything, and holds its subscription', async () => {
+        const { deps, runs, calls } = setup({ suspended: true });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'target_reported' });
+        expect(runs).toHaveLength(0);
+        expect(calls.map(call => call.name)).toEqual(['cherry_hold_reported_subscription', 'cherry_defer_check']);
+        expect(calls[0].params).toEqual({ p_subscription: 'sub' });
+        expect(calls[1].params).toMatchObject({ p_error: 'target_reported', p_terminal: false, p_count_attempt: false });
     });
 
     it('treats private, missing, replaced and unreadable targets differently', async () => {

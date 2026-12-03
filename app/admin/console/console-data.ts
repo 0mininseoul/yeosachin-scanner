@@ -1,6 +1,8 @@
 'use client';
 
 import { z } from 'zod';
+import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
+import { paidAnalysisQueueEstimateSchema } from '@/lib/contracts/paid-analysis-queue';
 import {
     apifyAccountCreditInventorySchema,
     type ApifyAccountCreditInventoryRow,
@@ -11,6 +13,7 @@ import { accountStatus } from '@/lib/services/analysis/operator-console-model';
 export const PAGE_SIZE = 25;
 
 export type Tone = 'ok' | 'warn' | 'block' | 'none';
+export type ChipTone = Tone | 'info' | 'restricted';
 
 export class ConsoleRequestError extends Error {
     constructor(readonly status: number, message: string) { super(message); }
@@ -58,21 +61,30 @@ const overviewBucketSchema = z.object({
     payers: count,
     basicPayers: count,
     standardPayers: count,
+    standardOnlyPayers: count.optional(),
+    plusPayers: count.optional(),
     knownCostUsd: usd,
     conservativeCostUsd: usd,
+    apifyConservativeCostUsd: usd.optional(),
+    apifyKnownCostUsd: usd.optional(),
     preflightCostUsd: usd,
     analysisCostUsd: usd,
     aiCostUsd: usd,
     unsettledCalls: count,
     visitors: count.nullable(),
+    preflightRequests: count.nullable().default(null),
+    revenueKrw: count.nullable().default(null),
 });
 
 export const overviewSchema = z.object({
     generatedAt: z.string(),
     conversionSince: z.string(),
     activeUsersNow: count.nullable(),
+    analysisWait: adminAnalysisWaitSchema.nullable().default(null),
+    customerQueue: paidAnalysisQueueEstimateSchema.nullable().default(null),
     signups: z.object({ total: count, today: count, last7Days: count }),
     conversion: z.object({ payers: count, visitors: count.nullable(), ratePercent: z.number().nullable() }),
+    revenue: z.object({ since: z.string(), totalKrw: count }).nullable().default(null),
     today: overviewBucketSchema,
     daily: z.array(overviewBucketSchema),
     weekly: z.array(overviewBucketSchema),
@@ -97,6 +109,7 @@ export const leadInputsSchema = z.object({
         excludedInstagramId: z.string().nullable(),
         preflightId: z.string().uuid().nullable(),
         preflightStatus: z.enum(['processing', 'completed', 'failed']).nullable(),
+        preflightRestricted: z.boolean().optional(),
         preflightStage: z.string().nullable(),
         preflightErrorCode: z.string().nullable(),
         preflightOutcomeAt: z.string().nullable(),
@@ -104,7 +117,7 @@ export const leadInputsSchema = z.object({
         preflightFollowingCount: z.number().int().nullable(),
         preflightIsPrivate: z.boolean().nullable(),
         preflightRequiredPlanId: z.string().nullable(),
-        preflightScreenAvailable: z.boolean(),
+        preflightScreenAvailable: z.boolean().nullable(),
     })).max(50),
     nextCursor: z.string().nullable(),
 });
@@ -123,19 +136,23 @@ export const orderCustomersSchema = z.object({
     })),
 });
 
-export type OrderCustomer = z.infer<typeof orderCustomersSchema>['rows'][number];
+export type OrderCustomer = z.infer<typeof orderCustomersSchema>['rows'][number] & { userId?: string | null };
 
 const nullableUsd = z.number().finite().nonnegative().nullable();
 
 export const adminOrdersSchema = z.object({
     rows: z.array(z.object({
         orderId: z.string().uuid(),
+        userId: z.string().uuid().nullish(),
         requestId: z.string().uuid().nullable(),
         orderStatus: z.enum([
             'payment_pending', 'payment_failed', 'paid', 'analysis_in_progress', 'completed',
             'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
         ]),
-        refundAttention: z.literal(true).optional(),
+        recoveryWaiting: z.boolean().optional(),
+        precisionReviewRequired: z.literal(true).optional(),
+        appliedAnalysisStatus: z.enum(['analysis_in_progress', 'analysis_delayed', 'precision_review']).optional(),
+        resultPublished: z.boolean().optional(),
         preflightId: z.string().uuid().nullable(),
         preflightScreenArchived: z.boolean(),
         planId: z.string(),
@@ -152,6 +169,7 @@ export const adminOrdersSchema = z.object({
             version: z.number().int(),
             completenessStatus: z.enum(['complete', 'partial', 'inconsistent', 'failed']),
             gapCodes: z.array(z.string()),
+            relationshipCountGapWithinTolerance: z.boolean().optional(),
             costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']),
             knownUsd: nullableUsd,
             conservativeUsd: nullableUsd,
@@ -173,6 +191,7 @@ export type AdminOrderRow = z.infer<typeof adminOrdersSchema>['rows'][number];
 export function orderCustomerOf(row: AdminOrderRow): OrderCustomer {
     return {
         requestId: row.requestId ?? row.orderId,
+        userId: row.userId,
         userName: row.userName,
         gender: row.gender,
         birthyear: row.birthyear,
@@ -205,33 +224,42 @@ const REFUND_LABEL: Partial<Record<AdminOrderRow['orderStatus'], string>> = {
 
 /** One status per paid order: refunds, in-flight analysis, missing bundle, or the bundle verdict. */
 export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderStatusSummary {
+    if (row.orderStatus === 'payment_failed') {
+        return { tone: 'block', label: '결제 실패', reason: '결제 처리 확인이 필요합니다.' };
+    }
     const refund = REFUND_LABEL[row.orderStatus];
     if (refund) {
         const actionable = row.orderStatus === 'overflow_refund_required' || row.orderStatus === 'refund_pending';
         return { tone: actionable ? 'warn' : 'none', label: refund, reason: actionable ? '환불 처리가 남아 있습니다' : '환불·취소된 주문' };
     }
-    if (row.orderStatus === 'analysis_in_progress' && row.refundAttention) {
+    if (row.orderStatus === 'paid' && row.recoveryWaiting) {
+        return { tone: 'warn', label: '복구 대기', reason: '이전 분석이 중단돼 복구를 기다리고 있습니다.' };
+    }
+    if (row.orderStatus === 'analysis_in_progress' && (row.appliedAnalysisStatus === 'precision_review' || row.precisionReviewRequired)) {
         return {
             tone: 'warn',
-            label: '판독 실패 · 환불 확인',
-            reason: '최종 실패와 결제 금액을 확인하고 판매자센터에서 3영업일 이내에 환불을 처리해 주세요.',
+            label: '정밀 분석 필요',
+            reason: '수동으로 분석한 뒤 구매 시 입력한 이메일로 1영업일 이내에 결과를 보내 주세요.',
         };
     }
     if (row.orderStatus === 'paid' || row.orderStatus === 'analysis_in_progress') {
         const hours = Math.max(0, (now - Date.parse(row.paidAt)) / 3_600_000);
-        if (hours >= 24) {
-            const days = Math.floor(hours / 24);
-            return { tone: 'warn', label: '분석 지연', reason: `결제 후 ${days}일째 ${row.orderStatus === 'paid' ? '분석 시작 전' : '분석 중'}` };
+        if (row.appliedAnalysisStatus === 'analysis_delayed' || (!row.appliedAnalysisStatus && hours >= 24)) {
+            const days = Math.max(1, Math.floor(hours / 24));
+            return { tone: 'warn', label: row.orderStatus === 'paid' ? '분석 대기' : '분석 지연', reason: `결제 후 ${days}일째 ${row.orderStatus === 'paid' ? '분석 시작 전' : '분석 중'}` };
         }
-        return { tone: 'none', label: '분석 중', reason: row.orderStatus === 'paid' ? '결제 완료 · 분석 대기' : '분석 진행 중' };
+        return row.orderStatus === 'paid'
+            ? { tone: 'none', label: '분석 대기', reason: '결제 완료 · 분석 시작 전' }
+            : { tone: 'none', badgeTone: 'info', label: '분석 중', reason: '분석 진행 중' };
     }
-    if (row.bundle) {
-        return orderStatus({
-            completenessStatus: row.bundle.completenessStatus,
-            costStatus: row.bundle.costStatus,
-            retentionState: row.bundle.retentionState,
-        });
-    }
+    const audit = row.bundle && orderStatus({
+        completenessStatus: row.bundle.completenessStatus,
+        relationshipCountGapWithinTolerance: row.bundle.relationshipCountGapWithinTolerance,
+        costStatus: row.bundle.costStatus,
+        retentionState: row.bundle.retentionState,
+    });
+    if (row.orderStatus === 'completed' && row.resultPublished === true) return publishedOrderStatus(audit);
+    if (audit) return audit;
     return { tone: 'none', label: '번들 없음', reason: '완료 · 영구 감사 번들이 없는 주문' };
 }
 
@@ -279,27 +307,41 @@ const EVIDENCE_LABEL: Record<OrderAuditListRow['completenessStatus'], string> = 
     complete: '완전', partial: '부분', inconsistent: '불일치', failed: '실패',
 };
 const COST_LABEL: Record<OrderAuditListRow['cost']['status'], string> = {
-    complete: '완전', partial: '부분', unknown: '미상', not_available: '원장 없음',
+    complete: '완전', partial: '부분', unknown: '미확정', not_available: '원장 없음',
 };
 const RETENTION_LABEL: Record<OrderAuditListRow['retention']['state'], string> = {
     retained: '영구 보관됨', pending: '보관 대기', fenced: '보관 차단', unknown: '보관 미상',
 };
 
-export type OrderStatusSummary = Readonly<{ tone: Tone; label: string; reason: string }>;
+export type OrderStatusSummary = Readonly<{ tone: Tone; badgeTone?: ChipTone; label: string; reason: string }>;
+
+export function publishedOrderStatus(audit: OrderStatusSummary | null): OrderStatusSummary {
+    const warning = audit?.tone === 'ok' ? undefined : audit?.reason ?? '감사 번들 없음';
+    return {
+        tone: warning ? 'warn' : 'ok',
+        badgeTone: 'ok',
+        label: '완료',
+        reason: warning ? `주의 · ${warning}` : '결과 공개 완료',
+    };
+}
 
 type StatusInput = {
     completenessStatus: OrderAuditListRow['completenessStatus'];
     costStatus: OrderAuditListRow['cost']['status'];
     retentionState: OrderAuditListRow['retention']['state'];
+    relationshipCountGapWithinTolerance?: boolean;
 };
 
 /** Evidence, cost and retention folded into one 정상/주의/차단 status. */
 export function orderStatus(input: StatusInput): OrderStatusSummary {
-    const blocked = input.completenessStatus === 'inconsistent'
+    const tolerableRelationshipGap = input.completenessStatus === 'inconsistent'
+        && input.relationshipCountGapWithinTolerance === true;
+    const blocked = (input.completenessStatus === 'inconsistent' && !tolerableRelationshipGap)
         || input.completenessStatus === 'failed'
         || input.retentionState === 'fenced';
     const parts: string[] = [];
-    if (input.completenessStatus !== 'complete') parts.push(`증거 ${EVIDENCE_LABEL[input.completenessStatus]}`);
+    if (tolerableRelationshipGap) parts.push('팔로워·팔로잉 수집 기준 충족');
+    else if (input.completenessStatus !== 'complete') parts.push(`증거 ${EVIDENCE_LABEL[input.completenessStatus]}`);
     if (input.costStatus !== 'complete') parts.push(`원가 ${COST_LABEL[input.costStatus]}`);
     if (input.retentionState !== 'retained') parts.push(RETENTION_LABEL[input.retentionState]);
     const tone: Tone = blocked ? 'block' : parts.length > 0 ? 'warn' : 'ok';

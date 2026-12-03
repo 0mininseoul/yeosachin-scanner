@@ -5,10 +5,19 @@ const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
     decision: vi.fn(),
     rpc: vi.fn(),
+    from: vi.fn(),
+    select: vi.fn(),
+    eq: vi.fn(),
+    maybeSingle: vi.fn(),
+    order: vi.fn(),
+    limit: vi.fn(),
+    or: vi.fn(),
+    filterIds: vi.fn(),
+    filterScreens: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
-vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc } }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc, from: mocks.from } }));
 vi.mock('@/lib/services/analysis/score-audit', async () => {
     const actual = await vi.importActual<typeof import('@/lib/services/analysis/score-audit')>(
         '@/lib/services/analysis/score-audit',
@@ -20,6 +29,12 @@ import { GET as getOverview } from '../../../../../../app/api/admin/overview/rou
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
+import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
+import { GET as getResultFeedback, POST as getUserResultFeedback } from '@/app/api/admin/result-feedback/route';
+import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin/console/console-data';
+import { setKstDateRange } from '@/app/admin/console/table-date-range';
+import { encodeOrderCursor } from '@/lib/services/admin/console-records';
+import { POST as getUserOrderHistory } from '@/app/api/admin/user-order-history/route';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
@@ -46,6 +61,14 @@ const leadRow = {
     cursorId: '723e4567-e89b-42d3-a456-426614174004',
 };
 
+const orderRow = (id: string) => ({
+    orderId: id, requestId: null, orderStatus: 'completed', preflightId: null, preflightScreenArchived: false, planId: 'basic', targetInstagramId: 't.one',
+    excludedInstagramId: null, paidAt: '2026-08-30T10:00:00+00:00', paidAmountKrw: 14900, userName: '이현준',
+    gender: 'male', birthyear: '1994', attributionLabel: null, deviceLabel: null, bundle: null,
+    costSnapshot: { knownUsd: 0.8, conservativeUsd: 1, complete: false, usageUnknown: false },
+    cursorPaidAt: '2026-08-30T10:00:00+00:00', cursorId: id,
+});
+
 describe('operator console routes', () => {
     beforeEach(() => {
         vi.clearAllMocks();
@@ -54,6 +77,11 @@ describe('operator console routes', () => {
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: operatorId } }, error: null });
         mocks.decision.mockReturnValue('authorized');
+        mocks.from.mockReturnValue({ select: mocks.select });
+        mocks.select.mockReturnValue({ eq: mocks.eq, in: mocks.filterIds });
+        mocks.filterIds.mockReturnValue({ in: mocks.filterScreens });
+        mocks.filterScreens.mockResolvedValue({ data: [], error: null });
+        mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
     });
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {
@@ -63,7 +91,95 @@ describe('operator console routes', () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'))).status).toBe(403);
         mocks.decision.mockReturnValueOnce('unavailable');
         expect((await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}`))).status).toBe(503);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) })).status).toBe(403);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getResultFeedback(new Request('https://example.test/api/admin/result-feedback'))).status).toBe(403);
         expect(mocks.rpc).not.toHaveBeenCalled();
+        expect(mocks.from).not.toHaveBeenCalled();
+    });
+
+    it('lists stored feedback privately and pages consistently through matching timestamps', async () => {
+        const feedbackAt = '2026-12-02T01:02:03.123456+00:00';
+        const rows = Array.from({ length: 26 }, (_, index) => ({
+            id: `623e4567-e89b-42d3-a456-${String(40 - index).padStart(12, '0')}`,
+            request_id: requestId, body: '첫 문장\n다음 문장', created_at: feedbackAt, user_id: operatorId,
+        }));
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.order.mockReturnValue({ order: mocks.order, limit: mocks.limit });
+        mocks.limit.mockResolvedValueOnce({ data: rows, error: null });
+        const url = 'https://example.test/api/admin/result-feedback';
+        const response = await getResultFeedback(new Request(url));
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        const page = await response.json();
+        expect(page.rows).toHaveLength(25);
+        expect(page.rows[0]).toEqual({ id: rows[0]!.id, request_id: requestId, body: rows[0]!.body, created_at: feedbackAt });
+        expect(mocks.from).toHaveBeenCalledWith('result_feedback');
+        expect(mocks.select).toHaveBeenCalledWith('id,request_id,body,created_at');
+        expect(mocks.order.mock.calls).toEqual([['created_at', { ascending: false }], ['id', { ascending: false }]]);
+
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.limit.mockReturnValueOnce({ or: mocks.or });
+        mocks.or.mockResolvedValueOnce({ data: [rows[25]], error: null });
+        const next = await getResultFeedback(new Request(`${url}?cursor=${page.nextCursor}`));
+        expect((await next.json()).nextCursor).toBeNull();
+        expect(mocks.or).toHaveBeenCalledWith(`created_at.lt.${feedbackAt},and(created_at.eq.${feedbackAt},id.lt.${rows[24]!.id})`);
+        expect((await getResultFeedback(new Request(`${url}?cursor=bogus`))).status).toBe(400);
+    });
+
+    it('filters drawer feedback by the selected user without exposing its internal owner ID', async () => {
+        const post = () => getUserResultFeedback(new Request('https://example.test/api/admin/result-feedback', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: operatorId }),
+        }));
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await post()).status).toBe(403);
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        const row = { id: requestId, request_id: requestId, body: '고객의 피드백', created_at: '2026-12-02T01:00:00Z' };
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.order.mockReturnValue({ order: mocks.order, limit: mocks.limit });
+        mocks.limit.mockReturnValueOnce({ eq: mocks.eq });
+        mocks.eq.mockResolvedValueOnce({ data: [{ ...row, user_id: operatorId }], error: null });
+        const response = await post();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(mocks.eq).toHaveBeenCalledWith('user_id', operatorId);
+        expect(await response.json()).toEqual({ rows: [row], nextCursor: null });
+    });
+
+    it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {
+        const rollup = {
+            total_known_cost_usd: 0.75135, total_conservative_cost_usd: 0.75135,
+            directly_attributable_cost_complete: true, usage_unknown: false,
+            provider_actual_total_usd: 0.75, apify_actual_charge_usd: 0.5,
+            preflight_coverage_unknown: false, preflight_attribution_gap_count: 0, preflight_usage_unknown_count: 0,
+            provider_active_count: 0, provider_usage_unknown_count: 0, provider_coverage_gap_count: 0,
+            metered_estimated_cost_usd: 0.00135, ai_reserved_count: 0, ai_usage_unknown_count: 0, ai_coverage_gap_count: 0,
+            vertex_budget_unmatched_count: 0, vertex_budget_usage_unknown_count: 0, vertex_budget_duplicate_count: 0,
+            vertex_budget_mismatch_count: 0, vertex_budget_coverage_gap_count: 0, cost_provenance: ['internal'],
+        };
+        const costs = () => getOrderCosts(new Request(`https://example.test/api/admin/order-audit/${requestId}/costs`), { params: Promise.resolve({ requestId }) });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: rollup, error: null });
+        const response = await costs();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({
+            total: { knownUsd: 0.75135, conservativeUsd: 0.75135, partial: false },
+            apify: { knownUsd: 0.75, partial: false }, vertex: { knownUsd: 0.00135, partial: false },
+        });
+        expect(mocks.from).toHaveBeenCalledWith('analysis_v2_cost_rollup_history');
+        expect(mocks.eq).toHaveBeenCalledWith('request_id', requestId);
+        expect(mocks.select.mock.calls[0]?.[0]).not.toContain('cost_provenance');
+
+        mocks.maybeSingle.mockResolvedValueOnce({ data: {
+            ...rollup, total_known_cost_usd: 0.75, total_conservative_cost_usd: 0.8,
+            directly_attributable_cost_complete: false, usage_unknown: true,
+            provider_active_count: 1, metered_estimated_cost_usd: 0, ai_usage_unknown_count: 1,
+        }, error: null });
+        expect(await (await costs()).json()).toEqual({
+            total: { knownUsd: 0.75, conservativeUsd: 0.8, partial: true },
+            apify: { knownUsd: 0.75, partial: true }, vertex: { knownUsd: null, partial: true },
+        });
+        mocks.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
+        expect(await (await costs()).json()).toBeNull();
     });
 
     it('returns lead inputs with a next-page cursor and private caching', async () => {
@@ -92,16 +208,69 @@ describe('operator console routes', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it('links a failed preflight to a recorded fallback even without a plan snapshot', async () => {
+        mocks.rpc.mockResolvedValue({ data: { rows: [leadRow] }, error: null });
+        mocks.filterScreens.mockResolvedValue({ data: [{ preflight_id: leadRow.preflightId }], error: null });
+        const result = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'));
+        expect((await result.json()).rows[0].preflightScreenAvailable).toBe(true);
+        expect(mocks.filterIds).toHaveBeenCalledWith('preflight_id', [leadRow.preflightId]);
+        expect(mocks.filterScreens).toHaveBeenCalledWith('screen', ['fallback_plans', 'fallback_retry']);
+    });
+
+    it('preserves lead rows and flags the screen lookup as unavailable when it fails', async () => {
+        mocks.rpc.mockResolvedValue({ data: { rows: [leadRow] }, error: null });
+        mocks.filterScreens.mockResolvedValue({ data: null, error: { message: 'database unavailable' } });
+        const result = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'));
+        expect(result.status).toBe(200);
+        expect((await result.json()).rows[0]).toMatchObject({ preflightId: leadRow.preflightId, preflightScreenAvailable: null });
+    });
+
     it('validates order customer ids and normalizes gender', async () => {
         expect((await getOrderCustomers(new Request('https://example.test/api/admin/order-customers?requestId=nope'))).status).toBe(400);
         mocks.rpc.mockResolvedValue({ data: { rows: [{
-            requestId, userName: '김민연', gender: 'female', birthyear: '1997', deviceLabel: 'iPhone · Safari',
+            requestId, userId: operatorId, userName: '김민연', gender: 'female', birthyear: '1997', deviceLabel: 'iPhone · Safari',
             attributionLabel: '직접 방문', paidAmountKrw: 14900,
         }] }, error: null });
         const response = await getOrderCustomers(new Request(`https://example.test/api/admin/order-customers?requestId=${requestId}&requestId=${requestId}`));
         expect(response.status).toBe(200);
-        expect((await response.json()).rows[0]).toMatchObject({ gender: '여성', paidAmountKrw: 14900 });
+        const { rows } = await response.json();
+        expect(rows[0]).toMatchObject({ gender: '여성', paidAmountKrw: 14900 });
+        expect(rows[0]).not.toHaveProperty('userId');
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_order_customers', { p_request_ids: [requestId] });
+    });
+
+    it('combines order status, a KST day, and the paid-at cursor in one database request', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const cursorAt = '2026-12-03T14:59:59.999999Z';
+        const params = new URLSearchParams({ status: 'recovery_waiting', cursor: encodeOrderCursor(cursorAt, id), pageSize: '2' });
+        setKstDateRange(params, '2026-12-03', '2026-12-03');
+        mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
+        const response = await getOrders(new Request(`https://example.test/api/admin/orders?${params}`));
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', {
+            p_status: 'recovery_waiting', p_from: '2026-12-02T15:00:00.000Z', p_to: '2026-12-03T15:00:00.000Z',
+            p_cursor_paid_at: cursorAt, p_cursor_id: id, p_page_size: 3, p_order_id: null, p_request_id: null,
+        });
+        params.set('to', '2026-12-02T15:00:00.000Z');
+        expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
+    });
+
+    it('provides User ID only for operator detail lookups', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const endpoint = 'https://example.test/api/admin/orders';
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getOrders(new Request(`${endpoint}?orderId=${id}`))).status).toBe(403);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+        mocks.rpc.mockResolvedValue({ data: { rows: [{ ...orderRow(id), userId: operatorId }] }, error: null });
+        const detail = await getOrders(new Request(`${endpoint}?orderId=${id}`));
+        expect(detail.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(adminOrdersSchema.parse(await detail.json()).rows[0]?.userId).toBe(operatorId);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        const linkedDetail = await getOrders(new Request(`${endpoint}?requestId=${requestId}`));
+        expect(adminOrdersSchema.parse(await linkedDetail.json()).rows[0]?.userId).toBe(operatorId);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_request_id: requestId }));
+        expect((await getOrders(new Request(`${endpoint}?requestId=${requestId}&status=paid`))).status).toBe(400);
+        expect((await (await getOrders(new Request(endpoint))).json()).rows[0]).not.toHaveProperty('userId');
     });
 
     it('serves the overview with unknown visitors when Amplitude is not configured', async () => {
@@ -109,18 +278,94 @@ describe('operator console routes', () => {
             start, payers: 1, basicPayers: 0, standardPayers: 1, knownCostUsd: 1, conservativeCostUsd: 1.2,
             preflightCostUsd: 0.2, analysisCostUsd: 0.6, aiCostUsd: 0.2, unsettledCalls: 1,
         });
-        mocks.rpc.mockResolvedValue({ data: {
+        const overview = {
             signups: { total: 10, today: 1, last7Days: 4 },
             payersSinceConversion: 2,
             daily: Array.from({ length: 14 }, (_, i) => bucket(`2026-11-${String(6 + i).padStart(2, '0')}`)),
-            weekly: Array.from({ length: 8 }, (_, i) => bucket(`2026-10-${String(1 + i).padStart(2, '0')}`)),
-        }, error: null });
+            weekly: Array.from({ length: 8 }, (_, i) => bucket(new Date(Date.UTC(2026, 8, 28 + 7 * i)).toISOString().slice(0, 10))),
+        };
+        const analyzerOverview = {
+            ...overview,
+            daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1, apifyConservativeCostUsd: 0.6, apifyKnownCostUsd: 0.4 })),
+            weekly: overview.weekly.map(row => ({ ...row, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2, apifyConservativeCostUsd: 0.7 })),
+        };
+        Object.entries({
+            VERCEL_ENV: 'production',
+            NODE_ENV: 'production',
+            PAID_RESULT_EMAIL_ENABLED: 'true',
+            PAID_RESULT_EMAIL_KEY: 'A'.repeat(43),
+            NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT: 'true',
+            EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED: 'true',
+            EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE: '2026-11-19T00:00:00+09:00',
+        }).forEach(([key, value]) => vi.stubEnv(key, value));
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_admin_preflight_trend') return {
+                data: { daily: { '2026-11-19': 5 }, weekly: { '2026-11-16': 24 } }, error: null,
+            };
+            if (name === 'load_admin_analyzer_revenue_trend') return {
+                data: { since: '2026-11-19', totalKrw: 14900, daily: { '2026-11-19': 14900 }, weekly: { '2026-11-16': 14900 } }, error: null,
+            };
+            if (name === 'load_admin_analysis_wait') return {
+                data: { orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 }, error: null,
+            };
+            if (name === 'load_admin_paid_analysis_queue_v1') return {
+                data: { waiting: true, queuePosition: 2, peopleAhead: 4 }, error: null,
+            };
+            return { data: name === 'load_admin_cherry_overview' ? overview : analyzerOverview, error: null };
+        });
         const response = await getOverview(new Request('https://example.test/api/admin/overview'));
         expect(response.status).toBe(200);
-        const body = await response.json();
+        const body = overviewSchema.parse(await response.json());
         expect(body.visitorSource).toBe('unavailable');
         expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
-        expect(body.today.start).toBe('2026-11-19');
+        expect(body.analysisWait).toEqual({ orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 });
+        expect(body.customerQueue).toEqual({ waiting: true, queuePosition: 2, peopleAhead: 4 });
+        expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
+        expect(body.daily[0]?.preflightRequests).toBe(0);
+        expect(body.revenue).toEqual({ since: '2026-11-19', totalKrw: 14900 });
+        expect(body.today.revenueKrw).toBe(14900);
+        expect(body.daily[0]?.revenueKrw).toBeNull();
+        expect(body.weekly.at(-1)?.revenueKrw).toBe(14900);
+        expect(body.today.apifyConservativeCostUsd).toBe(0.6);
+        expect(body.today.apifyKnownCostUsd).toBe(0.4);
+        expect(body.weekly.at(-1)?.apifyConservativeCostUsd).toBe(0.7);
+        expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analysis_wait', { p_now: body.generatedAt });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analyzer_revenue_trend', { p_now: body.generatedAt });
+
+        mocks.rpc.mockClear();
+        const cherry = await getOverview(new Request('https://example.test/api/admin/overview?product=cherry'));
+        const cherryOverview = overviewSchema.parse(await cherry.json());
+        const cherryToday = cherryOverview.today;
+        expect(cherryOverview.analysisWait).toBeNull();
+        expect(cherryOverview.customerQueue).toBeNull();
+        expect(cherryToday.preflightRequests).toBeNull();
+        expect(cherryOverview.revenue).toBeNull();
+        expect(cherryToday.revenueKrw).toBeNull();
+        expect(cherryToday.apifyConservativeCostUsd).toBeUndefined();
+        expect(cherryToday.plusPayers).toBeUndefined();
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_preflight_trend', expect.anything());
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_analysis_wait', expect.anything());
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_paid_analysis_queue_v1', expect.anything());
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_analyzer_revenue_trend', expect.anything());
+
+        mocks.rpc.mockImplementation(async (name: string) => ['load_admin_preflight_trend', 'load_admin_analysis_wait', 'load_admin_paid_analysis_queue_v1', 'load_admin_analyzer_revenue_trend'].includes(name)
+            ? { data: null, error: { code: 'PGRST202' } }
+            : { data: overview, error: null });
+        const missingTrend = await getOverview(new Request('https://example.test/api/admin/overview'));
+        expect(missingTrend.status).toBe(200);
+        const missingMetrics = overviewSchema.parse(await missingTrend.json());
+        expect(missingMetrics.today.preflightRequests).toBeNull();
+        expect(missingMetrics.revenue).toBeNull();
+        expect(missingMetrics.analysisWait).toBeNull();
+        expect(missingMetrics.customerQueue).toBeNull();
+
+        mocks.rpc.mockClear();
+        vi.stubEnv('NEXT_PUBLIC_EARLYBIRD_AUTOMATIC_CHECKOUT', 'false');
+        const manualCheckout = await getOverview(new Request('https://example.test/api/admin/overview'));
+        expect(overviewSchema.parse(await manualCheckout.json()).customerQueue).toEqual({ waiting: false });
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_paid_analysis_queue_v1', expect.anything());
     });
 
     it('fails closed when the overview RPC errors', async () => {
@@ -129,14 +374,7 @@ describe('operator console routes', () => {
     });
 
     it('lists paid orders with a cursor and normalized gender', async () => {
-        const order = (id: string) => ({
-            orderId: id, requestId: null, orderStatus: 'completed', preflightId: null, preflightScreenArchived: false, planId: 'basic', targetInstagramId: 't.one',
-            excludedInstagramId: null, paidAt: '2026-08-30T10:00:00+00:00', paidAmountKrw: 14900, userName: '이현준',
-            gender: 'male', birthyear: '1994', attributionLabel: null, deviceLabel: null, bundle: null,
-            costSnapshot: { knownUsd: 0.8, conservativeUsd: 1, complete: false, usageUnknown: false },
-            cursorPaidAt: '2026-08-30T10:00:00+00:00', cursorId: id,
-        });
-        mocks.rpc.mockResolvedValue({ data: { rows: [order('30000000-0000-4000-8000-000000000001'), order('30000000-0000-4000-8000-000000000002')] }, error: null });
+        mocks.rpc.mockResolvedValue({ data: { rows: [orderRow('30000000-0000-4000-8000-000000000001'), orderRow('30000000-0000-4000-8000-000000000002')] }, error: null });
         const response = await getOrders(new Request('https://example.test/api/admin/orders?pageSize=1'));
         expect(response.status).toBe(200);
         const body = await response.json();
@@ -146,7 +384,98 @@ describe('operator console routes', () => {
         expect(typeof body.nextCursor).toBe('string');
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders', { p_cursor_paid_at: null, p_cursor_id: null, p_page_size: 2 });
         expect((await getOrders(new Request('https://example.test/api/admin/orders?cursor=bogus'))).status).toBe(400);
-        expect((await getOrders(new Request('https://example.test/api/admin/orders?status=paid'))).status).toBe(400);
+        expect((await getOrders(new Request('https://example.test/api/admin/orders?status=bogus'))).status).toBe(400);
+    });
+
+    it('labels a queued recovery even with unknown cost and leaves ordinary queue labels alone', async () => {
+        const recovery = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            orderStatus: 'paid',
+            recoveryWaiting: true,
+            costSnapshot: null,
+        };
+        const queued = {
+            ...orderRow('30000000-0000-4000-8000-000000000002'),
+            orderStatus: 'paid',
+            recoveryWaiting: false,
+        };
+        mocks.rpc.mockResolvedValue({ data: { rows: [recovery, queued] }, error: null });
+
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        expect(response.status).toBe(200);
+        const [recovering, waiting] = adminOrdersSchema.parse(await response.json()).rows;
+        expect(recovering.orderStatus).toBe('paid');
+        expect(adminOrderStatus(recovering)).toMatchObject({ tone: 'warn', label: '복구 대기' });
+        expect(adminOrderStatus(waiting).label).toBe('분석 대기');
+    });
+
+    it('shows precise analysis follow-up for the eligible order without changing its order status', async () => {
+        const reviewOrder = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            requestId,
+            orderStatus: 'analysis_in_progress',
+        };
+        const ongoingOrder = {
+            ...reviewOrder,
+            orderId: '30000000-0000-4000-8000-000000000002',
+            cursorId: '30000000-0000-4000-8000-000000000002',
+        };
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders'
+            ? { data: { rows: [reviewOrder, ongoingOrder] }, error: null }
+            : { data: [{ order_id: reviewOrder.orderId, outcome: 'refund_required' }], error: null });
+
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        expect(response.status).toBe(200);
+        const [review, ongoing] = adminOrdersSchema.parse(await response.json()).rows;
+        expect(review.orderStatus).toBe('analysis_in_progress');
+        expect(adminOrderStatus(review)).toMatchObject({
+            tone: 'warn',
+            label: '정밀 분석 필요',
+            reason: expect.stringContaining('1영업일 이내에'),
+        });
+        expect(ongoing.precisionReviewRequired).toBeUndefined();
+    });
+
+    it('checks precision review for the specific request when opening an audit link', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders_filtered'
+            ? { data: { rows: [{ ...orderRow(id), requestId, orderStatus: 'analysis_in_progress' }] }, error: null }
+            : { data: [], error: null });
+        const response = await getOrders(new Request(`https://example.test/api/admin/orders?requestId=${requestId}`));
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_earlybird_final_analysis_failures', {
+            p_order_ids: [id], p_user_id: null, p_request_id: requestId,
+        });
+        expect(adminOrdersSchema.parse(await response.json()).rows[0]?.precisionReviewRequired).toBeUndefined();
+    });
+
+    it.each([true, false])('keeps publication and audit findings separate (published=%s)', async resultPublished => {
+        const order = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            resultPublished,
+            bundle: {
+                version: 3,
+                completenessStatus: 'inconsistent',
+                gapCodes: ['CANDIDATE_KEY_SET_GAP'],
+                relationshipCountGapWithinTolerance: false,
+                costStatus: 'unknown',
+                knownUsd: null,
+                conservativeUsd: null,
+                assembledAt: '2026-08-30T10:00:00+00:00',
+                retentionState: 'retained',
+            },
+        };
+        mocks.rpc.mockResolvedValue({ data: { rows: [order] }, error: null });
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        const [row] = adminOrdersSchema.parse(await response.json()).rows;
+
+        expect(row.bundle?.gapCodes).toEqual(['CANDIDATE_KEY_SET_GAP']);
+        expect(adminOrderStatus(row)).toMatchObject(resultPublished ? {
+            label: '완료',
+            tone: 'warn',
+            badgeTone: 'ok',
+            reason: '주의 · 증거 불일치 · 원가 미확정',
+        } : { label: '차단', tone: 'block' });
     });
 
     it('returns every user column without the internal cursor field', async () => {
@@ -164,23 +493,74 @@ describe('operator console routes', () => {
         expect((await getUsers(new Request('https://example.test/api/admin/users'))).status).toBe(403);
     });
 
-    it('forwards the preflight status filter to the lead RPC', async () => {
+    it('resolves the customer from a paid order before looking up the exact account', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const endpoint = 'https://example.test/api/admin/users';
+        expect((await getUsers(new Request(`${endpoint}?orderId=${id}&search=someone`))).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [{ ...orderRow(id), userId: operatorId }] }, error: null });
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [{ id: operatorId, name: '고객', cursor_created_at: '2026-11-19T01:00:00Z' }] }, error: null });
+        const response = await getUsers(new Request(`${endpoint}?orderId=${id}`));
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
+        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_filtered', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
+    });
+
+    it('loads a customer’s paid and reversed orders under the operator gate with a stable cursor', async () => {
+        const endpoint = 'https://example.test/api/admin/user-order-history';
+        const post = (body: object) => getUserOrderHistory(new Request(endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }));
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await post({ userId: operatorId })).status).toBe(403);
+        expect((await post({ userId: operatorId, cursor: 'invalid' })).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        const orders = Array.from({ length: 11 }, (_, index) => ({
+            orderId: `30000000-0000-4000-8000-${String(11 - index).padStart(12, '0')}`,
+            orderStatus: ['refunded', 'cancelled'][index] ?? 'completed',
+            targetInstagramId: 'example.target', planId: 'basic',
+            paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, partiallyRefunded: false,
+        }));
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: orders }, error: null });
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: orders.slice(10) }, error: null });
+        const response = await post({ userId: operatorId });
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        const first = await response.json();
+        expect(first.rows).toEqual(orders.slice(0, 10));
+        expect(first.nextCursor).toEqual(encodeOrderCursor(orders[9]!.paidAt, orders[9]!.orderId));
+        expect(await (await post({ userId: operatorId, cursor: first.nextCursor })).json())
+            .toEqual({ rows: orders.slice(10), nextCursor: null });
+        expect(mocks.rpc).toHaveBeenLastCalledWith('load_admin_user_order_history', {
+            p_user_id: operatorId, p_cursor_paid_at: orders[9]!.paidAt, p_cursor_id: orders[9]!.orderId, p_page_size: 11,
+        });
+    });
+
+    it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {
         mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
-        const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?preflightStatus=not_requested'));
+        const params = new URLSearchParams({ preflightStatus: status });
+        setKstDateRange(params, '2026-12-02', '2026-12-02');
+        const response = await getLeadInputs(new Request(`https://example.test/api/admin/lead-inputs?${params}`));
         expect(response.status).toBe(200);
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({ p_preflight_status: 'not_requested' }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_lead_inputs', expect.objectContaining({
+            p_preflight_status: status, p_from: '2026-12-01T15:00:00.000Z', p_to: '2026-12-02T15:00:00.000Z',
+        }));
     });
 
     it('serves user demographics and daily signups', async () => {
         mocks.rpc.mockResolvedValue({ data: {
-            total: 3, paidUsers: 1,
+            total: 3, paidUsers: 1, refundedOrCancelledUsers: 1,
             byGenderAge: [{ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 }],
             bySource: [{ source: 'UTM: 인스타그램', users: 1, paidUsers: 1 }],
             daily: [{ day: '2026-11-19', signups: 1 }],
         }, error: null });
         const response = await getUserStats();
         expect(response.status).toBe(200);
-        expect((await response.json()).byGenderAge[0]).toEqual({ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 });
+        const stats = await response.json();
+        expect(stats.refundedOrCancelledUsers).toBe(1);
+        expect(stats.byGenderAge[0]).toEqual({ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_user_stats', expect.objectContaining({ p_days: 30 }));
         mocks.rpc.mockResolvedValue({ data: { total: 'x' }, error: null });
         expect((await getUserStats()).status).toBe(503);

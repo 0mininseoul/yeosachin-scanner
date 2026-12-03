@@ -4,7 +4,7 @@ import { classifyAnalysisV2JobFailure } from '../../../lib/services/analysis/v2-
 import {
     APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES,
 } from '@/lib/services/instagram/providers/apify-relationship';
-import { AnalysisV2AiResultRecoveryPendingError } from '../../../lib/services/analysis/v2-ai-result-store';
+import { AnalysisV2AiDurableNarrativeRejectionError, AnalysisV2AiResultRecoveryPendingError } from '../../../lib/services/analysis/v2-ai-result-store';
 import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { OPERATIONAL_ERROR_CODES } from '@/lib/observability/schema';
 import { createResultImageRegistry } from '@/lib/services/media/result-image-registry';
@@ -129,6 +129,14 @@ describe('analysis V2 worker error codes', () => {
         ['ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR', 'transient'],
     ])('preserves the worker receipt and retry behavior for %s', (code, disposition) => {
         expect(classifyAnalysisV2JobFailure(new Error(code))).toMatchObject({ code, disposition });
+    });
+
+    it('stops worker retries only for a durable narrative rejection', () => {
+        const code = 'AI_GENERATION_RESPONSE_REJECTED_ERROR';
+        expect(classifyAnalysisV2JobFailure(new AnalysisV2AiDurableNarrativeRejectionError()))
+            .toMatchObject({ code: 'JOB_ATTEMPTS_EXHAUSTED', disposition: 'permanent', retryable: false });
+        expect(classifyAnalysisV2JobFailure(new Error(`${code}: generated response failed strict validation.`)))
+            .toMatchObject({ code, disposition: 'transient', retryable: true });
     });
 
     it('keeps progress fail-open codes telemetry-only', () => {

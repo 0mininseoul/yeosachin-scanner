@@ -15,9 +15,12 @@ import {
     hashAnonymousPreflightClaim,
     readAnonymousPreflightClaim,
 } from './anonymous-preflight-claim';
+import type { PreflightRateLimitSource } from './preflight-failure-ledger';
 import { PLAN_PRICING_VERSION } from '@/lib/domain/analysis/plan-catalog';
 import {
     captureAndBindLandingLeadJourney,
+    deriveAnonymousPrincipalHash,
+    landingLeadCaptureSecret,
     type LandingLeadJourneyRpcClient,
 } from '@/lib/services/landing/landing-lead-journey';
 
@@ -26,8 +29,7 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
 export const ANONYMOUS_PREFLIGHT_DATABASE_NAMES = Object.freeze({
-    budgetRpc: 'reserve_anonymous_preflight_budget',
-    createRpc: 'create_anonymous_analysis_v2_preflight',
+    createRpc: 'create_budgeted_anonymous_analysis_v2_preflight',
     readRpc: 'read_anonymous_analysis_v2_preflight_public',
     claimRpc: 'claim_anonymous_analysis_v2_preflight',
     claimWithLandingRpc: 'claim_anonymous_analysis_v2_preflight_with_landing',
@@ -84,7 +86,7 @@ export class AnonymousPreflightIdempotencyConflictError extends Error {
 }
 
 export class AnonymousPreflightRateLimitedError extends Error {
-    constructor(readonly reason: 'daily_cap' | 'rate_limited') {
+    constructor(readonly reason: Exclude<PreflightRateLimitSource, 'signed_in_owner'>) {
         super('ANONYMOUS_PREFLIGHT_RATE_LIMITED');
         this.name = 'AnonymousPreflightRateLimitedError';
     }
@@ -114,6 +116,14 @@ function rpcRow(data: unknown, label: string): Record<string, unknown> | null {
 }
 
 function rpcError(error: RpcError, operation: string): never {
+    switch (error.message) {
+        case 'ANONYMOUS_PREFLIGHT_BUDGET_DAILY_CAP':
+            throw new AnonymousPreflightRateLimitedError('anonymous_daily_cap');
+        case 'ANONYMOUS_PREFLIGHT_BUDGET_ACTOR_TARGETS':
+            throw new AnonymousPreflightRateLimitedError('anonymous_actor_targets');
+        case 'ANONYMOUS_PREFLIGHT_BUDGET_REPEAT_CAP':
+            throw new AnonymousPreflightRateLimitedError('anonymous_repeat_cap');
+    }
     if (error.message === 'ANONYMOUS_PREFLIGHT_IDEMPOTENCY_CONFLICT') {
         throw new AnonymousPreflightIdempotencyConflictError();
     }
@@ -194,7 +204,10 @@ export interface CreateAnonymousPreflightInput {
     /** Compatibility alias for callers already naming the value captureToken. */
     captureToken?: string;
     /** Used only to derive a server-side principal HMAC. */
-    anonymousDeviceId?: string;
+    anonymousDeviceId: string;
+    ipHash: string;
+    deviceHash: string;
+    dailyLimit: number;
     /** Bounded first-touch acquisition label stored on the landing journey. */
     attributionLabel?: string | null;
     env?: Record<string, string | undefined>;
@@ -228,6 +241,10 @@ export async function createAnonymousAnalysisV2Preflight(
         p_target_instagram_id: input.targetInstagramId,
         p_target_input_hash: targetInputHash,
         p_idempotency_key: idempotencyKey,
+        p_ip_hash: requireHash(input.ipHash, 'IP_HASH'),
+        p_device_hash: requireHash(input.deviceHash, 'DEVICE_HASH'),
+        p_daily_limit: input.dailyLimit,
+        p_anonymous_principal_hash: deriveAnonymousPrincipalHash(input.anonymousDeviceId, landingLeadCaptureSecret(env)),
         p_claim_token_hash: claim.tokenHash,
         p_claim_expires_at: claim.expiresAt,
         p_launch_status_snapshot: launchStatusSnapshot(),
@@ -425,40 +442,6 @@ export async function markAnonymousAnalysisV2PreflightDispatched(input: {
         throw new Error('ANONYMOUS_PREFLIGHT_PERSISTENCE_ERROR:dispatch mark');
     }
     return data;
-}
-
-export async function reserveAnonymousPreflightBudget(input: {
-    ipHash: string;
-    deviceHash: string;
-    targetInputHash: string;
-    dailyLimit?: number;
-    client?: AnonymousPreflightClient;
-}): Promise<{ allowed: boolean; reason: 'accepted' | 'daily_cap' | 'rate_limited'; dailyCount: number }> {
-    requireHash(input.ipHash, 'IP_HASH');
-    requireHash(input.deviceHash, 'DEVICE_HASH');
-    requireHash(input.targetInputHash, 'TARGET_HASH');
-    const { data, error } = await (input.client ?? supabaseAdmin).rpc(
-        ANONYMOUS_PREFLIGHT_DATABASE_NAMES.budgetRpc,
-        {
-            p_ip_hash: input.ipHash,
-            p_device_hash: input.deviceHash,
-            p_target_input_hash: input.targetInputHash,
-            p_daily_limit: input.dailyLimit ?? 300,
-        },
-    );
-    if (error) rpcError(error, 'budget');
-    const row = rpcRow(data, 'budget');
-    if (
-        !row
-        || typeof row.allowed !== 'boolean'
-        || !['accepted', 'daily_cap', 'rate_limited'].includes(String(row.reason))
-        || !Number.isSafeInteger(row.daily_count)
-    ) throw new Error('ANONYMOUS_PREFLIGHT_PERSISTENCE_ERROR:budget');
-    return {
-        allowed: row.allowed,
-        reason: row.reason as 'accepted' | 'daily_cap' | 'rate_limited',
-        dailyCount: row.daily_count as number,
-    };
 }
 
 export function preflightStatusFromAnonymousRow(

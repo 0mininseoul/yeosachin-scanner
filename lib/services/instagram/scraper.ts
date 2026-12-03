@@ -49,6 +49,7 @@ import { isInstagramUsername } from './username';
 import {
     minimumCompleteRelationshipCount,
     validateRelationshipCompleteness,
+    RelationshipCoverageIncompleteError,
 } from './completeness';
 import { emitScraperOperationalTelemetry } from './supabase-telemetry';
 
@@ -354,6 +355,7 @@ async function runAttempt<T>(
             ?? options?.invocationDeadlineAtMs,
         startCancellationSignal: options?.providerRun?.startCancellationSignal
             ?? options?.startCancellationSignal,
+        ...(options?.onIncompleteFollowerRows ? { includeRelationshipUserIds: true } : {}),
         ...(options?.providerRun?.allowAdoptedRelationshipTruncation === true ? {
             allowAdoptedRelationshipTruncation: true,
             adoptedRelationshipSourceDeclaredCount:
@@ -739,9 +741,17 @@ export async function getFollowers(
         selectedProvider('followers', c.followers, options),
         (p, context) => {
             const pending = p.getFollowers?.(username, providerLimit, context);
-            return pending?.then((result) => options?.expectedResultCount === undefined
-                ? result
-                : validateRelationshipCompleteness(result, options.expectedResultCount));
+            return pending?.then((result) => {
+                if (options?.expectedResultCount === undefined) return result;
+                try {
+                    return validateRelationshipCompleteness(result, options.expectedResultCount);
+                } catch (error) {
+                    if (error instanceof RelationshipCoverageIncompleteError) {
+                        options.onIncompleteFollowerRows?.(result);
+                    }
+                    throw error;
+                }
+            });
         },
         options?.fallback ?? c.fallback,
         options

@@ -1,4 +1,7 @@
-import { createPaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
+import {
+    createPaidCouponProfileMediaRecovery,
+    createPaidVertexIncidentProfileMediaRecovery,
+} from './v2-paid-coupon-media-recovery';
 import { makeApifyInteractionAdapter } from '@/lib/services/instagram/providers/apify-interactions';
 import {
     selectAnalysisV2ApifyCredentialSlot,
@@ -35,8 +38,13 @@ import { createAnalysisV2RevenueFinalQualityGate } from './revenue-final-quality
 import { createAnalysisV2RevenueResolverCapacity } from './revenue-resolver-capacity';
 import { enqueueAnalysisOrderAuditBundle } from './order-audit-bundle';
 import { createDevStandardEvalCapture } from '@/lib/services/dev-ui/standard-eval-capture';
+import { isPaidWorkerService } from './paid-worker-service';
 
 export type AnalysisV2ProductionEnvironment = Record<string, string | undefined>;
+
+const PAID_V211_NARRATIVE_OUTPUT_TOKENS = 12_288;
+// Keep this cutoff fixed across worker releases so a retry uses the same operation key.
+const PAID_V211_NARRATIVE_OUTPUT_ROLLOUT_MS = Date.parse('2026-12-02T21:10:00Z');
 
 function createProductionResultImageCapture(
     env: AnalysisV2ProductionEnvironment
@@ -81,6 +89,7 @@ function createProductionResultImageCapture(
 export function createProductionAnalysisV2AiScoringExecutorDependencies(
     env: AnalysisV2ProductionEnvironment = process.env
 ): AnalysisV2AiScoringExecutorDependencies {
+    const paidWorker = isPaidWorkerService(env) && env.ANALYSIS_WORKLOAD_ROLE === 'paid';
     const credentialSlot = selectAnalysisV2ApifyCredentialSlot(env);
     selectApifyApiToken(env, credentialSlot);
     const mediaStore = createConfiguredAnalysisV2MediaArtifactStore(env);
@@ -107,6 +116,34 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
             env,
         }),
         normalizeMedia: createAnalysisV2MediaNormalizer(),
+        ...(paidWorker ? {
+            paidVertexIncidentMediaRecovery: createPaidVertexIncidentProfileMediaRecovery(sourceMediaArchive),
+            async isAutomaticPaidOrder(requestId: string) {
+                const { count, error } = await supabaseAdmin.from('earlybird_orders')
+                    .select('id', { count: 'exact', head: true })
+                    .eq('result_request_id', requestId)
+                    .eq('status', 'analysis_in_progress')
+                    .eq('disclosure_version', 'earlybird-auto-email-v4')
+                    .not('paid_at', 'is', null)
+                    .not('payment_id', 'is', null);
+                if (error || count === null) {
+                    throw new Error('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR');
+                }
+                return count > 0;
+            },
+            async loadNarrativeMaxOutputTokens(requestId: string) {
+                const { data, error } = await supabaseAdmin.from('analysis_requests')
+                    .select('created_at').eq('id', requestId).single();
+                const createdAt = typeof data?.created_at === 'string' ? Date.parse(data.created_at) : NaN;
+                if (error || !Number.isFinite(createdAt)) {
+                    throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: narrative rollout lookup failed.');
+                }
+                // The limit is part of the durable attempt identity. All deliveries of
+                // a previously created request must keep its historical limit.
+                return createdAt >= PAID_V211_NARRATIVE_OUTPUT_ROLLOUT_MS
+                    ? PAID_V211_NARRATIVE_OUTPUT_TOKENS : undefined;
+            },
+        } : {}),
         revenueFinalQualityGate: createAnalysisV2RevenueFinalQualityGate(),
         revenueResolverCapacity: createAnalysisV2RevenueResolverCapacity(),
     };

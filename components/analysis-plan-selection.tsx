@@ -2,7 +2,10 @@ import type { ReactNode } from 'react';
 import { Eyebrow } from '@/components/case-ui';
 import type { PlanQuoteV1 } from '@/lib/contracts/analysis-v2';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { EARLYBIRD_PROMOTION_DEADLINE_LABEL } from '@/lib/domain/earlybird/catalog';
 import { buildEarlybirdPlanPresentation, isEarlybirdPlanSelectable, isEarlybirdPlanSoldOut } from '@/lib/services/earlybird/ui-state';
+
+const EARLYBIRD_PROMOTION_LABEL = `얼리버드 선착순 할인 (~${EARLYBIRD_PROMOTION_DEADLINE_LABEL})`;
 
 const PLAN_NAMES: Readonly<Record<PlanId, string>> = {
     basic: 'Basic',
@@ -53,9 +56,12 @@ interface AnalysisPlanCardsProps {
     selectedPlan: PlanId | null;
     onPlanSelection?: (planId: PlanId) => void;
     lockedPlan?: PlanId;
+    showEarlybirdDeadline?: boolean;
 }
 
-export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan }: AnalysisPlanCardsProps) {
+export function AnalysisPlanCards({
+    plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan, showEarlybirdDeadline = false,
+}: AnalysisPlanCardsProps) {
     return (
         <fieldset className="mt-5 space-y-3">
             <legend className="sr-only">판독 플랜</legend>
@@ -68,6 +74,8 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                 const outsidePlusRange = plan.planId === 'plus' && requiredPlan !== 'plus';
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
+                const soldOut = isEarlybirdPlanSoldOut(plan);
+                const showTimedOffer = showEarlybirdDeadline && presentation.referencePriceLabel && !soldOut;
                 const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
                 const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity
@@ -134,21 +142,30 @@ export function AnalysisPlanCards({ plans, requiredPlan, selectedPlan, onPlanSel
                             </p>
                         )}
 
-                        {plan.selectionState !== 'unavailable' && isEarlybirdPlanSoldOut(plan) ? (
+                        {plan.selectionState !== 'unavailable' && soldOut ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-bold text-fg-mute">
                                 얼리버드 물량이 모두 소진되었어요.
                             </p>
                         ) : available && typeof plan.remainingSlots === 'number' ? (
                             <p className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-[11px] font-extrabold text-blood">
                                 <span aria-hidden>🔥</span>
-                                선착순 마감 임박 · {plan.remainingSlots.toLocaleString('ko-KR')}건 남음
+                                {showTimedOffer
+                                    ? EARLYBIRD_PROMOTION_LABEL
+                                    : '선착순 마감 임박'} · {plan.remainingSlots.toLocaleString('ko-KR')}건 남음
                             </p>
                         ) : available && presentation.referencePriceLabel ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-bold text-amber">
-                                얼리버드 선착순 한정
+                                {showTimedOffer
+                                    ? EARLYBIRD_PROMOTION_LABEL
+                                    : '얼리버드 선착순 한정'}
                             </p>
                         ) : !available ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-medium text-fg-mute">
+                                {showTimedOffer && (
+                                    <span className="mb-1 block font-bold text-amber">
+                                        {EARLYBIRD_PROMOTION_LABEL}
+                                    </span>
+                                )}
                                 {plan.unavailableReason === 'below_required_plan' || outsidePlusRange
                                     ? '이 계정 규모에서는 이용 가능한 플랜이 아니에요.'
                                     : '아직 오픈 전인 플랜이에요.'}

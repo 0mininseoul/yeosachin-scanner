@@ -7,6 +7,7 @@ import {
     type AnalysisV2ProfileFetchResume,
 } from '../../../lib/services/analysis/v2-profile-fetch-store';
 import type { AnalysisV2ProviderRunStore } from '../../../lib/services/analysis/v2-provider-run-store';
+import type { AnalysisV2ProviderRunAdoptionStore } from '../../../lib/services/analysis/v2-provider-run-adoption-store';
 import type { ProviderExecutionPolicy } from '../../../lib/services/analysis/authorized-test-provider-policy';
 import type { AnalysisV2SelfHostedAuthRunReceipt } from '../../../lib/services/analysis/v2-selfhosted-auth-run-store';
 import type { FreshProvenanceStore } from '../../../lib/services/analysis/fresh-provenance-store';
@@ -492,6 +493,60 @@ describe('analysis V2 reverse-like production collector', () => {
             freshProvenanceStore,
             jobInputHash: consumerInputHash,
         });
+    });
+
+    it.each([true, false])('only retries an approved aborted Basic reverse-like run (%s)', async approved => {
+        const context = reverseLikeContext();
+        const contextStore = {
+            load: vi.fn(async () => ({ ...await context.load(), orderScopedCredentialSlot: 'secondary' as const })),
+        };
+        const canRetryPaidBasicReverseLikes = vi.fn(async () => approved);
+        let originalKey: string | undefined;
+        const load = vi.fn(async (binding: { operationKey: string }) => {
+            originalKey ??= binding.operationKey;
+            return binding.operationKey === originalKey
+                ? { status: 'aborted' } : { status: 'succeeded', runId: 'NEW123456' };
+        });
+        const bindAdapterCheckpoint = vi.fn(async (binding: { operationKey: string }) => {
+            return binding.operationKey === originalKey
+                ? { stored: { status: 'aborted' }, checkpoint: { resumeRunId: 'OLD123456' } }
+                : { stored: null, checkpoint: {} };
+        });
+        const getPostLikers = vi.fn(async (_posts, _limit, checkpoint) => {
+            if (checkpoint.resumeRunId) throw new Error('Original run was aborted');
+            return [];
+        });
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore,
+            canRetryPaidBasicReverseLikes,
+            providerRunStore: {
+                bindAdapterCheckpoint,
+                load,
+            } as unknown as AnalysisV2ProviderRunStore,
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: { SCRAPER_LIKERS: 'apify', APIFY_SECONDARY_API_TOKEN: 'secondary-test-token' },
+        });
+        const request = {
+            requestId, claimToken, jobInputHash: consumerInputHash,
+            jobKey: 'track:reverse-likes:collect' as const,
+            targetUsername: 'target.account',
+            candidates: [{ candidateId: 'candidate:a', postUrl: 'https://instagram.com/p/POST_A/', declaredLikesCount: 1 }],
+            limitPerPost: 100 as const,
+            dispatchGeneration: 2,
+        };
+        for (let delivery = 0; delivery < 2; delivery++) {
+            if (approved) {
+                const result = await collector.collect(request);
+                expect(result.operationKey).not.toBe(originalKey);
+            } else {
+                await expect(collector.collect(request)).rejects.toThrow('Original run was aborted');
+            }
+        }
+        const keys = bindAdapterCheckpoint.mock.calls.map(([binding]) => binding.operationKey);
+        expect(keys).toHaveLength(2);
+        expect(new Set(keys).size).toBe(1);
+        expect(keys.includes(originalKey!)).toBe(!approved);
+        expect(canRetryPaidBasicReverseLikes).toHaveBeenCalledTimes(2);
     });
 
     it('rejects a beta reverse-like charge above its frozen budget before reserve or provider I/O', async () => {
@@ -1118,6 +1173,71 @@ describe('analysis V2 reverse-like production collector', () => {
         expect(result).toEqual({ operationKey: null, results: [] });
         expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
         expect(getPostLikers).not.toHaveBeenCalled();
+    });
+});
+
+describe('Paid Standard reverse-like recovery', () => {
+    it.each([true, false])('requires all current posts from exact settled sources (full scope %s)', async fullScope => {
+        const postA = 'https://www.instagram.com/p/POST_A/';
+        const postB = 'https://www.instagram.com/p/POST_B/';
+        const extra = 'https://www.instagram.com/p/EXTRA/';
+        const previous = [
+            { operationKey: `candidate-likers:${'a'.repeat(64)}`, inputHash: 'a'.repeat(64), postUrls: [postA, extra], coveredUrls: [postA] },
+            { operationKey: `candidate-likers:${'b'.repeat(64)}`, inputHash: 'b'.repeat(64), postUrls: [postB], coveredUrls: [fullScope ? postB : postA] },
+        ];
+        let destination: { operationKey: string; inputHash: string } | undefined;
+        const resolve = vi.fn<AnalysisV2ProviderRunAdoptionStore['resolve']>(async identity => {
+            const source = previous.find(row => row.operationKey === identity.operationKey);
+            if (!source) {
+                destination = { operationKey: identity.operationKey, inputHash: identity.inputHash };
+                throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+            }
+            return {
+                sourceRequestId: requestId, sourceJobKey: identity.jobKey,
+                operationKey: source.operationKey, inputHash: source.inputHash,
+                logicalProvider: 'apify', actorId: identity.actorId, credentialSlot: 'secondary',
+                runId: source === previous[0] ? 'StoredRunA' : 'StoredRunB',
+                maxChargeUsd: 1, actualUsageUsd: 0.25, usageReconciledAt: '2026-12-02T15:00:00Z',
+            };
+        });
+        const base = reverseLikeContext();
+        const bindAdapterCheckpoint = vi.fn();
+        const getPostLikers = vi.fn(async (urls: readonly string[]) => urls.map(postUrl => ({
+            postUrl, id: '1', username: 'target.account', profilePicUrl: 'https://cdninstagram.com/fixture.jpg',
+            isPrivate: false, isVerified: false, totalLikes: 1,
+        })));
+        const collector = createAnalysisV2ReverseLikeCollector({
+            adoptionStore: { resolve },
+            loadRetainedReverseLikeSources: async () => ({ ...destination!, sources: previous }),
+            providerRunStore: { bindAdapterCheckpoint } as unknown as AnalysisV2ProviderRunStore,
+            contextStore: { load: async () => ({
+                ...await base.load(), planId: 'standard', paidVertexIncidentRecovery: true,
+            }) },
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: {},
+        });
+        const result = collector.collect({
+            requestId, jobKey: 'track:reverse-likes:collect', claimToken, jobInputHash: consumerInputHash,
+            targetUsername: 'target.account', limitPerPost: 100,
+            candidates: [
+                { candidateId: 'candidate:a', postUrl: postA, declaredLikesCount: 1 },
+                { candidateId: 'candidate:b', postUrl: postB, declaredLikesCount: 1 },
+            ],
+        });
+        if (fullScope) {
+            expect((await result).results).toEqual([
+                { candidateId: 'candidate:a', status: 'observed' },
+                { candidateId: 'candidate:b', status: 'observed' },
+            ]);
+            expect(getPostLikers).toHaveBeenCalledTimes(2);
+            expect(getPostLikers).toHaveBeenNthCalledWith(1, [postA, extra], 100, expect.objectContaining({
+                resumeRunId: 'StoredRunA',
+            }));
+        } else {
+            await expect(result).rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_SCOPE_MISMATCH');
+            expect(getPostLikers).not.toHaveBeenCalled();
+        }
+        expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 });
 

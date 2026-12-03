@@ -24,8 +24,10 @@ import {
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
     type AnalysisV2StageId,
 } from '@/lib/services/analysis/v2-worker';
+import { PAID_BASIC_STARTED_RESOLVER_WAIT_MS, PAID_MINIMUM_GENDER_COVERAGE_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
+import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
 
 /**
  * Operator-console map of the analysis pipeline, from the target-account input
@@ -111,17 +113,19 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     preflight: {
         col: 1, row: 0, kind: 'collect', title: 'Preflight 사전 점검', subtitle: '대상 프로필 · 필요 플랜',
         does: [
-            '일반 익명 사전 점검은 유효한 프로필 캐시를 재사용합니다. 새로 수집할 때는 잔액과 예약액을 확인해 Apify 무료 계정을 선택합니다.',
-            '비공개·없는 계정·형식 오류를 판정하고 팔로워·팔로잉 수로 필요한 플랜을 계산합니다.',
+            '익명 요청은 같은 키로 재전송하면 기존 점검을 이어갑니다. 새 점검에는 일일 예산과 기기·대상별 10분 한도를 적용합니다.',
+            '일반 익명 사전 점검은 유효한 프로필 캐시를 재사용합니다. 새로 수집할 때는 잔액·동시 실행·분당 호출 한도에 여유가 있는 Apify 무료 계정 중 가장 오래 쉬었던 계정을 선택합니다.',
+            '비공개·없는 계정·형식 오류를 판정하고 팔로워·팔로잉 수로 필요한 플랜을 계산합니다. 일반 사전 점검은 대상과 필수 프로필 정보가 확인되면 게시물 총수나 미리보기 게시물 일부가 빠져도 플랜을 안내합니다. 게시물 총수가 없는 응답은 캐시에서 제외하고, B-lite용 게시물은 개별 검증합니다. 일부 게시물이 잘못된 경우 검증된 게시물은 계속 사용하고, 사용할 게시물이 없으면 확인된 공개 프로필 정보를 표시합니다.',
             '승인된 Dev Standard 재생은 봉인된 대상 프로필과 사전 판독 결과를 사용합니다.',
+            '별도 정산 작업이 주기적으로 Apify 사용액을 확인해 실제 사용액을 기록하고 보류 비용을 정리합니다.',
         ],
         services: 'Apify 무료 계정 풀',
         numbers: [
             { label: 'API', value: 'POST /api/analysis/preflight' },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
-        failure: '실패 사유를 preflight 실패 원장에 남기고, 콘솔 Preflight 메뉴에 실패로 표시합니다.',
-        code: ['app/api/analysis/preflight/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
+        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. Cloud Tasks가 프로젝트 결제 비활성화로 일반 운영 접수를 거절하면 작업 예약과 결과 조회를 유지합니다. 복구 경로는 유효한 예약을 다시 큐에 넣습니다. 원본이 이미 정리된 일반 v2 사전 점검 작업은 워커가 재시도 없이 종료합니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
+        code: ['app/api/analysis/preflight/route.ts', 'app/api/analysis/preflight/recover/route.ts', 'app/api/analysis/preflight/retention/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {
         col: 2, row: 0, kind: 'infra', title: '제외 계정 · 플랜', subtitle: '여자친구 제외 · 플랜 카드',
@@ -140,13 +144,18 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     blite: {
         col: 3, row: 0, kind: 'ai', title: 'B-lite 티저', subtitle: '결제 전 미리보기 · 설정', optional: true,
         does: [
-            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다.',
+            '결제 전에 대상 계정의 성향을 짧게 미리 보여줍니다. 큐 예약이 유효하면 Gemini 실행 슬롯을 확보하는 동안 이미지 준비를 최대 2초간 병행합니다.',
+            '그래프 시연이 끝나거나 화면으로 돌아오면 즉시 확인합니다. 프로필 또는 미리보기가 준비 중이면 시연 종료 후 30초 동안 서버가 안내한 짧은 간격으로 다시 확인합니다. 시연 중 결과가 준비되면 필요한 판독 방향 확인을 먼저 받을 수 있습니다.',
             '실제 분석은 하지 않고, 후보 수는 팔로워·팔로잉 수로 계산한 범위로만 보여줍니다.',
+            '유저에게 처음 표시한 결과 또는 대체 안내 유형을 운영자 보관본에 기록합니다.',
         ],
-        services: 'Gemini',
-        numbers: [{ label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' }],
-        failure: '실패하면 티저 없이 결제 화면으로 넘어갑니다.',
-        code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts'],
+        services: 'Gemini (Vertex AI 또는 MonoGPT 키로 연결한 OpenRouter)',
+        numbers: [
+            { label: '켜는 설정', value: 'PRECHECKOUT_BLITE_ENABLED' },
+            { label: '운영 게시물 수집 인정 시한', value: `${n(BLITE_PRODUCTION_SOURCE_CUTOFF_MS / 1_000)}초` },
+        ],
+        failure: '검증된 게시물로 성향과 관계 신호를 생성합니다. B-lite 대상으로 선정된 공개 계정의 미리보기 생성이 실패하면 확인된 팔로워·팔로잉 수와 조건이 맞을 때 판독 후보 범위를 표시합니다.',
+        code: ['app/api/analysis/precheckout-blite/route.ts', 'lib/services/precheckout/blite-runner.ts', 'components/precheckout-immersive.tsx'],
     },
 };
 
@@ -170,9 +179,9 @@ const PAYMENT: Record<string, NodeSpec> = {
             '수동 전달 주문은 결제만 확정하고 운영자 승인을 기다립니다.',
             '자동 결과 안내 주문은 서명된 결제와 암호화한 이메일 주소를 함께 저장합니다.',
             '그로블이 승인한 0원 쿠폰 주문도 같은 기준으로 판독을 접수합니다.',
-            '취소·환불 이벤트도 여기서 처리하고 Discord로 알립니다.',
+            '승인된 외부 고객 주문은 Amplitude에 기록합니다. 취소·환불 처리와 Discord 알림도 여기서 시작합니다.',
         ],
-        services: 'Groble · Discord',
+        services: 'Groble · Discord · Amplitude',
         numbers: [{ label: 'API', value: 'POST /api/webhooks/groble' }],
         failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다.',
         code: ['app/api/webhooks/groble/route.ts'],
@@ -180,7 +189,7 @@ const PAYMENT: Record<string, NodeSpec> = {
     admission: {
         col: 0, row: 0, kind: 'infra', title: '실행 승인', subtitle: '크레딧 예약 · Cloud Tasks',
         does: [
-            '결제된 주문에 Apify 자격을 연결합니다. Basic·Standard·Plus는 같은 분석 자리 한도를 쓰며 빈자리가 나면 결제 순서대로 시작합니다.',
+            '결제된 주문에 Apify 자격을 연결합니다. Basic·Standard·Plus는 같은 분석 자리 한도를 씁니다. 빈자리에는 운영에서 지정한 복구 주문을 우선 배정하고, 일반 주문은 결제 순서대로 시작합니다.',
             '자리 대기 중에는 구매자에게 순번과 예상 대기 시간을 표시합니다. 분석이 시작되면 구매 내역에서 진행 화면으로 이어집니다.',
             '사전 확인이 끝나면 자리를 배정받은 주문에 분석 요청을 만들고 첫 작업을 Cloud Tasks에 등록합니다.',
         ],
@@ -199,17 +208,18 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '팔로워·팔로잉을 수집해 맞팔을 뽑고 제외 계정을 뺍니다.',
             '공개·비공개로 나누고 프로필 배치와 비공개 이름 배치를 계획합니다.',
         ],
-        services: 'Apify (기존 관계 수집기 · 공식 팔로잉 수집기)',
+        services: 'Apify (기존 관계 수집기 · 공식 수집기 · NoLogin 팔로워 보완 · Coregent 팔로잉 보완)',
         numbers: [
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '수집이 불완전하면 첫 실행의 정산을 확인합니다. 유료 주문의 팔로잉은 Apify 공식 수집기로 한 번까지 대체할 수 있습니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
-        code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
+        failure: '표시 이름의 제어문자는 저장 전에 공백으로 바꿉니다. 수집이 불완전하면 첫 실행의 정산을 확인합니다. 일반 운영의 팔로워 보완이 켜진 경우, NoLogin 수집을 한 번 추가해 시작 시점이 가까운 두 목록을 계정 ID로 대조하고 기존 99% 기준을 적용합니다. 팔로잉은 기존 수집기와 공식 Apify가 모두 99% 미만이고 두 실행의 정산이 확인되면, 설정에 따라 Coregent를 한 번 시도합니다. Coregent 목록도 기존 99% 기준을 충족해야 합니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
+        code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-evidence-store.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {
         col: 2, row: 0, kind: 'collect', title: '대상 상호작용 수집', subtitle: 'target_evidence',
         does: [
+            '지정 유료 주문은 정산된 대상 프로필을 재사용하고, 이전 시도에서 시작되지 않은 대상 상호작용과 관계 수집을 기존 기준으로 진행합니다.',
             '대상의 최근 게시물에 좋아요·댓글을 남긴 계정을 수집합니다.',
             '관계 수집과 동시에 진행됩니다.',
         ],
@@ -225,6 +235,10 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '일반 판독은 현재 배치에 배정된 계정 목록만 DB에서 읽습니다.',
             '유료 Apify 경로는 공개 프로필을 배치마다 직접 수집합니다.',
             '승인된 쿠폰 주문 복구는 같은 주문의 정산된 수집을 재사용하고, 승인된 누락 배치만 새로 수집합니다.',
+            '표시 이름 제어문자 오류로 중단된 지정 유료 복구는 정산된 대상 프로필·팔로워·팔로잉 수집본을 재사용해 같은 기준으로 다시 검증합니다.',
+            '팔로잉만 부족했던 지정 유료 복구는 정산된 대상 프로필·팔로워와 두 기존 팔로잉 수집본을 다시 읽고, 두 팔로잉 목록이 모두 기준에 못 미칠 때 Coregent를 한 번 실행합니다.',
+            '팔로워만 부족했던 지정 유료 복구는 정산된 대상 프로필·댓글·좋아요·팔로잉을 재사용하고, 공식 Apify 팔로워 수집을 한 번 실행해 99% 기준을 확인합니다.',
+            '일일 예산 장애로 중단된 지정 유료 주문은 기존 수집의 입력과 정산을 확인해 재사용합니다. 이미 성공한 수집과 같은 입력의 새 예약은 차단합니다.',
             '자체 크롤러 경로는 캐시를 먼저 확인하고 허용된 경우 Apify로 보완합니다.',
         ],
         services: '자체 크롤러 · Apify',
@@ -239,13 +253,21 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             'Standard 1차 판독은 호출 전에 후보 묶음을 저장합니다. 작업이 재전달되면 처음 사용한 이미지와 같은 묶음의 호출 기록을 복구합니다.',
             '모델 호출 전 결과 저장 여부와 이전 호출 기록을 한 번에 조회합니다.',
             '이미지 준비가 시간 초과되면 대기·다운로드를 취소합니다. 픽셀 한도를 넘은 이미지만 축소해 다시 받고, 배치와 이미지 순서 및 실패 단계를 기록합니다.',
+            '지정 복구의 이미지 증빙 조회가 시간 초과되면, 검증한 배치별 식별 정보를 사용해 완료 단계 이후부터 같은 요청에서 이어갈 수 있습니다.',
+            '프로필 배치를 저장하기 전에 재사용한 판독의 출처를 한 번 검증합니다. 지정 Standard 복구는 원래 시도의 성별 재판독에 응답이 남아 있지 않고 정산이 확정된 경우, 입력이 일치할 때 그 판독만 다시 호출할 수 있습니다.',
             '지정된 쿠폰 복구는 검증된 판독을 재사용합니다. 결과가 없는 승인 연산 한 건은 이전 예약액을 예산에 포함한 채 한 번 재시도할 수 있습니다.',
+            '일일 예산 장애로 중단된 지정 유료 주문은 같은 작업의 승인된 응답과 정산을 확인해 판독을 이어갑니다. 성공·미확정 호출과 같은 작업의 새 예약은 차단합니다.',
+            '지정 복구에서 특징 판독 요청이 HTTP 403으로 거절되면 해당 특징을 미확정 처리합니다. 기존 판독 완료율 검사를 적용합니다.',
             'Plus는 이미 시작한 추가 성별 판독의 응답과 비용 저장, 모델 자리 반환을 워커 마감 시간 안에서 기다립니다.',
+            `운영 유료 Basic은 이미 시작한 추가 성별 판독의 응답을 최대 ${PAID_BASIC_STARTED_RESOLVER_WAIT_MS / 1000}초까지 기다립니다. 대기 중인 새 호출은 시작하지 않습니다.`,
+            '모델이 1차 성별 판독의 일부 요청을 명시적으로 거절하면 해당 묶음을 미확정으로 남기고 공개 후보 전체의 판정 완료율을 검사합니다.',
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
+            '한 줄 개요만 검증에서 거절되면 저장된 소개나 캡션으로 개요를 다시 구성합니다. 근거가 없으면 해당 후보의 특징 판독만 미확정으로 남깁니다.',
+            'MonoGPT를 활성화하면 같은 Gemini 모델을 OpenRouter의 Google 경로로 호출하고, 응답에 포함된 실제 사용액을 기록합니다.',
         ],
         services: 'Gemini',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
-        failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. 예산 한도에 도달하면 실행·주문·일별 한도 중 어느 항목인지 기록합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다.',
+        failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. 운영 유료 판독의 일일 예산이 소진되면 저장된 작업을 유지하고 5분 뒤 이어갑니다. 실행·주문 한도는 그대로 적용합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-ai-result-store.ts'],
     },
     private_names: {
@@ -256,18 +278,20 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Gemini',
         numbers: [{ label: '배치 크기', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) }],
-        failure: '배치 단위로 재시도합니다.',
-        code: ['lib/services/ai/v2-staged-analysis.ts'],
+        failure: '모델이 요청을 명시적으로 거절하면 계정 목록을 보존하고 해당 이름 판정을 미확정으로 남깁니다.',
+        code: ['lib/services/ai/private-name-analysis.ts'],
     },
     primary_join: {
         col: 2, row: 3, kind: 'join', title: '예비 점수 조인', subtitle: 'primary_join',
         does: [
             '관계·대상 상호작용·프로필 AI 결과를 합칩니다.',
+            '운영 유료 분석은 남성·여성 판정과 근거를 확인한 브랜드·단체를 합산해 공개 맞팔 후보의 판정 완료율을 검사합니다.',
             '품질 검사가 적용된 요청에서 미확정 비율이 기준을 넘으면 저장된 AI 정책에 따라 성별을 재판독합니다.',
             '검증된 여성 후보마다 예비 점수를 계산합니다 (대상→후보 좋아요 제외).',
         ],
         services: 'Gemini (재판독 시)',
         numbers: [
+            { label: '운영 유료 판정 완료율 하한', value: `${PAID_MINIMUM_GENDER_COVERAGE_PERCENT}%` },
             { label: '예비 점수 상한', value: points(PRE_SCORE_MAX) },
             { label: '후보→대상 좋아요', value: points(W.candidateToTargetLikes) },
             { label: '후보→대상 댓글', value: points(W.candidateToTargetComments) },
@@ -276,7 +300,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '최근 맞팔', value: points(W.recentMutual) },
             { label: '외모·노출', value: points(W.appearanceExposure) },
         ],
-        failure: '모든 배치가 완료돼야 시작하며 재판독 후에도 품질 기준을 충족하지 못하면 수동 검토로 보냅니다.',
+        failure: '모든 배치가 완료돼야 시작합니다. 적용되는 품질 기준을 충족하지 못한 운영 주문은 결과를 공개하기 전에 정밀 분석으로 보냅니다.',
         code: ['lib/domain/analysis/risk-policy.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     screening: {
@@ -294,6 +318,8 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '수집하지 못한 경우는 0점이 아니라 미수집으로 남깁니다.',
             '승인된 Dev Standard 재생은 관계·프로필·상호작용과 함께 보관된 역방향 좋아요를 사용합니다.',
             '최종 점수 단계에서 실패한 쿠폰 주문을 운영자가 복구하면, 같은 게시물 목록의 정산된 좋아요 수집 결과를 재사용합니다.',
+            '지정 Standard 복구는 이전 두 수집의 요청 범위와 정산을 대조하고, 현재 필요한 게시물이 모두 확인되면 저장된 좋아요를 재사용합니다.',
+            '수집 도중 중단된 지정 Basic 복구는 이전 정산을 보존하고, 같은 게시물 목록의 역방향 좋아요만 한 번 다시 수집합니다.',
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '대상→후보 좋아요', value: points(W.targetToCandidateLike) }],
@@ -302,13 +328,17 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
     },
     partner_safety: {
         col: 3, row: 5, kind: 'ai', title: '파트너 근거 확인', subtitle: 'partner_safety',
-        does: ['검증 대상의 게시물에서 연인으로 보이는 근거를 확인합니다.'],
+        does: [
+            '추가 성별 판독으로 확정된 후보는 최종 판정값으로 관계 검증에 들어갑니다.',
+            '검증 대상의 게시물에서 연인으로 보이는 근거를 확인합니다.',
+            '저장 전에 재사용한 프로필 판독의 출처를 작업당 한 번 검증합니다.',
+        ],
         services: 'Gemini',
         numbers: [
             { label: '약한 근거', value: `원점수 ${WEAK_PARTNER_RAW_ADJUSTMENT}` },
             { label: '강한 근거', value: `공개 점수 ${STRONG_PARTNER_PUBLIC_SCORE_CAP} 상한` },
         ],
-        failure: 'AI 실패 시 재시도합니다.',
+        failure: '추가 확인 요청이 명시적으로 거절되면 이미 확인된 프로필 판독 근거만 사용합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts'],
     },
     final_score: {
@@ -328,7 +358,16 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
     },
     narrative: {
         col: 2, row: 7, kind: 'ai', title: '고위험 총평', subtitle: 'narrative',
-        does: ['대표 고위험 후보의 댓글·좋아요 등 확인된 반응을 바탕으로 총평을 씁니다.', '개인정보가 드러나는 문장은 걸러냅니다.'],
+        does: [
+            '지정 유료 복구는 공용 대기열을 거쳐 점수와 성공 총평을 재사용하고 누락 총평만 한 번 다시 요청합니다.',
+            '표시 이름 변경으로 달라진 요청은 저장된 후보·이미지와 모델 호출 전 취소 기록을 대조한 뒤 재개합니다.',
+            '점수와 총평 본문이 삭제된 지정 주문에서는 보존된 수집본·이미지·판독 결과를 검증해 연결하고, 결과를 복원할 수 없는 판독 단계만 다시 실행합니다.',
+            '대표 고위험 후보의 확인된 댓글·좋아요·태그·멘션을 총평에 반영합니다.',
+            '직접 반응이 없으면 후보의 게시물·프로필에서 확인된 단서와 그 단서를 바탕으로 한 질문을 씁니다.',
+            '개인정보가 드러나는 문장은 걸러냅니다.',
+            '형식 검증에서 거절된 총평을 다시 쓰고 동일한 검증을 거칩니다.',
+            '원장에 확정된 응답 거절을 다시 읽으면 새 모델 호출 없이 작업을 종료합니다.',
+        ],
         services: 'Gemini',
         numbers: [{ label: '총평 대상', value: `최대 ${people(ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT)}` }],
         failure: '형식이 틀리면 고쳐 쓰기를 시도합니다.',
@@ -354,12 +393,13 @@ const RESULT: Record<string, NodeSpec> = {
         does: [
             'DB가 주문·이행의 발행 조건을 확인한 뒤에만 유료 결과를 읽을 수 있게 합니다.',
             '주문을 완료로 바꿉니다.',
+            '유료 주문 완료가 확인되면 복구 우선순위를 포함한 대기 순서에서 다음 주문 한 건을 배차합니다. 어려우면 정기 배차가 이어갑니다.',
             '결과 안내 메일은 발행이 확인된 뒤 예약된 복구 작업에서 보냅니다.',
         ],
         services: 'Resend (결과 안내 메일)',
         numbers: [{ label: '발행 확인', value: 'isAnalysisResultAuthoritativelyPublished' }],
         failure: '발행 전에는 결과 화면이 대기 상태로 보입니다.',
-        code: ['lib/services/analysis/result-publication-authority.ts', 'lib/services/earlybird/result-email.ts'],
+        code: ['lib/services/analysis/result-publication-authority.ts', 'app/api/analysis/v2/worker/route.ts', 'lib/services/earlybird/result-email.ts'],
     },
     result: {
         col: 1, row: 0, kind: 'infra', title: '결과 화면', subtitle: '/result · 이미지 보관',
@@ -373,8 +413,9 @@ const RESULT: Record<string, NodeSpec> = {
         col: 3, row: 0, kind: 'infra', title: '감사 · 원가 기록', subtitle: '주문 감사 메뉴 근거',
         does: [
             '주문별 감사 번들과 원가 스냅샷을 남깁니다.',
-            '분석이 실패하면 새 Vertex 호출을 차단하고, 대기열에서 감사 번들을 저장한 뒤 작업 데이터를 정리합니다.',
-            '복구를 위해 보존이 승인된 쿠폰 시험 주문은 실패 체크포인트 정리를 최대 12시간 유예합니다.',
+            '분석이 실패하면 새 AI 호출을 차단하고 감사 번들을 저장합니다.',
+            '결제가 확인된 정밀 분석 대상은 이미 저장된 수집본과 판독 체크포인트를 실패 시점부터 7일간 보존합니다.',
+            '복구 시 저장된 비공개 판독 이미지 중 검증 가능한 자료를 재사용할 수 있습니다. 시험 주문에는 별도 보존 기한이 적용됩니다.',
             '운영 콘솔 주문 감사 메뉴가 이 기록을 읽습니다.',
         ],
         services: '없음',

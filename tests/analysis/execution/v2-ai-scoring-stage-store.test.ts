@@ -15,6 +15,9 @@ import {
     type AnalysisV2AiScoringStageSupabaseClient,
 } from '../../../lib/services/analysis/v2-ai-scoring-stage-store';
 import type { AnalysisV2ProfileAiOutcome } from '../../../lib/services/analysis/v2-ai-scoring-executors';
+import { normalizeAnalysisV2MediaSelections } from '../../../lib/services/analysis/v2-media-normalization';
+import { AnalysisImagePreparationError } from '../../../lib/services/ai/image-preprocessing';
+import { selectAnalysisMedia } from '../../../lib/domain/analysis/media-policy';
 
 // gitleaks:allow -- UUID fixture
 const requestId = '7df77338-2672-4ef2-93fe-13a0683ec9b4';
@@ -326,6 +329,51 @@ describe('analysis V2 AI/scoring stage store', () => {
         );
     });
 
+    it('keeps image failure phase in diagnostics while saving a valid partial profile batch', async () => {
+        const outcome = v28ProfileOutcome();
+        const diagnostic = vi.fn();
+        const posts = Array.from({ length: 4 }, (_, index) => ({
+            id: `post-${index}`, shortCode: `post_${index}`, caption: '', type: 'image' as const,
+            imageUrl: `https://cdn.example/post-${index}.jpg`, likesCount: 0, commentsCount: 0,
+            timestamp: new Date(Date.UTC(2026, 6, 10 - index)).toISOString(), taggedUsers: [], mentionedUsers: [],
+        }));
+        const profile = { ...outcome.profile!, postsCount: posts.length, latestPosts: posts };
+        outcome.profile = profile;
+        const selected = selectAnalysisMedia({
+            profile: { id: profile.username, imageUrl: profile.profilePicUrl }, posts,
+        }, { carouselDiversity: true });
+        const failedSelectionId = selected.feature.media.at(-1)!.selectionId;
+        const normalized = await normalizeAnalysisV2MediaSelections(selected.feature.media, async item => {
+            if (item.selectionId === failedSelectionId) {
+                throw new AnalysisImagePreparationError('source_rejected', 'permanent', 'direct_download');
+            }
+            return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        }, 'ai-stage-policy-v2.8', diagnostic);
+        const failure = { selectionId: failedSelectionId, reason: 'source_rejected', disposition: 'permanent' };
+        expect(diagnostic).toHaveBeenCalledExactlyOnceWith([{ ...failure, phase: 'direct_download' }]);
+        expect(normalized.coverage).toEqual({ selectedCount: 5, normalizedCount: 4, failures: [failure] });
+        outcome.normalizedSelectionIds = normalized.media.map(item => item.selectionId);
+        outcome.mediaCoverage = normalized.coverage;
+        outcome.mediaSelectionProvenance = {
+            triageSelectedCount: selected.triage.media.length,
+            featureSelectedCount: selected.feature.media.length,
+            selectedKinds: { profile: 1, postRepresentative: 4, carouselContext: 0 },
+        };
+        const payload = { aiStagePolicyVersion: 'ai-stage-policy-v2.8' as const, outcomes: [outcome] };
+        const fake = clientWith({ data: {
+            stageKind: 'profile_ai_batch', batch: 0, revision: 1,
+            resultHash: digest('profile-partial-media'), itemCount: 1, payload,
+        }, error: null });
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        await expect(store.checkpointProfileAiBatch({
+            ...claim('track:profile-ai:batch:0'), batch: 0, ...payload,
+        })).resolves.toMatchObject({ itemCount: 1 });
+        expect(fake.rpc).toHaveBeenCalledWith(
+            ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES.checkpointRpc,
+            expect.objectContaining({ p_payload: payload }),
+        );
+    });
+
     it('rejects v2.8 outcome provenance under a legacy or missing batch policy', async () => {
         const store = createSupabaseAnalysisV2AiScoringStageStore(clientWith().client);
         await expect(store.checkpointProfileAiBatch({
@@ -333,6 +381,51 @@ describe('analysis V2 AI/scoring stage store', () => {
             batch: 0,
             outcomes: [v28ProfileOutcome()],
         })).rejects.toThrow('v2.8 outcome requires a v2.8 batch policy');
+    });
+
+    it('logs only allowlisted field paths when a rich profile checkpoint is rejected', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fake = clientWith();
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        try {
+            await expect(store.checkpointProfileAiBatch({
+                ...claim('track:profile-ai:batch:0'),
+                batch: 0,
+                outcomes: [{
+                    ...v28ProfileOutcome(),
+                    instagramId: 'DO-NOT-LOG-THIS-VALUE',
+                }],
+            })).rejects.toThrow();
+            expect(fake.rpc).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledOnce();
+            const line = warn.mock.calls[0]![0];
+            expect(JSON.parse(line)).toMatchObject({
+                event: 'analysis_v2.profile_checkpoint_validation_rejected',
+                phase: 'outcomes',
+                issues: [{ path: ['#', '?'] }],
+            });
+            expect(line).not.toContain('DO-NOT-LOG-THIS-VALUE');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('logs malformed rich checkpoint receipts while preserving the persistence error', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fake = clientWith({ data: { itemCount: 'DO-NOT-LOG-THIS-VALUE' }, error: null });
+        const store = createSupabaseAnalysisV2AiScoringStageStore(fake.client);
+        try {
+            await expect(store.checkpointProfileAiBatch({
+                ...claim('track:profile-ai:batch:0'), batch: 0, aiStagePolicyVersion: 'ai-stage-policy-v2.8',
+                outcomes: [v28ProfileOutcome()],
+            })).rejects.toThrow('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR: invalid response.');
+            expect(warn).toHaveBeenCalledOnce();
+            const line = warn.mock.calls[0]![0];
+            expect(JSON.parse(line)).toMatchObject({ phase: 'receipt', issue_count: expect.any(Number) });
+            expect(line).not.toContain('DO-NOT-LOG-THIS-VALUE');
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('can resume an exact legacy profile checkpoint after a source revision was added', async () => {

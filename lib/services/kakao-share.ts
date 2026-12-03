@@ -20,25 +20,17 @@ interface KakaoShareLink {
     webUrl: string;
 }
 
-interface KakaoFeedTemplate {
-    objectType: 'feed';
-    content: {
-        title: string;
-        description?: string;
-        imageUrl: string;
-        /* Declared, because KakaoTalk otherwise guesses at the thumbnail box and
-           centre-crops to it. The card is square so a crop changes nothing. */
-        imageWidth: number;
-        imageHeight: number;
-        link: KakaoShareLink;
-    };
-    buttons: { title: string; link: KakaoShareLink }[];
+interface KakaoTextTemplate {
+    objectType: 'text';
+    text: string;
+    link: KakaoShareLink;
+    buttonTitle: string;
 }
 
 interface KakaoSdk {
     isInitialized(): boolean;
     init(key: string): void;
-    Share?: { sendDefault(template: KakaoFeedTemplate): void };
+    Share?: { sendDefault(template: KakaoTextTemplate): void };
 }
 
 declare global {
@@ -126,107 +118,19 @@ export async function readyKakao(): Promise<KakaoSdk | null> {
     return sdk.isInitialized() && sdk.Share ? sdk : null;
 }
 
-/** Edge length of the generated card; kept in step with the OG image route. */
-export const SHARE_CARD_PX = 800;
-
-export interface ResultShareContent {
-    /** Publicly reachable destination. Never an auth-gated result URL. */
-    url: string;
-    title: string;
-    /** One factual line under the title. Never a teaser about what was found. */
-    description?: string;
-    imageUrl: string;
-}
-
-/** The feed card. Kakao ignores the page's own OG tags and uses only this. */
-function feedTemplate(content: ResultShareContent): KakaoFeedTemplate {
-    const link = { mobileWebUrl: content.url, webUrl: content.url };
-    return {
-        objectType: 'feed',
-        content: {
-            title: content.title,
-            ...(content.description ? { description: content.description } : {}),
-            imageUrl: content.imageUrl,
-            imageWidth: SHARE_CARD_PX,
-            imageHeight: SHARE_CARD_PX,
-            link,
-        },
-        buttons: [{ title: '결과 보기', link }],
-    };
-}
-
-/**
- * Sends through Kakao in the same task as the tap. Returns false when the SDK is
- * not ready, leaving the caller to fall back.
- */
-export function shareToKakaoNow(
-    content: ResultShareContent,
-    /* Surfaced rather than swallowed. A bare catch here once hid a bug for this
-       feature's whole life: every send failed, the caller quietly fell back to
-       the OS share sheet, and nothing ever said why. */
-    onError?: (reason: string) => void,
-): boolean {
+// Keep the SDK call synchronous with the tap so mobile browsers allow it.
+export function shareToKakaoNow(text: string, url: string): boolean {
     const sdk = kakaoSdkIfReady();
-    if (!sdk?.Share) {
-        onError?.('SDK_NOT_READY');
-        return false;
-    }
+    if (!sdk?.Share) return false;
     try {
-        sdk.Share.sendDefault(feedTemplate(content));
+        sdk.Share.sendDefault({
+            objectType: 'text',
+            text,
+            link: { mobileWebUrl: url, webUrl: url },
+            buttonTitle: '서비스 보기',
+        });
         return true;
-    } catch (error) {
-        onError?.(error instanceof Error ? `${error.name}: ${error.message}` : String(error));
+    } catch {
         return false;
     }
-}
-
-export type ShareChannel = 'kakao' | 'web_share' | 'clipboard';
-
-interface ShareFallbacks {
-    share?: (data: { title: string; text: string; url: string }) => Promise<void>;
-    writeText?: (text: string) => Promise<void>;
-}
-
-/**
- * Sends the share through Kakao when it is available, otherwise falls back to the
- * Web Share sheet and finally the clipboard. Returns the channel actually used so
- * the caller can report it to analytics, or null when every channel failed.
- */
-export async function shareResultToKakao(
-    content: ResultShareContent,
-    fallbacks: ShareFallbacks = {},
-): Promise<ShareChannel | null> {
-    const sdk = await readyKakao();
-    if (sdk?.Share) {
-        try {
-            sdk.Share.sendDefault(feedTemplate(content));
-            return 'kakao';
-        } catch {
-            // fall through to the platform share sheet
-        }
-    }
-
-    if (fallbacks.share) {
-        try {
-            await fallbacks.share({
-                title: content.title,
-                text: content.title,
-                url: content.url,
-            });
-            return 'web_share';
-        } catch {
-            // fall through to the clipboard
-        }
-    }
-
-    if (fallbacks.writeText) {
-        try {
-            await fallbacks.writeText(content.url);
-            return 'clipboard';
-        } catch {
-            return null;
-        }
-    }
-
-    return null;
 }

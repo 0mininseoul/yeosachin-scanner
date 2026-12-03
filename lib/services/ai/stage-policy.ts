@@ -311,6 +311,16 @@ export const AI_STAGE_POLICY_REGISTRY = Object.freeze({
     [AI_STAGE_POLICY_V212_VERSION]: AI_STAGE_POLICIES_V212,
 });
 
+/** Apply reasoning headroom only to a request enrolled before its first job. */
+export function paidFollowupOutputLimit(
+    version: AiStagePolicyVersion,
+    stage: 'genderResolution' | 'partnerSafety',
+    enrolled?: boolean,
+): number | undefined {
+    if (!enrolled || version !== AI_STAGE_POLICY_V211_VERSION) return undefined;
+    return stage === 'genderResolution' ? 1_024 : 1_536;
+}
+
 export type AiStagePolicyCapability =
     | 'durableGeminiLease'
     | 'genderResolution'

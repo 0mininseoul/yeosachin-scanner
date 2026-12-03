@@ -14,13 +14,15 @@ import {
 } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
+import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
-type StatusFilter = '' | 'completed' | 'failed' | 'processing' | 'not_requested' | 'unknown';
+type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
 
 const STATUS_FILTER_LABEL: Record<Exclude<StatusFilter, ''>, string> = {
     completed: '완료',
     failed: '실패',
+    restricted: '제한',
     processing: '진행 중',
     not_requested: '연결 기록 없음',
     unknown: '결과 기록 없음',
@@ -36,7 +38,7 @@ const FAILURE_LABEL: Record<string, string> = {
     EXCLUSION_RULE_VIOLATION: '제외 계정 규칙 위반',
     PROVIDER_TEMPORARY_FAILURE: '수집 업체 일시 오류',
     RATE_LIMITED: '요청 한도 초과',
-    UNAUTHORIZED: '인증 필요',
+    UNAUTHORIZED: '인증·계정 접근 제한',
     INTERNAL_ERROR: '내부 오류',
     PREFLIGHT_EXPIRED: '완료 전 만료',
     ANALYSIS_FAILED: '사전 점검 실패',
@@ -49,25 +51,24 @@ const STAGE_LABEL: Record<string, string> = {
     preflight: '사전 점검',
 };
 
-export function preflightStatusOf(row: LeadInputRow): { tone: Tone; label: string } {
+export function preflightStatusOf(row: LeadInputRow): { tone: Tone | 'restricted'; label: string } {
     if (row.preflightStatus === 'completed') return { tone: 'ok', label: '완료' };
+    if (row.preflightStatus === 'failed' && row.preflightRestricted) return { tone: 'restricted', label: '제한' };
     if (row.preflightStatus === 'failed') return { tone: 'block', label: '실패' };
     if (row.preflightStatus === 'processing') return { tone: 'warn', label: '진행 중' };
     return { tone: 'none', label: '기록 없음' };
 }
 
-function dayBoundary(value: string, endOfDay: boolean): string | null {
-    if (!value) return null;
-    const date = new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+09:00`);
-    return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
 function ResultCell({ row }: { row: LeadInputRow }) {
+    const screenLink = row.preflightScreenAvailable && row.preflightId
+        ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
+        : row.preflightScreenAvailable === null ? <span className="ac-muted">유저 화면 조회 실패</span> : null;
     if (row.preflightStatus === 'failed') {
         const code = row.preflightErrorCode ?? 'ANALYSIS_FAILED';
         return <>
             <b className="ac-strong">{FAILURE_LABEL[code] ?? code}</b>
             <span className="ac-sub">{[row.preflightStage ? STAGE_LABEL[row.preflightStage] ?? row.preflightStage : null, code].filter(Boolean).join(' · ')}</span>
+            {screenLink}
         </>;
     }
     if (row.preflightStatus === 'completed') {
@@ -77,18 +78,17 @@ function ResultCell({ row }: { row: LeadInputRow }) {
             row.preflightRequiredPlanId ? `필요 요금제 ${row.preflightRequiredPlanId}` : null,
         ].filter(Boolean).join(' · ');
         return <>
-            {row.preflightScreenAvailable && row.preflightId
-                ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
-                : <span className="ac-muted">사전 점검 화면 기록 없음</span>}
+            {screenLink ?? <span className="ac-muted">사전 점검 화면 기록 없음</span>}
             <span className="ac-sub">{facts || '수치 기록 없음'}</span>
         </>;
     }
+    if (screenLink) return screenLink;
     if (row.preflightStatus === 'processing') return <span className="ac-muted">사전 점검 진행 중</span>;
     if (row.preflightId) return <span className="ac-muted">사전 점검 결과 기록 없음</span>;
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;
 }
 
-export function PreflightView() {
+export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
     const [mapping, setMapping] = useState<MappingFilter>('');
     const [status, setStatus] = useState<StatusFilter>('');
     const [instagramId, setInstagramId] = useState('');
@@ -106,20 +106,24 @@ export function PreflightView() {
         return () => window.clearTimeout(timer);
     }, [instagramId]);
 
+    const invalidRange = Boolean(from && to && from > to);
+
     const load = useCallback(async (cursor: string | null) => {
         const current = sequence.current + 1;
         sequence.current = current;
         setLoading(true);
         setError(null);
         if (!cursor) { setRows([]); setNextCursor(null); }
+        if (invalidRange) {
+            setError('종료일은 시작일보다 빠를 수 없습니다.');
+            setLoading(false);
+            return;
+        }
         const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
         if (mapping) params.set('mappingStatus', mapping);
         if (status) params.set('preflightStatus', status);
         if (debouncedId) params.set('instagramId', debouncedId);
-        const fromIso = dayBoundary(from, false);
-        const toIso = dayBoundary(to, true);
-        if (fromIso) params.set('from', fromIso);
-        if (toIso) params.set('to', toIso);
+        setKstDateRange(params, from, to);
         if (cursor) params.set('cursor', cursor);
         try {
             const body = await requestJson(`/api/admin/lead-inputs?${params.toString()}`, leadInputsSchema);
@@ -132,19 +136,19 @@ export function PreflightView() {
         } finally {
             if (sequence.current === current) setLoading(false);
         }
-    }, [debouncedId, from, mapping, status, to]);
+    }, [debouncedId, from, invalidRange, mapping, status, to]);
 
-    useEffect(() => { void load(null); }, [load]);
+    useEffect(() => { void load(null); }, [load, refreshVersion]);
 
     const activeFilters: ActiveFilter[] = [
         ...(status ? [{ key: 'status', label: STATUS_FILTER_LABEL[status], onClear: () => setStatus('') }] : []),
+        ...(from || to ? [{ key: 'period', label: dateRangeLabel(from, to), onClear: () => { setFrom(''); setTo(''); } }] : []),
         ...(mapping ? [{ key: 'mapping', label: MAPPING_LABEL[mapping], onClear: () => setMapping('') }] : []),
-        ...(from || to ? [{ key: 'date', label: `${from || '처음'} ~ ${to || '오늘'}`, onClear: () => { setFrom(''); setTo(''); } }] : []),
     ];
 
     return <TablePanel
         tools={<TableTools
-            summary={<><b>Preflight 입력</b><span className="ac-muted">입력 1회 = 1행 · 입력 최신순</span></>}
+            summary={<><b>Preflight 입력</b><span className="ac-muted">입력 최신순 · 한국시간</span></>}
             search={{ value: instagramId, onChange: setInstagramId, label: '인스타 아이디 검색', placeholder: '대상 또는 제외 계정 아이디' }}
             activeFilters={activeFilters}
             filters={<>
@@ -154,32 +158,32 @@ export function PreflightView() {
                         {(Object.keys(STATUS_FILTER_LABEL) as Exclude<StatusFilter, ''>[]).map(value => <option key={value} value={value}>{STATUS_FILTER_LABEL[value]}</option>)}
                     </select>
                 </label>
+                <TableDateRange basis="입력" from={from} to={to} onChange={(start, end) => { setFrom(start); setTo(end); }} />
                 <label className="ac-field">유저 구분
                     <select value={mapping} onChange={event => setMapping(event.target.value as MappingFilter)}>
                         <option value="">전체</option>
                         {Object.entries(MAPPING_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
                 </label>
-                <label className="ac-field">시작일<input type="date" value={from} onChange={event => setFrom(event.target.value)} /></label>
-                <label className="ac-field">종료일<input type="date" value={to} onChange={event => setTo(event.target.value)} /></label>
                 <span className="ac-meta">연결 기록이 없는 입력은 사전 점검 요청 여부를 확인할 수 없습니다.</span>
             </>}
         />}
         error={error}
-        onRetry={() => void load(null)}
+        onRetry={invalidRange ? undefined : () => void load(null)}
         loading={loading}
         loadedLabel={`${rows.length}건 불러옴`}
-        hasNext={nextCursor !== null}
+        hasNext={!error && nextCursor !== null}
         onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
     >
         <table className="ac-table">
             <caption className="ac-sr">Preflight 입력 기록</caption>
-            <thead><tr><th scope="col">입력 일시</th><th scope="col">유저</th><th scope="col">유입 경로</th><th scope="col">분석 대상 · 제외 계정</th><th scope="col">Preflight 상태</th><th scope="col">결과 · 실패 사유</th></tr></thead>
+            <thead><tr><th scope="col">입력 일시</th><th scope="col">유저</th><th scope="col">유입 경로</th><th scope="col">분석 대상 · 제외 계정</th><th scope="col">Preflight 상태</th><th scope="col">결과 · 사유</th></tr></thead>
             <tbody>
                 {rows.length === 0 && !loading ? <EmptyRow colSpan={6}>{error ? 'Preflight 목록을 확인할 수 없습니다.' : '조건에 맞는 입력이 없습니다.'}</EmptyRow> : null}
                 {rows.map(row => {
                     const state = preflightStatusOf(row);
-                    return <tr key={`${row.inputAt}:${row.targetInstagramId}`} className={state.tone === 'block' ? 'is-block' : undefined}>
+                    const rowClass = state.tone === 'block' || state.tone === 'restricted' ? `is-${state.tone}` : undefined;
+                    return <tr key={`${row.inputAt}:${row.targetInstagramId}`} className={rowClass}>
                         <td className="ac-muted">{formatDateTime(row.inputAt)}</td>
                         <td><b className="ac-strong">{row.userName ?? (row.mappingStatus === 'authenticated_user' ? '이름 미상' : row.mappingStatus === 'anonymous_device' ? '비로그인' : row.mappingStatus === 'unlinked_after_deletion' ? '탈퇴한 사용자' : '미연결')}</b><span className="ac-sub">{MAPPING_LABEL[row.mappingStatus]}</span></td>
                         <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>

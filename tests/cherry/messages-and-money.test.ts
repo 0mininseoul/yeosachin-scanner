@@ -23,6 +23,21 @@ describe('cherry notices', () => {
         expect(message.text).toContain('https://yeosachin.com/cherry/reports/r1');
     });
 
+    it('sends the mutual report as one page with its date and public and private counts', () => {
+        const report = buildCherryMessage('baseline_ready', 'maru.onair_', { mutuals: 318 }, {
+            reportId: null, accounts: [], subscriptionId: 's1', counts: { public: 251, private: 67 }, checkedAt: '2026-11-30T00:12:00Z',
+        });
+        expect(report.text).toContain('@maru.onair_님의 맞팔 계정 리포트 (2026.11.30)');
+        expect(report.text).toContain('현재 맞팔 318명을 저장했어요.');
+        expect(report.text).toContain('공개 251명 · 비공개 67명');
+        expect(report.text).toContain('내일부터 매일 새 맞팔을 확인해요.');
+        expect(report.text).toContain('https://yeosachin.com/cherry/reports/s1');
+        expect(report.variables).toMatchObject({ date: '2026.11.30', count: '318', public: '251', private: '67' });
+        const welcome = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [] });
+        expect(welcome.text).toContain('체리 구독이 시작됐어요. 새 맞팔이 생기면 이 번호로 알려드려요.');
+        expect(welcome.text).toContain('https://yeosachin.com/cherry/home');
+    });
+
     it('uses the next channel only after a clear refusal', async () => {
         const refused = vi.fn().mockRejectedValueOnce(new SolapiRejectedError('3059')).mockResolvedValueOnce({ groupId: 'G2' });
         expect(await deliverCherryMessage(input, deps({ sendSolapi: refused }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G2' });

@@ -1499,7 +1499,7 @@ case "$command_line" in
       exit 1
     elif [[ "$command_line" == *"format=csv"* ]]; then
       if [[ "$command_line" == *" analysis-preflight "* ]]; then
-        printf '2.0,2,8,1800s,40s,300s,4\n'
+        printf '2.0,2,8,1800s,8s,300s,4\n'
       else
         printf '8.0,8,8,3600s,40s,300s,4\n'
       fi
@@ -1576,7 +1576,10 @@ case "$command_line" in
         fi
       fi
     elif [[ "$job" == "analysis-v2-preflight-retention" ]]; then
-      schedule='*/5 * * * *'
+      schedule='0-59/5,1-59/5,3-59/5,4-59/5 * * * *'
+      if [[ "${FAKE_GCLOUD_RETENTION_LEGACY_SCHEDULE:-false}" == "true" ]]; then
+        schedule='*/5 * * * *'
+      fi
       uri='https://analysis-worker-test.asia-northeast3.run.app/api/analysis/preflight/retention'
       deadline='60s'
       scheduler_state=''
@@ -5084,6 +5087,23 @@ assert_contains "$temp_dir/scheduler-drift-apply.out" \
   "safety pause applied before reporting scheduler configuration drift"
 [[ "$(<"$temp_dir/recovery-scheduler-state")" == "PAUSED" ]] \
   || fail "recovery Scheduler drift failure did not first stop the disabled job"
+
+printf 'ENABLED\n' >"$temp_dir/retention-scheduler-legacy-state"
+: >"$temp_dir/retention-scheduler-legacy-mutations.out"
+if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=ready' \
+  'FAKE_GCLOUD_RETENTION_LEGACY_SCHEDULE=true' \
+  "FAKE_GCLOUD_RETENTION_STATE_FILE=$temp_dir/retention-scheduler-legacy-state" \
+  "FAKE_GCLOUD_SCHEDULER_MUTATION_LOG=$temp_dir/retention-scheduler-legacy-mutations.out" \
+  bash "$script_dir/configure-analysis-v2-maintenance.sh" \
+  >"$temp_dir/retention-scheduler-legacy-check.out" 2>&1; then
+  fail "legacy retention schedule changed without explicit approval"
+fi
+assert_contains "$temp_dir/retention-scheduler-legacy-check.out" \
+  "use --reconcile-jobs to update the legacy schedule"
+assert_not_contains "$temp_dir/retention-scheduler-legacy-mutations.out" \
+  "scheduler jobs pause analysis-v2-preflight-retention"
+[[ "$(<"$temp_dir/retention-scheduler-legacy-state")" == "ENABLED" ]] \
+  || fail "a legacy schedule alone must not disable retention"
 
 printf 'ENABLED\n' >"$temp_dir/retention-scheduler-state"
 : >"$temp_dir/retention-scheduler-mutations.out"

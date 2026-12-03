@@ -60,7 +60,6 @@ describe('Amplitude replay privacy contract', () => {
         const history = source('app/mypage/analysis-list.tsx');
         const progress = source('app/progress/[requestId]/page.tsx');
         const result = source('app/result/[requestId]/page.tsx');
-        const shared = source('app/share/[token]/page.tsx');
         const betaTest = source('app/betatest/betatest-client.tsx');
         const feedback = source('components/result-feedback.tsx');
         const profilePreview = source('components/profile-preview-dialog.tsx');
@@ -75,7 +74,6 @@ describe('Amplitude replay privacy contract', () => {
         expect(history).toContain('data-amp-block');
         expect(progress).not.toMatch(/<main[^>]*data-amp-mask/);
         expect(result).not.toMatch(/<main[^>]*data-amp-mask/);
-        expect(shared).not.toMatch(/<main[^>]*data-amp-mask/);
         expect(betaTest).toMatch(/id="beta-target-instagram"[\s\S]*?data-amp-mask/);
         expect(betaTest).toMatch(/id="beta-excluded-instagram"[\s\S]*?data-amp-mask/);
         expect(feedback).toMatch(/<textarea[\s\S]*?data-amp-mask/);
@@ -93,7 +91,6 @@ describe('Amplitude replay privacy contract', () => {
         expect(progress).toMatch(/data-amp-mask[\s\S]{0,400}\{data\.errorMessage/);
         expect(result).toMatch(/data-amp-mask[\s\S]{0,400}\{error \|\|/);
         expect(earlybird).toMatch(/data-amp-mask[\s\S]{0,400}\{checkoutRecoveryError\}/);
-        expect(shared).toMatch(/data-amp-mask[\s\S]{0,400}\{error\}/);
         expect(feedback).toMatch(/data-amp-mask[\s\S]{0,400}\{error \?\?/);
     });
 

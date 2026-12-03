@@ -1,7 +1,7 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { openTossBilling } from './toss-billing';
 
 async function post(url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
@@ -64,4 +64,18 @@ export function CherryRenewButton({ label, amountKrw, quiet = false }: { label: 
         <button type="button" className={quiet ? 'ch-text-button' : 'ch-button'} disabled={busy} onClick={run}>{busy ? '결제창을 여는 중' : label}</button>
         {error ? <p className="ch-error" role="alert" style={{ marginTop: 10 }}>{error}</p> : null}
     </div>;
+}
+
+/** While the payment webhook is on its way: look again every few seconds, for up to ten minutes. */
+export function CherryPaymentWatch() {
+    const router = useRouter();
+    useEffect(() => {
+        const started = Date.now();
+        const timer = setInterval(() => {
+            if (Date.now() - started > 10 * 60_000) return clearInterval(timer);
+            router.refresh();
+        }, 5000);
+        return () => clearInterval(timer);
+    }, [router]);
+    return <div className="ch-spinner" role="status" aria-label="결제 확인 중" />;
 }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
@@ -8,9 +8,13 @@ const mocks = vi.hoisted(() => ({
     readStatus: vi.fn(),
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
+    recordViewedScreen: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
+vi.mock('@/lib/supabase/admin', () => ({
+    supabaseAdmin: { rpc: mocks.recordViewedScreen },
+}));
 vi.mock('@/lib/services/analysis/preflight', () => ({
     preflightStore: { findForOwner: mocks.findForOwner },
 }));
@@ -26,10 +30,12 @@ vi.mock('@/lib/services/dev-ui/live-analysis', () => ({
 }));
 vi.mock('@/lib/services/dev-ui/routes', () => ({ shouldHandleDevUiRequest: mocks.shouldHandleDevUiRequest }));
 
-import { POST, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
+import { BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
+import { POST, PUT, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const userId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const viewId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const submittedAt = '2026-08-13T00:00:00.000Z';
 const deadlineAt = '2026-08-13T00:01:30.000Z';
 
@@ -46,6 +52,19 @@ function devLiveRequest(origin = 'https://dev.yeosachin.com') {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin },
         body: JSON.stringify({ preflightId }),
+    });
+}
+
+function viewedScreenRequest({
+    origin = 'https://example.com',
+    screen = 'fallback_plans',
+    claimToken,
+    showProfileImage = false,
+}: { origin?: string; screen?: string; claimToken?: string; showProfileImage?: boolean } = {}) {
+    return new Request('https://example.com/api/analysis/precheckout-blite', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
+        body: JSON.stringify({ preflightId, screen, showProfileImage, viewId }),
     });
 }
 
@@ -80,11 +99,60 @@ function dto() {
 describe('POST /api/analysis/precheckout-blite', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse(submittedAt));
         process.env.PRECHECKOUT_BLITE_ENABLED = 'true';
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
         mocks.findForOwner.mockResolvedValue(ready());
         mocks.shouldHandleDevUiRequest.mockReturnValue(false);
+        mocks.recordViewedScreen.mockResolvedValue({ error: null });
+    });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    it('records only the first viewed fallback for an authorized preflight', async () => {
+        expect((await PUT(viewedScreenRequest())).status).toBe(204);
+        expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
+        expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
+            'record_admin_preflight_blite_view_v1',
+            { p_preflight_id: preflightId, p_view_id: viewId, p_screen: 'fallback_plans', p_image_visible: false },
+        );
+        expect(mocks.readStatus).not.toHaveBeenCalled();
+    });
+
+    it('reports a loaded profile photo only when an authorized image was available', async () => {
+        const imageViewed = { screen: 'result', showProfileImage: true };
+        const expectedView = {
+            p_preflight_id: preflightId,
+            p_view_id: viewId,
+            p_screen: 'result',
+        };
+
+        expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
+        expect(mocks.recordViewedScreen).toHaveBeenLastCalledWith(
+            'record_admin_preflight_blite_view_v1', { ...expectedView, p_image_visible: false },
+        );
+
+        mocks.findForOwner.mockResolvedValue({ ...ready(), readySnapshot: { target: { profileImageUrl: 'https://example.com/photo.jpg' } } });
+        expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
+        expect(mocks.recordViewedScreen).toHaveBeenLastCalledWith(
+            'record_admin_preflight_blite_view_v1', { ...expectedView, p_image_visible: true },
+        );
+    });
+
+    it('uses the anonymous claim and discards a cross-origin or unauthorized record', async () => {
+        await PUT(viewedScreenRequest({ origin: 'https://elsewhere.example' }));
+        expect(mocks.createClient).not.toHaveBeenCalled();
+        mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
+        mocks.readAnonymous.mockResolvedValueOnce(null).mockResolvedValueOnce(ready());
+        await PUT(viewedScreenRequest({ claimToken: 'claim' }));
+        expect(mocks.recordViewedScreen).not.toHaveBeenCalled();
+        await PUT(viewedScreenRequest({ claimToken: 'claim', screen: 'profile' }));
+        expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
+        expect(mocks.recordViewedScreen).toHaveBeenCalledWith(
+            'record_admin_preflight_blite_view_v1',
+            { p_preflight_id: preflightId, p_view_id: viewId, p_screen: 'profile', p_image_visible: false },
+        );
     });
 
     it('reads the existing Dev preview only through the owner-bound live read guard', async () => {
@@ -136,6 +204,25 @@ describe('POST /api/analysis/precheckout-blite', () => {
             retryAfterMs: 1_000,
         });
         expect(mocks.readStatus).toHaveBeenCalledWith({ preflightId });
+    });
+
+    it('allows plans after the preview deadline while the ready parent still has a pending cache', async () => {
+        vi.mocked(Date.now).mockReturnValue(Date.parse(deadlineAt));
+        mocks.findForOwner.mockResolvedValue(ready());
+        mocks.readStatus.mockResolvedValue({ state: 'pending', submittedAt, deadlineAt });
+        const response = await POST(request());
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ state: 'unavailable' });
+    });
+
+    it('keeps polling when a pending read began before the deadline', async () => {
+        mocks.readStatus.mockImplementationOnce(async () => {
+            vi.mocked(Date.now).mockReturnValue(Date.parse(deadlineAt));
+            return { state: 'pending', submittedAt, deadlineAt };
+        });
+        const response = await POST(request());
+        expect(response.status).toBe(202);
+        expect((await response.json()).state).toBe('pending');
     });
 
     it('returns complete and terminal failed cache states without any generation work', async () => {
@@ -206,6 +293,40 @@ describe('POST /api/analysis/precheckout-blite', () => {
 
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ state: 'unavailable' });
+    });
+
+    it('returns verified public profile counts when the complete B-lite is unavailable', async () => {
+        mocks.findForOwner.mockResolvedValue({
+            ...ready(),
+            readySnapshot: {
+                accessMode: 'production',
+                target: { isPrivate: false, followersCount: 250, followingCount: 30, bio: 'not in response' },
+            },
+        });
+        const failure = { state: 'failed', submittedAt, deadlineAt };
+        mocks.readStatus.mockResolvedValueOnce(null)
+            .mockResolvedValueOnce(failure)
+            .mockResolvedValueOnce(failure)
+            .mockResolvedValueOnce({ state: 'pending', submittedAt, deadlineAt });
+
+        const supportsProfileResult = { [BLITE_PROFILE_RESULT_HEADER]: '1' };
+        const outsideCohort = await POST(request(supportsProfileResult));
+        expect(outsideCohort.status).toBe(200);
+        expect(await outsideCohort.json()).toEqual({ state: 'unavailable' });
+
+        const legacyClient = await POST(request());
+        expect(legacyClient.status).toBe(200);
+        expect((await legacyClient.json()).state).toBe('failed');
+
+        const failed = await POST(request(supportsProfileResult));
+        expect(failed.status).toBe(200);
+        expect(await failed.json()).toEqual({
+            state: 'profile_result',
+            profile: { followersCount: 250, followingCount: 30 },
+        });
+        const pending = await POST(request());
+        expect(pending.status).toBe(202);
+        expect((await pending.json()).state).toBe('pending');
     });
 
     it('returns explicit terminal and expired parent states without reading B-lite', async () => {

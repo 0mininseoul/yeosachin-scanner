@@ -1,5 +1,8 @@
 import type { OverviewProduct } from '../analytics-product-visits';
 import { z } from 'zod';
+import { adminAnalysisWaitSchema, type AdminAnalysisWait } from '@/lib/contracts/admin-analysis-wait';
+import { paidAnalysisQueueEstimateSchema, type PaidAnalysisQueueEstimate } from '@/lib/contracts/paid-analysis-queue';
+import { isEarlybirdAutomaticCheckoutEnabled } from '@/lib/services/earlybird/automatic-checkout';
 import {
     EMPTY_VISITOR_METRICS,
     loadAmplitudeVisitorMetrics,
@@ -31,10 +34,14 @@ const bucketSchema = z.object({
     payers: nonNegativeInt,
     basicPayers: nonNegativeInt,
     standardPayers: nonNegativeInt,
+    standardOnlyPayers: nonNegativeInt.optional(),
+    plusPayers: nonNegativeInt.optional(),
     /** Reconciled Apify usage + metered AI estimates (all calls, paid or not). */
     knownCostUsd: usd,
     /** knownCostUsd plus max charge / pre-call estimate of unsettled calls. */
     conservativeCostUsd: usd,
+    apifyConservativeCostUsd: usd.optional(),
+    apifyKnownCostUsd: usd.optional(),
     preflightCostUsd: usd,
     analysisCostUsd: usd,
     aiCostUsd: usd,
@@ -50,43 +57,78 @@ export const overviewRpcSchema = z.object({
 
 export type OverviewRpcPayload = z.infer<typeof overviewRpcSchema>;
 
-export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & { visitors: number | null };
+const bucketedTrendSchema = z.object({
+    daily: z.record(day, z.number().int().nonnegative()),
+    weekly: z.record(day, z.number().int().nonnegative()),
+});
+
+type PreflightTrend = z.infer<typeof bucketedTrendSchema>;
+
+const revenueTrendSchema = bucketedTrendSchema.extend({
+    since: day,
+    totalKrw: nonNegativeInt,
+});
+
+type RevenueTrend = z.infer<typeof revenueTrendSchema>;
+
+export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & {
+    visitors: number | null;
+    preflightRequests: number | null;
+    revenueKrw: number | null;
+};
 
 export type ConsoleOverview = Readonly<{
     generatedAt: string;
     conversionSince: string;
     activeUsersNow: number | null;
+    analysisWait: AdminAnalysisWait | null;
+    customerQueue: PaidAnalysisQueueEstimate | null;
     signups: OverviewRpcPayload['signups'];
     conversion: Readonly<{ payers: number; visitors: number | null; ratePercent: number | null }>;
+    revenue: Pick<RevenueTrend, 'since' | 'totalKrw'> | null;
     today: ConsoleOverviewBucket;
     daily: readonly ConsoleOverviewBucket[];
     weekly: readonly ConsoleOverviewBucket[];
     visitorSource: 'amplitude' | 'unavailable';
 }>;
 
-function attachVisitors(
+function attachTrendMetrics(
     buckets: OverviewRpcPayload['daily'],
     visitors: AmplitudeVisitorMetrics['daily'],
+    preflight: PreflightTrend['daily'] | undefined,
+    revenue: RevenueTrend['daily'] | undefined,
 ): ConsoleOverviewBucket[] {
     const byDay = new Map(visitors?.map(point => [point.start, point.visitors]));
-    return buckets.map(bucket => ({ ...bucket, visitors: byDay.get(bucket.start) ?? null }));
+    return buckets.map(bucket => ({
+        ...bucket,
+        visitors: byDay.get(bucket.start) ?? null,
+        preflightRequests: preflight ? (preflight[bucket.start] ?? 0) : null,
+        revenueKrw: revenue?.[bucket.start] ?? null,
+    }));
 }
 
 /** Pure assembly so the arithmetic is testable without network or DB. */
 export function assembleConsoleOverview(input: {
     rpc: OverviewRpcPayload;
     visitors: AmplitudeVisitorMetrics;
+    preflight?: PreflightTrend;
+    revenue?: RevenueTrend;
+    analysisWait?: AdminAnalysisWait | null;
+    customerQueue?: PaidAnalysisQueueEstimate | null;
     now: Date;
     conversionSince: Date;
 }): ConsoleOverview {
-    const daily = attachVisitors(input.rpc.daily, input.visitors.daily);
-    const weekly = attachVisitors(input.rpc.weekly, input.visitors.weekly);
+    const daily = attachTrendMetrics(input.rpc.daily, input.visitors.daily, input.preflight?.daily, input.revenue?.daily);
+    const weekly = attachTrendMetrics(input.rpc.weekly, input.visitors.weekly, input.preflight?.weekly, input.revenue?.weekly);
     const visitors = input.visitors.visitorsSinceConversion;
     const payers = input.rpc.payersSinceConversion;
     return {
         generatedAt: input.now.toISOString(),
         conversionSince: input.conversionSince.toISOString(),
+        revenue: input.revenue ? { since: input.revenue.since, totalKrw: input.revenue.totalKrw } : null,
         activeUsersNow: input.visitors.activeNow,
+        analysisWait: input.analysisWait ?? null,
+        customerQueue: input.customerQueue ?? null,
         signups: input.rpc.signups,
         conversion: {
             payers,
@@ -100,6 +142,35 @@ export function assembleConsoleOverview(input: {
     };
 }
 
+async function loadPreflightTrend(client: RpcClient, now: string): Promise<PreflightTrend | undefined> {
+    const { data, error } = await client.rpc('load_admin_preflight_trend', { p_now: now });
+    if (error) return undefined;
+    const parsed = bucketedTrendSchema.safeParse(data);
+    return parsed.success ? parsed.data : undefined;
+}
+
+async function loadRevenueTrend(client: RpcClient, now: string): Promise<RevenueTrend | undefined> {
+    const { data, error } = await client.rpc('load_admin_analyzer_revenue_trend', { p_now: now });
+    if (error) return undefined;
+    const parsed = revenueTrendSchema.safeParse(data);
+    return parsed.success ? parsed.data : undefined;
+}
+
+async function loadAnalysisWait(client: RpcClient, now: string): Promise<AdminAnalysisWait | null> {
+    const { data, error } = await client.rpc('load_admin_analysis_wait', { p_now: now });
+    if (error) return null;
+    const parsed = adminAnalysisWaitSchema.safeParse(data);
+    return parsed.success ? parsed.data : null;
+}
+
+async function loadCustomerQueue(client: RpcClient, now: string, env?: Record<string, string | undefined>): Promise<PaidAnalysisQueueEstimate | null> {
+    if (!isEarlybirdAutomaticCheckoutEnabled(now, { env })) return { waiting: false };
+    const { data, error } = await client.rpc('load_admin_paid_analysis_queue_v1', {});
+    if (error) return null;
+    const parsed = paidAnalysisQueueEstimateSchema.safeParse(data);
+    return parsed.success ? parsed.data : null;
+}
+
 export async function loadConsoleOverview(input: {
     client: RpcClient;
     product?: OverviewProduct;
@@ -108,15 +179,21 @@ export async function loadConsoleOverview(input: {
 }): Promise<ConsoleOverview> {
     const now = input.now ?? new Date();
     const since = conversionSince(input.env);
-    const [rpcResult, visitors] = await Promise.all([
-        input.client.rpc(input.product === 'cherry' ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
-            p_now: now.toISOString(),
+    const nowIso = now.toISOString();
+    const cherry = input.product === 'cherry';
+    const [rpcResult, visitors, preflight, analysisWait, customerQueue, revenue] = await Promise.all([
+        input.client.rpc(cherry ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
+            p_now: nowIso,
             p_conversion_since: since.toISOString(),
         }),
         loadAmplitudeVisitorMetrics({ product: input.product, now, conversionSince: since, env: input.env })
             .catch(() => EMPTY_VISITOR_METRICS),
+        cherry ? undefined : loadPreflightTrend(input.client, nowIso).catch(() => undefined),
+        cherry ? null : loadAnalysisWait(input.client, nowIso).catch(() => null),
+        cherry ? null : loadCustomerQueue(input.client, nowIso, input.env).catch(() => null),
+        cherry ? undefined : loadRevenueTrend(input.client, nowIso).catch(() => undefined),
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
-    return assembleConsoleOverview({ rpc, visitors, now, conversionSince: since });
+    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, customerQueue, revenue, now, conversionSince: since });
 }

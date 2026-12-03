@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AnalysisResultPageV1 } from '@/lib/contracts/analysis-v2';
+import { storedRiskNarrativeLinesV1Schema, type AnalysisResultPageV1 } from '@/lib/contracts/analysis-v2';
 import { conversationalOverview, ownerCardComments, ownerRiskLines } from '@/lib/services/analysis/owner-report-copy';
 import { demoResultPage } from '@/lib/services/demo-analysis/demo-analysis';
 
@@ -33,8 +33,21 @@ describe('owner report copy', () => {
 
     it('preserves a verified tag and feed observation when hiding boilerplate', () => {
         const lines = ownerRiskLines(account, summary);
-        expect(lines.length).toBeGreaterThanOrEqual(3);
+        expect(lines.join(' ')).not.toMatch(/맞팔|팔로우/u);
         expect(lines).toEqual(expect.arrayContaining(['피드에서 여행 사진이 눈에 띄어요.', '민지님이 준호님을 태그한 흔적은 보여요.']));
+    });
+
+    it('renders candidate-specific profile copy and hides old mutual-follow boilerplate', () => {
+        const lines = ['민지님의 게시물 캡션에는 필름카메라가 나와요.',
+            '왜 하필 간판을 필름에 남겼을까요?', '이 피드가 오래된 간판으로 이어지는 이유가 뭘까요?'];
+        const updated = { ...account, highRiskNarrative: [lines[0], lines[1] + ' ' + lines[2]] as [string, string] };
+        expect(storedRiskNarrativeLinesV1Schema.safeParse(updated.highRiskNarrative).success).toBe(true);
+        expect(ownerRiskLines(updated, summary)).toEqual(lines);
+        const previous = { ...account, highRiskNarrative: [
+            '민지님과 준호님은 서로 팔로우하고 있어요.',
+            '두 계정의 접점은 맞팔 목록에서 볼 수 있어요. 이 연결은 양쪽 계정의 팔로우 목록에 나란히 남아 있어요.',
+        ] as [string, string] };
+        expect(ownerRiskLines(previous, summary).join(' ')).not.toMatch(/팔로우|맞팔/u);
     });
 
     it('keeps a distinct feed observation joined to an old caveat', () => {

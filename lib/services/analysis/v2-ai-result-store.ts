@@ -32,9 +32,14 @@ import {
     type AnalysisV2GeminiLeaseStore,
 } from '@/lib/services/analysis/v2-gemini-lease-store';
 import {
+    allowsAnalysisV2RejectedRequestFallback,
     AnalysisV2AiResultRateLimitExhaustedError,
     AnalysisV2AiTerminalUnavailableError,
 } from './v2-ai-fallback-policy';
+import {
+    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+    GeminiGenerationRequestRejectedError,
+} from '@/lib/services/ai/gemini-generation-policy';
 import { z } from 'zod';
 import type { AnalysisV2AiPreparedResult } from './v2-ai-result-identity';
 
@@ -62,6 +67,7 @@ export const ANALYSIS_V2_AI_RESULT_DATABASE_NAMES = Object.freeze({
     loadRequestRpc: 'load_analysis_v2_ai_result_checkpoint',
     loadPreparationRpc: 'load_analysis_v2_ai_preparation',
     couponNarrativeRetryRpc: 'can_retry_settled_coupon_narrative',
+    paidNarrativeRetryRpc: 'can_retry_rejected_paid_narrative',
     purgeRequestRpc: 'purge_analysis_v2_ai_result_checkpoints',
     maintainGlobalCacheRpc: 'maintain_analysis_v2_ai_global_result_cache',
 });
@@ -373,6 +379,7 @@ export interface AnalysisV2AiResultStore {
         resultSchema: z.ZodType<T>
     ): Promise<AnalysisV2AiPreparation<T>>;
     canRetrySettledCouponNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
+    canRetryRejectedPaidNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
     purgeRequestResults(requestId: string): Promise<number>;
     maintainGlobalCache(deleteLimit?: number): Promise<{
         acquired: boolean;
@@ -427,6 +434,7 @@ export interface CreateAnalysisV2AiAuditAdapterOptions<T> {
     schedulerRecoveryOnly?: boolean;
     /** A bounded scheduler recovery expired; force the stage's deterministic safe fallback. */
     schedulerTerminalUnavailable?: boolean;
+    paidVertexIncidentRecovery?: true;
     /**
      * Persist the immutable attempt/audit rows but never read or write a
      * result checkpoint. Strict first-pass routing uses this because its
@@ -453,6 +461,13 @@ export class AnalysisV2AiResultReplayBlockedError extends Error {
     constructor() {
         super('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
         this.name = 'AnalysisV2AiResultReplayBlockedError';
+    }
+}
+
+export class AnalysisV2AiDurableNarrativeRejectionError extends Error {
+    constructor() {
+        super(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`);
+        this.name = 'AnalysisV2AiDurableNarrativeRejectionError';
     }
 }
 
@@ -1078,6 +1093,19 @@ export function createAnalysisV2AiResultStore(
             return data === true;
         },
 
+        async canRetryRejectedPaidNarrative(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.paidNarrativeRetryRpc,
+                {
+                    p_request_id: input.requestId.toLowerCase(),
+                    p_operation_key: input.resultIdentity.operationKey,
+                }
+            );
+            if (error?.code === 'PGRST202') return false;
+            if (error) throwRpcError(error, 'paid narrative retry authorization');
+            return data === true;
+        },
+
         async purgeRequestResults(requestId) {
             const parsedRequestId = z.string().regex(UUID_PATTERN).safeParse(requestId);
             if (!parsedRequestId.success) {
@@ -1370,10 +1398,30 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     throw new AnalysisV2AiResultRecoveredCutoffError();
                 }
                 if (last?.status === 'response_rejected') {
+                    if (attempts.length === 1
+                        && !options.schedulerRecoveryOnly
+                        && aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                        && resultIdentity.stage === 'highRiskNarrative'
+                        && request.data.jobKey === 'track:narratives:batch:0'
+                        && await resultStore!.canRetryRejectedPaidNarrative?.(lookup) === true) {
+                        expectedAttempt = 2;
+                        return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
+                    }
                     terminal = true;
+                    if (resultIdentity.stage === 'highRiskNarrative') {
+                        throw new AnalysisV2AiDurableNarrativeRejectionError();
+                    }
                     throw new Error(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
+                }
+                if (last?.status === 'rejected' && last.terminalizedAt !== null
+                    && last.usageMetadataStatus === 'missing'
+                    && last.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON
+                    && (allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)
+                        || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis'))) {
+                    terminal = true;
+                    throw new GeminiGenerationRequestRejectedError(403);
                 }
                 if (
                     attempts.length === 4

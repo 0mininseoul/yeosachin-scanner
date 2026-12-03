@@ -64,62 +64,29 @@ describe('kakao SDK readiness', () => {
         expect(kakaoSdkIfReady(), 'ready after init').not.toBeNull();
     });
 
-    it('sends through Share once ready', async () => {
+    it('sends a titleless text message through Share once ready', async () => {
         const { sdk, sendDefault } = fakeKakaoSdk();
         (globalThis as { window: { Kakao?: unknown } }).window.Kakao = sdk;
 
         const { readyKakao, shareToKakaoNow } = await import('../../lib/services/kakao-share');
         await readyKakao();
+        const url = 'https://yeosachin.com/?utm_source=shared';
 
-        const onError = vi.fn();
-        const sent = shareToKakaoNow(
-            { url: 'https://yeosachin.com/share/abc', title: '판독 결과', imageUrl: 'https://yeosachin.com/i.png' },
-            onError,
-        );
-
-        expect(sent).toBe(true);
-        expect(onError).not.toHaveBeenCalled();
-        expect(sendDefault).toHaveBeenCalledOnce();
-        const template = sendDefault.mock.calls[0][0];
-        expect(template.objectType).toBe('feed');
-        expect(template.content.imageUrl).toBe('https://yeosachin.com/i.png');
-        // The link the reader taps must be the result, never the bare origin.
-        expect(template.content.link.mobileWebUrl).toBe('https://yeosachin.com/share/abc');
-        // Omitted rather than sent empty when the caller has nothing factual.
-        expect(template.content).not.toHaveProperty('description');
-    });
-
-    it('carries the description when the caller supplies one', async () => {
-        const { sdk, sendDefault } = fakeKakaoSdk();
-        (globalThis as { window: { Kakao?: unknown } }).window.Kakao = sdk;
-
-        const { readyKakao, shareToKakaoNow } = await import('../../lib/services/kakao-share');
-        await readyKakao();
-        shareToKakaoNow({
-            url: 'https://yeosachin.com/share/abc',
-            title: '박영민님의 위장 여사친 판독 결과',
-            description: '맞팔 385명 중 모든 공개 계정들을 판독했습니다.',
-            imageUrl: 'https://yeosachin.com/i.png',
+        expect(shareToKakaoNow('서비스를 확인해보세요.', url)).toBe(true);
+        expect(sendDefault).toHaveBeenCalledExactlyOnceWith({
+            objectType: 'text',
+            text: '서비스를 확인해보세요.',
+            link: { mobileWebUrl: url, webUrl: url },
+            buttonTitle: '서비스 보기',
         });
-
-        const { content } = sendDefault.mock.calls[0][0];
-        expect(content.title).toBe('박영민님의 위장 여사친 판독 결과');
-        expect(content.description).toBe('맞팔 385명 중 모든 공개 계정들을 판독했습니다.');
     });
 
-    it('reports SDK_NOT_READY rather than sending when init never ran', async () => {
+    it('does not send if the SDK was never initialized', async () => {
         const { sdk, sendDefault } = fakeKakaoSdk();
         (globalThis as { window: { Kakao?: unknown } }).window.Kakao = sdk;
 
         const { shareToKakaoNow } = await import('../../lib/services/kakao-share');
-        const onError = vi.fn();
-        const sent = shareToKakaoNow(
-            { url: 'https://yeosachin.com/share/abc', title: '판독 결과', imageUrl: 'https://yeosachin.com/i.png' },
-            onError,
-        );
-
-        expect(sent).toBe(false);
-        expect(onError).toHaveBeenCalledWith('SDK_NOT_READY');
+        expect(shareToKakaoNow('서비스를 확인해보세요.', 'https://yeosachin.com/')).toBe(false);
         expect(sendDefault).not.toHaveBeenCalled();
     });
 

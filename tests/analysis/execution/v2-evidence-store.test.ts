@@ -265,7 +265,7 @@ describe('analysis V2 evidence store', () => {
             username: 'private.friend',
             isPrivate: true,
             isVerified: false,
-            fullName: '  Kim\u0000   Mina  ',
+            fullName: '  Kim\u0000\u0091   Mina\u0085  ',
             profilePicUrl: 'https://cdn.example.com/private.jpg',
         }];
         const following: AnalysisV2RelationshipRowInput[] = [{
@@ -329,6 +329,32 @@ describe('analysis V2 evidence store', () => {
             rows: relationshipRows(1_201),
         })).rejects.toThrow();
         expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('commits a supplemented follower side through the two-receipt RPC', async () => {
+        const rows = relationshipRows(2);
+        const { rpc, client } = rpcClient();
+        rpc.mockResolvedValueOnce({ data: sideResponse('followers', rows), error: null });
+        const store = createAnalysisV2EvidenceStore(client);
+        const primaryOperation = `relationship-followers:${'f'.repeat(64)}`;
+        await expect(store.checkpointRelationshipSide({
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers', declaredCount: 2, rows,
+            source: {
+                status: 'collected', inputHash, provider: 'apify',
+                providerRunId: 'ApifyRun1234',
+                providerOperationKey: validOperationKey('followers'),
+                primaryProviderRun: { runId: 'PrimaryRun1234', operationKey: primaryOperation },
+            },
+        })).resolves.toEqual(sideResponse('followers', rows));
+        expect(rpc).toHaveBeenCalledExactlyOnceWith(
+            ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointSupplementedFollowersRpc,
+            expect.objectContaining({
+                p_provider_run_id: 'ApifyRun1234',
+                p_primary_run_id: 'PrimaryRun1234',
+                p_primary_operation_key: primaryOperation,
+            })
+        );
     });
 
     it('checkpoints an exact side identity and verifies the database echo', async () => {

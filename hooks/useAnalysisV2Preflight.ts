@@ -392,6 +392,7 @@ export function useAnalysisV2Preflight({
     const [starting, setStarting] = useState(false);
     const [, setCredentialRevision] = useState(0);
     const [error, setError] = useState<string | null>(null);
+    const [retryingStatusId, setRetryingStatusId] = useState<string | null>(null);
     const [analyticsEligible, setAnalyticsEligible] = useState(true);
     const [claimToken, setClaimToken] = useState<string | null>(null);
     const [loginFallbackRequired, setLoginFallbackRequired] = useState(false);
@@ -484,6 +485,8 @@ export function useAnalysisV2Preflight({
                 response.status === 410 && responseCode === 'PREFLIGHT_EXPIRED'
             ) || (
                 response.status === 401 && responseCode === 'UNAUTHORIZED'
+            ) || (
+                response.status === 404 && responseCode === 'NOT_FOUND'
             );
             throw new AnalyticsRequestError(
                 messageFromPayload(payload, '사전 점검 상태를 확인할 수 없습니다.'),
@@ -500,6 +503,7 @@ export function useAnalysisV2Preflight({
             );
         }
         if (!scope.isCurrent()) return null;
+        setRetryingStatusId(null);
         trackPreflightOutcome(parsed.data);
         if (redirectConsumedPreflight(parsed.data, {
             storage: availablePendingTargetStorage(),
@@ -524,7 +528,7 @@ export function useAnalysisV2Preflight({
         }
         if (parsed.data.status === 'blocked') {
             setError(blockedPreflightMessage(parsed.data.code));
-        } else {
+        } else if (parsed.data.status !== 'pending') {
             setError(null);
         }
         return parsed.data;
@@ -546,7 +550,8 @@ export function useAnalysisV2Preflight({
         const generation = coordinator.beginLifecycle(preflightId);
         const scope = coordinator.beginRequest(generation, preflightId);
         if (!scope) return false;
-        if (normalizedTarget) setTargetInstagramId(normalizedTarget);
+        setRetryingStatusId(null);
+        setTargetInstagramId(normalizedTarget);
         setPreflight(null);
         setExclusionState('undecided');
         setCreating(true);
@@ -720,6 +725,12 @@ export function useAnalysisV2Preflight({
             return false;
         }
 
+        const target = preflight.status === 'ready' ? preflight.target.username : targetInstagramId;
+        if (excludedInstagramId && excludedInstagramId === target) {
+            setError('대상 계정은 제외할 수 없습니다.');
+            return false;
+        }
+
         const generation = coordinator.currentGeneration;
         const scope = coordinator.beginRequest(generation, preflight.preflightId);
         if (!scope) return false;
@@ -769,7 +780,7 @@ export function useAnalysisV2Preflight({
         } finally {
             scope.finish();
         }
-    }, [coordinator, preflight]);
+    }, [coordinator, preflight, targetInstagramId]);
 
     const refreshPreflight = useCallback(async (): Promise<void> => {
         if (!preflight || preflight.status !== 'ready') return;
@@ -994,9 +1005,12 @@ export function useAnalysisV2Preflight({
         let timer: number | null = null;
         let activeScope: PreflightRequestScope | null = null;
         const generation = coordinator.currentGeneration;
+        const pollingStartedAt = preflightStartedAtRef.current ?? Date.now();
         const schedule = () => {
             if (cancelled || !coordinator.isCurrent(generation, pollingPreflightId)) return;
-            timer = window.setTimeout(() => void poll(), 1_500);
+            // Keep the normal result path responsive while limiting prolonged outage polling.
+            const delayMs = Date.now() - pollingStartedAt < 120_000 ? 1_500 : 10_000;
+            timer = window.setTimeout(() => void poll(), delayMs);
         };
         const poll = async () => {
             if (cancelled) return;
@@ -1012,9 +1026,7 @@ export function useAnalysisV2Preflight({
                     if (terminal) {
                         const storage = availablePendingTargetStorage();
                         if (storage) clearPreflightDisplayTarget(storage, pollingPreflightId);
-                    }
-                    setError(cause instanceof Error ? cause.message : '사전 점검 상태를 확인할 수 없습니다.');
-                    if (terminal) {
+                        setError(cause.message);
                         coordinator.beginLifecycle();
                         idempotencyRef.current = null;
                         preflightStartedAtRef.current = null;
@@ -1023,6 +1035,7 @@ export function useAnalysisV2Preflight({
                         setCreating(false);
                         setStarting(false);
                     } else {
+                        setRetryingStatusId(pollingPreflightId);
                         schedule();
                     }
                 }
@@ -1063,6 +1076,7 @@ export function useAnalysisV2Preflight({
         analyticsEligible,
         loginFallbackRequired,
         error,
+        retryingStatus: preflight?.status === 'pending' && retryingStatusId === preflight.preflightId,
         setError,
         startPreflight,
         resumePreflight,

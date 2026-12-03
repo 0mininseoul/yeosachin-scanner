@@ -73,7 +73,7 @@ export default function AnalysisList({ initialEntries }: Props) {
                                     </span>
                                     <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-[10.5px] font-extrabold tracking-[0.14em] text-amber">
                                         <span aria-hidden="true" className={`h-[5px] w-[5px] rotate-45 bg-amber ${entry.analysisFailed ? '' : 'anim-blink'}`} />
-                                        {entry.analysisFailed ? '판독 미완료' : '결과 대기 중'}
+                                        {entry.analysisFailed ? '분석 진행 중' : '결과 대기 중'}
                                     </span>
                                 </span>
                                 <span className="num mt-1.5 block text-[11.5px] text-fg-dim">
@@ -82,7 +82,7 @@ export default function AnalysisList({ initialEntries }: Props) {
                             </span>
                         </>
                     );
-                    if (entry.analysisFailed) {
+                    if (entry.analysisFailed || entry.automaticDelivery) {
                         const href = `/earlybird?plan=${encodeURIComponent(entry.planId)}&orderId=${encodeURIComponent(entry.orderId)}`;
                         return <Link key={entry.orderId} href={href} data-amp-block className={rowClass}>{row}</Link>;
                     }

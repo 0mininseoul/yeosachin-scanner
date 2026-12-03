@@ -12,7 +12,7 @@ import {
     sealDevStandardArchive,
 } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createHash } from 'node:crypto';
-import type { PaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
+import type { PaidCouponProfileMediaRecovery, PaidVertexIncidentProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
 import {
     MAX_RECENT_POSTS,
     selectAnalysisMedia,
@@ -166,6 +166,8 @@ const SCHEDULER_V1_PROFILE_PIPELINE_CONCURRENCY = 6;
 const MAX_PARTNER_SAFETY_CONCURRENCY = 3;
 const MAX_NARRATIVE_CONCURRENCY = 3;
 const REVERSE_LIKE_LIMIT = 100;
+export const PAID_BASIC_STARTED_RESOLVER_WAIT_MS = 25_000;
+export const PAID_MINIMUM_GENDER_COVERAGE_PERCENT = 20;
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
     schedulerCapability: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>[
@@ -390,7 +392,7 @@ function resolverContinuationReason(error: unknown): ResolverCutoffReason | unde
     if (error.reason === 'ANALYSIS_V2_AI_DEADLINE_TOO_SHORT') return 'resolver_deadline_continuation';
 }
 
-/** Wait under the current claim. A continuation or a Plus batch drains only
+/** Wait under the current claim. A continuation or a started-only batch drains only
  * attempts already in setup or reserved. Do not issue a new retry. */
 async function finishAdmittedResolvers(
     handles: readonly AnalysisV2GenderResolutionHandle[],
@@ -400,7 +402,7 @@ async function finishAdmittedResolvers(
 ): Promise<void> {
     const pending = handles.filter(handle => handle.peek().status === 'pending');
     if (!pending.length) return;
-    // Plus needs time for a fenced cutoff and then the required batch commit.
+    // Reserve time for a fenced cutoff and then the required batch commit.
     const cutoffMargin = startedOnly ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
     const remaining = deadline - performance.now() - ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS - cutoffMargin;
     if (remaining <= 0) {
@@ -741,6 +743,7 @@ export interface AnalysisV2ReverseLikeCollector {
         targetUsername: string;
         candidates: readonly AnalysisV2ReverseLikeCollectionInput[];
         limitPerPost: 100;
+        dispatchGeneration?: number;
         archiveShortlistIds?: readonly string[];
         legacyArchiveInputs?: (ids: readonly string[]) => readonly AnalysisV2ReverseLikeCollectionInput[];
     }): Promise<Readonly<{
@@ -783,6 +786,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     /** Required archive for every normalized image set actually passed to V2 AI. */
     sourceMediaArchive: AnalysisV2SourceMediaArchiveStore;
     paidCouponMediaRecovery?: PaidCouponProfileMediaRecovery;
+    paidVertexIncidentMediaRecovery?: PaidVertexIncidentProfileMediaRecovery;
     profileMediaInputs?: ProfileMediaInputStore;
     devStandardEvalCapture?: (build: DevStandardEvalBuilder) => Promise<void>;
     ai: AnalysisV2AiStageRuntime;
@@ -792,6 +796,8 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     profileAiConcurrency?: number;
     partnerSafetyConcurrency?: number;
     narrativeConcurrency?: number;
+    loadNarrativeMaxOutputTokens?: (requestId: string) => Promise<number | undefined>;
+    isAutomaticPaidOrder?: (requestId: string) => Promise<boolean>;
     analysisLifecycleEventEmitter?: typeof emitAnalysisLifecycleEvent;
     /**
      * Strict test-entitlement only: verify the immutable primary-join quality
@@ -1586,6 +1592,7 @@ function narrativeInput(input: {
             ),
         },
         bio: input.outcome.profile?.bio ?? null,
+        profileOverview: input.outcome.feature?.features.oneLineOverview.slice(0, 180),
         media: [...input.media],
         captions: [...input.outcome.captions],
         carouselCaptionDossier: input.carouselCaptionDossier,
@@ -1968,6 +1975,7 @@ async function runPrimaryRevenueResolverPass(input: {
         const identity = createGenderResolutionResultIdentity(
             { media: media.media },
             policyVersion,
+            aiFence.followupOutputHeadroom,
         );
         // Reserve before the model boundary. The runtime receives a matching
         // cached admission only to retain its own immediate-before-call fence.
@@ -2152,7 +2160,7 @@ async function resolveStrictPrimaryRevenueOutcomes(
 
 function aiJobFence(
     context: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>,
-    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability'> = context,
+    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'> = context,
 ) {
     if (!policy.aiStagePolicyVersion) {
         throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
@@ -2161,6 +2169,8 @@ function aiJobFence(
         ...checkpointClaim(context),
         aiStagePolicyVersion: policy.aiStagePolicyVersion,
         schedulerCapability: policy.schedulerCapability,
+        followupOutputHeadroom: policy.followupOutputHeadroom,
+        paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
         handlerDeadlineAtMs: context.handlerDeadlineAtMs,
     };
 }
@@ -2273,7 +2283,22 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     ? [{ kind: 'female', candidateLocator: analysisV2CandidateId(item.username), sourceUrl: item.profile.profilePicUrl ?? null }]
                     : []));
             }
-            const aiFence = aiJobFence(context);
+            const jobFence = aiJobFence(context);
+            const incidentRecovery = context.paidVertexIncidentRecovery
+                ? await dependencies.paidVertexIncidentMediaRecovery?.load(jobFence) : null;
+            if (context.paidVertexIncidentRecovery && !incidentRecovery) {
+                throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
+            }
+            if (incidentRecovery?.acceptedAccountsByCandidate.size) {
+                const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile)
+                    .map(item => analysisV2CandidateId(item.username)));
+                if ([...incidentRecovery.acceptedAccountsByCandidate.keys()].some(id => !candidateIds.has(id))) {
+                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                }
+            }
+            const aiFence = incidentRecovery
+                ? { ...jobFence, incidentTriageOperations: incidentRecovery.acceptedOperations }
+                : jobFence;
             const profileConcurrency = analysisV2ProfilePipelineConcurrency(
                 aiFence.aiStagePolicyVersion,
                 aiFence.schedulerCapability,
@@ -2303,10 +2328,21 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if (admittedResolver && !Number.isFinite(context.handlerDeadlineAtMs)) {
                 throw new Error('ANALYSIS_V2_AI_HANDLER_DEADLINE_INVALID');
             }
-            const drainStartedPlusResolver = context.state.planId === 'plus'
-                && aiFence.schedulerCapability === 'scheduler-v1' && Number.isFinite(context.handlerDeadlineAtMs);
+            const hasSchedulerDeadline = aiFence.schedulerCapability === 'scheduler-v1'
+                && Number.isFinite(context.handlerDeadlineAtMs);
+            const drainStartedPaidBasicResolver = hasSchedulerDeadline && context.state.planId === 'basic'
+                && !strictRevenueResolverDeferred && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                // A lookup failure only disables this optional wait. The publication
+                // quality gate performs its own required lookup when the result is below the floor.
+                && await dependencies.isAutomaticPaidOrder?.(context.claim.requestId).catch(() => false) === true;
+            const drainStartedOptionalResolver = hasSchedulerDeadline
+                && (context.state.planId === 'plus' || drainStartedPaidBasicResolver);
+            const optionalResolverDrainDeadline = () => drainStartedPaidBasicResolver
+                ? Math.min(context.handlerDeadlineAtMs!, performance.now() + PAID_BASIC_STARTED_RESOLVER_WAIT_MS
+                    + 2 * ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS)
+                : context.handlerDeadlineAtMs!;
             const resolverFence = admittedResolver ? { ...aiFence, admittedStandardResolver: true as const }
-                : drainStartedPlusResolver ? { ...aiFence, drainStartedPlusResolver: true as const } : aiFence;
+                : drainStartedOptionalResolver ? { ...aiFence, drainStartedOptionalResolver: true as const } : aiFence;
             const startedResolverHandles: AnalysisV2GenderResolutionHandle[] = [];
             let requiredFallbackOrFailure = false;
             const graceMs = context.state.planId === 'standard' ? localStandardResolverGraceMs() : 0;
@@ -2322,8 +2358,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             };
             // The first error returned by bounded workers can hide a later sibling fence failure.
             // On observing any other failure, fence all current handles before waiting for siblings.
-            const stopOnOtherError = graceMs === 50_000 || admittedResolver || drainStartedPlusResolver ? (error: unknown) => {
-                const continuation = drainStartedPlusResolver ? 'resolver_required_error'
+            const stopOnOtherError = graceMs === 50_000 || admittedResolver || drainStartedOptionalResolver ? (error: unknown) => {
+                const continuation = drainStartedOptionalResolver ? 'resolver_required_error'
                     : admittedResolver && resolverContinuationReason(error);
                 if (continuation) {
                     if (!deferringAdmitted) {
@@ -2360,8 +2396,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
             }
             const savedBySlot = new Map(saved.inputs.map(row => [`${row.ordinal}:${row.stage}`, row]));
-            const recoveryMedia = context.state.planId === 'plus'
-                ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null;
+            const recoveryMedia = incidentRecovery?.reader ?? (context.state.planId === 'plus'
+                ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null);
             async function normalizeProfileMedia(
                 selected: readonly SelectedAnalysisMedia[],
                 candidateId: string,
@@ -2548,6 +2584,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         profileEvidence, triageSha256,
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
+                    const acceptedAccount = incidentRecovery?.acceptedAccountsByCandidate.get(candidateId);
+                    if (acceptedAccount
+                        && prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion).accountId !== acceptedAccount) {
+                        throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                    }
                     if (!plannedGender) {
                         return analyzePreparedProfile(evidence, triageNormalized, () => dependencies.ai.gender(input, aiFence));
                     }
@@ -2819,7 +2860,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             };
                         }
                         stopOnOtherError?.(error);
-                        if (drainStartedPlusResolver) throw error;
+                        if (drainStartedOptionalResolver) throw error;
                         try {
                             const state = await settleOptionalGenderResolution(
                                 resolverHandle, admittedResolver ? 'resolver_required_error' : undefined,
@@ -3067,8 +3108,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 if (earlyCleanup) await earlyCleanup;
                 if (admittedResolver && !blockedCapacityTrial) {
                     await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!);
-                } else if (drainStartedPlusResolver) {
-                    await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, undefined, true);
+                } else if (drainStartedOptionalResolver) {
+                    await finishAdmittedResolvers(startedResolverHandles, optionalResolverDrainDeadline(), undefined, true);
                 } else if (graceMs && !requiredFallbackOrFailure && !blockedCapacityTrial && startedResolverHandles.length) {
                     await waitForLocalResolverTrial(startedResolverHandles, context.handlerDeadlineAtMs, graceMs);
                 }
@@ -3078,8 +3119,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 try {
                     if (continuation && !blockedCapacityTrial) {
                         await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, continuation);
-                    } else if (drainStartedPlusResolver) {
-                        await finishAdmittedResolvers(startedResolverHandles, context.handlerDeadlineAtMs!, 'resolver_required_error', true);
+                    } else if (drainStartedOptionalResolver) {
+                        await finishAdmittedResolvers(startedResolverHandles, optionalResolverDrainDeadline(), 'resolver_required_error', true);
                     } else if (graceMs === 50_000 && error instanceof AnalysisV2ConfirmedCapacityContinuation
                         && !requiredFallbackOrFailure && !blockedCapacityTrial) {
                         await waitForLocalResolverTrial(startedResolverHandles, context.handlerDeadlineAtMs, graceMs);
@@ -3253,6 +3294,26 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     plannedOutcomes,
                 )
                 : plannedOutcomes;
+            if (dependencies.isAutomaticPaidOrder && !strictRevenue) {
+                const selected = new Set(relationship.detailedPublicUsernames);
+                const determined = outcomes.filter(outcome => (
+                    selected.has(outcome.instagramId) && (
+                        outcome.status === 'verified_female'
+                        || outcome.status === 'verified_non_female'
+                        || outcome.v29FeatureAdmission === 'nonpersonal_or_official'
+                        || outcome.officialScreeningStatus === 'corroborated_official'
+                    )
+                )).length;
+                if (determined * 100 < selected.size * PAID_MINIMUM_GENDER_COVERAGE_PERCENT
+                    && await dependencies.isAutomaticPaidOrder(context.claim.requestId)) {
+                    console.warn(JSON.stringify({
+                        event: 'analysis_v2_paid_gender_coverage_incomplete',
+                        selected: selected.size,
+                        determined,
+                    }));
+                    throw new Error('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+                }
+            }
             const excluded = relationship.excludedUsername;
             const verified = outcomes.filter(outcome => (
                 outcome.status === 'verified_female'
@@ -3476,6 +3537,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 targetUsername: target.username,
                 candidates: collectionInputs,
                 limitPerPost: REVERSE_LIKE_LIMIT,
+                dispatchGeneration: context.claim.generation,
                 ...(archive ? { archiveShortlistIds: shortlistIds } : {}),
                 ...(archive?.mode === 'replay' ? { legacyArchiveInputs: inputsFor } : {}),
             });
@@ -3649,7 +3711,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 const persistence = Promise.all(persistenceTasks).then(() => undefined);
                 const analyzed = await awaitArchivedAi(
                     dependencies.ai.partnerSafety({
-                        feature: outcome.feature,
+                        // Screening uses the terminal classification. Keep the stored feature
+                        // checkpoint intact when a later gender resolution verified this candidate.
+                        feature: outcome.status === 'verified_female'
+                            && outcome.classificationSource === 'gender_resolution'
+                            && outcome.genderResolutionStatus === 'ready_applied'
+                            ? { ...outcome.feature, finalGenderDecision: 'verified_female' }
+                            : outcome.feature,
                         contactSheet,
                         partnerCaptions,
                     }, aiJobFence(context)),
@@ -3888,12 +3956,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
         },
 
         async narrative(context) {
-            const [finalScores, outcomes, targetEvidence, reverse, target] = await Promise.all([
+            const [finalScores, outcomes, targetEvidence, reverse, target, narrativeMaxOutputTokens] = await Promise.all([
                 dependencies.stageStore.loadFinalScores(checkpointClaim(context)),
                 dependencies.stageStore.loadProfileAiOutcomes(checkpointClaim(context)),
                 dependencies.evidence.loadTargetEvidence(checkpointClaim(context)),
                 dependencies.stageStore.loadReverseLikes(checkpointClaim(context)),
                 dependencies.targetProfiles.loadTargetProfile(checkpointClaim(context)),
+                context.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                    ? dependencies.loadNarrativeMaxOutputTokens?.(context.claim.requestId) : undefined,
             ]);
             if (!finalScores || !reverse) {
                 throw new Error('ANALYSIS_V2_NARRATIVE_DEPENDENCY_MISSING');
@@ -3903,7 +3973,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             }
             const outcomeById = new Map(outcomes.map(row => [row.candidateId, row]));
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
-            const fence = aiJobFence(context);
+            const fence = { ...aiJobFence(context), narrativeMaxOutputTokens };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')
                 ? new Map<string, V211CopySubjects>()
                 : undefined;

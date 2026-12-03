@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
     getUser: vi.fn(),
     isResultAuthoritativelyPublished: vi.fn(),
+    resolveResultOwner: vi.fn(),
+    requireActiveAccount: vi.fn(),
     readImageProxyCacheObject: vi.fn(),
     writeImageProxyCacheObject: vi.fn(),
 }));
@@ -30,6 +32,14 @@ vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
 vi.mock('@/lib/services/analysis/result-publication-authority', () => ({
     isAnalysisResultAuthoritativelyPublished: mocks.isResultAuthoritativelyPublished,
 }));
+vi.mock('@/lib/services/analysis/result-operator-access', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/lib/services/analysis/result-operator-access')>(),
+    resolveAnalysisResultOwner: mocks.resolveResultOwner,
+}));
+vi.mock('@/lib/services/identity/account-principal-store', () => ({
+    requireActiveAccountClassification: mocks.requireActiveAccount,
+}));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 vi.mock('@/lib/services/media/image-proxy-cache', async (importOriginal) => {
     const original = await importOriginal<
         typeof import('@/lib/services/media/image-proxy-cache')
@@ -205,6 +215,41 @@ describe('image proxy route authorization', () => {
             '123e4567-e89b-42d3-a456-426614174000'
         );
         expect(mocks.resolveResultImage).not.toHaveBeenCalled();
+    });
+
+    it('serves a published image to the authorized result operator using the stored owner', async () => {
+        const operatorId = '223e4567-e89b-42d3-a456-426614174000';
+        const ownerId = '323e4567-e89b-42d3-a456-426614174000';
+        mocks.getUser.mockResolvedValueOnce({
+            data: { user: { id: operatorId, email: 'ym1113@kakao.com' } },
+            error: null,
+        });
+        mocks.requireActiveAccount.mockResolvedValueOnce(undefined);
+        mocks.resolveResultOwner.mockResolvedValueOnce(ownerId);
+
+        expect((await GET(signedResultRequest())).status).toBe(200);
+        expect(mocks.requireActiveAccount).toHaveBeenCalledWith(operatorId);
+        expect(mocks.resolveResultOwner).toHaveBeenCalledWith('123e4567-e89b-42d3-a456-426614174000');
+        expect(mocks.resolveResultImage).toHaveBeenCalledWith(expect.any(Object), ownerId);
+    });
+
+    it('denies the result operator when their account is inactive', async () => {
+        mocks.getUser.mockResolvedValueOnce({
+            data: { user: { id: '223e4567-e89b-42d3-a456-426614174000', email: 'ym1113@kakao.com' } },
+            error: null,
+        });
+        mocks.requireActiveAccount.mockRejectedValueOnce(new Error('Inactive'));
+
+        expect((await GET(signedResultRequest())).status).toBe(403);
+        expect(mocks.resolveResultOwner).not.toHaveBeenCalled();
+        expect(mocks.resolveResultImage).not.toHaveBeenCalled();
+    });
+
+    it('never looks up the stored owner for a regular viewer', async () => {
+        mocks.resolveResultImage.mockResolvedValueOnce(null);
+
+        expect((await GET(signedResultRequest())).status).toBe(403);
+        expect(mocks.resolveResultOwner).not.toHaveBeenCalled();
     });
 
     it('never sends an owner-scoped result CDN URL to the third-party fallback', async () => {

@@ -15,6 +15,7 @@ vi.mock('@/lib/observability/server', () => ({
 }));
 
 import { parseSafePublicRiskNarrative } from '@/lib/services/analysis/narrative-privacy';
+import { createDurableAnalysisV2AiStageRuntime } from '@/lib/services/analysis/v2-ai-stage-runtime';
 import {
     AnalysisV2AiResultRateLimitExhaustedError,
     createAnalysisV2AiAuditAdapter,
@@ -26,6 +27,7 @@ import type {
 } from '@/lib/services/analysis/v2-ai-attempt-store';
 import { zodToGeminiResponseJsonSchema } from '../../lib/services/ai/gemini';
 import { GeminiResponseValidationError } from '../../lib/services/ai/gemini-response';
+import { GeminiGenerationRequestRejectedError } from '../../lib/services/ai/gemini-generation-policy';
 import {
     AI_STAGE_POLICY_VERSION,
     AI_STAGE_POLICY_V28_VERSION,
@@ -477,6 +479,37 @@ describe('V2 staged AI services', () => {
             onBeforeAttempt: hooks.onBeforeAttempt,
             onAttemptTelemetry: hooks.onAttemptTelemetry,
         });
+    });
+
+    it('reuses the original resolver checkpoint for an existing order and gives a new order more room', async () => {
+        const input = { media: media() };
+        const policy = 'ai-stage-policy-v2.11';
+        const original = audit('genderResolution', input, policy);
+        const response = {
+            inferredGender: 'female', confidence: 'medium', ownerConsistency: 'same_person',
+            evidenceSelectionIds: ['resolver-media:1'],
+        };
+        original.prepare = vi.fn().mockResolvedValue({ result: response, source: 'request', startingAttempt: 1 });
+        expect(original.resultIdentity.maxOutputTokens).toBe(512);
+        expect(createGenderResolutionResultIdentity(input, policy, false)).toEqual(original.resultIdentity);
+        await expect(genderResolution(input, original, { aiStagePolicyVersion: policy })).resolves.toMatchObject({
+            assessment: { inferredGender: 'female' },
+        });
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+
+        const nextIdentity = createGenderResolutionResultIdentity(input, policy, true);
+        expect(nextIdentity.operationKey).not.toBe(original.operationKey);
+        expect(nextIdentity.maxOutputTokens).toBe(1_024);
+        mocks.analyzeWithGemini.mockResolvedValueOnce(response);
+        await expect(genderResolution(input, {
+            ...audit('genderResolution', input, policy),
+            resultIdentity: nextIdentity, operationKey: nextIdentity.operationKey,
+        }, { aiStagePolicyVersion: policy, followupOutputHeadroom: true })).resolves.toMatchObject({
+            assessment: { inferredGender: 'female' },
+        });
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String), expect.any(Array), expect.objectContaining({ maxOutputTokens: 1_024 }),
+        );
     });
 
     it('never lets a resolver overwrite an already verified baseline', () => {
@@ -1312,11 +1345,15 @@ describe('V2 staged AI services', () => {
             oneLineOverview: '공개 단서가 부족해 관계의 맥락을 단정하기 어렵습니다.',
         })));
 
-        await expect(featureAnalysis(
+        const result = await featureAnalysis(
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow();
+        );
+        expect(result.features.oneLineOverview).toContain('여행');
+        expect(result.features.oneLineOverview).not.toContain('단정');
+        expect(result.finalGenderDecision).toBe('verified_female');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
 
         const [prompt] = mocks.analyzeWithGemini.mock.calls[0];
         expect(prompt).toContain('분석 방법이나 자료의 한계를 직접 말하지 마세요');
@@ -1429,7 +1466,7 @@ describe('V2 staged AI services', () => {
             featureInput(),
             audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1455,7 +1492,7 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
-    it('still rejects the same relationship word outside the exact canonical account full name', async () => {
+    it('replaces a relationship word used outside the exact canonical account full name', async () => {
         const input = {
             ...featureInput(),
             accountProfile: { fullName: '김부부', hasProfileImage: true },
@@ -1468,11 +1505,13 @@ describe('V2 staged AI services', () => {
             oneLineOverview: '김부부님의 여행 기록은 부부의 다정한 일상을 보여주는 피드입니다.',
         })));
 
-        await expect(featureAnalysis(
+        const result = await featureAnalysis(
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('v2.8 public copy must not assert or speculate about a relationship.');
+        );
+        expect(result.features.oneLineOverview).toContain('여행');
+        expect(result.features.oneLineOverview).not.toContain('부부');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1525,7 +1564,7 @@ describe('V2 staged AI services', () => {
             featureInput(),
             audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -1548,11 +1587,12 @@ describe('V2 staged AI services', () => {
             input,
             audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toBe(rejection);
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledOnce();
     });
 
-    it('rejects an invalid v2.11 individual-creator overview rather than publishing fallback copy', async () => {
+    it('keeps an overview-only rejection candidate-scoped when no copy can be grounded', async () => {
+        const input = { ...featureInput(), bio: null, captions: [] };
         mocks.analyzeWithGemini.mockImplementationOnce(async (
             _prompt: string,
             _images: string[],
@@ -1563,10 +1603,11 @@ describe('V2 staged AI services', () => {
         })));
 
         await expect(featureAnalysis(
-            featureInput(),
-            audit('featureAnalysis', featureInput(), AI_STAGE_POLICY_V211_VERSION),
+            input,
+            audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION),
             { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION },
-        )).rejects.toThrow();
+        )).rejects.toThrow('ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
     it('keeps shipped v2.9 overview acceptance and legacy prompt bytes immutable', async () => {
@@ -2307,19 +2348,19 @@ describe('V2 staged AI services', () => {
         });
     });
 
-    it.each(['live', 'replay'] as const)(
-        'uses deterministic partner fallback for %s exhausted rate limiting',
-        async source => {
+    it.each([
+        ['live', new Error('AI_RATE_LIMIT_ERROR: Gemini rejected due to rate limiting.')],
+        ['replay', new AnalysisV2AiResultRateLimitExhaustedError()],
+        ['live', new GeminiGenerationRequestRejectedError(403)],
+        ['replay', new GeminiGenerationRequestRejectedError(403)],
+    ] as const)(
+        'uses the existing partner fallback for a %s %s',
+        async (source, error) => {
             const input = {
                 feature: verifiedFeatureResult(),
                 contactSheet: contactSheet(),
             };
             const hooks = audit('partnerSafety', input);
-            const error = source === 'live'
-                ? new Error(
-                    'AI_RATE_LIMIT_ERROR: Gemini rejected the request due to rate limiting.'
-                )
-                : new AnalysisV2AiResultRateLimitExhaustedError();
             if (source === 'live') {
                 mocks.analyzeWithGemini.mockRejectedValueOnce(error);
             } else {
@@ -2419,6 +2460,7 @@ describe('V2 staged AI services', () => {
                 ['박민지님이 김준호님의 글에 댓글을 남겼다고 합니다.', 0],
                 ['박민지님이 김준호님의 게시물에 태그와 댓글을 남겼어요.', 0],
                 ['둘은 서로의 게시물에 좋아요를 눌렀어요. 수집 표본에 누락이 있어요.', 1],
+                ['서로 아는 사이지만 박민지님만 김준호님에게 좋아요를 눌렀어요. 이 반응이 눈에 띄어요.', 1],
                 ['둘은 서로의 게시물에 좋아요를 눌렀어요.', 1],
             ] as const) {
                 const edited = lines.map((line, i) => i === index ? { ...line, text } : line);
@@ -2457,16 +2499,153 @@ describe('V2 staged AI services', () => {
         expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
     });
 
-    it.each(['mutual likes', 'no reactions', 'short comment'])('repairs an invalid interaction card locally with %s', async scenario => {
+    it('requires verified tags and mentions even when likes and comments are already in the card', async () => {
         const input = narrativeInput();
-        input.interactions.comments = scenario === 'short comment'
-            ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1', text: '반응' }] : [];
-        input.interactions.candidateToTargetComment = scenario === 'short comment' ? observed('comment:1') : notObserved();
-        if (scenario !== 'mutual likes') {
+        input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+        input.interactions.targetToCandidateMention = observed('mention:target-to-candidate');
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        mocks.analyzeWithGemini.mockImplementation(async (prompt, _images, { schema }) => {
+            expect(prompt).toContain('댓글이나 좋아요가 있어도 다른 종류의 확인된 반응을 생략하지 마세요.');
+            const lines = [
+                { text: '박민지님이 김준호님에게 댓글·좋아요·태그를 남겼어요.',
+                    evidenceRefs: ['comment:1', 'like:candidate-to-target', 'tag:candidate-to-target'] },
+                { text: '김준호님도 박민지님에게 좋아요·멘션을 남겼어요. 방향이 바뀌어도 이어지는 반응이 눈에 띄어요.',
+                    evidenceRefs: ['like:target-to-candidate', 'mention:target-to-candidate'] },
+            ];
+            for (const signal of ['·태그', '·멘션']) {
+                expect(schema.safeParse({ lines: lines.map(line => ({ ...line, text: line.text.replace(signal, '') })) }).success).toBe(false);
+            }
+            for (const text of [
+                '박민지님이 김준호님에게 댓글·좋아요·태그를 남기지 않았어요.',
+                '박민지님이 김준호님에게 댓글·좋아요·태그를 남긴 적은 없어요.',
+                '박민지님이 김준호님에게 댓글·좋아요·태그를 남길 수도 있겠어요.',
+                '박민지님이 누굴 떠올렸을까요? 김준호님에게 댓글·좋아요·태그가 보였어요.',
+            ]) {
+                expect(schema.safeParse({ lines: [{ ...lines[0], text }, lines[1]] }).success).toBe(false);
+            }
+            return schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(identity.promptVersion).toBe('high-risk-interactions-v3');
+        expect(result.lines.join(' ')).toMatch(/댓글·좋아요·태그/u);
+        expect(result.lines[1]).toContain('멘션');
+    });
+
+    it.each(['박민지', '댓글러'])('uses a real candidate caption without repeating mutual following for %s', async candidateName => {
+        const input = narrativeInput();
+        input.publicSubjects.candidateFullName = candidateName;
+        input.captions[0].text = '필름카메라로 오래된 간판을 모아 기록해요.';
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetComment = notObserved();
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        const lead = { text: `${candidateName}님의 게시물 캡션에는 필름카메라와 오래된 간판이 나와요.`, evidenceRefs: ['caption:1'] };
+        mocks.analyzeWithGemini.mockImplementation(async (prompt, _images, { schema }) => {
+            expect(prompt).toContain('필름카메라');
+            const detail = { text: '왜 하필 간판을 필름에 남겼을까요? 간판을 따라가면 이 피드의 숨은 취향이 더 보이지 않을까요?', evidenceRefs: lead.evidenceRefs };
+            for (const text of [
+                '두 계정의 접점은 맞팔 목록에서 볼 수 있어요. 이 연결은 양쪽 계정의 팔로우 목록에 남아 있어요.',
+                '두 계정은 친해서 댓글을 주고받았을까요? 왜 이 이름은 그냥 넘기기 어려울까요?',
+                '왜 다시 팔로우를 눌렀을까요? 이 이름이 유독 낯익어 보이는 이유는 뭘까요?',
+            ]) {
+                expect(schema.safeParse({ lines: [lead, { text, evidenceRefs: lead.evidenceRefs }] }).success).toBe(false);
+            }
+            for (const wrongLead of [
+                { ...lead, text: `${candidateName}님과 김준호님은 맞팔이에요.` },
+                { ...lead, text: `${candidateName}님의 게시물에는 스케이트보드가 나와요.` },
+                { ...lead, evidenceRefs: [input.interactions.coverage.evidenceRefId] },
+            ]) {
+                expect(schema.safeParse({ lines: [wrongLead, detail] }).success).toBe(false);
+            }
+            return schema.parse({ lines: [lead, detail] });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines[0]).toBe(lead.text);
+        expect(result.lines[1].match(/\?/g)).toHaveLength(2);
+    });
+
+    it.each(['checkpoint', 'retry', 'unconfirmed', 'clean'] as const)(
+        'keeps existing narrative attempts fenced while selecting copy for a %s operation', async scenario => {
+            const input = narrativeInput();
+            const policy = AI_STAGE_POLICY_V211_VERSION;
+            const prior = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, interactionSummaryVersion: 'v2' });
+            const revised = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+            const readPrior = vi.fn(async () => {
+                if (scenario === 'unconfirmed') throw new Error('unconfirmed previous call');
+                const checkpoint = { lines: [
+                    { text: '박민지님과 김준호님은 서로 팔로우하고 있어요.', evidenceRefs: ['coverage:target-interactions'] },
+                    { text: '이름이 눈에 밟히네요. 어디서 서로를 알게 됐을까요?', evidenceRefs: ['coverage:target-interactions'] },
+                ] };
+                return { result: scenario === 'checkpoint' ? checkpoint : null, source: null,
+                    startingAttempt: scenario === 'retry' ? 2 : 1 };
+            });
+            const createAudit = vi.fn(options => ({
+                requestId: options.requestId,
+                operationKey: options.resultIdentity.operationKey,
+                resultIdentity: options.resultIdentity,
+                resultSchema: options.resultSchema,
+                async prepare() {
+                    const prepared = await readPrior();
+                    return { ...prepared, result: prepared.result === null ? null : options.resultSchema.parse(prepared.result) };
+                },
+                onBeforeAttempt: vi.fn(),
+                onAttemptTelemetry: vi.fn(),
+            }));
+            const runNarrative = vi.fn().mockResolvedValue({
+                lines: ['김준호님과 박민지님은 서로 팔로우하고 있어요.', '어떻게 알게 됐을까요? 어떤 계기가 있었을까요?'],
+                evidenceRefs: [[], []], source: 'gemini',
+            });
+            const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runNarrative });
+            const operation = runtime.narrative(input, { requestId, claimToken: '223e4567-e89b-42d3-a456-426614174000',
+                jobKey: 'track:narratives:batch:0', aiStagePolicyVersion: policy });
+            if (scenario === 'unconfirmed') {
+                await expect(operation).rejects.toThrow('unconfirmed previous call');
+                expect(runNarrative).not.toHaveBeenCalled();
+            } else {
+                const wanted = scenario === 'clean' ? revised : prior;
+                await expect(operation).resolves.toMatchObject({ operationKey: wanted.operationKey });
+                expect(runNarrative).toHaveBeenCalledExactlyOnceWith(input, expect.objectContaining({ resultIdentity: wanted }),
+                    expect.objectContaining({ interactionSummaryVersion: scenario === 'clean' ? 'v3' : 'v2' }));
+            }
+            expect(readPrior).toHaveBeenCalledOnce();
+            expect(createAudit).toHaveBeenNthCalledWith(1, expect.objectContaining({ resultIdentity: prior }));
+        },
+    );
+
+    it.each([
+        'mutual likes', 'no reactions', 'unsafe first profile cue', 'retained profile overview', 'short comment', 'comment overlapping generic copy',
+        'name username', 'decorated display name', 'sentence-breaking display name',
+    ])('repairs an invalid interaction card locally with %s', async scenario => {
+        const input = narrativeInput();
+        const hasComment = scenario === 'short comment' || scenario === 'comment overlapping generic copy';
+        const unsafeSubject = scenario.endsWith('display name');
+        const hasLikes = unsafeSubject || scenario === 'mutual likes' || scenario === 'name username';
+        input.interactions.comments = hasComment
+            ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1',
+                text: scenario === 'short comment' ? '반응' : '게시물을 본 뒤 자기 말로 적기' }] : [];
+        input.interactions.candidateToTargetComment = hasComment ? observed('comment:1') : notObserved();
+        if (!hasLikes) {
             input.interactions.candidateToTargetLike = notObserved();
             input.interactions.targetToCandidateLike = notObserved();
         }
         if (scenario === 'no reactions') input.publicSubjects.targetFullName = '길'.repeat(80);
+        if (scenario === 'unsafe first profile cue') input.captions[0].text = '신부의 부케를 기록해요.';
+        if (scenario === 'retained profile overview') {
+            input.bio = null;
+            input.captions = [];
+            input.profileOverview = '필름카메라로 낡은 간판을 기록해요.';
+            const v2 = { interactionSummary: true, interactionSummaryVersion: 'v2' } as const;
+            expect(createHighRiskNarrativeResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, v2))
+                .toEqual(createHighRiskNarrativeResultIdentity({ ...input, profileOverview: undefined }, AI_STAGE_POLICY_V211_VERSION, v2));
+        }
+        if (scenario === 'name username') input.forbiddenIdentifiers.candidateUsername = 'name';
+        if (scenario === 'decorated display name') input.publicSubjects.candidateFullName = '하트 요정 “민지”';
+        if (scenario === 'sentence-breaking display name') input.publicSubjects.candidateFullName = '하트 요정. 민지';
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
         const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
@@ -2476,9 +2655,77 @@ describe('V2 staged AI services', () => {
             issues: [{ code: 'custom', path: ['lines'], message: 'Invalid interaction summary.' }] });
         mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
         const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
-        expect(result.lines.join(' ')).toContain(scenario === 'no reactions' ? '맞팔' : scenario === 'mutual likes' ? '좋아요' : '댓글');
+        expect(result.lines.join(' ')).toContain(hasComment ? '댓글' : hasLikes ? '좋아요'
+            : scenario === 'retained profile overview' ? '필름카메라'
+            : scenario === 'unsafe first profile cue' ? '부케' : '여행');
+        if (!hasComment && !hasLikes) {
+            expect(result.lines[1].match(/\?/g)).toHaveLength(2);
+            expect(result.lines.join(' ')).not.toMatch(/맞팔|팔로우|팔로잉/u);
+        }
+        if (unsafeSubject) {
+            expect(result.lines[0]).toContain(input.forbiddenIdentifiers.candidateUsername);
+            expect(result.lines.join(' ')).not.toContain('하트 요정');
+        }
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
+
+    it.each([9, 12, 13])('validates a narrative input with %i individually referenced comments', count => {
+        const input = narrativeInput();
+        input.interactions.comments = Array.from({ length: count }, (_, index) => ({
+            evidenceRefId: `comment:${index}`, targetPostEvidenceRefId: 'target-post:1', text: '확인한 댓글 내용',
+        }));
+        input.interactions.candidateToTargetComment = {
+            status: 'observed', evidenceRefIds: input.interactions.comments.map(comment => comment.evidenceRefId),
+        };
+        expect(highRiskNarrativeInputSchema.safeParse(input).success).toBe(count <= 12);
+    });
+
+    it.each(['STOP', 'MAX_TOKENS'] as const)(
+        'uses a malformed interaction response only for billed repair telemetry after a complete %s finish',
+        async finishReason => {
+            const input = narrativeInput();
+            input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+            input.interactions.targetToCandidateTag = observed('tag:target-to-candidate');
+            input.interactions.candidateToTargetMention = observed('mention:candidate-to-target');
+            input.interactions.targetToCandidateMention = observed('mention:target-to-candidate');
+            input.interactions.comments.push(
+                { evidenceRefId: 'comment:2', targetPostEvidenceRefId: 'target-post:1', text: '언제 도착해요?' },
+                { evidenceRefId: 'comment:3', targetPostEvidenceRefId: 'target-post:1', text: '드디어 봤어요!' },
+            );
+            input.interactions.candidateToTargetComment = {
+                status: 'observed', evidenceRefIds: ['comment:1', 'comment:2', 'comment:3'],
+            };
+            const policy = AI_STAGE_POLICY_V211_VERSION;
+            const maxOutputTokens = finishReason === 'STOP' ? 12_288 : undefined;
+            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, maxOutputTokens });
+            expect(identity.maxOutputTokens).toBe(maxOutputTokens ?? 8_192);
+            const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
+            const invalid = new GeminiResponseValidationError('invalid card', {
+                category: 'schema_validation', issues: [{ path: 'lines', code: 'invalid_type' }], truncated: false,
+            }, { candidate: { lines: false }, issues: [] });
+            const telemetry = { disposition: 'response_rejected', finishReason, attempt: 1 };
+            mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, options) => {
+                expect(options.maxOutputTokens).toBe(maxOutputTokens);
+                await options.onRejectedResponseTelemetry?.(telemetry, invalid);
+                throw new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid });
+            });
+            const run = highRiskNarrative(input, hooks, {
+                aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary', maxOutputTokens,
+            });
+            if (finishReason === 'STOP') {
+                const result = await run;
+                const envelope = { lines: result.lines.map((text, i) => ({ text, evidenceRefs: result.evidenceRefs[i] })) };
+                expect(result.lines.join(' ')).toContain('좋아요');
+                expect(result.lines.join(' ')).toContain('댓글');
+                expect(result.evidenceRefs[1]).toEqual(expect.arrayContaining(['comment:2', 'comment:3']));
+                expect(hooks.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(telemetry, undefined, envelope);
+            } else {
+                await expect(run).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+                expect(hooks.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(telemetry);
+            }
+            expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+        },
+    );
 
     it('reuses normalized media for the high-risk call and passes sanitized real comments with refs', async () => {
         mocks.analyzeWithGemini.mockImplementation(async (
@@ -3199,6 +3446,30 @@ describe('V2 staged AI services', () => {
         expect(prompt).toContain('tag:candidate-to-target');
         expect(prompt).toContain('JSON 반환 직전에 lines의 모든 text를 다시 검사하고');
         expect(prompt).toContain('실제로 수집된 좋아요·댓글·태그·멘션 방향');
+    });
+
+    it('allows a canonical bare subject but rejects an explicitly exposed handle in strict copy', async () => {
+        const input = narrativeInput();
+        input.publicSubjects.candidateFullName = null;
+        input.forbiddenIdentifiers.candidateUsername = 'candidate_reliable';
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        input.interactions.candidateToTargetComment = notObserved();
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+        mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, { schema }) => {
+            const response = { lines: [
+                { text: 'candidate_reliable의 여행과 일상 기록은 차분하게 이어지는 피드입니다.', evidenceRefs: ['profile:bio'] },
+                { text: 'candidate_reliable가 김준호님을 태그한 흔적은 확인되지만, 수집 표본 밖 누락 가능성은 남습니다.',
+                    evidenceRefs: ['tag:candidate-to-target', 'coverage:target-interactions'] },
+            ] };
+            const withHandle = { lines: [{ ...response.lines[0], text: '@' + response.lines[0].text }, response.lines[1]] };
+            expect(schema.safeParse(withHandle).success).toBe(false);
+            return schema.parse(response);
+        });
+        await expect(highRiskNarrative(input, audit('highRiskNarrative', input, AI_STAGE_POLICY_V211_VERSION), {
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+        })).resolves.toMatchObject({ source: 'gemini' });
     });
 
     it('repairs only a custom-invalid v2.11 narrative field deterministically and revalidates both lines', async () => {
@@ -4229,16 +4500,17 @@ describe('V2 staged AI services', () => {
         }, { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION })).rejects.toThrow();
     });
 
-    it('does not retry a rejected v2.9 batch and marks every affected item uncertain', async () => {
+    it.each([
+        new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.'),
+        new GeminiGenerationRequestRejectedError(403),
+    ])('does not retry a rejected v2.9 batch and marks every affected item uncertain: %s', async error => {
         const input = { media: media().slice(0, 2) };
         const accounts = [{
             accountId: createGenderTriageMicrobatchAccountId(input),
             input,
         }];
         const identity = createGenderTriageMicrobatchResultIdentity(accounts);
-        mocks.analyzeWithGemini.mockRejectedValueOnce(new Error(
-            'AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.'
-        ));
+        mocks.analyzeWithGemini.mockRejectedValueOnce(error);
 
         const result = await genderTriageMicrobatch(accounts, {
             requestId,

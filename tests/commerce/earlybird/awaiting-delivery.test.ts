@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION, EARLYBIRD_DISCLOSURE_VERSION } from '@/lib/domain/earlybird/catalog';
 
 const mocks = vi.hoisted(() => ({
     from: vi.fn(),
@@ -30,6 +31,7 @@ function orderRow(overrides: Record<string, unknown> = {}) {
         target_instagram_id: 'target.account',
         plan_id: 'basic',
         result_request_id: null,
+        disclosure_version: EARLYBIRD_DISCLOSURE_VERSION,
         paid_at: '2026-08-10T12:00:00.000Z',
         created_at: '2026-08-10T11:00:00.000Z',
         ...overrides,
@@ -66,6 +68,17 @@ describe('listAwaitingEarlybirdDeliveries', () => {
             createdAt: '2026-08-10T12:00:00.000Z',
             resultRequestId: null,
         }]);
+    });
+
+    it('lets a confirmed automatic order return to its status before an analysis request exists', async () => {
+        mocks.from.mockReturnValue(queryBuilder([orderRow({
+            disclosure_version: EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+        })]));
+
+        expect(await listAwaitingEarlybirdDeliveries(USER_ID)).toEqual([
+            expect.objectContaining({ orderId: ORDER_ID, resultRequestId: null, automaticDelivery: true }),
+        ]);
+        expect(mocks.loadFinalFailures).not.toHaveBeenCalled();
     });
 
     it('falls back to created_at when paid_at is null', async () => {

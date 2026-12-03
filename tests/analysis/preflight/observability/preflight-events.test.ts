@@ -45,6 +45,21 @@ describe('preflight operational terminal codes', () => {
         expect(preflightWorkerErrorCode(category)).toBe(errorCode);
     });
 
+    it('keeps an in-flight provider attempt out of the failure ledger', () => {
+        mocks.recordPreflightFailure.mockClear();
+        emitPreflightProcessObservation({
+            request_id: '123e4567-e89b-42d3-a456-426614174000',
+            trace_id: null, route: '/api/analysis/preflight/worker', method: 'POST',
+        }, {
+            type: 'failed', category: 'run_pending', retryable: true,
+            workerAttemptCount: 1, httpStatus: null,
+            preflightId: '223e4567-e89b-42d3-a456-426614174000',
+            userId: null, targetInstagramId: 'target.name',
+        });
+        expect(mocks.recordPreflightFailure).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalled();
+    });
+
     it('logs the safe cause for a blocked completion while retaining its public code', () => {
         emitPreflightProcessObservation({
             request_id: '123e4567-e89b-42d3-a456-426614174000',

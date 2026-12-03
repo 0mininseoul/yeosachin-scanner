@@ -190,14 +190,30 @@ describe('console order status', () => {
         expect(adminOrderStatus(base, now)).toMatchObject({ tone: 'none', label: '번들 없음' });
     });
 
-    it('flags analysis that is still running a day after payment', () => {
+    it('distinguishes waiting, running, and delayed analyses', () => {
         expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress' }, now)).toMatchObject({ tone: 'warn', label: '분석 지연' });
-        expect(adminOrderStatus({ ...base, orderStatus: 'paid', paidAt: '2026-11-19T20:00:00.000Z' }, now)).toMatchObject({ tone: 'none', label: '분석 중' });
+        expect(adminOrderStatus({ ...base, orderStatus: 'paid' }, now)).toMatchObject({ tone: 'warn', label: '분석 대기' });
+        const recentOrder = { ...base, paidAt: '2026-11-19T20:00:00.000Z' };
+        expect(adminOrderStatus({ ...recentOrder, orderStatus: 'paid' }, now)).toMatchObject({ tone: 'none', label: '분석 대기' });
+        expect(adminOrderStatus({ ...recentOrder, orderStatus: 'analysis_in_progress' }, now))
+            .toMatchObject({ tone: 'none', badgeTone: 'info', label: '분석 중' });
     });
 
     it('separates finished refunds from refunds that still need action', () => {
         expect(adminOrderStatus({ ...base, orderStatus: 'refunded' }, now).tone).toBe('none');
         expect(adminOrderStatus({ ...base, orderStatus: 'overflow_refund_required' }, now).tone).toBe('warn');
+    });
+
+    it('labels failed payments that have a recorded payment time', () => {
+        expect(adminOrderStatus({ ...base, orderStatus: 'payment_failed' }, now))
+            .toMatchObject({ tone: 'block', label: '결제 실패' });
+    });
+
+    it('keeps the filtered analysis badge aligned with the database time', () => {
+        expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress', appliedAnalysisStatus: 'analysis_in_progress' }, now))
+            .toMatchObject({ label: '분석 중' });
+        expect(adminOrderStatus({ ...base, orderStatus: 'analysis_in_progress', appliedAnalysisStatus: 'precision_review' }, now))
+            .toMatchObject({ label: '정밀 분석 필요' });
     });
 
     it('uses the bundle verdict when one exists', () => {
@@ -232,6 +248,7 @@ describe('preflight status labels', () => {
         expect(preflightStatusOf(lead({}))).toEqual({ tone: 'none', label: '기록 없음' });
         expect(preflightStatusOf(lead({ preflightId: '50000000-0000-4000-8000-000000000001' }))).toEqual({ tone: 'none', label: '기록 없음' });
         expect(preflightStatusOf(lead({ preflightId: '50000000-0000-4000-8000-000000000001', preflightStatus: 'completed' })).label).toBe('완료');
-        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'RATE_LIMITED' })).label).toBe('실패');
+        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'PROVIDER_TEMPORARY_FAILURE' }))).toEqual({ tone: 'block', label: '실패' });
+        expect(preflightStatusOf(lead({ preflightStatus: 'failed', preflightErrorCode: 'TARGET_PRIVATE', preflightRestricted: true }))).toEqual({ tone: 'restricted', label: '제한' });
     });
 });

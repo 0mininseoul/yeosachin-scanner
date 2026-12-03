@@ -19,7 +19,7 @@ Amplitude는 클라이언트 제품 퍼널을 보는 보조 분석 도구다. �
 - `NEXT_PUBLIC_AMPLITUDE_API_KEY`에 프로젝트 API key를 설정한다. 이 값은 브라우저 SDK 식별용 공개 구성이지 서버 비밀이 아니다.
 - 최상위 client provider가 `@amplitude/unified`의 `initAll`을 생명주기 동안 한 번만 초기화한다. key 누락이나 SDK 실패는 제품 흐름을 중단하지 않는다.
 - 인증 전에는 익명 상태를 사용하고, 인증 후 Amplitude user ID는 Supabase UUID만 사용한다. 이메일, 전화번호, 인스타그램 아이디를 ID나 user property로 설정하지 않는다.
-- 결제·주문·Groble webhook 경로에서는 서버에서 Amplitude 이벤트를 전송하지 않는다. 예외는 분석 파이프라인 terminal lifecycle(`analysis_started`, `analysis_completed`, `analysis_failed`)과 인증된 공유 관측 endpoint/Kakao Share webhook의 bounded 공유 사건이다. 둘 다 원장의 request UUID와 닫힌 상태만 best-effort로 보내며 전송 실패가 제품 흐름을 실패시키지 않는다.
+- Groble 승인 결제는 주문 소유자 기준의 제한된 `earlybird_payment_approved` 이벤트를 전송한다. 다른 주문 이벤트는 전송하지 않는다. 서버 수집은 그 외에 분석 파이프라인 lifecycle(`analysis_started`, `analysis_completed`, `analysis_failed`)과 인증된 공유 관측 endpoint/Kakao Share webhook의 bounded 공유 사건이다. 분석과 공유 이벤트는 원장의 request UUID와 닫힌 상태만 best-effort로 보내며 전송 실패가 제품 흐름을 실패시키지 않는다.
 - Analytics 자동 수집은 세션 경계를 포함해 전부 끈다. page URL·view, form·element·frustration interaction, file download, network, web vitals·performance, attribution은 수집하지 않고 닫힌 allowlist의 명시 이벤트만 전송한다. 허용 핵심 경로에서 사용자의 클릭·스크롤 행동 관찰은 URL 정규화·마스킹을 적용한 Session Replay interaction이 맡는다. 일반 autocapture는 이 속성 allowlist를 우회할 수 있으므로 별도 안전 계약이 생기기 전까지 켜지 않는다.
 - Session Replay는 Next Production build(`NODE_ENV=production`)에서 `NEXT_PUBLIC_AMPLITUDE_SESSION_REPLAY_ENABLED=true`이고 경로·개인정보 조건도 통과할 때만 후보가 된다. 별도의 `NEXT_PUBLIC_VERCEL_ENV` 설정은 요구하지 않는다. 현재 승인된 Production beta 운영값은 `NEXT_PUBLIC_AMPLITUDE_SESSION_REPLAY_SAMPLE_RATE=1`(100%)이며, 허용 핵심 경로의 모든 세션을 검증할 수 있다. 런타임은 형식이 맞는 `0.01`(1%)부터 `0.10`(10%)까지와 정확한 `1`(100%)만 지원하며, 형식 오류 또는 범위 밖 값은 fail-closed `sampleRate: 0`으로 비활성화한다.
 
@@ -48,6 +48,7 @@ Replay는 설치된 SDK가 지원하는 가장 낮은 기본 수준인 `light`�
 - 유입·인증: `landing_viewed`, `target_submitted`, `auth_started`, `auth_completed`, `login_prompted`
 - 사전 검사·demo: `preflight_started`, `preflight_succeeded`, `preflight_blocked`, `preflight_failed`, `exclusion_decided`, `demo_result_viewed`, `demo_result_expanded`
 - precheckout UX: `precheckout_blite_available`, `precheckout_blite_result_viewed`, `precheckout_blite_fallback_selected`, `precheckout_blite_gender_confirmation_completed`, `precheckout_blite_preview_cta_clicked`, `precheckout_demo_started`, `precheckout_demo_completed`, `precheckout_demo_failed`, `precheckout_plan_gate_reached`
+  - `precheckout_blite_result_viewed.duration_ms`는 브라우저의 사전점검 시작 시각부터 실제 미리보기 결과 화면이 표시될 때까지의 시간이다. 시작 시각을 복구할 수 없으면 시간을 생략한다. `precheckout_demo_completed.duration_ms`는 그래프 시작부터 결과 또는 대체 화면 전환까지의 시간이다.
 - 플랜·결제 이동: `plan_viewed`, `plan_selected`, `checkout_started`, `checkout_redirected`
 - 결제 확인: `payment_confirmed_viewed`, `earlybird_status_viewed`
 - 분석·결과: `analysis_started`, `analysis_completed`, `analysis_failed`, `result_viewed`
@@ -66,6 +67,10 @@ Replay는 설치된 SDK가 지원하는 가장 낮은 기본 수준인 `light`�
 공유 사건은 의미를 합치지 않는다. clipboard resolve는 링크 복사, Web Share resolve는 OS handoff, Kakao의 `result_shared_confirmed`는 공식 Share webhook이 확인한 전송이다. 버튼 click, URL prewarm, `/api/share/enable` 성공은 confirmed share가 아니다. 같은 사건을 인증된 서버 endpoint가 Axiom에도 best-effort로 기록한다.
 
 `payment_confirmed_viewed`의 의미는 이름 그대로 결제 확인 화면 조회다. `paid`·`analysis_in_progress`·`completed` 주문의 화면을 본 사실을 기록할 뿐 결제 승인이나 매출을 뜻하지 않으며, 이름은 기존 대시보드 호환을 위해 유지한다. 실매출은 Supabase에서 `payment.completed` webhook event의 `disposition=accepted`, 연결된 order, 양수 금액·paid_at이 모두 일치하고 `traffic_class=external`인 lineage만 확정한다. `payment_id + paid_at + 양수 금액`만으로는 합성 E2E 주문을 걸러낼 수 없다.
+
+`earlybird_payment_approved`는 Groble `payment.completed`의 `accepted` 이벤트가 외부 사용자 주문, 결제 식별자, 양수 실결제액과 일치할 때 보낸다. `paid_at`을 이벤트 시각으로, `groble-payment-approved:<order UUID>`를 `insert_id`로 사용한다. 웹훅 응답 후 전송하며 인증된 일일 크론이 누락분을 회수한다. 전송 원장은 승인 원본과 분리하며 2026-12-03 02:19 KST부터 적용한다. 최초 전송 시도 6일 이후에도 미확인 상태라면 Amplitude 중복 방지 기간을 넘기기 전에 원장과 대조한다.
+
+유료 Cloud Run 워커는 `AMPLITUDE_API_KEY`를 `yeosachin-amplitude-ingestion-key`의 고정 버전으로 사용한다. 표준 배포 스크립트는 운영 유료 워커에서 버전 1을 사용한다. 버전을 교체할 때는 `ANALYSIS_CAPACITY_AMPLITUDE_API_KEY_SECRET_VERSION`을 지정한다.
 
 분석 lifecycle은 서버가 정본이다. `analysis_started`는 admission 이후 Cloud Task가 첫 job을 시작한 시점, `analysis_completed`는 결과가 조회 가능한 terminal 시점, `analysis_failed`는 terminal 실패 시점이다. 서버 원장의 멱등 키는 `(request_id, event_name)`이고, 같은 요청의 Cloud Tasks 재시도는 같은 Amplitude `insert_id`를 사용한다. 과거 클라이언트 발화와의 차이는 `analysis_lifecycle_events` 원장 및 기간별 terminal 성공 요청 수와 대조해 누락량으로 기록한다.
 

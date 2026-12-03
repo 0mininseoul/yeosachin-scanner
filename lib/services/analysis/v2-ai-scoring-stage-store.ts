@@ -249,6 +249,7 @@ const profileOutcomeSchema = z.object({
     )) {
         context.addIssue({
             code: 'custom',
+            path: ['classificationSource'],
             message: 'Gender resolution provenance does not justify the classification change.',
         });
     }
@@ -263,6 +264,7 @@ const profileOutcomeSchema = z.object({
     )) {
         context.addIssue({
             code: 'custom',
+            path: ['genderResolutionStatus'],
             message: 'Ready gender resolution provenance is incomplete.',
         });
     }
@@ -272,6 +274,7 @@ const profileOutcomeSchema = z.object({
     ) {
         context.addIssue({
             code: 'custom',
+            path: ['classificationSource'],
             message: 'Gender resolution source requires an applied ready result.',
         });
     }
@@ -416,6 +419,7 @@ const profileOutcomeSchema = z.object({
         ) {
             context.addIssue({
                 code: 'custom',
+                path: ['mediaSelectionProvenance'],
                 message: 'v2.8 input-quality provenance does not match persisted source evidence.',
             });
         }
@@ -443,7 +447,7 @@ const profileOutcomeSchema = z.object({
             value.mediaCoverage.normalizedCount + value.mediaCoverage.failures.length
         )
     ) {
-        context.addIssue({ code: 'custom', message: 'Media coverage counts drifted.' });
+        context.addIssue({ code: 'custom', path: ['mediaCoverage'], message: 'Media coverage counts drifted.' });
     }
 });
 
@@ -814,6 +818,7 @@ function parseEnvelope<K extends StageKind>(
 } {
     const parsed = rpcEnvelopeSchema.safeParse(Array.isArray(data) ? data[0] : data);
     if (!parsed.success) {
+        if (expectedKind === 'profile_ai_batch') logProfileCheckpointValidation(parsed.error, 'receipt');
         throw new Error('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR: invalid response.');
     }
     if (parsed.data.stageKind !== expectedKind || parsed.data.batch !== expectedBatch) {
@@ -821,6 +826,7 @@ function parseEnvelope<K extends StageKind>(
     }
     const payload = payloadSchema(expectedKind).safeParse(parsed.data.payload);
     if (!payload.success) {
+        if (expectedKind === 'profile_ai_batch') logProfileCheckpointValidation(payload.error, 'receipt');
         throw new Error('ANALYSIS_V2_AI_SCORING_STAGE_PERSISTENCE_ERROR: invalid payload.');
     }
     return {
@@ -847,6 +853,31 @@ function commonParams(claim: AnalysisV2StageReadClaim) {
     };
 }
 
+const PROFILE_CHECKPOINT_DIAGNOSTIC_FIELDS = new Set([
+    'outcomes', 'profile', 'status', 'classificationSource', 'genderResolutionStatus', 'feature',
+    'features', 'oneLineOverview', 'mediaCoverage', 'mediaSelectionProvenance', 'sourceMediaArchive',
+    'aiStagePolicyVersion', 'inputQualityPolicy', 'candidateId', 'triage', 'captions', 'revision',
+    'stageKind', 'resultHash', 'batch', 'itemCount', 'payload',
+]);
+
+function logProfileCheckpointValidation(error: unknown, phase: 'outcomes' | 'payload' | 'receipt'): void {
+    if (!(error instanceof z.ZodError)) return;
+    try {
+        console.warn(JSON.stringify({
+            event: 'analysis_v2.profile_checkpoint_validation_rejected',
+            phase,
+            issues: error.issues.slice(0, 8).map(issue => ({
+                code: issue.code,
+                path: issue.path.map(segment => typeof segment === 'number' ? '#'
+                    : typeof segment === 'string' && PROFILE_CHECKPOINT_DIAGNOSTIC_FIELDS.has(segment) ? segment : '?'),
+            })),
+            issue_count: error.issues.length,
+        }));
+    } catch {
+        // Keep the original validation failure when the logger is unavailable.
+    }
+}
+
 export function createSupabaseAnalysisV2AiScoringStageStore(
     client: AnalysisV2AiScoringStageSupabaseClient = supabaseAdmin
 ): AnalysisV2AiScoringStageStore {
@@ -857,7 +888,13 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
         itemCount: number,
         payload: unknown
     ) {
-        const parsedPayload = payloadSchema(kind).parse(payload);
+        let parsedPayload;
+        try {
+            parsedPayload = payloadSchema(kind).parse(payload);
+        } catch (error) {
+            if (kind === 'profile_ai_batch') logProfileCheckpointValidation(error, 'payload');
+            throw error;
+        }
         const { data, error } = await client.rpc(
             ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES.checkpointRpc,
             {
@@ -890,7 +927,13 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
 
     return {
         async checkpointProfileAiBatch(input) {
-            const outcomes = profileOutcomeSchema.array().min(1).max(30).parse(input.outcomes);
+            let outcomes;
+            try {
+                outcomes = profileOutcomeSchema.array().min(1).max(30).parse(input.outcomes);
+            } catch (error) {
+                logProfileCheckpointValidation(error, 'outcomes');
+                throw error;
+            }
             uniqueCandidates(outcomes);
             const payload = {
                 ...(
