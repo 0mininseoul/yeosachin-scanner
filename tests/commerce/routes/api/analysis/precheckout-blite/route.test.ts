@@ -244,14 +244,16 @@ describe('POST /api/analysis/precheckout-blite', () => {
             state: 'pending', submittedAt, deadlineAt,
         });
 
-        for (let index = 0; index < 2; index += 1) {
-            const response = await POST(request());
-            expect(response.status).toBe(200);
-            expect(await response.json()).toEqual({
-                state: 'profile_result',
-                profile: { followersCount: 250, followingCount: 30 },
-            });
-        }
+        const outsideCohort = await POST(request());
+        expect(outsideCohort.status).toBe(200);
+        expect(await outsideCohort.json()).toEqual({ state: 'unavailable' });
+
+        const failed = await POST(request());
+        expect(failed.status).toBe(200);
+        expect(await failed.json()).toEqual({
+            state: 'profile_result',
+            profile: { followersCount: 250, followingCount: 30 },
+        });
         const pending = await POST(request());
         expect(pending.status).toBe(202);
         expect((await pending.json()).state).toBe('pending');

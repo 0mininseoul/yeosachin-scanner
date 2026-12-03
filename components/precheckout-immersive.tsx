@@ -448,6 +448,10 @@ export function PrecheckoutImmersive({
                 recheckAfterRead = true;
                 return;
             }
+            if (pollTimer && pollTimer.atMs < Date.now()) {
+                clearTimeout(pollTimer.handle);
+                pollTimer = undefined;
+            }
             schedulePoll(0);
         };
 
