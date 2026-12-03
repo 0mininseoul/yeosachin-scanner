@@ -70,13 +70,14 @@ function orderAuditHistory(state: { orderAudit?: OrderAuditHistory } | null): Or
     return state?.orderAudit;
 }
 
-function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab, orderEntry?: OrderAuditHistory, push = false) {
+function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab, orderEntry?: OrderAuditHistory, push = false, orderSearch?: string) {
     const url = new URL(window.location.href);
     if (view === 'overview' && !requestId) url.searchParams.delete('view'); else url.searchParams.set('view', view);
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
     url.searchParams.delete('customerOrderId');
-    if (view !== 'orders') url.searchParams.delete('orderSearch');
+    if (view === 'orders' && orderSearch) url.searchParams.set('orderSearch', orderSearch);
+    else url.searchParams.delete('orderSearch');
     const history = window.history;
     const state = { ...history.state };
     if (orderEntry) state.orderAudit = orderEntry; else delete state.orderAudit;
@@ -149,17 +150,18 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
     const [orderSearch, setOrderSearch] = useState(initialOrderSearch ?? '');
+    const exactOrderSearchId = orderSearchRequestId(orderSearch);
     const changeOrderSearch = (value: string) => {
         setOrderSearch(value);
         const url = new URL(window.location.href);
         const requestId = orderSearchRequestId(value);
         if (requestId) url.searchParams.set('orderSearch', requestId);
         else url.searchParams.delete('orderSearch');
-        window.history.replaceState(window.history.state, '', url);
+        if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
     };
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
     const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
-    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, orderSearchRequestId(orderSearch));
+    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, exactOrderSearchId);
     const [detailAttempt, setDetailAttempt] = useState(0);
     const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.orderId;
@@ -293,8 +295,9 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
             next, null, next === 'users' ? usersTab : undefined,
             entry === 'list' && next === 'orders' ? 'list' : undefined,
             entry === 'list' && next !== 'orders',
+            exactOrderSearchId,
         );
-    }, [selection, showList, usersTab]);
+    }, [exactOrderSearchId, selection, showList, usersTab]);
 
     const switchUsersTab = useCallback((next: UsersTab) => {
         setUsersTab(next);
@@ -316,11 +319,12 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
         saveOrderScroll();
         const entry = { orderId: target.orderId, requestId: target.requestId };
         const previousEntry = orderAuditHistory(window.history.state);
-        if (showingOrderList) writeLocation('orders', null, undefined, 'list');
-        writeLocation('orders', target.requestId, undefined, showingOrderList || previousEntry ? entry : undefined, showingOrderList);
+        if (showingOrderList) writeLocation('orders', null, undefined, 'list', false, exactOrderSearchId);
+        writeLocation('orders', target.requestId, undefined, showingOrderList || previousEntry ? entry : undefined, showingOrderList, exactOrderSearchId);
         showDetail(target);
-    }, [saveOrderScroll, showDetail, showingOrderList]);
+    }, [exactOrderSearchId, saveOrderScroll, showDetail, showingOrderList]);
 
+    const openRequestAudit = (requestId: string) => openDetail({ orderId: null, requestId });
     const openOrder = useCallback((order: AdminOrderRow, exactRequestId?: string) => {
         openDetail({ orderId: exactRequestId ? null : order.orderId, requestId: exactRequestId ?? order.requestId, order });
     }, [openDetail]);
@@ -513,6 +517,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
                 onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
                 onRetry={() => void loadOrders(null)}
                 onOpen={openOrder}
+                onOpenAudit={openRequestAudit}
                 orderFilters={orderFilters}
                 onOrderFiltersChange={setOrderFilters}
                 filteredOrders={filteredOrders}

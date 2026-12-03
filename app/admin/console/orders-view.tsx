@@ -102,7 +102,7 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
         filterLoading, loadFiltered };
 }
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders, query, onQueryChange, hidden, scrollRef }: {
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, onOpenAudit, orderFilters, onOrderFiltersChange, filteredOrders, query, onQueryChange, hidden, scrollRef }: {
     rows: readonly AdminOrderRow[];
     loading: boolean;
     error: string | null;
@@ -110,6 +110,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     onNext: () => void;
     onRetry: () => void;
     onOpen: (row: AdminOrderRow, exactRequestId?: string) => void;
+    onOpenAudit: (requestId: string) => void;
     orderFilters: OrderFilters;
     onOrderFiltersChange: Dispatch<SetStateAction<OrderFilters>>;
     filteredOrders: ReturnType<typeof useFilteredOrders>;
@@ -203,7 +204,11 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                     ? '주문 목록을 확인할 수 없습니다.'
                     : requestId ? <>
                         <span>이 분석 요청 ID와 연결된 결제 주문이 없습니다.</span>{' '}
-                        <a className="ac-link" href={adminConsolePath(requestId)}>분석 감사 상세 열기</a>
+                        <a className="ac-link" href={adminConsolePath(requestId)} onClick={event => {
+                            if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                            event.preventDefault();
+                            onOpenAudit(requestId);
+                        }}>분석 감사 상세 열기</a>
                     </> : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);

@@ -12,7 +12,7 @@ function Orders() {
     const [query, setQuery] = useState('');
     const filteredOrders = useFilteredOrders(filters, 0, orderSearchRequestId(query));
     return <OrdersView
-        rows={[]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}}
+        rows={[]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}} onOpenAudit={() => {}}
         orderFilters={filters} onOrderFiltersChange={setFilters} filteredOrders={filteredOrders} query={query} onQueryChange={setQuery}
     />;
 }
@@ -240,6 +240,7 @@ it('finds an older paid order by exact request ID and links to its expanded cust
 
 it('keeps the bookmarked order search current and offers the exact audit when no paid order matches', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('scrollTo', vi.fn());
     vi.stubGlobal('fetch', vi.fn(async () => Response.json({ rows: [], nextCursor: null })));
     const firstRequest = '30000000-0000-4000-8000-000000000007';
     const nextRequest = '30000000-0000-4000-8000-000000000008';
@@ -255,7 +256,14 @@ it('keeps the bookmarked order search current and offers the exact audit when no
         expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
         const audit = [...container.querySelectorAll('a')].find(link => link.textContent === '분석 감사 상세 열기');
         expect(audit?.getAttribute('href')).toBe(`/admin0min?requestId=${nextRequest}`);
-        await act(async () => changeInput(search, ''));
+        await act(async () => audit!.click());
+        const button = (label: string) => [...container.querySelectorAll('button')].find(el => el.textContent === label)!;
+        const restored = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+        await act(async () => { button('← 주문 감사').click(); await restored; });
+        await act(async () => button('개요').click());
+        await act(async () => button('주문 감사').click());
+        expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
+        await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, ''));
         expect(new URLSearchParams(window.location.search).has('orderSearch')).toBe(false);
     } finally {
         await act(async () => root.unmount());
