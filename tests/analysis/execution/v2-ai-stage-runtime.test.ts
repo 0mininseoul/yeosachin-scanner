@@ -871,7 +871,12 @@ describe('durable V2 AI stage runtime', () => {
         expect(runFeatures).toHaveBeenCalledOnce();
     });
 
-    it.each([true, false])('replays a previously accepted recovery account only from its original scheduler operation (%s)', async hasSavedResult => {
+    it.each([
+        [false, true, 'checkpoint'],
+        [false, false, 'checkpoint'],
+        [true, true, 'safe_fallback'],
+        [true, false, 'safe_fallback'],
+    ] as const)('replays only the exact original account operation (retained Basic: %s, available: %s)', async (basic, hasSavedResult, source) => {
         const input: GenderTriageInput = { media: [{
             selectionId: 'profile:recoverable',
             kind: 'profile',
@@ -886,7 +891,11 @@ describe('durable V2 AI stage runtime', () => {
             aiStagePolicyVersion: policy,
             schedulerCapability: 'scheduler-v1' as const,
             handlerDeadlineAtMs: performance.now() + 300_000,
-            incidentTriageOperations: new Map([[accountId, priorKey]]),
+            ...(basic ? { retainedBasicProfileHistory: {
+                triageOperations: new Map([[accountId, priorKey]]),
+                featureOperations: new Set<string>(),
+                resolverOperations: new Set<string>(),
+            } } : { incidentTriageOperations: new Map([[accountId, priorKey]]) }),
         };
         const result = {
             assessment: {
@@ -903,7 +912,7 @@ describe('durable V2 AI stage runtime', () => {
             const task = options.tasks[0]!;
             const value = hasSavedResult ? {
                 operationKey: priorKey,
-                results: [{ accountId, result, source: 'checkpoint' }],
+                results: [{ accountId, result, source }],
             } : await task.run();
             return {
                 status: 'completed' as const,
@@ -921,11 +930,45 @@ describe('durable V2 AI stage runtime', () => {
         });
         const output = runtime.gender(input, recoveryFence);
         if (hasSavedResult) {
-            await expect(output).resolves.toMatchObject({ result, operationKey: priorKey, source: 'checkpoint' });
+            await expect(output).resolves.toMatchObject({ result, operationKey: priorKey, source });
         } else {
             await expect(output).rejects.toThrow('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
         }
         expect(runGenderMicrobatch).not.toHaveBeenCalled();
+    });
+
+    it('holds unmatched model identities for an archived Basic candidate before creating an attempt', async () => {
+        const createAudit = vi.fn();
+        const runFeatures = vi.fn();
+        const runGenderResolution = vi.fn();
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runFeatures, runGenderResolution });
+        const recoveryFence = {
+            ...fence,
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            schedulerCapability: 'scheduler-v1' as const,
+            retainedBasicProfileHistory: {
+                triageOperations: new Map<string, string>(),
+                featureOperations: new Set<string>(),
+                resolverOperations: new Set<string>(),
+            },
+        };
+        const media: GenderTriageInput['media'] = [{
+            selectionId: 'profile:retained', kind: 'profile', normalizedJpegBase64: '/9j/2Q==',
+        }];
+        await expect(runtime.gender({ media }, recoveryFence)).rejects.toThrow('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
+        await expect(runtime.features({
+            triage: {
+                assessment: { inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person', evidenceSelectionIds: ['profile:retained'] },
+                routingDecision: 'route_to_feature_analysis', routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: ['profile:retained'],
+            }, bio: null, media, captions: [],
+        }, recoveryFence)).rejects.toThrow('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
+        const resolver = runtime.startGenderResolution({ media }, recoveryFence);
+        await resolver.completion;
+        expect(resolver.peek()).toEqual({ status: 'terminal_unavailable' });
+        expect(createAudit).not.toHaveBeenCalled();
+        expect(runFeatures).not.toHaveBeenCalled();
+        expect(runGenderResolution).not.toHaveBeenCalled();
     });
 
     it('coalesces duplicate v2.9 gender members before the one durable batch operation', async () => {

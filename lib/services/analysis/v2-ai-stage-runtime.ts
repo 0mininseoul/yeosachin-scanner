@@ -6,6 +6,7 @@ import { LocalResolverPermitTimeoutError } from '@/lib/services/ai/gemini-genera
 import { AI_GEMINI_MIN_REMAINING_MS } from '@/lib/services/ai/stage-policy';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { z } from 'zod';
+import type { RetainedBasicProfileHistory } from './v2-paid-coupon-media-recovery';
 import {
     aiStagePolicySupports,
     assertSupportedAiStagePolicyVersion,
@@ -96,6 +97,7 @@ export interface AnalysisV2AiJobFence {
     aiStagePolicyVersion: string;
     followupOutputHeadroom?: boolean;
     incidentTriageOperations?: ReadonlyMap<string, string>;
+    retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     paidVertexIncidentRecovery?: true;
     narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
@@ -633,13 +635,18 @@ export function createDurableAnalysisV2AiStageRuntime(
             input,
             assertAiStagePolicyVersion(fence),
         );
-        const acceptedOperation = fence.incidentTriageOperations?.get(accountId);
+        const retainedBasicHistory = fence.retainedBasicProfileHistory;
+        const acceptedOperation = retainedBasicHistory?.triageOperations.get(accountId)
+            ?? fence.incidentTriageOperations?.get(accountId);
+        if (retainedBasicHistory && !acceptedOperation) {
+            return Promise.reject(new Error('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT'));
+        }
         if (acceptedOperation && !pinnedKey) {
             const schema = z.object({
                 results: z.array(z.object({
                     accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
                     result: genderTriageResultSchema,
-                    source: z.literal('checkpoint'),
+                    source: retainedBasicHistory ? z.enum(['checkpoint', 'safe_fallback']) : z.literal('checkpoint'),
                 }).strict()).min(1).max(120),
                 operationKey: z.literal(acceptedOperation),
             }).strict();
@@ -760,6 +767,15 @@ export function createDurableAnalysisV2AiStageRuntime(
             assertGenderResolutionPolicyVersion(fence);
             const policyVersion = assertAiStagePolicyVersion(fence);
             const identity = createGenderResolutionResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
+            if (fence.retainedBasicProfileHistory
+                && !fence.retainedBasicProfileHistory.resolverOperations.has(identity.operationKey)) {
+                return {
+                    operationKey: identity.operationKey,
+                    completion: Promise.resolve(),
+                    peek: () => ({ status: 'terminal_unavailable' as const }),
+                    cutoff: async () => undefined,
+                };
+            }
             const audit = adapter(
                 createAudit,
                 fence,
@@ -925,6 +941,10 @@ export function createDurableAnalysisV2AiStageRuntime(
         async features(input, fence, onAttemptReserved) {
             const policyVersion = assertAiStagePolicyVersion(fence);
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion);
+            if (fence.retainedBasicProfileHistory
+                && !fence.retainedBasicProfileHistory.featureOperations.has(identity.operationKey)) {
+                throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
+            }
             const execute = async (
                 activeFence: AnalysisV2AiJobFence,
             ): Promise<AnalysisV2AuditedResult<FeatureAnalysisResult>> => {

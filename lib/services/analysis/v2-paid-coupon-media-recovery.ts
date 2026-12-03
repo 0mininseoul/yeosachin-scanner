@@ -111,6 +111,81 @@ const incidentMedia = z.object({
     }).strict()).max(120),
 }).strict();
 
+function retainedTriageMappings(
+    revisions: z.infer<typeof manifest>, triage: z.infer<typeof incidentMedia>['triage'],
+) {
+    const acceptedOperations = new Map<string, string>();
+    const acceptedAccountsByCandidate = new Map<string, string>();
+    for (const entry of triage) {
+        const matches = revisions.filter(revision => revision.stage === 'triage'
+            && revision.artifactKeys.length === entry.artifactKeys.length
+            && revision.artifactKeys.every((key, index) => key === entry.artifactKeys[index]));
+        if (matches.length !== 1 || acceptedOperations.has(entry.accountId)
+            || acceptedAccountsByCandidate.has(matches[0]!.candidateId)) {
+            throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+        }
+        acceptedOperations.set(entry.accountId, entry.operationKey);
+        acceptedAccountsByCandidate.set(matches[0]!.candidateId, entry.accountId);
+    }
+    return { acceptedOperations, acceptedAccountsByCandidate };
+}
+
+const retainedBasicProfileMedia = z.object({
+    revisions: manifest.length(19),
+    triage: incidentMedia.shape.triage.length(11),
+    featureOperations: z.array(z.string().regex(/^feature-analysis:[a-f0-9]{64}$/)).length(10),
+    resolverOperations: z.array(z.string().regex(/^gender-resolution:[a-f0-9]{64}$/)).length(2),
+}).strict();
+
+export interface RetainedBasicProfileHistory {
+    triageOperations: ReadonlyMap<string, string>;
+    featureOperations: ReadonlySet<string>;
+    resolverOperations: ReadonlySet<string>;
+}
+
+export interface RetainedBasicProfileRecovery {
+    load(input: { requestId: string; jobKey: string; claimToken: string; jobInputHash: string }): Promise<{
+        reader: RecoveryMediaReader;
+        history: RetainedBasicProfileHistory;
+        acceptedAccountsByCandidate: ReadonlyMap<string, string>;
+    } | null>;
+}
+
+export function createRetainedBasicProfileRecovery(
+    sourceArchive: AnalysisV2SourceMediaArchiveStore,
+): RetainedBasicProfileRecovery {
+    return {
+        async load({ requestId, jobKey, claimToken, jobInputHash }) {
+            const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(
+                'load_paid_basic_profile_1145_recovery', {
+                    p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken,
+                    p_job_input_hash: jobInputHash,
+                },
+            ));
+            if (error) throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_UNAVAILABLE');
+            if (data === null) return null;
+            const { revisions, triage, featureOperations, resolverOperations } = retainedBasicProfileMedia.parse(data);
+            const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
+            const candidateStages = new Set(revisions.map(row => `${row.candidateId}:${row.stage}`));
+            if (candidateStages.size !== revisions.length
+                || revisions.some(row => !acceptedAccountsByCandidate.has(row.candidateId))
+                || new Set(featureOperations).size !== featureOperations.length
+                || new Set(resolverOperations).size !== resolverOperations.length) {
+                throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
+            }
+            return {
+                reader: createRecoveryReader(sourceArchive, requestId, revisions, true),
+                history: {
+                    triageOperations: acceptedOperations,
+                    featureOperations: new Set(featureOperations),
+                    resolverOperations: new Set(resolverOperations),
+                },
+                acceptedAccountsByCandidate,
+            };
+        },
+    };
+}
+
 export interface PaidVertexIncidentProfileMediaRecovery {
     load(input: { requestId: string; jobKey: string; claimToken: string }): Promise<{
         reader: RecoveryMediaReader;
@@ -130,19 +205,7 @@ export function createPaidVertexIncidentProfileMediaRecovery(
             ));
             if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             const { sourceRequestId, revisions, triage } = incidentMedia.parse(data);
-            const acceptedOperations = new Map<string, string>();
-            const acceptedAccountsByCandidate = new Map<string, string>();
-            for (const entry of triage) {
-                const matches = revisions.filter(revision => revision.stage === 'triage'
-                    && revision.artifactKeys.length === entry.artifactKeys.length
-                    && revision.artifactKeys.every((key, index) => key === entry.artifactKeys[index]));
-                if (matches.length !== 1 || acceptedOperations.has(entry.accountId)
-                    || acceptedAccountsByCandidate.has(matches[0]!.candidateId)) {
-                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
-                }
-                acceptedOperations.set(entry.accountId, entry.operationKey);
-                acceptedAccountsByCandidate.set(matches[0]!.candidateId, entry.accountId);
-            }
+            const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
             return {
                 reader: createRecoveryReader(sourceArchive, sourceRequestId, revisions, true),
                 acceptedOperations,
