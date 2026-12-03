@@ -1,5 +1,7 @@
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { describe, expect, it, vi } from 'vitest';
+import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
+import { AnalysisV2AiTerminalUnavailableError } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import {
     AI_STAGE_POLICY_LATEST_VERSION,
     AI_STAGE_POLICY_V28_VERSION,
@@ -825,6 +827,48 @@ describe('durable V2 AI stage runtime', () => {
         expect(schedulerCalls[0]!.tasks).toHaveLength(1);
         expect(first.operationKey).toBe(second.operationKey);
         expect(first.resultHash).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it.each([
+        [true, 403, AnalysisV2AiTerminalUnavailableError],
+        [true, 400, GeminiGenerationRequestRejectedError],
+        [undefined, 403, GeminiGenerationRequestRejectedError],
+    ] as const)('keeps confirmed feature refusal scoped to the recovery (%s, %s)', async (flag, status, expectedError) => {
+        const runFeatures = vi.fn().mockRejectedValue(new GeminiGenerationRequestRejectedError(status));
+        const validInput = {
+            triage: {
+                assessment: {
+                    inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: ['profile:fixture'],
+                },
+                routingDecision: 'route_to_feature_analysis',
+                routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: ['profile:fixture'],
+                v29AccountContext: 'personal',
+            },
+            bio: null,
+            media: [{ selectionId: 'profile:fixture', kind: 'profile', normalizedJpegBase64: '/9j/2Q==' }],
+            captions: [],
+        } as const;
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            runFeatures,
+            createAudit: cachedAuditFactory({}).createAudit,
+        });
+        await expect(runtime.features({
+            ...validInput,
+            triage: {
+                ...validInput.triage,
+                assessment: { ...validInput.triage.assessment, evidenceSelectionIds: ['profile:fixture'] },
+                analyzedSelectionIds: ['profile:fixture'],
+            },
+            media: [...validInput.media],
+            captions: [],
+        }, {
+            ...fence,
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            paidVertexIncidentRecovery: flag,
+        })).rejects.toBeInstanceOf(expectedError);
+        expect(runFeatures).toHaveBeenCalledOnce();
     });
 
     it.each([true, false])('replays a previously accepted recovery account only from its original scheduler operation (%s)', async hasSavedResult => {

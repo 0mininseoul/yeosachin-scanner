@@ -6,7 +6,7 @@ import {
     type AnalysisV2SchedulerOperationStore,
     type AnalysisV2SchedulerTask,
 } from '../../../lib/services/analysis/v2-ai-scheduler-runtime';
-import { AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiTerminalUnavailableError } from '../../../lib/services/analysis/v2-ai-fallback-policy';
+import { AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiFeatureUnavailableError, AnalysisV2AiTerminalUnavailableError } from '../../../lib/services/analysis/v2-ai-fallback-policy';
 import { AnalysisV2SchedulerContinuationError } from '../../../lib/services/analysis/v2-ai-scheduler-continuation';
 import { AnalysisV2AiCapacityPendingError } from '../../../lib/services/analysis/v2-gemini-lease-store';
 import { withPaidStandardCapacityJob } from '../../../lib/services/analysis/paid-standard-capacity';
@@ -572,10 +572,10 @@ describe('analysis V2 scheduler-v1 runtime', () => {
         expect(unavailable.terminalFallback).toHaveBeenCalledOnce();
     });
 
-    it('completes the other profiles after an overview-only rejection on the first delivery', async () => {
+    it.each([AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiFeatureUnavailableError])('completes the other profiles after a terminal feature outcome on the first delivery (%s)', async FeatureUnavailable => {
         const store = operationStore();
         const unavailable = task('unavailable', 'featureAnalysis', 0, vi.fn(async () => {
-            throw new AnalysisV2AiFeatureOverviewUnavailableError();
+            throw new FeatureUnavailable();
         }));
         const healthy = task('healthy', 'featureAnalysis', 1);
 

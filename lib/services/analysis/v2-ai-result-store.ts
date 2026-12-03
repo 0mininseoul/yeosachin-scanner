@@ -432,6 +432,7 @@ export interface CreateAnalysisV2AiAuditAdapterOptions<T> {
     schedulerRecoveryOnly?: boolean;
     /** A bounded scheduler recovery expired; force the stage's deterministic safe fallback. */
     schedulerTerminalUnavailable?: boolean;
+    paidVertexIncidentRecovery?: true;
     /**
      * Persist the immutable attempt/audit rows but never read or write a
      * result checkpoint. Strict first-pass routing uses this because its
@@ -1393,7 +1394,8 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 if (last?.status === 'rejected' && last.terminalizedAt !== null
                     && last.usageMetadataStatus === 'missing'
                     && last.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON
-                    && allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)) {
+                    && (allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)
+                        || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis'))) {
                     terminal = true;
                     throw new GeminiGenerationRequestRejectedError(403);
                 }
