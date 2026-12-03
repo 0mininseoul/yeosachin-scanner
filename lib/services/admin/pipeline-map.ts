@@ -122,7 +122,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             { label: 'API', value: 'POST /api/analysis/preflight' },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
-        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. Cloud Tasks가 프로젝트 결제 비활성화로 접수를 거절하면 작업 예약과 결과 조회를 유지합니다. 복구 경로는 유효한 예약을 다시 큐에 넣습니다. 원본이 이미 정리된 일반 v2 작업은 워커가 재시도 없이 종료합니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
+        failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. Cloud Tasks가 프로젝트 결제 비활성화로 접수를 거절하면 작업 예약과 결과 조회를 유지합니다. 복구 경로는 유효한 예약을 다시 큐에 넣습니다. 원본이 이미 정리된 일반 v2 사전 점검 작업은 워커가 재시도 없이 종료합니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
         code: ['app/api/analysis/preflight/route.ts', 'app/api/analysis/preflight/recover/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {

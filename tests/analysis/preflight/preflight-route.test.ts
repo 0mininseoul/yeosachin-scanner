@@ -399,6 +399,35 @@ describe('preflight owner routes', () => {
         expect(mocks.emit).not.toHaveBeenCalled();
     });
 
+    it('preserves the Dev live dispatch reservation for a retry with the same approval', async () => {
+        vi.stubEnv('ANALYSIS_TEST_ENTITLEMENTS_ENABLED', 'true');
+        vi.stubEnv('ANALYSIS_TEST_ENTITLEMENT_SECRET', Buffer.alloc(32, 11).toString('base64url'));
+        const approvalId = '423e4567-e89b-42d3-a456-426614174000';
+        mocks.admissionAvailable.mockReturnValue(false);
+        mocks.withDevLiveApproval.mockImplementation(async (_request, operation) => operation(
+            { id: userId, email: 'owner@example.com', app_metadata: { provider: 'kakao' } },
+            {
+                id: approvalId,
+                planId: 'basic',
+                targetInstagramId: 'target.name',
+                idempotencyKey: `dev-live:${approvalId}`,
+                nonce: 'dev-live-approved-nonce',
+            },
+        ));
+        mocks.enqueue.mockRejectedValueOnce(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
+        const request = () => new Request('https://dev.yeosachin.com/api/analysis/preflight?devAnalysis=live', {
+            method: 'POST',
+            body: JSON.stringify({ targetInstagramId: 'target.name' }),
+        });
+
+        expect((await createPreflight(request())).status).toBe(503);
+        expect(mocks.store.blockQueueUnavailable).not.toHaveBeenCalled();
+        expect(mocks.store.markDispatched).not.toHaveBeenCalled();
+        expect((await createPreflight(request())).status).toBe(202);
+        expect(mocks.enqueue.mock.calls[0]).toEqual(mocks.enqueue.mock.calls[1]);
+        expect(mocks.store.markDispatched).toHaveBeenCalledOnce();
+    });
+
     it('blocks dispatch if a Standard start was replayed under a different approval key', async () => {
         vi.stubEnv('ANALYSIS_TEST_ENTITLEMENTS_ENABLED', 'true');
         vi.stubEnv('ANALYSIS_TEST_ENTITLEMENT_SECRET', Buffer.alloc(32, 11).toString('base64url'));

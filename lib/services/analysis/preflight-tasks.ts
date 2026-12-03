@@ -500,8 +500,9 @@ export async function enqueuePreflightTask(
             const failureCode = preflightEnqueueFailureCode(error);
             // This project-level refusal is definitive. The production intake route can
             // explicitly keep the reservation pending and maintenance can replay it later.
-            if (failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
-                || (attempt === 0 && isTerminalCreateFailure(error))) {
+            if (attempt === 0 && (
+                failureCode === 'CLOUD_TASKS_BILLING_DISABLED' || isTerminalCreateFailure(error)
+            )) {
                 throw new PreflightTaskEnqueueError(
                     'terminal',
                     failureCode,
