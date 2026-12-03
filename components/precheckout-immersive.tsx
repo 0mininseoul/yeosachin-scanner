@@ -572,10 +572,11 @@ export function PrecheckoutImmersive({
         />
     ) : null;
 
-    if (view === 'demo') {
+    if (view === 'demo' || view === 'genderConfirm') {
         return (
             <PrecheckoutDemo
                 mode="waiting"
+                showGraphs={view === 'demo'}
                 startedAtMs={visibleEntryAtMs}
                 onInitialPassComplete={handleInitialPassComplete}
                 onComplete={handleDemoComplete}
@@ -585,8 +586,6 @@ export function PrecheckoutImmersive({
             </PrecheckoutDemo>
         );
     }
-
-    if (view === 'genderConfirm') return genderConfirmation;
 
     if (view === 'delayed') {
         const delayedParentState = parentState === 'processing' || parentState === 'ready'

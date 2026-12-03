@@ -73,6 +73,7 @@ export function PrecheckoutDemo(props: {
     onComplete: () => void;
     onError: () => void;
     children?: ReactNode;
+    showGraphs?: boolean;
 }): ReactNode {
     const {
         mode,
@@ -81,6 +82,7 @@ export function PrecheckoutDemo(props: {
         onComplete,
         onError,
         children,
+        showGraphs = true,
     } = props;
     const [startAtMs] = useState(() => startedAtMs);
     const onCompleteRef = useRef(onComplete);
@@ -125,6 +127,7 @@ export function PrecheckoutDemo(props: {
     }, [onComplete, onError, onInitialPassComplete]);
 
     useEffect(() => {
+        if (!showGraphs) return undefined;
         if (!isValidStartTime(startAtMs)) {
             reportError();
             return undefined;
@@ -188,10 +191,10 @@ export function PrecheckoutDemo(props: {
             active = false;
             timeoutIds.forEach(clearTimeout);
         };
-    }, [completeOnce, reportError, startAtMs, waitingMode]);
+    }, [completeOnce, reportError, showGraphs, startAtMs, waitingMode]);
 
     useEffect(() => {
-        if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+        if (!showGraphs || typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
 
         let mediaQuery: MediaQueryList;
         try {
@@ -239,7 +242,7 @@ export function PrecheckoutDemo(props: {
                 }
             }
         };
-    }, [reportError]);
+    }, [reportError, showGraphs]);
 
     const handleStageChange = useCallback((index: number) => {
         setStageIndex(index);
@@ -248,19 +251,23 @@ export function PrecheckoutDemo(props: {
     return (
         <DemoErrorBoundary onError={reportError}>
             <div
-                className="precheckout-demo-fullscreen mt-7"
-                data-precheckout-demo-mode={mode}
-                data-precheckout-demo-phase={waiting ? 'waiting' : 'initial'}
-                aria-label="4단계 관계 판독 데모"
+                className={showGraphs ? 'precheckout-demo-fullscreen mt-7' : undefined}
+                data-precheckout-demo-mode={showGraphs ? mode : undefined}
+                data-precheckout-demo-phase={showGraphs ? waiting ? 'waiting' : 'initial' : undefined}
+                aria-label={showGraphs ? '4단계 관계 판독 데모' : undefined}
             >
-                <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
-                    {stageIndex + 1}/4 단계: {stageLabel} {demoComplete ? '완료' : '진행 중'}
-                </div>
-                <PrecheckoutStageGraphs
-                    startedAtMs={startAtMs}
-                    onStageChange={handleStageChange}
-                    onError={reportError}
-                />
+                {showGraphs && (
+                    <>
+                        <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                            {stageIndex + 1}/4 단계: {stageLabel} {demoComplete ? '완료' : '진행 중'}
+                        </div>
+                        <PrecheckoutStageGraphs
+                            startedAtMs={startAtMs}
+                            onStageChange={handleStageChange}
+                            onError={reportError}
+                        />
+                    </>
+                )}
                 {children}
             </div>
         </DemoErrorBoundary>

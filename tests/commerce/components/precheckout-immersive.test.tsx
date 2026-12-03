@@ -1036,6 +1036,35 @@ describe('PrecheckoutImmersive', () => {
         expect(onGoToPlans).toHaveBeenCalledOnce();
     });
 
+    it('keeps keyboard focus on the direction choice when the mobile fullscreen graph ends', async () => {
+        vi.stubGlobal('matchMedia', vi.fn((media: string) => ({
+            matches: media.includes('max-width'),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+        })));
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            ...completeStatus(),
+            dto: validDto({
+                genderRead: { likelyFemale: true, confidence: 0.9, reasons: ['근거 하나', '근거 둘', '근거 셋'] },
+            }),
+        })));
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID, claimToken: null, onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        const button = Array.from(container.querySelectorAll('button')).find(item => item.textContent?.trim() === '예');
+        expect(button).toBeDefined();
+        button!.focus();
+        expect(document.body.style.overflow).toBe('hidden');
+
+        await advance(20_000);
+        expect(document.activeElement).toBe(button);
+        expect(container.textContent).toContain('근거 하나');
+        expect(document.body.style.overflow).toBe('');
+    });
+
     it('accepts the direction confirmation during the graphs and reveals the full result at the end', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
             ...completeStatus(),

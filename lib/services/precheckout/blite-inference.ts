@@ -603,6 +603,7 @@ export async function inferPrecheckoutBlite(
                 {
                     policy: precheckoutBliteImagePolicy(),
                     abortSignal: effectiveDeadline.signal,
+                    returnReadyOnAbort: true,
                     deadlineAtMs: Math.min(
                         Date.now() + PRECHECKOUT_BLITE_IMAGE_BUDGET_MS,
                         inferenceDeadlineAtMs ?? Infinity,
