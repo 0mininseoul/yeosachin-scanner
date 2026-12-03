@@ -203,6 +203,7 @@ td.ac-empty { text-align: center; }
 .ac-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; padding: 16px 18px 18px; }
 .ac-chart { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 14px 16px; border: 1px solid var(--ac-line-soft); border-radius: 10px; }
 .ac-chart-t { font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ac-text-2); }
+.ac-chart-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .ac-chart-v { margin-top: 4px; font-size: 24px; font-weight: 700; line-height: 1.2; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
 .ac-chart-v small { margin-left: 6px; font-size: 12.5px; font-weight: 450; letter-spacing: 0; color: var(--ac-muted); }
 .ac-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; font-weight: 500; color: #48515e; }

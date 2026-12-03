@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 
 export type TrendSeries = Readonly<{
     name: string;
@@ -54,7 +54,7 @@ function buildPaths(series: readonly TrendSeries[]) {
     return { layers, top, max, length, x, y };
 }
 
-export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note, pointTotal }: {
+export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note, pointTotal, actions }: {
     title: string;
     total: string;
     totalNote: string;
@@ -64,6 +64,7 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
     format: (value: number) => string;
     note: string;
     pointTotal?: { label: string; values: readonly number[] };
+    actions?: ReactNode;
 }) {
     const [hover, setHover] = useState<number | null>(null);
     const titleId = useId();
@@ -77,7 +78,10 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
 
     return <figure className="ac-chart" aria-labelledby={titleId}>
         <figcaption>
-            <div id={titleId} className="ac-chart-t">{title}</div>
+            <div className="ac-chart-heading">
+                <div id={titleId} className="ac-chart-t">{title}</div>
+                {actions}
+            </div>
             <div className="ac-chart-v">{total}<small>{totalNote}</small></div>
         </figcaption>
         <div className="ac-legend">

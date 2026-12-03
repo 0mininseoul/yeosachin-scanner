@@ -60,7 +60,11 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
 
 export function OverviewTrends({ overview, overviewError, cherry = false }: MetricsProps & { overviewError: string | null }) {
     const [period, setPeriod] = useState<'daily' | 'weekly'>('daily');
+    const [costView, setCostView] = useState<'all' | 'apify'>('all');
     const buckets = overview ? (period === 'daily' ? overview.daily : overview.weekly) : [];
+    const hasApifyCosts = !cherry && buckets.length > 0
+        && buckets.every(b => b.apifyKnownCostUsd !== undefined && b.apifyConservativeCostUsd !== undefined);
+    const apifyOnly = hasApifyCosts && costView === 'apify';
     const labels = bucketLabels(buckets, period === 'weekly');
     const span = period === 'daily' ? '최근 14일' : '최근 8주';
     const visitors = buckets.map(bucket => bucket.visitors);
@@ -68,6 +72,11 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
     const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
+    const knownCosts = buckets.map(bucket => apifyOnly ? bucket.apifyKnownCostUsd! : bucket.knownCostUsd);
+    const estimatedCosts = buckets.map((bucket, index) => {
+        const conservative = apifyOnly ? bucket.apifyConservativeCostUsd : bucket.conservativeCostUsd;
+        return conservative === undefined ? null : Math.max(0, conservative - knownCosts[index]!);
+    });
     return <Card
         title="추이"
         description={`${span} · ${period === 'daily' ? '일간' : '주간 (월요일 시작)'} · KST · 마지막 지점은 진행 중인 기간`}
@@ -127,16 +136,21 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
             />}
             <TrendChart
                 title="지출된 원가"
-                total={formatUsd(buckets.reduce((t, b) => t + b.knownCostUsd, 0))}
+                actions={hasApifyCosts && <Segmented label="원가 범위" value={costView} onChange={setCostView} options={[
+                    { value: 'all', label: '전체' }, { value: 'apify', label: 'Apify' },
+                ]} />}
+                total={formatUsd(sum(knownCosts))}
                 totalNote={`${span} 합계 · ${cherry ? '사용량 기준 추정' : '확정'}`}
                 labels={labels.axis}
                 tooltipLabels={labels.tooltip}
                 series={[
-                    { name: cherry ? '사용량 기준 추정 원가' : '확정 원가', color: '#c47a06', fill: 'rgba(217,139,11,0.24)', values: buckets.map(b => b.knownCostUsd) },
-                    { name: '미확정 추정분', color: '#edbe6e', fill: 'rgba(237,190,110,0.24)', values: buckets.map(b => Math.max(0, b.conservativeCostUsd - b.knownCostUsd)) },
+                    { name: cherry ? '사용량 기준 추정 원가' : '확정 원가', color: '#c47a06', fill: 'rgba(217,139,11,0.24)', values: knownCosts },
+                    { name: '미확정 추정분', color: '#edbe6e', fill: 'rgba(237,190,110,0.24)', values: estimatedCosts },
                 ]}
                 format={formatUsd}
-                note={cherry ? '체리 Apify 수집량과 AI 토큰 기준 · 사용량 미확인 호출은 예약액으로 표시 · 알림 발송비와 인프라 제외' : '결제하지 않은 preflight를 포함한 모든 Apify·AI 호출 · 인프라 비용 제외'}
+                note={cherry ? '체리 Apify 수집량과 AI 토큰 기준 · 사용량 미확인 호출은 예약액으로 표시 · 알림 발송비와 인프라 제외'
+                    : apifyOnly ? '사전 분석·본 분석의 Apify 호출 · 예약 상한은 추정분에 포함'
+                        : '결제하지 않은 preflight를 포함한 모든 Apify·AI 호출 · 인프라 비용 제외'}
             />
         </div>}
     </Card>;
