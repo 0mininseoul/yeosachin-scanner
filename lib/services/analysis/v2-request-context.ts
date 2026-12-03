@@ -34,6 +34,7 @@ const contextSchema = z.object({
     paidBasicProfileShortfall: z.literal(true).optional(),
     paidBasicFollowerPair: z.literal(true).optional(),
     paidBasicCoregentFollowers: z.literal(true).optional(),
+    paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
     paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
@@ -64,6 +65,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicProfileShortfall?: true;
     paidBasicFollowerPair?: true;
     paidBasicCoregentFollowers?: true;
+    paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
     paidStandardCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
     paidBasicPrivateNameRecoveryKey?: string;
@@ -175,6 +177,11 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || !(parsed.data.followersDeclaredCount === 363 && parsed.data.followingDeclaredCount === 263
                             || parsed.data.followersDeclaredCount === 358 && parsed.data.followingDeclaredCount === 331)
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasicCoregentRetainedFollowers
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'basic'
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 313 || parsed.data.followingDeclaredCount !== 297
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentFollowers
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
