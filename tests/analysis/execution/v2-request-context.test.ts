@@ -84,6 +84,29 @@ describe('analysis V2 collection request context', () => {
         })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
+    it('allows a scoped original paid Basic follower repair only on the relationship job', async () => {
+        const fake = client({
+            requestId,
+            targetUsername: 'target',
+            excludedUsername: null,
+            accessMode: 'production',
+            providerExecutionPolicy: null,
+            planId: 'basic',
+            orderScopedCredentialSlot: 'secondary',
+            paidBasicFollowerPair: true,
+            followersDeclaredCount: 283,
+            followingDeclaredCount: 321,
+            detailedMutualLimit: 300,
+        });
+        const store = createAnalysisV2CollectionRequestContextStore(fake.value);
+        const claim = { requestId, claimToken, jobInputHash };
+
+        await expect(store.load({ ...claim, jobKey: 'track:relationships:collect' }))
+            .resolves.toMatchObject({ paidBasicFollowerPair: true, followersDeclaredCount: 283 });
+        await expect(store.load({ ...claim, jobKey: 'track:target-evidence:collect' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
     it('emits only a structural code when the context RPC payload is invalid', async () => {
         const invalid = client({ requestId });
 

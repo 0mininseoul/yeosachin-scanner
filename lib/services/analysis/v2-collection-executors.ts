@@ -359,7 +359,8 @@ function collectionProviderForRequest(
     request: AnalysisV2CollectionRequestContext,
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
-    return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || isBetaFreePoolRequest(request)
+    return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
+        || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
 }
