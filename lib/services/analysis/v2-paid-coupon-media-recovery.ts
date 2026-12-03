@@ -58,29 +58,95 @@ export function createPaidCouponProfileMediaRecovery(
             });
             if (!index) throw new Error('ANALYSIS_V2_PAID_COUPON_MEDIA_INDEX_MISSING');
             const revisions = manifest.parse(JSON.parse(index.toString('utf8')));
-            return async (candidateId, stage, selected) => {
-                const byKey = new Map(selected.map(image => [analysisV2MediaArtifactKey(image.selectionId), image.selectionId]));
-                const bytes = new Map<string, Buffer>();
-                const conflicts = new Set<string>();
-                for (const entry of revisions) {
-                    if (entry.candidateId !== candidateId || entry.stage !== stage) continue;
-                    const ids = entry.artifactKeys.map(key => byKey.get(key));
-                    if (!ids.every(id => id !== undefined)) continue;
-                    const bundle = await sourceArchive.loadBundle({
-                        requestId: sourceRequestId,
-                        archiveId: analysisV2SourceMediaArchiveId({ candidateId, stage }),
-                        contentSha256: entry.contentSha256,
-                        expectedSelectionIds: ids,
-                    });
-                    if (!bundle) throw new Error('ANALYSIS_V2_PAID_COUPON_MEDIA_BUNDLE_MISSING');
-                    for (const image of bundle) {
-                        const previous = bytes.get(image.selectionId);
-                        if (previous && !previous.equals(image.normalizedJpeg)) conflicts.add(image.selectionId);
-                        bytes.set(image.selectionId, image.normalizedJpeg);
-                    }
+            return createRecoveryReader(sourceArchive, sourceRequestId, revisions);
+        },
+    };
+}
+
+function createRecoveryReader(
+    sourceArchive: AnalysisV2SourceMediaArchiveStore,
+    sourceRequestId: string,
+    revisions: z.infer<typeof manifest>,
+    requireMatchingSelection = false,
+): RecoveryMediaReader {
+    return async (candidateId, stage, selected) => {
+        const byKey = new Map(selected.map(image => [analysisV2MediaArtifactKey(image.selectionId), image.selectionId]));
+        const bytes = new Map<string, Buffer>();
+        const conflicts = new Set<string>();
+        for (const entry of revisions) {
+            if (entry.candidateId !== candidateId || entry.stage !== stage) continue;
+            const ids = entry.artifactKeys.map(key => byKey.get(key));
+            if (!ids.every(id => id !== undefined)) {
+                if (requireMatchingSelection) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_SELECTION_DRIFT');
+                continue;
+            }
+            const bundle = await sourceArchive.loadBundle({
+                requestId: sourceRequestId,
+                archiveId: analysisV2SourceMediaArchiveId({ candidateId, stage }),
+                contentSha256: entry.contentSha256,
+                expectedSelectionIds: ids,
+            });
+            if (!bundle) throw new Error('ANALYSIS_V2_PAID_COUPON_MEDIA_BUNDLE_MISSING');
+            for (const image of bundle) {
+                const previous = bytes.get(image.selectionId);
+                if (previous && !previous.equals(image.normalizedJpeg)) conflicts.add(image.selectionId);
+                bytes.set(image.selectionId, image.normalizedJpeg);
+            }
+        }
+        if (requireMatchingSelection && conflicts.size > 0) {
+            throw new Error('PAID_VERTEX_INCIDENT_MEDIA_SELECTION_DRIFT');
+        }
+        for (const selectionId of conflicts) bytes.delete(selectionId);
+        return bytes;
+    };
+}
+
+const incidentMedia = z.object({
+    sourceRequestId: z.string().uuid(),
+    revisions: manifest,
+    triage: z.array(z.object({
+        accountId: z.string().regex(/^account:[a-f0-9]{64}$/),
+        operationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/),
+        artifactKeys: z.array(digest).min(1).max(11),
+    }).strict()).max(120),
+}).strict();
+
+export interface PaidVertexIncidentProfileMediaRecovery {
+    load(input: { requestId: string; jobKey: string; claimToken: string }): Promise<{
+        reader: RecoveryMediaReader;
+        acceptedOperations: ReadonlyMap<string, string>;
+        acceptedAccountsByCandidate: ReadonlyMap<string, string>;
+    }>;
+}
+
+export function createPaidVertexIncidentProfileMediaRecovery(
+    sourceArchive: AnalysisV2SourceMediaArchiveStore,
+): PaidVertexIncidentProfileMediaRecovery {
+    return {
+        async load({ requestId, jobKey, claimToken }) {
+            const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(
+                'load_earlybird_vertex_incident_profile_media',
+                { p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken },
+            ));
+            if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
+            const { sourceRequestId, revisions, triage } = incidentMedia.parse(data);
+            const acceptedOperations = new Map<string, string>();
+            const acceptedAccountsByCandidate = new Map<string, string>();
+            for (const entry of triage) {
+                const matches = revisions.filter(revision => revision.stage === 'triage'
+                    && revision.artifactKeys.length === entry.artifactKeys.length
+                    && revision.artifactKeys.every((key, index) => key === entry.artifactKeys[index]));
+                if (matches.length !== 1 || acceptedOperations.has(entry.accountId)
+                    || acceptedAccountsByCandidate.has(matches[0]!.candidateId)) {
+                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
                 }
-                for (const selectionId of conflicts) bytes.delete(selectionId);
-                return bytes;
+                acceptedOperations.set(entry.accountId, entry.operationKey);
+                acceptedAccountsByCandidate.set(matches[0]!.candidateId, entry.accountId);
+            }
+            return {
+                reader: createRecoveryReader(sourceArchive, sourceRequestId, revisions, true),
+                acceptedOperations,
+                acceptedAccountsByCandidate,
             };
         },
     };

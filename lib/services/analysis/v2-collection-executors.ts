@@ -358,7 +358,7 @@ function collectionProviderForRequest(
     request: AnalysisV2CollectionRequestContext,
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
-    return request.paidCouponProfileReplay || isBetaFreePoolRequest(request)
+    return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
 }
@@ -647,7 +647,8 @@ export function createAnalysisV2RelationshipsExecutor(
             const ordinaryProduction = request.accessMode === 'production'
                 && request.providerExecutionPolicy === null
                 && !request.paidCouponProfileReplay
-                && !request.paidCouponScoreRecovery;
+                && !request.paidCouponScoreRecovery
+                && !request.paidVertexIncidentRecovery;
             const canSupplementFollowers = side === 'followers' && ordinaryProduction;
             const followingCoregentEnabled = side === 'following' && ordinaryProduction
                 && request.orderScopedCredentialSlot == null
@@ -1304,7 +1305,7 @@ async function durableFreshApifyProfiles(input: {
         inputHash: providerInputHash,
         actorId: PROFILE_ACTOR_ID,
         maxChargeUsd: profileMaximumCharge(usernames.length, dependencies.env),
-        requireCurrentProviderRun: request.paidCouponProfileReplay !== true,
+        requireCurrentProviderRun: !request.paidCouponProfileReplay && !request.paidVertexIncidentRecovery,
     });
     if (resume) {
         if (

@@ -509,7 +509,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     credentialSlot: providerBinding.credentialSlot,
                     maxChargeUsd,
                 } as const;
-                if (requestContext.paidCouponScoreRecovery && !isStrictFreshRequest) {
+                if ((requestContext.paidCouponScoreRecovery || requestContext.paidVertexIncidentRecovery) && !isStrictFreshRequest) {
                     const adoption = await (input.adoptionStore ?? analysisV2ProviderRunAdoptionStore)
                         .resolve(providerRunIdentity);
                     if (adoption) {

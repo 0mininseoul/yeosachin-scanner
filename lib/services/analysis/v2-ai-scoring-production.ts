@@ -1,4 +1,7 @@
-import { createPaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
+import {
+    createPaidCouponProfileMediaRecovery,
+    createPaidVertexIncidentProfileMediaRecovery,
+} from './v2-paid-coupon-media-recovery';
 import { makeApifyInteractionAdapter } from '@/lib/services/instagram/providers/apify-interactions';
 import {
     selectAnalysisV2ApifyCredentialSlot,
@@ -114,6 +117,7 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
         }),
         normalizeMedia: createAnalysisV2MediaNormalizer(),
         ...(paidWorker ? {
+            paidVertexIncidentMediaRecovery: createPaidVertexIncidentProfileMediaRecovery(sourceMediaArchive),
             async isAutomaticPaidOrder(requestId: string) {
                 const { count, error } = await supabaseAdmin.from('earlybird_orders')
                     .select('id', { count: 'exact', head: true })

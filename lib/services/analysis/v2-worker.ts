@@ -173,6 +173,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     /** Parsed once from this request's immutable policy snapshot. */
     schedulerCapability?: AiSchedulerCapability;
     followupOutputHeadroom?: boolean;
+    paidVertexIncidentRecovery?: true;
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
@@ -682,7 +683,12 @@ export async function executeAnalysisV2DagJob(
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
         }
-        return { aiStagePolicyVersion, schedulerCapability, followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom };
+        return {
+            aiStagePolicyVersion,
+            schedulerCapability,
+            followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
+            paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
+        };
     };
     dependencies.onPhase?.('policy_load');
     const aiPolicy = AI_PROVIDER_STAGES.has(current.stage) ? await loadAiPolicy() : null;
@@ -748,6 +754,7 @@ export async function executeAnalysisV2DagJob(
         aiStagePolicyVersion: aiPolicy?.aiStagePolicyVersion ?? null,
         schedulerCapability: aiPolicy?.schedulerCapability ?? 'legacy',
         followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
+        paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,
