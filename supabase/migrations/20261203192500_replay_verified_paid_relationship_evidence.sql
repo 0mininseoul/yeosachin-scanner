@@ -191,4 +191,3 @@ REVOKE ALL ON FUNCTION public.enqueue_earlybird_relationship_evidence_recovery(u
     FROM PUBLIC, anon, authenticated, service_role;
 
 COMMIT;
-
