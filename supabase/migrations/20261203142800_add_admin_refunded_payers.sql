@@ -21,30 +21,28 @@ BEGIN
     WITH paid_orders_by_user AS (
         SELECT o.user_id,
                pg_catalog.bool_or(
-                   o.status IN ('refunded', 'cancelled')
-                   OR EXISTS (
-                       SELECT 1
-                       FROM public.earlybird_webhook_events AS event
-                       WHERE event.payment_id = o.payment_id
-                         AND event.refund_amount_krw > 0
-                         AND event.refund_amount_krw <= o.actual_amount_krw
-                         AND event.refunded_at <= p_now
-                         AND (
-                             (event.order_id = o.id AND event.disposition = 'partial_refund_recorded')
-                             OR (
-                                 -- A signed partial refund can arrive before its payment is linked.
-                                 event.order_id IS NULL
-                                 AND event.disposition = 'refund_unmatched'
-                                 AND event.event_type = 'payment.refunded'
-                                 AND event.partial_refund IS TRUE
-                                 AND event.product_id = o.expected_groble_product_id
-                                 AND event.product_id = o.actual_groble_product_id
-                                 AND event.amount_krw = o.actual_amount_krw
-                             )
-                         )
-                   )
+                   o.status IN ('refunded', 'cancelled') OR event.payment_id IS NOT NULL
                ) AS refunded_or_cancelled
         FROM public.earlybird_orders AS o
+        LEFT JOIN public.earlybird_webhook_events AS event
+          ON event.payment_id = o.payment_id
+         AND event.disposition IN ('partial_refund_recorded', 'refund_unmatched')
+         AND event.refund_amount_krw > 0
+         AND event.refund_amount_krw <= o.actual_amount_krw
+         AND event.refunded_at <= p_now
+         AND (
+             (event.order_id = o.id AND event.disposition = 'partial_refund_recorded')
+             OR (
+                 -- A signed partial refund can arrive before its payment is linked.
+                 event.order_id IS NULL
+                 AND event.disposition = 'refund_unmatched'
+                 AND event.event_type = 'payment.refunded'
+                 AND event.partial_refund IS TRUE
+                 AND event.product_id = o.expected_groble_product_id
+                 AND event.product_id = o.actual_groble_product_id
+                 AND event.amount_krw = o.actual_amount_krw
+             )
+         )
         WHERE o.paid_at IS NOT NULL
           AND o.payment_id IS NOT NULL
           AND o.actual_amount_krw > 0
