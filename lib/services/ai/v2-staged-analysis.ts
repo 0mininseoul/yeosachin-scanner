@@ -4,6 +4,7 @@ import {
     containsDefinitiveRelationshipAccusation,
     containsExposedInteractionMetric,
     extractSafePublicCommentTerms,
+    hasAmbiguousInteractionLikeWording,
     hasPublicRiskCoverageCaveat,
     hasPublicRiskInteractionReference,
     isSafePublicRiskNarrativeLine,
@@ -3758,7 +3759,7 @@ function narrativeResponseSchemaFor(
                 || containsV28UnsupportedRelationshipStyle(text) || /눈매|몸매|이목구비|답장|답글|서로[^.!?]{0,16}댓글|댓글[^.!?]{0,16}(?:주고받|대화를 이어)/u.test(text)) {
                 problem('Unsupported relationship, reply or appearance claim.');
             }
-            if (/하트(?:를|가|도|는|에|로|\s)/u.test(text)) problem('Use the verified like direction.');
+            if (hasAmbiguousInteractionLikeWording(text)) problem('Use the verified like direction.');
             if (hasUnsupportedFrequency(text, input)) problem('Unsupported interaction frequency.');
             if ((mutualLikeCopy && !mutualLikes) || /(?:대부분|매번|빠짐없이|늘|항상)[^.!?]*좋아요|좋아요[^.!?]*(?:대부분|매번|빠짐없이|항상)/u.test(text)) {
                 problem('Unsupported like frequency or reciprocal direction.');
@@ -4205,7 +4206,7 @@ function deterministicV211NarrativeRepair(
 export function createHighRiskNarrativeResultIdentity(
     rawInput: HighRiskNarrativeInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_VERSION,
-    options: { escalationReason?: VertexAiEscalationReason | null; interactionSummary?: boolean } = {},
+    options: { escalationReason?: VertexAiEscalationReason | null; interactionSummary?: boolean; maxOutputTokens?: number } = {},
 ): AnalysisV2AiResultIdentity {
     const input = highRiskNarrativeInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
@@ -4217,7 +4218,7 @@ export function createHighRiskNarrativeResultIdentity(
         media,
         'request',
         policyVersion,
-        { escalationReason: options.escalationReason,
+        { escalationReason: options.escalationReason, maxOutputTokens: options.maxOutputTokens,
             ...(options.interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}) },
     );
 }
@@ -4304,6 +4305,7 @@ export async function highRiskNarrative(
         aiStagePolicyVersion?: AiStagePolicyVersion;
         narrativeValidationMode?: HighRiskNarrativeValidationMode;
         escalationReason?: VertexAiEscalationReason | null;
+        maxOutputTokens?: number;
     } = {},
 ): Promise<HighRiskNarrativeResult> {
     const input = highRiskNarrativeInputSchema.parse(rawInput);
@@ -4321,6 +4323,7 @@ export async function highRiskNarrative(
         : narrativePrompt(input, media, sanitized, policyVersion);
     const identity = stagedResultIdentity('highRiskNarrative', prompt, media, 'request', policyVersion, {
         escalationReason: options.escalationReason,
+        maxOutputTokens: options.maxOutputTokens,
         ...(interactionSummary ? { promptVersion: 'high-risk-interactions-v2' } : {}),
     });
     const audit = parseAuditContext(rawAuditContext, identity);
@@ -4366,6 +4369,7 @@ export async function highRiskNarrative(
                         },
                     } : {}),
                     ...costRouteGenerationOptions(costRoute),
+                    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
                     promptVersion: identity.promptVersion,
                     ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                     ...stagedTelemetryOptions(audit, costRoute),

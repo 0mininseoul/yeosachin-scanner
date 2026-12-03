@@ -2466,10 +2466,14 @@ describe('V2 staged AI services', () => {
         expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
     });
 
-    it.each(['mutual likes', 'no reactions', 'short comment', 'comment overlapping generic copy', 'name username'])('repairs an invalid interaction card locally with %s', async scenario => {
+    it.each([
+        'mutual likes', 'no reactions', 'short comment', 'comment overlapping generic copy',
+        'name username', 'decorated display name', 'sentence-breaking display name',
+    ])('repairs an invalid interaction card locally with %s', async scenario => {
         const input = narrativeInput();
         const hasComment = scenario === 'short comment' || scenario === 'comment overlapping generic copy';
-        const hasLikes = scenario === 'mutual likes' || scenario === 'name username';
+        const unsafeSubject = scenario.endsWith('display name');
+        const hasLikes = unsafeSubject || scenario === 'mutual likes' || scenario === 'name username';
         input.interactions.comments = hasComment
             ? [{ evidenceRefId: 'comment:1', targetPostEvidenceRefId: 'post:1',
                 text: scenario === 'short comment' ? '반응' : '게시물을 본 뒤 자기 말로 적기' }] : [];
@@ -2480,6 +2484,8 @@ describe('V2 staged AI services', () => {
         }
         if (scenario === 'no reactions') input.publicSubjects.targetFullName = '길'.repeat(80);
         if (scenario === 'name username') input.forbiddenIdentifiers.candidateUsername = 'name';
+        if (scenario === 'decorated display name') input.publicSubjects.candidateFullName = '하트 요정 “민지”';
+        if (scenario === 'sentence-breaking display name') input.publicSubjects.candidateFullName = '하트 요정. 민지';
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
         const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
@@ -2490,6 +2496,10 @@ describe('V2 staged AI services', () => {
         mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
         const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
         expect(result.lines.join(' ')).toContain(hasComment ? '댓글' : hasLikes ? '좋아요' : '맞팔');
+        if (unsafeSubject) {
+            expect(result.lines[0]).toContain(input.forbiddenIdentifiers.candidateUsername);
+            expect(result.lines.join(' ')).not.toContain('하트 요정');
+        }
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
@@ -2520,17 +2530,22 @@ describe('V2 staged AI services', () => {
                 status: 'observed', evidenceRefIds: ['comment:1', 'comment:2', 'comment:3'],
             };
             const policy = AI_STAGE_POLICY_V211_VERSION;
-            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+            const maxOutputTokens = finishReason === 'STOP' ? 12_288 : undefined;
+            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, maxOutputTokens });
+            expect(identity.maxOutputTokens).toBe(maxOutputTokens ?? 8_192);
             const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
             const invalid = new GeminiResponseValidationError('invalid card', {
                 category: 'schema_validation', issues: [{ path: 'lines', code: 'invalid_type' }], truncated: false,
             }, { candidate: { lines: false }, issues: [] });
             const telemetry = { disposition: 'response_rejected', finishReason, attempt: 1 };
             mocks.analyzeWithGemini.mockImplementationOnce(async (_prompt, _images, options) => {
+                expect(options.maxOutputTokens).toBe(maxOutputTokens);
                 await options.onRejectedResponseTelemetry?.(telemetry, invalid);
                 throw new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid });
             });
-            const run = highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+            const run = highRiskNarrative(input, hooks, {
+                aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary', maxOutputTokens,
+            });
             if (finishReason === 'STOP') {
                 const result = await run;
                 const envelope = { lines: result.lines.map((text, i) => ({ text, evidenceRefs: result.evidenceRefs[i] })) };

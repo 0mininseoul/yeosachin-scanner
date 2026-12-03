@@ -3,6 +3,7 @@ import {
     containsExposedInteractionMetric,
     parseSafePublicRiskNarrative,
     interactionCardSentences,
+    isSafeInteractionCardSubject,
 } from './narrative-privacy';
 
 const MAX_OVERVIEW_LENGTH = 110;
@@ -179,8 +180,11 @@ export function v211CopySubjectNames(input: V211CopySubjects | undefined, intera
     candidate: string;
 } {
     if (!input) throw new Error('CONCIERGE_COPY_SUBJECT_REQUIRED');
-    const displayName = (fullName: string | null | undefined, username: string) =>
-        v211CopySubjectName(interactionCard && (fullName?.length ?? 0) > 32 ? null : fullName, username);
+    const displayName = (fullName: string | null | undefined, username: string) => {
+        const subject = v211CopySubjectName(interactionCard && (fullName?.length ?? 0) > 32 ? null : fullName, username);
+        // The same subject must work in the prompt, repair, publish gate, and card parser.
+        return interactionCard && !isSafeInteractionCardSubject(subject) ? normalizedUsername(username) : subject;
+    };
     const target = displayName(input.targetFullName, input.targetUsername);
     const candidate = displayName(input.candidateFullName, input.candidateUsername);
     if (interactionCard && target === candidate) {

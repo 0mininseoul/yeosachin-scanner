@@ -112,17 +112,31 @@ export function hasCynicalPublicRiskTone(lines: readonly string[]): boolean {
     return lines.some(line => cynicalTonePattern.test(line));
 }
 
+const interactionCardSentenceBoundary = /(?<=[가-힣][.!?])\s+/u;
+const interactionCardBlockedText = /외모|이미지\s*인상|사진만으로|[“”‘’「」『』"《》]|\b(?:https?:|www\.)|@/iu;
+
+export function hasAmbiguousInteractionLikeWording(value: string): boolean {
+    return /하트(?:를|가|도|는|에|로|\s)/u.test(value);
+}
+
+export function isSafeInteractionCardSubject(value: string): boolean {
+    return !interactionCardSentenceBoundary.test(value)
+        && !interactionCardBlockedText.test(value)
+        && !hasPublicRiskCoverageCaveat(value)
+        && !hasAmbiguousInteractionLikeWording(value);
+}
+
 // The durable result has two 180-character paragraphs. New cards contain one
 // sentence in the first paragraph and two in the second, each rendered on its own line.
 export function interactionCardSentences(blocks: readonly string[]): string[] | null {
     if (blocks.length !== 2) return null;
-    const [lead, detail] = blocks.map(block => block.split(/(?<=[가-힣][.!?])\s+/u));
+    const [lead, detail] = blocks.map(block => block.split(interactionCardSentenceBoundary));
     if (lead.length !== 1 || detail.length !== 2) return null;
     const sentences = [...lead, ...detail];
     const text = sentences.join(' ');
     if (new Set(sentences).size !== 3 || !sentences.every(s => /(?:요|죠)[.!?]$/u.test(s))
         || hasPublicRiskCoverageCaveat(text)
-        || /외모|이미지\s*인상|사진만으로|[“”‘’「」『』"《》]|\b(?:https?:|www\.)|@/iu.test(text)
+        || interactionCardBlockedText.test(text)
         || !/(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(text)) return null;
     return sentences;
 }
