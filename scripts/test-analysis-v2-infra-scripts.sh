@@ -5088,14 +5088,22 @@ assert_contains "$temp_dir/scheduler-drift-apply.out" \
 [[ "$(<"$temp_dir/recovery-scheduler-state")" == "PAUSED" ]] \
   || fail "recovery Scheduler drift failure did not first stop the disabled job"
 
+printf 'ENABLED\n' >"$temp_dir/retention-scheduler-legacy-state"
+: >"$temp_dir/retention-scheduler-legacy-mutations.out"
 if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=ready' \
   'FAKE_GCLOUD_RETENTION_LEGACY_SCHEDULE=true' \
-  bash "$script_dir/configure-analysis-v2-maintenance.sh" --check \
+  "FAKE_GCLOUD_RETENTION_STATE_FILE=$temp_dir/retention-scheduler-legacy-state" \
+  "FAKE_GCLOUD_SCHEDULER_MUTATION_LOG=$temp_dir/retention-scheduler-legacy-mutations.out" \
+  bash "$script_dir/configure-analysis-v2-maintenance.sh" \
   >"$temp_dir/retention-scheduler-legacy-check.out" 2>&1; then
-  fail "legacy retention schedule unexpectedly satisfied the new contract"
+  fail "legacy retention schedule changed without explicit approval"
 fi
 assert_contains "$temp_dir/retention-scheduler-legacy-check.out" \
-  "scheduler job has drifted: analysis-v2-preflight-retention"
+  "use --reconcile-jobs to update the legacy schedule"
+assert_not_contains "$temp_dir/retention-scheduler-legacy-mutations.out" \
+  "scheduler jobs pause analysis-v2-preflight-retention"
+[[ "$(<"$temp_dir/retention-scheduler-legacy-state")" == "ENABLED" ]] \
+  || fail "a legacy schedule alone must not disable retention"
 
 printf 'ENABLED\n' >"$temp_dir/retention-scheduler-state"
 : >"$temp_dir/retention-scheduler-mutations.out"

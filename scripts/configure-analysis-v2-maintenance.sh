@@ -9,6 +9,7 @@ readonly SCHEDULER_API="cloudscheduler.googleapis.com"
 # Every five minutes, offset from retention so the two maintenance calls never
 # reach the concurrency-1 paid worker in the same minute.
 readonly RECOVERY_SCHEDULE="2-59/5 * * * *"
+readonly LEGACY_RETENTION_SCHEDULE="*/5 * * * *"
 # Reserve minutes ending in 2 or 7 for paid recovery on the same service.
 readonly RETENTION_SCHEDULE="0-59/5,1-59/5,3-59/5,4-59/5 * * * *"
 readonly TIME_ZONE="Etc/UTC"
@@ -281,6 +282,10 @@ ensure_job() {
   local config
   if config="$(job_json "$job")"; then
     if ! job_is_exact "$config" "$schedule" "$uri" "$deadline"; then
+      if [[ "$job" == "$retention_job" && "$reconcile_jobs" != "true" ]] \
+        && job_is_exact "$config" "$LEGACY_RETENTION_SCHEDULE" "$uri" "$deadline"; then
+        die "scheduler job has drifted: $job; use --reconcile-jobs to update the legacy schedule"
+      fi
       if [[ "$mode" == "apply" ]] \
         && ! job_state_is_exact "$config" "PAUSED"; then
         ensure_job_state "$job" "PAUSED" "$config"
