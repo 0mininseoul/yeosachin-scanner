@@ -1972,6 +1972,7 @@ async function runPrimaryRevenueResolverPass(input: {
         const identity = createGenderResolutionResultIdentity(
             { media: media.media },
             policyVersion,
+            aiFence.followupOutputHeadroom,
         );
         // Reserve before the model boundary. The runtime receives a matching
         // cached admission only to retain its own immediate-before-call fence.
@@ -2156,7 +2157,7 @@ async function resolveStrictPrimaryRevenueOutcomes(
 
 function aiJobFence(
     context: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>,
-    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability'> = context,
+    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'> = context,
 ) {
     if (!policy.aiStagePolicyVersion) {
         throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
@@ -2165,6 +2166,7 @@ function aiJobFence(
         ...checkpointClaim(context),
         aiStagePolicyVersion: policy.aiStagePolicyVersion,
         schedulerCapability: policy.schedulerCapability,
+        followupOutputHeadroom: policy.followupOutputHeadroom,
         handlerDeadlineAtMs: context.handlerDeadlineAtMs,
     };
 }
