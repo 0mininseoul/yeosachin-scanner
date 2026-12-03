@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
-import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
+import { PAID_BASIC_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import type { ApifyClientLike } from '@/lib/services/instagram/providers/apify-relationship';
 import type { ProviderRunCheckpoint } from '@/lib/services/instagram/providers/types';
 import { canonicalProviderInput } from '../../../lib/services/analysis/v2-provider-identity';
@@ -119,6 +119,7 @@ describe('analysis V2 profile repair adapter', () => {
                 'bob',
             ]);
             expect(profileRepairIdentity(['alice', 'bob'])).not.toBe(bumped);
+            expect(profileRepairIdentity(['alice'], PAID_BASIC_PROFILE_RECOVERY_BUILD)).not.toBe(profileRepairIdentity(['alice']));
         });
 
         it('is order-sensitive and username-set-sensitive', () => {
@@ -132,6 +133,20 @@ describe('analysis V2 profile repair adapter', () => {
     });
 
     describe('run', () => {
+        it('uses the authorized recovery build on one profile at the same charge cap', async () => {
+            const { client, start } = mockClient({
+                items: [profileItem('alice', { profilePicUrlHD: 'https://example.invalid/profile.png' })],
+                run: { buildNumber: PAID_BASIC_PROFILE_RECOVERY_BUILD, usageTotalUsd: 0.0027 },
+            });
+            await expect(runAnalysisV2ProfileRepair({
+                usernames: ['alice'], credentialSlot: 'secondary', actorBuild: PAID_BASIC_PROFILE_RECOVERY_BUILD,
+                providerRunCheckpoint: { credentialSlot: 'secondary', maxChargeUsd: 0.0027 }, env, client,
+            })).resolves.toMatchObject([{ outcome: { status: 'success' }, profile: { username: 'alice' } }]);
+            expect(start).toHaveBeenCalledExactlyOnceWith({
+                directUrls: ['https://www.instagram.com/alice/'], resultsType: 'details',
+            }, expect.objectContaining({ build: '0.0.888', maxItems: 1, maxTotalChargeUsd: 0.0027 }));
+        });
+
         it('hands the ledger charge straight to the adapter so the durable identity holds', async () => {
             const { client, start } = mockClient({
                 items: [profileItem('alice'), profileItem('bob')],

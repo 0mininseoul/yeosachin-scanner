@@ -15,6 +15,9 @@ import type {
     ApifyPostLiker,
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
+import { PAID_BASIC_PROFILE_RECOVERY_BUILD } from '@/lib/services/instagram/providers/apify-profile-details';
+import { profileRepairIdentity } from '@/lib/services/analysis/v2-profile-repair';
+import { createAnalysisV2ProviderOperationKey } from '@/lib/services/analysis/v2-provider-run-store';
 import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
@@ -3555,7 +3558,11 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
-    it.each([true, false])('runs only the final missing retained Basic profile once (success: %s)', async repairSucceeds => {
+    it.each([
+        { repairSucceeds: true, actorBuild: undefined },
+        { repairSucceeds: true, actorBuild: PAID_BASIC_PROFILE_RECOVERY_BUILD },
+        { repairSucceeds: false, actorBuild: PAID_BASIC_PROFILE_RECOVERY_BUILD },
+    ])('runs only the final missing retained Basic profile once ($actorBuild, success: $repairSucceeds)', async ({ repairSucceeds, actorBuild }) => {
         const retained = ['first', 'second', 'third', 'fourth'];
         const usernames = [...Array.from({ length: 60 }, (_, index) => 'candidate' + index), ...retained];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
@@ -3575,6 +3582,7 @@ describe('analysis V2 concrete collection executors', () => {
                 paidVertexIncidentRecovery: true,
                 paidBasicProfileShortfall: true,
                 paidBasicProfileFinalRepair: true,
+                ...(actorBuild ? { paidBasicProfileBuildRecovery: true } : {}),
                 orderScopedCredentialSlot: 'secondary',
             })),
             profileCheckpointStore: profileStore.store,
@@ -3594,9 +3602,12 @@ describe('analysis V2 concrete collection executors', () => {
             }
         }
         expect(fetcher).not.toHaveBeenCalled();
-        expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usernames: ['second'], credentialSlot: 'secondary' }));
+        expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usernames: ['second'], credentialSlot: 'secondary', ...(actorBuild ? { actorBuild } : {}),
+        }));
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0027, operationKey: expect.stringMatching(/^profile-repair:/),
+            actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0027,
+            operationKey: createAnalysisV2ProviderOperationKey('profile-repair', profileRepairIdentity(['second'], actorBuild)),
         }));
         expect(profileStore.store.checkpointRepair).toHaveBeenCalledOnce();
         expect(profileStore.store.checkpointFallback).not.toHaveBeenCalled();

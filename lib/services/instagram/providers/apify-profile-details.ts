@@ -23,6 +23,9 @@ export const REPLACEMENT_PROFILE_ACTOR = Object.freeze({
     estimatedResultCostUsd: 0.0027,
 });
 
+export const PAID_BASIC_PROFILE_RECOVERY_BUILD = '0.0.888' as const;
+export type ReplacementProfileBuild = typeof REPLACEMENT_PROFILE_ACTOR.build | typeof PAID_BASIC_PROFILE_RECOVERY_BUILD;
+
 const REPLACEMENT_PROFILE_TIMEOUT_SECS = 60;
 const REPLACEMENT_PROFILE_MAX_ITEMS = 30;
 export const REPLACEMENT_PROFILE_MAX_CHARGE_USD = 0.09;
@@ -115,6 +118,7 @@ interface RunReplacementProfileDetailsInput {
     usernames: readonly string[];
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
+    actorBuild?: ReplacementProfileBuild;
     context?: ProviderCallContext;
 }
 
@@ -125,6 +129,12 @@ export async function runReplacementProfileDetails(
 ): Promise<ProfileAttemptResult[]> {
     const startedAt = Date.now();
     const usernames = canonicalUsernames(input.usernames);
+    const actorBuild = input.actorBuild ?? REPLACEMENT_PROFILE_ACTOR.build;
+    if (actorBuild === PAID_BASIC_PROFILE_RECOVERY_BUILD
+        && (usernames.length !== 1 || input.credentialSlot !== 'secondary'
+            || input.maxTotalChargeUsd !== REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd)) {
+        throw new Error('SCRAPING_CONFIG_ERROR: scoped profile recovery build requires one profile on the secondary slot.');
+    }
     assertCostFence(usernames.length, input.maxTotalChargeUsd);
     assertDurableIdentity(input);
     assertDeadlineNotExhausted(input.context?.invocationDeadlineAtMs);
@@ -137,7 +147,7 @@ export async function runReplacementProfileDetails(
         {
             logicalProvider: 'apify',
             credentialSlot: input.credentialSlot,
-            actorBuild: REPLACEMENT_PROFILE_ACTOR.build,
+            actorBuild,
             requireExplicitRestrictedAccess: true,
             timeoutSecs: REPLACEMENT_PROFILE_TIMEOUT_SECS,
             invocationWaitLimitSecs: REPLACEMENT_PROFILE_TIMEOUT_SECS,
@@ -152,7 +162,7 @@ export async function runReplacementProfileDetails(
             `SCRAPING_ERROR: replacement profile Actor status=${run.status}`
         );
     }
-    if (run.buildNumber !== REPLACEMENT_PROFILE_ACTOR.build) {
+    if (run.buildNumber !== actorBuild) {
         throw new Error('SCRAPING_SCHEMA_ERROR: replacement profile Actor build drift.');
     }
     if (run.generalAccess !== 'RESTRICTED') {

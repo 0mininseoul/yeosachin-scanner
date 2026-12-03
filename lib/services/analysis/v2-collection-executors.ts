@@ -50,7 +50,7 @@ import {
     APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
-import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
+import { PAID_BASIC_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
 import {
     assertConsistentFollowerIdentities,
@@ -1703,7 +1703,8 @@ async function repairProfileBatch(input: {
     }
 
     const identity = profileIdentity(claim);
-    const canonicalInput = profileRepairIdentity(repairUsernames);
+    const actorBuild = request.paidBasicProfileBuildRecovery ? PAID_BASIC_PROFILE_RECOVERY_BUILD : undefined;
+    const canonicalInput = profileRepairIdentity(repairUsernames, actorBuild);
     const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
     const mutableProviderRun: ProviderRunCheckpoint = {};
     const binding = await bindApifyRun({
@@ -1733,6 +1734,7 @@ async function repairProfileBatch(input: {
             credentialSlot,
             providerRunCheckpoint: mutableProviderRun,
             env: dependencies.env,
+            ...(actorBuild ? { actorBuild } : {}),
         });
     } catch (error) {
         if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
