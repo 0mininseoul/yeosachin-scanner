@@ -63,7 +63,7 @@ export interface BliteResultScreenProps {
     targetUsername: string | null;
     targetProfileImage?: string | null;
     dto: PrecheckoutBliteV1;
-    onContinue: () => void;
+    onContinue?: () => void;
 }
 
 export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onContinue }: BliteResultScreenProps) {
@@ -216,7 +216,7 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
                 <p className="mt-4 text-[12px] leading-relaxed text-fg-mute">
                     팔로워·팔로잉 규모를 바탕으로 추정했어요. 전체 판독에서 후보별 관계 신호를 확인할 수 있어요.
                 </p>
-                <PrimaryButton size="lg" onClick={onContinue} className="mt-5">
+                <PrimaryButton size="lg" onClick={onContinue} disabled={!onContinue} className="mt-5">
                     상세 분석 보기
                 </PrimaryButton>
             </CaseCard>
@@ -229,7 +229,7 @@ export function BliteProfileResultScreen({
     onContinue,
 }: {
     profile: BliteProfileResult;
-    onContinue: () => void;
+    onContinue?: () => void;
 }) {
     const { followersCount, followingCount } = profile;
     const range = followersCount > 0 && followingCount > 0
@@ -261,10 +261,30 @@ export function BliteProfileResultScreen({
                 <p className="mt-3 text-xs leading-relaxed text-fg-mute">
                     이번 결과에는 공개 프로필에서 확인한 정보만 담았어요. 게시물 기반 성향·관계 신호는 표시되지 않아요.
                 </p>
-                <PrimaryButton size="lg" onClick={onContinue} className="mt-5">
+                <PrimaryButton size="lg" onClick={onContinue} disabled={!onContinue} className="mt-5">
                     상세 분석 보기
                 </PrimaryButton>
             </CaseCard>
         </section>
+    );
+}
+
+export function PrecheckoutFallbackScreen({
+    action,
+    onContinue,
+}: {
+    action: 'plans' | 'retry';
+    onContinue?: () => void;
+}) {
+    return (
+        <CaseCard data-precheckout-fallback className="mt-7 overflow-hidden p-6">
+            <Eyebrow>4단계 관계 판독 완료</Eyebrow>
+            <p className="mt-3 text-[14px] font-bold leading-snug text-fg">
+                전체 판독에서 계정 규모에 맞는 상세 결과를 확인할 수 있어요.
+            </p>
+            <PrimaryButton onClick={onContinue} disabled={!onContinue} className="mt-6">
+                {action === 'retry' ? '다시 확인하기' : '상세 분석 보기'}
+            </PrimaryButton>
+        </CaseCard>
     );
 }

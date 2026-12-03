@@ -8,9 +8,20 @@ const mocks = vi.hoisted(() => ({
     readStatus: vi.fn(),
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
+    updateArchive: vi.fn(),
+    updateId: vi.fn(),
+    onlyUnrecorded: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
+vi.mock('@/lib/supabase/admin', () => ({
+    supabaseAdmin: {
+        from: (table: string) => {
+            expect(table).toBe('admin_preflight_screen_archive');
+            return { update: mocks.updateArchive };
+        },
+    },
+}));
 vi.mock('@/lib/services/analysis/preflight', () => ({
     preflightStore: { findForOwner: mocks.findForOwner },
 }));
@@ -27,7 +38,7 @@ vi.mock('@/lib/services/dev-ui/live-analysis', () => ({
 vi.mock('@/lib/services/dev-ui/routes', () => ({ shouldHandleDevUiRequest: mocks.shouldHandleDevUiRequest }));
 
 import { BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
-import { POST, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
+import { POST, PUT, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const userId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -47,6 +58,18 @@ function devLiveRequest(origin = 'https://dev.yeosachin.com') {
         method: 'POST',
         headers: { 'content-type': 'application/json', origin },
         body: JSON.stringify({ preflightId }),
+    });
+}
+
+function viewedScreenRequest({
+    origin = 'https://example.com',
+    screen = 'fallback_plans',
+    claimToken,
+}: { origin?: string; screen?: string; claimToken?: string } = {}) {
+    return new Request('https://example.com/api/analysis/precheckout-blite', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
+        body: JSON.stringify({ preflightId, screen }),
     });
 }
 
@@ -87,9 +110,33 @@ describe('POST /api/analysis/precheckout-blite', () => {
         mocks.getUser.mockResolvedValue({ data: { user: { id: userId } }, error: null });
         mocks.findForOwner.mockResolvedValue(ready());
         mocks.shouldHandleDevUiRequest.mockReturnValue(false);
+        mocks.updateArchive.mockReturnValue({ eq: mocks.updateId });
+        mocks.updateId.mockReturnValue({ is: mocks.onlyUnrecorded });
+        mocks.onlyUnrecorded.mockResolvedValue({ error: null });
     });
 
     afterEach(() => vi.restoreAllMocks());
+
+    it('records only the first viewed fallback for an authorized preflight', async () => {
+        expect((await PUT(viewedScreenRequest())).status).toBe(204);
+        expect(mocks.findForOwner).toHaveBeenCalledWith(preflightId, userId, { client: expect.anything() });
+        expect(mocks.updateArchive).toHaveBeenCalledWith({ blite_viewed_screen: 'fallback_plans' });
+        expect(mocks.updateId).toHaveBeenCalledWith('preflight_id', preflightId);
+        expect(mocks.onlyUnrecorded).toHaveBeenCalledWith('blite_viewed_screen', null);
+        expect(mocks.readStatus).not.toHaveBeenCalled();
+    });
+
+    it('uses the anonymous claim and discards a cross-origin or unauthorized record', async () => {
+        await PUT(viewedScreenRequest({ origin: 'https://elsewhere.example' }));
+        expect(mocks.createClient).not.toHaveBeenCalled();
+        mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
+        mocks.readAnonymous.mockResolvedValueOnce(null).mockResolvedValueOnce(ready());
+        await PUT(viewedScreenRequest({ claimToken: 'claim' }));
+        expect(mocks.updateArchive).not.toHaveBeenCalled();
+        await PUT(viewedScreenRequest({ claimToken: 'claim', screen: 'profile' }));
+        expect(mocks.readAnonymous).toHaveBeenCalledWith(preflightId, 'claim', { client: expect.anything() });
+        expect(mocks.updateArchive).toHaveBeenCalledWith({ blite_viewed_screen: 'profile' });
+    });
 
     it('reads the existing Dev preview only through the owner-bound live read guard', async () => {
         mocks.withDevLiveRead.mockImplementationOnce(async (_request, _resource, read) => read({ id: userId }));

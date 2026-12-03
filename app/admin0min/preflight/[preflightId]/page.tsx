@@ -5,6 +5,8 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { getAnalysisAuditOperatorDecision } from '@/lib/services/analysis/score-audit';
 import { publicPreflightStatusDto, storedPreflightFromRow } from '@/lib/services/analysis/preflight';
 import type { PreflightStatusV1 } from '@/lib/contracts/analysis-v2';
+import { precheckoutBliteV1Schema } from '@/lib/services/precheckout/blite-contract';
+import { bliteViewedScreenSchema } from '@/lib/services/precheckout/blite-status-contract';
 import { NOINDEX_METADATA } from '@/lib/services/seo/discovery';
 import { PreflightScreen } from './preflight-screen';
 
@@ -81,10 +83,16 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
     }
 
     if (!screen) return <Shell title="화면을 다시 만들 수 없습니다"><p className="mt-4 text-[14px] text-fg-dim">{reason}</p></Shell>;
+    const viewed = bliteViewedScreenSchema.safeParse(archive?.blite_viewed_screen);
+    const cached = viewed.data === 'result'
+        ? await supabaseAdmin.from('precheckout_blite_cache').select('dto')
+            .eq('preflight_id', preflightId).eq('state', 'complete').maybeSingle()
+        : null;
+    const dto = precheckoutBliteV1Schema.safeParse(cached?.data?.dto);
     return <Shell title={`@${screen.target.username}`}>
         {source === 'archive'
             ? <p className="mt-2 text-[12px] text-fg-dim">운영자 보관본 · 유저 화면은 만료됐습니다{archive?.captured_at ? ` · 보관 ${new Date(String(archive.captured_at)).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''} · 프로필 사진은 인스타그램 링크 만료로 안 보일 수 있습니다</p>
             : null}
-        <PreflightScreen preflight={screen} />
+        <PreflightScreen preflight={screen} viewedScreen={viewed.data} dto={dto.data} />
     </Shell>;
 }
