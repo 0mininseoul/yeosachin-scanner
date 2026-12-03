@@ -10,7 +10,7 @@ const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
-    '20261201300000_cherry_target_reports.sql',
+    '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -74,9 +74,10 @@ async function paidSubscription(user: string): Promise<string> {
         insert into public.cherry_target_checks (user_id, username, status, result_code, instagram_id, followers_count, following_count)
         values ($1, 'target_user', 'done', 'ok', '9001', 400, 300) returning id`, [user]);
     const order = await rpc<{ orderRef: string; amountKrw: number; subscriptionId: string }>(
-        'cherry_begin_checkout($1, $2, $3, $4)', [user, check.id, 'v1', 9900]);
+        // Since the open billing migration the card picks the early-bird month (7,900원) for everyone.
+        'cherry_begin_checkout($1, $2, $3, $4)', [user, check.id, 'v1', 7900]);
     await rpc('cherry_record_payment($1,$2,$3,$4,$5,$6,now(),null)',
-        [`evt_${user}`, 'groble', order.orderRef, `pay_${user}`, 'prod_standard', order.amountKrw]);
+        [`evt_${user}`, 'groble', order.orderRef, `pay_${user}`, 'prod_earlybird_monthly', order.amountKrw]);
     return order.subscriptionId;
 }
 async function claimFor(subscriptionId: string) {
@@ -147,7 +148,7 @@ describe('cherry target reports', () => {
 
         for (const id of [mine, theirs]) expect(await status(id)).toEqual({ status: 'ended', status_reason: 'target_reported' });
         expect(await one('select username, instagram_id from public.cherry_target_blocks')).toEqual({ username: 'target_user', instagram_id: '9001' });
-        expect(await count(`public.cherry_refunds where reason = 'target_reported' and status = 'manual_required' and amount_krw > 9000`)).toBe(2);
+        expect(await count(`public.cherry_refunds where reason = 'target_reported' and status = 'manual_required' and amount_krw > 7000`)).toBe(2);
         expect(await count(`public.cherry_notifications where kind = 'target_unavailable' and payload ->> 'code' = 'blocked'`)).toBe(2);
         expect(await count('public.cherry_target_holds')).toBe(0);
         expect(await one(`select status, confirmed_by from public.cherry_target_reports`)).toEqual({ status: 'confirmed', confirmed_by: OPERATOR });
