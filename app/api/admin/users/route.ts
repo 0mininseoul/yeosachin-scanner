@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { AdminConsoleCursorInvalidError, loadAdminOrders, loadAdminUsers, type AdminUserRow } from '@/lib/services/admin/console-records';
+import { AdminConsoleCursorInvalidError, loadAdminOrders, loadAdminUsers } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 
 export const dynamic = 'force-dynamic';
@@ -12,33 +12,25 @@ const querySchema = z.object({
     pageSize: z.string().regex(/^(?:[1-9]|[1-4][0-9]|50)$/).optional(),
 }).strict();
 
-const withdrawalJobSchema = z.object({
-    account_id: z.string().uuid(),
-    state: z.enum(['requested', 'objects_purged', 'database_purged', 'completed']),
-    completed_at: z.string().datetime({ offset: true }).nullable(),
-});
+const exactUserQuerySchema = z.object({
+    userId: z.string().trim().uuid().transform(id => id.toLowerCase()),
+}).strict();
 
-async function addWithdrawalState(rows: AdminUserRow[]): Promise<AdminUserRow[]> {
-    const retired = rows.filter(row => row.lifecycle === 'retired').map(row => row.id);
-    if (retired.length === 0) return rows;
+async function exactUserResponse(userId: string) {
+    const { rows } = await loadAdminUsers(supabaseAdmin, { userId, pageSize: 1 });
+    return privateJson({ rows: rows.filter(row => row.id === userId), nextCursor: null });
+}
 
-    const { data, error } = await supabaseAdmin.from('account_deletion_jobs')
-        .select('account_id, state, completed_at').in('account_id', retired);
-    const parsed = z.array(withdrawalJobSchema).safeParse(data);
-    if (error || !parsed.success) {
-        return rows.map(row => row.lifecycle === 'retired' ? { ...row, withdrawal_state: 'unknown' } : row);
+export async function POST(request: Request) {
+    const operator = await requireConsoleOperator();
+    if (!operator.ok) return operator.response;
+    const input = exactUserQuerySchema.safeParse(await request.json().catch(() => null));
+    if (!input.success) return privateJson({ error: 'Invalid user request' }, 400);
+    try {
+        return await exactUserResponse(input.data.userId);
+    } catch {
+        return privateJson({ error: 'User service unavailable' }, 503);
     }
-
-    const jobs = new Map(parsed.data.map(job => [job.account_id, job]));
-    return rows.map(row => {
-        const job = jobs.get(row.id);
-        if (!job) return row;
-        return {
-            ...row,
-            withdrawal_state: job.state === 'completed' ? 'completed' : 'in_progress',
-            withdrawn_at: job.completed_at,
-        };
-    });
 }
 
 /** GET /api/admin/users — every users column plus order/lead totals, newest signup first. */
@@ -57,16 +49,13 @@ export async function GET(request: Request) {
         if (orderId) {
             const orders = await loadAdminOrders(supabaseAdmin, { orderId, pageSize: 1 });
             const userId = orders.rows[0]?.userId;
-            const user = userId ? await loadAdminUsers(supabaseAdmin, { userId, pageSize: 1 }) : null;
-            const rows = user?.rows.filter(row => row.id === userId) ?? [];
-            return privateJson({ rows: await addWithdrawalState(rows), nextCursor: null });
+            return userId ? await exactUserResponse(userId) : privateJson({ rows: [], nextCursor: null });
         }
-        const page = await loadAdminUsers(supabaseAdmin, {
+        return privateJson(await loadAdminUsers(supabaseAdmin, {
             search,
             cursor,
             pageSize: pageSize ? Number(pageSize) : 25,
-        });
-        return privateJson({ ...page, rows: await addWithdrawalState(page.rows) });
+        }));
     } catch (error) {
         if (error instanceof AdminConsoleCursorInvalidError) return privateJson({ error: 'Invalid user request' }, 400);
         return privateJson({ error: 'User service unavailable' }, 503);

@@ -304,8 +304,8 @@ export async function loadAdminUsers(
     query: { search?: string; userId?: string; cursor?: string; pageSize: number },
 ): Promise<{ rows: AdminUserRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeUserCursor(query.cursor) : null;
-    const { data, error } = await client.rpc(query.userId ? 'load_admin_users_filtered' : 'load_admin_users', {
-        ...(query.userId ? { p_user_id: query.userId } : {}),
+    const { data, error } = await client.rpc('load_admin_users_with_withdrawal', {
+        p_user_id: query.userId ?? null,
         p_search: query.search ?? null,
         p_cursor_created_at: cursor?.createdAt ?? null,
         p_cursor_id: cursor?.id ?? null,

@@ -12,6 +12,8 @@ import { UserStatsPanel } from './user-stats-panel';
 
 type UserRow = Record<string, string | number | boolean | null> & { id: string };
 
+const userIdSchema = z.string().uuid();
+
 const usersSchema = z.object({
     rows: z.array(z.object({ id: z.string().uuid() }).catchall(z.union([z.string(), z.number(), z.boolean(), z.null()]))).max(50),
     nextCursor: z.string().nullable(),
@@ -42,7 +44,6 @@ function str(value: UserRow[string]): string | null {
 function withdrawalStatus(value: UserRow[string]): { tone: 'block' | 'warn'; label: string } | null {
     if (value === 'completed') return { tone: 'block', label: '탈퇴' };
     if (value === 'in_progress') return { tone: 'warn', label: '탈퇴 처리 중' };
-    if (value === 'unknown') return { tone: 'warn', label: '탈퇴 여부 확인 필요' };
     return null;
 }
 
@@ -144,7 +145,7 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
                     </div>)}
                 </dl>
             </section>
-            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} />
+            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} withdrawn={row.withdrawal_state === 'completed'} />
             <UserFeedbackHistory userId={row.id} refreshVersion={refreshVersion} />
         </div>
     </dialog>;
@@ -180,14 +181,20 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
         setLoading(true);
         setError(null);
         const params = orderId ? new URLSearchParams({ orderId }) : new URLSearchParams({ pageSize: String(PAGE_SIZE) });
-        if (debounced) params.set('search', debounced.slice(0, 100));
+        const requestedId = userIdSchema.safeParse(debounced);
+        const exactUserId = !orderId && requestedId.success ? requestedId.data : null;
+        if (debounced && !exactUserId) params.set('search', debounced.slice(0, 100));
         try {
             const fetched: UserRow[] = [];
             let next = cursor;
             let pageCount = 0;
             do {
                 if (next) params.set('cursor', next); else params.delete('cursor');
-                const body = await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
+                const body = exactUserId ? await requestJson('/api/admin/users', usersSchema, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId: exactUserId }),
+                }) : await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
                 if (sequence.current !== current) return;
                 fetched.push(...body.rows);
                 next = body.nextCursor;
@@ -222,7 +229,7 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                 summary={orderId
                     ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
                     : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 이름을 눌러 상세 보기</span></>}
-                search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
+                search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '유저 ID · 이름 · 닉네임 · 이메일 · 전화번호' }}
             />}
             error={error}
             onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}

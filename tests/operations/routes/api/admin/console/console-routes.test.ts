@@ -35,7 +35,7 @@ import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin
 import { setKstDateRange } from '@/app/admin/console/table-date-range';
 import { encodeOrderCursor } from '@/lib/services/admin/console-records';
 import { POST as getUserOrderHistory } from '@/app/api/admin/user-order-history/route';
-import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
+import { GET as getUsers, POST as lookupUser } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
 const operatorId = '423e4567-e89b-42d3-a456-426614174001';
@@ -488,7 +488,7 @@ describe('operator console routes', () => {
         const body = await response.json();
         expect(body.rows[0]).toEqual({ id: '10000000-0000-4000-8000-000000000001', email: 'a@x.kr', name: '김민연', phone_number: '010-1111-2222', is_paid_user: true, paid_order_count: 2 });
         expect(body.nextCursor).toBeNull();
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_users', expect.objectContaining({ p_search: '김', p_page_size: 26 }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_users_with_withdrawal', expect.objectContaining({ p_search: '김', p_page_size: 26 }));
         mocks.decision.mockReturnValueOnce('forbidden');
         expect((await getUsers(new Request('https://example.test/api/admin/users'))).status).toBe(403);
     });
@@ -505,34 +505,46 @@ describe('operator console routes', () => {
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
         expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
         expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
-        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_filtered', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
+        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_with_withdrawal', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
     });
 
-    it('labels completed and pending withdrawals while preserving the customer’s purchase totals', async () => {
+    it('returns completed and pending withdrawal states alongside retained totals', async () => {
         const waitingId = '10000000-0000-4000-8000-000000000002';
         const retiredId = '10000000-0000-4000-8000-000000000003';
         const withdrawnAt = '2026-12-04T01:35:00Z';
         const cursorTime = '2026-11-21T00:00:00Z';
         const rows = [
-            { id: operatorId, lifecycle: 'retired', paid_order_count: 2, refunded_order_count: 1 },
-            { id: waitingId, lifecycle: 'retired', paid_order_count: 0 },
+            { id: operatorId, lifecycle: 'retired', paid_order_count: 2, refunded_order_count: 1,
+                withdrawal_state: 'completed', withdrawn_at: withdrawnAt },
+            { id: waitingId, lifecycle: 'retired', paid_order_count: 0, withdrawal_state: 'in_progress', withdrawn_at: null },
             { id: retiredId, lifecycle: 'retired', paid_order_count: 0 },
         ];
         mocks.rpc.mockResolvedValue({ data: { rows: rows.map(row => ({ ...row, cursor_created_at: cursorTime })) }, error: null });
-        mocks.filterIds.mockResolvedValueOnce({ data: [
-            { account_id: operatorId, state: 'completed', completed_at: withdrawnAt },
-            { account_id: waitingId, state: 'database_purged', completed_at: null },
-        ], error: null });
 
         const result = await getUsers(new Request('https://example.test/api/admin/users'));
         expect(result.headers.get('Cache-Control')).toBe('private, no-store');
-        expect(await result.json()).toEqual({ rows: [
-            { ...rows[0], withdrawal_state: 'completed', withdrawn_at: withdrawnAt },
-            { ...rows[1], withdrawal_state: 'in_progress', withdrawn_at: null },
-            rows[2],
-        ], nextCursor: null });
-        expect(mocks.from).toHaveBeenCalledWith('account_deletion_jobs');
-        expect(mocks.filterIds).toHaveBeenCalledWith('account_id', [operatorId, waitingId, retiredId]);
+        expect(await result.json()).toEqual({ rows, nextCursor: null });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_users_with_withdrawal', expect.objectContaining({ p_user_id: null }));
+        expect(mocks.from).not.toHaveBeenCalled();
+    });
+
+    it('requires an operator and matches an exact user ID for the direct lookup', async () => {
+        const request = (userId: string) => new Request('https://example.test/api/admin/users', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId }),
+        });
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await lookupUser(request(operatorId))).status).toBe(403);
+        expect((await lookupUser(request('invalid-id'))).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        const row = { id: operatorId, lifecycle: 'retired', withdrawal_state: 'completed', paid_order_count: 1 };
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [{ ...row, cursor_created_at: '2026-11-21T00:00:00Z' }] }, error: null });
+        const found = await lookupUser(request(` ${operatorId.toUpperCase()} `));
+        expect(found.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await found.json()).toEqual({ rows: [row], nextCursor: null });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_users_with_withdrawal', expect.objectContaining({
+            p_user_id: operatorId, p_search: null,
+        }));
     });
 
     it('loads a customer’s paid and reversed orders under the operator gate with a stable cursor', async () => {
