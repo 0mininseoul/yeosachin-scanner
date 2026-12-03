@@ -352,11 +352,13 @@ async function handlePOST(
     try {
         let outcome: 'noop' | 'ready' | 'blocked' | 'prepared' | 'pending' | 'capacity_pending' | 'complete' | 'failed';
         if (isPrecheckoutBlite) {
-            outcome = await runWithApproval(() => task.dispatchGeneration === undefined
+            const isRetry = retryCount !== null && retryCount > 0;
+            outcome = await runWithApproval(() => task.dispatchGeneration === undefined && !isRetry
                 ? runPrecheckoutBlite(task.preflightId)
                 : runPrecheckoutBlite(task.preflightId, {
                     dispatchGeneration: task.dispatchGeneration,
                     dispatchToken: task.dispatchToken,
+                    ...(isRetry ? { deferImagePreparationUntilAdmission: true } : {}),
                 }));
         } else if (isFreshAdmission) {
             outcome = await runWithApproval(() => processAnalysisV2FreshAdmission(supabaseAdmin, {

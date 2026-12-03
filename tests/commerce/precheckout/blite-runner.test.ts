@@ -113,7 +113,7 @@ describe('runPrecheckoutBlite', () => {
         expect(terminal.fail).not.toHaveBeenCalled();
     });
 
-    it('starts bounded media preparation before Gemini admission and uses its result once', async () => {
+    it.each([false, true])('only starts media before Gemini admission on the first delivery (retry %s)', async retry => {
         const media = { role: 'profile' as const, url: 'https://scontent.cdninstagram.com/profile.jpg' };
         const sourceWithMedia: PrecheckoutBliteSourceV1 = {
             ...source,
@@ -135,21 +135,23 @@ describe('runPrecheckoutBlite', () => {
         const prepareImages = vi.spyOn(imagePreprocessing, 'prepareAnalysisImages').mockResolvedValue([]);
         const geminiLeaseStore = sharedGeminiLeaseStore();
         geminiLeaseStore.acquire.mockImplementation(async () => {
-            expect(prepareImages).toHaveBeenCalledOnce();
+            expect(prepareImages).toHaveBeenCalledTimes(retry ? 0 : 1);
             return GEMINI_LEASE;
         });
         const infer = vi.fn<typeof import('@/lib/services/precheckout/blite-inference').inferPrecheckoutBlite>()
             .mockImplementation(async (_source, options) => {
                 expect(options.geminiLease).toBe(GEMINI_LEASE);
-                await expect(options.preparedImages).resolves.toEqual([]);
+                if (retry) expect(options.preparedImages).toBeUndefined();
+                else await expect(options.preparedImages).resolves.toEqual([]);
                 return dto;
             });
         try {
             await expect(runPrecheckoutBlite(PREFLIGHT, {
                 terminalStore: terminal, geminiLeaseStore: geminiLeaseStore as never, infer,
+                deferImagePreparationUntilAdmission: retry,
                 observability: observability(), now: () => Date.parse(submittedAt) + 68_000,
             })).resolves.toBe('complete');
-            expect(prepareImages).toHaveBeenCalledOnce();
+            expect(prepareImages).toHaveBeenCalledTimes(retry ? 0 : 1);
             expect(infer).toHaveBeenCalledOnce();
         } finally {
             prepareImages.mockRestore();
@@ -306,7 +308,7 @@ describe('runPrecheckoutBlite', () => {
         expect(telemetry.inferenceFailed).toHaveBeenCalledWith('invalid');
     });
 
-    it('terminalizes an expired original T+86 deadline without starting inference', async () => {
+    it.each([72_000, 86_000])('terminalizes at %s ms when there is too little inference time', async elapsedMs => {
         const terminal = {
             claim: vi.fn(async () => ({
                 disposition: 'claimed' as const,
@@ -327,7 +329,7 @@ describe('runPrecheckoutBlite', () => {
             terminalStore: terminal,
             infer,
             observability: telemetry,
-            now: () => Date.parse(submittedAt) + 86_000,
+            now: () => Date.parse(submittedAt) + elapsedMs,
         })).resolves.toBe('failed');
         expect(infer).not.toHaveBeenCalled();
         expect(terminal.fail).toHaveBeenCalledWith({

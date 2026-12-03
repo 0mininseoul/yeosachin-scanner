@@ -5,7 +5,7 @@ import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archiv
 import type { ArchivedBliteOutcome, PrecheckoutBliteFailureReason } from './blite-contract';
 import { computePrecheckoutBliteCandidateRange } from './blite-range';
 import { inferPrecheckoutBlite, preparePrecheckoutBliteImages } from './blite-inference';
-import { BLITE_INFERENCE_DEADLINE_MS } from './blite-deadline';
+import { BLITE_INFERENCE_DEADLINE_MS, BLITE_MIN_INFERENCE_HEADROOM_MS } from './blite-deadline';
 import {
     precheckoutBliteTerminalStore,
     type PrecheckoutBliteClaim,
@@ -66,6 +66,7 @@ export async function runPrecheckoutBlite(
         now?: () => number;
         dispatchGeneration?: number;
         dispatchToken?: string;
+        deferImagePreparationUntilAdmission?: boolean;
     } = {},
 ): Promise<'noop' | 'pending' | 'capacity_pending' | 'complete' | 'failed'> {
     const archive = currentDevStandardArchive();
@@ -146,7 +147,8 @@ export async function runPrecheckoutBlite(
         ));
         return 'failed';
     };
-    if (!Number.isFinite(submittedAtMs) || !Number.isFinite(deadlineAtMs) || now() >= deadlineAtMs) {
+    if (!Number.isFinite(submittedAtMs) || !Number.isFinite(deadlineAtMs)
+        || deadlineAtMs - now() < BLITE_MIN_INFERENCE_HEADROOM_MS) {
         const outcome = await failInference('inference_timeout');
         if (captureOutcome && outcome === 'failed') {
             await captureOutcome({ state: 'failed', reason: 'inference_timeout' });
@@ -184,7 +186,6 @@ export async function runPrecheckoutBlite(
                 || error instanceof DevLiveVertexBudgetReservationPendingError
                 || error instanceof AnalysisProviderAdmissionCapacityPendingError
                 || error instanceof AnalysisV2AiQuarantineActiveError
-                || error instanceof AnalysisV2AiDeadlineTooShortError
             )
         ) return false;
         if (!terminalStore.deferCapacity) {
@@ -216,7 +217,8 @@ export async function runPrecheckoutBlite(
 
     const imagePreparationController = new AbortController();
     try {
-        const preparedImages = claimed.source.posts.length && claimed.source.media.length
+        const preparedImages = !dependencies.deferImagePreparationUntilAdmission
+            && claimed.source.posts.length && claimed.source.media.length
             ? preparePrecheckoutBliteImages(claimed.source, deadlineAtMs, imagePreparationController.signal)
             : undefined;
         void preparedImages?.catch(() => undefined);
@@ -268,8 +270,9 @@ export async function runPrecheckoutBlite(
         return 'complete';
     } catch (error) {
         imagePreparationController.abort();
-        if (error instanceof VertexAiBudgetExceededError) {
-            const reason = 'inference_rate_limited';
+        if (error instanceof AnalysisV2AiDeadlineTooShortError || error instanceof VertexAiBudgetExceededError) {
+            const reason = error instanceof AnalysisV2AiDeadlineTooShortError
+                ? 'inference_timeout' : 'inference_rate_limited';
             const outcome = await failInference(reason);
             await releaseGeminiLease();
             if (captureOutcome && outcome === 'failed') await captureOutcome({ state: 'failed', reason });
