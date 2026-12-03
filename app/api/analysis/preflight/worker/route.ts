@@ -352,7 +352,7 @@ async function handlePOST(
     try {
         let outcome: 'noop' | 'ready' | 'blocked' | 'prepared' | 'pending' | 'capacity_pending' | 'complete' | 'failed';
         if (isPrecheckoutBlite) {
-            const isRetry = retryCount !== null && retryCount > 0;
+            const isRetry = (retryCount ?? 0) > 0 || (task.dispatchGeneration ?? 0) > 1;
             outcome = await runWithApproval(() => task.dispatchGeneration === undefined && !isRetry
                 ? runPrecheckoutBlite(task.preflightId)
                 : runPrecheckoutBlite(task.preflightId, {
