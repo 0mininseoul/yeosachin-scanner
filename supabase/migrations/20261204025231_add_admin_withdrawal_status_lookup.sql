@@ -17,7 +17,7 @@ AS $$
         COALESCE(pg_catalog.jsonb_agg(
             account.row_data || CASE WHEN job.account_id IS NOT NULL THEN
                 pg_catalog.jsonb_build_object(
-                    'withdrawal_state', CASE WHEN job.state = 'completed' THEN 'completed' ELSE 'in_progress' END,
+                    'withdrawal_state', CASE WHEN job.state IN ('completed', 'database_purged') THEN job.state ELSE 'in_progress' END,
                     'withdrawn_at', job.completed_at
                 )
             ELSE '{}'::JSONB END

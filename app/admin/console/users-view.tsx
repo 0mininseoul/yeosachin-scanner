@@ -43,17 +43,22 @@ function str(value: UserRow[string]): string | null {
 
 function withdrawalStatus(value: UserRow[string]): { tone: 'block' | 'warn'; label: string } | null {
     if (value === 'completed') return { tone: 'block', label: '탈퇴' };
-    if (value === 'in_progress') return { tone: 'warn', label: '탈퇴 처리 중' };
+    if (value === 'in_progress' || value === 'database_purged') return { tone: 'warn', label: '탈퇴 처리 중' };
     return null;
+}
+
+function withdrawalDataPurged(row: UserRow): boolean {
+    return row.withdrawal_state === 'completed' || row.withdrawal_state === 'database_purged';
 }
 
 function userLabel(row: UserRow): string {
     if (row.withdrawal_state === 'completed') return '탈퇴한 유저';
+    if (row.withdrawal_state === 'database_purged') return '탈퇴 처리 중인 유저';
     return str(row.name) ?? str(row.nickname) ?? '이름 없음';
 }
 
 function visibleEmail(row: UserRow): string | null {
-    return row.withdrawal_state === 'completed' ? null : str(row.email);
+    return withdrawalDataPurged(row) ? null : str(row.email);
 }
 
 function displayValue(key: string, value: UserRow[string]): string {
@@ -145,7 +150,7 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
                     </div>)}
                 </dl>
             </section>
-            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} withdrawn={row.withdrawal_state === 'completed'} />
+            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} targetRedacted={withdrawalDataPurged(row)} />
             <UserFeedbackHistory userId={row.id} refreshVersion={refreshVersion} />
         </div>
     </dialog>;

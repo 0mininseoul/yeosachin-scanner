@@ -387,7 +387,10 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
     }
 });
 
-it('finds a withdrawn user by ID and opens retained orders without showing the scrubbed identity', async () => {
+it.each([
+    ['completed', '탈퇴한 유저', '2026-12-04T01:35:00Z'],
+    ['database_purged', '탈퇴 처리 중인 유저', null],
+])('finds a %s account by ID and opens retained orders without showing the scrubbed identity', async (withdrawalState, label, withdrawnAt) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const userId = '30000000-0000-4000-8000-000000000021';
     const orderId = '30000000-0000-4000-8000-000000000022';
@@ -397,7 +400,7 @@ it('finds a withdrawn user by ID and opens retained orders without showing the s
             expect(url.search).toBe('');
             expect(JSON.parse(String(init.body))).toEqual({ userId });
             return Response.json({ rows: [{
-                id: userId, lifecycle: 'retired', withdrawal_state: 'completed', withdrawn_at: '2026-12-04T01:35:00Z',
+                id: userId, lifecycle: 'retired', withdrawal_state: withdrawalState, withdrawn_at: withdrawnAt,
                 email: 'retired+fixture@deleted.invalid', paid_order_count: 1, refunded_order_count: 1,
             }], nextCursor: null });
         }
@@ -415,7 +418,7 @@ it('finds a withdrawn user by ID and opens retained orders without showing the s
         const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
         await act(async () => changeInput(search, userId));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 310)); });
-        const opener = [...container.querySelectorAll('button')].find(button => button.textContent === '탈퇴한 유저')!;
+        const opener = [...container.querySelectorAll('button')].find(button => button.textContent === label)!;
         expect(container.textContent).toContain('1건(환불)');
         await act(async () => opener.click());
         const drawer = container.querySelector('dialog[open]')!;

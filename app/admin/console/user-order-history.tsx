@@ -20,7 +20,7 @@ const STATUS: Record<Order['orderStatus'], { label: string; tone: ChipTone }> = 
     refunded: { label: '환불 완료', tone: 'none' },
 };
 
-export function UserOrderHistory({ userId, refreshVersion, withdrawn }: { userId: string; refreshVersion: number; withdrawn: boolean }) {
+export function UserOrderHistory({ userId, refreshVersion, targetRedacted }: { userId: string; refreshVersion: number; targetRedacted: boolean }) {
     const [page, setPage] = useState<AdminUserOrderHistory>({ rows: [], nextCursor: null });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<{ message: string; cursor: string | null } | null>(null);
@@ -77,7 +77,7 @@ export function UserOrderHistory({ userId, refreshVersion, withdrawn }: { userId
                         const status = STATUS[order.orderStatus];
                         return <tr key={order.orderId}>
                             <td>{formatDateTime(order.paidAt)}</td>
-                            <td><a className="ac-link" href={adminOrderDetailPath(order.orderId)}>{withdrawn && order.targetInstagramId === 'deleted' ? '주문 감사 열기' : `@${order.targetInstagramId}`}</a></td>
+                            <td><a className="ac-link" href={adminOrderDetailPath(order.orderId)}>{targetRedacted && order.targetInstagramId === 'deleted' ? '주문 감사 열기' : `@${order.targetInstagramId}`}</a></td>
                             <td>{order.planId}</td>
                             <td className="ac-num">{formatKrw(order.paidAmountKrw)}</td>
                             <td>
