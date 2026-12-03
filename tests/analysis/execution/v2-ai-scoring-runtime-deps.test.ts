@@ -495,6 +495,60 @@ describe('analysis V2 reverse-like production collector', () => {
         });
     });
 
+    it.each([true, false])('only retries an approved aborted Basic reverse-like run (%s)', async approved => {
+        const context = reverseLikeContext();
+        const contextStore = {
+            load: vi.fn(async () => ({ ...await context.load(), orderScopedCredentialSlot: 'secondary' as const })),
+        };
+        const canRetryPaidBasicReverseLikes = vi.fn(async () => approved);
+        let originalKey: string | undefined;
+        const load = vi.fn(async (binding: { operationKey: string }) => {
+            originalKey ??= binding.operationKey;
+            return binding.operationKey === originalKey
+                ? { status: 'aborted' } : { status: 'succeeded', runId: 'NEW123456' };
+        });
+        const bindAdapterCheckpoint = vi.fn(async (binding: { operationKey: string }) => {
+            return binding.operationKey === originalKey
+                ? { stored: { status: 'aborted' }, checkpoint: { resumeRunId: 'OLD123456' } }
+                : { stored: null, checkpoint: {} };
+        });
+        const getPostLikers = vi.fn(async (_posts, _limit, checkpoint) => {
+            if (checkpoint.resumeRunId) throw new Error('Original run was aborted');
+            return [];
+        });
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore,
+            canRetryPaidBasicReverseLikes,
+            providerRunStore: {
+                bindAdapterCheckpoint,
+                load,
+            } as unknown as AnalysisV2ProviderRunStore,
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: { SCRAPER_LIKERS: 'apify', APIFY_SECONDARY_API_TOKEN: 'secondary-test-token' },
+        });
+        const request = {
+            requestId, claimToken, jobInputHash: consumerInputHash,
+            jobKey: 'track:reverse-likes:collect' as const,
+            targetUsername: 'target.account',
+            candidates: [{ candidateId: 'candidate:a', postUrl: 'https://instagram.com/p/POST_A/', declaredLikesCount: 1 }],
+            limitPerPost: 100 as const,
+            dispatchGeneration: 2,
+        };
+        for (let delivery = 0; delivery < 2; delivery++) {
+            if (approved) {
+                const result = await collector.collect(request);
+                expect(result.operationKey).not.toBe(originalKey);
+            } else {
+                await expect(collector.collect(request)).rejects.toThrow('Original run was aborted');
+            }
+        }
+        const keys = bindAdapterCheckpoint.mock.calls.map(([binding]) => binding.operationKey);
+        expect(keys).toHaveLength(2);
+        expect(new Set(keys).size).toBe(1);
+        expect(keys.includes(originalKey!)).toBe(!approved);
+        expect(canRetryPaidBasicReverseLikes).toHaveBeenCalledTimes(2);
+    });
+
     it('rejects a beta reverse-like charge above its frozen budget before reserve or provider I/O', async () => {
         const bindAdapterCheckpoint = vi.fn();
         const getPostLikers = vi.fn();

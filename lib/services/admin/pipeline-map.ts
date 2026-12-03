@@ -319,6 +319,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '승인된 Dev Standard 재생은 관계·프로필·상호작용과 함께 보관된 역방향 좋아요를 사용합니다.',
             '최종 점수 단계에서 실패한 쿠폰 주문을 운영자가 복구하면, 같은 게시물 목록의 정산된 좋아요 수집 결과를 재사용합니다.',
             '지정 Standard 복구는 이전 두 수집의 요청 범위와 정산을 대조하고, 현재 필요한 게시물이 모두 확인되면 저장된 좋아요를 재사용합니다.',
+            '수집 도중 중단된 지정 Basic 복구는 이전 정산을 보존하고, 같은 게시물 목록의 역방향 좋아요만 한 번 다시 수집합니다.',
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '대상→후보 좋아요', value: points(W.targetToCandidateLike) }],

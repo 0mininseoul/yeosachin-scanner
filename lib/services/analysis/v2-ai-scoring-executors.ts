@@ -743,6 +743,7 @@ export interface AnalysisV2ReverseLikeCollector {
         targetUsername: string;
         candidates: readonly AnalysisV2ReverseLikeCollectionInput[];
         limitPerPost: 100;
+        dispatchGeneration?: number;
         archiveShortlistIds?: readonly string[];
         legacyArchiveInputs?: (ids: readonly string[]) => readonly AnalysisV2ReverseLikeCollectionInput[];
     }): Promise<Readonly<{
@@ -3536,6 +3537,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 targetUsername: target.username,
                 candidates: collectionInputs,
                 limitPerPost: REVERSE_LIKE_LIMIT,
+                dispatchGeneration: context.claim.generation,
                 ...(archive ? { archiveShortlistIds: shortlistIds } : {}),
                 ...(archive?.mode === 'replay' ? { legacyArchiveInputs: inputsFor } : {}),
             });
