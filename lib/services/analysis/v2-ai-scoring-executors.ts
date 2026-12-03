@@ -4006,6 +4006,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')
                 ? new Map<string, V211CopySubjects>()
                 : undefined;
+            const compositions = ['reaction_first', 'profile_first', 'reaction_last'] as const;
             const rows = await runBounded(
                 finalScores.narrativeCandidateIds,
                 narrativeConcurrency,
@@ -4065,7 +4066,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const analyzed = await dependencies.ai.narrative(input, {
                         ...fence,
                         ...(narrativeRelease?.varyComposition
-                            ? { narrativeComposition: index % 2 === 0 ? 'reaction_first' : 'profile_first' }
+                            ? { narrativeComposition: compositions[index % compositions.length] }
                             : {}),
                     });
                     return {
