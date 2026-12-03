@@ -3682,6 +3682,12 @@ describe('analysis V2 concrete collection executors', () => {
                 await expect(execute(context)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
             }
         }
+        if (!repairSucceeds && actorBuild === PAID_BASIC_PROFILE_RECOVERY_BUILD) {
+            const recovery = { ...context, claim: { ...context.claim, generation: 4 } };
+            const checkpoint = await execute(recovery);
+            expect(checkpoint.checkpoint.manifest).toMatchObject({ batch: 2, itemCount: 4 });
+            expect(await execute(recovery)).toEqual(checkpoint);
+        }
         expect(fetcher).not.toHaveBeenCalled();
         expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             usernames: ['second'], credentialSlot: 'secondary', ...(actorBuild ? { actorBuild } : {}),

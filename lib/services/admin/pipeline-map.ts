@@ -234,7 +234,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 0, row: 1, kind: 'collect', title: '공개 프로필 수집', subtitle: 'profile_fetch', batched: true,
         does: [
             '지정 유료 복구에서는 정산된 프로필을 재사용하고, 이전에 시작하지 않았거나 수집 오류가 확인된 프로필만 새로 수집합니다.',
-            '지정 Basic 복구의 마지막 배치는 누락된 프로필 한 명만 별도 상세 수집기로 한 번 확인하고 동일한 완료 기준을 적용합니다.',
+            '지정 Basic 복구는 저장된 프로필 63명과 정산이 끝난 수집 기록을 재사용하며, 근거가 부족한 한 명은 판독 불가로 남깁니다.',
             `공개 맞팔의 프로필과 게시물을 ${people(ANALYSIS_V2_PROFILE_BATCH_LIMIT)}씩 수집합니다.`,
             '일반 판독은 현재 배치에 배정된 계정 목록만 DB에서 읽습니다.',
             '유료 Apify 경로는 공개 프로필을 배치마다 직접 수집합니다.',
