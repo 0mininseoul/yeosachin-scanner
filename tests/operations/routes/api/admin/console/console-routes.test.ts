@@ -261,6 +261,9 @@ describe('operator console routes', () => {
             if (name === 'load_admin_preflight_trend') return {
                 data: { daily: { '2026-11-19': 5 }, weekly: { '2026-11-16': 24 } }, error: null,
             };
+            if (name === 'load_admin_analyzer_revenue_trend') return {
+                data: { since: '2026-11-19', totalKrw: 14900, daily: { '2026-11-19': 14900 }, weekly: { '2026-11-16': 14900 } }, error: null,
+            };
             if (name === 'load_admin_analysis_wait') return {
                 data: { orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 }, error: null,
             };
@@ -278,9 +281,14 @@ describe('operator console routes', () => {
         expect(body.customerQueue).toEqual({ waiting: true, queuePosition: 2, peopleAhead: 4 });
         expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
         expect(body.daily[0]?.preflightRequests).toBe(0);
+        expect(body.revenue).toEqual({ since: '2026-11-19', totalKrw: 14900 });
+        expect(body.today.revenueKrw).toBe(14900);
+        expect(body.daily[0]?.revenueKrw).toBeNull();
+        expect(body.weekly.at(-1)?.revenueKrw).toBe(14900);
         expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analysis_wait', { p_now: body.generatedAt });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analyzer_revenue_trend', { p_now: body.generatedAt });
 
         mocks.rpc.mockClear();
         const cherry = await getOverview(new Request('https://example.test/api/admin/overview?product=cherry'));
@@ -289,18 +297,22 @@ describe('operator console routes', () => {
         expect(cherryOverview.analysisWait).toBeNull();
         expect(cherryOverview.customerQueue).toBeNull();
         expect(cherryToday.preflightRequests).toBeNull();
+        expect(cherryOverview.revenue).toBeNull();
+        expect(cherryToday.revenueKrw).toBeNull();
         expect(cherryToday.plusPayers).toBeUndefined();
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_preflight_trend', expect.anything());
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_analysis_wait', expect.anything());
         expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_paid_analysis_queue_v1', expect.anything());
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_admin_analyzer_revenue_trend', expect.anything());
 
-        mocks.rpc.mockImplementation(async (name: string) => ['load_admin_preflight_trend', 'load_admin_analysis_wait', 'load_admin_paid_analysis_queue_v1'].includes(name)
+        mocks.rpc.mockImplementation(async (name: string) => ['load_admin_preflight_trend', 'load_admin_analysis_wait', 'load_admin_paid_analysis_queue_v1', 'load_admin_analyzer_revenue_trend'].includes(name)
             ? { data: null, error: { code: 'PGRST202' } }
             : { data: overview, error: null });
         const missingTrend = await getOverview(new Request('https://example.test/api/admin/overview'));
         expect(missingTrend.status).toBe(200);
         const missingMetrics = overviewSchema.parse(await missingTrend.json());
         expect(missingMetrics.today.preflightRequests).toBeNull();
+        expect(missingMetrics.revenue).toBeNull();
         expect(missingMetrics.analysisWait).toBeNull();
         expect(missingMetrics.customerQueue).toBeNull();
 
