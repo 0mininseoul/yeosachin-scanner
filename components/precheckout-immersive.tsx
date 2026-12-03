@@ -6,11 +6,12 @@ import {
     precheckoutBliteV1Schema,
     type PrecheckoutBliteV1,
 } from '@/lib/services/precheckout/blite-contract';
-import { BliteProfileResultScreen, BliteResultScreen } from '@/components/blite-result';
+import { BliteProfileResultScreen, BliteResultScreen, PrecheckoutFallbackScreen } from '@/components/blite-result';
 import {
     BLITE_PROFILE_RESULT_HEADER,
     bliteProfileResultSchema,
     type BliteProfileResult,
+    type BliteViewedScreen,
 } from '@/lib/services/precheckout/blite-status-contract';
 import { CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
 import { PrecheckoutDemo } from '@/components/precheckout-demo';
@@ -20,6 +21,7 @@ import { PRECHECKOUT_EVENTS, trackPrecheckoutEvent } from '@/lib/services/analyt
 import { trustedDurationMs } from '@/lib/services/analytics-funnel';
 import { isDevUiPresentation } from '@/lib/constants/dev-ui';
 import { createDevUiPrecheckoutPresentation } from '@/lib/services/dev-ui/precheckout-presentation';
+import { recordBliteViewedScreen } from '@/lib/services/precheckout/blite-viewed-screen';
 import {
     canRetryPrecheckout,
     resolvePrecheckoutFallbackAction,
@@ -229,6 +231,10 @@ export function PrecheckoutImmersive({
     const emittedEventKeysRef = useRef(new Set<string>());
     const resultAnnouncedRef = useRef(false);
     const resultViewedRef = useRef(false);
+    const screenRecordedRef = useRef(false);
+    const recordedViewIdRef = useRef<string | null>(null);
+    const imageRecordedRef = useRef(false);
+    const [loadedProfileImage, setLoadedProfileImage] = useState<string | null>(null);
 
     const emitPrecheckoutEvent = useCallback((
         eventName: PrecheckoutEventName,
@@ -526,6 +532,36 @@ export function PrecheckoutImmersive({
         });
     }, [afterGraphMs, emitPrecheckoutEvent, submittedAtMs, view]);
 
+    useEffect(() => {
+        if (devPresentation) return;
+        let screen: BliteViewedScreen;
+        if (view === 'result') {
+            screen = profileResultRef.current ? 'profile' : 'result';
+        } else if (view === 'rejected' || view === 'fallback') {
+            screen = view === 'fallback' && fallbackActionRef.current === 'retry'
+                ? 'fallback_retry' : 'fallback_plans';
+        } else {
+            return;
+        }
+        const recordWhenVisible = () => {
+            if (document.hidden) return;
+            const imageVisible = screen === 'result' && Boolean(loadedProfileImage && loadedProfileImage === targetProfileImage);
+            if (screenRecordedRef.current && (!imageVisible || imageRecordedRef.current)) return;
+            const viewId = recordedViewIdRef.current ?? globalThis.crypto?.randomUUID?.();
+            if (!viewId) return;
+            recordedViewIdRef.current = viewId;
+            screenRecordedRef.current = true;
+            imageRecordedRef.current = imageVisible;
+            recordBliteViewedScreen(preflightId, claimToken, screen, imageVisible, viewId);
+        };
+        if (!document.hidden) {
+            recordWhenVisible();
+            return;
+        }
+        document.addEventListener('visibilitychange', recordWhenVisible);
+        return () => document.removeEventListener('visibilitychange', recordWhenVisible);
+    }, [claimToken, devPresentation, loadedProfileImage, preflightId, targetProfileImage, view]);
+
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');
     }, [finishExit]);
@@ -617,6 +653,7 @@ export function PrecheckoutImmersive({
                 targetProfileImage={targetProfileImage}
                 dto={dto}
                 onContinue={goToPlansFromResult}
+                onProfileImageLoad={setLoadedProfileImage}
             />
         );
     }
@@ -624,13 +661,13 @@ export function PrecheckoutImmersive({
     if (view === 'rejected') {
         // A gender rejection is not a B-lite timeout/failure: the neutral completion CTA is
         // reused as-is, but its analytics still record the already-available `result` demo mode.
-        return <FallbackScreen action="plans" onContinue={() => {
+        return <PrecheckoutFallbackScreen action="plans" onContinue={() => {
             emitPrecheckoutEvent(PRECHECKOUT_EVENTS.PLAN_GATE_REACHED, { demo_mode: 'result' });
             onGoToPlans();
         }} />;
     }
 
-    return <FallbackScreen action={fallbackActionRef.current} onContinue={handleFallbackCta} />;
+    return <PrecheckoutFallbackScreen action={fallbackActionRef.current} onContinue={handleFallbackCta} />;
 }
 
 function GenderConfirmScreen({
@@ -694,26 +731,6 @@ function GenderConfirmScreen({
             <p className={compact ? 'mt-1 text-[11px] text-fg-mute' : 'mt-2.5 text-[11px] text-fg-mute'}>
                 &quot;아니오&quot;를 선택하면 이 미리보기는 안전하게 종료돼요.
             </p>
-        </CaseCard>
-    );
-}
-
-function FallbackScreen({
-    action,
-    onContinue,
-}: {
-    action: FallbackAction;
-    onContinue: () => void;
-}) {
-    return (
-        <CaseCard data-precheckout-fallback className="mt-7 overflow-hidden p-6">
-            <Eyebrow>4단계 관계 판독 완료</Eyebrow>
-            <p className="mt-3 text-[14px] font-bold leading-snug text-fg">
-                전체 판독에서 계정 규모에 맞는 상세 결과를 확인할 수 있어요.
-            </p>
-            <PrimaryButton onClick={onContinue} className="mt-6">
-                {action === 'retry' ? '다시 확인하기' : '상세 분석 보기'}
-            </PrimaryButton>
         </CaseCard>
     );
 }

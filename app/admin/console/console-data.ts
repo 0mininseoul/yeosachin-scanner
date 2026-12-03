@@ -117,7 +117,7 @@ export const leadInputsSchema = z.object({
         preflightFollowingCount: z.number().int().nullable(),
         preflightIsPrivate: z.boolean().nullable(),
         preflightRequiredPlanId: z.string().nullable(),
-        preflightScreenAvailable: z.boolean(),
+        preflightScreenAvailable: z.boolean().nullable(),
     })).max(50),
     nextCursor: z.string().nullable(),
 });

@@ -60,11 +60,15 @@ export function preflightStatusOf(row: LeadInputRow): { tone: Tone | 'restricted
 }
 
 function ResultCell({ row }: { row: LeadInputRow }) {
+    const screenLink = row.preflightScreenAvailable && row.preflightId
+        ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
+        : row.preflightScreenAvailable === null ? <span className="ac-muted">유저 화면 조회 실패</span> : null;
     if (row.preflightStatus === 'failed') {
         const code = row.preflightErrorCode ?? 'ANALYSIS_FAILED';
         return <>
             <b className="ac-strong">{FAILURE_LABEL[code] ?? code}</b>
             <span className="ac-sub">{[row.preflightStage ? STAGE_LABEL[row.preflightStage] ?? row.preflightStage : null, code].filter(Boolean).join(' · ')}</span>
+            {screenLink}
         </>;
     }
     if (row.preflightStatus === 'completed') {
@@ -74,12 +78,11 @@ function ResultCell({ row }: { row: LeadInputRow }) {
             row.preflightRequiredPlanId ? `필요 요금제 ${row.preflightRequiredPlanId}` : null,
         ].filter(Boolean).join(' · ');
         return <>
-            {row.preflightScreenAvailable && row.preflightId
-                ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
-                : <span className="ac-muted">사전 점검 화면 기록 없음</span>}
+            {screenLink ?? <span className="ac-muted">사전 점검 화면 기록 없음</span>}
             <span className="ac-sub">{facts || '수치 기록 없음'}</span>
         </>;
     }
+    if (screenLink) return screenLink;
     if (row.preflightStatus === 'processing') return <span className="ac-muted">사전 점검 진행 중</span>;
     if (row.preflightId) return <span className="ac-muted">사전 점검 결과 기록 없음</span>;
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;

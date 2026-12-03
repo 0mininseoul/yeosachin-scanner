@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { DEV_UI_APP_ORIGIN } from '@/lib/constants/dev-ui';
 import { createClient } from '@/lib/supabase/server';
+import { supabaseAdmin } from '@/lib/supabase/admin';
+import { isSameOriginMutation } from '@/lib/services/earlybird/contracts';
 import { isDevLiveAnalysisRequest, withDevLiveRead } from '@/lib/services/dev-ui/live-analysis';
 import { shouldHandleDevUiRequest } from '@/lib/services/dev-ui/routes';
 import {
@@ -14,6 +16,7 @@ import { readAnonymousAnalysisV2Preflight } from '@/lib/services/analysis/anonym
 import { precheckoutBliteTerminalStore } from '@/lib/services/precheckout/blite-store';
 import {
     BLITE_PROFILE_RESULT_HEADER,
+    bliteViewedScreenSchema,
     parseBliteBrowserStatusV1,
     toBliteStatusV1,
 } from '@/lib/services/precheckout/blite-status-contract';
@@ -21,6 +24,11 @@ import {
 export const maxDuration = 15;
 
 const requestBodySchema = z.object({ preflightId: z.string().uuid() }).strict();
+const viewedScreenBodySchema = requestBodySchema.extend({
+    screen: bliteViewedScreenSchema,
+    viewId: z.string().uuid(),
+    showProfileImage: z.boolean().default(false),
+});
 const noStoreHeaders = { 'Cache-Control': 'no-store' };
 
 function empty(): NextResponse {
@@ -66,7 +74,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 }
 
-async function readStatus(request: Request, preflightId: string, verifiedDevUserId?: string) {
+async function readAuthorizedPreflight(request: Request, preflightId: string, verifiedDevUserId?: string) {
     const supabase = await createClient();
     const client = supabase as unknown as PreflightSupabaseClient;
     let userId = verifiedDevUserId;
@@ -74,9 +82,34 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
         const { data: { user }, error } = await supabase.auth.getUser();
         userId = error ? undefined : user?.id;
     }
-    const stored = userId
+    return userId
         ? await preflightStore.findForOwner(preflightId, userId, { client })
         : await anonymousStoredPreflight(request, preflightId, client);
+}
+
+/** Record which final preview actually appeared, without changing the preflight or cache. */
+export async function PUT(request: Request): Promise<NextResponse> {
+    if (!isSameOriginMutation(request) || isDevLiveAnalysisRequest(request) || shouldHandleDevUiRequest(request)) {
+        return empty();
+    }
+    try {
+        const { preflightId, screen, showProfileImage, viewId } = viewedScreenBodySchema.parse(await request.json());
+        const stored = await readAuthorizedPreflight(request, preflightId);
+        if (!stored) return empty();
+        await supabaseAdmin.rpc('record_admin_preflight_blite_view_v1', {
+            p_preflight_id: preflightId,
+            p_view_id: viewId,
+            p_screen: screen,
+            p_image_visible: screen === 'result' && showProfileImage && Boolean(stored.readySnapshot?.target.profileImageUrl),
+        });
+    } catch {
+        // Recording must never delay or change the preview shown to the browser.
+    }
+    return empty();
+}
+
+async function readStatus(request: Request, preflightId: string, verifiedDevUserId?: string) {
+    const stored = await readAuthorizedPreflight(request, preflightId, verifiedDevUserId);
     if (!stored) return empty();
 
     const expiresAtMs = Date.parse(stored.expiresAt);

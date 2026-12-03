@@ -27,6 +27,8 @@ const analyticsMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/services/analytics', () => analyticsMocks);
+const recordViewedScreen = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/services/precheckout/blite-viewed-screen', () => ({ recordBliteViewedScreen: recordViewedScreen }));
 
 import {
     __resetBrowserBliteRequestsForTest,
@@ -153,6 +155,7 @@ describe('PrecheckoutImmersive', () => {
     beforeEach(() => {
         __resetBrowserBliteRequestsForTest();
         analyticsMocks.trackPrecheckoutEvent.mockReset();
+        recordViewedScreen.mockClear();
         vi.useFakeTimers();
         vi.setSystemTime(new Date(SUBMITTED_AT));
         vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
@@ -239,9 +242,37 @@ describe('PrecheckoutImmersive', () => {
         await advance(1);
         expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false, expect.any(String));
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 23_000, after_graph_ms: 0 },
         );
+    });
+
+    it.each(['load', 'error'])('records a profile image only after a visible result image emits %s', async (event) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(completeStatus())));
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                submittedAtMs: Date.parse(SUBMITTED_AT),
+                targetUsername: 'target',
+                targetProfileImage: 'https://example.com/photo.jpg',
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false, expect.any(String));
+        const image = container.querySelector('[data-precheckout-result] img');
+        expect(image).not.toBeNull();
+        await act(async () => { image?.dispatchEvent(new Event(event)); });
+        if (event === 'load') {
+            expect(recordViewedScreen).toHaveBeenCalledTimes(2);
+            expect(recordViewedScreen).toHaveBeenLastCalledWith(PREFLIGHT_ID, null, 'result', true, recordViewedScreen.mock.calls[0][4]);
+        } else {
+            expect(recordViewedScreen).toHaveBeenCalledTimes(1);
+        }
     });
 
     it('keeps an earlier status read scheduled after the immediate graph-end read', async () => {
@@ -371,6 +402,7 @@ describe('PrecheckoutImmersive', () => {
 
         expect(fetchMock).toHaveBeenCalledOnce();
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false, expect.any(String));
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID, { after_graph_ms: 100_000 },
         );
@@ -916,6 +948,7 @@ describe('PrecheckoutImmersive', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(container.querySelector('[data-precheckout-fallback]')).not.toBeNull();
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'fallback_plans', false, expect.any(String));
         expect(container.querySelector('[data-precheckout-result-card]')).toBeNull();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_fallback_selected', PREFLIGHT_ID,
