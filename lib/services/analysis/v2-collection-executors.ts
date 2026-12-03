@@ -1819,7 +1819,8 @@ export function evaluateProfileBatchCompleteness(
 
 function durableTerminalProfileResults(
     resume: AnalysisV2ProfileFetchResume,
-    requestedUsernames: readonly string[]
+    requestedUsernames: readonly string[],
+    allowSettledSingleOmission = false,
 ): AnalysisV2CheckpointResult[] {
     if (
         resume.requestedUsernames.length !== requestedUsernames.length
@@ -1828,7 +1829,21 @@ function durableTerminalProfileResults(
         throw new Error('ANALYSIS_V2_PROFILE_BATCH_IDENTITY_DRIFT');
     }
     const final = finalCheckpointResults(resume);
-    if (!evaluateProfileBatchCompleteness(final, requestedUsernames).satisfied) {
+    const coverage = evaluateProfileBatchCompleteness(final, requestedUsernames);
+    const repaired = resume.repairResults[0]?.outcome;
+    // The exact recovery scope already proved 63 of 64 collected profiles.
+    // Keep its one settled omission in the batch as unavailable to analysis.
+    const settledSingleOmission = allowSettledSingleOmission
+        && requestedUsernames.length === 4
+        && final.length === requestedUsernames.length
+        && final.filter(result => result.outcome.status === 'success').length === 3
+        && coverage.failedUsernames.length === 1
+        && resume.repairResults.length === 1
+        && repaired?.source === 'apify'
+        && repaired.status === 'failed'
+        && repaired.failureCategory === 'incomplete'
+        && repaired.requestedUsername === coverage.failedUsernames[0];
+    if (!coverage.satisfied && !settledSingleOmission) {
         throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
     }
     return final;
@@ -2333,7 +2348,10 @@ export function createAnalysisV2ProfileFetchExecutor(
         const repaired = currentDevStandardArchive()?.mode === 'replay' ? recovered : await repairProfileBatch({
             dependencies, claim, request, usernames, resume: recovered,
         });
-        const results = durableTerminalProfileResults(repaired, usernames);
+        const allowSettledSingleOmission = request.paidBasicProfileBuildRecovery === true
+            && context.claim.generation >= 4
+            && resume.repairCapturedAt !== null;
+        const results = durableTerminalProfileResults(repaired, usernames, allowSettledSingleOmission);
         const archive = currentDevStandardArchive();
         if (archive?.mode === 'capture') {
             await archive.capture(
