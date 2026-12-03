@@ -3,6 +3,40 @@ import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+const sourceKey = 'cherry:pre-reservation:2026-11:source';
+const adVariant = document.documentElement.hasAttribute('data-organic-concept')
+  ? undefined
+  : document.documentElement.dataset.variant;
+
+function getReservationSource() {
+  const params = new URLSearchParams(window.location.search);
+  const taggedSource = parseReservationSource(params.get('utm_source'));
+  if (!taggedSource && (adVariant || params.has('utm_source'))) return undefined;
+
+  const source = taggedSource ?? sourceFromReferrer(document.referrer);
+  try {
+    if (source) window.sessionStorage.setItem(sourceKey, source);
+    else return parseReservationSource(window.sessionStorage.getItem(sourceKey));
+  } catch {
+    // Storage may be unavailable in in-app or private browsers.
+  }
+  return source;
+}
+
+// Remember where this visit came from for a later subscription, using the reservation's rules.
+// A visit that says nothing leaves an earlier one in place. This runs first so a page that fails
+// further down (an older cached page without the ID field, say) still records it.
+{
+  const attribution = cherryAttribution({ source: getReservationSource(), variant: adVariant });
+  if (attribution) {
+    try {
+      document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
+    } catch {
+      // A blocked cookie only loses the attribution, never the page.
+    }
+  }
+}
+
 // The opening runs on CSS alone; any tap, key or scroll goes straight to the page.
 const openingOver = new Promise((resolve) => {
   const root = document.documentElement;
@@ -196,39 +230,6 @@ mountWhenNear(flowStage, async () => (await import('./3d/trust.js')).mountTrust(
 const checkForm = document.querySelector('#check');
 const checkInput = checkForm.querySelector('input[name="username"]');
 const dock = document.querySelector('[data-dock]');
-const sourceKey = 'cherry:pre-reservation:2026-11:source';
-const adVariant = document.documentElement.hasAttribute('data-organic-concept')
-  ? undefined
-  : document.documentElement.dataset.variant;
-
-function getReservationSource() {
-  const params = new URLSearchParams(window.location.search);
-  const taggedSource = parseReservationSource(params.get('utm_source'));
-  if (!taggedSource && (adVariant || params.has('utm_source'))) return undefined;
-
-  const source = taggedSource ?? sourceFromReferrer(document.referrer);
-  try {
-    if (source) window.sessionStorage.setItem(sourceKey, source);
-    else return parseReservationSource(window.sessionStorage.getItem(sourceKey));
-  } catch {
-    // Storage may be unavailable in in-app or private browsers.
-  }
-  return source;
-}
-
-// Remember where this visit came from for a later subscription, using the reservation's rules.
-// A visit that says nothing leaves an earlier one in place.
-{
-  const attribution = cherryAttribution({ source: getReservationSource(), variant: adVariant });
-  if (attribution) {
-    try {
-      document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
-    } catch {
-      // A blocked cookie only loses the attribution, never the page.
-    }
-  }
-}
-
 // The ID goes straight to the free check (a plain GET form, so it works before this script loads).
 // A Meta ad arm travels as `v` like the attribution cookie; an organic concept only sets the wording,
 // because `v` would record the visit as the ad arm.
@@ -243,6 +244,12 @@ function getReservationSource() {
   }
 }
 
+// Leaving the page drops analytics that has not been sent yet, so listeners may ask the form to wait
+// for their delivery (`detail.waitUntil`), never longer than a moment.
+const SUBMIT_WAIT_MS = 600;
+let leaving = false;
+window.addEventListener('pageshow', () => { leaving = false; });
+
 checkForm.addEventListener('submit', (event) => {
   checkInput.value = checkInput.value.trim();
   if (!checkInput.value) {
@@ -250,7 +257,18 @@ checkForm.addEventListener('submit', (event) => {
     checkInput.focus();
     return;
   }
-  window.dispatchEvent(new Event('cherry-check-submitted'));
+  if (leaving) {
+    event.preventDefault();
+    return;
+  }
+  const deliveries = [];
+  window.dispatchEvent(new CustomEvent('cherry-check-submitted', { detail: { waitUntil: (promise) => deliveries.push(promise) } }));
+  if (!deliveries.length) return;
+  event.preventDefault();
+  leaving = true;
+  const waited = new Promise((resolve) => setTimeout(resolve, SUBMIT_WAIT_MS));
+  // form.submit() skips this handler, so the ID and the hidden fields go as they are.
+  Promise.race([Promise.allSettled(deliveries), waited]).then(() => checkForm.submit());
 });
 
 for (const link of document.querySelectorAll('[data-check-cta]')) {

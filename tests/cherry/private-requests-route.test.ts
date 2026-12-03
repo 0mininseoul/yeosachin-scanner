@@ -68,4 +68,13 @@ describe('leaving members', () => {
         expect(calls).toContain('cherry_forget_private_requests');
         expect(calls.indexOf('cherry_forget_private_requests')).toBeLessThan(calls.indexOf('cherry_purge_account'));
     });
+
+    it('still leaves when the request table is not deployed yet', async () => {
+        mocks.rpc.mockReset().mockImplementation(async (name: string) => name === 'cherry_forget_private_requests'
+            ? { data: null, error: { code: 'PGRST202', message: 'missing' } }
+            : { data: [], error: null });
+        const { purgeCherryAccount } = await import('@/lib/services/cherry/account');
+        await expect(purgeCherryAccount(USER)).resolves.toBeUndefined();
+        expect(mocks.rpc.mock.calls.map(([name]) => name)).toContain('cherry_purge_account');
+    });
 });

@@ -6,6 +6,8 @@ import { Chevron } from './kakao';
 import { CherryFace } from './shell';
 import styles from './login-sheet.module.css';
 
+const FOCUSABLE = 'a[href], button:not([disabled]), summary, input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /** Opened by "새 맞팔 알림 받기" while signed out. Kakao is the only way in (design §3-5, mockup 09). */
 export function CherryLoginSheet({ open, target, redirectTo, onClose }: {
     open: boolean; target: { username: string; imagePath: string | null }; redirectTo: string; onClose: () => void;
@@ -17,7 +19,21 @@ export function CherryLoginSheet({ open, target, redirectTo, onClose }: {
 
     useEffect(() => {
         if (!open) return;
-        const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close.current(); };
+        const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') close.current();
+            if (event.key !== 'Tab' || !sheet.current) return;
+            // Tab and Shift+Tab go round the sheet's own controls, never to the page behind it.
+            const controls = [...sheet.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+            if (controls.length === 0) return;
+            const [first, last] = [controls[0], controls[controls.length - 1]];
+            const active = document.activeElement;
+            const inside = active instanceof Node && sheet.current.contains(active);
+            if (event.shiftKey ? !inside || active === first || active === sheet.current : !inside || active === last) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            }
+        };
         document.addEventListener('keydown', onKey);
         const overflow = document.body.style.overflow;
         document.body.style.overflow = 'hidden';
@@ -25,6 +41,7 @@ export function CherryLoginSheet({ open, target, redirectTo, onClose }: {
         return () => {
             document.removeEventListener('keydown', onKey);
             document.body.style.overflow = overflow;
+            if (opener?.isConnected) opener.focus();
         };
     }, [open]);
 
@@ -35,7 +52,7 @@ export function CherryLoginSheet({ open, target, redirectTo, onClose }: {
             <div className={styles.grab} aria-hidden="true" />
             <div className={styles.who}>
                 <CherryFace src={target.imagePath} name={target.username} />
-                <span>@{target.username}<small>새 맞팔 알림 받기</small></span>
+                <span className={styles.name}>@{target.username}<small>새 맞팔 알림 받기</small></span>
             </div>
             <h2 id={titleId} className={styles.title}>로그인하고 지금 바로 알림 받아보세요</h2>
             <p className={styles.lede}>알림은 내 카톡으로만 와요. 이 계정에는 아무 알림도 가지 않아요.</p>

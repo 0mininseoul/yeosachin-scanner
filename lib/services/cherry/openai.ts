@@ -7,7 +7,10 @@
 export const CHERRY_OPENAI_MODEL = 'gpt-6-luna';
 const ENDPOINT = 'https://api.openai.com/v1/responses';
 
-export type CherryOpenAiErrorCode = 'missing_key' | 'http' | 'incomplete' | 'refusal' | 'invalid' | 'network';
+export type CherryOpenAiErrorCode = 'missing_key' | 'http' | 'incomplete' | 'refusal' | 'invalid' | 'network' | 'timeout';
+
+/** The request's own time limit ends as `timeout`; anything else on the wire as `network`. */
+const wireError = (error: unknown) => new CherryOpenAiError(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network');
 
 /** Carries only a code and an HTTP status: never the key, the prompt or the provider's answer. */
 export class CherryOpenAiError extends Error {
@@ -71,15 +74,19 @@ export async function cherryOpenAiJson<T>(request: CherryOpenAiRequest<T>, deps:
             }),
             signal: AbortSignal.timeout(request.timeoutMs),
         });
-    } catch {
-        throw new CherryOpenAiError('network');
+    } catch (error) {
+        throw wireError(error);
     }
-    if (!response.ok) throw new CherryOpenAiError('http', response.status);
+    if (!response.ok) {
+        // An unread answer keeps its connection busy.
+        await response.body?.cancel().catch(() => undefined);
+        throw new CherryOpenAiError('http', response.status);
+    }
     let body: ResponsesBody;
     try {
         body = await response.json() as ResponsesBody;
-    } catch {
-        throw new CherryOpenAiError('network');
+    } catch (error) {
+        throw wireError(error);
     }
     if (body.status !== 'completed') throw new CherryOpenAiError('incomplete');
     const parts = (body.output ?? []).filter(item => item.type === 'message').flatMap(item => item.content ?? []);

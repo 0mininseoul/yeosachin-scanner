@@ -52,6 +52,7 @@ function Analysis({ analysis }: { analysis: NonNullable<CherryTargetView['analys
 }
 
 type RequestState = 'idle' | 'sending' | 'done' | 'failed' | 'login';
+const REQUEST_TIMEOUT_MS = 15_000;
 
 /** Private accounts are not monitored yet: a signed-in member leaves a request to hear when they are. */
 function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signedIn: boolean }) {
@@ -66,6 +67,8 @@ function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signed
             const response = await fetch('/api/cherry/private-requests', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
                 body: JSON.stringify({ targetCheckId: target.id }),
+                // A stalled network must not leave the button busy for good.
+                signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
             });
             next = response.ok ? 'done' : response.status === 401 ? 'login' : 'failed';
         } catch {
@@ -101,6 +104,10 @@ function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signed
     </>;
 }
 
+/**
+ * The free lookup's result for an account that was found: `ok` (public) or `private`.
+ * Other results (not found, too large, blocked, ...) keep start-flow's own messages and never come here.
+ */
 export function CherryTargetResult({ target, subject, signedIn, reservationVerified, onNotify, onRestart }: {
     target: CherryTargetView; subject: '남친' | '짝남' | '전남친';
     signedIn: boolean; reservationVerified: boolean;

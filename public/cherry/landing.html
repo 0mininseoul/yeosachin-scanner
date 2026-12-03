@@ -48,7 +48,7 @@
     <script src="/cherry/intro.js"></script>
     <link rel="stylesheet" href="/cherry/landing.css?v=3">
     <script type="module" src="/cherry/landing.js?v=4"></script>
-    <script defer src="/cherry/analytics.js?v=3"></script>
+    <script defer src="/cherry/analytics.js?v=4"></script>
   </head>
   <body id="top">
     <div class="intro" data-intro aria-hidden="true">
@@ -79,7 +79,7 @@
           <h1 id="hero-title"><span>내 남친은 나 몰래</span> <em>누구랑 맞팔하고 다닐까?</em></h1>
           <p class="hero-lede"><span>남친 인스타 팔로잉, 이제 안 뒤져도 돼요.</span> <span>남친이 맞팔하자마자 누군지 카톡으로 알려드려요.</span></p>
           <form class="check-form" id="check" action="/cherry/start" method="get">
-            <label class="check-field" for="check-id"><span class="check-at" aria-hidden="true">@</span><input id="check-id" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="120" placeholder="남친 인스타그램 아이디"></label>
+            <label class="check-field" for="check-id"><span class="check-at" aria-hidden="true">@</span><input id="check-id" name="username" aria-label="남친 인스타그램 아이디" data-amp-mask autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="120" placeholder="남친 인스타그램 아이디"></label>
             <button class="button button--dark check-submit" type="submit">지금 바로 확인하기</button>
             <a class="check-example" href="#example">알림 예시 보기</a>
           </form>

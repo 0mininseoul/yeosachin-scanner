@@ -11,7 +11,7 @@ import { CherryDeferError } from './errors';
 import type { CherryProfile, CherryProfileResult } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { isCherryTargetBlocked, loadCherrySettings, type CherrySettings } from './store';
-import { analyzeCherryTarget, type CherryTargetAnalysis } from './target-analysis';
+import { analyzeCherryTarget, readStoredCherryAnalysis, type CherryTargetAnalysis } from './target-analysis';
 
 const LEASE_SECONDS = 150;
 const MAX_ATTEMPTS = 4;
@@ -92,7 +92,7 @@ export function targetView(row: CherryTargetCheck): CherryTargetView {
         followingCount: visible ? row.following_count : null, postsCount: visible ? row.posts_count : null,
         imagePath: visible ? proxiedImage(row.profile_pic_url) : null,
         isPrivate: row.result_code === 'private',
-        analysis: row.result_code === 'ok' ? row.analysis ?? null : null,
+        analysis: row.result_code === 'ok' ? readStoredCherryAnalysis(row.analysis) : null,
     };
 }
 
@@ -149,7 +149,8 @@ export interface CherryTargetCheckDeps {
     collectProfile(check: ClaimedTargetCheck, deadlineAtMs: number): Promise<CherryProfileResult | undefined>;
     loadSettings(): Promise<Pick<CherrySettings, 'max_relationships' | 'ai_enabled'>>;
     isBlocked(instagramId: string, username: string): Promise<boolean>;
-    analyze(profile: CherryProfile): Promise<CherryTargetAnalysis | null>;
+    /** Must settle by `deadlineAtMs`, the same deadline the collection had. */
+    analyze(profile: CherryProfile, deadlineAtMs: number): Promise<CherryTargetAnalysis | null>;
 }
 
 const defaultDeps: CherryTargetCheckDeps = {
@@ -164,7 +165,7 @@ const defaultDeps: CherryTargetCheckDeps = {
     },
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
-    analyze: profile => analyzeCherryTarget(profile),
+    analyze: (profile, deadlineAtMs) => analyzeCherryTarget(profile, { deadlineAtMs }),
 };
 
 export async function processTargetCheck(
@@ -188,7 +189,7 @@ export async function processTargetCheck(
             const blocked = await deps.isBlocked(result.profile.id, result.profile.username);
             const verdict = blocked ? 'blocked' : judgeTarget(result.profile, { maxRelationships: settings.max_relationships });
             // Only an account that can be registered gets the AI summary; its failure never changes the verdict.
-            const analysis = verdict === 'ok' && settings.ai_enabled ? await deps.analyze(result.profile).catch(() => null) : null;
+            const analysis = verdict === 'ok' && settings.ai_enabled ? await deps.analyze(result.profile, deadlineAtMs).catch(() => null) : null;
             await complete(verdict, result.profile, analysis);
         } else await complete('unavailable');
         return 'done';

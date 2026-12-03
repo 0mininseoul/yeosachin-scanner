@@ -65,16 +65,24 @@ describe('landing ID field', () => {
         vi.unstubAllGlobals();
     });
 
-    async function openPage(query: string, options: { variant?: CherryVariant | null; concept?: CherryVariant | null } = {}) {
+    async function openPage(query: string, options: {
+        variant?: CherryVariant | null; concept?: CherryVariant | null; referrer?: string; withoutForm?: boolean;
+    } = {}) {
         window.history.replaceState(null, '', `/cherry${query}`);
+        Object.defineProperty(document, 'referrer', { value: options.referrer ?? '', configurable: true });
         const html = renderCherryLanding(landing, { variant: options.variant ?? null, concept: options.concept ?? null, pixelId: null });
         const page = new DOMParser().parseFromString(html, 'text/html');
         for (const attribute of [...document.documentElement.attributes]) document.documentElement.removeAttribute(attribute.name);
         for (const attribute of [...page.documentElement.attributes]) document.documentElement.setAttribute(attribute.name, attribute.value);
         document.body.innerHTML = page.body.innerHTML;
+        if (options.withoutForm) document.querySelector('#check')?.remove();
         for (const element of document.querySelectorAll<HTMLElement>('*')) element.getAnimations = () => [];
         vi.resetModules();
         await import('../../public/cherry/landing.js');
+    }
+
+    function clearAttribution() {
+        document.cookie = 'cherry_attr=; Max-Age=0; Path=/';
     }
 
     function submit(value: string) {
@@ -120,12 +128,79 @@ describe('landing ID field', () => {
     });
 
     it('remembers where a visit came from for a later subscription, and keeps it when a later visit says nothing', async () => {
-        document.cookie = 'cherry_attr=; Max-Age=0; Path=/';
+        clearAttribution();
         await openPage('?v=bf', { variant: 'bf' });
         await openPage('?utm_source=threads');
         expect(document.cookie).toContain('cherry_attr=s-threads');
         sessionStorage.clear();
         await openPage('');
         expect(document.cookie).toContain('cherry_attr=s-threads');
+    });
+
+    it('keeps the tagged source after a clean link in the same tab', async () => {
+        clearAttribution();
+        await openPage('?utm_source=threads', { referrer: 'https://x.com/' });
+        clearAttribution();
+        await openPage('?concept=crush', { concept: 'crush' });
+        expect(document.cookie).toContain('cherry_attr=s-threads');
+    });
+
+    it.each([
+        ['the Instagram link in bio', '?utm_source=ig&utm_medium=social&utm_content=link_in_bio&fbclid=abc', ''],
+        ['an untagged link opened from Instagram', '', 'https://l.instagram.com/'],
+    ])('records %s as the Instagram source', async (_case, query, referrer) => {
+        clearAttribution();
+        await openPage(query, { referrer });
+        expect(document.cookie).toContain('cherry_attr=s-ig');
+    });
+
+    it('keeps a Meta ad visit on its ad arm even inside Instagram', async () => {
+        clearAttribution();
+        await openPage('?v=ex&utm_source=meta', { variant: 'ex', referrer: 'https://l.instagram.com/' });
+        expect(document.cookie).toContain('cherry_attr=v-ex');
+    });
+
+    it('records where a visit came from even on a page without the ID field', async () => {
+        clearAttribution();
+        await openPage('?utm_source=threads', { withoutForm: true }).catch(() => undefined);
+        expect(document.cookie).toContain('cherry_attr=s-threads');
+    });
+
+    it('hides the typed ID from session replay and names the field for screen readers', () => {
+        expect(landing).toContain('<input id="check-id" name="username" aria-label="남친 인스타그램 아이디" data-amp-mask ');
+        expect(renderCherryLanding(landing, { variant: 'crush', pixelId: null })).toContain('aria-label="짝남 인스타그램 아이디"');
+    });
+
+    it('waits for the submit event to be delivered before leaving the page', async () => {
+        await openPage('');
+        const leave = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
+        let delivered = () => undefined as void;
+        const hold = (event: Event) => (event as CustomEvent<{ waitUntil(promise: Promise<unknown>): void }>)
+            .detail.waitUntil(new Promise<void>(resolve => { delivered = resolve; }));
+        window.addEventListener('cherry-check-submitted', hold);
+        try {
+            expect(submit('maru.onair_').prevented).toBe(true);
+            expect(submit('maru.onair_').prevented).toBe(true);
+            await Promise.resolve();
+            expect(leave).not.toHaveBeenCalled();
+            delivered();
+            await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+        } finally {
+            window.removeEventListener('cherry-check-submitted', hold);
+        }
+    });
+
+    it('leaves after a short wait even when delivery never finishes', async () => {
+        await openPage('');
+        const leave = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
+        const stall = (event: Event) => (event as CustomEvent<{ waitUntil(promise: Promise<unknown>): void }>)
+            .detail.waitUntil(new Promise(() => undefined));
+        window.addEventListener('cherry-check-submitted', stall);
+        try {
+            expect(submit('maru.onair_').prevented).toBe(true);
+            await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), { timeout: 1500 });
+        } finally {
+            window.removeEventListener('cherry-check-submitted', stall);
+        }
     });
 });

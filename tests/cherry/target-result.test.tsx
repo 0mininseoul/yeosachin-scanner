@@ -139,6 +139,15 @@ describe('pre-analysis result', () => {
         expect(button('카카오 로그인하고 알림 받기')?.disabled).toBe(false);
     });
 
+    it('gives up on a request that hangs instead of staying busy', async () => {
+        fetchMock.mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+        await show(result(privateView(), { signedIn: true }).element);
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+        expect(text()).toContain('신청하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        expect(button('카카오 로그인하고 알림 받기')?.disabled).toBe(false);
+    });
+
     it('confirms a verified reservation instead of the fold', async () => {
         await show(result(privateView(), { signedIn: true, reservationVerified: true }).element);
         expect(text()).toContain('사전예약 혜택이 확인됐어요');
@@ -172,5 +181,31 @@ describe('Kakao login sheet', () => {
         expect(onClose).toHaveBeenCalledTimes(1);
         await click(host.querySelector('[data-sheet-scrim]') ?? undefined);
         expect(onClose).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps Tab inside the sheet and gives focus back when it closes', async () => {
+        const opener = document.createElement('button');
+        document.body.append(opener);
+        opener.focus();
+        const sheet = (open: boolean) => <CherryLoginSheet open={open} target={{ username: 'maru.onair_', imagePath: null }} redirectTo={redirectTo} onClose={vi.fn()} />;
+        try {
+            await show(sheet(true));
+            const first = host.querySelector<HTMLElement>('[data-auth-redirect]')!;
+            const last = [...host.querySelectorAll<HTMLElement>('a')].at(-1)!;
+            const tab = (shiftKey: boolean) => {
+                const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+                document.activeElement!.dispatchEvent(event);
+                return event.defaultPrevented;
+            };
+            last.focus();
+            expect(tab(false)).toBe(true);
+            expect(document.activeElement).toBe(first);
+            expect(tab(true)).toBe(true);
+            expect(document.activeElement).toBe(last);
+            await show(sheet(false));
+            expect(document.activeElement).toBe(opener);
+        } finally {
+            opener.remove();
+        }
     });
 });

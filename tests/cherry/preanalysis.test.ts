@@ -103,6 +103,37 @@ describe('pre-analysis with OpenAI', () => {
         expect(await analyzeCherryTarget(profile())).toBeNull();
     });
 
+    it('logs only the failure code and status, never the key or the answer', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        fetchMock.mockResolvedValue(new Response('quota body', { status: 429 }));
+        await analyzeCherryTarget(profile());
+        fetchMock.mockImplementation(async () => { throw new DOMException('timed out', 'TimeoutError'); });
+        await analyzeCherryTarget(profile());
+        expect(warn.mock.calls).toEqual([
+            ['[cherry] target analysis failed', { code: 'http', status: 429 }],
+            ['[cherry] target analysis failed', { code: 'timeout' }],
+        ]);
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/test-key|quota body/);
+    });
+
+    it('releases the answer of a failed call', async () => {
+        const failed = new Response('busy', { status: 503 });
+        const cancel = vi.spyOn(failed.body!, 'cancel');
+        fetchMock.mockResolvedValue(failed);
+        expect(await analyzeCherryTarget(profile())).toBeNull();
+        expect(cancel).toHaveBeenCalled();
+    });
+
+    it('does not start when too little time is left before the deadline', async () => {
+        expect(await analyzeCherryTarget(profile(), { deadlineAtMs: NOW + 2_000 })).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps emphasis marks out of the headline', async () => {
+        fetchMock.mockResolvedValue(completed(JSON.stringify({ ...ANSWER, headline: '요즘도 **자주** 쓰는 계정이에요' })));
+        expect((await analyzeCherryTarget(profile()))?.headline).toBe('요즘도 자주 쓰는 계정이에요');
+    });
+
     it('trims long text and drops unbalanced emphasis', async () => {
         fetchMock.mockResolvedValue(completed(JSON.stringify({ ...ANSWER, headline: '가'.repeat(90), ratio: '**94%예요\n다음 줄' })));
         const analysis = await analyzeCherryTarget(profile());
@@ -125,6 +156,14 @@ describe('target lookup view', () => {
         expect(view.imagePath).toMatch(/^\//);
     });
 
+    it.each([
+        ['no points', { headline: 'x' }],
+        ['points that are not a list', { headline: 'x', points: 'nope' }],
+        ['a point without text', { headline: 'x', points: [{ label: '최근 활동' }] }],
+    ])('drops a stored analysis with %s instead of breaking the screen', (_case, analysis) => {
+        expect(targetView(row({ analysis: analysis as never })).analysis).toBeNull();
+    });
+
     it('passes a public analysis through and hides details of an account that was not found', () => {
         const analysis = { headline: ANSWER.headline, points: [{ label: '최근 활동', body: 'b' }] };
         expect(targetView(row({ analysis }))).toMatchObject({ isPrivate: false, analysis });
@@ -135,7 +174,7 @@ describe('target lookup view', () => {
 });
 
 describe('processing a lookup', () => {
-    function run(result: CherryProfileResult, settings: Partial<{ ai_enabled: boolean }> = {}) {
+    function run(result: CherryProfileResult, settings: Partial<{ ai_enabled: boolean }> = {}, deadlineAtMs = NOW + 60_000) {
         const finish = vi.fn<CherryTargetCheckDeps['finish']>(async () => undefined);
         const deps: Partial<CherryTargetCheckDeps> = {
             claim: async id => ({ id, username: 'maru.onair_', attempts: 1, lease_token: 'lease' }) as never,
@@ -144,7 +183,7 @@ describe('processing a lookup', () => {
             loadSettings: async () => ({ max_relationships: 1500, ai_enabled: true, ...settings }),
             isBlocked: async () => false,
         };
-        return processTargetCheck('0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', NOW + 60_000, deps).then(outcome => ({ outcome, patch: finish.mock.calls[0]?.[1] }));
+        return processTargetCheck('0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', deadlineAtMs, deps).then(outcome => ({ outcome, patch: finish.mock.calls[0]?.[1] }));
     }
 
     it('finishes a public account without analysis when OpenAI fails', async () => {
@@ -171,6 +210,12 @@ describe('processing a lookup', () => {
         expect(patch).toMatchObject({
             result_code: 'private', analysis: null, full_name: '마루', followers_count: 412, posts_count: 57, profile_pic_url: PICTURE,
         });
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('finishes within the lookup deadline, skipping the AI when the collection used it up', async () => {
+        const { patch } = await run({ status: 'found', profile: profile() }, {}, NOW + 1_000);
+        expect(patch).toMatchObject({ result_code: 'ok', analysis: null, followers_count: 412 });
         expect(fetchMock).not.toHaveBeenCalled();
     });
 

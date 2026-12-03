@@ -1,4 +1,4 @@
-import { CHERRY_EVENTS, initAmplitude, markAnalyticsIdentityReady, trackEvent } from './analytics';
+import { CHERRY_EVENTS, flushAnalytics, initAmplitude, markAnalyticsIdentityReady, trackEvent } from './analytics';
 import { createClient } from '../supabase/client';
 import { inject } from '@vercel/analytics';
 import { isDevUiTelemetryDisabled } from '../constants/dev-ui';
@@ -39,6 +39,10 @@ document.addEventListener('click', event => {
         trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties);
     }
 });
-window.addEventListener('cherry-check-submitted', () => trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties));
+// The form leaves the page right away, so it waits (briefly) for this event to be sent first.
+window.addEventListener('cherry-check-submitted', event => {
+    trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties);
+    (event as CustomEvent<{ waitUntil?: (delivery: Promise<unknown>) => void } | null>).detail?.waitUntil?.(flushAnalytics());
+});
 window.addEventListener('cherry-reservation-submitted', () => trackEvent(CHERRY_EVENTS.RESERVATION_SUBMITTED, properties));
 window.addEventListener('cherry-reservation-completed', () => trackEvent(CHERRY_EVENTS.RESERVATION_COMPLETED, properties));
