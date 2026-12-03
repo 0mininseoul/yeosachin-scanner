@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { adminOrderCustomerPath, isAdminConsoleId } from '@/lib/contracts/admin-console';
+import { adminConsolePath, adminOrderCustomerPath, isAdminConsoleId } from '@/lib/contracts/admin-console';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     PAGE_SIZE,
@@ -199,7 +199,12 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 <th scope="col"><span className="ac-sr">열기</span></th>
             </tr></thead>
             <tbody>
-                {visible.length === 0 && !listLoading ? <EmptyRow colSpan={8}>{listError ? '주문 목록을 확인할 수 없습니다.' : requestId ? '이 분석 요청 ID와 연결된 결제 주문이 없습니다.' : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
+                {visible.length === 0 && !listLoading ? <EmptyRow colSpan={8}>{listError
+                    ? '주문 목록을 확인할 수 없습니다.'
+                    : requestId ? <>
+                        <span>이 분석 요청 ID와 연결된 결제 주문이 없습니다.</span>{' '}
+                        <a className="ac-link" href={adminConsolePath(requestId)}>분석 감사 상세 열기</a>
+                    </> : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>

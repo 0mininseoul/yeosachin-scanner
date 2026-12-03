@@ -149,6 +149,14 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
     const [orderSearch, setOrderSearch] = useState(initialOrderSearch ?? '');
+    const changeOrderSearch = (value: string) => {
+        setOrderSearch(value);
+        const url = new URL(window.location.href);
+        const requestId = orderSearchRequestId(value);
+        if (requestId) url.searchParams.set('orderSearch', requestId);
+        else url.searchParams.delete('orderSearch');
+        window.history.replaceState(window.history.state, '', url);
+    };
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
     const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
     const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, orderSearchRequestId(orderSearch));
@@ -509,7 +517,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
                 onOrderFiltersChange={setOrderFilters}
                 filteredOrders={filteredOrders}
                 query={orderSearch}
-                onQueryChange={setOrderSearch}
+                onQueryChange={changeOrderSearch}
                 hidden={!showingOrderList}
                 scrollRef={orderListRef}
             />}

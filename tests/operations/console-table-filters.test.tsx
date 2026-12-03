@@ -237,3 +237,28 @@ it('finds an older paid order by exact request ID and links to its expanded cust
         await act(async () => root.unmount());
     }
 });
+
+it('keeps the bookmarked order search current and offers the exact audit when no paid order matches', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ rows: [], nextCursor: null })));
+    const firstRequest = '30000000-0000-4000-8000-000000000007';
+    const nextRequest = '30000000-0000-4000-8000-000000000008';
+    const originalLocation = window.location.href;
+    window.history.replaceState(null, '', `/admin0min?view=orders&orderSearch=${firstRequest}`);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialOrderSearch={firstRequest} />));
+        const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        expect(search.value).toBe(firstRequest);
+        await act(async () => changeInput(search, nextRequest));
+        expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
+        const audit = [...container.querySelectorAll('a')].find(link => link.textContent === '분석 감사 상세 열기');
+        expect(audit?.getAttribute('href')).toBe(`/admin0min?requestId=${nextRequest}`);
+        await act(async () => changeInput(search, ''));
+        expect(new URLSearchParams(window.location.search).has('orderSearch')).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        window.history.replaceState(null, '', originalLocation);
+    }
+});
