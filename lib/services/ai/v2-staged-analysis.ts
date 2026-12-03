@@ -3684,7 +3684,14 @@ function containsNamedInteractionDirection(
 }
 
 const mutualLikeSummary = /서로[^.!?]{0,40}좋아요|좋아요[^.!?]{0,24}(?:주고받|주고 받)/u;
-const deniedInteractionSummary = /(?:지|진)\s*(?:않|못)|(?:^|\s)(?:안|못)\s*(?:누르|눌|달|남기|남겼|하|했)|(?:기록|흔적|반응|표시|사실)(?:은|는|이|가)?\s*없/u;
+const deniedInteractionSummary = /(?:지|진)\s*(?:않|못)|(?:^|\s)(?:안|못)\s*(?:누르|눌|달|남기|남겼|하|했)|(?:적|기록|흔적|반응|표시|사실)(?:은|는|이|가|도)?\s*없|수도\s*있|것\s*같/u;
+const interactionAction = {
+    댓글: '남겼|남겨\\s*줬|달았|달아\\s*줬',
+    좋아요: '눌렀|눌러\\s*줬|눌러\\s*주고\\s*있|남겼',
+    태그: '했|해\\s*줬|남겼',
+    멘션: '했|해\\s*줬|남겼',
+} as const;
+const affirmedMutualLikes = /서로(?:(?:의|에게)\s*(?:게시물|게시글|글|피드)(?:에|에서)?)?\s*좋아요(?:를|도)?\s*(?:눌렀|눌러\s*줬|눌러\s*주고\s*있|남겼)|좋아요(?:를|도)?\s*(?:주고\s*받았|주고\s*받고\s*있)/u;
 
 function affirmedInteractionSummarySentences(text: string): string[] {
     return (text.match(/[^.!?。！？]+[.!?。！？]?/gu) ?? []).filter(
@@ -3692,13 +3699,17 @@ function affirmedInteractionSummarySentences(text: string): string[] {
     );
 }
 
-function containsAffirmedInteractionDirection(line: string, actor: string, receiver: string, interaction: string): boolean {
+function containsAffirmedInteractionDirection(
+    line: string, actor: string, receiver: string, interaction: keyof typeof interactionAction,
+): boolean {
     // Mask names before detecting sentence boundaries or reaction words. Handles
     // can contain dots, and display names can contain the name of a reaction.
     const names = [actor, receiver].sort((a, b) => b.length - a.length);
     const masked = line.replace(new RegExp(names.map(escapesRegex).join('|'), 'gu'),
         name => name === actor ? 'ACTOR' : 'RECEIVER');
-    const direction = new RegExp(`ACTOR.{0,80}RECEIVER.{0,80}${interaction}`, 'u');
+    const reactions = '(?:[·,]\\s*(?:댓글|좋아요|태그|멘션))*';
+    const predicate = `(?:${interactionAction[interaction]}|표시가\\s*있)`;
+    const direction = new RegExp(`ACTOR.{0,80}RECEIVER.{0,80}${interaction}${reactions}(?:을|를|도)?\\s*${predicate}`, 'u');
     return affirmedInteractionSummarySentences(masked).some(sentence => direction.test(sentence));
 }
 
@@ -3836,7 +3847,7 @@ function narrativeResponseSchemaFor(
                         const reciprocal = signal === '좋아요' && mutualLikes && (interactionSummaryVersion === 'v2'
                             ? mutualLikeCopy && line.text.includes('좋아요')
                             : affirmedInteractionSummarySentences(line.text.replace(subjectPattern, '인물'))
-                                .some(sentence => mutualLikeSummary.test(sentence)));
+                                .some(sentence => affirmedMutualLikes.test(sentence)));
                         return reciprocal || (interactionSummaryVersion === 'v2'
                             ? containsNamedInteractionDirection(line.text, actor, receiver, signal)
                             : containsAffirmedInteractionDirection(line.text, actor, receiver, signal));
