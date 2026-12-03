@@ -2,6 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { PAGE_SIZE, errorMessage, formatCount, formatDateTime, formatKrw, requestJson } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
@@ -52,11 +53,11 @@ function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none'
 
 export type UsersTab = 'stats' | 'table';
 
-export function UsersView({ tab }: { tab: UsersTab }) {
-    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable />;
+export function UsersView({ tab, customerOrderId }: { tab: UsersTab; customerOrderId?: string }) {
+    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} />;
 }
 
-function UsersTable() {
+function UsersTable({ orderId }: { orderId?: string }) {
     const [search, setSearch] = useState('');
     const [debounced, setDebounced] = useState('');
     const [rows, setRows] = useState<UserRow[]>([]);
@@ -76,7 +77,7 @@ function UsersTable() {
         sequence.current = current;
         setLoading(true);
         setError(null);
-        const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
+        const params = orderId ? new URLSearchParams({ orderId }) : new URLSearchParams({ pageSize: String(PAGE_SIZE) });
         if (debounced) params.set('search', debounced.slice(0, 100));
         if (cursor) params.set('cursor', cursor);
         try {
@@ -84,6 +85,7 @@ function UsersTable() {
             if (sequence.current !== current) return;
             setRows(previous => (cursor ? [...previous, ...body.rows as UserRow[]] : body.rows as UserRow[]));
             setNextCursor(body.nextCursor);
+            if (orderId) setOpen(body.rows[0]?.id ?? null);
         } catch (caught) {
             if (sequence.current !== current) return;
             if (!cursor) { setRows([]); setNextCursor(null); }
@@ -91,14 +93,16 @@ function UsersTable() {
         } finally {
             if (sequence.current === current) setLoading(false);
         }
-    }, [debounced]);
+    }, [debounced, orderId]);
 
     useEffect(() => { void load(null); }, [load]);
 
     return <TablePanel
         tools={<TableTools
-            summary={<><b>유저 DB</b><span className="ac-muted">가입 최신순 · 행을 펼치면 모든 컬럼</span></>}
-            search={{ value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
+            summary={orderId
+                ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
+                : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 행을 펼치면 모든 컬럼</span></>}
+            search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
         />}
         error={error}
         onRetry={() => void load(null)}
@@ -116,7 +120,7 @@ function UsersTable() {
                 <th scope="col">계정 상태</th><th scope="col"><span className="ac-sr">전체 보기</span></th>
             </tr></thead>
             <tbody>
-                {rows.length === 0 && !loading ? <EmptyRow colSpan={9}>{error ? '유저 목록을 확인할 수 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
+                {rows.length === 0 && !loading ? <EmptyRow colSpan={9}>{error ? '유저 정보를 확인할 수 없습니다.' : orderId ? '이 주문에 연결된 유저가 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
                 {rows.map(row => {
                     const expanded = open === row.id;
                     const panelId = `user-${row.id}`;

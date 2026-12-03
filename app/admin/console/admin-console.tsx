@@ -2,6 +2,7 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
+import { isAdminConsoleId } from '@/lib/contracts/admin-console';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
 import type { OrderAuditSummary } from '@/lib/services/analysis/order-audit-bundle';
@@ -22,7 +23,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
-import { OrdersView, useFilteredOrders, type OrderFilters } from './orders-view';
+import { OrdersView, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
@@ -37,7 +38,6 @@ type Selection = OrderDetailLocation & { order?: AdminOrderRow };
 type OrderAuditHistory = 'list' | OrderDetailLocation;
 
 const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const TITLES: Record<View, { title: string; description: string }> = {
     overview: { title: '개요', description: '지금 조치가 필요한 항목과 리소스 상태를 한 화면에서 확인합니다.' },
@@ -75,15 +75,23 @@ function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab
     if (view === 'overview' && !requestId) url.searchParams.delete('view'); else url.searchParams.set('view', view);
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
+    url.searchParams.delete('customerOrderId');
     const history = window.history;
     const state = { ...history.state };
     if (orderEntry) state.orderAudit = orderEntry; else delete state.orderAudit;
     history[push ? 'pushState' : 'replaceState'](state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-export function AdminConsole({ initialRequestId, initialView, initialTab, pipelineMap }: { initialRequestId: string; initialView?: string; initialTab?: string; pipelineMap?: PipelineMap }) {
-    const [view, setView] = useState<View>(() => (UUID.test(initialRequestId) ? 'orders' : parseView(initialView)));
-    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialTab === 'table' ? 'table' : 'stats'));
+export function AdminConsole({ initialRequestId, initialView, initialTab, initialCustomerOrderId, pipelineMap }: {
+    initialRequestId: string;
+    initialView?: string;
+    initialTab?: string;
+    initialCustomerOrderId?: string;
+    pipelineMap?: PipelineMap;
+}) {
+    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
+    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId || initialTab === 'table' ? 'table' : 'stats'));
+    const [customerOrderId, setCustomerOrderId] = useState(initialCustomerOrderId);
     const [searchOpen, setSearchOpen] = useState(false);
     const mainRef = useRef<HTMLElement>(null);
     const scrollTop = useCallback(() => {
@@ -91,7 +99,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         window.scrollTo({ top: 0 });
     }, []);
     const [selection, setSelection] = useState<Selection | null>(
-        UUID.test(initialRequestId) ? { requestId: initialRequestId, orderId: null } : null,
+        !initialCustomerOrderId && isAdminConsoleId(initialRequestId) ? { requestId: initialRequestId, orderId: null } : null,
     );
     const showingOrderList = view === 'orders' && !selection;
     const orderListRef = useRef<HTMLDivElement>(null);
@@ -140,7 +148,6 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const ordersSequence = useRef(0);
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
     const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
-    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion);
     const [detailAttempt, setDetailAttempt] = useState(0);
     const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.orderId;
@@ -268,6 +275,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             return;
         }
         if (!selection || !entry) savedOrderScroll.current = null;
+        setCustomerOrderId(undefined);
         showList(next);
         writeLocation(
             next, null, next === 'users' ? usersTab : undefined,
@@ -278,6 +286,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
 
     const switchUsersTab = useCallback((next: UsersTab) => {
         setUsersTab(next);
+        setCustomerOrderId(undefined);
         writeLocation('users', null, next);
         scrollTop();
     }, [scrollTop]);
@@ -300,8 +309,8 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         showDetail(target);
     }, [saveOrderScroll, showDetail, showingOrderList]);
 
-    const openOrder = useCallback((order: AdminOrderRow) => {
-        openDetail({ orderId: order.orderId, requestId: order.requestId, order });
+    const openOrder = useCallback((order: AdminOrderRow, exactRequestId?: string) => {
+        openDetail({ orderId: exactRequestId ? null : order.orderId, requestId: exactRequestId ?? order.requestId, order });
     }, [openDetail]);
 
     useEffect(() => {
@@ -316,10 +325,12 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             }
             const params = new URLSearchParams(window.location.search);
             const requestId = params.get('requestId') ?? '';
-            if (UUID.test(requestId)) {
+            if (isAdminConsoleId(requestId)) {
                 showDetail({ requestId, orderId: null }, false);
                 return;
             }
+            const orderId = params.get('customerOrderId') ?? '';
+            setCustomerOrderId(isAdminConsoleId(orderId) ? orderId : undefined);
             if (params.get('view') === 'users') setUsersTab(params.get('tab') === 'table' ? 'table' : 'stats');
             showList(parseView(params.get('view') ?? undefined), false);
         };
@@ -336,7 +347,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         event.preventDefault();
         const value = search.trim();
         setSearchError(null);
-        if (UUID.test(value)) { openDetail({ requestId: value.toLowerCase(), orderId: null }); setSearch(''); setSearchOpen(false); return; }
+        if (isAdminConsoleId(value)) { openDetail({ requestId: value.toLowerCase(), orderId: null }); setSearch(''); setSearchOpen(false); return; }
         const target = value.replace(/^@+/, '').toLowerCase();
         const match = orders.find(row => row.targetInstagramId.toLowerCase() === target);
         if (match) { openOrder(match); setSearch(''); setSearchOpen(false); return; }
@@ -394,7 +405,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             onOpenOrders={() => go('orders')}
         />;
     } else if (view === 'users') {
-        body = <UsersView tab={usersTab} />;
+        body = <UsersView tab={usersTab} customerOrderId={customerOrderId} />;
     } else if (view === 'feedback') {
         body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
@@ -492,7 +503,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                 onOpen={openOrder}
                 orderFilters={orderFilters}
                 onOrderFiltersChange={setOrderFilters}
-                filteredOrders={filteredOrders}
+                refreshVersion={orderListRefreshVersion}
                 hidden={!showingOrderList}
                 scrollRef={orderListRef}
             />}

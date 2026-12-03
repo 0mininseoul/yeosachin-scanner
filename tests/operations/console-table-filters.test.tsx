@@ -4,23 +4,22 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
 import type { AdminOrderRow } from '@/app/admin/console/console-data';
-import { OrdersView, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
+import { OrdersView, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 
 function Orders() {
     const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
-    const filteredOrders = useFilteredOrders(filters, 0);
     return <OrdersView
         rows={[]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}}
-        orderFilters={filters} onOrderFiltersChange={setFilters} filteredOrders={filteredOrders}
+        orderFilters={filters} onOrderFiltersChange={setFilters} refreshVersion={0}
     />;
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-function changeDate(date: HTMLInputElement, value: string) {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(date, value);
-    date.dispatchEvent(new Event('input', { bubbles: true }));
+function changeInput(input: HTMLInputElement, value: string) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
 it.each([
@@ -52,7 +51,7 @@ it.each([
         expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${status}`), expect.anything());
         await act(async () => {
             const date = panel()!.querySelector<HTMLInputElement>('input[type="date"]')!;
-            changeDate(date, '2026-12-03');
+            changeInput(date, '2026-12-03');
         });
         const request = new URL(String(fetch.mock.lastCall?.[0]), 'https://example.test');
         expect(request.searchParams.get(key)).toBe(status);
@@ -118,8 +117,8 @@ it.each(['console', 'browser'] as const)('returns via %s navigation to the same 
             status().value = 'paid';
             status().dispatchEvent(new Event('change', { bubbles: true }));
         });
-        await act(async () => changeDate(start(), '2026-12-02'));
-        await act(async () => changeDate(end(), '2026-12-03'));
+        await act(async () => changeInput(start(), '2026-12-02'));
+        await act(async () => changeInput(end(), '2026-12-03'));
         await act(async () => button('더 불러오기').click());
 
         table().scrollTop = 880;
@@ -181,5 +180,57 @@ it.each(['console', 'browser'] as const)('returns via %s navigation to the same 
     } finally {
         await act(async () => root.unmount());
         window.history.replaceState(null, '', originalLocation);
+    }
+});
+
+it('finds an older paid order by exact request ID and links to its expanded customer', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const requestId = '30000000-0000-4000-8000-000000000004';
+    const order: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000005', requestId, orderStatus: 'completed',
+        targetInstagramId: 'historical.example', excludedInstagramId: null, planId: 'basic',
+        paidAt: '2026-12-01T08:00:00Z', paidAmountKrw: 14900, preflightId: null, preflightScreenArchived: false,
+        userName: '고객 이름', gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const fetchedUrls: URL[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        fetchedUrls.push(url);
+        if (url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId) {
+            return Response.json({ rows: [{ id: '30000000-0000-4000-8000-000000000006', name: order.userName }], nextCursor: null });
+        }
+        return Response.json({ rows: url.searchParams.get('requestId') === requestId ? [order] : [], nextCursor: null });
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<Orders />));
+        expect(container.textContent).not.toContain('historical.example');
+        await act(async () => {
+            container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+        });
+        await act(async () => {
+            const select = container.querySelector('select')!;
+            select.value = 'paid';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="주문 검색"]')!.click());
+        const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        await act(async () => changeInput(search, requestId));
+        const matchingLookup = fetchedUrls.at(-1);
+        expect(matchingLookup?.searchParams.get('requestId')).toBe(requestId);
+        expect(matchingLookup?.searchParams.has('status')).toBe(false);
+        expect(container.textContent).toContain('@historical.example');
+        const customer = [...container.querySelectorAll('a')].find(link => link.textContent === order.userName);
+        expect(customer?.getAttribute('href')).toBe(`/admin0min?view=users&tab=table&customerOrderId=${order.orderId}`);
+
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialCustomerOrderId={order.orderId} />));
+        expect(fetchedUrls.some(url => url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId)).toBe(true);
+        expect(container.textContent).toContain('고객 상세');
+        expect(container.textContent).toContain(order.userName);
+        expect(container.querySelector('button[aria-expanded="true"]')?.textContent).toBe('접기');
+    } finally {
+        await act(async () => root.unmount());
     }
 });

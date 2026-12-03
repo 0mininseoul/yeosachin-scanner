@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { AdminConsoleCursorInvalidError, loadAdminUsers } from '@/lib/services/admin/console-records';
+import { AdminConsoleCursorInvalidError, loadAdminOrders, loadAdminUsers } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 
 export const dynamic = 'force-dynamic';
 
 const querySchema = z.object({
+    orderId: z.string().uuid().optional(),
     search: z.string().trim().min(1).max(100).optional(),
     cursor: z.string().min(1).max(256).optional(),
     pageSize: z.string().regex(/^(?:[1-9]|[1-4][0-9]|50)$/).optional(),
@@ -21,11 +22,19 @@ export async function GET(request: Request) {
     }
     const parsed = querySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success) return privateJson({ error: 'Invalid user request' }, 400);
+    const { orderId, search, cursor, pageSize } = parsed.data;
+    if (orderId && (search || cursor || pageSize)) return privateJson({ error: 'Invalid user request' }, 400);
     try {
+        if (orderId) {
+            const orders = await loadAdminOrders(supabaseAdmin, { orderId, pageSize: 1 });
+            const userId = orders.rows[0]?.userId;
+            const user = userId ? await loadAdminUsers(supabaseAdmin, { search: userId, pageSize: 1 }) : null;
+            return privateJson({ rows: user?.rows.filter(row => row.id === userId) ?? [], nextCursor: null });
+        }
         return privateJson(await loadAdminUsers(supabaseAdmin, {
-            search: parsed.data.search,
-            cursor: parsed.data.cursor,
-            pageSize: parsed.data.pageSize ? Number(parsed.data.pageSize) : 25,
+            search,
+            cursor,
+            pageSize: pageSize ? Number(pageSize) : 25,
         }));
     } catch (error) {
         if (error instanceof AdminConsoleCursorInvalidError) return privateJson({ error: 'Invalid user request' }, 400);

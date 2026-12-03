@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { adminOrderCustomerPath, isAdminConsoleId } from '@/lib/contracts/admin-console';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     PAGE_SIZE,
@@ -23,12 +24,12 @@ type AuditFilter = 'all' | 'attention' | 'ok';
 type PlanFilter = 'all' | 'basic' | 'standard' | 'plus';
 export type OrderFilters = { status: AdminOrderStatusFilter | ''; from: string; to: string };
 
-export function CustomerCell({ customer }: { customer: OrderCustomer | undefined }) {
+export function CustomerCell({ customer, orderId }: { customer: OrderCustomer | undefined; orderId: string }) {
     if (!customer) return <span className="ac-muted">미상</span>;
     const facts = [customer.gender, customer.birthyear ? `${customer.birthyear}년생` : null, customer.deviceLabel]
         .filter(Boolean).join(' · ');
     return <>
-        <b className="ac-strong">{customer.userName ?? '이름 미상'}</b>
+        <a className="ac-link" href={adminOrderCustomerPath(orderId)}>{customer.userName ?? '이름 미상'}</a>
         <span className="ac-sub">{facts || '프로필 정보 없음'}</span>
     </>;
 }
@@ -40,17 +41,21 @@ const STATUS_LABEL: Record<AdminOrderStatusFilter, string> = {
     overflow_refund_required: '환불 필요', refunded: '환불 완료', cancelled: '취소',
 };
 
-export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number) {
+function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, requestId?: string) {
     const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
     const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
     const activeFetch = useRef<AbortController | null>(null);
     const [filterLoading, setFilterLoading] = useState(false);
     const { status, from, to } = orderFilters;
-    const serverFiltered = Boolean(status || from || to);
-    const invalidRange = Boolean(from && to && from > to);
+    const serverFiltered = Boolean(requestId || status || from || to);
+    const invalidRange = !requestId && Boolean(from && to && from > to);
     const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
-    if (status) params.set('status', status);
-    if (serverFiltered && !invalidRange) setKstDateRange(params, from, to);
+    if (requestId) {
+        params.set('requestId', requestId);
+    } else {
+        if (status) params.set('status', status);
+        if (!invalidRange) setKstDateRange(params, from, to);
+    }
     const filterParams = params.toString();
     const filterKey = `${refreshVersion}:${filterParams}`;
 
@@ -92,23 +97,26 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
         filterLoading, loadFiltered };
 }
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders, hidden, scrollRef }: {
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, refreshVersion, hidden, scrollRef }: {
     rows: readonly AdminOrderRow[];
     loading: boolean;
     error: string | null;
     hasNext: boolean;
     onNext: () => void;
     onRetry: () => void;
-    onOpen: (row: AdminOrderRow) => void;
+    onOpen: (row: AdminOrderRow, exactRequestId?: string) => void;
     orderFilters: OrderFilters;
     onOrderFiltersChange: Dispatch<SetStateAction<OrderFilters>>;
-    filteredOrders: ReturnType<typeof useFilteredOrders>;
+    refreshVersion: number;
     hidden?: boolean;
     scrollRef?: RefObject<HTMLDivElement | null>;
 }) {
     const [audit, setAudit] = useState<AuditFilter>('all');
     const [plan, setPlan] = useState<PlanFilter>('all');
     const [query, setQuery] = useState('');
+    const needle = query.trim().replace(/^@+/, '').toLowerCase();
+    const requestId = isAdminConsoleId(needle) ? needle : undefined;
+    const filteredOrders = useFilteredOrders(orderFilters, refreshVersion, requestId);
     const { status, from, to } = orderFilters;
     const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered } = filteredOrders;
     const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
@@ -119,8 +127,8 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     const decorated = listedRows.map(row => ({ row, status: adminOrderStatus(row), customer: orderCustomerOf(row) }));
     const attentionCount = decorated.filter(item => item.status.tone === 'warn' || item.status.tone === 'block').length;
     const okCount = decorated.filter(item => item.status.tone === 'ok').length;
-    const needle = query.trim().replace(/^@+/, '').toLowerCase();
     const visible = decorated.filter(item => {
+        if (requestId) return true;
         const tone = item.status.tone;
         const statusMatch = audit === 'all' || (audit === 'attention' ? tone === 'warn' || tone === 'block' : tone === 'ok');
         const textMatch = !needle
@@ -142,9 +150,9 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         scrollRef={scrollRef}
         tools={<TableTools
             summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
-            search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '대상 · 제외 계정 · 고객 이름' }}
-            activeFilters={activeFilters}
-            filters={<>
+            search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '분석 요청 ID · 대상 · 제외 계정 · 고객 이름' }}
+            activeFilters={requestId ? [] : activeFilters}
+            filters={requestId ? <span className="ac-meta">분석 요청 ID로 전체 주문을 조회합니다.</span> : <>
                 <label className="ac-field">주문 상태
                     <select value={status} onChange={event => onOrderFiltersChange({ ...orderFilters, status: event.target.value as OrderFilters['status'] })}>
                         <option value="">전체</option>
@@ -190,14 +198,14 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>
-                        <td><button type="button" className="ac-link" onClick={() => onOpen(row)}>@{row.targetInstagramId}</button><span className="ac-sub">{formatDateTime(row.paidAt)}{row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}</span></td>
-                        <td><CustomerCell customer={customer} /></td>
+                        <td><button type="button" className="ac-link" onClick={() => onOpen(row, requestId)}>@{row.targetInstagramId}</button><span className="ac-sub">{formatDateTime(row.paidAt)}{row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}</span></td>
+                        <td><CustomerCell customer={customer} orderId={row.orderId} /></td>
                         <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>
                         <td className="ac-num"><b className="ac-strong">{formatKrw(row.paidAmountKrw)}</b><span className="ac-sub">{row.planId}</span></td>
                         <td className="ac-num"><b className="ac-strong">{cost.known}</b>{cost.conservative ? <span className="ac-sub">보수 추정 {cost.conservative}</span> : null}</td>
                         <td><Chip tone={rowStatus.badgeTone ?? rowStatus.tone}>{rowStatus.label}</Chip><span className="ac-sub">{rowStatus.reason}</span></td>
                         <td>{row.bundle && row.bundle.gapCodes.length > 0 ? row.bundle.gapCodes.map(code => <span key={code} className="ac-gap">{code}</span>) : <span className="ac-muted">{row.bundle ? '없음' : '—'}</span>}</td>
-                        <td><button type="button" className="ac-btn ac-btn--sm" aria-label={`@${row.targetInstagramId} 주문 열기`} onClick={() => onOpen(row)}>열기</button></td>
+                        <td><button type="button" className="ac-btn ac-btn--sm" aria-label={`@${row.targetInstagramId} 주문 열기`} onClick={() => onOpen(row, requestId)}>열기</button></td>
                     </tr>;
                 })}
             </tbody>

@@ -2,10 +2,20 @@ export const ADMIN_CONSOLE_PATH = '/admin0min';
 export const LEGACY_ADMIN_CONSOLE_PATH = '/admin/analysis-audit';
 export const NAMCHIN_ADMIN_CONSOLE_PATH = `${ADMIN_CONSOLE_PATH}?workspace=namchin`;
 
-const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const CONSOLE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isAdminConsoleId(value: string): boolean {
+    return CONSOLE_ID.test(value);
+}
+
+export function adminOrderCustomerPath(orderId: string): string {
+    return isAdminConsoleId(orderId)
+        ? `${ADMIN_CONSOLE_PATH}?${new URLSearchParams({ view: 'users', tab: 'table', customerOrderId: orderId })}`
+        : ADMIN_CONSOLE_PATH;
+}
 
 export function adminConsolePath(requestId?: string | string[]): string {
-    return typeof requestId === 'string' && REQUEST_ID.test(requestId)
+    return typeof requestId === 'string' && isAdminConsoleId(requestId)
         ? `${ADMIN_CONSOLE_PATH}?${new URLSearchParams({ requestId })}`
         : ADMIN_CONSOLE_PATH;
 }
@@ -19,6 +29,10 @@ export function readAdminConsoleDestination(rawPath: string | null): string | nu
     const workspaces = url.searchParams.getAll('workspace');
     if (pathname === ADMIN_CONSOLE_PATH && workspaces.length === 1 && workspaces[0] === 'namchin') {
         return NAMCHIN_ADMIN_CONSOLE_PATH;
+    }
+    const customerOrderIds = url.searchParams.getAll('customerOrderId');
+    if (pathname === ADMIN_CONSOLE_PATH && customerOrderIds.length === 1 && isAdminConsoleId(customerOrderIds[0]!)) {
+        return adminOrderCustomerPath(customerOrderIds[0]!);
     }
     const requestIds = url.searchParams.getAll('requestId');
     return adminConsolePath(requestIds.length === 1 ? requestIds[0] : undefined);

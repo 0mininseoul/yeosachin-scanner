@@ -1,6 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { adminConsolePath, NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
+import { adminConsolePath, adminOrderCustomerPath, isAdminConsoleId, NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { AuthButtons } from '@/components/auth-buttons';
 import { createClient } from '@/lib/supabase/server';
 import {
@@ -89,10 +89,13 @@ function ConsoleAccessState({
 
 export default async function AnalysisAuditPage({
     searchParams,
-}: { searchParams: Promise<{ requestId?: string | string[]; error?: string | string[]; view?: string | string[]; tab?: string | string[]; workspace?: string | string[] }> }) {
+}: { searchParams: Promise<{ requestId?: string | string[]; error?: string | string[]; view?: string | string[]; tab?: string | string[]; customerOrderId?: string | string[]; workspace?: string | string[] }> }) {
     const params = await searchParams;
     const namchinWorkspace = params.workspace === 'namchin';
-    const destination = namchinWorkspace ? NAMCHIN_ADMIN_CONSOLE_PATH : adminConsolePath(params.requestId);
+    const customerOrderId = typeof params.customerOrderId === 'string' && isAdminConsoleId(params.customerOrderId)
+        ? params.customerOrderId : undefined;
+    const destination = namchinWorkspace ? NAMCHIN_ADMIN_CONSOLE_PATH
+        : customerOrderId ? adminOrderCustomerPath(customerOrderId) : adminConsolePath(params.requestId);
     const loginFailed = typeof params.error === 'string'
         && ['bad_oauth_state', 'no_code', 'exchange_failed'].includes(params.error);
 
@@ -145,6 +148,7 @@ export default async function AnalysisAuditPage({
         initialRequestId={new URL(destination, 'https://admin-console.invalid').searchParams.get('requestId') ?? ''}
         initialView={typeof params.view === 'string' ? params.view : undefined}
         initialTab={typeof params.tab === 'string' ? params.tab : undefined}
+        initialCustomerOrderId={customerOrderId}
         pipelineMap={buildPipelineMap()}
     />;
 }

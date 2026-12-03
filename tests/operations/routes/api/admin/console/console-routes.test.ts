@@ -473,6 +473,21 @@ describe('operator console routes', () => {
         expect((await getUsers(new Request('https://example.test/api/admin/users'))).status).toBe(403);
     });
 
+    it('resolves the customer from a paid order before looking up the exact account', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const endpoint = 'https://example.test/api/admin/users';
+        expect((await getUsers(new Request(`${endpoint}?orderId=${id}&search=someone`))).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [{ ...orderRow(id), userId: operatorId }] }, error: null });
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [{ id: operatorId, name: '고객', cursor_created_at: '2026-11-19T01:00:00Z' }] }, error: null });
+        const response = await getUsers(new Request(`${endpoint}?orderId=${id}`));
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
+        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users', expect.objectContaining({ p_search: operatorId }));
+    });
+
     it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {
         mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
         const params = new URLSearchParams({ preflightStatus: status });
