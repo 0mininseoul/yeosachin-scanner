@@ -30,6 +30,7 @@ import { RESULT_SHARE_CAMPAIGN } from '@/lib/services/result-share';
 import { reportLandingLead } from '@/lib/services/landing-lead';
 import { useAuth } from '@/hooks/useAuth';
 import { LoginModal } from '@/components/login-modal';
+import { PaidQueueReminder } from '@/components/paid-queue-reminder';
 import {
   TopBar,
   BrandMark,
@@ -72,11 +73,13 @@ const TRUST = [
 
 export default function LandingPage({
   loginRedirectTo = '/analyze?autostart=1',
+  showPaidQueueReminder = false,
 }: {
   loginRedirectTo?: string;
+  showPaidQueueReminder?: boolean;
 }) {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, dbUser } = useAuth();
   const reduce = useReducedMotion();
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -163,6 +166,9 @@ export default function LandingPage({
     <>
     <JsonLd data={HOMEPAGE_JSON_LD} />
     {overturePlaying && <LandingOverture />}
+    {showPaidQueueReminder && !loginOpen && user && dbUser?.id === user.id && dbUser.is_paid_user && (
+      <PaidQueueReminder key={user.id} />
+    )}
     <div className={`min-h-dvh ${overturePlaying ? 'overture-page-in' : ''}`}>
       <TopBar
         right={
