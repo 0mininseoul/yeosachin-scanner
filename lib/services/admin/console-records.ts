@@ -309,7 +309,7 @@ export function decodeUserCursor(value: string): { createdAt: string; id: string
 
 export async function loadAdminUsers(
     client: RpcClient,
-    query: { search?: string; userId?: string; cursor?: string; pageSize: number },
+    query: { search?: string; userId?: string; cursor?: string; pageSize: number; withdrawnOnly?: boolean },
 ): Promise<{ rows: AdminUserRow[]; nextCursor: string | null }> {
     const cursor = query.cursor ? decodeUserCursor(query.cursor) : null;
     const { data, error } = await client.rpc('load_admin_users_with_withdrawal', {
@@ -318,6 +318,7 @@ export async function loadAdminUsers(
         p_cursor_created_at: cursor?.createdAt ?? null,
         p_cursor_id: cursor?.id ?? null,
         p_page_size: query.pageSize + 1,
+        ...(query.withdrawnOnly ? { p_withdrawn_only: true } : {}),
     });
     if (error) throw new Error('ADMIN_USERS_UNAVAILABLE');
     const rows = z.object({ rows: z.array(adminUserRowSchema).max(51) }).parse(data).rows;

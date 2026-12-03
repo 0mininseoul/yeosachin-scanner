@@ -6,6 +6,7 @@ import { AdminConsole } from '@/app/admin/console/admin-console';
 import type { AdminOrderRow } from '@/app/admin/console/console-data';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
+import { UsersView } from '@/app/admin/console/users-view';
 
 function Orders() {
     const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
@@ -68,6 +69,53 @@ it.each([
         await act(async () => panel()?.querySelector<HTMLButtonElement>('.ac-tools-reset')?.click());
         expect(panel()?.querySelector('select')?.value).toBe('');
         expect(panel()?.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('');
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('applies the withdrawn-account filter to pages and ID search and clears it from the toolbar', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const activeId = '30000000-0000-4000-8000-000000000031';
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+        if (init?.method === 'POST') return Response.json({ rows: [], nextCursor: null });
+        const { searchParams } = new URL(String(input), 'https://example.test');
+        if (searchParams.has('withdrawnOnly')) {
+            return Response.json(searchParams.has('cursor')
+                ? { rows: [{ id: '30000000-0000-4000-8000-000000000032', withdrawal_state: 'completed' }], nextCursor: null }
+                : { rows: [{ id: '30000000-0000-4000-8000-000000000033', withdrawal_state: 'in_progress' }], nextCursor: 'withdrawn-next' });
+        }
+        return Response.json({ rows: [{ id: activeId, name: '가입 회원' }], nextCursor: 'all-next' });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<UsersView tab="table" refreshVersion={0} onRefresh={() => {}} />));
+        expect(container.textContent).toContain('가입 회원');
+        const filterButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+        await act(async () => filterButton.click());
+        const status = container.querySelector<HTMLSelectElement>('.ac-tools-filters select')!;
+        await act(async () => { status.value = 'withdrawn'; status.dispatchEvent(new Event('change', { bubbles: true })); });
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users?pageSize=25&withdrawnOnly=true', expect.anything());
+        expect(container.textContent).not.toContain('가입 회원');
+
+        const more = [...container.querySelectorAll('button')].find(button => button.textContent === '더 불러오기')!;
+        await act(async () => more.click());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users?pageSize=25&withdrawnOnly=true&cursor=withdrawn-next', expect.anything());
+        expect(container.textContent).toContain('2명 불러옴');
+
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="유저 검색"]')!.click());
+        await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, activeId));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 310)); });
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ userId: activeId, withdrawnOnly: true }),
+        }));
+        await act(async () => filterButton.click());
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="탈퇴 계정만 필터 해제"]')!.click());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ userId: activeId }),
+        }));
     } finally {
         await act(async () => root.unmount());
     }

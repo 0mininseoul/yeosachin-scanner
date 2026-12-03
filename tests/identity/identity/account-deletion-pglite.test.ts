@@ -20,6 +20,10 @@ const retainedRecordsMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261204030900_keep_withdrawn_order_request_links.sql',
     import.meta.url,
 ), 'utf8');
+const withdrawnFilterMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261204040700_filter_admin_withdrawn_users.sql',
+    import.meta.url,
+), 'utf8');
 const bliteMigrationName = readdirSync(new URL('../../../supabase/migrations/', import.meta.url))
     .find(name => name.endsWith('_precheckout_blite_single_collection.sql'));
 if (!bliteMigrationName) throw new Error('PRECHECKOUT_BLITE_MIGRATION_MISSING');
@@ -163,7 +167,13 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
  FROM public.earlybird_orders o WHERE o.paid_at IS NOT NULL
     AND ($7 IS NULL OR o.id=$7) AND ($8 IS NULL OR o.result_request_id=$8)
 $$;
-CREATE FUNCTION public.load_admin_users_filtered(uuid,text,timestamptz,uuid,integer) RETURNS jsonb
+CREATE TABLE public.cherry_members (user_id uuid, signed_up_via_cherry boolean);
+CREATE TABLE public.landing_leads (auth_user_id uuid, input_context text);
+CREATE VIEW public.admin_user_paid_orders AS
+ SELECT user_id,status,false AS partially_refunded,actual_amount_krw,paid_at FROM public.earlybird_orders WHERE paid_at IS NOT NULL;
+CREATE FUNCTION public.load_admin_users_filtered(
+ p_user_id uuid,p_search text,p_cursor_created_at timestamptz,p_cursor_id uuid,p_page_size integer
+) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(account)),'[]'::jsonb))
  FROM public.users account WHERE $1 IS NULL OR account.id=$1
@@ -177,6 +187,7 @@ await db.exec(hotfixMigration);
 await db.exec(bliteMigration);
 await db.exec(adminWithdrawalLookupMigration);
 await db.exec(retainedRecordsMigration);
+await db.exec(withdrawnFilterMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -331,6 +342,36 @@ describe('account deletion migration', () => {
             .toEqual([{ rows: [] }]);
         expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows[0])
             .toMatchObject({ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null }] });
+    });
+
+    it('filters withdrawn accounts before paging and preserves exact account search', async () => {
+        const pending = 'ad809496-1cb8-4e4f-a081-8efc14a7a64c';
+        const inactive = 'bd809496-1cb8-4e4f-a081-8efc14a7a64c';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle,created_at)
+            VALUES ($1,'pending@example.test','kakao','production','external','active','2026-01-01'),
+                   ($2,'inactive@example.test','kakao','production','external','retired','2026-11-03')`, [pending, inactive]);
+        await db.query(`UPDATE public.users SET created_at = '2026-11-03' WHERE id = $1`, [other]);
+        await db.query(`UPDATE public.users SET created_at = '2026-02-01' WHERE id = $1`, [owner]);
+        await db.query(`SELECT public.begin_account_deletion_v1($1)`, [pending]);
+        const read = async (userId: string | null = null, cursorTime: string | null = null, cursorId: string | null = null) =>
+            (await db.query<{ rows: Array<{ id: string; cursor_created_at: string }> }>(
+                `SELECT public.load_admin_users_with_withdrawal($1,NULL,$2,$3,1,TRUE)->'rows' AS rows`, [userId, cursorTime, cursorId],
+            )).rows[0].rows;
+
+        await db.exec('SET ROLE service_role');
+        try {
+            const firstPage = await read();
+            expect(firstPage).toMatchObject([{ id: owner, withdrawal_state: 'completed' }]);
+            expect(await read(null, firstPage[0].cursor_created_at, owner))
+                .toMatchObject([{ id: pending, withdrawal_state: 'in_progress' }]);
+            expect(await read(other)).toEqual([]);
+            expect(await read(inactive)).toEqual([]);
+            expect(await read(owner)).toMatchObject([{ id: owner, withdrawal_state: 'completed' }]);
+            expect((await db.query(`SELECT public.load_admin_users_with_withdrawal($1,NULL,NULL,NULL,1)->'rows' AS rows`, [other])).rows[0])
+                .toMatchObject({ rows: [{ id: other, lifecycle: 'active' }] });
+        } finally {
+            await db.exec('RESET ROLE');
+        }
     });
 
     it('rejects operator self-deletion', async () => {
