@@ -6,17 +6,18 @@ SET LOCAL statement_timeout = '30s';
 -- both sides pass the current writer, and the older writer rejects a C1 name.
 CREATE TABLE public.earlybird_relationship_evidence_recoveries (
     order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id) ON DELETE CASCADE,
-    source_request_id uuid NOT NULL UNIQUE REFERENCES public.analysis_requests(id) ON DELETE CASCADE
+    source_request_id uuid NOT NULL UNIQUE REFERENCES public.analysis_requests(id) ON DELETE CASCADE,
+    queued_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 ALTER TABLE public.earlybird_relationship_evidence_recoveries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.earlybird_relationship_evidence_recoveries FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON public.earlybird_relationship_evidence_recoveries FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE VIEW public.earlybird_paid_checkpoint_recovery_enrollments AS
-    SELECT order_id, source_request_id, media_manifest
+    SELECT order_id, source_request_id, media_manifest, NULL::timestamptz AS queued_at
     FROM public.earlybird_vertex_incident_checkpoint_recoveries
     UNION ALL
-    SELECT scoped.order_id, scoped.source_request_id, '[]'::jsonb
+    SELECT scoped.order_id, scoped.source_request_id, '[]'::jsonb, scoped.queued_at
     FROM public.earlybird_relationship_evidence_recoveries scoped
     WHERE NOT EXISTS (
         SELECT FROM public.earlybird_vertex_incident_checkpoint_recoveries legacy
@@ -138,7 +139,10 @@ BEGIN
          'public.earlybird_checkpoint_recovery_proven(paid.id, original_request.id)'),
         ('public.earlybird_vertex_incident_rebound_admission_ready(uuid,uuid,uuid)',
          'public.earlybird_vertex_incident_checkpoint_recoveries enrollment',
-         'public.earlybird_paid_checkpoint_recovery_enrollments enrollment')
+         'public.earlybird_paid_checkpoint_recovery_enrollments enrollment'),
+        ('public.earlybird_vertex_incident_rebound_admission_ready(uuid,uuid,uuid)',
+         'fulfillment.capacity_queued_at = paid.paid_at',
+         'fulfillment.capacity_queued_at = coalesce(enrollment.queued_at, paid.paid_at)')
     ) AS changes(signature, before_text, after_text) LOOP
         definition := pg_get_functiondef(entry.signature::regprocedure);
         IF length(definition) - length(replace(definition, entry.before_text, '')) <> length(entry.before_text)
@@ -147,6 +151,42 @@ BEGIN
     END LOOP;
 END;
 $migration$;
+
+CREATE FUNCTION public.enqueue_earlybird_relationship_evidence_recovery(p_order_id uuid, p_source_request_id uuid)
+RETURNS boolean LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+    v_queued_at timestamptz;
+BEGIN
+    PERFORM 1 FROM public.paid_analysis_capacity_policy
+    WHERE singleton AND max_active IS NOT NULL FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'PAID_RELATIONSHIP_RECOVERY_CAPACITY_DISABLED'; END IF;
+
+    INSERT INTO public.earlybird_relationship_evidence_recoveries (order_id, source_request_id)
+    SELECT paid.id, paid.result_request_id FROM public.earlybird_orders paid
+    JOIN public.earlybird_fulfillments fulfillment ON fulfillment.order_id = paid.id
+    WHERE paid.id = p_order_id AND paid.result_request_id = p_source_request_id
+      AND paid.status = 'analysis_in_progress' AND fulfillment.status = 'manual_review'
+    ON CONFLICT DO NOTHING
+    RETURNING queued_at INTO v_queued_at;
+    IF NOT FOUND THEN RETURN false; END IF;
+
+    IF NOT public.earlybird_relationship_evidence_recovery_ready(p_order_id, p_source_request_id) THEN
+        RAISE EXCEPTION 'PAID_RELATIONSHIP_RECOVERY_SOURCE_INELIGIBLE';
+    END IF;
+    PERFORM public.recover_earlybird_schema_failed_fulfillment(p_order_id);
+
+    -- The normal rearm restores the historical paid time. This scoped repair
+    -- joins at enrollment time, with the same timestamp retained for rebound.
+    UPDATE public.earlybird_fulfillments
+    SET capacity_queued_at = v_queued_at, capacity_waited = true
+    WHERE order_id = p_order_id AND status = 'admission_pending' AND request_id IS NULL
+      AND capacity_queued_at IS NOT NULL AND capacity_acquired_at IS NULL;
+    IF NOT FOUND THEN RAISE EXCEPTION 'PAID_RELATIONSHIP_RECOVERY_QUEUE_NOT_READY'; END IF;
+    RETURN true;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.enqueue_earlybird_relationship_evidence_recovery(uuid,uuid)
+    FROM PUBLIC, anon, authenticated, service_role;
 
 COMMIT;
 
