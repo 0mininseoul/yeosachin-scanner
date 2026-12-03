@@ -664,10 +664,33 @@ describe('permanent order audit bundle SQL behavior', () => {
             '20260905100000_add_operator_console_audit_projection.sql', 'load_analysis_order_audit_bundle',
         ));
         await db.exec(sqlMigration('20261201030000_record_resolver_selection_audit.sql'));
+        await db.exec(sqlMigration('20261203180700_normalize_candidate_feature_display_names.sql'));
     });
 
     afterAll(async () => {
         await db?.close();
+    });
+
+    it('normalizes control characters in checkpoint display names without altering the other fields', async () => {
+        const rows = [
+            { candidateId: 'fixture:one', fullName: '테스트\t계정', bio: '기존 소개' },
+            { candidateId: 'fixture:two', fullName: '\u0001 \n' },
+            { candidateId: 'fixture:three', fullName: '일반 이름' },
+        ];
+        const receipt = await db.query<{ payload: unknown }>(
+            `SELECT public.checkpoint_analysis_v2_candidate_features(
+                $1, 'track:profile-ai:batch:0', $2, $3, 0, 3, $4::jsonb
+            ) AS payload`,
+            [REQUEST_ID, PREFLIGHT_PROFILE_ID, HASH_A, JSON.stringify([
+                { ...rows[0], resolverAudit: RESOLVER_AUDIT },
+                ...rows.slice(1),
+            ])],
+        );
+        expect(receipt.rows[0].payload).toEqual([
+            { ...rows[0], fullName: '테스트 계정' },
+            { ...rows[1], fullName: null },
+            rows[2],
+        ]);
     });
 
     it('validates pre-limit returned post counts without weakening the old profile contract', async () => {
