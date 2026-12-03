@@ -135,6 +135,7 @@ export interface ApifyActorRunOptions {
     logicalProvider: 'apify' | 'coderx';
     credentialSlot: ApifyCredentialSlot;
     actorBuild?: string;
+    memoryMbytes?: number;
     requireExplicitRestrictedAccess?: boolean;
     timeoutSecs: number;
     maxItems: number;
@@ -149,6 +150,7 @@ export interface ApifyRelationshipActorDefinition {
     credentialSlot: ApifyCredentialSlot;
     actorId: string;
     actorBuild?: string;
+    memoryMbytes?: number;
     actorConcurrency: number;
     minimumLimit: number;
     maximumLimit: number;
@@ -506,6 +508,7 @@ export async function startOrResumeApifyActor(
             startedRun = await withinInvocationDeadline(
                 client.actor(actorId).start(input, {
                     ...(options.actorBuild ? { build: options.actorBuild } : {}),
+                    ...(options.memoryMbytes ? { memory: options.memoryMbytes } : {}),
                     timeout: options.timeoutSecs,
                     maxItems: options.maxItems,
                     maxTotalChargeUsd: executionMaxTotalChargeUsd,
@@ -822,6 +825,7 @@ export async function runApifyRelationshipActor(
                     maxTotalChargeUsd: context?.maxChargeUsd
                         ?? Number(estimatedOperationCostUsd.toFixed(12)),
                     actorBuild: definition.actorBuild,
+                    memoryMbytes: definition.memoryMbytes,
                 },
                 context
             );

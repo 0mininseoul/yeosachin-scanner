@@ -963,7 +963,7 @@ export function parseApifyOfficialRelationshipDataset(
 }
 
 const coregentFollowingScopeSchema = z.object({
-    relationshipType: z.literal('FOLLOWING'),
+    relationshipType: z.enum(['FOLLOWING', 'FOLLOWER']),
     sourceProfile: z.object({
         username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
         id: decimalIdSchema,
@@ -996,18 +996,37 @@ export function parseApifyCoregentFollowingDataset(
     kind: ApifyRelationshipKind,
     actorLimit: number
 ) {
+    if (kind !== 'following') throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following summary.');
+    return parseApifyCoregentRelationshipDataset(items, username, kind, actorLimit);
+}
+
+export function parseApifyCoregentFollowerDataset(
+    items: Array<Record<string, unknown>>,
+    username: string,
+    kind: ApifyRelationshipKind,
+    actorLimit: number
+) {
+    if (kind !== 'followers') throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent followers summary.');
+    return parseApifyCoregentRelationshipDataset(items, username, kind, actorLimit);
+}
+
+function parseApifyCoregentRelationshipDataset(
+    items: Array<Record<string, unknown>>, username: string, kind: ApifyRelationshipKind, actorLimit: number
+) {
+    const relationshipType = kind === 'followers' ? 'FOLLOWER' : 'FOLLOWING';
     const summaries = items.filter(item => item.rowType === 'summary');
     const summary = coregentFollowingSummarySchema.safeParse(summaries[0]);
-    if (kind !== 'following' || summaries.length !== 1 || !summary.success
+    if (summaries.length !== 1 || !summary.success || summary.data.relationshipType !== relationshipType
         || summary.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
         || summary.data.coverage.rowsReturned !== items.length - 1 || items.length > actorLimit + 1) {
-        throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following summary.');
+        throw new Error(`SCRAPING_SCHEMA_ERROR: invalid Coregent ${kind} summary.`);
     }
     const rows = items.filter(item => item.rowType !== 'summary').map(item => {
         const parsed = coregentFollowingRowSchema.safeParse(item);
-        if (!parsed.success || parsed.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
+        if (!parsed.success || parsed.data.relationshipType !== relationshipType
+            || parsed.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
             || String(parsed.data.sourceProfile.id) !== String(summary.data.sourceProfile.id)) {
-            throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following row.');
+            throw new Error(`SCRAPING_SCHEMA_ERROR: invalid Coregent ${kind} row.`);
         }
         const user = parsed.data.user;
         return {
@@ -1192,13 +1211,15 @@ function officialRelationshipDefinition(
     };
 }
 
-function coregentFollowingDefinition(
-    primary: ApifyRelationshipActorDefinition
+function coregentRelationshipDefinition(
+    primary: ApifyRelationshipActorDefinition,
+    kind: ApifyRelationshipKind
 ): ApifyRelationshipActorDefinition {
     return {
         ...primary,
         actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
         actorBuild: APIFY_COREGENT_FOLLOWING_BUILD,
+        ...(kind === 'followers' ? { memoryMbytes: 1_024 } : {}),
         minimumLimit: 1,
         maximumLimit: Math.min(primary.maximumLimit, 1_200),
         maximumMetadataItems: 1,
@@ -1207,8 +1228,9 @@ function coregentFollowingDefinition(
         timeoutSecs: APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS,
         buildInput: (username, _kind, resultsLimit) => ({
             profiles: [username],
-            relationshipType: 'FOLLOWING',
-            maxFollowingPerProfile: resultsLimit,
+            ...(kind === 'following'
+                ? { relationshipType: 'FOLLOWING', maxFollowingPerProfile: resultsLimit }
+                : { relationshipType: 'FOLLOWERS', maxFollowersPerProfile: resultsLimit }),
             includePrivateAccounts: true,
             includeProfileMetrics: false,
             verifiedOnly: false,
@@ -1216,7 +1238,7 @@ function coregentFollowingDefinition(
             maxRetries: 0,
             proxyConfiguration: { useApifyProxy: false },
         }),
-        parseDataset: parseApifyCoregentFollowingDataset,
+        parseDataset: kind === 'following' ? parseApifyCoregentFollowingDataset : parseApifyCoregentFollowerDataset,
     };
 }
 
@@ -1694,8 +1716,12 @@ export function makeApifyProvider(
             if (kind !== 'followers') throw new Error('SCRAPING_CONFIG_ERROR: follower supplement is limited to followers.');
             definition = followerSupplementDefinition(primary);
         } else if (context?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
-            if (kind !== 'following') throw new Error('SCRAPING_CONFIG_ERROR: Coregent is limited to following.');
-            definition = coregentFollowingDefinition(primary);
+            if (kind === 'followers'
+                && (context.credentialSlot !== 'secondary'
+                    || !context.resumeRunId && !(context.onBeforeRunStart && context.onRunStarted))) {
+                throw new Error('SCRAPING_CONFIG_ERROR: Coregent followers requires a paid recovery fence.');
+            }
+            definition = coregentRelationshipDefinition(primary, kind);
         }
         return runApifyRelationshipActor(
             client(context?.credentialSlot),

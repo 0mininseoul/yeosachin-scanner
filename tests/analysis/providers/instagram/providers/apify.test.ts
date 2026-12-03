@@ -21,6 +21,7 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
 }));
 
 import {
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_PROFILE_ACTOR_ID,
     APIFY_PROFILE_NO_ITEMS_ERROR,
@@ -30,6 +31,7 @@ import {
     coregentFollowingMaximumCharge,
     getApifyProfile,
     makeApifyProvider,
+    parseApifyCoregentFollowerDataset,
     parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
@@ -61,6 +63,24 @@ it('attributes Coregent rows to one following list and one stable account ID per
         row, { ...row, user: { ...row.user, id: '13' } },
         { ...summary, coverage: { rowsReturned: 2, filteredOut: 0 } },
     ], 'target', 'following', 2)).toThrow('identities conflict');
+});
+
+it('validates the Coregent follower side without accepting a mixed list or an unrelated source', () => {
+    const sourceProfile = { username: 'target', id: '1' };
+    const row = { rowType: 'relationship', relationshipType: 'FOLLOWER', sourceProfile,
+        user: { id: '12', username: 'follower', isPrivate: false, isVerified: false } };
+    const summary = { rowType: 'summary', relationshipType: 'FOLLOWER', sourceProfile,
+        coverage: { rowsReturned: 1, filteredOut: 0 } };
+    expect(parseApifyCoregentFollowerDataset([row, summary], 'target', 'followers', 363))
+        .toEqual([expect.objectContaining({ username: 'follower', providerUserId: '12' })]);
+    expect(() => parseApifyCoregentFollowerDataset([row], 'target', 'followers', 363))
+        .toThrow('invalid Coregent followers summary');
+    expect(() => parseApifyCoregentFollowerDataset([
+        { ...row, relationshipType: 'FOLLOWING' }, summary,
+    ], 'target', 'followers', 363)).toThrow('invalid Coregent followers row');
+    expect(() => parseApifyCoregentFollowerDataset([
+        { ...row, sourceProfile: { ...sourceProfile, id: '2' } }, summary,
+    ], 'target', 'followers', 363)).toThrow('invalid Coregent followers row');
 });
 
 it('binds partial supplemental rows to their target count and verified summary', () => {
@@ -363,6 +383,34 @@ function adoptedRelationshipContext() {
 }
 
 describe('apifyProvider', () => {
+    it('pins the Coregent follower input, build, memory, timeout and execution ceiling on the provider', async () => {
+        const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWER' };
+        const rows = Array.from({ length: 360 }, (_, i) => ({
+            ...scope, rowType: 'relationship',
+            user: { id: String(i + 2), username: `follower_${i}`, isPrivate: false, isVerified: false },
+        }));
+        const { client, call } = mockClient([
+            ...rows, { ...scope, rowType: 'summary', coverage: { rowsReturned: 360, filteredOut: 0 } },
+        ]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, credentialSlot: 'secondary' as const,
+            maxChargeUsd: 0.55375, recordUsage: vi.fn(), onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
+        };
+        await expect(provider.getFollowers?.('target', 363, { ...context, onRunStarted: undefined }))
+            .rejects.toThrow('Coregent followers requires a paid recovery fence');
+        expect(call).not.toHaveBeenCalled();
+        expect(await provider.getFollowers?.('target', 363, context)).toHaveLength(360);
+        expect(call).toHaveBeenCalledTimes(1);
+        expect(call).toHaveBeenCalledWith(expect.objectContaining({
+            profiles: ['target'], relationshipType: 'FOLLOWERS', maxFollowersPerProfile: 363,
+            includePrivateAccounts: true, includeProfileMetrics: false, maxConcurrency: 1, maxRetries: 0,
+        }), expect.objectContaining({
+            build: '1.0.13', memory: 1_024, timeout: 110, maxItems: 364,
+            maxTotalChargeUsd: 0.55375, restartOnError: false,
+        }));
+    });
+
     it('deterministically distributes preflight runs across all nine free credentials', () => {
         const env = {
             APIFY_PRIMARY_API_TOKEN: 'primary-token',

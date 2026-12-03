@@ -849,14 +849,42 @@ export function createAnalysisV2RelationshipsExecutor(
                                 declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
                                 + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD
                             ).toFixed(4)), 1.6, 'paid follower standalone recovery');
+                            const supplementInput = canonicalProviderInput([
+                                'relationship-paid-follower-standalone-v1', apifyCanonicalInput,
+                            ]);
+                            if (request.paidBasicCoregentFollowers) {
+                                const prior = await dependencies.providerRunStore.load({
+                                    requestId: claim.requestId,
+                                    jobKey: claim.jobKey,
+                                    operationKey: createAnalysisV2ProviderOperationKey(operation, supplementInput),
+                                });
+                                if (!isReconciledSucceededRun(prior)
+                                    || prior.actorId !== APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID
+                                    || prior.credentialSlot !== 'secondary' || prior.maxChargeUsd !== maximumCharge) {
+                                    throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                                }
+                            }
                             const supplement = await executeApify(
-                                canonicalProviderInput(['relationship-paid-follower-standalone-v1', apifyCanonicalInput]),
-                                APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, maximumCharge, false, true
+                                supplementInput, APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, maximumCharge, false, true
                             );
-                            return {
-                                ...supplement,
-                                rows: validateRelationshipCompleteness(supplement.rows, declaredCount),
-                            };
+                            try {
+                                return {
+                                    ...supplement,
+                                    rows: validateRelationshipCompleteness(supplement.rows, declaredCount),
+                                };
+                            } catch (error) {
+                                if (!request.paidBasicCoregentFollowers
+                                    || !(error instanceof RelationshipCoverageIncompleteError)) throw error;
+                                const coregent = await executeApify(
+                                    canonicalProviderInput(['relationship-coregent-followers-v1', apifyCanonicalInput]),
+                                    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                                    Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5)), false, true
+                                );
+                                if (!('status' in coregent.run) || !isReconciledSucceededRun(coregent.run)) {
+                                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                                }
+                                return { ...coregent, rows: validateRelationshipCompleteness(coregent.rows, declaredCount) };
+                            }
                         }
                         return executeApify(
                             canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]),
@@ -1053,7 +1081,8 @@ export function createAnalysisV2RelationshipsExecutor(
         // a verified following checkpoint for the same relationship job and count.
         await awaitSettledBranches([
             signal => collect('followers', signal),
-            signal => request.paidBasicFollowerPair ? Promise.resolve() : collect('following', signal),
+            signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers
+                ? Promise.resolve() : collect('following', signal),
         ] as const);
         const manifest = await dependencies.evidenceStore.freezeRelationships({
             ...claim,
