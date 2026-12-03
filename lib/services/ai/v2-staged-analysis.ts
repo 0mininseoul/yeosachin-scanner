@@ -3402,6 +3402,7 @@ function isReusableInteractionCue(term: string, input: ParsedHighRiskNarrativeIn
         && !METHODOLOGICAL_DISCLAIMER_PATTERN.test(copy)
         && !containsV28UnsupportedRelationshipFact(copy)
         && !containsV28UnsupportedRelationshipStyle(copy)
+        && !containsExposedInteractionMetric(`좋아요 ${term}`)
         && !hasUnsupportedFrequency(copy, input);
 }
 

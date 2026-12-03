@@ -2546,7 +2546,7 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['하트', '답장', '눈매', '누락', '항상'])('repairs a like-only card when a saved cue would invalidate the summary: %s', async cue => {
+    it.each(['하트', '답장', '눈매', '누락', '항상', '하나', '도예 하나'])('repairs a like-only card when a saved cue would invalidate the summary: %s', async cue => {
         const input = narrativeInput();
         input.interactions.comments = [];
         input.interactions.candidateToTargetComment = notObserved();
@@ -2564,8 +2564,8 @@ describe('V2 staged AI services', () => {
         const result = await highRiskNarrative(input, hooks, {
             ...style, aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
         });
-        expect(result.lines[0].match(/좋아요/gu)).toHaveLength(1);
-        expect(result.lines[1]).not.toContain(cue);
+        expect(result.lines[cue === '도예 하나' ? 1 : 0].match(/좋아요/gu)).toHaveLength(1);
+        expect(result.lines.join(' ')).not.toContain(cue);
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
