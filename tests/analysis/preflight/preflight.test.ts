@@ -6,6 +6,7 @@ import type { ProviderCallContext } from '@/lib/services/instagram/providers/typ
 import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { makeWebProfileFetcher } from '@/lib/services/instagram/providers/selfhosted/web-client';
+import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import { AI_STAGE_POLICY_LATEST_VERSION } from '@/lib/services/ai/stage-policy';
 import { AI_SCHEDULER_POLICY_ID } from '@/lib/services/ai/scheduler-policy';
@@ -253,6 +254,76 @@ describe('betatest preflight credit fence', () => {
 });
 
 describe('B-lite single-collection preflight', () => {
+    it.each([
+        {
+            name: 'the provider returned only verified eligibility fields',
+            collected: { username: 'target.name', followersCount: 350, followingCount: 300, isPrivate: false },
+        },
+        {
+            name: 'a preview post has no usable timestamp',
+            collected: profile({
+                latestPosts: [{
+                    id: 'post-1',
+                    shortCode: 'postone',
+                    type: 'image',
+                    likesCount: 0,
+                    commentsCount: 0,
+                    taggedUsers: [],
+                    mentionedUsers: [],
+                    hashtags: [],
+                    imageUrl: 'https://scontent.cdninstagram.com/post.jpg',
+                    timestamp: '',
+                }],
+            }),
+        },
+        {
+            name: 'the public profile has no posts for the preview',
+            collected: profile({ postsCount: 0, latestPosts: [] }),
+        },
+    ])('finalizes ordinary eligibility when $name', async ({ collected }) => {
+        const claimed = claim({ userId: null, accessMode: 'production' });
+        const { plans } = claimed.catalogSnapshot;
+        const store = workerStore({
+            ...claimed,
+            catalogSnapshot: {
+                ...claimed.catalogSnapshot,
+                plans: {
+                    basic: { ...plans.basic, launchStatus: 'production' },
+                    standard: { ...plans.standard, launchStatus: 'production' },
+                    plus: { ...plans.plus, launchStatus: 'production' },
+                },
+            },
+        });
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const finalizeReadyWithSource = vi.fn();
+        const getFullProfile = vi.fn(async () => collected);
+        const activateBliteCohort = vi.fn(async () => ({
+            submittedAt: new Date(Date.now() - 1_000).toISOString(),
+            deadlineAt: new Date(Date.now() + 59_000).toISOString(),
+            expiresAt: new Date(Date.now() + 29 * 60_000).toISOString(),
+        }));
+
+        await expect(processPreflight(preflightId, {
+            store,
+            providerRunStore: runs,
+            getFullProfile,
+            activateBliteCohort,
+            finalizeReadyWithSource,
+            env: {
+                ...preflightApifyPoolEnv,
+                PRECHECKOUT_BLITE_ENABLED: 'true',
+                PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
+                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
+            },
+        })).resolves.toBe('ready');
+
+        expect(getFullProfile).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.finalizeReady).toHaveBeenCalledOnce();
+        expect(finalizeReadyWithSource).not.toHaveBeenCalled();
+    });
+
     it('bypasses B-lite immediately for a legacy claim without a persisted target hash', async () => {
         const claimed = claim({ targetInputHash: null });
         const store = workerStore(claimed);
@@ -298,13 +369,9 @@ describe('B-lite single-collection preflight', () => {
         const runs = providerRunStore();
         expect(selectPreflightApifyCredentialSlot(preflightId, preflightApifyPoolEnv))
             .toBe('septenary');
-        let loadCount = 0;
-        vi.mocked(runs.load).mockImplementation(async () => {
-            loadCount += 1;
-            return loadCount <= 2
-                ? null
-                : { ...storedRun('succeeded'), credentialSlot: 'septenary' };
-        });
+        vi.mocked(runs.load)
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ ...storedRun('succeeded'), credentialSlot: 'septenary' });
         vi.mocked(runs.reserve).mockImplementation(async input => ({
             created: true,
             run: {
@@ -444,6 +511,40 @@ describe('B-lite single-collection preflight', () => {
             expect(runs.reserve).not.toHaveBeenCalled();
         },
     );
+
+    it.each([
+        { elapsedMs: 42_000, generate: true },
+        { elapsedMs: 67_000, generate: true },
+        { elapsedMs: 68_000, generate: false },
+    ])('uses the same Apify run and its generation budget at $elapsedMs ms', async ({ elapsedMs, generate }) => {
+        const claimed = claim();
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const submittedAt = Date.now() - elapsedMs;
+        const getFullProfile = vi.fn(async (_username: string, context?: ProviderCallContext) => {
+            expect(context?.resumeRunId).toBe('StoredRun12345678');
+            expect(context?.invocationDeadlineAtMs).toBeGreaterThan(Date.now() + 60_000);
+            expect(context?.preflightPreview).toBe(true);
+            return profile();
+        });
+        const finalizeReadyWithSource = vi.fn(async () => true);
+        const enqueueBliteInference = vi.fn(async () => 'enqueued' as const);
+        await expect(processPreflight(preflightId, {
+            store, providerRunStore: runs, getFullProfile, finalizeReadyWithSource, enqueueBliteInference,
+            activateBliteCohort: async () => ({
+                submittedAt: new Date(submittedAt).toISOString(),
+                deadlineAt: new Date(submittedAt + 90_000).toISOString(), expiresAt,
+            }),
+            env: { ...preflightApifyPoolEnv, PRECHECKOUT_BLITE_ENABLED: 'true', PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100' },
+        })).resolves.toBe('ready');
+        expect(getFullProfile).toHaveBeenCalledOnce();
+        expect(runs.load).toHaveBeenCalledTimes(2);
+        expect(store.finalizeReady).toHaveBeenCalledTimes(generate ? 0 : 1);
+        expect(finalizeReadyWithSource).toHaveBeenCalledTimes(generate ? 1 : 0);
+        expect(enqueueBliteInference).toHaveBeenCalledTimes(generate ? 1 : 0);
+        expect(runs.reserve).not.toHaveBeenCalled();
+    });
 
     it('preserves the authoritative DB expiry through an exact 44-microsecond reproduction', () => {
         expect(boundPrecheckoutBliteSourceExpiry(
@@ -710,7 +811,6 @@ describe('B-lite single-collection preflight', () => {
         }));
         vi.mocked(runs.load)
             .mockResolvedValueOnce(null)
-            .mockResolvedValueOnce(null)
             .mockResolvedValueOnce(completedRun)
             .mockResolvedValueOnce(completedRun);
         const activateBliteCohort = vi.fn()
@@ -872,55 +972,61 @@ describe('B-lite single-collection preflight', () => {
         );
     });
 
-    it('preserves the claimed target hash when an expired B-lite activation fails open', async () => {
-        const persistedTargetHash = 'c'.repeat(64);
-        const claimed = claim({
-            userId: null,
-            targetInputHash: persistedTargetHash,
-            leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
-        });
-        const store = workerStore(claimed);
-        const env = {
-            ...preflightApifyPoolEnv,
-            PRECHECKOUT_BLITE_ENABLED: 'true',
-            PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
-            ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
-        };
-        const run = {
-            ...storedRun('succeeded'),
-            inputHash: persistedTargetHash,
-            credentialSlot: selectPreflightApifyCredentialSlot(preflightId, env),
-        };
-        const runs: PreflightProviderRunStore = {
-            load: vi.fn(async () => run),
-            reserve: vi.fn(),
-            checkpointStarted: vi.fn(),
-            checkpointRejected: vi.fn(),
-            checkpointTerminal: vi.fn(),
-        };
-        const activateBliteCohort = vi.fn(async () => {
-            throw new Error('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST');
-        });
-        const anonymousProfileCache = {
-            load: vi.fn(async () => null),
-            store: vi.fn(async () => true),
-        };
+    it.each(['legacy error', 'skip'] as const)(
+        'preserves the claimed target hash after a B-lite deadline %s',
+        async expiration => {
+            const persistedTargetHash = 'c'.repeat(64);
+            const claimed = claim({
+                userId: null,
+                targetInputHash: persistedTargetHash,
+                leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
+            });
+            const store = workerStore(claimed);
+            const env = {
+                ...preflightApifyPoolEnv,
+                PRECHECKOUT_BLITE_ENABLED: 'true',
+                PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
+                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
+            };
+            const run = {
+                ...storedRun('succeeded'),
+                inputHash: persistedTargetHash,
+                credentialSlot: selectPreflightApifyCredentialSlot(preflightId, env),
+            };
+            const runs: PreflightProviderRunStore = {
+                load: vi.fn(async () => run),
+                reserve: vi.fn(),
+                checkpointStarted: vi.fn(),
+                checkpointRejected: vi.fn(),
+                checkpointTerminal: vi.fn(),
+            };
+            const activateBliteCohort = vi.fn(async () => {
+                if (expiration === 'legacy error') {
+                    throw new Error('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST');
+                }
+                return null;
+            });
+            const anonymousProfileCache = {
+                load: vi.fn(async () => null),
+                store: vi.fn(async () => true),
+            };
 
-        await expect(processPreflight(preflightId, {
-            store,
-            providerRunStore: runs,
-            getFallbackProfile: vi.fn(async () => profile()),
-            activateBliteCohort,
-            anonymousProfileCache,
-            env,
-        })).resolves.toBe('ready');
+            await expect(processPreflight(preflightId, {
+                store,
+                providerRunStore: runs,
+                getFallbackProfile: vi.fn(async () => profile()),
+                activateBliteCohort,
+                anonymousProfileCache,
+                env,
+            })).resolves.toBe('ready');
 
-        expect(runs.load).toHaveBeenCalledWith(expect.objectContaining({
-            inputHash: persistedTargetHash,
-        }));
-        expect(store.finalizeReady).toHaveBeenCalledOnce();
-        expect(store.finalizeBlocked).not.toHaveBeenCalled();
-    });
+            expect(runs.load).toHaveBeenCalledWith(expect.objectContaining({
+                inputHash: persistedTargetHash,
+            }));
+            expect(store.finalizeReady).toHaveBeenCalledOnce();
+            expect(store.finalizeBlocked).not.toHaveBeenCalled();
+        },
+    );
 
     it('collects one Apify profile, commits its ready snapshot and bounded source, then enqueues', async () => {
         const claimed = claim();
@@ -2241,6 +2347,56 @@ describe('preflight worker domain', () => {
         expect(runs.reserve).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('finishes an ordinary snapshot with the same plans and no partial cache or teaser (cohort %s)', async cohort => {
+        const claimed = claim({ userId: null, accessMode: 'production' });
+        const { plans } = claimed.catalogSnapshot;
+        const catalog = {
+            ...claimed.catalogSnapshot,
+            plans: {
+                basic: { ...plans.basic, launchStatus: 'production' as const },
+                standard: { ...plans.standard, launchStatus: 'production' as const },
+                plus: { ...plans.plus, launchStatus: 'production' as const },
+            },
+        };
+        const ordinary = { ...claimed, catalogSnapshot: catalog };
+        const store = workerStore(ordinary);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const fixture = profile();
+        const eligibility = {
+            username: fixture.username, fullName: fixture.fullName, bio: fixture.bio,
+            profilePicUrl: fixture.profilePicUrl, followersCount: fixture.followersCount,
+            followingCount: fixture.followingCount, isPrivate: fixture.isPrivate,
+        };
+        const read = vi.spyOn(apifyProvider, 'getOrdinaryPreflightProfile').mockResolvedValue(eligibility);
+        const cache = { store: vi.fn(), load: vi.fn().mockResolvedValue(null) };
+        const activate = vi.fn(async () => ({
+            submittedAt: new Date().toISOString(), deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+            expiresAt: new Date(Date.now() + 29 * 60_000).toISOString(),
+        }));
+        const source = vi.fn();
+        try {
+            await expect(processPreflight(preflightId, {
+                store, providerRunStore: runs, anonymousProfileCache: cache,
+                activateBliteCohort: activate, finalizeReadyWithSource: source,
+                env: {
+                    ...preflightApifyPoolEnv,
+                    PRECHECKOUT_BLITE_ENABLED: String(cohort), PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
+                    ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
+                },
+            })).resolves.toBe('ready');
+            expect(activate).toHaveBeenCalledTimes(cohort ? 1 : 0);
+            expect(read).toHaveBeenCalledOnce();
+            expect(read.mock.calls[0][1]?.resumeRunId).toBe('StoredRun12345678');
+            expect(store.finalizeReady).toHaveBeenCalledWith(ordinary, buildReadyPreflightSnapshot(profile(), 'production', catalog));
+            expect(cache.store).not.toHaveBeenCalled();
+            expect(source).not.toHaveBeenCalled();
+            expect(runs.reserve).not.toHaveBeenCalled();
+        } finally {
+            read.mockRestore();
+        }
+    });
+
     it('routes anonymous profile summaries to Apify and reuses the global summary cache', async () => {
         const baseAnonymousClaim = claim();
         const anonymousPlans = Object.fromEntries(
@@ -3149,6 +3305,31 @@ describe('preflight worker domain', () => {
             preflightId,
             stage: 'profile',
             errorCode: 'PROVIDER_TEMPORARY_FAILURE',
+        });
+    });
+
+    it('records an attributed no_items receipt as a provider failure on the original run', async () => {
+        const claimed = claim();
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
+        const recordFailure = vi.fn(async () => true);
+        const readProfile = vi.fn(async () => { throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR); });
+
+        await expect(processPreflight(preflightId, {
+            store,
+            getProfile: vi.fn(),
+            getFallbackProfile: readProfile,
+            providerRunStore: runs,
+            recordPreflightFailure: recordFailure,
+        })).resolves.toBe('blocked');
+
+        expect(readProfile).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.releaseClaim).not.toHaveBeenCalled();
+        expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
+        expect(recordFailure).toHaveBeenCalledWith({
+            userId, preflightId, stage: 'profile', errorCode: 'PROVIDER_TEMPORARY_FAILURE',
         });
     });
 

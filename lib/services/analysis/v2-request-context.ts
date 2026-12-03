@@ -29,6 +29,7 @@ const contextSchema = z.object({
     orderScopedCredentialSlot: z.enum(APIFY_CREDENTIAL_SLOTS).nullable().default(null),
     paidCouponProfileReplay: z.literal(true).optional(),
     paidCouponScoreRecovery: z.literal(true).optional(),
+    paidVertexIncidentRecovery: z.literal(true).optional(),
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
@@ -51,6 +52,7 @@ export interface AnalysisV2CollectionRequestContext {
     orderScopedCredentialSlot?: ApifyCredentialSlot | null;
     paidCouponProfileReplay?: true;
     paidCouponScoreRecovery?: true;
+    paidVertexIncidentRecovery?: true;
     planId: PlanId;
     followersDeclaredCount: number;
     followingDeclaredCount: number;
@@ -140,6 +142,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || parsed.data.followingDeclaredCount > plan.relationshipCapacity.following
                 || parsed.data.excludedUsername === parsed.data.targetUsername
                 || (parsed.data.paidCouponScoreRecovery && !parsed.data.paidCouponProfileReplay)
+                || (parsed.data.paidVertexIncidentRecovery
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))
                 || (parsed.data.paidCouponProfileReplay === true
                     && (parsed.data.planId !== 'plus'
                         || parsed.data.accessMode !== 'production'

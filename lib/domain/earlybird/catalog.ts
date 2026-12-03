@@ -1,6 +1,8 @@
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 
 export const EARLYBIRD_PRICING_VERSION = 'earlybird-2026-11-v6' as const;
+export const EARLYBIRD_PROMOTION_ENDS_AT_MS = Date.parse('2026-12-10T23:59:00+09:00');
+export const EARLYBIRD_PROMOTION_DEADLINE_LABEL = '12월 10일 23:59';
 export const EARLYBIRD_DISCLOSURE_VERSION = 'earlybird-manual-email-v3' as const;
 export const EARLYBIRD_DISCLOSURE_TEXT =
     '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.' as const;

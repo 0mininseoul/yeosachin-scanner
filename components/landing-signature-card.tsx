@@ -241,7 +241,7 @@ export function LandingSignatureCard() {
 
                 {s.recentMutualRank && (
                   <div className="mt-2.5">
-                    <RecentMutualBadge rank={s.recentMutualRank} />
+                    <RecentMutualBadge>가장 최근 맞팔한 여자 {s.recentMutualRank}번째</RecentMutualBadge>
                   </div>
                 )}
 

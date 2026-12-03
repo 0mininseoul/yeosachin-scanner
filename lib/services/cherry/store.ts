@@ -47,6 +47,9 @@ export interface CherrySubscription {
     current_period_start: string | null;
     current_period_end: string | null;
     cancel_at_period_end: boolean;
+    /** Set when Groble renews the subscription by itself every this many months. */
+    groble_cycle_months: number | null;
+    groble_terminated_at: string | null;
     followers_count: number | null;
     following_count: number | null;
     followers_listed_at: string | null;

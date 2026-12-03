@@ -1714,10 +1714,21 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.resultStore.checkpointFeatureBatch).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])('drains a started Plus resolver and cancels queued work (feature failure: %s)', async featureFailure => {
+    it.each([
+        { plan: 'plus', featureFailure: false, payment: 'not_needed' },
+        { plan: 'plus', featureFailure: true, payment: 'not_needed' },
+        { plan: 'basic', featureFailure: false, payment: 'confirmed' },
+        { plan: 'basic', featureFailure: true, payment: 'confirmed' },
+        { plan: 'basic', featureFailure: false, payment: 'unpaid' },
+        { plan: 'basic', featureFailure: false, payment: 'unavailable' },
+    ] as const)('settles started and queued $plan resolvers (feature failure: $featureFailure, payment: $payment)', async ({ plan, featureFailure, payment }) => {
         const accounts = [profile('resolver.started'), profile('resolver.queued')];
         const base = state();
         const deps = dependencies(memory(), {
+            isAutomaticPaidOrder: vi.fn(async () => {
+                if (payment === 'unavailable') throw new Error('database unavailable');
+                return payment === 'confirmed';
+            }),
             profileBatches: {
                 loadExactBatch: vi.fn(async () => ({
                     requestedUsernames: accounts.map(account => account.username),
@@ -1751,9 +1762,9 @@ describe('V2 AI and scoring executors', () => {
 
         const job = context('profile_ai', {
             jobKey: 'track:profile-ai:batch:0', batch: 0,
-            aiStagePolicyVersion: AI_STAGE_POLICY_LATEST_VERSION,
+            aiStagePolicyVersion: plan === 'basic' ? AI_STAGE_POLICY_V211_VERSION : AI_STAGE_POLICY_LATEST_VERSION,
             state: state({
-                planId: 'plus',
+                planId: plan,
                 relationships: {
                     ...base.relationships!,
                     profileBatches: [{ batch: 0, itemCount: 2, inputHash: digest('plus-resolver-topology') }],
@@ -1770,6 +1781,13 @@ describe('V2 AI and scoring executors', () => {
         const outcome = featureFailure
             ? expect(execution).rejects.toThrow('REQUIRED_FEATURE_FAILED')
             : expect(execution).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        if (payment === 'unpaid' || payment === 'unavailable') {
+            settle();
+            await outcome;
+            expect(holdStarted).not.toHaveBeenCalled();
+            expect(queuedCutoff).toHaveBeenCalledOnce();
+            return;
+        }
         try {
             await vi.waitFor(() => expect(holdStarted).toHaveBeenCalledWith(true));
             expect(holdQueued).toHaveBeenCalledWith(true);
@@ -3662,6 +3680,17 @@ describe('V2 AI and scoring executors', () => {
     it('passes only the 17 bounded captions aligned with successful contact-sheet cells', async () => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.carousel');
+        const rawFeature = candidate.feature!;
+        candidate.feature = {
+            ...rawFeature,
+            features: { ...rawFeature.features, genderConfidence: 'medium' },
+            finalGenderDecision: 'unresolved',
+        };
+        candidate.baselineClassification = 'unresolved';
+        candidate.classificationSource = 'gender_resolution';
+        candidate.genderResolutionStatus = 'ready_applied';
+        candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
+        candidate.genderResolutionResultHash = digest('carousel-resolver-result');
         memoryState.outcomes = [candidate];
         memoryState.screening = {
             revision: 1,
@@ -3755,6 +3784,8 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.ai.partnerSafety).toHaveBeenCalledOnce();
         expect(deps.targetProfiles.loadTargetProfile).toHaveBeenCalledOnce();
         const partnerInput = vi.mocked(deps.ai.partnerSafety).mock.calls[0]![0];
+        expect(partnerInput.feature.finalGenderDecision).toBe('verified_female');
+        expect(candidate.feature?.finalGenderDecision).toBe('unresolved');
         expect(partnerInput.contactSheet?.sourceSelectionIds).toHaveLength(17);
         expect(partnerInput.partnerCaptions).toHaveLength(17);
         expect(partnerInput.partnerCaptions?.map(row => row.selectionId)).toEqual(
@@ -3958,6 +3989,51 @@ describe('V2 AI and scoring executors', () => {
             result: { source: 'feature_only' },
             mediaCoverage: { selectedCount: 1, normalizedCount: 0 },
         });
+    });
+
+    it.each([
+        { checked: 7, unknown: 50, official: 0, blocked: true },
+        { checked: 2, unknown: 8, official: 0, blocked: false },
+        { checked: 1, unknown: 9, official: 0, blocked: true },
+        { checked: 7, unknown: 0, official: 50, blocked: false },
+        { checked: 0, unknown: 0, official: 0, blocked: false },
+        { checked: 7, unknown: 50, official: 0, paid: false, blocked: false },
+    ])('uses durable paid classification coverage before scoring ($checked checked, $unknown unknown, $official official, paid $paid)', async ({ checked, unknown, official, paid = true, blocked }) => {
+        const memoryState = memory();
+        const total = checked + unknown + official;
+        const usernames = Array.from({ length: total }, (_, index) => `account.${index}`);
+        memoryState.outcomes = usernames.map((username, index) => {
+            const verified = verifiedOutcome(username);
+            if (index < checked) return verified;
+            return {
+                ...verified,
+                status: 'unresolved',
+                baselineClassification: 'unresolved',
+                classificationSource: 'unknown',
+                ...(index >= checked + unknown ? { v29FeatureAdmission: 'nonpersonal_or_official' } : {}),
+            };
+        });
+        const isAutomaticPaidOrder = vi.fn(async () => paid);
+        const deps = dependencies(memoryState, {
+            isAutomaticPaidOrder,
+            evidence: {
+                loadRelationships: vi.fn(async () => relationshipSnapshot({ usernames })),
+                loadTargetEvidence: vi.fn(async () => targetEvidence([])),
+            },
+        });
+        const initial = state();
+        const relationships = { ...initial.relationships!, detailedSelectedPublicCount: total };
+        const run = createAnalysisV2AiScoringExecutorRegistry(deps).primary_join!(context('primary_join', {
+            state: { ...initial, relationships },
+        }));
+        if (blocked) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+            expect(memoryState.primary).toBeNull();
+        } else {
+            await expect(run).resolves.toMatchObject({ checkpoint: { kind: 'primary_join' } });
+            expect(memoryState.primary?.candidates).toHaveLength(checked);
+        }
+        expect(isAutomaticPaidOrder).toHaveBeenCalledTimes(blocked || !paid ? 1 : 0);
     });
 
     it('defensively excludes the girlfriend and preserves the actual sanitized comment', async () => {

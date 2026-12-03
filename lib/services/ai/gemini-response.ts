@@ -1,6 +1,19 @@
 import type { ZodIssue, ZodType } from 'zod';
 
 const MAX_RESPONSE_VALIDATION_ISSUES = 12;
+const OVERVIEW_VALIDATION_RULES = new Map([
+    ['The overview must be one line.', 'line_count'],
+    ['The overview exposes metrics.', 'visible_metrics'],
+    ['The overview makes a definitive relationship accusation.', 'relationship_claim'],
+    ['The overview exposes an identifier.', 'identifier'],
+    ['The overview exposes internals.', 'internal_terms'],
+    ['The overview uses generic repeated copy.', 'generic_copy'],
+    ['v2.8 public copy must not self-reference.', 'self_reference'],
+    ['v2.8 public copy must not mock protected traits, bodies, or appearance.', 'appearance_mockery'],
+    ['v2.8 public copy must not assert or speculate about a relationship.', 'relationship_claim'],
+    ['v2.10 public overview permits at most one laughter token.', 'laughter_limit'],
+    ['v2.11 public overview must not expose a methodological disclaimer.', 'methodology'],
+]);
 const SAFE_SCHEMA_PATH_SEGMENTS = new Set([
     'value',
     'gender',
@@ -45,6 +58,7 @@ export interface GeminiResponseValidationDiagnostics {
     issues: readonly {
         path: string;
         code: string;
+        rule?: string;
     }[];
     truncated: boolean;
 }
@@ -89,10 +103,13 @@ function schemaDiagnostics(issues: readonly ZodIssue[]): GeminiResponseValidatio
     const bounded = issues.slice(0, MAX_RESPONSE_VALIDATION_ISSUES);
     return {
         category: 'schema_validation',
-        issues: bounded.map(issue => ({
-            path: schemaIssuePath(issue),
-            code: issue.code,
-        })),
+        issues: bounded.map(issue => {
+            const path = schemaIssuePath(issue);
+            const rule = path === 'oneLineOverview' && issue.code === 'custom'
+                ? OVERVIEW_VALIDATION_RULES.get(issue.message)
+                : undefined;
+            return { path, code: issue.code, ...(rule ? { rule } : {}) };
+        }),
         truncated: issues.length > bounded.length,
     };
 }

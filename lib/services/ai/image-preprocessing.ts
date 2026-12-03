@@ -169,6 +169,7 @@ export interface PrepareAnalysisImagesOptions {
     policy?: AnalysisImagePolicy;
     abortSignal?: AbortSignal;
     deadlineAtMs?: number;
+    returnReadyOnAbort?: boolean;
 }
 
 interface SemaphoreWaiter {
@@ -624,14 +625,27 @@ export async function prepareAnalysisImages(
         }
     }
 
+    const processing = Promise.all(Array.from(
+        { length: Math.min(MAX_VERTEX_AI_IMAGE_PREPARATION_CONCURRENCY, candidates.length) },
+        () => worker(),
+    ));
+    const signal = effectiveDeadline.signal;
+    let onAbort: (() => void) | undefined;
     try {
-        await Promise.all(Array.from(
-            { length: Math.min(MAX_VERTEX_AI_IMAGE_PREPARATION_CONCURRENCY, candidates.length) },
-            () => worker()
-        ));
-
+        if (options.returnReadyOnAbort && signal) {
+            // In-flight image decodes keep their slots until they actually finish.
+            const aborted = new Promise<void>(resolve => {
+                onAbort = resolve;
+                if (signal.aborted) resolve();
+                else signal.addEventListener('abort', onAbort, { once: true });
+            });
+            await Promise.race([processing, aborted]);
+        } else {
+            await processing;
+        }
         return prepared.filter((image): image is PreparedAnalysisImage => image !== null);
     } finally {
+        if (onAbort) signal?.removeEventListener('abort', onAbort);
         effectiveDeadline.cleanup();
     }
 }

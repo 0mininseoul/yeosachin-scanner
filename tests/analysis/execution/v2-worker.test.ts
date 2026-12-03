@@ -1,3 +1,4 @@
+import { VertexAiBudgetCapacityPendingError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-ui/live-budget-signals';
 import { VertexDispatchWindow } from '@/lib/services/ai/vertex-dispatch-window';
 import { createHash, randomUUID } from 'node:crypto';
@@ -313,7 +314,7 @@ describe('analysis V2 durable DAG worker', () => {
             jobLeaseSeconds: 360,
             handler: async () => [],
         });
-        expect(legacyStore.claim).toHaveBeenCalledWith(delivery, 360);
+        expect(legacyStore.claim).toHaveBeenCalledWith(delivery, 360, ANALYSIS_V2_JOB_MAX_ATTEMPTS);
 
         const currentStore = store(bootstrapClaim);
         await processAnalysisV2TaskDelivery(delivery, {
@@ -321,7 +322,7 @@ describe('analysis V2 durable DAG worker', () => {
             jobLeaseSeconds: 600,
             handler: async () => [],
         });
-        expect(currentStore.claim).toHaveBeenCalledWith(delivery, 600);
+        expect(currentStore.claim).toHaveBeenCalledWith(delivery, 600, ANALYSIS_V2_JOB_MAX_ATTEMPTS);
     });
 
     it('passes the immutable AI stage policy to the screening executor', async () => {
@@ -1957,6 +1958,11 @@ describe('analysis V2 durable DAG worker', () => {
             status: 'retry',
             errorCode: 'ANALYSIS_V2_RESULT_NOT_READY',
         });
+        expect(jobStore.claim).toHaveBeenCalledWith(
+            expect.objectContaining({ jobKey: ANALYSIS_V2_FINALIZE_JOB_KEY }),
+            undefined,
+            ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS,
+        );
         expect(jobStore.releaseClaim).toHaveBeenCalledWith(
             finalizerClaim,
             {
@@ -2061,6 +2067,7 @@ describe('analysis V2 durable DAG worker', () => {
     it.each([
         { error: new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 37), delay: 37 },
         { error: new DevLiveVertexBudgetReservationPendingError(), delay: 5 },
+        { error: new VertexAiBudgetCapacityPendingError(300), delay: 300 },
     ])('enqueues a delayed continuation for $error.name', async ({ error, delay }) => {
         const claimed = { ...bootstrapClaim, attemptCount: 3 };
         const jobStore = store(claimed);
@@ -2455,6 +2462,21 @@ describe('analysis V2 durable DAG worker', () => {
         expect(finalizer).toHaveBeenCalledOnce();
         expect(dagStore.checkpointManifest).not.toHaveBeenCalled();
         expect(jobStore.completeAndFanout).toHaveBeenCalledWith(finalizerClaim, []);
+    });
+
+    it('sends a paid coverage rejection to terminal handling without fanout', async () => {
+        const errorCode = 'ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE';
+        const jobStore = store(bootstrapClaim);
+        const terminalFailureFinalizer = vi.fn(async () => undefined);
+
+        await expect(processAnalysisV2TaskDelivery(delivery, {
+            store: jobStore,
+            handler: async () => { throw new Error(errorCode); },
+            terminalFailureFinalizer,
+            terminalMediaCleanup: vi.fn(async () => undefined),
+        })).resolves.toEqual({ status: 'failed', errorCode });
+        expect(terminalFailureFinalizer).toHaveBeenCalledWith(bootstrapClaim, errorCode);
+        expect(jobStore.completeAndFanout).not.toHaveBeenCalled();
     });
 
     it('fails closed on an opaque legacy handler error without retrying private details', async () => {

@@ -11,15 +11,17 @@ import {
     type ResultData,
 } from './result-view-model';
 import { trackEvent, EVENTS } from '@/lib/services/analytics';
-import { shareResult } from '@/lib/services/result-share';
+import {
+    RESULT_LANDING_SHARE_MESSAGE,
+    resultLandingShareText,
+    resultLandingShareUrl,
+    shareResult,
+} from '@/lib/services/result-share';
 import {
     kakaoJavascriptKey,
     readyKakao,
-    shareResultToKakao,
     shareToKakaoNow,
-    type ResultShareContent,
 } from '@/lib/services/kakao-share';
-import { CANONICAL_APP_ORIGIN } from '@/lib/constants/app-url';
 import { isDevUiPresentation } from '@/lib/constants/dev-ui';
 import {
     availablePendingTargetStorage,
@@ -89,12 +91,6 @@ function ProfileImage({
     );
 }
 
-
-interface ShareResponse {
-    success: boolean;
-    shareUrl: string;
-    shareToken: string;
-}
 
 interface V2ProgressStatusResponse {
     snapshot?: { status?: OwnerProgressStatus };
@@ -176,15 +172,7 @@ export default function ResultPage({ params }: PageProps) {
     const [data, setData] = useState<ResultData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
-    const [shareLoading, setShareLoading] = useState(false);
     const [kakaoShareLoading, setKakaoShareLoading] = useState(false);
-    // In-flight token mint, and its result once resolved, so the tap handler can
-    // read the destination without awaiting anything.
-    const sharePrepRef = useRef<Promise<Omit<ResultShareContent, 'title'> | null> | null>(null);
-    const sharePreparedRef = useRef<Omit<ResultShareContent, 'title'> | null>(null);
-    // Mirrors the ref so the menu can hold the Kakao item back until the link
-    // exists. The ref stays the source of truth for the tap itself.
-    const [shareTarget, setShareTarget] = useState<Omit<ResultShareContent, 'title'> | null>(null);
     const [deleting, setDeleting] = useState(false);
     const [pageAction, setPageAction] = useState<ResultPageAction | null>(null);
     const [pageError, setPageError] = useState<ResultPageAction | null>(null);
@@ -389,185 +377,44 @@ export default function ResultPage({ params }: PageProps) {
         }
     };
 
-    const handleShare = async () => {
-        setShareLoading(true);
-
-        try {
-            const response = await fetch('/api/share/enable', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ requestId }),
-            });
-
-            const result: ShareResponse = await response.json();
-
-            if (!response.ok || !result.success) {
-                throw new Error('공유 링크 생성에 실패했습니다.');
-            }
-
-            const shareUrl = result.shareUrl;
-            const shareData = {
-                title: 'AI 위장 여사친 판독기 분석 결과',
-                text: `${data?.summary.targetInstagramId}님의 인스타 분석 결과를 확인해보세요!`,
-                url: shareUrl,
-            };
-
-            const shareChannel = await shareResult({
-                ...(navigator.share
-                    ? { share: (payload) => navigator.share(payload) }
-                    : {}),
-                ...(navigator.clipboard?.writeText
-                    ? { writeText: (text) => navigator.clipboard.writeText(text) }
-                    : {}),
-            }, shareData);
-            if (shareChannel) {
-                trackEvent(EVENTS.RESULT_SHARED, {
-                    request_id: requestId,
-                    share_channel: shareChannel,
-                });
-                if (shareChannel === 'clipboard') {
-                    alert('공유 링크가 클립보드에 복사되었습니다!');
-                }
-                return;
-            }
-            throw new Error('공유하기에 실패했습니다.');
-        } catch (err) {
-            console.error('Share error:', err);
-            alert('공유하기에 실패했습니다.');
-        } finally {
-            setShareLoading(false);
-        }
-    };
-
-    /* Mints the share token and warms the Kakao SDK ahead of the tap.
-     *
-     * Kakao opens a popup, and Safari only permits that inside the task that
-     * handled the tap — awaiting a network round trip first loses the gesture and
-     * the popup is blocked, which is what pushed iOS onto the OS share sheet. So
-     * everything slow happens when the menu opens, one interaction earlier. */
-    /* Minting the link costs four sequential Supabase round trips, so doing it
-       on intent meant the menu opened on "준비 중" and only settled a moment
-       later. It runs once the report is on screen instead: by the time anyone
-       reaches the menu it has long since finished, and the Kakao item is live
-       from the first frame.
-       The trade is that opening a report now enables its share link, so a
-       revoke followed by a revisit re-mints one. Nothing exposes revoke today,
-       and a re-mint issues a *new* token, so an old link stays dead either way. */
     const prepareShare = useCallback(() => {
-        if (devPresentation) return Promise.resolve(null);
-        if (sharePrepRef.current) return sharePrepRef.current;
-        sharePrepRef.current = (async () => {
-            // The SDK download and the token round trip are independent, so they
-            // run together rather than one after the other.
-            const [, link] = await Promise.all([
-                readyKakao(),
-                (async () => {
-                    try {
-                        const response = await fetch('/api/share/enable', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ requestId }),
-                        });
-                        const payload = await response.json();
-                        if (response.ok && payload?.success && typeof payload.shareUrl === 'string') {
-                            return {
-                                url: payload.shareUrl as string,
-                                // Kakao ignores the page's OG tags, so the per-result
-                                // card has to be handed over explicitly.
-                                imageUrl: typeof payload.ogImageUrl === 'string'
-                                    ? payload.ogImageUrl
-                                    : `${CANONICAL_APP_ORIGIN}/og.png`,
-                            };
-                        }
-                    } catch {
-                        // fall through to the failed-preparation path
-                    }
-                    sharePrepRef.current = null; // let a later attempt retry
-                    return null;
-                })(),
-            ]);
-            sharePreparedRef.current = link;
-            setShareTarget(link);
-            return link;
-        })();
-        return sharePrepRef.current;
-    }, [devPresentation, requestId]);
+        if (!devPresentation) void readyKakao();
+    }, [devPresentation]);
 
-    // Only once the report exists: a link to a result that failed to load would
-    // be worse than a moment of latency.
     useEffect(() => {
-        if (!data || data.status !== 'completed') return;
-        void prepareShare();
-    }, [data, prepareShare]);
+        if (data?.status === 'completed') prepareShare();
+    }, [data?.status, prepareShare]);
 
     const handleKakaoShare = async () => {
         if (kakaoShareLoading) return;
 
-        const target = sharePreparedRef.current;
-        let kakaoError = '';
-        // The card repeats the headline the OG image already carries, and states
-        // the scope of the reading underneath. Nothing about what was found —
-        // that is what the recipient opens the link for.
-        const card = {
-            title: `${summary.targetFullName ?? summary.targetInstagramId}님의 위장 여사친 판독 결과`,
-            description: '지금 바로 확인해보세요!',
-        };
-        // Everything was resolved before the tap, so the send stays inside the
-        // tap's own task — which is the only way Kakao's sheet is allowed to open.
-        if (target && shareToKakaoNow(
-            { ...target, ...card },
-            reason => { kakaoError = reason; },
-        )) {
+        if (shareToKakaoNow(RESULT_LANDING_SHARE_MESSAGE, resultLandingShareUrl('kakao'))) {
             trackEvent(EVENTS.RESULT_SHARED, { request_id: requestId, share_channel: 'kakao' });
-            return;
-        }
-
-        /* Past this point the gesture is spent, so Kakao can no longer open. The
-           async path below ends at the OS share sheet, which is the wrong answer
-           for a button that says 카카오톡 — it is only correct when Kakao was
-           never on the table (no key configured), where the button reads 공유. */
-        if (kakaoJavascriptKey() !== null) {
-            const prepared = target ?? await prepareShare();
-            const link = prepared?.url;
-            if (!link) {
-                alert('결과 공유 링크를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.');
-                return;
-            }
-            const copied = await navigator.clipboard?.writeText(link).then(() => true, () => false);
-            const detail = kakaoError ? `\n(${kakaoError})` : '';
-            alert((copied
-                ? '카카오톡 공유를 열지 못해 링크를 복사했습니다.'
-                : '카카오톡 공유를 열지 못했습니다. 잠시 후 다시 시도해 주세요.') + detail);
-            if (copied) {
-                trackEvent(EVENTS.RESULT_SHARED, { request_id: requestId, share_channel: 'clipboard' });
-            }
             return;
         }
 
         setKakaoShareLoading(true);
         try {
-            const resolved = target ?? await prepareShare();
-            if (!resolved) {
-                alert('결과 공유 링크를 만들지 못했습니다. 잠시 후 다시 시도해 주세요.');
-                return;
-            }
-            const channel = await shareResultToKakao(
-                { ...resolved, ...card },
-                {
-                    ...(navigator.share
-                        ? { share: (payload: { title: string; text: string; url: string }) => navigator.share(payload) }
-                        : {}),
-                    ...(navigator.clipboard?.writeText
-                        ? { writeText: (text: string) => navigator.clipboard.writeText(text) }
-                        : {}),
-                },
-            );
+            // If the Kakao popup cannot open, leave the approved text ready to paste.
+            // A button labelled KakaoTalk must not open a different share sheet.
+            const kakaoAvailable = kakaoJavascriptKey() !== null;
+            const channel = await shareResult({
+                ...(!kakaoAvailable && navigator.share
+                    ? { share: (payload) => navigator.share(payload) }
+                    : {}),
+                ...(navigator.clipboard?.writeText
+                    ? { writeText: () => navigator.clipboard.writeText(resultLandingShareText('clipboard')) }
+                    : {}),
+            }, {
+                text: RESULT_LANDING_SHARE_MESSAGE,
+                url: resultLandingShareUrl('web_share'),
+            });
             if (!channel) {
                 alert('공유하기에 실패했습니다.');
                 return;
             }
             trackEvent(EVENTS.RESULT_SHARED, { request_id: requestId, share_channel: channel });
-            if (channel === 'clipboard') alert('링크가 클립보드에 복사되었습니다!');
+            if (channel === 'clipboard') alert('공유 문구와 링크를 복사했어요.');
         } finally {
             setKakaoShareLoading(false);
         }
@@ -684,10 +531,6 @@ export default function ResultPage({ params }: PageProps) {
             />
 
             <main className="mx-auto max-w-[480px] px-5 pt-7">
-                {/* case header */}
-                {/* The share control belongs to the report, not to the app chrome:
-                    in the top bar it read as a site-level menu item rather than
-                    "share this result". */}
                 <div className="flex items-center justify-between gap-3">
                     <Eyebrow className="shrink-0">판독 리포트</Eyebrow>
                     {devPresentation && <span className="text-xs text-fg-dim">{devLive ? 'Dev · 실제 데이터' : 'Dev · 합성 데이터'}</span>}
@@ -702,7 +545,8 @@ export default function ResultPage({ params }: PageProps) {
                         }}
                         kakaoBusy={kakaoShareLoading}
                         kakaoAvailable={kakaoJavascriptKey() !== null}
-                        shareUrl={shareTarget?.url ?? null}
+                        shareUrl={resultLandingShareUrl('clipboard')}
+                        instagramShareText={resultLandingShareText('instagram_dm')}
                     />}
                 </div>
                 {/* result subject header */}
@@ -959,20 +803,6 @@ export default function ResultPage({ params }: PageProps) {
                         avatar={<ProfileImage src={profilePreview.profileImage} variant="person" />}
                     />
                 )}
-
-                {/* share */}
-                {data.pipelineVersion === 'v1' && <div className="mt-9">
-                    <PrimaryButton onClick={handleShare} disabled={shareLoading}>
-                        {shareLoading ? (
-                            <>
-                                <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                                공유 링크 생성 중…
-                            </>
-                        ) : (
-                            '리포트 공유하기'
-                        )}
-                    </PrimaryButton>
-                </div>}
 
                 <p className="mt-5 text-center text-[11px] text-fg-mute">
                     AI 판독 결과는 100% 정확하지 않으며, 참고용으로만 사용해 주세요.

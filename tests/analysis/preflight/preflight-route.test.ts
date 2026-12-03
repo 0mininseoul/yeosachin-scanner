@@ -24,7 +24,6 @@ const mocks = vi.hoisted(() => ({
     trustedAccessMode: vi.fn(),
     betaEnabled: vi.fn(),
     betaAccess: vi.fn(),
-    anonymousBudget: vi.fn(),
     anonymousCreate: vi.fn(),
     anonymousRead: vi.fn(),
     anonymousExclusion: vi.fn(),
@@ -108,7 +107,6 @@ vi.mock('@/lib/services/analysis/anonymous-preflight', async (importOriginal) =>
     const actual = await importOriginal<typeof import('../../../lib/services/analysis/anonymous-preflight')>();
     return {
         ...actual,
-        reserveAnonymousPreflightBudget: mocks.anonymousBudget,
         createAnonymousAnalysisV2Preflight: mocks.anonymousCreate,
         readAnonymousAnalysisV2Preflight: mocks.anonymousRead,
         setAnonymousAnalysisV2PreflightExclusion: mocks.anonymousExclusion,
@@ -142,7 +140,7 @@ import {
     GET as getPreflight,
     PATCH as patchPreflight,
 } from '@/app/api/analysis/preflight/[preflightId]/route';
-import { AnonymousPreflightClaimInvalidError } from '../../../lib/services/analysis/anonymous-preflight';
+import { AnonymousPreflightClaimInvalidError, AnonymousPreflightRateLimitedError } from '../../../lib/services/analysis/anonymous-preflight';
 import {
     InvalidPreflightExclusionError,
     PreflightImmutableError,
@@ -294,11 +292,6 @@ describe('preflight owner routes', () => {
         mocks.store.blockQueueUnavailable.mockResolvedValue(undefined);
         mocks.enqueue.mockResolvedValue('enqueued');
         mocks.process.mockResolvedValue('ready');
-        mocks.anonymousBudget.mockResolvedValue({
-            allowed: true,
-            reason: 'accepted',
-            dailyCount: 1,
-        });
         mocks.anonymousCreate.mockImplementation(async (input: { claimToken: string }) => ({
             preflightId,
             expiresAt,
@@ -607,13 +600,13 @@ describe('preflight owner routes', () => {
             status: 'pending',
             claimToken: expect.stringMatching(/^v1\./),
         });
-        expect(mocks.anonymousBudget).toHaveBeenCalledWith(expect.objectContaining({
-            targetInputHash: expect.any(String),
-        }));
         expect(mocks.anonymousCreate).toHaveBeenCalledWith(expect.objectContaining({
             targetInstagramId: 'target.name',
             idempotencyKey: 'preflight-key-000000000000',
-        }), expect.objectContaining({ client: expect.any(Object) }));
+            ipHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+            deviceHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+            dailyLimit: 300,
+        }), expect.objectContaining({ client: mocks.admin }));
         expect(mocks.enqueue).toHaveBeenCalledWith(preflightId, 1, {
             config: taskConfig,
             reservationToken: '323e4567-e89b-42d3-a456-426614174000', // gitleaks:allow -- UUID fixture
@@ -623,6 +616,24 @@ describe('preflight owner routes', () => {
             generation: 1,
         }), expect.any(Object));
         expect(JSON.stringify(mocks.emit.mock.calls)).not.toContain('target.name');
+    });
+
+    it('keeps anonymous polling attached when project billing blocks dispatch', async () => {
+        mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
+        vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', 'anonymous-preflight-test-secret-with-at-least-32-bytes');
+        vi.stubEnv('ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET', Buffer.alloc(32, 7).toString('base64url'));
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
+
+        const response = await createPreflight(postRequest());
+
+        expect(response.status).toBe(202);
+        await expect(response.json()).resolves.toMatchObject({
+            preflightId,
+            status: 'pending',
+            claimToken: expect.stringMatching(/^v1\./),
+        });
+        expect(mocks.anonymousMark).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'preflight.requested' }));
     });
 
     it('fails closed for the reserved demo target before anonymous admission or dispatch', async () => {
@@ -636,7 +647,6 @@ describe('preflight owner routes', () => {
         });
         expect(response.headers.get('x-analytics-eligible')).toBe('0');
         expect(mocks.suppressOperationalObservation).toHaveBeenCalledWith(response);
-        expect(mocks.anonymousBudget).not.toHaveBeenCalled();
         expect(mocks.anonymousCreate).not.toHaveBeenCalled();
         expect(mocks.enqueue).not.toHaveBeenCalled();
         expect(mocks.emit).not.toHaveBeenCalled();
@@ -1073,6 +1083,21 @@ describe('preflight owner routes', () => {
         );
     });
 
+    it.each(['anonymous_daily_cap', 'anonymous_actor_targets', 'anonymous_repeat_cap'] as const)(
+        'records anonymous 429 source %s and never enqueues work', async source => {
+            mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
+            vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', 'anonymous-preflight-test-secret-with-at-least-32-bytes');
+            vi.stubEnv('ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET', Buffer.alloc(32, 7).toString('base64url'));
+            mocks.anonymousCreate.mockRejectedValueOnce(new AnonymousPreflightRateLimitedError(source));
+            const response = await createPreflight(postRequest());
+            expect(response.status).toBe(429);
+            expect(mocks.enqueue).not.toHaveBeenCalled();
+            expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({
+                event: 'preflight.blocked', fields: expect.objectContaining({ failure_reason: source, error_code: 'RATE_LIMITED' }),
+            }));
+        },
+    );
+
     it('maps the atomic per-user creation budget to a bounded 429', async () => {
         mocks.store.createOrReplay.mockRejectedValue(new PreflightRateLimitedError());
 
@@ -1092,6 +1117,7 @@ describe('preflight owner routes', () => {
                 target_instagram_id: 'target.name',
                 operation: 'preflight',
                 disposition: 'rate_limited',
+                failure_reason: 'signed_in_owner',
                 error_code: 'RATE_LIMITED',
             }),
         });
@@ -1181,6 +1207,30 @@ describe('preflight owner routes', () => {
         expect(response.status).toBe(503);
         expect(mocks.store.createOrReplay).toHaveBeenCalled();
         expect(mocks.store.blockQueueUnavailable).not.toHaveBeenCalled();
+        expect(mocks.store.markDispatched).not.toHaveBeenCalled();
+    });
+
+    it('keeps authenticated polling attached when project billing blocks dispatch', async () => {
+        mocks.trustedAccessMode.mockReturnValue('production');
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
+
+        const response = await createPreflight(postRequest());
+
+        expect(response.status).toBe(202);
+        await expect(response.json()).resolves.toMatchObject({ preflightId, status: 'pending' });
+        expect(mocks.store.blockQueueUnavailable).not.toHaveBeenCalled();
+        expect(mocks.store.markDispatched).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'preflight.requested' }));
+    });
+
+    it('ends the reservation when billing prevents dispatch outside public production intake', async () => {
+        mocks.trustedAccessMode.mockReturnValue('test_entitlement');
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
+
+        const response = await createPreflight(postRequest());
+
+        expect(response.status).toBe(503);
+        expect(mocks.store.blockQueueUnavailable).toHaveBeenCalledWith(preflightId, userId);
         expect(mocks.store.markDispatched).not.toHaveBeenCalled();
     });
 

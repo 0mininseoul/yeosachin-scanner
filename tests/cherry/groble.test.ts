@@ -12,6 +12,7 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {
         upsert: db.upsert,
     }),
 } }));
+import { beginCherryCheckout } from '@/lib/services/cherry/checkout';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
 
 const at = '2026-12-01T00:00:00Z';
@@ -67,5 +68,107 @@ describe('cherry groble events', () => {
     it('fails loudly so Groble retries when the event cannot be stored', async () => {
         db.rpc.mockResolvedValue({ data: null, error: { code: '40001', message: 'x' } });
         await expect(handleCherryGrobleEvent('payment.completed', completed('cherry_product', ref), ['basic'])).rejects.toThrow('CHERRY_DATABASE_ERROR');
+    });
+});
+
+describe('cherry groble subscription events', () => {
+    const subscriptionContent = (id: string) => ({ id, title: '체리', type: 'SERVICE', paymentType: 'SUBSCRIPTION', inputMode: 'PAYMENT_WINDOW' });
+    const pricing = { currency: 'KRW', originalAmount: 39000, finalAmount: 39000 };
+    const paid = (reason: 'INITIAL' | 'RENEWAL', round: number, sellerReference?: string, product = 'cherry_product') => body('subscription_payment.completed', {
+        merchantUid: `mu_${round}`, ...(sellerReference ? { sellerReference } : {}), buyer: { type: 'MEMBER', email: 'me@example.com', phoneNumber: '010-1234-5678' },
+        content: subscriptionContent(product), pricing, payment: { purchasedAt: at },
+        subscription: { billingReason: reason, currentRound: round, nextBillingDate: '2027-06-01', status: 'ACTIVE', activatedAt: at, billingCycleMonths: 6 },
+    });
+
+    it('records each paid round of a Cherry subscription with its billing cycle', async () => {
+        expect(await handleCherryGrobleEvent('subscription_payment.completed', paid('INITIAL', 1, ref), ['basic'])).toBe('activated');
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_payment', {
+            p_event_id: 'evt_subscription_payment.completed', p_order_ref: ref, p_provider_payment_id: 'mu_1', p_product_id: 'cherry_product',
+            p_amount_krw: 39000, p_paid_at: at, p_billing_reason: 'INITIAL', p_round: 1, p_next_billing_on: '2027-06-01', p_cycle_months: 6,
+            p_buyer_phone: '+821012345678',
+        });
+        await handleCherryGrobleEvent('subscription_payment.completed', paid('RENEWAL', 2, ref), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_payment', expect.objectContaining({ p_billing_reason: 'RENEWAL', p_round: 2, p_provider_payment_id: 'mu_2' }));
+        db.rpc.mockClear();
+        expect(await handleCherryGrobleEvent('subscription_payment.completed', paid('RENEWAL', 2, undefined, 'someone_else'), ['basic'])).toBeNull();
+        expect(await handleCherryGrobleEvent('subscription_payment.completed', paid('INITIAL', 1, `ord.${'b'.repeat(32)}`), ['basic'])).toBeNull();
+        expect(db.rpc).not.toHaveBeenCalled();
+    });
+
+    it('fails so Groble retries when a recurring event cannot be read, instead of dropping a paid round', async () => {
+        await expect(handleCherryGrobleEvent('subscription_payment.completed', '{"broken":true}', ['basic'])).rejects.toThrow();
+        await expect(handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', { merchantUid: 'mu_2' }), ['basic'])).rejects.toThrow();
+        expect(db.rpc).not.toHaveBeenCalled();
+    });
+
+    it('reads a next billing date sent with a time, and an end without its own time', async () => {
+        const withTime = JSON.parse(paid('RENEWAL', 2, ref));
+        withTime.data.object.subscription.nextBillingDate = '2027-06-01T00:00:00+09:00';
+        await handleCherryGrobleEvent('subscription_payment.completed', JSON.stringify(withTime), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_payment', expect.objectContaining({ p_next_billing_on: '2027-06-01' }));
+        await handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', {
+            merchantUid: 'mu_2', sellerReference: ref, content: subscriptionContent('cherry_product'), termination: { reason: 'PERIOD_END' },
+        }), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_event', expect.objectContaining({ p_occurred_at: at }));
+    });
+
+    it('records failures, cancel requests and the end by their documented idempotency keys', async () => {
+        await handleCherryGrobleEvent('subscription_payment.failed', body('subscription_payment.failed', {
+            merchantUid: 'att_1', sellerReference: ref, content: subscriptionContent('cherry_product'), pricing,
+            subscription: { billingReason: 'RENEWAL', currentRound: 2, status: 'PAST_DUE' },
+            failure: { attemptNumber: 4, isFinal: true, reason: 'CARD_EXPIRED', failedAt: at, gracePeriodEndsAt: at },
+        }), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_event', {
+            p_event_id: 'gsub-failed:att_1:4', p_event_type: 'subscription_payment.failed', p_order_ref: ref,
+            p_provider_payment_id: 'att_1', p_amount_krw: 39000, p_occurred_at: at, p_final: true,
+        });
+        await handleCherryGrobleEvent('subscription.cancel_requested', body('subscription.cancel_requested', {
+            merchantUid: 'mu_2', sellerReference: ref, content: subscriptionContent('cherry_product'), pricing,
+            subscription: { status: 'CANCELLED', currentRound: 2, nextBillingDate: '2027-06-01' },
+            cancelRequest: { reason: {}, detailReason: '판매자 해지', requestedBy: 'SELLER', requestedAt: at },
+        }), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_event', expect.objectContaining({
+            p_event_id: `gsub-cancel:${ref}:${at}`, p_event_type: 'subscription.cancel_requested', p_final: false,
+        }));
+        await handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', {
+            merchantUid: 'mu_2', sellerReference: ref, content: subscriptionContent('cherry_product'), pricing,
+            subscription: { status: 'CANCELLED', currentRound: 2 }, termination: { reason: 'PERIOD_END', terminatedAt: at },
+        }), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_event', expect.objectContaining({
+            p_event_id: `gsub-terminated:mu_2:${at}`, p_event_type: 'subscription.terminated', p_occurred_at: at,
+        }));
+        db.rpc.mockClear();
+        expect(await handleCherryGrobleEvent('subscription.terminated', body('subscription.terminated', {
+            merchantUid: 'mu_9', content: subscriptionContent('someone_else'), termination: { reason: 'PERIOD_END', terminatedAt: at },
+        }), ['basic'])).toBeNull();
+        expect(db.rpc).not.toHaveBeenCalled();
+    });
+
+    it('records a refunded round of a Cherry product only', async () => {
+        const refunded = (product: string) => body('subscription_payment.refunded', {
+            merchantUid: 'mu_1', content: subscriptionContent(product), pricing,
+            refund: { amount: 9000, currency: 'KRW', partialRefund: true, cancelledBy: 'SELLER', refundedAt: at },
+            subscription: { refundedRound: 1, currentRound: 2, status: 'ACTIVE' },
+        });
+        await handleCherryGrobleEvent('subscription_payment.refunded', refunded('old_cherry_product'), ['basic']);
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_record_subscription_refund', {
+            p_event_id: `gsub-refund:mu_1:${at}`, p_provider_payment_id: 'mu_1', p_amount_krw: 9000, p_partial: true,
+        });
+        db.rpc.mockClear();
+        expect(await handleCherryGrobleEvent('subscription_payment.refunded', refunded('someone_else'), ['basic'])).toBeNull();
+        expect(db.rpc).not.toHaveBeenCalled();
+    });
+});
+
+describe('cherry checkout from the start page that predates the plan card', () => {
+    it('opens the one-month plan the page showed when no plan is named', async () => {
+        db.rpc.mockReset()
+            .mockResolvedValueOnce({ data: [
+                { code: 'earlybird_monthly', price_krw: 7900, billing_months: 1, audience: 'everyone' },
+                { code: 'earlybird_6m', price_krw: 39000, billing_months: 6, audience: 'everyone' },
+            ], error: null })
+            .mockResolvedValueOnce({ data: { outcome: 'sales_closed' }, error: null });
+        expect(await beginCherryCheckout('user', { targetCheckId: 'check', expectedAmountKrw: 7900 })).toEqual({ outcome: 'sales_closed' });
+        expect(db.rpc).toHaveBeenLastCalledWith('cherry_begin_plan_checkout', expect.objectContaining({ p_offer_code: 'earlybird_monthly', p_expected_amount: 7900 }));
     });
 });

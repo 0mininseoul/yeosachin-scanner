@@ -3,6 +3,7 @@ import {
     containsExposedInteractionMetric,
     parseSafePublicRiskNarrative,
     interactionCardSentences,
+    isSafeInteractionCardSubject,
 } from './narrative-privacy';
 
 const MAX_OVERVIEW_LENGTH = 110;
@@ -179,8 +180,11 @@ export function v211CopySubjectNames(input: V211CopySubjects | undefined, intera
     candidate: string;
 } {
     if (!input) throw new Error('CONCIERGE_COPY_SUBJECT_REQUIRED');
-    const displayName = (fullName: string | null | undefined, username: string) =>
-        v211CopySubjectName(interactionCard && (fullName?.length ?? 0) > 32 ? null : fullName, username);
+    const displayName = (fullName: string | null | undefined, username: string) => {
+        const subject = v211CopySubjectName(interactionCard && (fullName?.length ?? 0) > 32 ? null : fullName, username);
+        // The same subject must work in the prompt, repair, publish gate, and card parser.
+        return interactionCard && !isSafeInteractionCardSubject(subject) ? normalizedUsername(username) : subject;
+    };
     const target = displayName(input.targetFullName, input.targetUsername);
     const candidate = displayName(input.candidateFullName, input.candidateUsername);
     if (interactionCard && target === candidate) {
@@ -204,7 +208,10 @@ export function hasV211NarrativeSubjects(
 ): boolean {
     if (interactionCardSentences([first, second])) {
         const text = first + second;
-        return !genericRoleLabel(text) && text.includes(subjects.candidate) && text.includes(subjects.target);
+        const prose = text.replaceAll(subjects.candidate, '').replaceAll(subjects.target, '');
+        const hasInteraction = /(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(prose);
+        return !genericRoleLabel(text) && text.includes(subjects.candidate)
+            && (!hasInteraction || text.includes(subjects.target));
     }
     return !genericRoleLabel(first + second)
         && first.includes(subjects.candidate)

@@ -1,0 +1,126 @@
+/** @vitest-environment jsdom */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/components/auth-buttons', () => ({ AuthButtons: () => null }));
+vi.mock('@/components/cherry/toss-billing', () => ({ openTossBilling: vi.fn() }));
+
+import { CherryPlanCard } from '@/components/cherry/plan-card';
+import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
+
+const option = (code: CherryPlanOption['code'], priceKrw: number): CherryPlanOption => {
+    const term = code.endsWith('6m') ? '6m' : '1m';
+    return { code, term, priceKrw, ...planPricing(priceKrw, term === '6m' ? 6 : 1) };
+};
+const EARLYBIRD: CherryPlanOffers = {
+    audience: 'earlybird', options: { '1m': option('earlybird_monthly', 7900), '6m': option('earlybird_6m', 39000) },
+};
+const RESERVATION: CherryPlanOffers = {
+    audience: 'reservation', options: { '1m': option('reservation', 4900), '6m': option('reservation_6m', 27000) },
+};
+const TARGET = { id: '33333333-3333-4333-8333-333333333333', username: 'maru.onair_', imagePath: null };
+
+let container: HTMLDivElement;
+let root: Root;
+const fetchMock = vi.fn();
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', fetchMock);
+    fetchMock.mockReset();
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+});
+afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+});
+
+function render(offers: CherryPlanOffers, onOffersChanged = vi.fn(), initialTerm: '1m' | '6m' = '6m') {
+    act(() => root.render(<CherryPlanCard offers={offers} initialTerm={initialTerm} target={TARGET} email={null} onOffersChanged={onOffersChanged} />));
+    return onOffersChanged;
+}
+const text = () => container.textContent ?? '';
+const button = (label: string) => {
+    const buttons = [...container.querySelectorAll('button')];
+    return (buttons.find(item => item.textContent?.trim() === label) ?? buttons.find(item => item.textContent?.includes(label)))!;
+};
+const priceBlock = () => container.querySelector('.chp-price-block')?.textContent ?? '';
+
+describe('cherry plan card', () => {
+    it('shows the six-month early-bird plan per month, with the charge only in the payment terms', () => {
+        render(EARLYBIRD);
+        expect(text()).toContain('새 맞팔 알림을 시작할게요');
+        expect(priceBlock()).toContain('월 10,000원');
+        expect(priceBlock()).toContain('35% 할인');
+        expect(priceBlock()).toContain('6,500');
+        expect(priceBlock()).toContain('하루 약 214원');
+        expect(priceBlock()).not.toContain('39,000');
+        expect(text()).toContain('6개월마다 39,000원 자동 결제 · 언제든 해지');
+        expect(text()).toContain('추천');
+        expect(text()).not.toContain('매일 아침');
+        expect(button('체리 시작하기').disabled).toBe(true);
+    });
+
+    it('switches to the one-month plan without a daily figure', () => {
+        render(EARLYBIRD);
+        act(() => button('1개월').click());
+        expect(priceBlock()).toContain('7,900');
+        expect(priceBlock()).toContain('21% 할인');
+        expect(priceBlock()).not.toContain('하루 약');
+        expect(text()).toContain('매월 7,900원 자동 결제 · 언제든 해지');
+        expect(button('체리 시작하기')).toBeTruthy();
+    });
+
+    it('shows the reservation plans with their start deadline and no number link', () => {
+        render(RESERVATION);
+        expect(text()).toContain('사전예약 전용 혜택가로');
+        expect(text()).toContain('지금 시작할 수 있어요');
+        expect(priceBlock()).toContain('55% 할인');
+        expect(priceBlock()).toContain('하루 약 148원');
+        expect(text()).toContain('6개월마다 27,000원 자동 결제 · 언제든 해지 · 혜택가는 2027년 11월 30일까지 시작 가능');
+        expect(text()).toContain('앞으로 추가될 기능을 누구보다 먼저 이용');
+        expect(text()).not.toContain('예약한 번호로 혜택가 받기');
+        act(() => button('1개월').click());
+        expect(priceBlock()).toContain('51% 할인');
+        expect(text()).toContain('1개월 구독 · 사전예약 회원가');
+    });
+
+    it('sends the picked plan, the price shown, and all three consents', async () => {
+        fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'sales_closed' }) });
+        render(EARLYBIRD);
+        act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+        expect(button('체리 시작하기').disabled).toBe(false);
+        await act(async () => button('체리 시작하기').click());
+        const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+        expect(url).toBe('/api/cherry/checkout');
+        expect(JSON.parse(String(init.body))).toEqual({
+            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v1',
+            consents: { terms: true, privacy: true, restriction: true },
+        });
+        expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요.');
+    });
+
+    it('links a reservation by number and reloads the offers when it is claimed', async () => {
+        const changed = render(EARLYBIRD);
+        act(() => button('예약한 번호로 혜택가 받기').click());
+        const input = container.querySelector('input[type="tel"]') as HTMLInputElement;
+        const type = (value: string) => act(() => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        type('010-5555-6666');
+        fetchMock.mockResolvedValueOnce({ status: 200, json: async () => ({ outcome: 'in_use' }) });
+        await act(async () => button('혜택가 받기').click());
+        expect(text()).toContain('이미 사용된 번호예요');
+        expect(JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({ phone: '010-5555-6666' });
+        fetchMock.mockResolvedValueOnce({ status: 200, json: async () => ({ outcome: 'not_found' }) });
+        await act(async () => button('혜택가 받기').click());
+        expect(text()).toContain('예약한 번호를 찾지 못했어요. 번호를 다시 확인해 주세요.');
+        fetchMock.mockResolvedValueOnce({ status: 200, json: async () => ({ outcome: 'claimed' }) });
+        await act(async () => button('혜택가 받기').click());
+        expect(changed).toHaveBeenCalledTimes(1);
+    });
+});

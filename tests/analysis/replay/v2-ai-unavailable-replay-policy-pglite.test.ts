@@ -16,6 +16,10 @@ const rateLimitFallbackMigration = readFileSync(
     ),
     'utf8'
 );
+const forbiddenFallbackMigration = readFileSync(
+    new URL('../../../supabase/migrations/20261203020500_allow_confirmed_paid_ai_request_rejection_fallback.sql', import.meta.url),
+    'utf8'
+);
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const FINALIZE_REQUEST_ID = '22222222-2222-4222-8222-222222222222';
@@ -137,6 +141,8 @@ RETURNS JSONB LANGUAGE sql AS $$ SELECT '{}'::JSONB; $$;
         max_output_tokens INTEGER NOT NULL DEFAULT 512,
         retry_count SMALLINT NOT NULL DEFAULT 0,
         terminalized_at TIMESTAMP WITH TIME ZONE,
+        usage_metadata_status TEXT,
+        finish_reason TEXT,
         PRIMARY KEY (request_id, operation_key, attempt),
         CONSTRAINT analysis_v2_ai_attempt_status_check CHECK (
             status IN ('reserved', 'success', 'rate_limited', 'ambiguous', 'rejected')
@@ -353,6 +359,7 @@ describe('analysis V2 unavailable, replay, and policy PGlite migration', () => {
         await db.exec(bootstrap);
         await db.exec(migration);
         await db.exec(rateLimitFallbackMigration);
+        await db.exec(forbiddenFallbackMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -433,6 +440,20 @@ describe('analysis V2 unavailable, replay, and policy PGlite migration', () => {
         await expect(checkpointPrivateFallback()).resolves.toBeDefined();
         await expect(checkpointNarrativeFallback()).resolves.toBeDefined();
         await expect(partnerFallbackMatches()).resolves.toBe(true);
+    });
+
+    it('requires the provider HTTP 403 receipt and permits it only in the private-name and partner gates', async () => {
+        await db.exec('DELETE FROM public.analysis_v2_ai_attempts');
+        await seedAllResponseRejectedHistories();
+        await db.exec("UPDATE public.analysis_v2_ai_attempts SET status='rejected', usage_metadata_status='missing'");
+
+        await expect(checkpointPrivateFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+        await expect(partnerFallbackMatches()).resolves.toBe(false);
+
+        await db.exec("UPDATE public.analysis_v2_ai_attempts SET finish_reason='REQUEST_HTTP_403'");
+        await expect(checkpointPrivateFallback()).resolves.toBeDefined();
+        await expect(partnerFallbackMatches()).resolves.toBe(true);
+        await expect(checkpointNarrativeFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
     });
 
     it('accepts four contiguous terminal rate limits in every deterministic fallback gate', async () => {

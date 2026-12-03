@@ -145,7 +145,7 @@ export function SuspectRow({
         </div>
       </div>
 
-      {account.recentMutualRank && <RecentMutualBadge rank={account.recentMutualRank} />}
+      {account.recentMutualRank && <RecentMutualBadge>가장 최근 맞팔한 여자 TOP5</RecentMutualBadge>}
 
       {account.oneLineOverview && !account.riskAnalysis.includes(account.oneLineOverview) && (
         <p className="text-[12.5px] leading-[1.7] text-fg-dim">

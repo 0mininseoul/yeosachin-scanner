@@ -163,10 +163,10 @@ export function GradeRail({ grade, className = "" }: { grade: Grade; className?:
  * to tell classification from annotation. So this borrows the diamond from
  * RiskTag instead — same mark vocabulary, different axis. */
 export function RecentMutualBadge({
-  rank,
+  children,
   className = "",
 }: {
-  rank: 1 | 2 | 3 | 4 | 5;
+  children: ReactNode;
   className?: string;
 }) {
   return (
@@ -174,7 +174,7 @@ export function RecentMutualBadge({
       className={`inline-flex items-center gap-2 text-[11.5px] font-semibold leading-snug text-amber ${className}`}
     >
       <span className="h-[5px] w-[5px] shrink-0 rotate-45 bg-amber" aria-hidden="true" />
-      가장 최근 맞팔한 여자 {rank}번째
+      {children}
     </span>
   );
 }

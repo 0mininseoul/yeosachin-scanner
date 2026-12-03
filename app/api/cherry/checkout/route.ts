@@ -14,7 +14,8 @@ export async function POST(request: Request) {
     try {
         // The landing visit (ad arm or channel) travels in a first-party cookie shared with the subdomain.
         const attribution = decodeCherryAttribution((await cookies()).get(CHERRY_ATTRIBUTION_COOKIE)?.value) ?? {};
-        return cherryJson(await beginCherryCheckout(member.userId, parsed.data.targetCheckId, parsed.data.expectedAmountKrw, attribution));
+        const { targetCheckId, offerCode, expectedAmountKrw } = parsed.data;
+        return cherryJson(await beginCherryCheckout(member.userId, { targetCheckId, offerCode, expectedAmountKrw }, attribution));
     } catch {
         return cherryJson({ code: 'UNAVAILABLE' }, 503);
     }

@@ -48,11 +48,11 @@ async function run<T>(
                 : {}),
             budgetRunId: input.audit.requestId,
             budgetOperationKey: input.audit.operationKey,
+            ...(input.maxOutputTokens === undefined ? {} : { maxOutputTokens: input.maxOutputTokens }),
             ...(input.model ? {
                 model: input.model,
                 thinkingLevel: input.thinkingLevel,
                 mediaResolution: input.mediaResolution,
-                maxOutputTokens: input.maxOutputTokens,
                 maxAttempts: input.maxAttempts,
                 retryResponseRejections: input.retryResponseRejections,
             } : {}),

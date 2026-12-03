@@ -440,6 +440,20 @@ describe('preflight worker route', () => {
         await expect(response.json()).resolves.toEqual({ status: 'complete' });
     });
 
+    it.each([
+        { generation: 1, retries: '1' },
+        { generation: 2, retries: '0' },
+    ])('defers early B-lite image work on redelivery or successor generation ($generation/$retries)', async ({ generation, retries }) => {
+        const response = await POST(request({
+            preflightId, kind: 'precheckout_blite', dispatchGeneration: generation, dispatchToken,
+        }, 'Bearer signed', { 'X-CloudTasks-TaskRetryCount': retries }));
+
+        expect(response.status).toBe(200);
+        expect(mocks.runBlite).toHaveBeenCalledExactlyOnceWith(preflightId, {
+            dispatchGeneration: generation, dispatchToken, deferImagePreparationUntilAdmission: true,
+        });
+    });
+
     it('returns retryable 503 after a B-lite capacity defer so Cloud Tasks redelivers the task', async () => {
         mocks.runBlite.mockResolvedValue('capacity_pending');
 

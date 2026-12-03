@@ -1,3 +1,4 @@
+import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
 import devRegistry from '@/config/dev-ui-deployment.json';
@@ -20,15 +21,65 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
 }));
 
 import {
-    APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_PROFILE_ACTOR_ID,
+    APIFY_PROFILE_NO_ITEMS_ERROR,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
     apifyProvider,
+    coregentFollowingMaximumCharge,
     getApifyProfile,
     makeApifyProvider,
+    parseApifyCoregentFollowingDataset,
+    parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
+    expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
+    expect(coregentFollowingMaximumCharge(1_200)).toBe(1.60);
+});
+
+it('attributes Coregent rows to one following list and one stable account ID per username', () => {
+    const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWING' };
+    const row = {
+        ...scope, rowType: 'relationship',
+        user: { id: '12', username: 'candidate', isPrivate: true, isVerified: false },
+    };
+    const summary = {
+        ...scope, rowType: 'summary', coverage: { rowsReturned: 1, filteredOut: 0 },
+    };
+    expect(parseApifyCoregentFollowingDataset([row, summary], 'target', 'following', 1)).toEqual([
+        expect.objectContaining({ username: 'candidate', providerUserId: '12', isPrivate: true }),
+    ]);
+    expect(() => parseApifyCoregentFollowingDataset([row, summary], 'target', 'followers', 1))
+        .toThrow('invalid Coregent following summary');
+    expect(() => parseApifyCoregentFollowingDataset([
+        { ...row, sourceProfile: { username: 'target', id: '2' } }, summary,
+    ], 'target', 'following', 1)).toThrow('invalid Coregent following row');
+    expect(() => parseApifyCoregentFollowingDataset([
+        row, { ...row, user: { ...row.user, id: '13' } },
+        { ...summary, coverage: { rowsReturned: 2, filteredOut: 0 } },
+    ], 'target', 'following', 2)).toThrow('identities conflict');
+});
+
+it('binds partial supplemental rows to their target count and verified summary', () => {
+    const account = {
+        sourceUsername: 'target', listType: 'followers', id: '12',
+        username: 'candidate', isPrivate: false, isVerified: false, fullName: null,
+    };
+    const summary = {
+        rowType: 'summary', sourceUsername: 'target', listType: 'followers',
+        counter: 100, asked: 100, delivered: 1, filteredOut: 0, isPrivate: false,
+    };
+    expect(parseApifyFollowerSupplementDataset([account, summary], 'target', 'followers', 100))
+        .toEqual([expect.objectContaining({ username: 'candidate', providerUserId: '12' })]);
+    expect(() => parseApifyFollowerSupplementDataset(
+        [account, { ...summary, counter: 99 }], 'target', 'followers', 100
+    )).toThrow('SCRAPING_INCOMPLETE_ERROR');
+    expect(() => parseApifyFollowerSupplementDataset([account], 'target', 'followers', 100))
+        .toThrow('SCRAPING_INCOMPLETE_ERROR');
+});
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {
     selectAnalysisV2ApifyCredentialSlot,
@@ -1444,7 +1495,7 @@ describe('apifyProvider', () => {
         expect(waitForFinish).toHaveBeenCalledWith({ waitSecs: 240 });
     });
 
-    it('starts the official Actor with following-only input and maps its attributed rows', async () => {
+    it('starts the official Actor with side-specific input and maps its attributed rows', async () => {
         const row = {
             sourceUsername: 'target',
             type: 'following',
@@ -1457,7 +1508,7 @@ describe('apifyProvider', () => {
         const { client, call } = mockClient([row]);
         const provider = makeApifyProvider({ client, env: {} });
         const checkpoint = {
-            actorId: APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
+            actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
             maxChargeUsd: 0.002,
             recordUsage: vi.fn(),
         };
@@ -1468,14 +1519,25 @@ describe('apifyProvider', () => {
             isPrivate: true,
             isVerified: false,
         }]);
-        expect(client.actor).toHaveBeenCalledWith(APIFY_OFFICIAL_FOLLOWING_ACTOR_ID);
+        expect(client.actor).toHaveBeenCalledWith(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID);
         expect(call).toHaveBeenCalledWith(
             { usernames: ['target'], resultsLimit: 1, dataToScrape: 'following' },
             expect.objectContaining({ build: '0.0.227', maxItems: 1, maxTotalChargeUsd: 0.002 })
         );
-        await expect(provider.getFollowers!('target', 1, checkpoint))
-            .rejects.toThrow('SCRAPING_CONFIG_ERROR');
         expect(call).toHaveBeenCalledOnce();
+
+        const follower = mockClient([{ ...row, type: 'FOLLOWER' }]);
+        const followerProvider = makeApifyProvider({ client: follower.client, env: {} });
+        await expect(followerProvider.getFollowers!('target', 1, checkpoint)).resolves.toEqual([{
+            username: 'alice',
+            profilePicUrl: row.profilePicUrl,
+            isPrivate: true,
+            isVerified: false,
+        }]);
+        expect(follower.call).toHaveBeenCalledExactlyOnceWith(
+            { usernames: ['target'], resultsLimit: 1, dataToScrape: 'followers' },
+            expect.objectContaining({ build: '0.0.227', maxItems: 1, maxTotalChargeUsd: 0.002 }),
+        );
 
         const missingPhoto = makeApifyProvider({
             client: mockClient([{ ...row, profilePicUrl: '  ' }]).client,
@@ -2715,6 +2777,154 @@ describe('apifyProvider', () => {
         expect(waitForFinish).toHaveBeenCalledWith({ waitSecs: 75 });
     });
 
+    it('uses an attributed ID and real counts for ordinary eligibility when the post total is absent', async () => {
+        const item = {
+            ...profileItem('target'), id: '123456789', postsCount: undefined,
+            inputUrl: 'https://www.instagram.com/target/',
+        };
+        const { client, call } = mockClient([item]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+        } as const;
+
+        const summary = await provider.getOrdinaryPreflightProfile('target', context);
+        expect(summary).toMatchObject({
+            username: 'target', followersCount: item.followersCount,
+            followingCount: item.followsCount, isPrivate: item.private,
+        });
+        expect(summary).not.toHaveProperty('postsCount');
+        expect(summary).not.toHaveProperty('latestPosts');
+        await expect(provider.getOrdinaryPreflightProfile('target', { ...context, preflightPreview: true }))
+            .resolves.toEqual(summary);
+        await expect(provider.getProfile!('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+        await expect(provider.getProfileSummary!('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+        expect(call).not.toHaveBeenCalled();
+
+        for (const invalid of [
+            { id: undefined }, { id: 'invalid' }, { username: 'different' },
+            { inputUrl: 'https://www.instagram.com/different/' },
+            { private: undefined }, { followsCount: -1 }, { postsCount: null }, { error: 'no_items' },
+        ]) {
+            const other = mockClient([{ ...item, ...invalid }]);
+            await expect(makeApifyProvider({ client: other.client, env: {} })
+                .getOrdinaryPreflightProfile('target', context)).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+            expect(other.call).not.toHaveBeenCalled();
+        }
+    });
+
+    it('retains validated recent posts when one ordinary preview post is malformed', async () => {
+        const valid = {
+            id: '123456789', shortCode: 'valid', type: 'Image',
+            displayUrl: 'https://example.test/cover.jpg', timestamp: '2026-12-01T12:00:00Z',
+        };
+        const { client, call } = mockClient([{
+            ...profileItem('target'), postsCount: 2,
+            latestPosts: [{ ...valid, shortCode: 'bad', type: 'Sidecar' }, valid],
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true,
+        } as const;
+
+        await expect(provider.getOrdinaryPreflightProfile('target', context)).resolves.toMatchObject({
+            postsCount: 2, latestPosts: [{ shortCode: 'valid' }],
+        });
+        await expect(provider.getProfile!('target', { ...context, preflightPreview: undefined }))
+            .rejects.toThrow('childPosts');
+        expect(call).not.toHaveBeenCalled();
+    });
+
+    it('starts the ordinary preview dataset read while the terminal receipt is being committed', async () => {
+        const { client, listItems } = mockClient([profileItem('target')]);
+        let commit!: () => void;
+        const receipt = new Promise<void>(resolve => { commit = resolve; });
+        const terminal = vi.fn(() => receipt);
+        const provider = makeApifyProvider({ client, env: {} });
+        const read = provider.getOrdinaryPreflightProfile('target', {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true, onCostRunFinished: terminal,
+        });
+        let delivered = false;
+        void read.then(() => { delivered = true; });
+        try {
+            await vi.waitFor(() => expect(terminal).toHaveBeenCalledOnce());
+            expect(listItems).toHaveBeenCalledOnce();
+            expect(delivered).toBe(false);
+        } finally {
+            commit();
+            await read;
+        }
+        expect(listItems).toHaveBeenCalledOnce();
+    });
+
+    it('uses a verified summary when an ordinary preview carousel has no children', async () => {
+        const row = {
+            ...profileItem('target'),
+            postsCount: 1,
+            latestPosts: [{
+                id: '123456789',
+                shortCode: 'example',
+                type: 'Sidecar',
+                displayUrl: 'https://example.test/cover.jpg',
+                timestamp: '2026-12-01T12:00:00Z',
+            }],
+        };
+        const { client, call } = mockClient([row]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true,
+        } as const;
+
+        const summary = await provider.getOrdinaryPreflightProfile('target', context);
+        expect(summary).toMatchObject({
+            username: 'target', followersCount: row.followersCount,
+            followingCount: row.followsCount, isPrivate: row.private,
+        });
+        expect(summary).not.toHaveProperty('latestPosts');
+        expect(summary).not.toHaveProperty('postsCount');
+        await expect(provider.getProfile!('target', context)).rejects.toThrow('childPosts');
+        await expect(provider.getOrdinaryPreflightProfile('another-target', context))
+            .rejects.toThrow('username이 요청과 다릅니다');
+        expect(call).not.toHaveBeenCalled();
+    });
+
+    it.each(['getProfile', 'getProfileSummary'] as const)(
+        'treats an attributed no_items receipt in %s as incomplete without starting another run',
+        async method => {
+            const row = {
+                inputUrl: 'https://www.instagram.com/target/',
+                url: 'https://www.instagram.com/Target',
+                error: 'no_items',
+                errorDescription: 'No items returned',
+                requestErrorMessages: [],
+            };
+            const { client, call } = mockClient([row]);
+            const context = {
+                resumeRunId: 'StoredRun12345678',
+                logicalProvider: 'apify',
+                actorId: APIFY_PROFILE_ACTOR_ID,
+                credentialSlot: 'quinary',
+                maxChargeUsd: 0.003,
+                recordUsage: vi.fn(),
+            } as const;
+            await expect(makeApifyProvider({ client, env: {} })[method]!('target', context))
+                .rejects.toEqual(new Error(APIFY_PROFILE_NO_ITEMS_ERROR));
+            expect(call).not.toHaveBeenCalled();
+
+            const other = mockClient([{ ...row, url: 'https://www.instagram.com/other/' }]);
+            await expect(makeApifyProvider({ client: other.client, env: {} })[method]!('target', context))
+                .rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+            expect(other.call).not.toHaveBeenCalled();
+        },
+    );
+
     it('accepts only explicit matching not-found evidence on a summary row', async () => {
         const missing = mockClient([{ username: 'target', statusCode: 404 }]);
         await expect(makeApifyProvider({ client: missing.client, env: {} })
@@ -2962,6 +3172,19 @@ describe('apifyProvider', () => {
         expect(client.run).toHaveBeenCalledWith('StoredRun12345678');
     });
 
+    it('checks a fresh preflight reservation after admission and before issuing the Actor POST', async () => {
+        const { client, call } = mockClient([profileItem('target')]);
+        const order: string[] = [];
+        const error = new AnalysisProviderAdmissionCapacityPendingError();
+        await expect(makeApifyProvider({ client, env: {} }).getProfile!('target', {
+            recordUsage: vi.fn(),
+            onBeforeRunStart: async () => { order.push('admitted'); },
+            checkFreshStartWindow: async () => { order.push('deferred'); throw error; },
+        })).rejects.toBe(error);
+        expect(order).toEqual(['admitted', 'deferred']);
+        expect(call).not.toHaveBeenCalled();
+    });
+
     it('rejects a public profile whose recent-post snapshot is shorter than min(postsCount, 8)', async () => {
         const { client } = mockClient([{
             ...profileItem('target'),
@@ -2977,6 +3200,10 @@ describe('apifyProvider', () => {
 
         await expect(makeApifyProvider({ client, env: {} }).getProfile!('target'))
             .rejects.toThrow('SCRAPING_INCOMPLETE_ERROR');
+        await expect(makeApifyProvider({ client, env: {} }).getProfile!('target', {
+            preflightPreview: true, recordUsage: vi.fn(),
+        })).resolves.toMatchObject({ username: 'target', postsCount: 9, latestPosts: expect.any(Array) });
+
     });
 
     it('proves documented Apify carousel completeness and exposes safety contact frames', async () => {

@@ -61,6 +61,7 @@ import {
 } from './v2-media-artifact-store';
 import type { AnalysisV2ProgressCandidateMediaPreview } from './progress-candidate-media';
 import type { ProgressCallPhase } from '@/lib/contracts/analysis-v2';
+import { AnalysisV2AiDurableNarrativeRejectionError } from './v2-ai-result-store';
 import { analysisV2ResultStore } from './v2-result-store';
 import { assertSupportedAiStagePolicyVersion, type AiStagePolicyVersion } from '@/lib/services/ai/stage-policy';
 import {
@@ -171,10 +172,13 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     aiStagePolicyVersion: string | null;
     /** Parsed once from this request's immutable policy snapshot. */
     schedulerCapability?: AiSchedulerCapability;
+    followupOutputHeadroom?: boolean;
+    paidVertexIncidentRecovery?: true;
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
         schedulerCapability: AiSchedulerCapability;
+        followupOutputHeadroom?: boolean;
     }>;
     riskPolicyVersion: 'risk-policy-v2.3' | 'risk-policy-v2.4' | 'risk-policy-v2.5' | null;
     handlerDeadlineAtMs?: number;
@@ -654,7 +658,9 @@ export async function executeAnalysisV2DagJob(
     }
 
     const loadAiPolicy = async () => {
-        const loaded = await aiPolicyStore.loadAiStagePolicyVersion(claim.requestId);
+        const runtimePolicy = await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId);
+        const loaded = runtimePolicy?.snapshot.aiStage
+            ?? await aiPolicyStore.loadAiStagePolicyVersion(claim.requestId);
         let aiStagePolicyVersion: AiStagePolicyVersion;
         try {
             aiStagePolicyVersion = assertSupportedAiStagePolicyVersion(loaded);
@@ -665,8 +671,9 @@ export async function executeAnalysisV2DagJob(
         // runtime. A production store supplies the full immutable snapshot; parsing it here
         // makes scheduler admission independent of an environment value that can change mid-job.
         let schedulerCapability: AiSchedulerCapability = 'legacy';
-        if (aiPolicyStore.loadPolicyVersionsSnapshot) {
-            const snapshot = await aiPolicyStore.loadPolicyVersionsSnapshot(claim.requestId);
+        if (runtimePolicy || aiPolicyStore.loadPolicyVersionsSnapshot) {
+            const snapshot = runtimePolicy?.snapshot
+                ?? await aiPolicyStore.loadPolicyVersionsSnapshot?.(claim.requestId);
             if (!snapshot || snapshot.aiStage !== aiStagePolicyVersion) {
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
@@ -676,7 +683,12 @@ export async function executeAnalysisV2DagJob(
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
         }
-        return { aiStagePolicyVersion, schedulerCapability };
+        return {
+            aiStagePolicyVersion,
+            schedulerCapability,
+            followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
+            paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
+        };
     };
     dependencies.onPhase?.('policy_load');
     const aiPolicy = AI_PROVIDER_STAGES.has(current.stage) ? await loadAiPolicy() : null;
@@ -741,6 +753,8 @@ export async function executeAnalysisV2DagJob(
         state,
         aiStagePolicyVersion: aiPolicy?.aiStagePolicyVersion ?? null,
         schedulerCapability: aiPolicy?.schedulerCapability ?? 'legacy',
+        followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
+        paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,
@@ -1012,6 +1026,12 @@ async function deferClaimForProviderCleanupRetry(
 /** Maps executor failures to one sanitized code and an explicit retry/fence disposition. */
 export function classifyAnalysisV2JobFailure(error: unknown): AnalysisV2JobExecutionError {
     if (error instanceof AnalysisV2JobExecutionError) return error;
+    if (error instanceof AnalysisV2AiDurableNarrativeRejectionError) {
+        // The operation already checked for a reusable result. Retrying a
+        // durable rejection cannot generate again or produce a checkpoint.
+        // Keep the terminal receipt eligible for the existing operator recovery.
+        return new AnalysisV2JobExecutionError('JOB_ATTEMPTS_EXHAUSTED', 'permanent');
+    }
     if (error instanceof AnalysisV2DagStateConflictError) {
         return new AnalysisV2JobExecutionError('ANALYSIS_V2_DAG_STATE_CONFLICT', 'permanent');
     }
@@ -1214,9 +1234,12 @@ export async function processAnalysisV2TaskDelivery(
             { analysisLifecycleEventEmitter: dependencies.analysisLifecycleEventEmitter },
         )
     );
+    const maxAttempts = delivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
+        ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
+        : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
     let claim: ClaimedAnalysisV2Job | null;
     try {
-        claim = await store.claim(delivery, dependencies.jobLeaseSeconds);
+        claim = await store.claim(delivery, dependencies.jobLeaseSeconds, maxAttempts);
     } catch (error) {
         // A crash after requestCleanup commits can leave the failed owner's
         // lease live. The intent-owned takeover is the only path allowed to
@@ -1318,11 +1341,15 @@ export async function processAnalysisV2TaskDelivery(
         });
     } catch (error) {
         // Some durable stages run directly without the per-operation scheduler.
-        const continuation = error instanceof VertexAiBudgetCapacityPendingError
-            || error instanceof DevLiveVertexBudgetReservationPendingError
-            || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')
-            ? new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5)
-            : error;
+        let continuation = error;
+        if (error instanceof VertexAiBudgetCapacityPendingError) {
+            continuation = new AnalysisV2SchedulerContinuationError(
+                'ANALYSIS_V2_AI_CAPACITY_PENDING', error.retryDelaySeconds,
+            );
+        } else if (error instanceof DevLiveVertexBudgetReservationPendingError
+            || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')) {
+            continuation = new AnalysisV2SchedulerContinuationError('ANALYSIS_V2_AI_CAPACITY_PENDING', 5);
+        }
         if (continuation instanceof AnalysisV2SchedulerContinuationError) {
             const reservation = await store.continueScheduler(
                 claim,
@@ -1369,9 +1396,6 @@ export async function processAnalysisV2TaskDelivery(
                 errorCode: failure.code,
             });
         }
-        const maxAttempts = claim.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
-            ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
-            : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
         const exhausted = failure.retryable
             && claim.attemptCount >= maxAttempts;
         if (exhausted) {

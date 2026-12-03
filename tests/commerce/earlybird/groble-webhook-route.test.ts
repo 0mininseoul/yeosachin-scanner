@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     advanceAdmittedFulfillment: vi.fn(),
     bindCredentialSlot: vi.fn(),
     deliverPayment: vi.fn(),
+    deliverPaymentAnalytics: vi.fn(),
     rpc: vi.fn(),
     orderDisclosure: vi.fn(),
     emit: vi.fn(),
@@ -41,6 +42,9 @@ vi.mock('@/lib/supabase/admin', () => ({
             }),
         }),
     },
+}));
+vi.mock('@/lib/services/earlybird/payment-analytics', () => ({
+    deliverEarlybirdPaymentAnalytics: mocks.deliverPaymentAnalytics,
 }));
 vi.mock('@/lib/services/earlybird/payment-discord', () => ({
     deliverEarlybirdPaymentDiscordNotifications: mocks.deliverPayment,
@@ -174,6 +178,7 @@ describe('signed Groble webhook route', () => {
             nextAction: 'monitor_analysis',
         });
         mocks.deliverPayment.mockResolvedValue(0);
+        mocks.deliverPaymentAnalytics.mockResolvedValue(1);
         process.env.GROBLE_BASIC_PRODUCT_ID = 'basic_product-01';
         process.env.GROBLE_STANDARD_PRODUCT_ID = 'standard_product-01';
         process.env.GROBLE_BASIC_PAYMENT_ADDRESS = 'basic-checkout-a1';
@@ -248,6 +253,7 @@ describe('signed Groble webhook route', () => {
         expect(mocks.after).toHaveBeenCalledTimes(1);
         const [drain] = mocks.after.mock.calls[0] as [() => Promise<unknown>];
         await drain();
+        expect(mocks.deliverPaymentAnalytics).toHaveBeenCalledWith({ orderId: ORDER_ID, limit: 1 });
         expect(mocks.deliverPayment).toHaveBeenCalledWith({ limit: 10 });
         expect(mocks.advanceAdmittedFulfillment).not.toHaveBeenCalled();
     });
@@ -681,6 +687,7 @@ describe('signed Groble webhook route', () => {
             nextAction: 'monitor_analysis',
         });
         mocks.deliverPayment.mockResolvedValue(0);
+        mocks.deliverPaymentAnalytics.mockResolvedValue(1);
         mocks.rpc.mockResolvedValueOnce({
             data: [{
                 disposition: 'accepted',
@@ -947,6 +954,31 @@ describe('signed Groble webhook route', () => {
             disposition: 'ignored',
         });
         expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
+    it('hands a Cherry subscription round to Cherry billing instead of ignoring it', async () => {
+        mocks.rpc.mockResolvedValueOnce({ data: { disposition: 'renewed' }, error: null });
+        const completed = payload();
+        const body = JSON.stringify({
+            ...completed,
+            type: 'subscription_payment.completed',
+            data: {
+                object: {
+                    ...completed.data.object,
+                    sellerReference: `chr_${'a'.repeat(32)}`,
+                    content: { ...completed.data.object.content, id: 'cherry_subscription-01', paymentType: 'SUBSCRIPTION' },
+                    subscription: { billingReason: 'RENEWAL', currentRound: 2, nextBillingDate: '2026-08-17', status: 'ACTIVE', billingCycleMonths: 1 },
+                },
+            },
+        });
+
+        const response = await POST(request(body));
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({ received: true, disposition: 'renewed' });
+        expect(mocks.rpc).toHaveBeenCalledWith('cherry_record_subscription_payment', expect.objectContaining({
+            p_billing_reason: 'RENEWAL', p_round: 2, p_next_billing_on: '2026-08-17',
+        }));
     });
 
     it.each(['production', 'preview'])('captures the checkout email only on %s', async environment => {

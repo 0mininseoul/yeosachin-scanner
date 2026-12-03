@@ -12,6 +12,7 @@ import {
     type AnalysisImagePolicy,
 } from '@/lib/services/ai/image-preprocessing';
 import { BLITE_INFERENCE_DEADLINE_MS } from './blite-deadline';
+import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { PRECHECKOUT_BLITE_SOURCE_MAX_HASHTAG_LENGTH } from './blite-source';
 import {
     createAnalysisV2GeminiLeaseStore,
@@ -44,6 +45,25 @@ const MAX_HASHTAGS_PER_POST = 15;
 // Gemini 3 counts thinking tokens against maxOutputTokens. Keep reasoning minimal for this
 // compact schema and leave enough room for the complete JSON response.
 const PRECHECKOUT_BLITE_MAX_OUTPUT_TOKENS = 3072;
+const PRECHECKOUT_BLITE_IMAGE_BUDGET_MS = 2_000;
+
+export function preparePrecheckoutBliteImages(
+    source: PrecheckoutBliteSourceAdapter,
+    inferenceDeadlineAtMs: number,
+    abortSignal: AbortSignal | undefined,
+) {
+    const profileImageUrl = source.media.find(media => media.role === 'profile')?.url;
+    const postImageUrls = source.media
+        .filter(media => media.role === 'post')
+        .slice(0, PRECHECKOUT_BLITE_MAX_GENDER_EVIDENCE_POST_IMAGES)
+        .map(media => media.url);
+    return prepareAnalysisImages(profileImageUrl, postImageUrls, {
+        policy: precheckoutBliteImagePolicy(),
+        abortSignal,
+        returnReadyOnAbort: true,
+        deadlineAtMs: Math.min(Date.now() + PRECHECKOUT_BLITE_IMAGE_BUDGET_MS, inferenceDeadlineAtMs),
+    });
+}
 
 function toMonotonicDeadline(epochDeadlineAtMs: number): number {
     return performance.now() + Math.max(0, epochDeadlineAtMs - Date.now());
@@ -313,6 +333,7 @@ ${FORBIDDEN_CONCEPT_GUARDRAILS}
 - signals: 정확히 4개. 각 항목은 claim(120자 이내, 게시물 행동/성격 추론 1개), category(24자 이내의 짧은 라벨, 예: "관계 노출 성향"), confidence(0~1, 소수 둘째 자리까지)로 구성하세요.
 - genderRead: likelyFemale(boolean), confidence(0~1, 소수 둘째 자리까지), reasons(정확히 3개, 각 90자 이내). 각 이유는 반드시 이미지 속 외모, 계정 이름, 캡션 어투 중에서만 근거를 드세요. 그 외 정보는 절대 근거로 쓰지 마세요.
 - 모든 텍스트는 한국어로 작성하고, URL이나 @멘션은 포함하지 마세요.
+- persona, signals, genderRead를 최상위 키로 가진 JSON 객체 하나를 반환하세요.
 
 분석 대상 게시물/프로필 요약 JSON:
 ${JSON.stringify(digest)}
@@ -395,6 +416,8 @@ export interface PrecheckoutBliteInferenceOptions {
      * terminal commit has succeeded or failed.
      */
     geminiLease?: AnalysisV2GeminiLease;
+    /** The runner may prepare the claimed source's media while acquiring admission. */
+    preparedImages?: ReturnType<typeof preparePrecheckoutBliteImages>;
     env?: Record<string, string | undefined>;
     abortSignal?: AbortSignal;
     /** Original preflight snapshot metadata; never reconstructed from the source artifact. */
@@ -589,22 +612,9 @@ export async function inferPrecheckoutBlite(
 
         const work = (async (): Promise<PrecheckoutBliteModelResponse> => {
             assertInferenceActive(effectiveDeadline.signal, inferenceDeadlineAtMs);
-            const profileImageUrl = durableSource.media.find(media => media.role === 'profile')?.url;
-            const postImageUrls = durableSource.media
-                .filter(media => media.role === 'post')
-                .slice(0, PRECHECKOUT_BLITE_MAX_GENDER_EVIDENCE_POST_IMAGES)
-                .map(media => media.url);
-            const preparedImages = await prepareAnalysisImages(
-                profileImageUrl,
-                postImageUrls,
-                {
-                    policy: precheckoutBliteImagePolicy(),
-                    abortSignal: effectiveDeadline.signal,
-                    ...(inferenceDeadlineAtMs !== undefined
-                        ? { deadlineAtMs: inferenceDeadlineAtMs }
-                        : {}),
-                },
-            );
+            const preparedImages = await (options.preparedImages ?? preparePrecheckoutBliteImages(
+                durableSource, inferenceDeadlineAtMs, effectiveDeadline.signal,
+            ));
             assertInferenceActive(effectiveDeadline.signal, inferenceDeadlineAtMs);
             const images = preparedImages.map(image => image.base64);
             const imageEvidence: PrecheckoutBliteImageEvidence = {
@@ -666,6 +676,7 @@ export async function inferPrecheckoutBlite(
         if (
             error instanceof AnalysisProviderAdmissionCapacityPendingError
             || error instanceof DevLiveVertexBudgetReservationPendingError
+            || error instanceof VertexAiBudgetExceededError
             || isAnalysisV2AiAdmissionSignal(error)
         ) {
             throw error;
@@ -702,5 +713,10 @@ export async function inferLegacyPrecheckoutBlite(
     } catch {
         return null;
     }
-    return inferPrecheckoutBlite(source, options);
+    try {
+        return await inferPrecheckoutBlite(source, options);
+    } catch (error) {
+        if (error instanceof VertexAiBudgetExceededError) return null;
+        throw error;
+    }
 }

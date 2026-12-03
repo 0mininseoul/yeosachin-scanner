@@ -105,6 +105,8 @@ export interface ProviderRunStartAmbiguous {
 }
 
 interface ProviderRunStartCallbacks {
+    /** Present only on this invocation's newly reserved, unsubmitted ordinary preflight run. */
+    checkFreshStartWindow?(): Promise<void>;
     onRunStartRejected?(input: ProviderRunStartRejected): void | Promise<void>;
     /**
      * The external start crossed the paid boundary but did not return a
@@ -162,6 +164,8 @@ export interface ScrapeRequestOptions {
     provider?: ProviderName;
     fallback?: boolean;
     expectedResultCount?: number;
+    /** Internal paid-follower evidence handoff before the shared coverage check. */
+    onIncompleteFollowerRows?(rows: readonly InstagramFollower[]): void;
     requestId?: string;
     /** Absolute deadline for ordinary (non-durable) provider I/O. */
     invocationDeadlineAtMs?: number;
@@ -250,6 +254,9 @@ export interface ProviderUsageDelta {
 
 export interface ProviderCallContext
     extends ProviderCostRunCallbacks, ProviderRunStartCallbacks, ProviderFreshDatasetCallbacks {
+    /** B-lite can project the posts actually returned. Paid profile reads require a complete snapshot. */
+    preflightPreview?: true;
+    includeRelationshipUserIds?: boolean;
     requestId?: string;
     resumeRunId?: string;
     logicalProvider?: Extract<ProviderName, 'apify' | 'coderx'>;

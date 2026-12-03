@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { APIFY_OFFICIAL_FOLLOWING_ACTOR_ID, APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
+import { APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { APIFY_COMMENTS_ACTOR_ID, APIFY_LIKERS_ACTOR_ID } from '@/lib/services/instagram/providers/apify-interactions';
 import { REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import { loadReplaySourceFromExistingRuns } from '../../../lib/services/analysis/replay/replay-live-source';
@@ -81,9 +81,9 @@ function repairReplayScenario(
 }
 
 describe('live replay source mapping', () => {
-    it.each([false, true])(
-        'maps paginated Actor data with official following fallback enabled=%s',
-        async (officialFollowing) => {
+    it.each([null, 'following', 'followers'] as const)(
+        'maps paginated Actor data with official replacement side=%s',
+        async (officialSide) => {
         const targetPosts = posts('target');
         const candidatePosts = posts('canddd');
         const datasets: Record<string, unknown[]> = {
@@ -129,18 +129,19 @@ describe('live replay source mapping', () => {
                 run(`candidate-likers:${'f'.repeat(64)}`, 'RUNREVR1', APIFY_LIKERS_ACTOR_ID),
             ],
         };
-        if (officialFollowing) {
-            datasets.RUNFOLL2!.push({
-                username_scrape: 'target', type: 'Following', id: '2', username: 'obsolete',
+        if (officialSide) {
+            const primaryRun = officialSide === 'following' ? datasets.RUNFOLL2! : datasets.RUNFOLL1!;
+            primaryRun.push({
+                username_scrape: 'target', type: officialSide, id: '2', username: 'obsolete',
                 full_name: '', is_private: false, is_verified: false,
                 profile_pic_url: 'https://scontent.cdninstagram.com/obsolete.jpg',
             });
             datasets.RUNFOFF1 = [{
-                sourceUsername: 'target', type: 'following', username: 'candidate',
+                sourceUsername: 'target', type: officialSide === 'followers' ? 'follower' : 'following', username: 'candidate',
                 fullName: 'Candidate', isPrivate: false, isVerified: false,
             }];
             descriptor.providerRuns = [...descriptor.providerRuns, run(
-                `relationship-following:${'8'.repeat(64)}`, 'RUNFOFF1', APIFY_OFFICIAL_FOLLOWING_ACTOR_ID
+                `relationship-${officialSide}:${'8'.repeat(64)}`, 'RUNFOFF1', APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
             )];
         }
         for (const item of [...descriptor.preflightRuns, ...descriptor.providerRuns]) runActor[item.runId] = 'canonicalActorId';
