@@ -394,6 +394,9 @@ it.each([
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const userId = '30000000-0000-4000-8000-000000000021';
     const orderId = '30000000-0000-4000-8000-000000000022';
+    const requestId = '30000000-0000-4000-8000-000000000023';
+    let removed = false;
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
         const url = new URL(String(input), 'https://example.test');
         if (url.pathname === '/api/admin/users' && init?.method === 'POST') {
@@ -402,8 +405,19 @@ it.each([
             return Response.json({ rows: [{
                 id: userId, lifecycle: 'retired', withdrawal_state: withdrawalState, withdrawn_at: withdrawnAt,
                 email: 'retired+fixture@deleted.invalid', paid_order_count: 1, refunded_order_count: 1,
+                ...(removed ? {} : { gender: 'female', birthyear: '1997', retained_demographics: true }),
             }], nextCursor: null });
         }
+        if (url.pathname === '/api/admin/users/retained-demographics') {
+            expect(init?.method).toBe('DELETE');
+            expect(JSON.parse(String(init?.body))).toEqual({ userId });
+            removed = true;
+            return Response.json({ removed: true });
+        }
+        if (url.pathname === '/api/admin/result-feedback') return Response.json({ rows: [{
+            id: '30000000-0000-4000-8000-000000000024', request_id: requestId,
+            created_at: '2026-12-03T08:00:00Z', body: '결과 검토를 요청합니다.',
+        }], nextCursor: null });
         if (url.pathname === '/api/admin/user-order-history') return Response.json({ rows: [{
             orderId, orderStatus: 'refunded', targetInstagramId: 'deleted', planId: 'basic',
             paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, partiallyRefunded: false,
@@ -427,6 +441,15 @@ it.each([
         expect(drawer.textContent).not.toContain('retired+fixture@deleted.invalid');
         expect([...drawer.querySelectorAll('a')].find(link => link.textContent === '주문 감사 열기')?.getAttribute('href'))
             .toBe(`/admin0min?view=orders&orderId=${orderId}`);
+        expect(drawer.textContent).toContain('1997');
+        expect(drawer.textContent).toContain('결과 검토를 요청합니다.');
+        expect([...drawer.querySelectorAll('a')].find(link => link.textContent === requestId)?.getAttribute('href'))
+            .toBe(`/admin0min?view=orders&orderSearch=${requestId}`);
+        const remove = [...drawer.querySelectorAll('button')].find(button => button.textContent === '보관된 성별·출생연도 삭제')!;
+        await act(async () => remove.click());
+        expect(removed).toBe(true);
+        expect(drawer.textContent).not.toContain('1997');
+        expect(drawer.textContent).toContain('결과 검토를 요청합니다.');
     } finally {
         await act(async () => root.unmount());
     }

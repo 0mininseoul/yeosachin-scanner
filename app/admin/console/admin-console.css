@@ -309,6 +309,7 @@ td.ac-empty { text-align: center; }
 .ac-user-feedback-list li { padding: 14px 0; }
 .ac-user-feedback-list li + li { border-top: 1px solid var(--ac-line-soft); }
 .ac-user-feedback-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--ac-muted); font-size: 12px; }
+.ac-user-feedback-meta a { min-width: 0; overflow-wrap: anywhere; }
 .ac-user-feedback-list p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; }
 .ac-user-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 24px; margin: 0; padding: 14px 18px; background: #fafbfc; }
 .ac-user-fields div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--ac-line); font-size: 13px; }

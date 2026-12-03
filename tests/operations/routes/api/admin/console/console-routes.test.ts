@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     from: vi.fn(),
     select: vi.fn(),
     eq: vi.fn(),
+    deleteRow: vi.fn(),
     maybeSingle: vi.fn(),
     order: vi.fn(),
     limit: vi.fn(),
@@ -28,6 +29,7 @@ vi.mock('@/lib/services/analysis/score-audit', async () => {
 import { GET as getOverview } from '../../../../../../app/api/admin/overview/route';
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
+import { DELETE as deleteRetainedDemographics } from '@/app/api/admin/users/retained-demographics/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
 import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
 import { GET as getResultFeedback, POST as getUserResultFeedback } from '@/app/api/admin/result-feedback/route';
@@ -77,7 +79,7 @@ describe('operator console routes', () => {
         mocks.createClient.mockResolvedValue({ auth: { getUser: mocks.getUser } });
         mocks.getUser.mockResolvedValue({ data: { user: { id: operatorId } }, error: null });
         mocks.decision.mockReturnValue('authorized');
-        mocks.from.mockReturnValue({ select: mocks.select });
+        mocks.from.mockReturnValue({ select: mocks.select, delete: mocks.deleteRow });
         mocks.select.mockReturnValue({ eq: mocks.eq, in: mocks.filterIds });
         mocks.filterIds.mockReturnValue({ in: mocks.filterScreens });
         mocks.filterScreens.mockResolvedValue({ data: [], error: null });
@@ -255,6 +257,26 @@ describe('operator console routes', () => {
         expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
     });
 
+    it('deletes only the selected account’s retained demographics after operator authorization', async () => {
+        const remove = (origin = 'https://example.test') => deleteRetainedDemographics(new Request(
+            'https://example.test/api/admin/users/retained-demographics',
+            { method: 'DELETE', headers: { origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: operatorId }) },
+        ));
+
+        expect((await remove('https://other.test')).status).toBe(403);
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await remove()).status).toBe(403);
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        mocks.deleteRow.mockReturnValueOnce({ eq: mocks.eq });
+        mocks.eq.mockResolvedValueOnce({ error: null });
+        const result = await remove();
+        expect(result.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await result.json()).toEqual({ removed: true });
+        expect(mocks.from).toHaveBeenCalledExactlyOnceWith('admin_retained_withdrawal_demographics');
+        expect(mocks.eq).toHaveBeenCalledExactlyOnceWith('account_id', operatorId);
+    });
+
     it('provides User ID only for operator detail lookups', async () => {
         const id = '30000000-0000-4000-8000-000000000001';
         const endpoint = 'https://example.test/api/admin/orders';
@@ -265,10 +287,10 @@ describe('operator console routes', () => {
         const detail = await getOrders(new Request(`${endpoint}?orderId=${id}`));
         expect(detail.headers.get('Cache-Control')).toBe('private, no-store');
         expect(adminOrdersSchema.parse(await detail.json()).rows[0]?.userId).toBe(operatorId);
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_order_detail_with_retained_link', expect.objectContaining({ p_order_id: id }));
         const linkedDetail = await getOrders(new Request(`${endpoint}?requestId=${requestId}`));
         expect(adminOrdersSchema.parse(await linkedDetail.json()).rows[0]?.userId).toBe(operatorId);
-        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_filtered', expect.objectContaining({ p_request_id: requestId }));
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_order_detail_with_retained_link', expect.objectContaining({ p_request_id: requestId }));
         expect((await getOrders(new Request(`${endpoint}?requestId=${requestId}&status=paid`))).status).toBe(400);
         expect((await (await getOrders(new Request(endpoint))).json()).rows[0]).not.toHaveProperty('userId');
     });
@@ -438,7 +460,7 @@ describe('operator console routes', () => {
 
     it('checks precision review for the specific request when opening an audit link', async () => {
         const id = '30000000-0000-4000-8000-000000000001';
-        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders_filtered'
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_order_detail_with_retained_link'
             ? { data: { rows: [{ ...orderRow(id), requestId, orderStatus: 'analysis_in_progress' }] }, error: null }
             : { data: [], error: null });
         const response = await getOrders(new Request(`https://example.test/api/admin/orders?requestId=${requestId}`));
@@ -504,7 +526,7 @@ describe('operator console routes', () => {
         const response = await getUsers(new Request(`${endpoint}?orderId=${id}`));
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
         expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
-        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
+        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_order_detail_with_retained_link', expect.objectContaining({ p_order_id: id }));
         expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_with_withdrawal', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
     });
 

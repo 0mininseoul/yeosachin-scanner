@@ -176,11 +176,13 @@ export const adminOrdersSchema = z.object({
             assembledAt: z.string(),
             retentionState: z.enum(['retained', 'pending', 'fenced', 'unknown']),
         }).nullable(),
+        retainedOrder: z.boolean().optional(),
         costSnapshot: z.object({
             knownUsd: nullableUsd,
             conservativeUsd: nullableUsd,
             complete: z.boolean(),
             usageUnknown: z.boolean(),
+            costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']).optional(),
         }).nullable(),
     })).max(50),
     nextCursor: z.string().nullable(),
@@ -211,7 +213,7 @@ export function orderCost(row: AdminOrderRow): { known: string; conservative: st
     }
     if (row.costSnapshot) {
         return {
-            known: row.costSnapshot.knownUsd === null ? '미확정' : formatUsd(row.costSnapshot.knownUsd),
+            known: knownCostLabel(row.costSnapshot.knownUsd, row.costSnapshot.costStatus ?? 'unknown'),
             conservative: row.costSnapshot.complete ? null : formatUsd(row.costSnapshot.conservativeUsd),
         };
     }
