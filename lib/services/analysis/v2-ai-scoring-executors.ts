@@ -1591,6 +1591,7 @@ function narrativeInput(input: {
             ),
         },
         bio: input.outcome.profile?.bio ?? null,
+        profileOverview: input.outcome.feature?.features.oneLineOverview.slice(0, 180),
         media: [...input.media],
         captions: [...input.outcome.captions],
         carouselCaptionDossier: input.carouselCaptionDossier,

@@ -115,8 +115,14 @@ function likeObservation(account: Account, candidate: string, target: string): s
 
 export function ownerRiskLines(account: Account, summary: AnalysisResultPageV1['summary']): string[] {
     if (!account.highRiskNarrative) return [];
+    const repeatsFollowStatus = (line: string) => /맞팔|팔로우|팔로잉/u.test(line);
     const sentences = interactionCardSentences(account.highRiskNarrative);
-    if (sentences) return sentences;
+    if (sentences) {
+        const details = sentences.filter(line => !repeatsFollowStatus(line));
+        if (details.length) return details;
+        const overview = conversationalOverview(account.oneLineOverview);
+        return overview && !repeatsFollowStatus(overview) ? [overview] : [];
+    }
     const candidate = subject(account.fullName, account.instagramId);
     const target = subject(summary.targetFullName, summary.targetInstagramId);
     const [feed, interaction] = account.highRiskNarrative;
@@ -139,7 +145,5 @@ export function ownerRiskLines(account: Account, summary: AnalysisResultPageV1['
         ...publishedInteractions,
     ].filter((line): line is string => Boolean(line)))];
     if ((!profile.length || lines.length < 3) && overview && !citesComment(overview) && !lines.includes(overview)) lines.unshift(overview);
-    if (lines.length < 3) lines.push(`${candidate}과 ${target}은 서로 팔로우하고 있어요.`);
-    if (lines.length < 3 && account.featuredRank) lines.push(`이번 판독에서 ${candidate}은 고위험 후보 ${account.featuredRank}위에 올랐어요.`);
-    return lines;
+    return lines.filter(line => !repeatsFollowStatus(line));
 }
