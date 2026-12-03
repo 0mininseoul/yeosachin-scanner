@@ -351,7 +351,10 @@ export function stageSpecs(summary: OrderAuditSummary): StageSpec[] {
     return [
         { key: 'mutuals', title: '맞팔 계정', subtitle: '팔로워 ∩ 팔로잉', section: 'mutuals', mode: 'mutuals', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }], declared: summary.mutuals.declared, collected: summary.mutuals.collected },
         { key: 'gender-initial', title: '1차 성별 판정', subtitle: '저비용 트리아지', section: 'gender', mode: 'initial', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }], declared: summary.mutuals.screened, collected: summary.gender.initialResolved },
-        { key: 'gender-final', title: '최종 성별 판정', subtitle: '모호 건 재판정', section: 'gender', mode: 'final', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }], declared: summary.mutuals.screened, collected: summary.gender.finalResolved },
+        { key: 'gender-final', title: '최종 성별 판정', subtitle: summary.gender.publicNonpersonalConfirmed === undefined || summary.gender.publicUnresolved === undefined
+            ? '모호 건 재판정'
+            : `공개 계정 · 비개인 확인 ${summary.gender.publicNonpersonalConfirmed}건 · 미확정 ${summary.gender.publicUnresolved}건`,
+        section: 'gender', mode: 'final', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }], declared: summary.mutuals.screened, collected: summary.gender.finalResolved },
         { key: 'target-likes', title: '대상 게시물 좋아요', subtitle: '맞팔이 대상 글에 누른 좋아요', section: 'interactions', mode: 'likes', filter: 'likes', filters: [{ value: 'likes', label: '좋아요만' }], declared: summary.interactions.targetLikes.declared, collected: summary.interactions.targetLikes.collected },
         { key: 'target-comments', title: '대상 게시물 댓글', subtitle: '맞팔이 대상 글에 단 댓글', section: 'interactions', mode: 'comments', filter: 'comments', filters: [{ value: 'comments', label: '댓글만' }], declared: summary.interactions.targetComments.declared, collected: summary.interactions.targetComments.collected },
         { key: 'risk', title: '공개 여성 위험 산출', subtitle: '공개 여성 후보별 계산 원장', section: 'risk', mode: 'risk', filter: 'public_female', filters: [{ value: 'public_female', label: '공개 여성' }], declared: summary.risk.declared, collected: summary.risk.collected },
@@ -365,7 +368,13 @@ function renderMutualRows(rows: readonly MutualAuditRow[]) {
 const GENDER_LABEL: Record<NonNullable<GenderAuditRow['initial']['output']>, string> = { female: '여성', male: '남성', unknown: '불명', unavailable: '조회 불가' };
 
 function renderGenderRows(rows: readonly GenderAuditRow[], phase: GenderPhase) {
-    return <table className="oc-table oc-detail-table"><caption className="oc-sr-only">{phase === 'initial' ? '1차' : '최종'} 성별 판정 목록</caption><thead><tr><th scope="col">계정</th><th scope="col">공개 여부</th><th scope="col">판정</th><th scope="col">확신도</th><th scope="col">모델</th><th scope="col">근거</th><th scope="col">결과 해시</th></tr></thead><tbody>{rows.map(row => { const result = row[phase]; const tone: StageTone = result.output === null ? 'blocked' : result.output === 'female' ? 'complete' : 'unknown'; return <tr key={`${row.candidateId}:${phase}`} className={result.output === null ? 'oc-row--flagged' : undefined}><th scope="row">@{row.username}</th><td>{row.isPrivate ? '비공개' : '공개'}</td><td><StatusChip tone={tone}>{result.output === null ? '판정 없음' : GENDER_LABEL[result.output]}</StatusChip></td><td>{result.confidence ?? '미상'}</td><td className="oc-mono">{result.model ?? '미상'}</td><td className="oc-muted">{result.reason ?? '근거 미상'}</td><td className="oc-mono">{shortHash(result.resultHash)}</td></tr>; })}</tbody></table>;
+    return <table className="oc-table oc-detail-table"><caption className="oc-sr-only">{phase === 'initial' ? '1차' : '최종'} 성별 판정 목록</caption><thead><tr><th scope="col">계정</th><th scope="col">공개 여부</th><th scope="col">판정</th><th scope="col">확신도</th><th scope="col">모델</th><th scope="col">근거</th><th scope="col">결과 해시</th></tr></thead><tbody>{rows.map(row => {
+        const result = row[phase];
+        const confirmedNonpersonal = phase === 'final' && row.nonpersonalEvidence !== undefined;
+        const tone: StageTone = confirmedNonpersonal || result.output === 'female' ? 'complete' : result.output === null ? 'blocked' : 'unknown';
+        const label = confirmedNonpersonal ? '비개인 확인' : result.output === null ? '판정 없음' : GENDER_LABEL[result.output];
+        return <tr key={`${row.candidateId}:${phase}`} className={!confirmedNonpersonal && result.output === null ? 'oc-row--flagged' : undefined}><th scope="row">@{row.username}</th><td>{row.isPrivate ? '비공개' : '공개'}</td><td><StatusChip tone={tone}>{label}</StatusChip></td><td>{result.confidence ?? '미상'}</td><td className="oc-mono">{result.model ?? '미상'}</td><td className="oc-muted">{result.reason ?? '근거 미상'}</td><td className="oc-mono">{shortHash(result.resultHash)}</td></tr>;
+    })}</tbody></table>;
 }
 
 function renderInteractionRows(rows: readonly InteractionAuditRow[], mode: 'likes' | 'comments') {

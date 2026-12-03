@@ -328,7 +328,9 @@ CREATE TABLE public.analysis_v2_candidate_feature_rows (
     exposure_score INTEGER,
     feature_partner_evidence_strong BOOLEAN,
     feature_operation_key TEXT,
-    feature_result_hash TEXT
+    feature_result_hash TEXT,
+    pre_feature_policy_version TEXT,
+    pre_feature_admission TEXT
 );
 CREATE TABLE public.analysis_v2_private_name_rows (
     request_id UUID NOT NULL,
@@ -422,6 +424,7 @@ CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints (
     stage_kind TEXT NOT NULL,
     batch_key INTEGER NOT NULL,
     result_hash TEXT NOT NULL,
+    payload JSONB NOT NULL DEFAULT '{}'::JSONB,
     PRIMARY KEY (request_id, stage_kind, batch_key)
 );
 CREATE TABLE public.analysis_v2_narrative_manifests (request_id UUID NOT NULL);
@@ -664,10 +667,106 @@ describe('permanent order audit bundle SQL behavior', () => {
             '20260905100000_add_operator_console_audit_projection.sql', 'load_analysis_order_audit_bundle',
         ));
         await db.exec(sqlMigration('20261201030000_record_resolver_selection_audit.sql'));
+        await db.exec(readMigrationFunction(
+            '20260905100000_add_operator_console_audit_projection.sql', 'analysis_order_audit_summary_counts',
+        ));
+        await db.exec(sqlMigration('20261204052000_preserve_verified_nonpersonal_order_audit.sql'));
     });
 
     afterAll(async () => {
         await db?.close();
+    });
+
+    it('retains only v2.11 nonpersonal proof in the immutable audit and separates unresolved public accounts', async () => {
+        const request = '80000000-0000-4000-8000-000000000099';
+        const policy = 'ai-stage-policy-v2.11';
+        const operation = `feature-analysis:${HASH_A}`;
+        await db.query(`
+            INSERT INTO public.analysis_requests(id, selected_plan_id_snapshot, plan_access_mode_snapshot,
+                status, policy_versions_snapshot, created_at)
+            VALUES ($1, 'basic', 'production', 'completed', jsonb_build_object('aiStage', $2::text), $3)
+        `, [request, policy, NOW]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_result_summaries(request_id, target_instagram_id, plan_id)
+            VALUES ($1, 'target.verified', 'basic')
+        `, [request]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_relationship_manifests(
+                request_id, job_key, result_hash, mutual_count, public_count, private_count, detailed_public_count
+            ) VALUES ($1, 'coordinator:relationships', $2, 7, 6, 1, 6)
+        `, [request, HASH_A]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_mutual_rows(
+                request_id, job_key, mutual_ordinal, following_ordinal, username,
+                is_private, is_verified, detailed_ordinal
+            )
+            SELECT $1, 'coordinator:relationships', ordinal::int, ordinal::int, name,
+                name = 'private.feature', false, ordinal::int
+            FROM unnest(ARRAY['pre.feature', 'rich.official', 'wrong.hash', 'flag.only',
+                'legacy.prefeature', 'private.feature', 'known.male']) WITH ORDINALITY AS input(name, ordinal)
+        `, [request]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_candidate_feature_rows(
+                request_id, candidate_id, instagram_id, terminal_classification, resolver_audit,
+                pre_feature_policy_version, pre_feature_admission, feature_operation_key, feature_result_hash
+            ) VALUES
+                ($1, 'candidate:pre', 'pre.feature', 'unresolved', NULL, $2, 'nonpersonal_or_official', NULL, NULL),
+                ($1, 'candidate:official', 'rich.official', 'unresolved', NULL, NULL, NULL, $3, $4),
+                ($1, 'candidate:wrong', 'wrong.hash', 'unresolved', NULL, NULL, NULL, $3, $4),
+                ($1, 'candidate:flag', 'flag.only', 'unresolved', $5::jsonb, NULL, NULL, NULL, NULL),
+                ($1, 'candidate:legacy', 'legacy.prefeature', 'unresolved', NULL, 'ai-stage-policy-v2.10', 'nonpersonal_or_official', NULL, NULL),
+                ($1, 'candidate:private', 'private.feature', 'unresolved', NULL, $2, 'nonpersonal_or_official', NULL, NULL),
+                ($1, 'candidate:male', 'known.male', 'verified_non_female', NULL, NULL, NULL, NULL, NULL)
+        `, [request, policy, operation, HASH_B, JSON.stringify({ ...RESOLVER_AUDIT, skipReason: 'official_or_group' })]);
+        const assemble = async () => (await db.query<{ payload: { version: number; sourceSetHash: string } }>(
+            'SELECT public.assemble_analysis_order_audit_bundle($1) AS payload', [request],
+        )).rows[0].payload;
+        const before = await assemble();
+        const officialOutcome = {
+            aiStagePolicyVersion: policy,
+            candidateId: 'candidate:official',
+            instagramId: 'rich.official',
+            featureOperationKey: operation,
+            featureResultHash: HASH_B,
+            profile: { isPrivate: false },
+            officialScreeningStatus: 'corroborated_official',
+            officialExclusionReason: 'model_group_context_plus_profile_signals',
+            accountContextOverride: 'official_group_or_brand',
+            feature: { features: { accountContext: 'official_group_or_brand' } },
+        };
+        const driftedOutcome = { ...officialOutcome, candidateId: 'candidate:wrong',
+            instagramId: 'wrong.hash', featureResultHash: HASH_C };
+        await db.query(`
+            INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints(request_id, stage_kind, batch_key, result_hash, payload)
+            VALUES ($1, 'profile_ai_batch', 0, $2, $3::jsonb)
+        `, [request, HASH_C, JSON.stringify({ aiStagePolicyVersion: policy, outcomes: [officialOutcome, driftedOutcome] })]);
+        const after = await assemble();
+        expect(after.version).toBe(before.version + 1);
+        expect(after.sourceSetHash).not.toBe(before.sourceSetHash);
+        const rows = async () => (await db.query<{ payload: { rows: {
+            candidateId: string; nonpersonalEvidence?: string;
+        }[] } }>(`
+            SELECT public.load_analysis_order_audit_bundle($1, 'gender', 0, 20, 'all') AS payload
+        `, [request])).rows[0].payload.rows;
+        const evidence = async () => (await rows()).filter(row => row.nonpersonalEvidence)
+            .map(row => [row.candidateId, row.nonpersonalEvidence]);
+        const expected = [
+            ['candidate:pre', 'pre_feature_admission'],
+            ['candidate:official', 'corroborated_official'],
+        ];
+        expect(await evidence()).toEqual(expected);
+        const counts = await db.query<{ payload: { gender: object } }>(
+            'SELECT public.analysis_order_audit_summary_counts($1, $2) AS payload', [request, after.version],
+        );
+        expect(counts.rows[0].payload.gender).toEqual({
+            initialResolved: 1, finalResolved: 1, publicNonpersonalConfirmed: 2, publicUnresolved: 3,
+        });
+        await db.query('DELETE FROM public.analysis_v2_ai_scoring_stage_checkpoints WHERE request_id = $1', [request]);
+        await db.query('DELETE FROM public.analysis_v2_candidate_feature_rows WHERE request_id = $1', [request]);
+        await db.query('DELETE FROM public.analysis_v2_relationship_manifests WHERE request_id = $1', [request]);
+        await db.query('DELETE FROM public.analysis_v2_mutual_rows WHERE request_id = $1', [request]);
+        await assemble();
+        expect(await evidence()).toEqual(expected);
     });
 
     it('validates pre-limit returned post counts without weakening the old profile contract', async () => {
