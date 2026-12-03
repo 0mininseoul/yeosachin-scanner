@@ -5,15 +5,15 @@ import { adminOrderSearchPath } from '@/lib/contracts/admin-console';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminResultFeedbackSchema } from '@/lib/contracts/admin-result-feedback';
 import { errorMessage, formatDateTime, requestJson } from './console-data';
-import { EmptyRow } from './console-ui';
+import { EmptyRow, ErrorNotice, Loading } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
 
 type FeedbackPage = ReturnType<typeof adminResultFeedbackSchema.parse>;
 
-export function ResultFeedbackView() {
+function useResultFeedback(userId?: string, refreshVersion = 0) {
     const [page, setPage] = useState<FeedbackPage>({ rows: [], nextCursor: null });
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+    const [failure, setFailure] = useState<{ message: string; cursor: string | null } | null>(null);
     const activeRequest = useRef<AbortController | null>(null);
 
     const load = useCallback(async (cursor: string | null) => {
@@ -21,22 +21,28 @@ export function ResultFeedbackView() {
         const controller = new AbortController();
         activeRequest.current = controller;
         setLoading(true);
-        setError(null);
+        setFailure(null);
         const search = cursor ? `?${new URLSearchParams({ cursor })}` : '';
         try {
-            const next = await requestJson(`/api/admin/result-feedback${search}`, adminResultFeedbackSchema, { signal: controller.signal });
+            const next = await requestJson(userId ? '/api/admin/result-feedback' : `/api/admin/result-feedback${search}`,
+                adminResultFeedbackSchema, userId ? {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ userId, cursor: cursor ?? undefined }),
+                    signal: controller.signal,
+                } : { signal: controller.signal });
             if (!controller.signal.aborted) {
                 setPage(previous => cursor ? { ...next, rows: [...previous.rows, ...next.rows] } : next);
             }
         } catch (caught) {
-            if (!controller.signal.aborted) setError(errorMessage(caught, '결과 피드백을 불러오지 못했습니다.'));
+            if (!controller.signal.aborted) setFailure({ message: errorMessage(caught, '결과 피드백을 불러오지 못했습니다.'), cursor });
         } finally {
             if (activeRequest.current === controller) {
                 activeRequest.current = null;
                 setLoading(false);
             }
         }
-    }, []);
+    }, [userId]);
 
     useEffect(() => {
         void load(null);
@@ -44,12 +50,18 @@ export function ResultFeedbackView() {
             activeRequest.current?.abort();
             activeRequest.current = null;
         };
-    }, [load]);
+    }, [load, refreshVersion]);
+
+    return { page, loading, error: failure?.message ?? null, load, retry: () => void load(failure?.cursor ?? null) };
+}
+
+export function ResultFeedbackView() {
+    const { page, loading, error, load, retry } = useResultFeedback();
 
     return <TablePanel
         tools={<TableTools summary={<><b>결과 피드백</b><span className="ac-muted">접수 최신순 · 한국시간</span></>} />}
         error={error}
-        onRetry={() => void load(page.nextCursor)}
+        onRetry={retry}
         loading={loading}
         loadedLabel={`${page.rows.length}건 불러옴`}
         hasNext={!error && page.nextCursor !== null}
@@ -68,4 +80,28 @@ export function ResultFeedbackView() {
             </tbody>
         </table>
     </TablePanel>;
+}
+
+export function UserFeedbackHistory({ userId, refreshVersion }: { userId: string; refreshVersion: number }) {
+    const { page, loading, error, load, retry } = useResultFeedback(userId, refreshVersion);
+    return <section aria-labelledby="admin-user-feedback-title">
+        <header className="ac-card-h"><h3 id="admin-user-feedback-title">결과 피드백</h3></header>
+        <ErrorNotice message={error} onRetry={retry} />
+        {loading && !page.rows.length ? <Loading label="결과 피드백을 불러오는 중…" /> : null}
+        {!loading && !error && !page.rows.length ? <p className="ac-empty">남긴 결과 피드백이 없습니다.</p> : null}
+        {page.rows.length ? <ul className="ac-user-feedback-list">
+            {page.rows.map(row => <li key={row.id}>
+                <div className="ac-user-feedback-meta">
+                    <time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time>
+                    <a className="ac-link" href={adminOrderSearchPath(row.request_id)}>분석 요청 열기</a>
+                </div>
+                <p>{row.body}</p>
+            </li>)}
+        </ul> : null}
+        {page.nextCursor && !error ? <div className="ac-tfoot">
+            <button type="button" className="ac-btn ac-btn--sm" disabled={loading} onClick={() => void load(page.nextCursor)}>
+                {loading ? '불러오는 중…' : '피드백 더 불러오기'}
+            </button>
+        </div> : null}
+    </section>;
 }

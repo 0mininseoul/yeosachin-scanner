@@ -288,8 +288,27 @@ td.ac-empty { text-align: center; }
 /* ---------- users ---------- */
 .ac-field--grow { flex: 1 1 320px; max-width: 420px; }
 .ac-field--grow input { width: 100%; }
-.ac-user-order-history { border-bottom: 1px solid var(--ac-line); }
-.ac-tscroll .ac-user-order-history .ac-table thead th { position: static; }
+.ac-user-drawer {
+    position: fixed; inset: 0 0 0 auto; margin: 0; padding: 0; width: min(760px, 100%); height: 100dvh;
+    max-width: none; max-height: none; border: 0; border-left: 1px solid var(--ac-line);
+    background: #fff; color: var(--ac-text); box-shadow: -12px 0 36px #17203622;
+}
+.ac-user-drawer[open] { display: flex; flex-direction: column; }
+.ac-user-drawer::backdrop { background: #1820324d; }
+.ac-user-drawer-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 18px; border-bottom: 1px solid var(--ac-line);
+}
+.ac-user-drawer-header h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
+.ac-user-drawer-actions { display: flex; gap: 8px; flex: none; }
+.ac-user-drawer-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.ac-user-drawer-body section + section { border-top: 1px solid var(--ac-line); }
+.ac-user-drawer-body .ac-card-h h3 { margin: 0; font-size: 15px; font-weight: 650; }
+.ac-user-feedback-list { list-style: none; margin: 0; padding: 0 18px; }
+.ac-user-feedback-list li { padding: 14px 0; }
+.ac-user-feedback-list li + li { border-top: 1px solid var(--ac-line-soft); }
+.ac-user-feedback-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; color: var(--ac-muted); font-size: 12px; }
+.ac-user-feedback-list p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; }
 .ac-user-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 24px; margin: 0; padding: 14px 18px; background: #fafbfc; }
 .ac-user-fields div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--ac-line); font-size: 13px; }
 .ac-user-fields dt { color: var(--ac-muted); font-weight: 500; }

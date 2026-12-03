@@ -30,7 +30,7 @@ import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-input
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
 import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
-import { GET as getResultFeedback } from '@/app/api/admin/result-feedback/route';
+import { GET as getResultFeedback, POST as getUserResultFeedback } from '@/app/api/admin/result-feedback/route';
 import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin/console/console-data';
 import { setKstDateRange } from '@/app/admin/console/table-date-range';
 import { encodeOrderCursor } from '@/lib/services/admin/console-records';
@@ -125,6 +125,25 @@ describe('operator console routes', () => {
         expect((await next.json()).nextCursor).toBeNull();
         expect(mocks.or).toHaveBeenCalledWith(`created_at.lt.${feedbackAt},and(created_at.eq.${feedbackAt},id.lt.${rows[24]!.id})`);
         expect((await getResultFeedback(new Request(`${url}?cursor=bogus`))).status).toBe(400);
+    });
+
+    it('filters drawer feedback by the selected user without exposing its internal owner ID', async () => {
+        const post = () => getUserResultFeedback(new Request('https://example.test/api/admin/result-feedback', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: operatorId }),
+        }));
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await post()).status).toBe(403);
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        const row = { id: requestId, request_id: requestId, body: '고객의 피드백', created_at: '2026-12-02T01:00:00Z' };
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.order.mockReturnValue({ order: mocks.order, limit: mocks.limit });
+        mocks.limit.mockReturnValueOnce({ eq: mocks.eq });
+        mocks.eq.mockResolvedValueOnce({ data: [{ ...row, user_id: operatorId }], error: null });
+        const response = await post();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(mocks.eq).toHaveBeenCalledWith('user_id', operatorId);
+        expect(await response.json()).toEqual({ rows: [row], nextCursor: null });
     });
 
     it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {

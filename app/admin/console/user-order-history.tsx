@@ -61,7 +61,7 @@ export function UserOrderHistory({ userId, refreshVersion }: { userId: string; r
     }, [load, refreshVersion]);
 
     return <section className="ac-user-order-history" aria-labelledby={`user-order-history-${userId}`}>
-        <header className="ac-card-h"><h2 id={`user-order-history-${userId}`}>결제 주문 내역</h2></header>
+        <header className="ac-card-h"><h3 id={`user-order-history-${userId}`}>결제 주문 내역</h3></header>
         {error ? <ErrorNotice message={error.message} onRetry={() => void load(error.cursor)} /> : null}
         {loading && page.rows.length === 0 ? <Loading label="결제 주문 내역을 불러오는 중…" /> : null}
         {!loading && !error && page.rows.length === 0 ? <p className="ac-empty">결제 주문 내역이 없습니다.</p> : null}

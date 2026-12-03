@@ -161,4 +161,7 @@ BEGIN
 END;
 $$;
 
+CREATE INDEX IF NOT EXISTS result_feedback_user_created_id_idx
+    ON public.result_feedback(user_id, created_at DESC, id DESC);
+
 COMMIT;

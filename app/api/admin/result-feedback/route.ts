@@ -5,16 +5,33 @@ import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operat
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 const PAGE_SIZE = 25;
+const userFeedbackQuery = z.object({
+    userId: z.string().uuid(),
+    cursor: z.string().min(1).max(256).optional(),
+}).strict();
 
 export async function GET(request: Request) {
     const operator = await requireConsoleOperator();
     if (!operator.ok) return operator.response;
 
+    const cursors = new URL(request.url).searchParams.getAll('cursor');
+    if (cursors.length > 1 || (cursors[0]?.length ?? 0) > 256) return privateJson({ error: 'Invalid feedback cursor' }, 400);
+    return loadFeedback(cursors[0]);
+}
+
+export async function POST(request: Request) {
+    const operator = await requireConsoleOperator();
+    if (!operator.ok) return operator.response;
+
+    const input = userFeedbackQuery.safeParse(await request.json().catch(() => null));
+    if (!input.success) return privateJson({ error: 'Invalid feedback request' }, 400);
+    return loadFeedback(input.data.cursor, input.data.userId);
+}
+
+async function loadFeedback(cursorValue?: string, userId?: string) {
     let cursor: ReturnType<typeof decodeLeadCursor> | undefined;
     try {
-        const cursors = new URL(request.url).searchParams.getAll('cursor');
-        if (cursors.length > 1 || (cursors[0]?.length ?? 0) > 256) throw new Error('Invalid feedback cursor');
-        if (cursors.length === 1) cursor = decodeLeadCursor(cursors[0]!);
+        if (cursorValue !== undefined) cursor = decodeLeadCursor(cursorValue);
     } catch {
         return privateJson({ error: 'Invalid feedback cursor' }, 400);
     }
@@ -22,6 +39,7 @@ export async function GET(request: Request) {
     try {
         let query = supabaseAdmin.from('result_feedback').select('id,request_id,body,created_at')
             .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(PAGE_SIZE + 1);
+        if (userId) query = query.eq('user_id', userId);
         if (cursor) {
             const { createdAt, id } = cursor;
             query = query.or(`created_at.lt.${createdAt},and(created_at.eq.${createdAt},id.lt.${id})`);

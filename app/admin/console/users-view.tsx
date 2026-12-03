@@ -1,12 +1,13 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { PAGE_SIZE, errorMessage, formatCount, formatDateTime, formatKrw, requestJson } from './console-data';
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
 import { UserOrderHistory } from './user-order-history';
+import { UserFeedbackHistory } from './result-feedback-view';
 import { UserStatsPanel } from './user-stats-panel';
 
 type UserRow = Record<string, string | number | boolean | null> & { id: string };
@@ -64,13 +65,64 @@ function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none'
     return 'none';
 }
 
-export type UsersTab = 'stats' | 'table';
+function UserDetailDrawer({ row, refreshVersion, onRefresh, onClose }: { row: UserRow; refreshVersion: number; onRefresh: () => void; onClose: () => void }) {
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
 
-export function UsersView({ tab, customerOrderId, refreshVersion }: { tab: UsersTab; customerOrderId?: string; refreshVersion: number }) {
-    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} refreshVersion={refreshVersion} />;
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const opener = document.activeElement;
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+
+        return () => {
+            if (typeof dialog.close === 'function') dialog.close();
+            else dialog.removeAttribute('open');
+            if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+        };
+    }, []);
+
+    return <dialog
+        ref={dialogRef}
+        className="ac-user-drawer"
+        aria-modal="true"
+        aria-labelledby="admin-user-drawer-title"
+        onCancel={event => { event.preventDefault(); onClose(); }}
+        onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+    >
+        <header className="ac-user-drawer-header">
+            <h2 id="admin-user-drawer-title">{str(row.name) ?? str(row.nickname) ?? '유저 상세'}</h2>
+            <div className="ac-user-drawer-actions">
+                <button type="button" className="ac-btn ac-btn--sm" onClick={onRefresh} aria-label="유저 상세 새로고침">새로고침</button>
+                <button type="button" className="ac-btn ac-btn--sm" onClick={onClose} aria-label="유저 상세 닫기">닫기</button>
+            </div>
+        </header>
+        <div className="ac-user-drawer-body">
+            <section aria-labelledby="admin-user-account-title">
+                <header className="ac-card-h"><h3 id="admin-user-account-title">계정 정보</h3></header>
+                <dl className="ac-user-fields">
+                    {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
+                        <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
+                        <dd>{key === 'profile_image' && str(row[key])
+                            ? <a href={str(row[key])!} target="_blank" rel="noreferrer noopener">사진 열기</a>
+                            : displayValue(key, row[key] ?? null)}</dd>
+                    </div>)}
+                </dl>
+            </section>
+            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} />
+            <UserFeedbackHistory userId={row.id} refreshVersion={refreshVersion} />
+        </div>
+    </dialog>;
 }
 
-function UsersTable({ orderId, refreshVersion }: { orderId?: string; refreshVersion: number }) {
+export type UsersTab = 'stats' | 'table';
+
+export function UsersView({ tab, customerOrderId, refreshVersion, onRefresh }: { tab: UsersTab; customerOrderId?: string; refreshVersion: number; onRefresh: () => void }) {
+    return tab === 'stats' ? <UserStatsPanel /> : <UsersTable key={customerOrderId ?? 'list'} orderId={customerOrderId} refreshVersion={refreshVersion} onRefresh={onRefresh} />;
+}
+
+function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; refreshVersion: number; onRefresh: () => void }) {
     const [search, setSearch] = useState('');
     const [debounced, setDebounced] = useState('');
     const [rows, setRows] = useState<UserRow[]>([]);
@@ -125,60 +177,47 @@ function UsersTable({ orderId, refreshVersion }: { orderId?: string; refreshVers
         void load(null, refreshing ? Math.max(1, loadedPages.current) : 1, refreshing);
     }, [load, refreshVersion]);
 
-    return <TablePanel
-        tools={<TableTools
-            summary={orderId
-                ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
-                : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 행을 펼치면 모든 컬럼</span></>}
-            search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
-        />}
-        error={error}
-        onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}
-        loading={loading}
-        loadedLabel={`${rows.length}명 불러옴`}
-        hasNext={nextCursor !== null}
-        onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
-    >
-        <table className="ac-table">
-            <caption className="ac-sr">유저 목록</caption>
-            <thead><tr>
-                <th scope="col">가입 시각</th><th scope="col">이름</th><th scope="col">연락처</th>
-                <th scope="col">성별 · 출생</th><th scope="col">유입 경로</th>
-                <th scope="col" className="ac-num">결제</th><th scope="col" className="ac-num">분석 입력</th>
-                <th scope="col">계정 상태</th><th scope="col"><span className="ac-sr">전체 보기</span></th>
-            </tr></thead>
-            <tbody>
-                {rows.length === 0 && !loading ? <EmptyRow colSpan={9}>{error ? '유저 정보를 확인할 수 없습니다.' : orderId ? '이 주문에 연결된 유저가 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
-                {rows.map(row => {
-                    const expanded = open === row.id;
-                    const panelId = `user-${row.id}`;
-                    const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
-                    return <Fragment key={row.id}>
-                        <tr>
+    const selectedUser = rows.find(row => row.id === open);
+    return <>
+        <TablePanel
+            tools={<TableTools
+                summary={orderId
+                    ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
+                    : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 이름을 눌러 상세 보기</span></>}
+                search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
+            />}
+            error={error}
+            onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}
+            loading={loading}
+            loadedLabel={`${rows.length}명 불러옴`}
+            hasNext={!error && nextCursor !== null}
+            onLoadMore={() => { if (nextCursor) void load(nextCursor); }}
+        >
+            <table className="ac-table">
+                <caption className="ac-sr">유저 목록</caption>
+                <thead><tr>
+                    <th scope="col">가입 시각</th><th scope="col">이름</th><th scope="col">연락처</th>
+                    <th scope="col">성별 · 출생</th><th scope="col">유입 경로</th>
+                    <th scope="col" className="ac-num">결제</th><th scope="col" className="ac-num">분석 입력</th>
+                    <th scope="col">계정 상태</th>
+                </tr></thead>
+                <tbody>
+                    {rows.length === 0 && !loading ? <EmptyRow colSpan={8}>{error ? '유저 정보를 확인할 수 없습니다.' : orderId ? '이 주문에 연결된 유저가 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
+                    {rows.map(row => (
+                        <tr key={row.id}>
                             <td className="ac-muted">{displayValue('created_at', row.created_at ?? null)}</td>
-                            <td><b className="ac-strong">{str(row.name) ?? '이름 없음'}</b><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
+                            <td><button type="button" className="ac-link" aria-haspopup="dialog" onClick={() => setOpen(row.id)}>{str(row.name) ?? '이름 없음'}</button><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
                             <td><span>{str(row.email) ?? '—'}</span><span className="ac-sub">{str(row.phone_number) ?? '전화번호 없음'}</span></td>
                             <td>{[displayValue('gender', row.gender ?? null), str(row.birthyear)].filter(value => value && value !== '—').join(' · ') || '—'}</td>
                             <td>{str(row.signup_attribution_label) ?? <span className="ac-muted">미상</span>}</td>
                             <td className="ac-num"><b className="ac-strong">{paidOrderCountLabel(row)}</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
                             <td className="ac-num">{formatCount(Number(row.lead_input_count ?? 0))}</td>
                             <td><Chip tone={lifecycleTone(row.lifecycle ?? null)}>{str(row.lifecycle) ?? '미상'}</Chip><span className="ac-sub">{[str(row.account_class), str(row.traffic_class)].filter(Boolean).join(' · ')}</span></td>
-                            <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpen(expanded ? null : row.id)}>{expanded ? '접기' : '전체 보기'}</button></td>
                         </tr>
-                        {expanded ? <tr id={panelId}><td colSpan={9} className="ac-ledger-cell">
-                            <UserOrderHistory userId={row.id} refreshVersion={refreshVersion} />
-                            <dl className="ac-user-fields">
-                                {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
-                                    <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
-                                    <dd>{key === 'profile_image' && str(row[key])
-                                        ? <a href={str(row[key])!} target="_blank" rel="noreferrer noopener">사진 열기</a>
-                                        : displayValue(key, row[key] ?? null)}</dd>
-                                </div>)}
-                            </dl>
-                        </td></tr> : null}
-                    </Fragment>;
-                })}
-            </tbody>
-        </table>
-    </TablePanel>;
+                    ))}
+                </tbody>
+            </table>
+        </TablePanel>
+        {selectedUser ? <UserDetailDrawer key={selectedUser.id} row={selectedUser} refreshVersion={refreshVersion} onRefresh={onRefresh} onClose={() => setOpen(null)} /> : null}
+    </>;
 }
