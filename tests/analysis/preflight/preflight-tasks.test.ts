@@ -277,7 +277,7 @@ describe('preflight Cloud Tasks', () => {
         expect(createTask).toHaveBeenCalledOnce();
     });
 
-    it('preserves the dispatch reservation when Google disables project billing', async () => {
+    it('identifies the definitive billing refusal without retrying', async () => {
         const createTask = vi.fn().mockRejectedValue({ code: 7, reason: 'BILLING_DISABLED' });
         const client = {
             queuePath: vi.fn(() => 'queue-path'),
@@ -287,7 +287,7 @@ describe('preflight Cloud Tasks', () => {
 
         await expect(enqueuePreflightTask(preflightId, 1, { config, client }))
             .rejects.toMatchObject({
-                disposition: 'replayable',
+                disposition: 'terminal',
                 failureCode: 'CLOUD_TASKS_BILLING_DISABLED',
             });
         expect(createTask).toHaveBeenCalledOnce();

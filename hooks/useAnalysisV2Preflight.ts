@@ -1005,9 +1005,12 @@ export function useAnalysisV2Preflight({
         let timer: number | null = null;
         let activeScope: PreflightRequestScope | null = null;
         const generation = coordinator.currentGeneration;
+        const pollingStartedAt = preflightStartedAtRef.current ?? Date.now();
         const schedule = () => {
             if (cancelled || !coordinator.isCurrent(generation, pollingPreflightId)) return;
-            timer = window.setTimeout(() => void poll(), 1_500);
+            // Keep the normal result path responsive while limiting prolonged outage polling.
+            const delayMs = Date.now() - pollingStartedAt < 120_000 ? 1_500 : 10_000;
+            timer = window.setTimeout(() => void poll(), delayMs);
         };
         const poll = async () => {
             if (cancelled) return;

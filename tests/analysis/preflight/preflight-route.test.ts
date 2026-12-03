@@ -622,7 +622,7 @@ describe('preflight owner routes', () => {
         mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
         vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', 'anonymous-preflight-test-secret-with-at-least-32-bytes');
         vi.stubEnv('ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET', Buffer.alloc(32, 7).toString('base64url'));
-        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('replayable', 'CLOUD_TASKS_BILLING_DISABLED'));
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
 
         const response = await createPreflight(postRequest());
 
@@ -633,6 +633,7 @@ describe('preflight owner routes', () => {
             claimToken: expect.stringMatching(/^v1\./),
         });
         expect(mocks.anonymousMark).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'preflight.requested' }));
     });
 
     it('fails closed for the reserved demo target before anonymous admission or dispatch', async () => {
@@ -1211,13 +1212,25 @@ describe('preflight owner routes', () => {
 
     it('keeps authenticated polling attached when project billing blocks dispatch', async () => {
         mocks.trustedAccessMode.mockReturnValue('production');
-        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('replayable', 'CLOUD_TASKS_BILLING_DISABLED'));
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
 
         const response = await createPreflight(postRequest());
 
         expect(response.status).toBe(202);
         await expect(response.json()).resolves.toMatchObject({ preflightId, status: 'pending' });
         expect(mocks.store.blockQueueUnavailable).not.toHaveBeenCalled();
+        expect(mocks.store.markDispatched).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'preflight.requested' }));
+    });
+
+    it('ends the reservation when billing prevents dispatch outside public production intake', async () => {
+        mocks.trustedAccessMode.mockReturnValue('test_entitlement');
+        mocks.enqueue.mockRejectedValue(new PreflightTaskEnqueueError('terminal', 'CLOUD_TASKS_BILLING_DISABLED'));
+
+        const response = await createPreflight(postRequest());
+
+        expect(response.status).toBe(503);
+        expect(mocks.store.blockQueueUnavailable).toHaveBeenCalledWith(preflightId, userId);
         expect(mocks.store.markDispatched).not.toHaveBeenCalled();
     });
 

@@ -498,16 +498,10 @@ export async function enqueuePreflightTask(
         } catch (error) {
             if (isAlreadyExists(error)) return 'exists';
             const failureCode = preflightEnqueueFailureCode(error);
-            if (failureCode === 'CLOUD_TASKS_BILLING_DISABLED') {
-                // Billing restoration can replay the same reservation through maintenance.
-                // A second create call in this request cannot restore project billing.
-                throw new PreflightTaskEnqueueError(
-                    'replayable',
-                    failureCode,
-                    preflightEnqueueFailureMetadata(error),
-                );
-            }
-            if (attempt === 0 && isTerminalCreateFailure(error)) {
+            // This project-level refusal is definitive. The production intake route can
+            // explicitly keep the reservation pending and maintenance can replay it later.
+            if (failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
+                || (attempt === 0 && isTerminalCreateFailure(error))) {
                 throw new PreflightTaskEnqueueError(
                     'terminal',
                     failureCode,
