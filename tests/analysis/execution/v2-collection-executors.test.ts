@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
+import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
+import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { RelationshipCoverageIncompleteError } from '@/lib/services/instagram/completeness';
 import { mergeFollowerSnapshots } from '@/lib/services/instagram/follower-supplement';
@@ -57,6 +59,7 @@ import {
     createAnalysisProviderAdmissionStore,
 } from '../../../lib/services/analysis/provider-admission-store';
 import type { AnalysisV2StageExecutorContext } from '../../../lib/services/analysis/v2-worker';
+import { analysisV2CandidateId } from '../../../lib/services/analysis/v2-candidate-identity';
 import {
     createAnalysisV2CollectionTopology,
     createAnalysisV2ProfileFetchExecutor,
@@ -833,6 +836,59 @@ describe('analysis V2 concrete collection executors', () => {
         expect(adoption.resolve).toHaveBeenCalledTimes(2);
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
         expect(checkpointRelationshipSide).toHaveBeenCalledTimes(2);
+    });
+
+    it('publishes recovery fan-out only when saved private-name input preserves the original key', async () => {
+        const adoption = adoptedRelationshipStore(73);
+        const providers = providerStore();
+        const privateRows = Array.from({ length: 42 }, (_, index) => ({
+            username: `priv_${index}`,
+            fullName: `Fixture ${index}`,
+            isPrivate: true,
+            isVerified: false,
+        }));
+        const publicRows = Array.from({ length: 31 }, (_, index) => ({
+            username: `pub_${index}`,
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const rows = [...privateRows, ...publicRows];
+        const key = createPrivateNameBatchIdentity(privateRows.map(row => ({
+            id: analysisV2CandidateId(row.username), username: row.username, fullName: row.fullName,
+        })), AI_STAGE_POLICY_V211_VERSION).operationKey;
+        const loadRelationshipStaging = vi.fn(async () => ({
+            excludedUsername: 'girlfriend',
+            detailedPublicUsernames: publicRows.map(row => row.username),
+            privateMutualUsernames: privateRows.map(row => row.username),
+            privateMutualRows: privateRows,
+            mutualRows: rows,
+        }));
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                orderScopedCredentialSlot: 'secondary', paidVertexIncidentRecovery: true,
+                paidBasicPrivateNameRecoveryKey: key, followersDeclaredCount: 73, followingDeclaredCount: 73,
+            })),
+            providerRunStore: providers.value,
+            providerRunAdoptionStore: adoption.value,
+            getFollowers: vi.fn(async () => rows),
+            getFollowing: vi.fn(async () => rows),
+            evidenceStore: {
+                checkpointRelationshipSide: vi.fn(async () => ({ declaredCount: 73, coverageBps: 10_000 })),
+                freezeRelationships: vi.fn(async () => ({
+                    revision: 1, resultHash, exclusionDecisionHash: 'f'.repeat(64),
+                    followersResultHash: resultHash, followingResultHash: resultHash,
+                    mutualCount: 73, publicCount: 31, privateCount: 42,
+                    detailedPublicCount: 31, unscreenedPublicCount: 0,
+                })),
+                loadRelationshipStaging,
+            } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        await expect(executor(stageContext('relationships', state()))).resolves.toBeDefined();
+        privateRows.reverse();
+        await expect(executor(stageContext('relationships', state())))
+            .rejects.toThrow('PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
+        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
     it('passes the truncation allowance only through a cross-count adopted binding', async () => {

@@ -12,6 +12,7 @@ import {
     sealDevStandardArchive,
 } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createHash } from 'node:crypto';
+import { analysisV2CandidateId } from './v2-candidate-identity';
 import type {
     PaidCouponProfileMediaRecovery,
     PaidVertexIncidentProfileMediaRecovery,
@@ -164,6 +165,8 @@ export {
     normalizeAnalysisV2MediaSelections,
     type AnalysisV2ProfileMediaCoverage,
 } from './v2-media-normalization';
+
+export { analysisV2CandidateId } from './v2-candidate-identity';
 
 const PROFILE_BATCH_JOB_PREFIX = 'track:profiles:batch:';
 const LEGACY_MAX_PROFILE_AI_CONCURRENCY = 4;
@@ -900,14 +903,6 @@ function canonicalJson(value: unknown): string {
         )).join(',')}}`;
     }
     throw new Error('ANALYSIS_V2_STAGE_INVALID_JSON');
-}
-
-export function analysisV2CandidateId(username: string): string {
-    const normalized = normalizeUsername(username);
-    return `candidate:${createHash('sha256').update(
-        `analysis-v2-candidate-id-v1\n${normalized}`,
-        'utf8'
-    ).digest('hex').slice(0, 40)}`;
 }
 
 export function analysisV2CandidateBundleId(candidateId: string): string {
