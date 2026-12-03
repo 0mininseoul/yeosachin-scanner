@@ -24,6 +24,10 @@ const withdrawnFilterMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261204040700_filter_admin_withdrawn_users.sql',
     import.meta.url,
 ), 'utf8');
+const timelineMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261204050030_add_admin_order_timeline.sql',
+    import.meta.url,
+), 'utf8');
 const bliteMigrationName = readdirSync(new URL('../../../supabase/migrations/', import.meta.url))
     .find(name => name.endsWith('_precheckout_blite_single_collection.sql'));
 if (!bliteMigrationName) throw new Error('PRECHECKOUT_BLITE_MIGRATION_MISSING');
@@ -61,7 +65,7 @@ CREATE TABLE public.account_classification_audit (
 CREATE TABLE public.analysis_requests (
  id uuid primary key, user_id uuid not null references public.users(id), target_instagram_id text not null,
  share_enabled boolean default false, share_token text, step_data jsonb default '{}', gender_stats jsonb default '{}',
- error_message text, progress_step text
+ error_message text, progress_step text, status text, created_at timestamptz, completed_at timestamptz
 );
 CREATE TABLE public.analysis_results (id uuid primary key, request_id uuid not null references public.analysis_requests(id), suspect_instagram_id text);
 CREATE TABLE public.private_accounts (id uuid primary key, request_id uuid not null references public.analysis_requests(id), instagram_id text);
@@ -137,7 +141,7 @@ CREATE TABLE public.earlybird_orders (
  buyer_match_policy text, groble_buyer_email text, groble_buyer_phone_number text,
  groble_buyer_display_name text, disclosure_text text not null, result_request_id uuid, status text not null,
  paid_at timestamptz, actual_amount_krw int, expected_amount_krw int, preflight_id uuid, payment_id text,
- updated_at timestamptz default now()
+ updated_at timestamptz default now(), created_at timestamptz
 );
 CREATE TABLE public.earlybird_waitlist (id uuid primary key, user_id uuid references public.users(id));
 CREATE TABLE public.result_feedback (
@@ -145,7 +149,11 @@ CREATE TABLE public.result_feedback (
  request_id uuid REFERENCES public.analysis_requests(id) ON DELETE CASCADE, body text
 );
 CREATE TABLE public.earlybird_fulfillments (
- order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id), request_id uuid UNIQUE REFERENCES public.analysis_requests(id), status text
+ order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id), request_id uuid UNIQUE REFERENCES public.analysis_requests(id),
+ status text, completed_at timestamptz
+);
+CREATE TABLE public.earlybird_webhook_events (
+ order_id uuid, payment_id text, event_type text, disposition text, occurred_at timestamptz, refunded_at timestamptz
 );
 CREATE TABLE public.analysis_order_audit_bundles (
  request_id uuid, order_id uuid, version integer, cost_known_usd numeric, cost_conservative_usd numeric, cost_status text
@@ -188,6 +196,7 @@ await db.exec(bliteMigration);
 await db.exec(adminWithdrawalLookupMigration);
 await db.exec(retainedRecordsMigration);
 await db.exec(withdrawnFilterMigration);
+await db.exec(timelineMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -268,7 +277,7 @@ describe('account deletion migration', () => {
         await db.exec('SET ROLE service_role');
         try {
             expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows)
-                .toEqual([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
+                .toMatchObject([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
                     retainedOrder: true, resultPublished: false, preflightId: null, preflightScreenArchived: false,
                     costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50, complete: false, usageUnknown: false, costStatus: 'partial' } }] }]);
             expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows' AS rows`,
@@ -342,6 +351,48 @@ describe('account deletion migration', () => {
             .toEqual([{ rows: [] }]);
         expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows[0])
             .toMatchObject({ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null }] });
+    });
+
+    it('reports the retained paid timeline using the actual analysis completion and verified refund events', async () => {
+        const accountId = '3d809496-1cb8-4e4f-a081-8efc14a7a650';
+        const orderId = '3d809496-1cb8-4e4f-a081-8efc14a7a651';
+        const linkedRequest = '3d809496-1cb8-4e4f-a081-8efc14a7a652';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
+            VALUES ($1,'timeline@example.test','retired','production','external','retired')`, [accountId]);
+        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status,created_at,completed_at)
+            VALUES ($1,$2,'deleted','completed','2026-08-10 00:02Z','2026-08-10 00:20:13Z')`, [linkedRequest, accountId]);
+        await db.query(`INSERT INTO public.earlybird_orders(
+            id,user_id,target_instagram_id,target_followers_count,target_following_count,exclusion_decision,
+            disclosure_text,status,created_at,paid_at,actual_amount_krw,payment_id
+        ) VALUES ($1,$2,'deleted',0,0,'skip','retained_order_ledger','refunded',
+            '2026-08-09 23:55Z','2026-08-10 00:00Z',14900,'timeline-payment')`, [orderId, accountId]);
+        await db.query(`INSERT INTO public.admin_retained_order_request_links VALUES ($1,$2)`, [linkedRequest, orderId]);
+        await db.query(`INSERT INTO public.earlybird_fulfillments VALUES ($1,$2,'completed','2026-08-10 00:23Z')`, [orderId, linkedRequest]);
+        await db.query(`INSERT INTO public.earlybird_webhook_events VALUES
+            ($1,'timeline-payment','payment.cancel_requested','cancel_requested','2026-08-10 01:00Z',NULL),
+            ($1,'timeline-payment','payment.refunded','partial_refund_recorded','2026-08-10 01:11Z','2026-08-10 01:10Z'),
+            ($1,'timeline-payment','payment.refunded','refunded','2026-08-10 01:22Z','2026-08-10 01:20Z'),
+            ($1,'timeline-payment','payment.refunded','refunded','2026-08-10 01:23Z','2026-08-10 01:20Z'),
+            ($1,'wrong-payment','payment.refunded','refunded','2026-08-10 01:50Z','2026-08-10 01:50Z'),
+            ($1,'timeline-payment','payment.refunded','refund_mismatch','2026-08-10 01:55Z','2026-08-10 01:55Z')`, [orderId]);
+
+        const detail = async () => (await db.query<{ detail: { timeline: { kind: string; at: string }[] } }>(
+            `SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0 AS detail`, [orderId],
+        )).rows[0].detail;
+        await db.exec('SET ROLE service_role');
+        try {
+            const { timeline } = await detail();
+            expect(timeline.map(event => event.kind)).toEqual([
+                'order_created', 'payment_completed', 'analysis_requested', 'analysis_completed',
+                'order_completed', 'cancellation_requested', 'partial_refund', 'refund_completed',
+            ]);
+            expect(new Date(timeline[3].at).toISOString()).toBe('2026-08-10T00:20:13.000Z');
+            expect(new Date(timeline[7].at).toISOString()).toBe('2026-08-10T01:20:00.000Z');
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+        await db.query(`UPDATE public.analysis_requests SET status='failed' WHERE id=$1`, [linkedRequest]);
+        expect((await detail()).timeline.some(event => event.kind === 'analysis_completed')).toBe(false);
     });
 
     it('filters withdrawn accounts before paging and preserves exact account search', async () => {

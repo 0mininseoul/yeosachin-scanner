@@ -301,6 +301,40 @@ function OrderCostCards({ requestId, fallback, showConservative = false }: {
     </>;
 }
 
+const TIMELINE_LABEL: Record<NonNullable<AdminOrderRow['timeline']>[number]['kind'], string> = {
+    order_created: '주문 생성',
+    payment_completed: '결제 완료',
+    analysis_requested: '분석 요청 생성',
+    analysis_completed: '분석 완료',
+    order_completed: '주문 완료',
+    cancellation_requested: '취소 요청',
+    partial_refund: '부분 환불',
+    refund_completed: '환불 완료',
+};
+
+const timelineClock = new Intl.DateTimeFormat('ko-KR', {
+    timeZone: 'Asia/Seoul',
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+
+export function OrderTimeline({ order }: { order: AdminOrderRow }) {
+    const { timeline } = order;
+    if (!timeline?.length) return null;
+    const missingCompletion = order.orderStatus === 'completed' && !timeline.some(event => event.kind === 'analysis_completed');
+    return <Card title="주문 타임라인" description="한국시간">
+        <ol className="ac-order-timeline" role="list">
+            {timeline.map(({ kind, at }) => <li key={`${kind}:${at}`}>
+                {kind === 'analysis_completed'
+                    ? <Chip tone="ok">{TIMELINE_LABEL[kind]}</Chip>
+                    : <span>{TIMELINE_LABEL[kind]}</span>}
+                <time dateTime={at}>{timelineClock.format(new Date(at))}</time>
+            </li>)}
+        </ol>
+        {missingCompletion ? <p className="ac-empty">분석 완료 시각 기록 없음</p> : null}
+    </Card>;
+}
+
 /** Paid order without a permanent audit bundle: show the order facts honestly. */
 function OrderOnlyView({ order, note, costRefreshKey }: { order: AdminOrderRow; note: string; costRefreshKey: number }) {
     const status = adminOrderStatus(order);

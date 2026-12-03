@@ -328,6 +328,40 @@ it('keeps the bookmarked order search current and offers the exact audit when no
     }
 });
 
+it('shows the recorded completion time and timeline on an exact paid order without a bundle', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const orderId = '30000000-0000-4000-8000-000000000046';
+    const completedAt = '2026-12-03T08:12:43Z';
+    const order: AdminOrderRow = {
+        orderId, requestId: null, orderStatus: 'completed', targetInstagramId: 'timeline.example',
+        excludedInstagramId: null, planId: 'basic', paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900,
+        preflightId: null, preflightScreenArchived: false, userName: null, gender: null, birthyear: null,
+        attributionLabel: null, deviceLabel: null, bundle: null, costSnapshot: null,
+        timeline: [
+            { kind: 'payment_completed', at: '2026-12-03T08:00:00Z' },
+            { kind: 'analysis_completed', at: completedAt },
+            { kind: 'order_completed', at: '2026-12-03T08:13:00Z' },
+        ],
+    };
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        return Response.json({ rows: url.searchParams.get('orderId') === orderId ? [order] : [], nextCursor: null });
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialOrderId={orderId} />));
+        expect(container.textContent).toContain('주문 타임라인');
+        const timeline = container.querySelector('ol.ac-order-timeline')!;
+        expect([...timeline.querySelectorAll('time')].map(time => time.getAttribute('datetime')))
+            .toEqual(['2026-12-03T08:00:00Z', completedAt, '2026-12-03T08:13:00Z']);
+        expect(timeline.children[1].textContent).toContain('분석 완료');
+        expect(timeline.children[1].textContent).toContain('17:12:43');
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
 it('shows reversed orders in the expanded user and opens an audit by order ID without an analysis request', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const userId = '30000000-0000-4000-8000-000000000011';
