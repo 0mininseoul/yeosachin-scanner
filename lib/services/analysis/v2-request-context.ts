@@ -155,7 +155,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'))
                 || (parsed.data.paidBasicFollowerPair
-                    && (!parsed.data.paidVertexIncidentRecovery
+                    && (parsed.data.accessMode !== 'production'
+                        || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || claim.jobKey !== 'track:relationships:collect'))

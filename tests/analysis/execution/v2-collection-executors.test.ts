@@ -1839,11 +1839,11 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it.each([
-        { mode: 'complete', primaryCount: 99, expectedCount: 99, receiptCount: 1 },
-        { mode: 'supplement', primaryCount: 98, expectedCount: 99, receiptCount: 2 },
-        { mode: 'window expired', primaryCount: 98, expectedCount: 0, receiptCount: 1 },
+        { mode: 'complete', primaryCount: 99, expectedCount: 99, receiptCount: 1, incidentRecovery: true },
+        { mode: 'original request with supplement', primaryCount: 98, expectedCount: 99, receiptCount: 2, incidentRecovery: false },
+        { mode: 'window expired', primaryCount: 98, expectedCount: 0, receiptCount: 1, incidentRecovery: true },
     ])('limits the scoped paid follower repair to fresh receipts ($mode)', async ({
-        mode, primaryCount, expectedCount, receiptCount,
+        mode, primaryCount, expectedCount, receiptCount, incidentRecovery,
     }) => {
         const rows = Array.from({ length: 100 }, (_, index) => ({
             username: `account_${index}`,
@@ -1867,7 +1867,7 @@ describe('analysis V2 concrete collection executors', () => {
             requestContextStore: contextStore(requestContext({
                 followersDeclaredCount: 100,
                 followingDeclaredCount: 250,
-                paidVertexIncidentRecovery: true,
+                ...(incidentRecovery ? { paidVertexIncidentRecovery: true } : {}),
                 paidBasicFollowerPair: true,
                 orderScopedCredentialSlot: 'secondary',
             })),
@@ -1885,7 +1885,7 @@ describe('analysis V2 concrete collection executors', () => {
                 throw new RelationshipCoverageIncompleteError(primaryCount, 100);
             },
             evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
-            env: {},
+            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1', SELFHOSTED_AUTH_ENABLED: 'true' },
         });
         await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
             expectedCount ? 'stop after checkpoint' : '99% coverage is required',
