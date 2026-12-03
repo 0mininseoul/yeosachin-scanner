@@ -465,14 +465,16 @@ describe('operator console routes', () => {
 
     it('serves user demographics and daily signups', async () => {
         mocks.rpc.mockResolvedValue({ data: {
-            total: 3, paidUsers: 1,
+            total: 3, paidUsers: 1, refundedOrCancelledUsers: 1,
             byGenderAge: [{ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 }],
             bySource: [{ source: 'UTM: 인스타그램', users: 1, paidUsers: 1 }],
             daily: [{ day: '2026-11-19', signups: 1 }],
         }, error: null });
         const response = await getUserStats();
         expect(response.status).toBe(200);
-        expect((await response.json()).byGenderAge[0]).toEqual({ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 });
+        const stats = await response.json();
+        expect(stats.refundedOrCancelledUsers).toBe(1);
+        expect(stats.byGenderAge[0]).toEqual({ gender: 'female', ageBand: '25_29', users: 1, paidUsers: 1 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_user_stats', expect.objectContaining({ p_days: 30 }));
         mocks.rpc.mockResolvedValue({ data: { total: 'x' }, error: null });
         expect((await getUserStats()).status).toBe(503);

@@ -9,6 +9,7 @@ import { TrendChart } from './trend-chart';
 const statsSchema = z.object({
     total: z.number().int(),
     paidUsers: z.number().int(),
+    refundedOrCancelledUsers: z.number().int().nonnegative().nullable().default(null),
     byGenderAge: z.array(z.object({
         gender: z.enum(['female', 'male', 'unknown']),
         ageBand: z.enum(['10s', '20_24', '25_29', '30_34', '35_39', '40_plus', 'unknown']),
@@ -79,7 +80,16 @@ export function UserStatsPanel() {
     return <div className="ac-stack">
         <div className="ac-kpis">
             <Card className="ac-kpi"><div className="ac-kpi-l">전체 가입자</div><div className="ac-kpi-v">{formatCount(stats.total)}<small>명</small></div><div className="ac-meta">최근 30일 +{formatCount(signupTotal)}명</div></Card>
-            <Card className="ac-kpi"><div className="ac-kpi-l">결제 유저</div><div className="ac-kpi-v">{formatCount(stats.paidUsers)}<small>명</small></div><div className="ac-meta">가입자 대비 {pct(stats.paidUsers, stats.total)} · 결제 후 환불·취소 포함 · 0원·테스트 결제 제외</div></Card>
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">결제 유저</div>
+                <div className="ac-kpi-v">{formatCount(stats.paidUsers)}<small>명</small></div>
+                <div className="ac-meta">
+                    {stats.refundedOrCancelledUsers === null
+                        ? '환불·취소 집계 미상'
+                        : `이 중 환불·취소 ${formatCount(stats.refundedOrCancelledUsers)}명 (${pct(stats.refundedOrCancelledUsers, stats.paidUsers)})`}
+                </div>
+                <div className="ac-meta">가입자 대비 {pct(stats.paidUsers, stats.total)} · 0원·테스트 결제 제외</div>
+            </Card>
             {genderTotals.map(gender => <Card key={gender.key} className="ac-kpi"><div className="ac-kpi-l">{gender.label}</div><div className="ac-kpi-v">{formatCount(gender.users)}<small>명</small></div><div className="ac-meta">{pct(gender.users, stats.total)}</div></Card>)}
         </div>
         <div className="ac-cols ac-cols--even">

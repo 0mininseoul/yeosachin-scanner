@@ -305,6 +305,7 @@ export async function loadAdminUsers(
 const userStatsSchema = z.object({
     total: z.coerce.number().int().nonnegative(),
     paidUsers: z.coerce.number().int().nonnegative(),
+    refundedOrCancelledUsers: z.coerce.number().int().nonnegative().nullable().default(null),
     byGenderAge: z.array(z.object({
         gender: z.enum(['female', 'male', 'unknown']),
         ageBand: z.enum(['10s', '20_24', '25_29', '30_34', '35_39', '40_plus', 'unknown']),
