@@ -8,6 +8,7 @@ import {
 } from '@/lib/services/cherry/contracts';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import { CherryFace } from './shell';
+import { cherryStartPath } from './start-flow-state';
 import { openTossBilling } from './toss-billing';
 import './plan-card.css';
 
@@ -199,7 +200,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         <div className="chp-pay">
             {error ? <p className="ch-error" role="alert">{error}</p> : null}
             {relogin
-                ? <div className="ch-kakao"><AuthButtons redirectTo={`/cherry/start?check=${target.id}&step=plan`} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
+                ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', new URLSearchParams(window.location.search))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
                 : <button type="button" className="ch-button chp-start" disabled={!ready || busy} onClick={() => void pay()}>
                     {busy ? '결제창을 여는 중' : '체리 시작하기'}
                 </button>}

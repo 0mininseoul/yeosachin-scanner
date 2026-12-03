@@ -6,15 +6,6 @@ import { cherryRpc } from './rpc';
 import { loadCherrySettings } from './store';
 import { readTossConfig } from './toss';
 
-export interface CherryOffer { code: string; name: string; priceKrw: number; lockMonths: number | null }
-
-/** @deprecated The start page moves to resolveCherryPlanOffers (offers.ts); kept until it does. */
-export async function resolveCherryOffer(userId: string): Promise<CherryOffer | null> {
-    const rows = await cherryRpc<{ code: string; name: string; price_krw: number; lock_months: number | null }[]>('cherry_resolve_offer', { p_user: userId });
-    const row = rows[0];
-    return row ? { code: row.code, name: row.name, priceKrw: row.price_krw, lockMonths: row.lock_months } : null;
-}
-
 export async function cherrySalesOpenFor(userId: string | null): Promise<boolean> {
     const settings = await loadCherrySettings();
     return settings.sales_enabled || (userId !== null && settings.tester_user_ids.includes(userId));

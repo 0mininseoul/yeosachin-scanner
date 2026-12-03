@@ -1,0 +1,26 @@
+/* Profile check in progress (mockup 02). */
+.load { margin-top: 34px; display: grid; justify-items: center; text-align: center; }
+.load :global(.ch-pair) { margin-bottom: 6px; }
+.pulse { overflow: visible; font-size: 30px; }
+.pulse::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; border: 2px solid var(--blush); animation: pulse 1.6s ease-in-out infinite; }
+.chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; padding: 6px 12px 6px 6px; border-radius: 999px; background: #fff; border: 1px solid var(--line); font-size: 14px; font-weight: 800; overflow-wrap: anywhere; }
+.chip :global(.ch-face) { width: 28px; height: 28px; flex: none; font-size: 12px; }
+.load :global(.ch-title) { margin-top: 14px; }
+.load :global(.ch-lead) { margin-top: 10px; font-size: 14.5px; }
+.bar { margin-top: 26px; width: 100%; height: 6px; border-radius: 99px; background: #f1e3dc; overflow: hidden; }
+.bar span { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--cherry), var(--cherry-hot)); transition: width 0.9s ease-out; }
+.ticks { margin-top: 30px; display: grid; width: 100%; border-top: 1px solid var(--line); text-align: left; list-style: none; padding: 0; }
+.ticks li { display: flex; align-items: center; gap: 12px; padding: 15px 2px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.ticks small { margin-left: auto; color: var(--muted); font-size: 12.5px; }
+.dot { display: grid; place-items: center; width: 24px; height: 24px; flex: none; border-radius: 50%; background: var(--cherry); color: #fff; font-size: 13px; font-weight: 800; }
+.run { background: none; border: 3px solid var(--blush); border-top-color: var(--cherry); animation: spin 0.9s linear infinite; }
+.wait { background: none; border: 1.5px dashed #cbb9ad; }
+.waiting { color: #9a877b; }
+.safe { margin-top: 26px; display: flex; gap: 10px; align-items: flex-start; padding: 14px 16px; border-radius: 16px; background: var(--hero); color: #6b3340; font-size: 13.5px; text-align: left; }
+.safe svg { width: 18px; height: 18px; flex: none; margin-top: 1px; fill: none; stroke: var(--cherry); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes pulse { 50% { opacity: 0.35; transform: scale(1.06); } }
+@media (prefers-reduced-motion: reduce) {
+  .run, .pulse::after { animation: none; }
+  .bar span { transition: none; }
+}
