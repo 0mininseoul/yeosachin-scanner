@@ -26,7 +26,7 @@ const FIELD_LABEL: Record<string, string> = {
     analysis_count: '분석 횟수', is_paid_user: '유료 사용자', is_unlimited: '무제한',
     account_class: '계정 분류', traffic_class: '트래픽 분류', lifecycle: '계정 상태',
     classification_version: '분류 버전', first_paid_at: '첫 결제 시각', signup_attribution_label: '가입 유입 경로',
-    created_at: '가입 시각', updated_at: '수정 시각',
+    created_at: '가입 시각', updated_at: '수정 시각', withdrawal_state: '회원 탈퇴 상태', withdrawn_at: '탈퇴 시각',
     paid_order_count: '결제 주문 수', refunded_order_count: '환불 주문 수',
     partially_refunded_order_count: '부분 환불 주문 수', cancelled_order_count: '취소 주문 수',
     paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
@@ -39,9 +39,26 @@ function str(value: UserRow[string]): string | null {
     return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+function withdrawalStatus(value: UserRow[string]): { tone: 'block' | 'warn'; label: string } | null {
+    if (value === 'completed') return { tone: 'block', label: '탈퇴' };
+    if (value === 'in_progress') return { tone: 'warn', label: '탈퇴 처리 중' };
+    if (value === 'unknown') return { tone: 'warn', label: '탈퇴 여부 확인 필요' };
+    return null;
+}
+
+function userLabel(row: UserRow): string {
+    if (row.withdrawal_state === 'completed') return '탈퇴한 유저';
+    return str(row.name) ?? str(row.nickname) ?? '이름 없음';
+}
+
+function visibleEmail(row: UserRow): string | null {
+    return row.withdrawal_state === 'completed' ? null : str(row.email);
+}
+
 function displayValue(key: string, value: UserRow[string]): string {
     if (value === null || value === undefined || value === '') return '—';
     if (typeof value === 'boolean') return value ? '예' : '아니오';
+    if (key === 'withdrawal_state') return withdrawalStatus(value)?.label ?? '—';
     if (key === 'paid_amount_krw' && typeof value === 'number') return formatKrw(value);
     if (typeof value === 'number') return formatCount(value);
     if (/_at$/.test(key)) return formatDateTime(value);
@@ -74,6 +91,7 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
 }) {
     const dialogRef = useRef<HTMLDialogElement>(null);
     const pressedBackdrop = useRef(false);
+    const withdrawal = withdrawalStatus(row.withdrawal_state);
     const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
 
     useEffect(() => {
@@ -104,7 +122,10 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
         }}
     >
         <header className="ac-user-drawer-header">
-            <h2 id="admin-user-drawer-title">{str(row.name) ?? str(row.nickname) ?? '유저 상세'}</h2>
+            <div className="ac-user-drawer-account">
+                <h2 id="admin-user-drawer-title">{userLabel(row)}</h2>
+                {withdrawal ? <Chip tone={withdrawal.tone}>{withdrawal.label}</Chip> : null}
+            </div>
             <div className="ac-user-drawer-actions">
                 <button type="button" className="ac-btn ac-btn--sm" onClick={onRefresh} aria-label="유저 상세 새로고침">새로고침</button>
                 <button type="button" className="ac-btn ac-btn--sm" onClick={onClose} aria-label="유저 상세 닫기">닫기</button>
@@ -119,7 +140,7 @@ function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
                         <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
                         <dd>{key === 'profile_image' && str(row[key])
                             ? <a href={str(row[key])!} target="_blank" rel="noreferrer noopener">사진 열기</a>
-                            : displayValue(key, row[key] ?? null)}</dd>
+                            : displayValue(key, key === 'email' ? visibleEmail(row) : row[key] ?? null)}</dd>
                     </div>)}
                 </dl>
             </section>
@@ -220,18 +241,24 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                 </tr></thead>
                 <tbody>
                     {rows.length === 0 && !loading ? <EmptyRow colSpan={8}>{error ? '유저 정보를 확인할 수 없습니다.' : orderId ? '이 주문에 연결된 유저가 없습니다.' : '조건에 맞는 유저가 없습니다.'}</EmptyRow> : null}
-                    {rows.map(row => (
-                        <tr key={row.id}>
-                            <td className="ac-muted">{displayValue('created_at', row.created_at ?? null)}</td>
-                            <td><button type="button" className="ac-link" aria-haspopup="dialog" onClick={() => setOpen(row.id)}>{str(row.name) ?? '이름 없음'}</button><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
-                            <td><span>{str(row.email) ?? '—'}</span><span className="ac-sub">{str(row.phone_number) ?? '전화번호 없음'}</span></td>
-                            <td>{[displayValue('gender', row.gender ?? null), str(row.birthyear)].filter(value => value && value !== '—').join(' · ') || '—'}</td>
-                            <td>{str(row.signup_attribution_label) ?? <span className="ac-muted">미상</span>}</td>
-                            <td className="ac-num"><b className="ac-strong">{paidOrderCountLabel(row)}</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
-                            <td className="ac-num">{formatCount(Number(row.lead_input_count ?? 0))}</td>
-                            <td><Chip tone={lifecycleTone(row.lifecycle ?? null)}>{str(row.lifecycle) ?? '미상'}</Chip><span className="ac-sub">{[str(row.account_class), str(row.traffic_class)].filter(Boolean).join(' · ')}</span></td>
-                        </tr>
-                    ))}
+                    {rows.map(row => {
+                        const accountStatus = withdrawalStatus(row.withdrawal_state) ?? {
+                            tone: lifecycleTone(row.lifecycle ?? null),
+                            label: row.lifecycle === 'retired' ? '비활성' : str(row.lifecycle) ?? '미상',
+                        };
+                        return (
+                            <tr key={row.id}>
+                                <td className="ac-muted">{displayValue('created_at', row.created_at ?? null)}</td>
+                                <td><button type="button" className="ac-link" aria-haspopup="dialog" onClick={() => setOpen(row.id)}>{userLabel(row)}</button><span className="ac-sub">{str(row.nickname) ?? str(row.provider) ?? ''}</span></td>
+                                <td><span>{visibleEmail(row) ?? '—'}</span><span className="ac-sub">{str(row.phone_number) ?? '전화번호 없음'}</span></td>
+                                <td>{[displayValue('gender', row.gender ?? null), str(row.birthyear)].filter(value => value && value !== '—').join(' · ') || '—'}</td>
+                                <td>{str(row.signup_attribution_label) ?? <span className="ac-muted">미상</span>}</td>
+                                <td className="ac-num"><b className="ac-strong">{paidOrderCountLabel(row)}</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
+                                <td className="ac-num">{formatCount(Number(row.lead_input_count ?? 0))}</td>
+                                <td><Chip tone={accountStatus.tone}>{accountStatus.label}</Chip><span className="ac-sub">{[str(row.account_class), str(row.traffic_class)].filter(Boolean).join(' · ')}</span></td>
+                            </tr>
+                        );
+                    })}
                 </tbody>
             </table>
         </TablePanel>

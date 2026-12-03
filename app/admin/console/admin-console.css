@@ -299,6 +299,7 @@ td.ac-empty { text-align: center; }
     display: flex; align-items: center; justify-content: space-between; gap: 16px;
     padding: 18px; border-bottom: 1px solid var(--ac-line);
 }
+.ac-user-drawer-account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .ac-user-drawer-header h2 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
 .ac-user-drawer-actions { display: flex; gap: 8px; flex: none; }
 .ac-user-drawer-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }

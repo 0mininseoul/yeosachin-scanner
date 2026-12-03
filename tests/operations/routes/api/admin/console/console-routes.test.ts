@@ -508,6 +508,33 @@ describe('operator console routes', () => {
         expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_filtered', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
     });
 
+    it('labels completed and pending withdrawals while preserving the customer’s purchase totals', async () => {
+        const waitingId = '10000000-0000-4000-8000-000000000002';
+        const retiredId = '10000000-0000-4000-8000-000000000003';
+        const withdrawnAt = '2026-12-04T01:35:00Z';
+        const cursorTime = '2026-11-21T00:00:00Z';
+        const rows = [
+            { id: operatorId, lifecycle: 'retired', paid_order_count: 2, refunded_order_count: 1 },
+            { id: waitingId, lifecycle: 'retired', paid_order_count: 0 },
+            { id: retiredId, lifecycle: 'retired', paid_order_count: 0 },
+        ];
+        mocks.rpc.mockResolvedValue({ data: { rows: rows.map(row => ({ ...row, cursor_created_at: cursorTime })) }, error: null });
+        mocks.filterIds.mockResolvedValueOnce({ data: [
+            { account_id: operatorId, state: 'completed', completed_at: withdrawnAt },
+            { account_id: waitingId, state: 'database_purged', completed_at: null },
+        ], error: null });
+
+        const result = await getUsers(new Request('https://example.test/api/admin/users'));
+        expect(result.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await result.json()).toEqual({ rows: [
+            { ...rows[0], withdrawal_state: 'completed', withdrawn_at: withdrawnAt },
+            { ...rows[1], withdrawal_state: 'in_progress', withdrawn_at: null },
+            rows[2],
+        ], nextCursor: null });
+        expect(mocks.from).toHaveBeenCalledWith('account_deletion_jobs');
+        expect(mocks.filterIds).toHaveBeenCalledWith('account_id', [operatorId, waitingId, retiredId]);
+    });
+
     it('loads a customer’s paid and reversed orders under the operator gate with a stable cursor', async () => {
         const endpoint = 'https://example.test/api/admin/user-order-history';
         const post = (body: object) => getUserOrderHistory(new Request(endpoint, {
