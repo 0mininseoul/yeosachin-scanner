@@ -1252,19 +1252,30 @@ describe('analysis V2 provider run store', () => {
         ]);
     });
 
-    it('resumes a terminal run so a lost response can rebuild output without another Actor start', async () => {
+    it.each([null, 0.1911])('resumes a terminal run without another Actor start (usage %s)', async actualUsageUsd => {
         const { rpc, client } = clientWithRpc();
+        const saved = storedRow('succeeded', {
+            actualUsageUsd,
+            usageReconciledAt: actualUsageUsd === null ? null : '2026-07-13T17:21:30.000Z',
+        });
         rpc
-            .mockResolvedValueOnce({ data: storedRow('succeeded'), error: null })
+            .mockResolvedValueOnce({ data: saved, error: null })
             .mockResolvedValueOnce({
-                data: reservationResponse(false, storedRow('succeeded')),
+                data: reservationResponse(false, saved),
                 error: null,
             })
-            .mockResolvedValueOnce({ data: storedRow('succeeded'), error: null });
+            .mockResolvedValueOnce({ data: saved, error: null });
         const store = createAnalysisV2ProviderRunStore(client);
         const binding = await store.bindAdapterCheckpoint(identity);
 
         expect(binding.checkpoint.resumeRunId).toBe(runId);
+        expect(binding.stored?.actualUsageUsd).toBe(actualUsageUsd);
+        expect(binding.stored?.usageReconciledAt).toBe(saved.usageReconciledAt);
+        expect(rpc).toHaveBeenNthCalledWith(2, ANALYSIS_V2_PROVIDER_RUN_DATABASE_NAMES.reserveRpc,
+            expect.objectContaining({
+                p_claim_token: claimToken, p_operation_key: operationKey, p_input_hash: inputHash,
+                p_actor_id: identity.actorId, p_credential_slot: identity.credentialSlot, p_max_charge_usd: identity.maxChargeUsd,
+            }));
         await binding.checkpoint.onCostRunFinished?.({
             logicalProvider: 'apify',
             actorId: identity.actorId,
@@ -1272,11 +1283,12 @@ describe('analysis V2 provider run store', () => {
             maxChargeUsd: 0.40205,
             runId,
             status: 'succeeded',
-            usageTotalUsd: null,
+            usageTotalUsd: actualUsageUsd,
         });
         expect(rpc).toHaveBeenLastCalledWith(
             ANALYSIS_V2_PROVIDER_RUN_DATABASE_NAMES.terminalRpc,
-            expect.objectContaining({ p_actual_usage_usd: null })
+            expect.objectContaining({ p_claim_token: claimToken, p_reservation_token: reservationToken,
+                p_run_id: runId, p_actual_usage_usd: actualUsageUsd })
         );
     });
 
