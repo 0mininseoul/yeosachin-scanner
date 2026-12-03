@@ -67,6 +67,7 @@ export const ANALYSIS_V2_AI_RESULT_DATABASE_NAMES = Object.freeze({
     loadRequestRpc: 'load_analysis_v2_ai_result_checkpoint',
     loadPreparationRpc: 'load_analysis_v2_ai_preparation',
     couponNarrativeRetryRpc: 'can_retry_settled_coupon_narrative',
+    paidNarrativeRetryRpc: 'can_retry_rejected_paid_narrative',
     purgeRequestRpc: 'purge_analysis_v2_ai_result_checkpoints',
     maintainGlobalCacheRpc: 'maintain_analysis_v2_ai_global_result_cache',
 });
@@ -378,6 +379,7 @@ export interface AnalysisV2AiResultStore {
         resultSchema: z.ZodType<T>
     ): Promise<AnalysisV2AiPreparation<T>>;
     canRetrySettledCouponNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
+    canRetryRejectedPaidNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
     purgeRequestResults(requestId: string): Promise<number>;
     maintainGlobalCache(deleteLimit?: number): Promise<{
         acquired: boolean;
@@ -1091,6 +1093,19 @@ export function createAnalysisV2AiResultStore(
             return data === true;
         },
 
+        async canRetryRejectedPaidNarrative(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.paidNarrativeRetryRpc,
+                {
+                    p_request_id: input.requestId.toLowerCase(),
+                    p_operation_key: input.resultIdentity.operationKey,
+                }
+            );
+            if (error?.code === 'PGRST202') return false;
+            if (error) throwRpcError(error, 'paid narrative retry authorization');
+            return data === true;
+        },
+
         async purgeRequestResults(requestId) {
             const parsedRequestId = z.string().regex(UUID_PATTERN).safeParse(requestId);
             if (!parsedRequestId.success) {
@@ -1383,6 +1398,15 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     throw new AnalysisV2AiResultRecoveredCutoffError();
                 }
                 if (last?.status === 'response_rejected') {
+                    if (attempts.length === 1
+                        && !options.schedulerRecoveryOnly
+                        && aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+                        && resultIdentity.stage === 'highRiskNarrative'
+                        && request.data.jobKey === 'track:narratives:batch:0'
+                        && await resultStore!.canRetryRejectedPaidNarrative?.(lookup) === true) {
+                        expectedAttempt = 2;
+                        return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
+                    }
                     terminal = true;
                     if (resultIdentity.stage === 'highRiskNarrative') {
                         throw new AnalysisV2AiDurableNarrativeRejectionError();
