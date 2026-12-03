@@ -188,27 +188,19 @@ describe('earlybird owner order status route', () => {
     it('returns only an eligible waiting order for the verified session', async () => {
         const otherUser = '223e4567-e89b-42d3-a456-426614174000';
         const firstOwnOrder = '323e4567-e89b-42d3-a456-426614174001';
-        const queried = {
-            ...queryBuilder(null),
-            in: vi.fn().mockReturnThis(),
-            is: vi.fn().mockReturnThis(),
-            not: vi.fn().mockReturnThis(),
-            lte: vi.fn().mockReturnThis(),
-        };
-        queried.select.mockReturnValue(queried);
-        queried.eq.mockReturnValue(queried);
+        const queried = queryBuilder(null);
         queried.order.mockReturnValueOnce(queried).mockResolvedValueOnce({
             data: [
-                { order_id: RESULT_ID, purchase: { user_id: otherUser, plan_id: 'plus' } },
-                { order_id: firstOwnOrder, purchase: { user_id: USER_ID, plan_id: 'plus' } },
-                { order_id: ORDER_ID, purchase: { user_id: USER_ID, plan_id: 'basic' } },
+                { id: RESULT_ID, user_id: otherUser, plan_id: 'plus' },
+                { id: firstOwnOrder, user_id: USER_ID, plan_id: 'plus' },
+                { id: ORDER_ID, user_id: USER_ID, plan_id: 'basic' },
             ],
             error: null,
         });
         mocks.from.mockReturnValue(queried);
         mocks.rpc
-            .mockResolvedValueOnce({ data: { waiting: false }, error: null })
-            .mockResolvedValueOnce({ data: { waiting: true, peopleAhead: 4 }, error: null });
+            .mockResolvedValueOnce({ data: { waiting: true, queuePosition: null }, error: null })
+            .mockResolvedValueOnce({ data: { waiting: true, queuePosition: 3, peopleAhead: 4 }, error: null });
 
         const response = await GET(new Request(
             `https://example.com/api/earlybird/orders/latest?view=waiting&orderId=${RESULT_ID}`,
@@ -217,9 +209,9 @@ describe('earlybird owner order status route', () => {
         expect(response.status).toBe(200);
         expect(response.headers.get('cache-control')).toContain('no-store');
         expect(await response.json()).toEqual({ order: { orderId: ORDER_ID, planId: 'basic' } });
-        expect(queried.eq).toHaveBeenCalledWith('purchase.user_id', USER_ID);
-        expect(queried.eq).toHaveBeenCalledWith('purchase.status', 'paid');
-        expect(queried.lte).toHaveBeenCalledWith('next_attempt_at', expect.any(String));
+        expect(mocks.from.mock.calls).toEqual([['earlybird_orders']]);
+        expect(queried.eq).toHaveBeenCalledWith('user_id', USER_ID);
+        expect(queried.eq).toHaveBeenCalledWith('status', 'paid');
         expect(mocks.rpc.mock.calls).toEqual([firstOwnOrder, ORDER_ID].map(id => [
             'load_paid_analysis_capacity_v1', { p_order_id: id, p_user_id: USER_ID },
         ]));
