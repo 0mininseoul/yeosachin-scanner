@@ -410,6 +410,9 @@ const profileOutcomeSchema = z.object({
                 ? 'corroborated_official'
                 : 'uncorroborated_official';
         const expectedMedia = canonicalV28MediaSelectionProvenance(value.profile);
+        if (expectedMedia && value.triage?.evidenceBasis === 'display_name_only') {
+            expectedMedia.triageSelectedCount = 0;
+        }
         if (
             value.accountContextOverride !== expectedContext
             || value.officialScreeningStatus !== expectedStatus

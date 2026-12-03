@@ -15,6 +15,7 @@ const accountId = z.string().regex(/^account:[a-f0-9]{64}$/);
 const group = z.object({
     operationKey,
     accountIds: z.array(accountId).min(1).max(2),
+    displayNameOnly: z.literal(true).optional(),
 }).strict();
 const historicalGroup = group.extend({ accountIds: group.shape.accountIds.nullable() });
 const reply = z.discriminatedUnion('kind', [
@@ -34,6 +35,7 @@ export interface ProfileGenderPlanFence {
     jobKey: string;
     claimToken: string;
     inputHash: string;
+    displayNameTriage?: true;
 }
 export type PinProfileGenderPlan = (
     fence: ProfileGenderPlanFence, groups: readonly ProfileGenderGroup[],
@@ -47,7 +49,7 @@ export const pinProfileGenderPlan: PinProfileGenderPlan = async (fence, groups) 
             p_job_key: fence.jobKey,
             p_claim_token: fence.claimToken,
             p_input_hash: fence.inputHash,
-            p_groups: groups,
+            p_groups: fence.displayNameTriage ? { displayNameTriage: true, groups } : groups,
         },
     ));
     if (error) {
@@ -78,16 +80,26 @@ export async function planProfileGender(
 ): Promise<readonly ProfileGenderGroup[]> {
     if (accounts.length > ANALYSIS_V2_PROFILE_BATCH_LIMIT) drift();
     const unique = new Map(accounts.map(account => [account.accountId, account]));
-    const mark = (members: readonly GenderTriagePlanAccount[]): ProfileGenderGroup => ({
-        accountIds: members.map(member => member.accountId),
-        operationKey: plannedGenderTriageOperationKey(members, AI_STAGE_POLICY_V211_VERSION),
-    });
+    const mark = (members: readonly GenderTriagePlanAccount[]): ProfileGenderGroup => {
+        const displayNameOnly = members.some(member => member.input.displayNameOnly);
+        if (displayNameOnly && (!fence.displayNameTriage || members.some(member => !member.input.displayNameOnly))) drift();
+        return {
+            accountIds: members.map(member => member.accountId),
+            operationKey: plannedGenderTriageOperationKey(members, AI_STAGE_POLICY_V211_VERSION),
+            ...(displayNameOnly ? { displayNameOnly: true as const } : {}),
+        };
+    };
     const makeGroups = (members: readonly GenderTriagePlanAccount[]) => planGenderTriageMicrobatches(
         members.map(value => ({ accountId: value.accountId, value })),
     ).map(chunk => mark(chunk.map(row => row.value)));
-    const proposed = makeGroups([...unique.values()]);
+    const members = [...unique.values()];
+    const proposed = fence.displayNameTriage
+        ? [...makeGroups(members.filter(member => member.input.displayNameOnly)),
+            ...makeGroups(members.filter(member => !member.input.displayNameOnly))]
+        : makeGroups(members);
     let stored = await pin(fence, proposed);
     if (stored.kind === 'history') {
+        if (fence.displayNameTriage) drift();
         const unmatched = new Set(stored.groups.filter(row => row.accountIds === null).map(row => row.operationKey));
         const adopted: ProfileGenderGroup[] = [];
         const used = new Set<string>();
@@ -130,7 +142,8 @@ export async function planProfileGender(
             covered.add(id);
             return unique.get(id) ?? drift();
         });
-        if (mark(members).operationKey !== row.operationKey) drift();
+        const expected = mark(members);
+        if (expected.operationKey !== row.operationKey || expected.displayNameOnly !== row.displayNameOnly) drift();
     }
     if (covered.size !== unique.size) drift();
     return stored.groups;

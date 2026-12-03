@@ -457,7 +457,8 @@ interface ProfileGenderEvidence {
     policy: ReturnType<typeof mediaPolicy>;
     selectionProvenance?: ReturnType<typeof mediaSelectionProvenance>;
     profileEvidence?: GenderTriageInput['accountProfile'];
-    triageSha256: string;
+    displayNameOnly?: NonNullable<GenderTriageInput['displayNameOnly']>;
+    triageSha256: string | null;
 }
 type GenderEvaluation = () => ReturnType<AnalysisV2AiStageRuntime['gender']>;
 interface PlannedProfile {
@@ -468,6 +469,7 @@ interface PlannedProfile {
 }
 
 function profileGenderInput(media: TriageMedia, evidence: ProfileGenderEvidence): GenderTriageInput {
+    if (evidence.displayNameOnly) return { media: [], displayNameOnly: evidence.displayNameOnly };
     return {
         media: media.media,
         ...(evidence.profileEvidence ? { accountProfile: evidence.profileEvidence } : {}),
@@ -1258,7 +1260,10 @@ function screenedAccountContext(
     if (!outcome.profile) return 'uncertain';
     let expectedMedia: AnalysisV2ProfileAiOutcome['mediaSelectionProvenance'];
     try {
-        expectedMedia = mediaSelectionProvenance(mediaPolicy(outcome.profile, true));
+        const media = mediaSelectionProvenance(mediaPolicy(outcome.profile, true));
+        expectedMedia = media && outcome.triage?.evidenceBasis === 'display_name_only'
+            ? { ...media, triageSelectedCount: 0 }
+            : media;
     } catch {
         return 'uncertain';
     }
@@ -1381,6 +1386,7 @@ function publicFeatureRow(
             bundleId: analysisV2CandidateBundleId(outcome.candidateId),
             selectionIds: outcome.normalizedSelectionIds,
             triageAnalyzedSelectionIds: outcome.triage.analyzedSelectionIds,
+            ...(outcome.triage.evidenceBasis ? { triageEvidenceBasis: outcome.triage.evidenceBasis } : {}),
             featureAnalyzedSelectionIds: outcome.feature?.analyzedSelectionIds ?? [],
             captions: outcome.captions,
             posts,
@@ -2387,7 +2393,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 blockedCapacityTrial = true;
                 cutOffDuringExecution(startedResolverHandles, admittedResolver ? 'resolver_required_error' : undefined);
             } : undefined;
-            const requiresGenderPlan = context.state.planId === 'standard'
+            const displayNameTriage = context.publicDisplayNameTriage === true;
+            if (displayNameTriage && (aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || aiFence.schedulerCapability !== 'scheduler-v1')) {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
+            }
+            const requiresGenderPlan = (context.state.planId === 'standard' || displayNameTriage)
                 && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
                 && aiFence.schedulerCapability === 'scheduler-v1';
             const plannedGender = requiresGenderPlan ? dependencies.ai.profileGender : undefined;
@@ -2395,7 +2406,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR');
             }
             const inputStore = plannedGender ? dependencies.profileMediaInputs ?? profileMediaInputStore : null;
-            const inputFence = { ...aiFence, inputHash: context.claim.inputHash };
+            const inputFence = { ...aiFence, inputHash: context.claim.inputHash,
+                ...(displayNameTriage ? { displayNameTriage: true as const } : {}) };
             delivery?.enter('readyRead');
             const saved = await inputStore?.load(inputFence, Boolean(delivery)) ?? {
                 inputs: [], hasGenderHistory: false, hasUnownedFeatureHistory: false,
@@ -2524,10 +2536,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
                     const profile = item.profile;
 
+                    const fullName = displayNameTriage ? profile.fullName?.trim() : null;
+                    const displayNameOnly = fullName ? { candidateId, fullName } : undefined;
                     const policy = mediaPolicy(profile, inputQualityV28);
-                    const selectionProvenance = inputQualityV28
-                        ? mediaSelectionProvenance(policy)
-                        : undefined;
+                    const triageSelected = displayNameOnly ? [] : policy.triage.media;
+                    const selectedMedia = inputQualityV28 ? mediaSelectionProvenance(policy) : undefined;
+                    const selectionProvenance = displayNameOnly && selectedMedia
+                        ? { ...selectedMedia, triageSelectedCount: 0 }
+                        : selectedMedia;
                     const profileEvidence = inputQualityV28
                         ? {
                             fullName: profile.fullName ?? null,
@@ -2541,25 +2557,25 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         }
                         : undefined;
                     const triageNormalized = savedTriage
-                        ? await restoreProfileMedia(savedTriage, policy.triage.media, candidateId,
+                        ? await restoreProfileMedia(savedTriage, triageSelected, candidateId,
                             inputFence.requestId, dependencies.sourceMediaArchive)
-                        : await normalizeProfileMedia(policy.triage.media, candidateId, index + 1, 'triage');
+                        : await normalizeProfileMedia(triageSelected, candidateId, index + 1, 'triage');
                     if (context.state.planId === 'standard' && currentDevStandardArchive()?.mode === 'capture'
                         && policySupports(aiFence.aiStagePolicyVersion, 'partialMediaCoverage')) {
                         // A later model can choose features even when this capture skips them.
                         // Only the archive observes these extra inputs. The normal stage keeps
                         // its own coverage, checkpoints and model admission.
                         if (savedTriage) {
-                            await captureDevStandardMediaSelection(policy.triage.media, dependencies.normalizeMedia,
+                            await captureDevStandardMediaSelection(triageSelected, dependencies.normalizeMedia,
                                 aiFence.aiStagePolicyVersion, async () => triageNormalized);
                         }
-                        const remainder = remainingFeatureMedia(policy);
+                        const remainder = displayNameOnly ? policy.feature.media : remainingFeatureMedia(policy);
                         const pinned = savedBySlot.get(`${index}:feature_remainder`);
                         await captureDevStandardMediaSelection(remainder, dependencies.normalizeMedia, aiFence.aiStagePolicyVersion,
                             pinned ? () => restoreProfileMedia(pinned, remainder, candidateId,
                                 inputFence.requestId, dependencies.sourceMediaArchive) : undefined);
                     }
-                    const audit = resolverAudit(profile, policy.triage.media, triageNormalized.media);
+                    const audit = resolverAudit(profile, triageSelected, triageNormalized.media);
                     resolverAudits.set(candidateId, audit);
                     const usable = isAnalysisV2StageMediaCoverageUsable(triageNormalized.coverage, aiFence.aiStagePolicyVersion);
                     const archiveTriage = usable || inputStore !== null;
@@ -2568,10 +2584,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         : null;
                     if (inputStore && !savedTriage) {
                         newTriageInputs.push(profileMediaReceipt(
-                            index, 'triage', policy.triage.media, triageNormalized, triageSha256, null,
+                            index, 'triage', triageSelected, triageNormalized, triageSha256, null,
                         ));
                     }
-                    if (!usable) {
+                    if (!usable && !displayNameOnly) {
                         audit.skipReason = 'triage_media_unavailable';
                         return {
                             candidateId,
@@ -2598,10 +2614,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             mediaBundlePersisted: false,
                         };
                     }
-                    if (triageSha256 === null) throw new Error('ANALYSIS_V2_MEDIA_SELECTION_DRIFT');
+                    if (triageSha256 === null && !displayNameOnly) throw new Error('ANALYSIS_V2_MEDIA_SELECTION_DRIFT');
                     const evidence = {
                         ordinal: index, username: item.username, candidateId, profile, policy, selectionProvenance,
-                        profileEvidence, triageSha256,
+                        profileEvidence, displayNameOnly, triageSha256,
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
                     const acceptedAccount = archivedAccounts?.get(candidateId);
@@ -2621,11 +2637,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         kind: 'planned_gender',
                         account: prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion),
                         evidence,
-                        load: profileTriageLoader(triageNormalized, retain, dependencies.sourceMediaArchive, {
-                            requestId: context.claim.requestId,
-                            archiveId: analysisV2SourceMediaArchiveId({ candidateId, stage: 'triage' }),
-                            contentSha256: triageSha256,
-                        }),
+                        load: triageSha256 === null ? async () => triageNormalized
+                            : profileTriageLoader(triageNormalized, retain, dependencies.sourceMediaArchive, {
+                                requestId: context.claim.requestId,
+                                archiveId: analysisV2SourceMediaArchiveId({ candidateId, stage: 'triage' }),
+                                contentSha256: triageSha256,
+                            }),
                     };
                 }
 
@@ -2636,7 +2653,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     retryRemainder?: ProfileMediaInput,
                 ): Promise<AnalysisV2PreparedProfileAiOutcome> {
                     const { username, candidateId, profile, policy, selectionProvenance, profileEvidence, triageSha256 } = evidence;
-                    const triageArchiveCheckpoint = captureSourceArchiveRevisions
+                    const triageArchiveCheckpoint = captureSourceArchiveRevisions && triageSha256
                         ? { sourceMediaArchive: { triageSha256, featureRemainderSha256: null } }
                         : {};
                     const audit = resolverAudits.get(candidateId)!;
@@ -2695,7 +2712,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             ? v211FeatureAdmission(gender.result, profile)
                             : v29FeatureAdmission(gender.result, profile)
                         : null;
-                    const featureRemainder = remainingFeatureMedia(policy);
+                    const featureRemainder = evidence.displayNameOnly ? policy.feature.media : remainingFeatureMedia(policy);
                     const savedRemainder = savedBySlot.get(`${evidence.ordinal}:feature_remainder`);
                     const previousRemainder = savedRemainder ?? retryRemainder;
                     const remainderNormalized = previousRemainder
@@ -3039,7 +3056,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 genderResolutionResultHash:
                                     readyResolver?.resultHash ?? null,
                                 mediaBundlePersisted,
-                                ...(captureSourceArchiveRevisions
+                                ...(captureSourceArchiveRevisions && triageSha256
                                     ? { sourceMediaArchive: { triageSha256, featureRemainderSha256 } }
                                     : {}),
                                 ...(selectionProvenance
