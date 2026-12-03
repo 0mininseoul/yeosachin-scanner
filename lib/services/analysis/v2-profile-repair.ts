@@ -2,6 +2,7 @@ import {
     REPLACEMENT_PROFILE_ACTOR,
     REPLACEMENT_PROFILE_MAX_CHARGE_USD,
     runReplacementProfileDetails,
+    type ReplacementProfileBuild,
 } from '@/lib/services/instagram/providers/apify-profile-details';
 import {
     getApifyClient,
@@ -23,11 +24,14 @@ export const ANALYSIS_V2_PROFILE_REPAIR_OPERATION = 'profile-repair' as const;
  * build bump can never resume or be mistaken for a run produced by the previous build, and the
  * usernames are length-prefixed so the set and its order are both fixed.
  */
-export function profileRepairIdentity(usernames: readonly string[]): string {
+export function profileRepairIdentity(
+    usernames: readonly string[],
+    actorBuild: ReplacementProfileBuild = REPLACEMENT_PROFILE_ACTOR.build,
+): string {
     return canonicalProviderInput([
         'profile-repair-v1',
         REPLACEMENT_PROFILE_ACTOR.actorId,
-        REPLACEMENT_PROFILE_ACTOR.build,
+        actorBuild,
         ...usernames,
     ]);
 }
@@ -52,6 +56,7 @@ export interface RunAnalysisV2ProfileRepairInput {
     credentialSlot: ApifyCredentialSlot;
     providerRunCheckpoint: ProviderRunCheckpoint;
     env: Record<string, string | undefined>;
+    actorBuild?: ReplacementProfileBuild;
     /** Injectable for tests; production resolves it from the credential slot. */
     client?: ApifyClientLike;
 }
@@ -77,6 +82,7 @@ export async function runAnalysisV2ProfileRepair(
         usernames: input.usernames,
         credentialSlot: input.credentialSlot,
         maxTotalChargeUsd,
+        actorBuild: input.actorBuild,
         context,
     });
 }
