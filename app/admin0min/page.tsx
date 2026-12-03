@@ -1,6 +1,6 @@
 import Image from 'next/image';
 import Link from 'next/link';
-import { adminConsolePath, adminOrderCustomerPath, adminOrderSearchPath, isAdminConsoleId, NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
+import { adminConsolePath, adminOrderCustomerPath, adminOrderDetailPath, adminOrderSearchPath, isAdminConsoleId, NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { AuthButtons } from '@/components/auth-buttons';
 import { createClient } from '@/lib/supabase/server';
 import {
@@ -89,17 +89,20 @@ function ConsoleAccessState({
 
 export default async function AnalysisAuditPage({
     searchParams,
-}: { searchParams: Promise<{ requestId?: string | string[]; error?: string | string[]; view?: string | string[]; tab?: string | string[]; customerOrderId?: string | string[]; orderSearch?: string | string[]; workspace?: string | string[] }> }) {
+}: { searchParams: Promise<{ orderId?: string | string[]; requestId?: string | string[]; error?: string | string[]; view?: string | string[]; tab?: string | string[]; customerOrderId?: string | string[]; orderSearch?: string | string[]; workspace?: string | string[] }> }) {
     const params = await searchParams;
     const namchinWorkspace = params.workspace === 'namchin';
     const customerOrderId = typeof params.customerOrderId === 'string' && isAdminConsoleId(params.customerOrderId)
         ? params.customerOrderId : undefined;
     const orderSearch = typeof params.orderSearch === 'string' && isAdminConsoleId(params.orderSearch)
         ? params.orderSearch : undefined;
+    const orderId = typeof params.orderId === 'string' && isAdminConsoleId(params.orderId)
+        ? params.orderId : undefined;
     const requestId = typeof params.requestId === 'string' && isAdminConsoleId(params.requestId)
         ? params.requestId : undefined;
     const destination = namchinWorkspace ? NAMCHIN_ADMIN_CONSOLE_PATH
         : customerOrderId ? adminOrderCustomerPath(customerOrderId)
+        : orderId ? adminOrderDetailPath(orderId)
         : !requestId && orderSearch ? adminOrderSearchPath(orderSearch) : adminConsolePath(requestId);
     const loginFailed = typeof params.error === 'string'
         && ['bad_oauth_state', 'no_code', 'exchange_failed'].includes(params.error);
@@ -151,6 +154,7 @@ export default async function AnalysisAuditPage({
 
     return <AdminConsole
         initialRequestId={requestId ?? ''}
+        initialOrderId={orderId}
         initialView={typeof params.view === 'string' ? params.view : undefined}
         initialTab={typeof params.tab === 'string' ? params.tab : undefined}
         initialCustomerOrderId={customerOrderId}

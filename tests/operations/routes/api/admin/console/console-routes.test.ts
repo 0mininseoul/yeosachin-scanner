@@ -30,10 +30,11 @@ import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-input
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
 import { GET as getOrderCosts } from '@/app/api/admin/order-audit/[requestId]/costs/route';
-import { GET as getResultFeedback } from '@/app/api/admin/result-feedback/route';
+import { GET as getResultFeedback, POST as getUserResultFeedback } from '@/app/api/admin/result-feedback/route';
 import { adminOrderStatus, adminOrdersSchema, overviewSchema } from '@/app/admin/console/console-data';
 import { setKstDateRange } from '@/app/admin/console/table-date-range';
 import { encodeOrderCursor } from '@/lib/services/admin/console-records';
+import { POST as getUserOrderHistory } from '@/app/api/admin/user-order-history/route';
 import { GET as getUsers } from '../../../../../../app/api/admin/users/route';
 import { GET as getUserStats } from '../../../../../../app/api/admin/user-stats/route';
 
@@ -124,6 +125,25 @@ describe('operator console routes', () => {
         expect((await next.json()).nextCursor).toBeNull();
         expect(mocks.or).toHaveBeenCalledWith(`created_at.lt.${feedbackAt},and(created_at.eq.${feedbackAt},id.lt.${rows[24]!.id})`);
         expect((await getResultFeedback(new Request(`${url}?cursor=bogus`))).status).toBe(400);
+    });
+
+    it('filters drawer feedback by the selected user without exposing its internal owner ID', async () => {
+        const post = () => getUserResultFeedback(new Request('https://example.test/api/admin/result-feedback', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId: operatorId }),
+        }));
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await post()).status).toBe(403);
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        const row = { id: requestId, request_id: requestId, body: '고객의 피드백', created_at: '2026-12-02T01:00:00Z' };
+        mocks.select.mockReturnValueOnce({ order: mocks.order });
+        mocks.order.mockReturnValue({ order: mocks.order, limit: mocks.limit });
+        mocks.limit.mockReturnValueOnce({ eq: mocks.eq });
+        mocks.eq.mockResolvedValueOnce({ data: [{ ...row, user_id: operatorId }], error: null });
+        const response = await post();
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(mocks.eq).toHaveBeenCalledWith('user_id', operatorId);
+        expect(await response.json()).toEqual({ rows: [row], nextCursor: null });
     });
 
     it('separates reconciled Apify and metered Vertex amounts without exposing raw rollups', async () => {
@@ -486,6 +506,36 @@ describe('operator console routes', () => {
         expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
         expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
         expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_filtered', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
+    });
+
+    it('loads a customer’s paid and reversed orders under the operator gate with a stable cursor', async () => {
+        const endpoint = 'https://example.test/api/admin/user-order-history';
+        const post = (body: object) => getUserOrderHistory(new Request(endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        }));
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await post({ userId: operatorId })).status).toBe(403);
+        expect((await post({ userId: operatorId, cursor: 'invalid' })).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        const orders = Array.from({ length: 11 }, (_, index) => ({
+            orderId: `30000000-0000-4000-8000-${String(11 - index).padStart(12, '0')}`,
+            orderStatus: ['refunded', 'cancelled'][index] ?? 'completed',
+            targetInstagramId: 'example.target', planId: 'basic',
+            paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, partiallyRefunded: false,
+        }));
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: orders }, error: null });
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: orders.slice(10) }, error: null });
+        const response = await post({ userId: operatorId });
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        const first = await response.json();
+        expect(first.rows).toEqual(orders.slice(0, 10));
+        expect(first.nextCursor).toEqual(encodeOrderCursor(orders[9]!.paidAt, orders[9]!.orderId));
+        expect(await (await post({ userId: operatorId, cursor: first.nextCursor })).json())
+            .toEqual({ rows: orders.slice(10), nextCursor: null });
+        expect(mocks.rpc).toHaveBeenLastCalledWith('load_admin_user_order_history', {
+            p_user_id: operatorId, p_cursor_paid_at: orders[9]!.paidAt, p_cursor_id: orders[9]!.orderId, p_page_size: 11,
+        });
     });
 
     it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {
