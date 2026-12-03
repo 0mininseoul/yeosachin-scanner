@@ -26,7 +26,8 @@ const FIELD_LABEL: Record<string, string> = {
     account_class: '계정 분류', traffic_class: '트래픽 분류', lifecycle: '계정 상태',
     classification_version: '분류 버전', first_paid_at: '첫 결제 시각', signup_attribution_label: '가입 유입 경로',
     created_at: '가입 시각', updated_at: '수정 시각',
-    paid_order_count: '결제 주문 수', paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
+    paid_order_count: '결제 주문 수', refunded_order_count: '환불 주문 수', cancelled_order_count: '취소 주문 수',
+    paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
     lead_input_count: '분석 입력 수',
 };
 
@@ -44,6 +45,15 @@ function displayValue(key: string, value: UserRow[string]): string {
     if (/_at$/.test(key)) return formatDateTime(value);
     if (key === 'gender') return value === 'female' ? '여성' : value === 'male' ? '남성' : value;
     return value;
+}
+
+function paidOrderCountLabel(row: UserRow): string {
+    const total = Number(row.paid_order_count ?? 0);
+    const reversals = [
+        { label: '환불', count: Number(row.refunded_order_count ?? 0) },
+        { label: '취소', count: Number(row.cancelled_order_count ?? 0) },
+    ].filter(({ count }) => count > 0).map(({ label, count }) => total === 1 ? label : `${label} ${formatCount(count)}건`);
+    return `${formatCount(total)}건${reversals.length ? `(${reversals.join(' · ')})` : ''}`;
 }
 
 function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none' {
@@ -133,7 +143,7 @@ function UsersTable({ orderId }: { orderId?: string }) {
                             <td><span>{str(row.email) ?? '—'}</span><span className="ac-sub">{str(row.phone_number) ?? '전화번호 없음'}</span></td>
                             <td>{[displayValue('gender', row.gender ?? null), str(row.birthyear)].filter(value => value && value !== '—').join(' · ') || '—'}</td>
                             <td>{str(row.signup_attribution_label) ?? <span className="ac-muted">미상</span>}</td>
-                            <td className="ac-num"><b className="ac-strong">{formatCount(Number(row.paid_order_count ?? 0))}건</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
+                            <td className="ac-num"><b className="ac-strong">{paidOrderCountLabel(row)}</b><span className="ac-sub">{formatKrw(Number(row.paid_amount_krw ?? 0))}</span></td>
                             <td className="ac-num">{formatCount(Number(row.lead_input_count ?? 0))}</td>
                             <td><Chip tone={lifecycleTone(row.lifecycle ?? null)}>{str(row.lifecycle) ?? '미상'}</Chip><span className="ac-sub">{[str(row.account_class), str(row.traffic_class)].filter(Boolean).join(' · ')}</span></td>
                             <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={panelId} onClick={() => setOpen(expanded ? null : row.id)}>{expanded ? '접기' : '전체 보기'}</button></td>
