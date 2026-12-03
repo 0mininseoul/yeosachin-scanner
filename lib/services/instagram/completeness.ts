@@ -3,6 +3,15 @@ import { isInstagramUsername } from './username';
 
 export const RELATIONSHIP_MIN_COVERAGE_RATIO = 0.99;
 
+export class RelationshipCoverageIncompleteError extends Error {
+    constructor(collected: number, expected: number) {
+        super(
+            `SCRAPING_INCOMPLETE_ERROR: collected ${collected} unique of ${expected} relationships; `
+            + `${RELATIONSHIP_MIN_COVERAGE_RATIO * 100}% coverage is required.`
+        );
+    }
+}
+
 export function expectedRelationshipCount(declaredCount: unknown, limit: number): number {
     if (!Number.isSafeInteger(limit) || limit < 0 || limit > 500_000) {
         throw new Error('SCRAPING_CONFIG_ERROR: relationship limit is invalid.');
@@ -37,10 +46,7 @@ export function validateRelationshipCompleteness<T extends InstagramFollower>(
     const uniqueResult = [...unique.values()];
     const minimumComplete = minimumCompleteRelationshipCount(expectedCount);
     if (uniqueResult.length < minimumComplete) {
-        throw new Error(
-            `SCRAPING_INCOMPLETE_ERROR: collected ${uniqueResult.length} unique of ${expectedCount} relationships; ` +
-            `${RELATIONSHIP_MIN_COVERAGE_RATIO * 100}% coverage is required.`
-        );
+        throw new RelationshipCoverageIncompleteError(uniqueResult.length, expectedCount);
     }
     return uniqueResult;
 }

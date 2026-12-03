@@ -18,6 +18,7 @@ import {
 } from './profile-attempt';
 import { INSTAGRAM_USERNAME_PATTERN, mergeInstagramMentions } from '../username';
 import { normalizeInstagramTimestamp } from '../timestamp';
+import { assertConsistentFollowerIdentities } from '../follower-supplement';
 import {
     APIFY_PROVIDER_QUOTA_ERROR_CODE,
     APIFY_PROVIDER_START_REJECTED_ERROR_CODE,
@@ -37,18 +38,36 @@ import {
 } from './apify-relationship';
 
 export const APIFY_PROFILE_ACTOR_ID = 'apify/instagram-profile-scraper';
+export const APIFY_PROFILE_NO_ITEMS_ERROR = 'SCRAPING_INCOMPLETE_ERROR: Apify returned no_items for the requested profile.';
 export const APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD = 0.0026;
 export const APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD = 0.003;
 const APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS = 75;
 export const APIFY_RELATIONSHIP_ACTOR_ID =
     'scraping_solutions/instagram-scraper-followers-following-no-cookies';
 const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
-export const APIFY_OFFICIAL_FOLLOWING_ACTOR_ID = 'apify/instagram-followers-following-scraper';
-export const APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD = 0.002;
-const APIFY_OFFICIAL_FOLLOWING_BUILD = '0.0.227';
+export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
+export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
+const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
+export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
+const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
+const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;
+// Reserve the highest slot rate, including the actor start fee scheduled for December 16.
+const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.00125;
+const APIFY_COREGENT_FOLLOWING_START_CHARGE_USD = 0.10;
+export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 1.60;
+
+export function coregentFollowingMaximumCharge(declaredCount: number): number {
+    return declaredCount * APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD
+        + APIFY_COREGENT_FOLLOWING_START_CHARGE_USD;
+}
+export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-scraper';
+const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';
+export const APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD = 0.0013;
+export const APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD = 0.003;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const RESUMABLE_APIFY_STATUSES = new Set(['READY', 'RUNNING', 'TIMING-OUT', 'ABORTING']);
 export const APIFY_PROFILE_DATASET_HEADROOM_MS = 20_000;
+export const APIFY_PROFILE_MIN_START_WINDOW_MS = APIFY_PROFILE_DATASET_HEADROOM_MS + 1_000;
 
 async function withinProfileDeadline<T>(pending: Promise<T>, deadlineAtMs?: number): Promise<T> {
     if (deadlineAtMs === undefined) return pending;
@@ -255,6 +274,26 @@ const profileSchema = z.object({
     verified: z.boolean(),
     latestPosts: z.array(z.unknown()).optional(),
 }).passthrough();
+
+// Ordinary plan eligibility uses the visible account fields, but a partial row must
+// retain a valid Actor profile identity. The strict paid and B-lite schemas remain intact.
+const eligibilityWithoutPostCountSchema = profileSchema.pick({
+    username: true,
+    fullName: true,
+    biography: true,
+    profilePicUrl: true,
+    followersCount: true,
+    followsCount: true,
+    private: true,
+}).extend({
+    id: decimalIdSchema,
+    postsCount: z.undefined(),
+    error: z.never().optional(),
+});
+
+type EligibilityProfile = Pick<InstagramProfile,
+    'username' | 'fullName' | 'bio' | 'profilePicUrl' | 'followersCount' | 'followingCount' | 'isPrivate'>;
+export type OrdinaryPreflightProfile = InstagramProfile | EligibilityProfile;
 
 const profileUsernameEnvelopeSchema = z.object({
     username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
@@ -497,84 +536,105 @@ function parseApifyChildPosts(
     return { mediaItems, declaredMediaCount: mediaItems.length };
 }
 
-/** latestPosts를 InstagramPost[] 형식으로 변환 */
-function parseLatestPosts(rawPosts: unknown): InstagramPost[] {
+function parseApifyLatestPost(item: unknown, index: number): InstagramPost {
+    const parsed = latestPostSchema.safeParse(item);
+    if (!parsed.success) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
+        );
+    }
+    const post = parsed.data;
+    const type = normalizeApifyPostType(
+        post.type,
+        post.productType,
+        `Apify latestPosts ${index}번`
+    );
+    const taggedUsers = (post.taggedUsers ?? []).map((user) => user.username);
+    const thumbnailUrl = displayThumbnail(
+        post.displayUrl,
+        `Apify latestPosts ${index}번`,
+        post.videoUrl
+    );
+    if (
+        type !== 'carousel'
+        && ((post.childPosts?.length ?? 0) > 0 || (post.images?.length ?? 0) > 0)
+    ) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 carousel 필드가 서로 모순됩니다.`
+        );
+    }
+    if ((type === 'image' || type === 'carousel') && post.videoUrl) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 videoUrl이 서로 모순됩니다.`
+        );
+    }
+
+    const carousel = type === 'carousel'
+        ? parseApifyChildPosts(post, index)
+        : undefined;
+    const mentionedUsers = mergeInstagramMentions(
+        post.mentions ?? [],
+        carousel?.mediaItems.map(media => media.caption) ?? []
+    );
+    const likesCountHidden = post.likesCount === -1;
+    const commentsCountHidden = post.commentsCount === -1;
+
+    return {
+        id: String(post.id),
+        shortCode: post.shortCode,
+        caption: post.caption ?? undefined,
+        hashtags: post.hashtags ?? [],
+        imageUrl: thumbnailUrl,
+        ...(type === 'video' || type === 'reel' ? { thumbnailUrl } : {}),
+        videoUrl: post.videoUrl || undefined,
+        type,
+        ...(carousel
+            ? {
+                mediaItems: carousel.mediaItems,
+                declaredMediaCount: carousel.declaredMediaCount,
+                childrenComplete: true,
+            }
+            : {}),
+        likesCount: likesCountHidden ? 0 : post.likesCount ?? 0,
+        commentsCount: commentsCountHidden ? 0 : post.commentsCount ?? 0,
+        ...(likesCountHidden ? { likesCountHidden: true as const } : {}),
+        ...(commentsCountHidden ? { commentsCountHidden: true as const } : {}),
+        timestamp: normalizeInstagramTimestamp(post.timestamp),
+        taggedUsers,
+        mentionedUsers,
+    };
+}
+
+function parseLatestPosts(rawPosts: unknown, retainValidSamples = false): InstagramPost[] {
     if (rawPosts === undefined) return [];
     if (!Array.isArray(rawPosts)) {
         throw new Error('SCRAPING_SCHEMA_ERROR: Apify latestPosts가 배열이 아닙니다.');
     }
+    const samples = rawPosts.slice(0, 10);
+    if (!retainValidSamples) return samples.map(parseApifyLatestPost);
 
-    return rawPosts.slice(0, 10).map((item, index) => {
-        const parsed = latestPostSchema.safeParse(item);
-        if (!parsed.success) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
-            );
+    const posts: InstagramPost[] = [];
+    let firstInvalidSample: Error | undefined;
+    for (const [index, item] of samples.entries()) {
+        try {
+            posts.push(parseApifyLatestPost(item, index));
+        } catch (error) {
+            if (!(error instanceof Error) || !error.message.startsWith('SCRAPING_SCHEMA_ERROR: Apify latestPosts ')) {
+                throw error;
+            }
+            firstInvalidSample ??= error;
         }
-        const post = parsed.data;
-        const type = normalizeApifyPostType(
-            post.type,
-            post.productType,
-            `Apify latestPosts ${index}번`
-        );
-        const taggedUsers = (post.taggedUsers ?? []).map((user) => user.username);
-        const thumbnailUrl = displayThumbnail(
-            post.displayUrl,
-            `Apify latestPosts ${index}번`,
-            post.videoUrl
-        );
-        if (
-            type !== 'carousel'
-            && ((post.childPosts?.length ?? 0) > 0 || (post.images?.length ?? 0) > 0)
-        ) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 carousel 필드가 서로 모순됩니다.`
-            );
-        }
-        if ((type === 'image' || type === 'carousel') && post.videoUrl) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 videoUrl이 서로 모순됩니다.`
-            );
-        }
-
-        const carousel = type === 'carousel'
-            ? parseApifyChildPosts(post, index)
-            : undefined;
-        const mentionedUsers = mergeInstagramMentions(
-            post.mentions ?? [],
-            carousel?.mediaItems.map(media => media.caption) ?? []
-        );
-        const likesCountHidden = post.likesCount === -1;
-        const commentsCountHidden = post.commentsCount === -1;
-
-        return {
-            id: String(post.id),
-            shortCode: post.shortCode,
-            caption: post.caption ?? undefined,
-            hashtags: post.hashtags ?? [],
-            imageUrl: thumbnailUrl,
-            ...(type === 'video' || type === 'reel' ? { thumbnailUrl } : {}),
-            videoUrl: post.videoUrl || undefined,
-            type,
-            ...(carousel
-                ? {
-                    mediaItems: carousel.mediaItems,
-                    declaredMediaCount: carousel.declaredMediaCount,
-                    childrenComplete: true,
-                }
-                : {}),
-            likesCount: likesCountHidden ? 0 : post.likesCount ?? 0,
-            commentsCount: commentsCountHidden ? 0 : post.commentsCount ?? 0,
-            ...(likesCountHidden ? { likesCountHidden: true as const } : {}),
-            ...(commentsCountHidden ? { commentsCountHidden: true as const } : {}),
-            timestamp: normalizeInstagramTimestamp(post.timestamp),
-            taggedUsers,
-            mentionedUsers,
-        };
-    });
+    }
+    if (posts.length === 0 && firstInvalidSample) throw firstInvalidSample;
+    return posts;
 }
 
-function mapProfile(profile: Record<string, unknown>, includePosts: boolean): InstagramProfile {
+function mapProfile(
+    profile: Record<string, unknown>,
+    posts: 'full' | 'preview' | 'summary',
+    retainValidSamples = false,
+): InstagramProfile {
+    const includePosts = posts !== 'summary';
     const parsed = profileSchema.safeParse(profile);
     if (!parsed.success) {
         throw new Error(
@@ -582,15 +642,15 @@ function mapProfile(profile: Record<string, unknown>, includePosts: boolean): In
         );
     }
     const value = parsed.data;
-    const latestPosts = includePosts ? parseLatestPosts(value.latestPosts) : undefined;
-    if (includePosts && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
+    const latestPosts = includePosts ? parseLatestPosts(value.latestPosts, retainValidSamples) : undefined;
+    if (posts === 'full' && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
         throw new Error(
             'SCRAPING_INCOMPLETE_ERROR: Apify public profile has posts but no usable latestPosts.'
         );
     }
     const requiredRecentPosts = Math.min(value.postsCount, MAX_RECENT_POSTS);
     if (
-        includePosts
+        posts === 'full'
         && !value.private
         && (latestPosts?.length ?? 0) < requiredRecentPosts
     ) {
@@ -613,6 +673,48 @@ function mapProfile(profile: Record<string, unknown>, includePosts: boolean): In
         ...(includePosts ? { latestPosts } : {}),
         ...(includePosts && value.latestPosts !== undefined ? { returnedPostCount: value.latestPosts.length } : {}),
     };
+}
+
+function mapOrdinaryPreflightProfile(
+    item: Record<string, unknown>,
+    mode: 'full' | 'preview' | 'summary',
+): OrdinaryPreflightProfile {
+    if (item?.postsCount === undefined) {
+        const parsed = eligibilityWithoutPostCountSchema.safeParse(item);
+        if (parsed.success) {
+            const row = parsed.data;
+            const username = row.username.toLowerCase();
+            const matchingUrls = [item.inputUrl, item.url].every(url =>
+                url === undefined || (typeof url === 'string' && exactInstagramProfileUsername(url) === username)
+            );
+            if (matchingUrls) {
+                return {
+                    username,
+                    fullName: row.fullName ?? undefined,
+                    bio: row.biography ?? undefined,
+                    profilePicUrl: row.profilePicUrl || undefined,
+                    followersCount: row.followersCount,
+                    followingCount: row.followsCount,
+                    isPrivate: row.private,
+                };
+            }
+        }
+    }
+    try {
+        return mapProfile(item, mode, mode === 'preview');
+    } catch (error) {
+        if (
+            mode !== 'preview'
+            || !(error instanceof Error)
+            || !error.message.startsWith('SCRAPING_SCHEMA_ERROR: Apify latestPosts ')
+        ) {
+            throw error;
+        }
+        // An invalid post sample cannot invalidate an otherwise complete profile summary.
+        const { username, fullName, bio, profilePicUrl, followersCount, followingCount, isPrivate } =
+            mapProfile(item, 'summary');
+        return { username, fullName, bio, profilePicUrl, followersCount, followingCount, isPrivate };
+    }
 }
 
 export interface ParsedApifyProfileDataset {
@@ -703,7 +805,7 @@ export function parseApifyProfileDataset(
         }
         seenDatasetUsernames.add(key);
         try {
-            const profile = mapProfile(item as Record<string, unknown>, true);
+            const profile = mapProfile(item as Record<string, unknown>, 'full');
             profilesByUsername.set(key, profile);
         } catch (error) {
             failuresByUsername.set(
@@ -784,7 +886,8 @@ export function parseApifyRelationshipDataset(
     items: Array<Record<string, unknown>>,
     username: string,
     kind: ApifyRelationshipKind,
-    actorLimit: number
+    actorLimit: number,
+    includeUserIds = false
 ) {
     const expectedTypes = kind === 'followers'
         ? new Set(['followers'])
@@ -793,7 +896,7 @@ export function parseApifyRelationshipDataset(
         throw new Error('SCRAPING_SCHEMA_ERROR: Apify relationship dataset이 resultsLimit를 초과했습니다.');
     }
 
-    return items.map((item, index) => {
+    const rows = items.map((item, index) => {
         const parsed = relationshipItemSchema.safeParse(item);
         if (!parsed.success) {
             throw new Error(
@@ -808,12 +911,15 @@ export function parseApifyRelationshipDataset(
         }
         return {
             username: parsed.data.username,
+            ...(includeUserIds ? { providerUserId: String(parsed.data.id) } : {}),
             fullName: parsed.data.full_name || undefined,
             profilePicUrl: parsed.data.profile_pic_url,
             isPrivate: parsed.data.is_private,
             isVerified: parsed.data.is_verified,
         };
     });
+    if (includeUserIds) assertConsistentFollowerIdentities(rows);
+    return rows;
 }
 
 const officialFollowingRowSchema = z.object({
@@ -826,14 +932,14 @@ const officialFollowingRowSchema = z.object({
     isVerified: z.boolean(),
 });
 
-export function parseApifyOfficialFollowingDataset(
+export function parseApifyOfficialRelationshipDataset(
     items: Array<Record<string, unknown>>,
     username: string,
     kind: ApifyRelationshipKind,
     actorLimit: number
 ) {
-    if (kind !== 'following' || items.length > actorLimit) {
-        throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify following dataset scope.');
+    if (items.length > actorLimit) {
+        throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify relationship dataset scope.');
     }
     if (items.length === 1 && items[0]?.error === 'no_items') return [];
 
@@ -842,9 +948,9 @@ export function parseApifyOfficialFollowingDataset(
         if (
             !parsed.success
             || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()
-            || parsed.data.type.toLowerCase() !== 'following'
+            || parsed.data.type.toLowerCase() !== (kind === 'followers' ? 'follower' : 'following')
         ) {
-            throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify following row.');
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid official Apify relationship row.');
         }
         return {
             username: parsed.data.username,
@@ -856,8 +962,70 @@ export function parseApifyOfficialFollowingDataset(
     });
 }
 
+const coregentFollowingScopeSchema = z.object({
+    relationshipType: z.literal('FOLLOWING'),
+    sourceProfile: z.object({
+        username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+        id: decimalIdSchema,
+    }),
+});
+
+const coregentFollowingRowSchema = coregentFollowingScopeSchema.extend({
+    rowType: z.literal('relationship'),
+    user: z.object({
+        id: decimalIdSchema,
+        username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+        fullName: z.string().nullish(),
+        profilePicUrl: z.string().nullish(),
+        isPrivate: z.boolean(),
+        isVerified: z.boolean(),
+    }),
+});
+
+const coregentFollowingSummarySchema = coregentFollowingScopeSchema.extend({
+    rowType: z.literal('summary'),
+    coverage: z.object({
+        rowsReturned: z.number().int().nonnegative(),
+        filteredOut: z.literal(0),
+    }),
+});
+
+export function parseApifyCoregentFollowingDataset(
+    items: Array<Record<string, unknown>>,
+    username: string,
+    kind: ApifyRelationshipKind,
+    actorLimit: number
+) {
+    const summaries = items.filter(item => item.rowType === 'summary');
+    const summary = coregentFollowingSummarySchema.safeParse(summaries[0]);
+    if (kind !== 'following' || summaries.length !== 1 || !summary.success
+        || summary.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
+        || summary.data.coverage.rowsReturned !== items.length - 1 || items.length > actorLimit + 1) {
+        throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following summary.');
+    }
+    const rows = items.filter(item => item.rowType !== 'summary').map(item => {
+        const parsed = coregentFollowingRowSchema.safeParse(item);
+        if (!parsed.success || parsed.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()
+            || String(parsed.data.sourceProfile.id) !== String(summary.data.sourceProfile.id)) {
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid Coregent following row.');
+        }
+        const user = parsed.data.user;
+        return {
+            username: user.username,
+            providerUserId: String(user.id),
+            fullName: user.fullName || undefined,
+            profilePicUrl: user.profilePicUrl?.trim() || undefined,
+            isPrivate: user.isPrivate,
+            isVerified: user.isVerified,
+        };
+    });
+    assertConsistentFollowerIdentities(rows);
+    return rows;
+}
+
 function relationshipDefinition(
-    env: Record<string, string | undefined>
+    env: Record<string, string | undefined>,
+    includeUserIds: boolean
 ): ApifyRelationshipActorDefinition {
     return {
         logicalProvider: 'apify',
@@ -911,31 +1079,154 @@ function relationshipDefinition(
             resultsLimit,
             dataToScrape: kind === 'followers' ? 'Followers' : 'Followings',
         }),
-        parseDataset: parseApifyRelationshipDataset,
+        parseDataset: (items, username, kind, limit) =>
+            parseApifyRelationshipDataset(items, username, kind, limit, includeUserIds),
     };
 }
 
-function officialFollowingDefinition(
+const followerSupplementRowSchema = z.object({
+    sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    listType: z.literal('followers'),
+    username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    id: decimalIdSchema,
+    fullName: z.string().nullish(),
+    profilePicUrl: z.string().nullish(),
+    isPrivate: z.boolean(),
+    isVerified: z.boolean(),
+});
+
+const followerSupplementSummarySchema = z.object({
+    sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    listType: z.literal('followers'),
+    counter: z.number().int(),
+    asked: z.number().int(),
+    delivered: z.number().int().nonnegative(),
+    filteredOut: z.literal(0),
+    isPrivate: z.literal(false),
+});
+
+export function parseApifyFollowerSupplementDataset(
+    items: Array<Record<string, unknown>>,
+    username: string,
+    kind: ApifyRelationshipKind,
+    actorLimit: number
+) {
+    if (kind !== 'followers') throw new Error('SCRAPING_SCHEMA_ERROR: follower supplement received a following request.');
+    const rows = [];
+    let delivered: number | undefined;
+    for (const item of items) {
+        if (item.rowType === 'summary') {
+            const summary = followerSupplementSummarySchema.safeParse(item);
+            if (delivered !== undefined || !summary.success
+                || summary.data.sourceUsername.toLowerCase() !== username.toLowerCase()
+                || summary.data.counter !== actorLimit || summary.data.asked !== actorLimit) {
+                throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement summary differs from the frozen count.');
+            }
+            delivered = summary.data.delivered;
+            continue;
+        }
+        const parsed = followerSupplementRowSchema.safeParse(item);
+        if (!parsed.success || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()) {
+            throw new Error('SCRAPING_SCHEMA_ERROR: invalid follower supplement row.');
+        }
+        rows.push({
+            username: parsed.data.username,
+            providerUserId: String(parsed.data.id),
+            fullName: parsed.data.fullName ?? undefined,
+            profilePicUrl: parsed.data.profilePicUrl?.trim() || undefined,
+            isPrivate: parsed.data.isPrivate,
+            isVerified: parsed.data.isVerified,
+        });
+    }
+    if (rows.length > actorLimit || delivered !== rows.length) {
+        throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement rows differ from its summary.');
+    }
+    assertConsistentFollowerIdentities(rows);
+    return rows;
+}
+
+function followerSupplementDefinition(
     primary: ApifyRelationshipActorDefinition
 ): ApifyRelationshipActorDefinition {
     return {
         ...primary,
-        actorId: APIFY_OFFICIAL_FOLLOWING_ACTOR_ID,
-        actorBuild: APIFY_OFFICIAL_FOLLOWING_BUILD,
+        actorId: APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+        actorBuild: APIFY_FOLLOWER_SUPPLEMENT_BUILD,
         minimumLimit: 1,
-        maximumLimit: Math.min(primary.maximumLimit, 1_200),
-        maximumEstimatedCostUsd: 2.4,
-        estimatedCostPerResultUsd: APIFY_OFFICIAL_FOLLOWING_COST_PER_RESULT_USD,
+        maximumMetadataItems: 1,
+        estimatedCostPerResultUsd: APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD,
+        maximumEstimatedCostUsd: 1.6,
         buildInput: (username, _kind, resultsLimit) => ({
             usernames: [username],
-            resultsLimit,
-            dataToScrape: 'following',
+            listType: 'followers',
+            maxPerProfile: resultsLimit,
+            includeProfiles: false,
+            includeEngagement: false,
+            includeContacts: false,
+            includeAbout: false,
+            skipPrivate: false,
+            onlyVerified: false,
+            accountType: 'any',
         }),
-        parseDataset: parseApifyOfficialFollowingDataset,
+        parseDataset: parseApifyFollowerSupplementDataset,
     };
 }
 
-export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider {
+function officialRelationshipDefinition(
+    primary: ApifyRelationshipActorDefinition
+): ApifyRelationshipActorDefinition {
+    return {
+        ...primary,
+        actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+        actorBuild: APIFY_OFFICIAL_RELATIONSHIP_BUILD,
+        minimumLimit: 1,
+        maximumLimit: Math.min(primary.maximumLimit, 1_200),
+        maximumEstimatedCostUsd: 2.4,
+        estimatedCostPerResultUsd: APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+        buildInput: (username, kind, resultsLimit) => ({
+            usernames: [username],
+            resultsLimit,
+            dataToScrape: kind,
+        }),
+        parseDataset: parseApifyOfficialRelationshipDataset,
+    };
+}
+
+function coregentFollowingDefinition(
+    primary: ApifyRelationshipActorDefinition
+): ApifyRelationshipActorDefinition {
+    return {
+        ...primary,
+        actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+        actorBuild: APIFY_COREGENT_FOLLOWING_BUILD,
+        minimumLimit: 1,
+        maximumLimit: Math.min(primary.maximumLimit, 1_200),
+        maximumMetadataItems: 1,
+        estimatedCostPerResultUsd: APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD,
+        maximumEstimatedCostUsd: APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
+        timeoutSecs: APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS,
+        buildInput: (username, _kind, resultsLimit) => ({
+            profiles: [username],
+            relationshipType: 'FOLLOWING',
+            maxFollowingPerProfile: resultsLimit,
+            includePrivateAccounts: true,
+            includeProfileMetrics: false,
+            verifiedOnly: false,
+            maxConcurrency: 1,
+            maxRetries: 0,
+            proxyConfiguration: { useApifyProxy: false },
+        }),
+        parseDataset: parseApifyCoregentFollowingDataset,
+    };
+}
+
+type OrdinaryPreflightReader = (
+    username: string, context?: ProviderCallContext,
+) => Promise<OrdinaryPreflightProfile | null>;
+
+export function makeApifyProvider(
+    deps: ApifyProviderDeps = {},
+): ScraperProvider & { getOrdinaryPreflightProfile: OrdinaryPreflightReader } {
     const env = deps.env ?? process.env;
     const client = (credentialSlot?: ProviderCallContext['credentialSlot']) =>
         deps.client ?? getApifyClient(env, credentialSlot);
@@ -980,12 +1271,14 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         return Number(estimate.toFixed(12));
     }
 
-    async function getSingleProfile(
+    async function getSingleProfile<T extends { username: string }>(
         username: string,
         includePosts: boolean,
         invocationWaitLimitSecs: number | undefined,
-        context?: ProviderCallContext
-    ): Promise<InstagramProfile | null> {
+        context: ProviderCallContext | undefined,
+        project: (row: Record<string, unknown>, posts: 'full' | 'preview' | 'summary') => T,
+        readDatasetWhileCheckpointing = false,
+    ): Promise<T | null> {
         const settings = profileSettings();
         let effectiveInvocationWaitLimitSecs = invocationWaitLimitSecs;
         if (context?.invocationDeadlineAtMs !== undefined) {
@@ -993,6 +1286,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                 - Date.now()
                 - APIFY_PROFILE_DATASET_HEADROOM_MS;
             if (waitBudgetMs < 1_000) {
+                await context.checkFreshStartWindow?.();
                 throw profileRunPending(
                     'Apify profile invocation deadline is too close; retry the checkpointed run.'
                 );
@@ -1025,6 +1319,14 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
             : APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD;
         const apify = client(context?.credentialSlot);
         const durableRun = hasDurableProfileRunCheckpoint(context);
+        const readDataset = (datasetId: string) => waitForSettledApifyProfileDataset(
+            apify,
+            datasetId,
+            1,
+            settings,
+            context?.invocationDeadlineAtMs,
+        );
+        let previewDataset: ReturnType<typeof readDataset> | undefined;
         let run;
         try {
             run = await runWithApifyActorSlot(
@@ -1046,6 +1348,14 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                             maxItems: 2,
                             maxTotalChargeUsd: maximumChargeUsd,
                             executionMaxTotalChargeUsd: runMaximumChargeUsd,
+                            ...(readDatasetWhileCheckpointing
+                                ? {
+                                    onSuccessfulDataset: (datasetId: string) => {
+                                        previewDataset = readDataset(datasetId);
+                                        void previewDataset.catch(() => undefined);
+                                    },
+                                }
+                                : {}),
                             ...(effectiveInvocationWaitLimitSecs === undefined
                                 ? {}
                                 : { invocationWaitLimitSecs: effectiveInvocationWaitLimitSecs }),
@@ -1064,6 +1374,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
                     || error.message.startsWith('SCRAPING_RUN_PENDING_ERROR:')
                     || error.message === APIFY_PROVIDER_QUOTA_ERROR_CODE
                     || error.message.startsWith('ANALYSIS_PERSISTENCE_ERROR:')
+                    || error.message.startsWith('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR:')
                     || isApifyProviderLifecycleError(error)
                     || isApifyQueuedStartCancellation(error)
                     || error.message.startsWith('SCRAPING_CONFIG_ERROR:')
@@ -1090,13 +1401,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
 
         let page;
         try {
-            page = await waitForSettledApifyProfileDataset(
-                apify,
-                run.defaultDatasetId,
-                1,
-                settings,
-                context?.invocationDeadlineAtMs
-            );
+            page = await (previewDataset ?? readDataset(run.defaultDatasetId));
         } catch (error) {
             if (
                 durableRun
@@ -1133,7 +1438,15 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
             }
             return null;
         }
-        const profile = mapProfile(items[0] as Record<string, unknown>, includePosts);
+        if (
+            items[0]?.error === 'no_items'
+            && attributedProfileActorErrorUsername(items[0]) === username.toLowerCase()
+        ) {
+            // The Actor finished and identified the target, but supplied no evidence of nonexistence.
+            throw new Error(APIFY_PROFILE_NO_ITEMS_ERROR);
+        }
+        const posts = !includePosts ? 'summary' : context?.preflightPreview ? 'preview' : 'full';
+        const profile = project(items[0] as Record<string, unknown>, posts);
         if (profile.username.toLowerCase() !== username.toLowerCase()) {
             throw new Error('SCRAPING_SCHEMA_ERROR: Apify profile username이 요청과 다릅니다.');
         }
@@ -1144,23 +1457,26 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         username: string,
         context?: ProviderCallContext
     ): Promise<InstagramProfile | null> {
-        return getSingleProfile(username, true, undefined, context);
+        return getSingleProfile(username, true, undefined, context, mapProfile);
     }
 
     async function getProfileSummary(
         username: string,
         context?: ProviderCallContext
     ): Promise<InstagramProfile | null> {
-        return getSingleProfile(
-            username,
-            false,
-            Math.min(
-                context?.invocationWaitLimitSecs ?? APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS,
-                APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS
-            ),
-            context
-        );
+        return getSingleProfile(username, false, summaryWaitLimit(context), context, mapProfile);
     }
+
+    function summaryWaitLimit(context?: ProviderCallContext): number {
+        return Math.min(context?.invocationWaitLimitSecs ?? APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS,
+            APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS);
+    }
+
+    const getOrdinaryPreflightProfile: OrdinaryPreflightReader = (username, context) => {
+        const preview = context?.preflightPreview === true;
+        return getSingleProfile(username, preview, preview ? undefined : summaryWaitLimit(context),
+            context, mapOrdinaryPreflightProfile, preview);
+    };
 
     async function collectProfilesBatch(
         usernames: string[],
@@ -1370,14 +1686,20 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         kind: ApifyRelationshipKind,
         context?: ProviderCallContext
     ) {
-        const primary = relationshipDefinition(env);
-        const officialFollowing = context?.actorId === APIFY_OFFICIAL_FOLLOWING_ACTOR_ID;
-        if (officialFollowing && kind !== 'following') {
-            throw new Error('SCRAPING_CONFIG_ERROR: official Apify fallback only supports following.');
+        const primary = relationshipDefinition(env, context?.includeRelationshipUserIds === true);
+        let definition = primary;
+        if (context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
+            definition = officialRelationshipDefinition(primary);
+        } else if (context?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
+            if (kind !== 'followers') throw new Error('SCRAPING_CONFIG_ERROR: follower supplement is limited to followers.');
+            definition = followerSupplementDefinition(primary);
+        } else if (context?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+            if (kind !== 'following') throw new Error('SCRAPING_CONFIG_ERROR: Coregent is limited to following.');
+            definition = coregentFollowingDefinition(primary);
         }
         return runApifyRelationshipActor(
             client(context?.credentialSlot),
-            officialFollowing ? officialFollowingDefinition(primary) : primary,
+            definition,
             username,
             kind,
             limit,
@@ -1390,6 +1712,7 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
         paid: true,
         getProfileSummary,
         getProfile,
+        getOrdinaryPreflightProfile,
         getFollowers: (username, limit, context) =>
             collectRelationship(username, limit, 'followers', context),
         getFollowing: (username, limit, context) =>
@@ -1401,6 +1724,26 @@ export function makeApifyProvider(deps: ApifyProviderDeps = {}): ScraperProvider
 
 export const apifyProvider = makeApifyProvider();
 
+async function finishDirectProfileInvocation(context?: ProviderCallContext): Promise<void> {
+    // Direct preflight reads bypass scraper.runAttempt. Close the local renewal without changing
+    // the provider result, including when polling or reading the existing Actor run failed.
+    try {
+        await context?.onInvocationFinished?.();
+    } catch {
+        // Durable ownership remains fenced.
+    }
+}
+
+export async function getApifyOrdinaryPreflightProfile(
+    username: string, context?: ProviderCallContext,
+): Promise<OrdinaryPreflightProfile | null> {
+    try {
+        return await apifyProvider.getOrdinaryPreflightProfile(username, context);
+    } finally {
+        await finishDirectProfileInvocation(context);
+    }
+}
+
 export async function getApifyProfile(
     username: string,
     context?: ProviderCallContext
@@ -1411,13 +1754,7 @@ export async function getApifyProfile(
     try {
         return await apifyProvider.getProfile(username, context);
     } finally {
-        // Direct preflight callers do not pass through scraper.runAttempt;
-        // close their local renewal scope on pending/abort exits as well.
-        try {
-            await context?.onInvocationFinished?.();
-        } catch {
-            // Preserve the provider result; durable ownership remains fenced.
-        }
+        await finishDirectProfileInvocation(context);
     }
 }
 
@@ -1431,10 +1768,6 @@ export async function getApifyProfileSummary(
     try {
         return await apifyProvider.getProfileSummary(username, context);
     } finally {
-        try {
-            await context?.onInvocationFinished?.();
-        } catch {
-            // Preserve the provider result; durable ownership remains fenced.
-        }
+        await finishDirectProfileInvocation(context);
     }
 }

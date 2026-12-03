@@ -38,6 +38,10 @@
     },
     "crons": [
         {
+            "path": "/api/internal/earlybird-payment-analytics",
+            "schedule": "15 0 * * *"
+        },
+        {
             "path": "/api/internal/kakao-signup-discord-outbox",
             "schedule": "0 0 * * *"
         },

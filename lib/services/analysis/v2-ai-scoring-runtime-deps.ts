@@ -370,6 +370,44 @@ function lengthPrefixed(value: string): string {
     return `${Buffer.byteLength(value, 'utf8')}:${value}`;
 }
 
+const retainedReverseLikeOperation = z.object({
+    operationKey: z.string().regex(/^candidate-likers:[a-f0-9]{64}$/),
+    inputHash: z.string().regex(SHA256_PATTERN),
+});
+const retainedReverseLikeSources = retainedReverseLikeOperation.extend({
+    sources: z.array(retainedReverseLikeOperation.extend({
+        postUrls: z.array(z.string().url()).min(1).max(MAX_REVERSE_CANDIDATES),
+        coveredUrls: z.array(z.string().url()).min(1).max(MAX_REVERSE_CANDIDATES),
+    }).strict()).length(2),
+}).strict();
+
+async function loadRetainedReverseLikeSources(claim: AnalysisV2StageReadClaim) {
+    const { data, error } = await supabaseAdmin.rpc('load_earlybird_standard_reverse_like_sources', {
+        p_request_id: claim.requestId,
+        p_job_key: claim.jobKey,
+        p_claim_token: claim.claimToken,
+        p_job_input_hash: claim.jobInputHash,
+    });
+    if (error) throw new Error(`ANALYSIS_V2_PROVIDER_RUN_ADOPTION_PERSISTENCE_ERROR: retained scope failed (${safeRpcCode(error)}).`);
+    return data === null ? null : retainedReverseLikeSources.parse(data);
+}
+
+async function canRetryPaidBasicReverseLikes(
+    claim: AnalysisV2StageReadClaim,
+    operationKey: string,
+    inputHash: string
+): Promise<boolean> {
+    const { data, error } = await supabaseAdmin.rpc('can_retry_paid_basic_reverse_likes', {
+        p_request_id: claim.requestId,
+        p_job_key: claim.jobKey,
+        p_claim_token: claim.claimToken,
+        p_operation_key: operationKey,
+        p_input_hash: inputHash,
+    });
+    if (error) throw new Error(`PAID_BASIC_REVERSE_LIKE_SCOPE_UNAVAILABLE: ${safeRpcCode(error)}`);
+    return data === true;
+}
+
 function providerContext(
     checkpoint: Awaited<ReturnType<AnalysisV2ProviderRunStore['bindAdapterCheckpoint']>>['checkpoint']
 ): ProviderCallContext {
@@ -395,6 +433,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     selfHostedAuthAdapter?: ApifyInteractionAdapter;
     providerRunStore?: AnalysisV2ProviderRunStore;
     adoptionStore?: AnalysisV2ProviderRunAdoptionStore;
+    loadRetainedReverseLikeSources?: typeof loadRetainedReverseLikeSources;
+    canRetryPaidBasicReverseLikes?: typeof canRetryPaidBasicReverseLikes;
     providerAdmissionStore?: AnalysisProviderAdmissionStore;
     revenueCostOperationStore?: RevenueCostOperationStore;
     /** Injected only for the strict Basic/Standard test-entitlement cohort. */
@@ -413,6 +453,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     const selfHostedAuthRunStore = input.selfHostedAuthRunStore
         ?? analysisV2SelfHostedAuthRunStore;
     const contextStore = input.contextStore ?? analysisV2CollectionRequestContextStore;
+    const adoptionStore = input.adoptionStore ?? analysisV2ProviderRunAdoptionStore;
+    const loadRetainedSources = input.loadRetainedReverseLikeSources ?? loadRetainedReverseLikeSources;
+    const canRetryReverseLikes = input.canRetryPaidBasicReverseLikes ?? canRetryPaidBasicReverseLikes;
     const env = input.env ?? process.env;
     return {
         async collect(rawInput) {
@@ -509,9 +552,46 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     credentialSlot: providerBinding.credentialSlot,
                     maxChargeUsd,
                 } as const;
-                if (requestContext.paidCouponScoreRecovery && !isStrictFreshRequest) {
-                    const adoption = await (input.adoptionStore ?? analysisV2ProviderRunAdoptionStore)
-                        .resolve(providerRunIdentity);
+                if ((requestContext.paidCouponScoreRecovery || requestContext.paidVertexIncidentRecovery) && !isStrictFreshRequest) {
+                    let adoption;
+                    try {
+                        adoption = await adoptionStore.resolve(providerRunIdentity);
+                    } catch (error) {
+                        if (!(error instanceof Error) || error.message !== 'ADOPTION_DATASET_UNAVAILABLE'
+                            || !requestContext.paidVertexIncidentRecovery || requestContext.planId !== 'standard') throw error;
+                        const retained = await loadRetainedSources(claim);
+                        if (!retained) throw error;
+                        if (retained.operationKey !== operationKey || retained.inputHash !== providerRunIdentity.inputHash) {
+                            throw new Error('ANALYSIS_V2_REVERSE_LIKE_SCOPE_MISMATCH');
+                        }
+                        const remaining = new Set(candidates.map(row => row.postUrl));
+                        for (const source of retained.sources) {
+                            const posts = new Set(source.postUrls.map(canonicalPostUrl));
+                            if (posts.size !== source.postUrls.length
+                                || source.coveredUrls.map(canonicalPostUrl).some(url => !posts.has(url) || !remaining.delete(url))) {
+                                throw new Error('ANALYSIS_V2_REVERSE_LIKE_SCOPE_MISMATCH');
+                            }
+                        }
+                        if (remaining.size !== 0) throw new Error('ANALYSIS_V2_REVERSE_LIKE_SCOPE_MISMATCH');
+
+                        const likers: Awaited<ReturnType<typeof adapter.getPostLikers>>[number][] = [];
+                        for (const source of retained.sources) {
+                            const adopted = await adoptionStore.resolve({
+                                ...providerRunIdentity,
+                                operationKey: source.operationKey,
+                                inputHash: source.inputHash,
+                            });
+                            if (!adopted || adopted.operationKey !== source.operationKey || adopted.inputHash !== source.inputHash) {
+                                throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                            }
+                            const covered = new Set(source.coveredUrls.map(canonicalPostUrl));
+                            const items = await adapter.getPostLikers(
+                                source.postUrls, REVERSE_LIKE_LIMIT, providerContext(adoptedProviderCheckpoint(adopted))
+                            );
+                            likers.push(...items.filter(item => covered.has(canonicalPostUrl(item.postUrl))));
+                        }
+                        return { operationKey, likers };
+                    }
                     if (adoption) {
                         const likers = await adapter.getPostLikers(
                             candidates.map(row => row.postUrl),
@@ -521,14 +601,33 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                         return { operationKey, likers };
                     }
                 }
+                let providerIdentity = providerRunIdentity;
+                if ((rawInput.dispatchGeneration ?? 1) > 1
+                    && requestContext.accessMode === 'production'
+                    && requestContext.planId === 'basic'
+                    && requestContext.orderScopedCredentialSlot === 'secondary') {
+                    // Inspect an interrupted receipt without rebinding it to the new lease.
+                    const prior = await providerRunStore.load(providerRunIdentity);
+                    if (prior?.status === 'aborted'
+                        && await canRetryReverseLikes(claim, operationKey, providerRunIdentity.inputHash)) {
+                        const retryInput = ['paid-basic-reverse-like-retry-v1', providerRunIdentity.inputHash]
+                            .map(lengthPrefixed).join('\n');
+                        providerIdentity = {
+                            ...providerRunIdentity,
+                            operationKey: createAnalysisV2ProviderOperationKey('candidate-likers', retryInput),
+                            inputHash: createAnalysisV2ProviderInputHash(retryInput),
+                        };
+                    }
+                }
+                const activeOperationKey = providerIdentity.operationKey;
                 const rawBinding = isStrictFreshRequest
-                    ? await providerRunStore.bindAdapterCheckpoint(providerRunIdentity, {
+                    ? await providerRunStore.bindAdapterCheckpoint(providerIdentity, {
                         revenueCostOperationStore,
                         freshProvenanceStore: injectedFreshProvenanceStore
                             ?? analysisRevenueFreshProvenanceStore,
                         jobInputHash: claim.jobInputHash,
                     })
-                    : await providerRunStore.bindAdapterCheckpoint(providerRunIdentity);
+                    : await providerRunStore.bindAdapterCheckpoint(providerIdentity);
                 const binding = {
                     ...rawBinding,
                     checkpoint: await withAnalysisProviderAdmissionCheckpoint({
@@ -540,7 +639,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                         workloadRole: 'paid',
                         requestId: claim.requestId,
                         jobKey: claim.jobKey,
-                        operationKey,
+                        operationKey: activeOperationKey,
                         claimToken: claim.claimToken,
                         env,
                         store: providerAdmissionStore,
@@ -555,12 +654,12 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                 const stored = await providerRunStore.load({
                     requestId: claim.requestId,
                     jobKey: claim.jobKey,
-                    operationKey,
+                    operationKey: activeOperationKey,
                 });
                 if (!stored || stored.status !== 'succeeded' || !stored.runId) {
                     throw new Error('ANALYSIS_V2_REVERSE_LIKE_PROVIDER_RUN_NOT_SUCCEEDED');
                 }
-                return { operationKey, likers };
+                return { operationKey: activeOperationKey, likers };
             };
             const executeSelfHostedAuth = async () => {
                 const canonicalInput = [

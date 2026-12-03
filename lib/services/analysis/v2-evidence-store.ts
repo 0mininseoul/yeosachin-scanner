@@ -45,7 +45,8 @@ const usernameSchema = z.string()
 const relationshipFullNameSchema = z.string()
     .transform(value => value
         .normalize('NFKC')
-        .replace(/[\u0000-\u001f\u007f]/g, ' ')
+        // PostgreSQL's relationship validator rejects both C0 and C1 controls.
+        .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim())
     .pipe(z.string().max(200))
@@ -224,6 +225,7 @@ export type AnalysisV2RelationshipSideSourceInput =
         provider: Extract<AnalysisV2RelationshipProvider, 'apify' | 'selfhosted_auth'>;
         providerRunId: string;
         providerOperationKey: string;
+        primaryProviderRun?: { runId: string; operationKey: string };
     }
     | {
         status: 'not_applicable';
@@ -285,6 +287,7 @@ export const ANALYSIS_V2_EVIDENCE_DATABASE_NAMES = Object.freeze({
     targetManifestTable: 'analysis_v2_target_evidence_manifests',
     targetInteractorTable: 'analysis_target_interactors',
     checkpointRelationshipSideRpc: 'checkpoint_analysis_v2_relationship_side',
+    checkpointSupplementedFollowersRpc: 'checkpoint_analysis_v2_supplemented_followers',
     checkpointRelationshipNotApplicableRpc:
         'checkpoint_analysis_v2_relationship_side_not_applicable',
     freezeRelationshipsRpc: 'freeze_analysis_v2_relationships',
@@ -399,6 +402,10 @@ const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
         provider: z.enum(['apify', 'selfhosted_auth']),
         providerRunId: z.string().regex(PROVIDER_RUN_ID_PATTERN),
         providerOperationKey: z.string().max(128),
+        primaryProviderRun: z.object({
+            runId: z.string().regex(PROVIDER_RUN_ID_PATTERN),
+            operationKey: z.string().max(128),
+        }).strict().optional(),
     }).strict(),
     z.object({
         status: z.literal('not_applicable'),
@@ -1191,6 +1198,12 @@ export function createAnalysisV2EvidenceStore(
             const providerOperationKey = source.status === 'collected'
                 ? relationshipOperationKey(side, source.providerOperationKey)
                 : null;
+            const primaryProviderRun = source.status === 'collected'
+                ? source.primaryProviderRun
+                : undefined;
+            if (primaryProviderRun && (side !== 'followers' || source.status !== 'collected' || source.provider !== 'apify')) {
+                throw new AnalysisV2RelationshipIncompleteError();
+            }
 
             const { data, error } = source.status === 'not_applicable'
                 ? await client.rpc(
@@ -1205,20 +1218,26 @@ export function createAnalysisV2EvidenceStore(
                     }
                 )
                 : await client.rpc(
-                    ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
+                    primaryProviderRun
+                        ? ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointSupplementedFollowersRpc
+                        : ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
                     {
-                    p_request_id: input.requestId.toLowerCase(),
-                    p_job_key: input.jobKey,
-                    p_claim_token: input.claimToken.toLowerCase(),
-                    p_job_input_hash: input.jobInputHash,
-                    p_side: side,
-                    p_declared_count: declaredCount,
-                    p_input_hash: inputHash,
-                    p_result_hash: resultHash,
-                    p_provider: source.provider,
-                    p_provider_run_id: source.providerRunId,
-                    p_provider_operation_key: providerOperationKey,
-                    p_rows: relationshipRowsForDatabase(rows),
+                        p_request_id: input.requestId.toLowerCase(),
+                        p_job_key: input.jobKey,
+                        p_claim_token: input.claimToken.toLowerCase(),
+                        p_job_input_hash: input.jobInputHash,
+                        p_side: side,
+                        p_declared_count: declaredCount,
+                        p_input_hash: inputHash,
+                        p_result_hash: resultHash,
+                        p_provider: source.provider,
+                        p_provider_run_id: source.providerRunId,
+                        p_provider_operation_key: providerOperationKey,
+                        p_rows: relationshipRowsForDatabase(rows),
+                        ...(primaryProviderRun ? {
+                            p_primary_run_id: primaryProviderRun.runId,
+                            p_primary_operation_key: relationshipOperationKey(side, primaryProviderRun.operationKey),
+                        } : {}),
                     }
                 );
             if (error) throwRpcError(error, 'relationship side checkpoint');

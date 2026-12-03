@@ -255,6 +255,28 @@ describe('prepareAnalysisImages', () => {
         removeEventListener.mockRestore();
     });
 
+    it('returns completed optional images at the deadline while a decode is still running', async () => {
+        vi.useFakeTimers();
+        let finishDecode!: (value: string) => void;
+        const unfinished = new Promise<string>(resolve => { finishDecode = resolve; });
+        try {
+            const ready = 'https://example.test/profile.jpg';
+            const pending = 'https://example.test/post.jpg';
+            const next = prepareAnalysisImages(ready, [pending], {
+                returnReadyOnAbort: true,
+                deadlineAtMs: Date.now() + 2_000,
+                loadImage: url => url === ready ? Promise.resolve('profile') : unfinished,
+                onError: vi.fn(),
+            });
+            await vi.advanceTimersByTimeAsync(2_000);
+            expect(await next).toEqual([{ url: ready, role: 'profile', base64: 'profile' }]);
+        } finally {
+            finishDecode('late');
+            await vi.advanceTimersByTimeAsync(0);
+            vi.useRealTimers();
+        }
+    });
+
     it('does not start queued image work once the absolute deadline expires', async () => {
         vi.useFakeTimers();
         try {

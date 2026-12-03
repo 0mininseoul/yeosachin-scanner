@@ -46,15 +46,10 @@ describe('paid result publication guard migration contract', () => {
         expect(migration).toContain('request_id = p_request_id');
     });
 
-    it('puts every result and share boundary behind the same authority helper', () => {
+    it('puts every private result boundary behind the same authority helper', () => {
         for (const relativePath of [
             'app/api/analysis/result/[requestId]/route.ts',
             'app/api/analysis/v2/result/[requestId]/route.ts',
-            'app/api/share/[token]/route.ts',
-            'app/api/share/[token]/image/route.ts',
-            'app/api/share/[token]/opengraph-image/route.tsx',
-            'app/api/share/enable/route.ts',
-            'app/share/[token]/layout.tsx',
             'app/api/image-proxy/route.ts',
             'app/api/analysis/status/[requestId]/route.ts',
             'app/api/analysis/progress/[requestId]/route.ts',

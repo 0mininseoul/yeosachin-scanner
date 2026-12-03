@@ -19,6 +19,10 @@ const pilotRetentionMigration = readFileSync(new URL(
     '../../supabase/migrations/20261130110500_hold_failed_paid_coupon_pilot_checkpoints.sql',
     import.meta.url,
 ), 'utf8');
+const paidRetentionMigration = readFileSync(new URL(
+    '../../supabase/migrations/20261203050000_retain_confirmed_paid_recovery_inputs.sql',
+    import.meta.url,
+), 'utf8');
 
 function readMigrationFunction(filename: string, name: string, last = false): string {
     const sql = readFileSync(new URL(`../../supabase/migrations/${filename}`, import.meta.url), 'utf8');
@@ -586,7 +590,13 @@ describe('permanent order audit bundle SQL behavior', () => {
                 ADD COLUMN plan_id TEXT, ADD COLUMN disclosure_version TEXT,
                 ADD COLUMN expected_amount_krw INTEGER, ADD COLUMN actual_amount_krw INTEGER,
                 ADD COLUMN status TEXT, ADD COLUMN payment_id TEXT,
-                ADD COLUMN expected_groble_product_id TEXT;
+                ADD COLUMN expected_groble_product_id TEXT, ADD COLUMN paid_at TIMESTAMPTZ;
+            CREATE TABLE public.earlybird_fulfillments (
+                order_id UUID PRIMARY KEY, request_id UUID UNIQUE, status TEXT, next_attempt_at TIMESTAMPTZ
+            );
+            CREATE TABLE public.analysis_v2_failure_receipts (
+                request_id UUID PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL
+            );
             CREATE TABLE public.earlybird_first15_canary_provider_rearms (
                 order_id UUID, source_request_id UUID
             );
@@ -613,6 +623,16 @@ describe('permanent order audit bundle SQL behavior', () => {
         const sqlMigration = (file: string) => readFileSync(
             new URL(`../../supabase/migrations/${file}`, import.meta.url), 'utf8',
         );
+        await db.exec(readMigrationFunction(
+            '20260901192353_fix_analysis_v2_score_audit_expiry_orphans.sql',
+            'purge_expired_analysis_v2_score_audit_evidence',
+        ));
+        await db.exec(readMigrationFunction(
+            '20260727032000_add_analysis_v2_score_audit.sql', 'purge_failed_analysis_v2_score_audit_sources',
+        ));
+        const priorScoreRetention = sqlMigration('20261130113000_keep_active_scores_and_resume_coupon_narrative.sql');
+        await db.exec(priorScoreRetention.slice(0, priorScoreRetention.indexOf('CREATE TABLE')) + 'COMMIT;');
+        await db.exec(paidRetentionMigration);
         await db.exec(readMigrationFunction(
             '20260716130000_allow_carousel_child_captions.sql', 'analysis_v2_valid_profile_snapshot',
         ));
@@ -1787,8 +1807,11 @@ describe('permanent order audit bundle SQL behavior', () => {
         expect(completedFence.rows[0]?.purge_fenced_at).toBeNull();
     });
 
-    it.each([false, true])('commits fenced failure and honors an exact coupon hold (%s)', async pilotHold => {
-        const suffix = pilotHold ? '19' : '18';
+    it.each([
+        ['unpaid', '18'], ['pilot', '19'], ['paid', '23'], ['unverified', '24'], ['held', '25'],
+    ])('commits fenced failure and preserves only eligible recovery inputs (%s)', async (scenario, suffix) => {
+        const pilotHold = scenario === 'pilot';
+        const paidHold = scenario === 'paid';
         const requestId = `80000000-0000-4000-8000-0000000000${suffix}`;
         const preflightId = `81000000-0000-4000-8000-0000000000${suffix}`;
         const orderId = `82000000-0000-4000-8000-0000000000${suffix}`;
@@ -1821,27 +1844,38 @@ describe('permanent order audit bundle SQL behavior', () => {
             INSERT INTO public.analysis_v2_result_summaries(request_id, target_instagram_id, plan_id)
             VALUES ($1, 'fixture.audit.failure', 'standard')
         `, [requestId]);
-        if (pilotHold) {
+        if (scenario !== 'unpaid') {
             await db.query(`UPDATE public.analysis_requests SET user_id = $2 WHERE id = $1`, [requestId, claimToken]);
             await db.query(`
                 INSERT INTO public.earlybird_orders(
                     id, user_id, result_request_id, operator_paid_checkout_pilot, plan_id,
                     disclosure_version, expected_amount_krw, actual_amount_krw, status, payment_id,
-                    expected_groble_product_id
-                ) VALUES ($1, $2, $3, true, 'plus', 'earlybird-auto-email-v4', 10900, 0,
-                          'analysis_in_progress', 'test-payment', 'test-product')
-            `, [orderId, claimToken, requestId]);
+                    expected_groble_product_id, paid_at
+                ) VALUES ($1, $2, $3, $4, 'plus', 'earlybird-auto-email-v4', 10900, $5,
+                          'analysis_in_progress', 'test-payment', 'test-product', clock_timestamp())
+            `, [orderId, claimToken, requestId, pilotHold, pilotHold ? 0 : 10900]);
+            await db.query(`
+                INSERT INTO public.earlybird_fulfillments VALUES
+                    ($1, $2, 'analysis_in_progress', COALESCE($3, clock_timestamp()))
+            `, [orderId, requestId, scenario === 'held' ? '2099-01-01T00:00:00Z' : null]);
             await db.query(`
                 INSERT INTO public.earlybird_webhook_events VALUES
-                    ($1, 'test-payment', 'test-product', 'payment.completed', 'accepted', 0)
-            `, [orderId]);
+                    ($1, 'test-payment', 'test-product', 'payment.completed', 'accepted', $2)
+            `, [orderId, pilotHold || scenario === 'unverified' ? 0 : 10900]);
+            await db.query(`
+                INSERT INTO public.analysis_v2_failure_receipts VALUES ($1, clock_timestamp())
+            `, [requestId]);
+        }
+        if (pilotHold) {
             await db.query(`
                 INSERT INTO public.paid_coupon_pilot_recovery_holds(order_id, expires_at)
                 VALUES ($1, clock_timestamp() + INTERVAL '1 hour')
             `, [orderId]);
+        }
+        if (pilotHold || paidHold) {
             await db.query(`
                 INSERT INTO public.analysis_v2_media_artifacts(request_id, artifact_key, expires_at)
-                VALUES ($1, 'pilot-media', clock_timestamp() + INTERVAL '6 hours')
+                VALUES ($1, 'recovery-media', clock_timestamp() + INTERVAL '6 hours')
             `, [requestId]);
         }
 
@@ -1907,17 +1941,29 @@ describe('permanent order audit bundle SQL behavior', () => {
         expect(claim.rows[0]?.claim.attemptCount).toBe(1);
         await db.query('SELECT public.assemble_analysis_order_audit_bundle($1)', [requestId]);
 
-        if (pilotHold) {
+        if (pilotHold || paidHold) {
             expect((await readFailure()).rows[0]).toMatchObject({
                 status: 'failed', pii_scrubbed_at: null, audit_status: 'failed',
                 purged: false, working_set: true, audited: true,
             });
-            await db.query(`
-                INSERT INTO public.earlybird_first15_canary_provider_rearms VALUES ($1, $2)
-            `, [orderId, requestId]);
-            await db.query(`
-                UPDATE public.earlybird_orders SET result_request_id = NULL WHERE id = $1
-            `, [orderId]);
+            if (pilotHold) {
+                await db.query(`
+                    INSERT INTO public.earlybird_first15_canary_provider_rearms VALUES ($1, $2);
+                `, [orderId, requestId]);
+                await db.query('UPDATE public.earlybird_orders SET result_request_id = NULL WHERE id = $1', [orderId]);
+            } else {
+                await db.query("UPDATE public.earlybird_fulfillments SET status = 'manual_review' WHERE order_id = $1", [orderId]);
+                const expiry = await db.query(`
+                    SELECT audit.last_error_code,
+                           audit.next_attempt_at - receipt.created_at = INTERVAL '168 hours' AS exact_expiry
+                    FROM public.analysis_order_audit_assembly_queue audit
+                    JOIN public.analysis_v2_failure_receipts receipt USING (request_id)
+                    WHERE audit.request_id = $1
+                `, [requestId]);
+                expect(expiry.rows).toEqual([
+                    { last_error_code: 'ANALYSIS_ORDER_AUDIT_PAID_RECOVERY_RETENTION', exact_expiry: true },
+                ]);
+            }
             await db.query('SELECT public.scrub_terminal_analysis_v2_preflights()');
             expect((await readFailure()).rows[0]).toMatchObject({ pii_scrubbed_at: null });
             const claimMedia = () => db.query<{ media: { requestId: string }[] }>(
@@ -1926,15 +1972,20 @@ describe('permanent order audit bundle SQL behavior', () => {
             expect((await claimMedia()).rows[0]?.media).toEqual([]);
             expect((await db.query('SELECT public.claim_analysis_order_audit_bundle($1) AS claim',
                 [requestId])).rows[0]).toEqual({ claim: null });
-            await db.query(`
-                UPDATE public.earlybird_orders SET result_request_id = $2 WHERE id = $1
-            `, [orderId, requestId]);
-            await db.query(`
-                UPDATE public.paid_coupon_pilot_recovery_holds
-                SET created_at = statement_timestamp() - INTERVAL '2 hours',
-                    expires_at = statement_timestamp() - INTERVAL '1 hour'
-                WHERE order_id = $1
-            `, [orderId]);
+            if (pilotHold) {
+                await db.query('UPDATE public.earlybird_orders SET result_request_id = $2 WHERE id = $1', [orderId, requestId]);
+                await db.query(`
+                    UPDATE public.paid_coupon_pilot_recovery_holds
+                    SET created_at = statement_timestamp() - INTERVAL '2 hours',
+                        expires_at = statement_timestamp() - INTERVAL '1 hour'
+                    WHERE order_id = $1
+                `, [orderId]);
+            } else {
+                await db.query(`
+                    UPDATE public.analysis_v2_failure_receipts
+                    SET created_at = statement_timestamp() - INTERVAL '169 hours' WHERE request_id = $1
+                `, [requestId]);
+            }
             await db.query(`
                 UPDATE public.analysis_order_audit_assembly_queue SET next_attempt_at = statement_timestamp()
                 WHERE request_id = $1

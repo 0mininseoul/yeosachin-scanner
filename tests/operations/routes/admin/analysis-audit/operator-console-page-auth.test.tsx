@@ -228,6 +228,16 @@ describe('operator console page authentication boundary', () => {
         }
     });
 
+    it('retains bounded order search and customer destinations through login', () => {
+        const search = `/admin0min?view=orders&orderSearch=${requestId}`;
+        const customer = `/admin0min?view=users&tab=table&customerOrderId=${requestId}`;
+        expect(readAdminConsoleDestination(`${search}&continue=//untrusted.example`)).toBe(search);
+        expect(readAdminConsoleDestination(customer)).toBe(customer);
+        const detail = `/admin0min?view=orders&orderId=${requestId}`;
+        expect(readAdminConsoleDestination(detail)).toBe(detail);
+        expect(readAdminConsoleDestination(`${customer}&customerOrderId=${requestId}`)).toBe(destination);
+    });
+
     it.each([
         ['an arbitrary URL', '//untrusted.example/path'],
         ['a query fragment', `${requestId}&redirectTo=https://untrusted.example`],

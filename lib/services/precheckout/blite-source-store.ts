@@ -87,14 +87,19 @@ export function createPrecheckoutBliteSourceStore(client: RpcClient = supabaseAd
         async activateCohort(input: {
             preflightId: string;
             claimToken: string;
-        }): Promise<z.infer<typeof cohortClockSchema>> {
+        }): Promise<z.infer<typeof cohortClockSchema> | null> {
             const parsed = activateCohortInputSchema.safeParse(input);
             if (!parsed.success) throw persistenceError();
-            const { data, error } = await client.rpc('activate_precheckout_blite_cohort_v1', {
+            const params = {
                 p_preflight_id: parsed.data.preflightId,
                 p_claim_token: parsed.data.claimToken,
-            });
+            };
+            let { data, error } = await client.rpc('activate_precheckout_blite_cohort_v2', params);
+            if (error?.code === 'PGRST202') {
+                ({ data, error } = await client.rpc('activate_precheckout_blite_cohort_v1', params));
+            }
             if (error) throw persistenceError(error);
+            if (data === null) return null;
             const clock = cohortClockSchema.safeParse(data);
             if (!clock.success) throw persistenceError();
             return clock.data;

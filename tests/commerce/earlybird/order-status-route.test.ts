@@ -176,6 +176,47 @@ describe('earlybird owner order status route', () => {
         expect(mocks.from).not.toHaveBeenCalled();
     });
 
+    it('does not look up a waiting order for an anonymous visitor', async () => {
+        authenticate(null);
+
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest?view=waiting'));
+
+        expect(response.status).toBe(401);
+        expect(mocks.from).not.toHaveBeenCalled();
+    });
+
+    it('returns only an eligible waiting order for the verified session', async () => {
+        const otherUser = '223e4567-e89b-42d3-a456-426614174000';
+        const firstOwnOrder = '323e4567-e89b-42d3-a456-426614174001';
+        const queried = queryBuilder(null);
+        queried.order.mockReturnValueOnce(queried).mockResolvedValueOnce({
+            data: [
+                { id: RESULT_ID, user_id: otherUser, plan_id: 'plus' },
+                { id: firstOwnOrder, user_id: USER_ID, plan_id: 'plus' },
+                { id: ORDER_ID, user_id: USER_ID, plan_id: 'basic' },
+            ],
+            error: null,
+        });
+        mocks.from.mockReturnValue(queried);
+        mocks.rpc
+            .mockResolvedValueOnce({ data: { waiting: true, queuePosition: null }, error: null })
+            .mockResolvedValueOnce({ data: { waiting: true, queuePosition: 3, peopleAhead: 4 }, error: null });
+
+        const response = await GET(new Request(
+            `https://example.com/api/earlybird/orders/latest?view=waiting&orderId=${RESULT_ID}`,
+        ));
+
+        expect(response.status).toBe(200);
+        expect(response.headers.get('cache-control')).toContain('no-store');
+        expect(await response.json()).toEqual({ order: { orderId: ORDER_ID, planId: 'basic' } });
+        expect(mocks.from.mock.calls).toEqual([['earlybird_orders']]);
+        expect(queried.eq).toHaveBeenCalledWith('user_id', USER_ID);
+        expect(queried.eq).toHaveBeenCalledWith('status', 'paid');
+        expect(mocks.rpc.mock.calls).toEqual([firstOwnOrder, ORDER_ID].map(id => [
+            'load_paid_analysis_capacity_v1', { p_order_id: id, p_user_id: USER_ID },
+        ]));
+    });
+
     it('filters by owner and returns only the safe status DTO', async () => {
         const response = await GET(new Request(
             'https://example.com/api/earlybird/orders/latest?plan=basic'

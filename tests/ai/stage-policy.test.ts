@@ -21,6 +21,7 @@ import {
     aiStagePolicySupports,
     getAiStagePolicy,
     isAiStageName,
+    paidFollowupOutputLimit,
     selectAiStagePolicyVersion,
 } from '../../lib/services/ai/stage-policy';
 
@@ -394,6 +395,16 @@ describe('V2 AI stage policy', () => {
         expect(() => getAiStagePolicy('ai-stage-policy-v2.6', 'genderResolution'))
             .toThrow('Unsupported AI stage');
         expect(isAiStageName('genderResolution')).toBe(true);
+    });
+
+    it('provides output headroom for reasoning in v2.11 follow-up checks', () => {
+        expect(getAiStagePolicy(AI_STAGE_POLICY_V211_VERSION, 'genderResolution').maxOutputTokens).toBe(512);
+        expect(getAiStagePolicy(AI_STAGE_POLICY_V211_VERSION, 'partnerSafety').maxOutputTokens).toBe(768);
+        expect(paidFollowupOutputLimit(AI_STAGE_POLICY_V211_VERSION, 'genderResolution')).toBeUndefined();
+        expect(paidFollowupOutputLimit(AI_STAGE_POLICY_V211_VERSION, 'partnerSafety', false)).toBeUndefined();
+        expect(paidFollowupOutputLimit(AI_STAGE_POLICY_V211_VERSION, 'genderResolution', true)).toBe(1_024);
+        expect(paidFollowupOutputLimit(AI_STAGE_POLICY_V211_VERSION, 'partnerSafety', true)).toBe(1_536);
+        expect(paidFollowupOutputLimit(AI_STAGE_POLICY_V212_VERSION, 'partnerSafety', true)).toBeUndefined();
     });
 
     it('accepts only registered immutable policy versions', () => {

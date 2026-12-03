@@ -105,6 +105,7 @@ export const OPERATIONAL_EVENT_NAMES = [
     'precheckout_blite.profile_collection_failed',
     'precheckout_blite.inference_failed',
     'precheckout_blite.finalizer_failed',
+    'precheckout_blite.source_skipped',
     'precheckout_blite.fallback_latched',
     'precheckout_blite.demo_completed',
     'precheckout_blite.demo_failed',
@@ -188,6 +189,7 @@ export const OPERATIONAL_ERROR_NAMES = [
     'AnalysisV2AiAttemptFenceError',
     'AnalysisV2AiAttemptNotReadyError',
     'AnalysisV2AiAttemptNotRetryableError',
+    'AnalysisV2AiDurableNarrativeRejectionError',
     'AnalysisV2AiResultConflictError',
     'AnalysisV2AiResultFenceError',
     'AnalysisV2AiResultNotReadyError',
@@ -411,6 +413,10 @@ const REGISTERED_DISPOSITIONS = new Set<string>(OPERATIONAL_DISPOSITIONS);
 const REGISTERED_QUEUE_NAMES = new Set<string>(OPERATIONAL_QUEUE_NAMES);
 const REGISTERED_WEBHOOK_EVENT_TYPES = new Set<string>(OPERATIONAL_WEBHOOK_EVENT_TYPES);
 const REGISTERED_FAILURE_REASONS = new Set<string>([
+    'anonymous_daily_cap',
+    'anonymous_actor_targets',
+    'anonymous_repeat_cap',
+    'signed_in_owner',
     'provider_terminal_no_profile',
     'ANALYSIS_V2_AI_PREDISPATCH_REJECTED',
     'AI_GENERATION_DEADLINE_EXCEEDED',

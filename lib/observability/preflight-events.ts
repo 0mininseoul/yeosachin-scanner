@@ -92,18 +92,21 @@ export function emitPreflightProcessObservation(
         });
         return;
     }
-    void recordPreflightFailure({
-        userId: observation.userId,
-        preflightId: observation.preflightId,
-        stage: 'profile',
-        errorCode: preflightFailureReason(preflightWorkerErrorCode(observation.category)),
-    });
+    const pending = observation.category === 'run_pending' && observation.retryable;
+    if (!pending) {
+        void recordPreflightFailure({
+            userId: observation.userId,
+            preflightId: observation.preflightId,
+            stage: 'profile',
+            errorCode: preflightFailureReason(preflightWorkerErrorCode(observation.category)),
+        });
+    }
     operationalLogger.emit({
         event: 'preflight.failed',
-        severity: 'error',
+        severity: pending ? 'info' : 'error',
         fields: {
             ...fields,
-            disposition: 'failed',
+            disposition: pending ? 'pending' : 'failed',
             retryable: observation.retryable,
             ...(observation.httpStatus === null ? {} : { status: observation.httpStatus }),
             attempt: observation.workerAttemptCount,

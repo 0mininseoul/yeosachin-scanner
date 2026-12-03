@@ -13,6 +13,7 @@ import {
 } from '@/lib/services/instagram/providers/types';
 import {
     APIFY_PROFILE_ACTOR_ID,
+    APIFY_PROFILE_MIN_START_WINDOW_MS,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
     APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD,
 } from '@/lib/services/instagram/providers/apify';
@@ -39,6 +40,7 @@ export const PREFLIGHT_PROVIDER_RUN_DATABASE_NAMES = Object.freeze({
     loadRpc: 'load_analysis_preflight_provider_run',
     reserveRpc: 'reserve_analysis_preflight_provider_run',
     reserveBliteFreeRpc: 'reserve_analysis_blite_apify_preflight_run_v1',
+    cancelUnstartedRpc: 'cancel_unstarted_free_preflight_provider_run_v1',
     checkpointStartedRpc: 'checkpoint_analysis_preflight_provider_run_started',
     checkpointRejectedRpc: 'reject_analysis_preflight_provider_run_start',
     checkpointTerminalRpc: 'checkpoint_analysis_preflight_provider_run_terminal',
@@ -126,6 +128,7 @@ export interface PreflightProviderRunStore {
         created: boolean;
         run: StoredPreflightProviderRun;
     }>;
+    cancelUnstarted?(input: RunClaimInput & ProviderIdentity & { reservedAt: string }): Promise<void>;
     checkpointStarted(input: RunClaimInput & ProviderIdentity & {
         runId: string;
     }): Promise<StoredPreflightProviderRun>;
@@ -242,7 +245,7 @@ function strictIsoTimestampMs(value: string): number {
     return Date.parse(value);
 }
 
-function parseTimestamp(value: unknown, nullable: boolean): string | null {
+function parseTimestamp(value: unknown, nullable: boolean, preservePrecision = false): string | null {
     if (nullable && (value === null || value === undefined)) return null;
     if (typeof value !== 'string') {
         throw new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: invalid timestamp.');
@@ -251,7 +254,7 @@ function parseTimestamp(value: unknown, nullable: boolean): string | null {
     if (!Number.isFinite(parsed)) {
         throw new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: invalid timestamp.');
     }
-    return new Date(parsed).toISOString();
+    return preservePrecision ? value : new Date(parsed).toISOString();
 }
 
 function parseRun(value: unknown): StoredPreflightProviderRun {
@@ -296,7 +299,7 @@ function parseRun(value: unknown): StoredPreflightProviderRun {
     ) {
         throw new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: invalid charge identity.');
     }
-    const reservedAt = parseTimestamp(row.reservedAt, false)!;
+    const reservedAt = parseTimestamp(row.reservedAt, false, true)!;
     const runStartedAt = parseTimestamp(row.runStartedAt, true);
     const terminalizedAt = parseTimestamp(row.terminalizedAt, true);
     const actualUsageUsd = parseMoney(row.actualUsageUsd, true);
@@ -578,6 +581,15 @@ export function createPreflightProviderRunStore(
                 throw new Error('PREFLIGHT_PROVIDER_RUN_IDENTITY_CONFLICT');
             }
             return run;
+        },
+        async cancelUnstarted(input) {
+            assertClaimInput(input);
+            const cancelled = await rpc(PREFLIGHT_PROVIDER_RUN_DATABASE_NAMES.cancelUnstartedRpc, {
+                ...identityParams(input), p_reserved_at: input.reservedAt,
+            }, 'cancel unstarted');
+            if (cancelled !== true) {
+                throw new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: cancel unstarted lost its fence.');
+            }
         },
         async checkpointRejected(input) {
             assertClaimInput(input);
@@ -911,10 +923,14 @@ export async function bindPreflightProviderRunCheckpoint(input: {
     claim: PreflightProviderRunClaim;
     inputHash: string;
     identity: ProviderIdentity;
+    /** A run already read with this same preflight claim, before choosing the provider path. */
+    loadedRun?: StoredPreflightProviderRun | null;
     /** New anonymous/B-lite/free admission uses the database best-fit fence. */
     freePool?: boolean;
     /** Initial B-lite collection can reserve the full Actor execution limit. */
     preferBliteHeadroom?: boolean;
+    /** Used only by the ordinary preflight worker, never by fresh paid admissions. */
+    freshStartDeadlineAtMs?: number;
     refreshFreePoolCredits?: () => Promise<void>;
     operationKey?: string;
     /** Fresh paid admission runs on the paid worker route while its provider-run
@@ -935,7 +951,7 @@ export async function bindPreflightProviderRunCheckpoint(input: {
         claimToken: input.claim.claimToken,
         inputHash: input.inputHash,
     };
-    let current = await input.store.load(claimInput);
+    let current = input.loadedRun === undefined ? await input.store.load(claimInput) : input.loadedRun;
     if (current) {
         assertRunClaim(current, claimInput);
         if (input.freePool) {
@@ -1044,6 +1060,9 @@ export async function bindPreflightProviderRunCheckpoint(input: {
             actorId: input.identity.actorId,
             maxChargeUsd: input.identity.maxChargeUsd,
         };
+        const hasStartWindow = () => input.freshStartDeadlineAtMs === undefined
+            || input.freshStartDeadlineAtMs - Date.now() >= APIFY_PROFILE_MIN_START_WINDOW_MS;
+        if (!hasStartWindow()) throw new AnalysisProviderAdmissionCapacityPendingError();
         let reserved;
         try {
             reserved = await reserveFree(reservationInput);
@@ -1056,6 +1075,7 @@ export async function bindPreflightProviderRunCheckpoint(input: {
                 // Preserve the capacity defer when usage reads or persistence fail.
                 throw error;
             }
+            if (!hasStartWindow()) throw new AnalysisProviderAdmissionCapacityPendingError();
             reserved = await reserveFree(reservationInput);
         }
         current = reserved.run;
@@ -1064,6 +1084,14 @@ export async function bindPreflightProviderRunCheckpoint(input: {
             : input.identity);
         assertFreeSlot(current);
         const freeIdentity = preflightProviderIdentity(current.credentialSlot, current.maxChargeUsd);
+        const freshReservation = reserved.created && !current.runId && current.status === 'starting'
+            && input.freshStartDeadlineAtMs !== undefined ? current : null;
+        const cancelFresh = async () => {
+            if (!freshReservation || !input.store.cancelUnstarted) {
+                throw new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: missing cancellation fence.');
+            }
+            await input.store.cancelUnstarted({ ...claimInput, ...freeIdentity, reservedAt: freshReservation.reservedAt });
+        };
         const withFreeAdmission = async (
             checkpoint: ProviderRunCheckpoint,
         ): Promise<ProviderRunCheckpoint> => {
@@ -1080,10 +1108,11 @@ export async function bindPreflightProviderRunCheckpoint(input: {
                     && current?.runId === null
                     && current.status === 'starting'
                 ) {
-                    current = await input.store.checkpointRejected({
-                        ...claimInput,
-                        ...freeIdentity,
-                    });
+                    if (freshReservation) {
+                        await cancelFresh();
+                    } else {
+                        current = await input.store.checkpointRejected({ ...claimInput, ...freeIdentity });
+                    }
                 }
                 throw error;
             }
@@ -1106,6 +1135,13 @@ export async function bindPreflightProviderRunCheckpoint(input: {
                 ...(current.runId
                     ? { resumeRunId: current.runId }
                     : {
+                        ...(freshReservation ? {
+                            checkFreshStartWindow: async () => {
+                                if (hasStartWindow()) return;
+                                await cancelFresh();
+                                throw new AnalysisProviderAdmissionCapacityPendingError();
+                            },
+                        } : {}),
                         onBeforeRunStart: async actual => {
                             assertIdentity(actual, freeIdentity);
                         },

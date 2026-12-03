@@ -25,10 +25,11 @@ Usage: scripts/deploy-cherry-worker.sh [--apply | --dry-run | --print-grants] [-
 
 Optional environment:
   CHERRY_EMAIL_FROM              Sender for e-mail notices, for example "체리 <notice@example.com>".
+  CHERRY_SOLAPI_SENDER           Registered SOLAPI sender number. Text messages need it.
   CHERRY_KAKAO_CHANNEL_ID        Alimtalk channel ID.
   CHERRY_ALIMTALK_TEMPLATES      JSON object of notice kind to template ID.
   CHERRY_SECRETS                 Extra comma-separated NAME=secret:version references
-                                 (CHERRY_SOLAPI_API_KEY, CHERRY_SOLAPI_API_SECRET, CHERRY_SOLAPI_SENDER,
+                                 (CHERRY_SOLAPI_API_KEY, CHERRY_SOLAPI_API_SECRET,
                                  CHERRY_TOSS_SECRET_KEY, CHERRY_TOSS_CLIENT_KEY, CHERRY_BILLING_KEY_SECRET, RESEND_API_KEY).
 EOF
 }
@@ -77,7 +78,8 @@ jq -c '
 jq -e 'has("NEXT_PUBLIC_SUPABASE_URL") and has("ANALYSIS_V2_RESULT_IMAGE_R2_BUCKET")' "$WORK/shared.json" >/dev/null \
   || die "the source worker no longer exposes the shared settings"
 jq -c --arg audience "$URL" --arg callers "$SCHEDULER_SA,$TASK_SA" --arg from "${CHERRY_EMAIL_FROM:-}" \
-  --arg channel "${CHERRY_KAKAO_CHANNEL_ID:-}" --arg templates "${CHERRY_ALIMTALK_TEMPLATES:-}" '
+  --arg channel "${CHERRY_KAKAO_CHANNEL_ID:-}" --arg templates "${CHERRY_ALIMTALK_TEMPLATES:-}" \
+  --arg sender "${CHERRY_SOLAPI_SENDER:-}" '
   . + {
     CHERRY_WORKER_ENABLED: "true", CHERRY_WORKER_AUDIENCE: $audience, CHERRY_WORKER_CALLERS: $callers,
     PREFLIGHT_APIFY_API_TOKEN_SLOTS: "primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth",
@@ -85,6 +87,7 @@ jq -c --arg audience "$URL" --arg callers "$SCHEDULER_SA,$TASK_SA" --arg from "$
   }
   + (if $from == "" then {} else {CHERRY_EMAIL_FROM: $from} end)
   + (if $channel == "" then {} else {CHERRY_KAKAO_CHANNEL_ID: $channel} end)
+  + (($sender | gsub("[^0-9]"; "")) as $digits | if $digits == "" then {} else {CHERRY_SOLAPI_SENDER: $digits} end)
   + (if $templates == "" then {} else {CHERRY_ALIMTALK_TEMPLATES: $templates} end)' "$WORK/shared.json" > "$WORK/env.json"
 SECRETS="$(jq -r '
   [.spec.template.spec.containers[0].env[] | select(has("valueFrom"))
@@ -116,6 +119,23 @@ if grep -qx "$SERVICE" <<<"$EXISTING"; then
     [[ -z "$reference" || ",$SECRETS" == *",${reference%%=*}="* ]] || SECRETS="$SECRETS,$reference"
   done <<<"$KEPT"
 fi
+
+# Cloud Run rejects a name that is both a plain setting and a secret. The sender number used to be passed as a
+# secret; an explicit CHERRY_SOLAPI_SENDER now replaces that reference, and any other overlap stops the deploy.
+PLAIN_NAMES="$(jq -r 'keys[]' "$WORK/env.json")"
+FILTERED=""
+IFS=',' read -ra REFERENCES <<<"$SECRETS"
+for reference in "${REFERENCES[@]}"; do
+  name="${reference%%=*}"
+  if grep -qxF "$name" <<<"$PLAIN_NAMES"; then
+    [[ "$name" == CHERRY_SOLAPI_SENDER && -n "${CHERRY_SOLAPI_SENDER:-}" ]] \
+      || die "$name is set both as a plain setting and as a secret"
+    printf 'note: %s now comes from the plain setting; its secret reference is dropped\n' "$name"
+    continue
+  fi
+  FILTERED="${FILTERED:+$FILTERED,}$reference"
+done
+SECRETS="$FILTERED"
 
 printf 'commit %s\nservice %s (%s)\n' "$COMMIT" "$SERVICE" "$URL"
 printf 'settings: %s\n' "$(jq -r 'keys | join(", ")' "$WORK/env.json")"

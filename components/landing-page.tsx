@@ -17,6 +17,8 @@ import {
   availableAnalyticsStorage,
   currentAttributionSource,
   landingViewEventKey,
+  markSharedAttribution,
+  readAttribution,
   readAnalyticsAttribution,
   tryClaimAnalyticsEvent,
 } from '@/lib/services/analytics-funnel';
@@ -24,9 +26,11 @@ import {
   clearPendingAnalysisTarget,
   storePendingAnalysisTarget,
 } from '@/lib/services/pending-analysis-target';
+import { RESULT_SHARE_CAMPAIGN } from '@/lib/services/result-share';
 import { reportLandingLead } from '@/lib/services/landing-lead';
 import { useAuth } from '@/hooks/useAuth';
 import { LoginModal } from '@/components/login-modal';
+import { PaidQueueReminder } from '@/components/paid-queue-reminder';
 import {
   TopBar,
   BrandMark,
@@ -69,11 +73,13 @@ const TRUST = [
 
 export default function LandingPage({
   loginRedirectTo = '/analyze?autostart=1',
+  showPaidQueueReminder = false,
 }: {
   loginRedirectTo?: string;
+  showPaidQueueReminder?: boolean;
 }) {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, dbUser } = useAuth();
   const reduce = useReducedMotion();
 
   const inputRef = useRef<HTMLInputElement>(null);
@@ -84,8 +90,15 @@ export default function LandingPage({
 
   useEffect(() => {
     const storage = availableAnalyticsStorage();
-    if (!tryClaimAnalyticsEvent(storage, landingViewEventKey())) return;
-    trackEvent(EVENTS.LANDING_VIEWED, readAnalyticsAttribution(window.location.search, storage));
+    const search = window.location.search;
+    const attribution = readAttribution(search);
+    const isResultShare = attribution.source === 'shared'
+      && attribution.medium === 'referral'
+      && attribution.campaign === RESULT_SHARE_CAMPAIGN;
+    if (isResultShare) markSharedAttribution(storage);
+    const viewKey = isResultShare ? `${landingViewEventKey()}:${RESULT_SHARE_CAMPAIGN}` : landingViewEventKey();
+    if (!tryClaimAnalyticsEvent(storage, viewKey)) return;
+    trackEvent(EVENTS.LANDING_VIEWED, isResultShare ? attribution : readAnalyticsAttribution(search, storage));
   }, []);
 
   const closeLogin = useCallback(() => {
@@ -153,6 +166,9 @@ export default function LandingPage({
     <>
     <JsonLd data={HOMEPAGE_JSON_LD} />
     {overturePlaying && <LandingOverture />}
+    {showPaidQueueReminder && !loginOpen && user && dbUser?.id === user.id && dbUser.is_paid_user && (
+      <PaidQueueReminder key={user.id} />
+    )}
     <div className={`min-h-dvh ${overturePlaying ? 'overture-page-in' : ''}`}>
       <TopBar
         right={

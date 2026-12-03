@@ -87,11 +87,13 @@ describe('preflight terminal error runtime behavior', () => {
     });
 
     it.each([
+        [404, 'NOT_FOUND', '사전 점검 요청을 찾을 수 없습니다.'],
         [410, 'PREFLIGHT_EXPIRED', 'preflight expired'],
         [401, 'UNAUTHORIZED', 'preflight unauthorized'],
     ] as const) (
         'clears the matching display target synchronously for terminal %s %s before reset',
         async (status, code, message) => {
+            vi.useFakeTimers();
             const terminalResponse = deferred<Response>();
             const timeline: string[] = [];
             storePreflightDisplayTarget(window.sessionStorage, {
@@ -129,6 +131,8 @@ describe('preflight terminal error runtime behavior', () => {
 
             terminalResponse.resolve(jsonResponse({ code, error: message }, status));
             await settleReact();
+            await act(async () => { await vi.advanceTimersByTimeAsync(4_500); });
+            expect(fetchMock).toHaveBeenCalledTimes(2);
 
             expect(readPreflightDisplayTarget(window.sessionStorage, {
                 preflightId: PREFLIGHT_ID,
@@ -144,6 +148,7 @@ describe('preflight terminal error runtime behavior', () => {
     );
 
     it.each([
+        [404, 'NOT_FOUND', '사전 점검 요청을 찾을 수 없습니다.'],
         [410, 'PREFLIGHT_EXPIRED', 'preflight expired'],
         [401, 'UNAUTHORIZED', 'preflight unauthorized'],
     ] as const) (
@@ -260,17 +265,19 @@ describe('preflight terminal error runtime behavior', () => {
         })).toBe('other.target');
     });
 
-    it('retains the display target while a pending poll takes the retryable path', async () => {
+    it.each(['network', 'unstructured 404', '503'])('clears the retry notice after recovering from %s', async failure => {
         vi.useFakeTimers();
         storePreflightDisplayTarget(window.sessionStorage, {
             preflightId: PREFLIGHT_ID,
             target: 'target.name',
         });
         const fetchMock = vi.fn(async () => {
-            if (fetchMock.mock.calls.length === 1) {
-                return jsonResponse(pendingStatus(PREFLIGHT_ID));
+            if (fetchMock.mock.calls.length === 2) {
+                if (failure === 'unstructured 404') return new Response('page unavailable', { status: 404 });
+                if (failure === '503') return jsonResponse({ code: 'UNAVAILABLE' }, 503);
+                throw new TypeError('network unavailable');
             }
-            throw new TypeError('network unavailable');
+            return jsonResponse(pendingStatus(PREFLIGHT_ID));
         });
         vi.stubGlobal('fetch', fetchMock);
 
@@ -290,5 +297,33 @@ describe('preflight terminal error runtime behavior', () => {
         expect(readPreflightDisplayTarget(window.sessionStorage, {
             preflightId: PREFLIGHT_ID,
         })).toBe('target.name');
+        expect(latest?.retryingStatus).toBe(true);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(latest?.retryingStatus).toBe(false);
+    });
+
+    it('rejects the normalized target as an exclusion before PATCH and preserves feedback across pending polls', async () => {
+        vi.useFakeTimers();
+        const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+            init?.method === 'PATCH' ? new Response(null, { status: 204 }) : jsonResponse(pendingStatus(PREFLIGHT_ID))
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        act(() => {
+            root.render(createElement(HookProbe, {
+                capture: value => { latest = value; },
+                timeline: [],
+            }));
+        });
+        await act(async () => { await latest?.resumePreflight(PREFLIGHT_ID, 'Target.Name'); });
+        await act(async () => { expect(await latest?.submitExclusion(' @TARGET.Name ')).toBe(false); });
+        expect(latest?.error).toBe('대상 계정은 제외할 수 없습니다.');
+        expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
+        expect(latest?.error).toBe('대상 계정은 제외할 수 없습니다.');
+        await act(async () => { expect(await latest?.submitExclusion(' @OTHER ')).toBe(true); });
+        expect(fetchMock.mock.calls.at(-1)?.[1]?.body).toBe(JSON.stringify({
+            decision: 'exclude', excludedInstagramId: 'other',
+        }));
     });
 });

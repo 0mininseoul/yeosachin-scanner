@@ -347,6 +347,18 @@ describe('Apify interaction adapter', () => {
         await expect(adapter.getPostLikers([postA, postB], 2)).resolves.toHaveLength(2);
     });
 
+    it('keeps a valid like when the actor omits the optional picture', async () => {
+        const post = 'https://www.instagram.com/p/PostA/';
+        const { profile_pic_url: _missingPicture, ...withoutPicture } = liker('alice', post);
+        const { client } = mockClient([withoutPicture, { ...liker('bob', post), profile_pic_url: null }]);
+        const adapter = makeApifyInteractionAdapter({ client, env: BASE_ENV });
+
+        await expect(adapter.getPostLikers([post], 2)).resolves.toMatchObject([
+            { username: 'alice', postUrl: post, profilePicUrl: undefined },
+            { username: 'bob', postUrl: post, profilePicUrl: undefined },
+        ]);
+    });
+
     it('rejects liker rows with an invalid schema or another post attribution', async () => {
         const post = 'https://www.instagram.com/p/PostA/';
         const invalid = mockClient([{ ...liker('alice', post), username: 'bad username' }]);

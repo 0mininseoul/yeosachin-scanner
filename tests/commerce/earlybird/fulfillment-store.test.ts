@@ -160,6 +160,28 @@ describe('earlybird fulfillment store', () => {
         expect(deps.enqueueFreshAdmission).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['waiting', 'wait_for_capacity'],
+        ['resumed', 'monitor_analysis'],
+    ] as const)('uses the shared narrative queue for a linked order when %s', async (state, action) => {
+        const orderStore = store({ resumePaidNarrative: vi.fn().mockResolvedValue(state) });
+        const deps = {
+            store: orderStore, rebindExpiredPaidPreflight: vi.fn(), reserveFreshAdmission: vi.fn(),
+            enqueueFreshAdmission: vi.fn(), markFreshAdmissionDispatched: vi.fn(),
+            releaseFreshAdmissionDispatch: vi.fn(), dispatchAnalysisJob: vi.fn(),
+        };
+        const linked = { ...identity(), requestId: REQUEST };
+        const advanced = await advanceAdmittedEarlybirdFulfillment(linked, deps);
+        expect(advanced.nextAction).toBe(action);
+        expect(orderStore.claimCapacity).not.toHaveBeenCalled();
+        expect(deps.reserveFreshAdmission).not.toHaveBeenCalled();
+        if (state === 'resumed') {
+            expect(deps.dispatchAnalysisJob).toHaveBeenCalledExactlyOnceWith(REQUEST, 'track:narratives:batch:0');
+        } else {
+            expect(deps.dispatchAnalysisJob).not.toHaveBeenCalled();
+        }
+    });
+
     it('preserves a safe admission boundary diagnostic without the RPC message', async () => {
         const secret = 'Bearer service-role-secret-do-not-print';
         const orderStore = store({

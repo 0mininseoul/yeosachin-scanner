@@ -15,6 +15,7 @@ import {
 import type { ReplayStatelessCapability } from './replay-stateless-capability';
 import {
     isAnalysisV2AiDeterministicFallbackError,
+    isAnalysisV2RejectedRequestFallback,
 } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import {
     analysisV2AiResultIdentitiesEqual,
@@ -233,7 +234,8 @@ async function analyzePrivateNameChunk(
         // Preserve the strict boundary when analyzeWithGemini is replaced in tests or adapters.
         return schema.parse(results);
     } catch (error) {
-        if (audit && !isAnalysisV2AiDeterministicFallbackError(error)) {
+        if (audit && !isAnalysisV2AiDeterministicFallbackError(error)
+            && !isAnalysisV2RejectedRequestFallback(error, 'privateAccountName')) {
             throw error;
         }
         console.warn('Private-name batch analysis failed; using neutral results for one chunk');

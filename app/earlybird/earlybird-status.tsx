@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { ArrowRight, CircleCheck, Mail } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { BrandMark, CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
 import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
@@ -25,6 +26,8 @@ import {
 import { recoverPendingEarlybirdCheckout } from '@/lib/services/earlybird/ui-state';
 import { formatKstDateTime } from '@/lib/services/date-time-presentation';
 import { analysisDurationProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
+import { paidAnalysisQueueLabels } from '@/lib/contracts/paid-analysis-queue';
+import queueStyles from './analysis-queue.module.css';
 
 function DetailRow({ label, value }: { label: string; value: string }) {
     return (
@@ -253,7 +256,7 @@ export function EarlybirdStatus({
     };
 
     if (currentOrder.analysisFailure) {
-        return <PaidAnalysisFailure outcome={currentOrder.analysisFailure} className="mt-8" />;
+        return <PaidAnalysisFailure className="mt-8" />;
     }
 
     if (currentOrder.requiresSupport) {
@@ -305,39 +308,44 @@ export function EarlybirdStatus({
 
     if (isAutomaticPendingBridge && currentOrder.systemStatus === 'paid'
         && currentOrder.capacityWaitStatus === 'waiting') {
-        const position = currentOrder.capacityQueuePosition;
-        const peopleAhead = currentOrder.capacityPeopleAhead;
-        const estimatedWaitMinutes = peopleAhead === undefined ? undefined : peopleAhead * 30;
+        const queue = paidAnalysisQueueLabels(currentOrder.capacityQueuePosition, currentOrder.capacityPeopleAhead);
         return (
-            <CaseCard className="mt-8 p-7 text-center">
-                <div role="status" aria-live="polite">
-                    <Eyebrow className="justify-center">결제 완료</Eyebrow>
-                    <h1 className="mt-3 text-[22px] font-extrabold tracking-tight text-fg">
-                        지금은 분석 대기 중이에요
-                    </h1>
-                    <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
-                        지금 많은 분들이 분석을 진행하고 계셔서 조금 대기가 필요해요.
-                        화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.
-                    </p>
-                    {position !== undefined && estimatedWaitMinutes !== undefined && (
-                        <div className="mt-5 space-y-1.5 border-t border-line pt-4">
-                            <p className="text-[14px] font-semibold text-fg">
-                                현재 대기 순번 <span className="num">{position.toLocaleString('ko-KR')}번</span>
-                            </p>
-                            <p className="text-[13px] text-fg-dim">
-                                예상 대기 시간 {estimatedWaitMinutes === 0
-                                    ? '곧 시작'
-                                    : `약 ${estimatedWaitMinutes.toLocaleString('ko-KR')}분`}
-                            </p>
-                        </div>
-                    )}
-                    {currentOrder.resultEmailNotificationAvailable === true && (
-                        <p className="mt-2 text-[13px] leading-relaxed text-fg-dim">
-                            분석이 끝나면 이메일로 알려드릴게요.
-                        </p>
+            <article className={queueStyles.card} aria-labelledby="analysis-queue-title">
+                <p className={queueStyles.paid}><CircleCheck size={15} aria-hidden="true" />결제 완료</p>
+                <h1 id="analysis-queue-title">분석 대기 중이에요</h1>
+                <p className={queueStyles.lead}>앞선 주문부터 차례대로 분석하고 있어요.</p>
+                <div aria-live="polite" aria-atomic="true">
+                    {queue && (
+                        <dl className={queueStyles.metrics}>
+                            <div>
+                                <dt>현재 대기번호</dt>
+                                <dd>{queue.positionNumber}<small>번</small></dd>
+                            </div>
+                            <div>
+                                <dt>예상 대기 시간</dt>
+                                <dd>{queue.waitMinutes === null ? <small>{queue.time}</small> : (
+                                    <><small>약</small> {queue.waitMinutes}<small>분</small></>
+                                )}</dd>
+                            </div>
+                        </dl>
                     )}
                 </div>
-            </CaseCard>
+                <section className={queueStyles.notice} aria-labelledby="analysis-queue-exit-title">
+                    <span className={queueStyles.noticeIcon} aria-hidden="true"><Mail size={19} /></span>
+                    <div>
+                        <h2 id="analysis-queue-exit-title">화면을 닫아도 괜찮아요</h2>
+                        <p>
+                            내 차례가 되면 자동으로 분석을 시작해요.
+                            {currentOrder.resultEmailNotificationAvailable === true && (
+                                <><br />분석이 끝나면 이메일로 알려드릴게요.</>
+                            )}
+                        </p>
+                    </div>
+                </section>
+                <Link href="/mypage" prefetch={false} className={queueStyles.archive}>
+                    보관함으로 이동<ArrowRight size={20} aria-hidden="true" />
+                </Link>
+            </article>
         );
     }
 

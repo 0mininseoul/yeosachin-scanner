@@ -10,6 +10,7 @@ export type ArchiveEntry =
           planId: string;
           createdAt: string | null;
           analysisFailed?: true;
+          automaticDelivery?: true;
       };
 
 // Kept in sync with the RPC's own allowlist (load_analysis_owner_history_v1
@@ -48,6 +49,7 @@ export function buildArchiveEntries(
             planId: order.planId,
             createdAt: order.createdAt,
             ...(order.analysisFailed ? { analysisFailed: true as const } : {}),
+            ...(order.automaticDelivery ? { automaticDelivery: true as const } : {}),
         })),
     ];
 

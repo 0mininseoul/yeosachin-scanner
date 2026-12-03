@@ -46,7 +46,13 @@ import {
     assertAnalysisTestEntitlementConfiguration,
 } from './test-entitlement';
 import { getSelfHostedProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
-import { getApifyProfile, getApifyProfileSummary } from '@/lib/services/instagram/providers/apify';
+import {
+    APIFY_PROFILE_NO_ITEMS_ERROR,
+    getApifyOrdinaryPreflightProfile,
+    getApifyProfile,
+    getApifyProfileSummary,
+    type OrdinaryPreflightProfile,
+} from '@/lib/services/instagram/providers/apify';
 import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
 import {
@@ -105,6 +111,7 @@ import {
     BLITE_PROVIDER_DEADLINE_MS,
     selectBliteCohort,
 } from '@/lib/services/precheckout/blite-runtime-policy';
+import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
 import {
     createPrecheckoutBliteObservability,
     precheckoutBliteProfileFailureCategory,
@@ -1802,7 +1809,7 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
         paidFallbackEligible: true,
     };
     const message = error instanceof Error ? error.message : '';
-    if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR') {
+    if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR' || message === APIFY_PROFILE_NO_ITEMS_ERROR) {
         return {
             category: 'provider',
             retryable: false,
@@ -1955,7 +1962,7 @@ function canFailOpenExpiredBliteFence(
     return Number.isFinite(leaseExpiresAtMs) && leaseExpiresAtMs > Date.now();
 }
 
-function assertMatchingProfile(profile: InstagramProfile, username: string): void {
+function assertMatchingProfile(profile: Pick<InstagramProfile, 'username'>, username: string): void {
     if (profile.username.toLowerCase() !== username) {
         throw new Error('SCRAPING_SCHEMA_ERROR: provider summary username mismatch.');
     }
@@ -2100,9 +2107,9 @@ export async function processPreflight(
             username: string,
             context: ProviderCallContext
         ) => Promise<InstagramProfile | null>;
-        getFallbackProfile?: typeof getApifyProfileSummary;
+        getFallbackProfile?: typeof getApifyOrdinaryPreflightProfile;
         /** Full profile collection for the B-lite single-collection cohort path. */
-        getFullProfile?: typeof getApifyProfile;
+        getFullProfile?: typeof getApifyOrdinaryPreflightProfile;
         providerRunStore?: PreflightProviderRunStore;
         providerAdmissionStore?: import('./provider-admission-store').AnalysisProviderAdmissionStore;
         anonymousProfileCache?: AnonymousProfileCache;
@@ -2118,11 +2125,7 @@ export async function processPreflight(
         activateBliteCohort?: (input: {
             preflightId: string;
             claimToken: string;
-        }) => Promise<{
-            submittedAt: string;
-            deadlineAt: string;
-            expiresAt: string;
-        }>;
+        }) => ReturnType<typeof precheckoutBliteSourceStore.activateCohort>;
         projectBliteSource?: (profile: InstagramProfile) => PrecheckoutBliteSourceV1;
         /** Optional server-only sink for B-lite provider outcomes. */
         bliteObservability?: PrecheckoutBliteObservability;
@@ -2156,6 +2159,7 @@ export async function processPreflight(
         input: Parameters<typeof bindPreflightProviderRunCheckpoint>[0],
     ) => {
         const bound = await bindPreflightProviderRunCheckpoint({
+            freshStartDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
             ...input,
             env: dependencies.env,
             providerAdmissionStore: dependencies.providerAdmissionStore,
@@ -2369,6 +2373,11 @@ export async function processPreflight(
         }
         await beginDevStandardArchivePreflight();
         const isBetatest = claim.analysisEntryChannel === 'betatest';
+        const ordinary = !isBetatest && claim.accessMode === 'production' && !archive;
+        const readFullProfile = dependencies.getFullProfile
+            ?? (ordinary ? getApifyOrdinaryPreflightProfile : getApifyProfile);
+        const readSummary = dependencies.getFallbackProfile
+            ?? (ordinary ? getApifyOrdinaryPreflightProfile : getApifyProfileSummary);
         const isAnonymousPreflight = claim.userId === null;
         if (profileProvider !== undefined && !useFreeApifyPool) {
             throw new Error('SCRAPING_CONFIG_ERROR: PREFLIGHT_PROFILE_PROVIDER must be apify_pool.');
@@ -2400,7 +2409,8 @@ export async function processPreflight(
         }
         const bliteProviderDeadlineAtMs = bliteClock === null
             ? null
-            : Date.parse(bliteClock.submittedAt) + BLITE_PROVIDER_DEADLINE_MS;
+            : Date.parse(bliteClock.submittedAt) + (archive?.mode === 'capture'
+                ? BLITE_PROVIDER_DEADLINE_MS : BLITE_PRODUCTION_SOURCE_CUTOFF_MS);
         if (bliteClock !== null && !Number.isFinite(bliteProviderDeadlineAtMs)) {
             throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: invalid cohort clock.');
         }
@@ -2440,7 +2450,7 @@ export async function processPreflight(
             && !isBetatest
             && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
 
-        let profile: InstagramProfile | null;
+        let profile: OrdinaryPreflightProfile | null;
         let bliteProviderRun: StoredPreflightProviderRun | null = null;
         if (bliteClock !== null) {
             if (
@@ -2465,8 +2475,11 @@ export async function processPreflight(
                 claim,
                 inputHash,
                 identity,
+                loadedRun: existingRun,
                 freePool: !isBetatest && !betaHold,
                 preferBliteHeadroom: !isBetatest && !betaHold,
+                ...(archive?.mode === 'capture' && bliteProviderDeadlineAtMs !== null
+                    ? { freshStartDeadlineAtMs: bliteProviderDeadlineAtMs } : {}),
                 ...(isBetatest && betaHold
                     ? {
                         providerAdmissionWorkloadRole: 'paid' as const,
@@ -2475,13 +2488,13 @@ export async function processPreflight(
                     : {}),
             });
             try {
-                profile = await (dependencies.getFullProfile ?? getApifyProfile)(
+                profile = await readFullProfile(
                     claim.targetInstagramId,
-                    fallbackCallContext(
-                        bound.checkpoint,
-                        workerStartedAt,
-                        bliteProviderDeadlineAtMs ?? undefined,
-                    ),
+                    {
+                        ...fallbackCallContext(bound.checkpoint, workerStartedAt,
+                            archive?.mode === 'capture' ? bliteProviderDeadlineAtMs ?? undefined : undefined),
+                        ...(archive?.mode === 'capture' ? {} : { preflightPreview: true }),
+                    },
                 );
             } catch (error) {
                 const category = precheckoutBliteProfileFailureCategory(error);
@@ -2573,7 +2586,7 @@ export async function processPreflight(
                         ),
                         freePool: true,
                     });
-                    profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                    profile = await readSummary(
                         claim.targetInstagramId,
                         fallbackCallContext(bound.checkpoint, workerStartedAt)
                     );
@@ -2588,12 +2601,12 @@ export async function processPreflight(
                         identity,
                         freePool: true,
                     });
-                    profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                    profile = await readSummary(
                         claim.targetInstagramId,
                         fallbackCallContext(bound.checkpoint, workerStartedAt)
                     );
                 }
-                if (profile && !profileWasCached) {
+                if (profile && 'postsCount' in profile && !profileWasCached) {
                     await cache.store(inputHash, profile);
                 }
             } finally {
@@ -2643,7 +2656,7 @@ export async function processPreflight(
                     }
                     : {}),
             });
-            profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+            profile = await readSummary(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
@@ -2661,7 +2674,7 @@ export async function processPreflight(
                     }
                     : {}),
             });
-            profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+            profile = await readSummary(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
@@ -2709,7 +2722,7 @@ export async function processPreflight(
                     identity,
                     freePool: !betaHold,
                 });
-                profile = await (dependencies.getFallbackProfile ?? getApifyProfileSummary)(
+                profile = await readSummary(
                     claim.targetInstagramId,
                     fallbackCallContext(bound.checkpoint, workerStartedAt)
                 );
@@ -2765,7 +2778,16 @@ export async function processPreflight(
                 projectDevStandardArchivePreflightTarget(snapshot.target),
             );
         }
-        if (bliteClock !== null) {
+        if (bliteClock && archive?.mode !== 'capture') {
+            const skipped = !('postsCount' in profile) || profile.latestPosts?.length === 0
+                ? 'no_usable_posts'
+                : Date.now() >= bliteProviderDeadlineAtMs! ? 'collection_cutoff' : null;
+            if (skipped) {
+                bliteObservability?.sourceSkipped?.(skipped);
+                bliteClock = null;
+            }
+        }
+        if (bliteClock !== null && 'postsCount' in profile) {
             if (!bliteProviderRun?.runId) {
                 throw new Error('PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR: provider lineage is missing.');
             }
@@ -2774,12 +2796,12 @@ export async function processPreflight(
                 collectedAt,
                 bliteClock.expiresAt,
             );
-            const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
-            if (archive?.mode === 'capture') {
-                await archive.capture('preflight-blite-policy-v1', [claim.targetInstagramId], true);
-            }
             let finalized = false;
             try {
+                const source = (dependencies.projectBliteSource ?? projectPrecheckoutBliteSource)(profile);
+                if (archive?.mode === 'capture') {
+                    await archive.capture('preflight-blite-policy-v1', [claim.targetInstagramId], true);
+                }
                 finalized = await (dependencies.finalizeReadyWithSource
                     ?? precheckoutBliteSourceStore.finalizeReadyWithSource)({
                     preflightId: claim.preflightId,
@@ -2805,13 +2827,19 @@ export async function processPreflight(
             } catch (error) {
                 // A capture cannot switch to ordinary readiness after persisting its cohort policy.
                 if (archive?.mode === 'capture') throw error;
-                const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
-                    ? 'schema_cache_miss'
-                    : canFailOpenExpiredBliteFence(error, claim)
-                    ? 'fence_lost'
-                    : null;
-                if (!finalizerFailureReason) throw error;
-                bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                const invalidPreview = ordinary && error instanceof Error && (
+                    error.message === 'PRECHECKOUT_BLITE_SOURCE_INVALID'
+                    || error.message === 'PRECHECKOUT_BLITE_SOURCE_TOO_LARGE'
+                );
+                if (!invalidPreview) {
+                    const finalizerFailureReason = isBliteSourceFinalizerSchemaCacheMiss(error)
+                        ? 'schema_cache_miss'
+                        : canFailOpenExpiredBliteFence(error, claim)
+                        ? 'fence_lost'
+                        : null;
+                    if (!finalizerFailureReason) throw error;
+                    bliteObservability?.sourceFinalizerFailed?.(finalizerFailureReason);
+                }
                 await store.finalizeReady(claim, snapshot);
             }
             if (!finalized && archive?.mode === 'capture') return archive.fail();

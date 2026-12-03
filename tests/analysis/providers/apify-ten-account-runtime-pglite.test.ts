@@ -9,6 +9,8 @@ const migrationPath = join(
     'supabase/migrations/20260904120000_expand_apify_free_pool_to_nine.sql',
 );
 const migration = readFileSync(migrationPath, 'utf8');
+const admissionAllocatorMigration = readFileSync(join(process.cwd(),
+    'supabase/migrations/20261202074000_route_free_apify_reservations_by_admission.sql'), 'utf8');
 const slots = [
     'primary', 'tertiary', 'quaternary', 'quinary', 'senary',
     'septenary', 'octonary', 'nonary', 'tenth',
@@ -100,6 +102,10 @@ CREATE TABLE public.analysis_preflight_provider_runs(
  UNIQUE (preflight_id, operation_key)
 );
 CREATE TABLE public.analysis_v2_provider_runs(request_id UUID);
+CREATE TABLE public.analysis_provider_admission_leases(
+ workload_role TEXT NOT NULL, logical_provider TEXT NOT NULL,
+ credential_slot TEXT NOT NULL, state TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+);
 CREATE TABLE public.analysis_provider_admission_budgets(
  budget_key TEXT PRIMARY KEY, workload_role TEXT, logical_provider TEXT,
  credential_slot TEXT, max_active INTEGER, rate_limit_per_minute INTEGER,
@@ -302,6 +308,7 @@ beforeAll(async () => {
     db = await PGlite.create({ extensions: { pgcrypto } });
     await db.exec(bootstrap);
     await db.exec(migration);
+    await db.exec(admissionAllocatorMigration);
     const seeded = await db.query<{ credential_slot: string; valid: boolean }>(
         `SELECT credential_slot,
                 public.analysis_beta_valid_apify_credential_slot(credential_slot) AS valid
@@ -338,6 +345,7 @@ beforeEach(async () => {
          SELECT slot, 'unhealthy' FROM unnest($1::TEXT[]) AS slot`,
         [allSlots],
     );
+    await db.exec('DELETE FROM public.analysis_provider_admission_leases;');
     await db.exec('DELETE FROM public.analysis_preflight_provider_runs;');
     await db.exec('DELETE FROM public.analysis_preflights;');
 });
@@ -449,6 +457,7 @@ describe('Apify ten-account runtime PGlite migration', () => {
 
     it('accepts an already widened admission body on an idempotent migration replay', async () => {
         await expect(db.exec(migration)).resolves.toBeDefined();
+        await db.exec(admissionAllocatorMigration);
         const definition = await db.query<{ definition: string }>(`
             SELECT pg_catalog.pg_get_functiondef(function_row.oid) AS definition
             FROM pg_catalog.pg_proc AS function_row
@@ -676,6 +685,89 @@ describe('Apify ten-account runtime PGlite migration', () => {
             `SELECT public.reserve_analysis_apify_free_provider_slot($1, 0.0026)`,
             [freePreflightId],
         )).rejects.toThrow('ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE');
+    });
+
+    describe('admission-aware ordinary free reservations', () => {
+        const ordinary = () => db.query<{ result: { created: boolean; run: { credentialSlot: string } } }>(
+            'SELECT public.reserve_analysis_preflight_provider_run($1,$2,$3,NULL,0.0026) AS result',
+            [freePreflightId, freeClaimToken, freeInputHash],
+        ).then(({ rows }) => rows[0].result);
+
+        beforeEach(async () => {
+            await seedFreeAllocatorFixture({ snapshotLimit: 1 });
+            await db.exec(`
+                UPDATE public.analysis_provider_admission_budgets SET window_count=0 WHERE workload_role='preflight';
+                UPDATE public.analysis_apify_credit_snapshots
+                SET monthly_limit_usd=CASE WHEN credential_slot='tenth' THEN 0.01 ELSE 0.02 END
+                WHERE credential_slot IN ('tenth','primary');
+            `);
+        });
+
+        it('rotates all nine free accounts before reusing the oldest reservation', async () => {
+            const picks: string[] = [];
+            for (let i = 0; i < 10; i++) {
+                const { rows: [{ id }] } = await db.query<{ id: string }>(`
+                    INSERT INTO public.analysis_preflights(id, expires_at, analysis_entry_channel)
+                    VALUES (gen_random_uuid(), now()+interval '30 minutes', 'standard') RETURNING id
+                `);
+                const { rows } = await db.query<{ result: { run: { credentialSlot: string } } }>(
+                    'SELECT public.reserve_analysis_preflight_provider_run($1,$2,$3,NULL,0.0026) AS result',
+                    [id, freeClaimToken, freeInputHash],
+                );
+                picks.push(rows[0].result.run.credentialSlot);
+            }
+            expect([...picks.slice(0, 9)].sort()).toEqual([...slots].sort());
+            expect(picks[9]).toBe(picks[0]);
+        });
+
+        it('routes around 16 retained leases and replays the recorded slot after saturation', async () => {
+            await db.exec(`
+                INSERT INTO public.analysis_provider_admission_leases
+                SELECT 'preflight','apify','tenth',CASE WHEN i=16 THEN 'leased' ELSE 'recovery_required' END,
+                       now()-interval '1 hour' FROM generate_series(1,16) i;
+                INSERT INTO public.analysis_provider_admission_leases
+                SELECT 'preflight','apify','primary','released',now() FROM generate_series(1,16);
+            `);
+            await expect(ordinary()).resolves.toMatchObject({ created: true, run: { credentialSlot: 'primary' } });
+            await db.exec(`UPDATE public.analysis_provider_admission_leases SET state='leased' WHERE credential_slot='primary'`);
+            await expect(ordinary()).resolves.toMatchObject({ created: false, run: { credentialSlot: 'primary' } });
+        });
+
+        it('honors the current slot rate window and reuses a slot when its minute elapses', async () => {
+            await db.exec(`UPDATE public.analysis_provider_admission_budgets
+                SET window_count=rate_limit_per_minute, window_started_at=clock_timestamp()
+                WHERE budget_key='preflight:apify:tenth'`);
+            const pick = () => db.query<{ slot: string }>(
+                'SELECT public.reserve_analysis_apify_free_provider_slot($1,0.0026) AS slot', [freePreflightId],
+            ).then(({ rows }) => rows[0].slot);
+            await expect(pick()).resolves.toBe('primary');
+            await db.exec(`UPDATE public.analysis_provider_admission_budgets
+                SET window_started_at=clock_timestamp()-interval '1 minute' WHERE budget_key='preflight:apify:tenth'`);
+            await expect(pick()).resolves.toBe('tenth');
+        });
+
+        it('defers before writing a run when the global active or minute limit is full', async () => {
+            await db.exec(`INSERT INTO public.analysis_provider_admission_leases
+                SELECT 'preflight','apify','tenth','recovery_required',now() FROM generate_series(1,32)`);
+            await expect(ordinary()).rejects.toThrow('ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE');
+            await db.exec(`DELETE FROM public.analysis_provider_admission_leases;
+                UPDATE public.analysis_provider_admission_budgets SET window_count=rate_limit_per_minute,
+                    window_started_at=clock_timestamp() WHERE budget_key='preflight:apify:global'`);
+            await expect(ordinary()).rejects.toThrow('ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE');
+            expect((await db.query('SELECT 1 FROM public.analysis_preflight_provider_runs')).rows).toEqual([]);
+            await db.exec(`UPDATE public.analysis_provider_admission_budgets
+                SET window_started_at=clock_timestamp()-interval '1 minute' WHERE budget_key='preflight:apify:global'`);
+            await expect(ordinary()).resolves.toMatchObject({ created: true, run: { credentialSlot: 'tenth' } });
+        });
+
+        it('preserves credit best-fit for a new fresh run when ordinary admissions are full', async () => {
+            await db.exec(`INSERT INTO public.analysis_provider_admission_leases
+                SELECT 'preflight','apify','primary','leased',now() FROM generate_series(1,32)`);
+            await expect(db.query(
+                'SELECT public.reserve_analysis_v2_fresh_admission_provider_run($1,1,$2,$3,NULL,0.0026) AS result',
+                [freePreflightId, freeClaimToken, freeInputHash],
+            )).resolves.toMatchObject({ rows: [{ result: { created: true, run: { credentialSlot: 'tenth' } } }] });
+        });
     });
 
     it('debits a reconciled terminal run while its snapshot is older than reconciliation', async () => {
@@ -1020,6 +1112,17 @@ describe('ordinary B-lite initial profile budget', () => {
         }
         await isolated.exec(readFileSync(join(process.cwd(),
             'supabase/migrations/20261121130000_blite_apify_initial_profile_budget.sql'), 'utf8'));
+        await isolated.exec(admissionAllocatorMigration);
+        await isolated.exec(`
+            ALTER TABLE public.analysis_preflights ADD COLUMN claimed_at timestamptz DEFAULT clock_timestamp();
+            ALTER TABLE public.analysis_provider_admission_leases ADD COLUMN request_id uuid,
+                ADD COLUMN job_key text, ADD COLUMN operation_key text, ADD COLUMN claim_token uuid,
+                ADD COLUMN job_claim_token uuid, ADD COLUMN fence bigint DEFAULT 1,
+                ADD COLUMN acquired_at timestamptz DEFAULT clock_timestamp(), ADD COLUMN admission_id text;
+        `);
+        await isolated.exec(readFileSync(join(process.cwd(),
+            'supabase/migrations/20261202080000_cancel_unstarted_free_preflight_provider_run.sql'), 'utf8'));
+
     });
 
     beforeEach(async () => {
@@ -1030,6 +1133,31 @@ describe('ordinary B-lite initial profile budget', () => {
             target_input_hash=$2`, [freeClaimToken, freeInputHash]);
     });
     afterAll(async () => { await isolated.close(); });
+
+    it.each([false, true])('cancels an exact new reservation and allows a fresh start (lease %s)', async hasLease => {
+        await reserveBlite();
+        const reserved = `(SELECT reserved_at FROM public.analysis_preflight_provider_runs WHERE preflight_id=$1)`;
+        const cancel = (claimToken: string, clock: string = reserved) => isolated.query<{ ok: boolean }>(
+            `SELECT public.cancel_unstarted_free_preflight_provider_run_v1($1,$2,$3,'tenth',0.003,${clock}) AS ok`,
+            [freePreflightId, claimToken, freeInputHash]).then(result => result.rows[0].ok);
+        if (hasLease) await isolated.query(`
+            INSERT INTO public.analysis_provider_admission_leases(workload_role, logical_provider, credential_slot,
+                request_id, job_key, operation_key, state, expires_at, claim_token, job_claim_token, admission_id)
+            VALUES ('preflight','apify','tenth',$1,'preflight:provider','target-profile-fallback',
+                'leased',now()+interval '2 minutes',$2,$2,'lease')`, [freePreflightId, freeClaimToken]);
+        expect(await cancel('00000000-0000-4000-8000-000000000001')).toBe(false);
+        expect(await cancel(freeClaimToken, reserved + " - interval '1 microsecond'")).toBe(false);
+        if (hasLease) {
+            await isolated.exec("UPDATE public.analysis_provider_admission_leases SET fence=2 WHERE admission_id='lease'");
+            expect(await cancel(freeClaimToken)).toBe(false);
+            await isolated.exec("UPDATE public.analysis_provider_admission_leases SET fence=1 WHERE admission_id='lease'");
+        }
+        expect(await cancel(freeClaimToken)).toBe(true);
+        expect((await isolated.query('SELECT 1 FROM public.analysis_provider_admission_leases')).rows).toHaveLength(0);
+        expect(await reserveBlite()).toMatchObject({ created: true });
+        await isolated.exec("UPDATE public.analysis_preflight_provider_runs SET status='running',run_id='ExternalRun123'");
+        expect(await cancel(freeClaimToken)).toBe(false);
+    });
 
     it('charges exact-nine capacity, replays the frozen cap, and records usage up to that cap', async () => {
         await isolated.exec("UPDATE public.analysis_apify_credit_snapshots SET monthly_limit_usd=0.0029 WHERE credential_slot='tenth'");

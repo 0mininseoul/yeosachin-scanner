@@ -147,6 +147,118 @@ describe('analyzeWithGemini generation retry policy', () => {
         vi.restoreAllMocks();
     });
 
+    it('sends a scoped MonoGPT request after the durable dispatch check and records the supplied cost', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const audit = stageAuditOptions();
+        const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+            model: 'google/gemini-3.1-flash-lite', provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { prompt_tokens: 23, completion_tokens: 11, total_tokens: 34,
+                completion_tokens_details: { reasoning_tokens: 8 }, cost: 0.005 },
+        }));
+        vi.stubGlobal('fetch', fetch);
+        const authorize = vi.fn().mockResolvedValue(true);
+
+        await expect(withVertexDispatchAuthorization(authorize, () => analyzeWithGemini('prompt', ['aW1hZ2U='], {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis',
+        }))).resolves.toEqual({ value: 'ok' });
+
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(authorize.mock.invocationCallOrder[0]).toBeLessThan(audit.onBeforeAttempt.mock.invocationCallOrder[0]!);
+        expect(audit.onBeforeAttempt.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[0]!);
+        const [url, init] = fetch.mock.calls[0]!;
+        expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+        expect(JSON.parse(init!.body as string)).toMatchObject({
+            provider: { only: ['google-vertex/global'], allow_fallbacks: false, data_collection: 'deny', zdr: true },
+            usage: { include: true },
+            model: 'google/gemini-3.1-flash-lite', response_format: { type: 'json_schema' },
+            messages: [{ content: [{ text: 'prompt' }, { image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=' } }] }],
+        });
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'success', estimatedCostUsd: 0.005, usageComplete: true,
+            tokenUsage: { promptTokens: 23, completionTokens: 3, totalTokens: 34, thinkingTokens: 8 },
+        }), { value: 'ok' });
+    });
+
+    it.each([
+        ['genderResolution', 'gemini-3-flash-preview', 1_024],
+        ['partnerSafety', 'gemini-3.1-flash-lite', 1_536],
+    ] as const)('sends the %s output limit and records it on the same attempt', async (stage, model, limit) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const audit = stageAuditOptions();
+        const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({
+            model: `google/${model}`, provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { prompt_tokens: 100, completion_tokens: 900, total_tokens: 1_000,
+                completion_tokens_details: { reasoning_tokens: 875 }, cost: 0.005 },
+        }));
+        vi.stubGlobal('fetch', fetch);
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage, aiStagePolicyVersion: 'ai-stage-policy-v2.11', maxOutputTokens: limit,
+        }))).resolves.toEqual({ value: 'ok' });
+
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).toMatchObject({ max_tokens: limit });
+        expect(audit.onBeforeAttempt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxOutputTokens: limit }));
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            maxOutputTokens: limit, disposition: 'success', finishReason: 'STOP',
+        }), { value: 'ok' });
+    });
+
+    it('settles a MonoGPT cost receipt while keeping incomplete usage out of durable attempt cost telemetry', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const audit = stageAuditOptions();
+        const reservation = { reservationKey: 'fixture' };
+        const budgetGuard = {
+            reserve: vi.fn().mockResolvedValue(reservation),
+            settle: vi.fn().mockResolvedValue(undefined),
+            cancel: vi.fn().mockResolvedValue(undefined),
+            snapshot: vi.fn(),
+        };
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+            model: 'google/gemini-3.1-flash-lite', provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { cost: 0.004000000000002 },
+        })));
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', budgetGuard,
+        })).resolves.toEqual({ value: 'ok' });
+        expect(budgetGuard.settle).toHaveBeenCalledExactlyOnceWith(reservation, { actualCostUsd: 0.004 });
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usageComplete: false, estimatedCostUsd: null,
+        }), { value: 'ok' });
+    });
+
+    it('fails before budget or attempt admission if a selected MonoGPT key is missing', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', undefined);
+        const audit = stageAuditOptions();
+        const budgetGuard = { reserve: vi.fn(), settle: vi.fn(), cancel: vi.fn(), snapshot: vi.fn() };
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', budgetGuard,
+        })).rejects.toThrow('MONOGPT_OPENROUTER_KEY_UNAVAILABLE');
+        expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+        expect(budgetGuard.reserve).not.toHaveBeenCalled();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+    });
+
+    it('does not change the Cherry provider when MonoGPT is enabled for the scanner', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        mocks.generateContent.mockResolvedValueOnce(successfulResponse());
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, analysisType: 'cherry_account_summary', skipTokenLog: true,
+        })).resolves.toEqual({ value: 'ok' });
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+    });
+
     it('refuses a staged Dev attempt before acquiring audit or provider leases when the budget is exhausted', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         const grant = { id: 'synthetic-approval' };
@@ -851,6 +963,47 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(mocks.settleDevAttempt).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['IAM_PERMISSION_DENIED', 'IAM_PERMISSION_DENIED'],
+        ['PRIVATE_UNRECOGNIZED_REASON', null],
+        [null, null],
+    ])('records a provider HTTP 403 and only its allowed reason (%s)', async (reason, safeReason) => {
+        const onAttemptTelemetry = vi.fn();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const message = reason ? JSON.stringify({
+            error: {
+                code: 403,
+                status: 'PERMISSION_DENIED',
+                message: 'private provider detail',
+                details: [{
+                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                    domain: 'googleapis.com',
+                    reason,
+                    metadata: { resource: 'private provider resource' },
+                }],
+            },
+        }) : 'private provider detail';
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message, status: 403 }));
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, model: 'gemini-3.1-flash-lite', maxOutputTokens: 128,
+            skipTokenLog: true, onAttemptTelemetry,
+        })).rejects.toMatchObject({
+            httpStatus: 403,
+            message: 'AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.',
+        });
+        expect(onAttemptTelemetry.mock.calls[0]?.[0]).toMatchObject({
+            disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
+        });
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({
+            http_status: 403,
+            provider_reason: safeReason,
+        });
+        expect(diagnostic).not.toMatch(/private provider|PRIVATE_UNRECOGNIZED_REASON/i);
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+    });
+
     it('records the confirmed Dev 429 and stops if its zero settlement fails', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
         vi.useFakeTimers();
@@ -1348,7 +1501,8 @@ describe('analyzeWithGemini generation retry policy', () => {
         );
     });
 
-    it('emits PII-free feature response rejection diagnostics for aggregation', async () => {
+    const diagnosticStages = ['featureAnalysis', 'genderResolution', 'partnerSafety'] as const;
+    it.each(diagnosticStages)('emits PII-free %s response rejection diagnostics', async stage => {
         const rawSecret = 'private-profile-value';
         const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const audit = stageAuditOptions();
@@ -1359,8 +1513,8 @@ describe('analyzeWithGemini generation retry policy', () => {
 
         await expect(analyzeWithGemini('prompt', undefined, {
             schema: responseSchema,
-            stage: 'featureAnalysis',
-            analysisType: 'feature_analysis',
+            stage,
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11',
             ...audit,
         })).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
 
@@ -1379,10 +1533,51 @@ describe('analyzeWithGemini generation retry policy', () => {
         );
         expect(consoleWarn).toHaveBeenCalledWith(
             'ANALYSIS_V2_AI_RESPONSE_REJECTION_DIAGNOSTIC',
-            expect.stringContaining('"stage":"featureAnalysis"')
+            expect.stringContaining(`"stage":"${stage}"`)
         );
         expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain(rawSecret);
         expect(JSON.stringify(audit.onAttemptTelemetry.mock.calls)).not.toContain(rawSecret);
+    });
+
+    it('logs an allowlisted overview rule without including validation messages or model text', async () => {
+        const rawSecret = 'private-profile-value';
+        const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const schema = z.object({ oneLineOverview: z.string()
+            .refine(() => false, 'v2.11 public overview must not expose a methodological disclaimer.')
+            .refine(() => false, rawSecret) });
+        mocks.generateContent.mockResolvedValueOnce(responseWithText(JSON.stringify({ oneLineOverview: rawSecret })));
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema,
+            stage: 'featureAnalysis',
+            ...audit,
+        })).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+            responseRejection: expect.objectContaining({ issues: [
+                { path: 'oneLineOverview', code: 'custom', rule: 'methodology' },
+                { path: 'oneLineOverview', code: 'custom' },
+            ] }),
+        }));
+        expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain(rawSecret);
+        expect(JSON.stringify(audit.onAttemptTelemetry.mock.calls)).not.toContain(rawSecret);
+    });
+
+    it('keeps an unknown provider finish reason out of diagnostics and the attempt ledger', async () => {
+        const rawReason = 'unexpected-provider-content';
+        const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const response = responseWithText('{"value":"ok"}');
+        response.candidates[0]!.finishReason = rawReason;
+        mocks.generateContent.mockResolvedValueOnce(response);
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            schema: responseSchema, stage: 'partnerSafety', ...audit,
+        })).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED_ERROR');
+
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ finishReason: 'OTHER' }));
+        expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain(rawReason);
     });
 
     it('rejects multiple candidates and non-natural finish reasons with attempt telemetry', async () => {
@@ -1730,6 +1925,20 @@ describe('analyzeWithGemini stage request policy', () => {
             expect(mediaParts).toHaveLength(expectedMediaCount);
         }
     );
+
+    it('uses JSON mode for B-lite and still rejects a response outside the local schema', async () => {
+        mocks.generateContent.mockResolvedValueOnce(responseWithText('{"value":42}'));
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            analysisType: 'precheckout_blite',
+            schema: responseSchema,
+            maxAttempts: 1,
+        })).rejects.toThrow('AI_GENERATION_RESPONSE_REJECTED');
+        expect(mocks.generateContent.mock.calls[0][0].config).toMatchObject({
+            responseMimeType: 'application/json',
+        });
+        expect(mocks.generateContent.mock.calls[0][0].config).not.toHaveProperty('responseJsonSchema');
+    });
 
     it('proves the V2 transport uses inline contents and never sends cachedContent', async () => {
         await analyzeWithGemini('inline-only prompt', ['image'], {

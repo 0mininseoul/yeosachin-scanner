@@ -12,7 +12,7 @@ import {
     TopBar,
 } from '@/components/case-ui';
 import { InstagramLookupLink } from '@/components/instagram-lookup-link';
-import { PreflightPendingStatus } from '@/components/preflight-pending-status';
+import { PreflightPendingStatus, PreflightStatusRetryNotice } from '@/components/preflight-pending-status';
 
 export function BetaTestClient() {
     const router = useRouter();
@@ -27,6 +27,7 @@ export function BetaTestClient() {
         exclusionState,
         starting,
         error,
+        retryingStatus,
         setError,
         startPreflight,
         submitExclusion,
@@ -170,6 +171,8 @@ export function BetaTestClient() {
                             </div>
                             <button type="button" onClick={startOver} className="shrink-0 text-[12px] font-medium text-fg-mute underline underline-offset-4 hover:text-fg">대상 변경</button>
                         </div>
+
+                        {retryingStatus && <PreflightStatusRetryNotice />}
 
                         {!exclusionDecided && (
                             <Panel className="mt-6 p-5">

@@ -1,0 +1,388 @@
+/** @vitest-environment jsdom */
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { AdminConsole } from '@/app/admin/console/admin-console';
+import type { AdminOrderRow } from '@/app/admin/console/console-data';
+import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
+import { PreflightView } from '@/app/admin/console/preflight-view';
+
+function Orders() {
+    const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const [query, setQuery] = useState('');
+    const filteredOrders = useFilteredOrders(filters, 0, orderSearchRequestId(query));
+    return <OrdersView
+        rows={[]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}} onOpenAudit={() => {}}
+        orderFilters={filters} onOrderFiltersChange={setFilters} filteredOrders={filteredOrders} query={query} onQueryChange={setQuery}
+    />;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+function changeInput(input: HTMLInputElement, value: string) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+it.each([
+    { View: Orders, status: 'paid', label: '주문 상태', existing: '요금제', basis: '결제', key: 'status' },
+    { View: () => <PreflightView refreshVersion={0} />, status: 'restricted', label: 'Preflight 상태', existing: '유저 구분', basis: '입력', key: 'preflightStatus' },
+])('opens $label and dates inside the existing filter panel', async ({ View, status, label, existing, basis, key }) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({ rows: [], nextCursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const filter = () => container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    const panel = () => container.querySelector('.ac-tools-filters');
+    try {
+        await act(async () => root.render(<View />));
+        expect(filter().getAttribute('aria-expanded')).toBe('false');
+        expect(panel()).toBeNull();
+
+        await act(async () => filter().click());
+        expect(panel()?.textContent).toContain(label);
+        expect(panel()?.textContent).toContain(existing);
+        expect(panel()?.textContent).toContain(`${basis} 시작일`);
+        expect(panel()?.textContent).toContain(`${basis} 종료일`);
+        await act(async () => {
+            const select = panel()!.querySelector('select')!;
+            select.value = status;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining(`${key}=${status}`), expect.anything());
+        await act(async () => {
+            const date = panel()!.querySelector<HTMLInputElement>('input[type="date"]')!;
+            changeInput(date, '2026-12-03');
+        });
+        const request = new URL(String(fetch.mock.lastCall?.[0]), 'https://example.test');
+        expect(request.searchParams.get(key)).toBe(status);
+        expect(request.searchParams.get('from')).toBe('2026-12-02T15:00:00.000Z');
+
+        await act(async () => filter().click());
+        expect(panel()).toBeNull();
+        expect(container.querySelectorAll('.ac-filter-chip')).toHaveLength(2);
+        await act(async () => filter().click());
+        expect(panel()?.querySelector('select')?.value).toBe(status);
+        expect(panel()?.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('2026-12-03');
+        await act(async () => panel()?.querySelector<HTMLButtonElement>('.ac-tools-reset')?.click());
+        expect(panel()?.querySelector('select')?.value).toBe('');
+        expect(panel()?.querySelector<HTMLInputElement>('input[type="date"]')?.value).toBe('');
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it.each(['console', 'browser'] as const)('returns via %s navigation to the same filtered second-page order and scroll position', async navigation => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('scrollY', 120);
+    const scrollTo = vi.fn();
+    vi.stubGlobal('scrollTo', scrollTo);
+    const firstOrder: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000001', requestId: null, orderStatus: 'paid',
+        targetInstagramId: 'first.example', excludedInstagramId: null, planId: 'basic',
+        paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900, preflightId: null, preflightScreenArchived: false,
+        userName: null, gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const secondOrder: AdminOrderRow = {
+        ...firstOrder, orderId: '30000000-0000-4000-8000-000000000002', targetInstagramId: 'second.example',
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/orders') {
+            const detail = url.searchParams.has('orderId');
+            const nextPage = url.searchParams.has('cursor');
+            const filtered = url.searchParams.has('status');
+            return Response.json({
+                rows: [detail || nextPage ? secondOrder : firstOrder],
+                nextCursor: filtered && !nextPage ? 'next-page' : null,
+            });
+        }
+        if (url.pathname === '/api/admin/apify-accounts') return Response.json({ inventory: [] });
+        return Response.json(null, { status: 503 });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const button = (text: string) => [...container.querySelectorAll('button')].find(el => el.textContent === text)!;
+    const panel = () => container.querySelector<HTMLElement>('.ac-tpanel')!;
+    const table = () => panel().querySelector<HTMLDivElement>('.ac-tscroll')!;
+    const start = () => panel().querySelectorAll<HTMLInputElement>('input[type="date"]')[0];
+    const end = () => panel().querySelectorAll<HTMLInputElement>('input[type="date"]')[1];
+    const status = () => panel().querySelector<HTMLSelectElement>('select')!;
+    const originalLocation = window.location.href;
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="orders" />));
+        await act(async () => button('필터').click());
+        await act(async () => {
+            status().value = 'paid';
+            status().dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await act(async () => changeInput(start(), '2026-12-02'));
+        await act(async () => changeInput(end(), '2026-12-03'));
+        await act(async () => button('더 불러오기').click());
+
+        table().scrollTop = 880;
+        table().scrollLeft = 42;
+        await act(async () => button('@second.example').click());
+        expect(panel().hidden).toBe(true);
+        expect(container.querySelector('h1')?.textContent).toBe('@second.example');
+        expect(scrollTo).toHaveBeenLastCalledWith({ top: 0 });
+        fetch.mockClear();
+        await act(async () => button('새로고침').click());
+        const orderRequests = fetch.mock.calls.map(([input]) => String(input)).filter(url => url.startsWith('/api/admin/orders?'));
+        expect(orderRequests).toEqual([`/api/admin/orders?orderId=${secondOrder.orderId}`]);
+        // A hidden table may lose its scroll offsets during the layout change.
+        table().scrollTop = 0;
+        table().scrollLeft = 0;
+        fetch.mockClear();
+
+        async function traverseHistory(navigate: () => void) {
+            await act(async () => {
+                const popped = new Promise<void>(resolve => {
+                    window.addEventListener('popstate', () => resolve(), { once: true });
+                });
+                navigate();
+                await popped;
+            });
+        }
+
+        await traverseHistory(() => {
+            if (navigation === 'browser') window.history.back();
+            else button('← 주문 감사').click();
+        });
+        expect(panel().hidden).toBe(false);
+        expect(status().value).toBe('paid');
+        expect(start().value).toBe('2026-12-02');
+        expect(end().value).toBe('2026-12-03');
+        expect(button('@second.example')).toBeDefined();
+        expect(table().scrollTop).toBe(880);
+        expect(table().scrollLeft).toBe(42);
+        expect(scrollTo).toHaveBeenLastCalledWith({ top: 120 });
+        expect(fetch).not.toHaveBeenCalled();
+
+        if (navigation === 'browser') {
+            table().scrollTop = 940;
+            await traverseHistory(() => window.history.forward());
+            expect(panel().hidden).toBe(true);
+            expect(container.querySelector('h1')?.textContent).toBe('@second.example');
+            table().scrollTop = 0;
+            table().scrollLeft = 0;
+            await traverseHistory(() => window.history.back());
+            expect(table().scrollTop).toBe(940);
+            expect(table().scrollLeft).toBe(42);
+
+            await act(async () => button('유저').click());
+            await traverseHistory(() => window.history.back());
+            expect(container.querySelector('h1')?.textContent).toBe('주문 감사');
+            expect(button('@second.example')).toBeDefined();
+            await traverseHistory(() => window.history.forward());
+            expect(container.querySelector('h1')?.textContent).toBe('유저');
+        }
+    } finally {
+        await act(async () => root.unmount());
+        window.history.replaceState(null, '', originalLocation);
+    }
+});
+
+it('finds an older paid order by exact request ID and links to its expanded customer', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const requestId = '30000000-0000-4000-8000-000000000004';
+    const order: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000005', requestId, orderStatus: 'completed',
+        targetInstagramId: 'historical.example', excludedInstagramId: null, planId: 'basic',
+        paidAt: '2026-12-01T08:00:00Z', paidAmountKrw: 14900, preflightId: null, preflightScreenArchived: false,
+        userName: '고객 이름', gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const fetchedUrls: URL[] = [];
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        fetchedUrls.push(url);
+        if (url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId) {
+            return Response.json({ rows: [{ id: '30000000-0000-4000-8000-000000000006', name: order.userName }], nextCursor: null });
+        }
+        return Response.json({ rows: url.searchParams.get('requestId') === requestId ? [order] : [], nextCursor: null });
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<Orders />));
+        expect(container.textContent).not.toContain('historical.example');
+        await act(async () => {
+            container.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+        });
+        await act(async () => {
+            const select = container.querySelector('select')!;
+            select.value = 'paid';
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="주문 검색"]')!.click());
+        const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        await act(async () => changeInput(search, requestId));
+        const matchingLookup = fetchedUrls.at(-1);
+        expect(matchingLookup?.searchParams.get('requestId')).toBe(requestId);
+        expect(matchingLookup?.searchParams.has('status')).toBe(false);
+        expect(container.textContent).toContain('@historical.example');
+        const customer = [...container.querySelectorAll('a')].find(link => link.textContent === order.userName);
+        expect(customer?.getAttribute('href')).toBe(`/admin0min?view=users&tab=table&customerOrderId=${order.orderId}`);
+
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialCustomerOrderId={order.orderId} />));
+        expect(fetchedUrls.some(url => url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId)).toBe(true);
+        expect(container.textContent).toContain('고객 상세');
+        expect(container.textContent).toContain(order.userName);
+        expect(container.querySelector('dialog[open] h2')?.textContent).toBe(order.userName);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('keeps the bookmarked order search current and offers the exact audit when no paid order matches', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('scrollTo', vi.fn());
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ rows: [], nextCursor: null })));
+    const firstRequest = '30000000-0000-4000-8000-000000000007';
+    const nextRequest = '30000000-0000-4000-8000-000000000008';
+    const originalLocation = window.location.href;
+    window.history.replaceState(null, '', `/admin0min?view=orders&orderSearch=${firstRequest}`);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialOrderSearch={firstRequest} />));
+        const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        expect(search.value).toBe(firstRequest);
+        await act(async () => changeInput(search, nextRequest));
+        expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
+        const audit = [...container.querySelectorAll('a')].find(link => link.textContent === '분석 감사 상세 열기');
+        expect(audit?.getAttribute('href')).toBe(`/admin0min?requestId=${nextRequest}`);
+        await act(async () => audit!.click());
+        const button = (label: string) => [...container.querySelectorAll('button')].find(el => el.textContent === label)!;
+        const restored = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+        await act(async () => { button('← 주문 감사').click(); await restored; });
+        await act(async () => button('개요').click());
+        await act(async () => button('주문 감사').click());
+        expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
+        window.history.pushState(window.history.state, '', window.location.href);
+        await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, firstRequest));
+        await act(async () => {
+            const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+            window.history.back();
+            await back;
+        });
+        const restoredSearch = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        expect(restoredSearch.value).toBe(nextRequest);
+        await act(async () => changeInput(restoredSearch, ''));
+        expect(new URLSearchParams(window.location.search).has('orderSearch')).toBe(false);
+    } finally {
+        await act(async () => root.unmount());
+        window.history.replaceState(null, '', originalLocation);
+    }
+});
+
+it('shows reversed orders in the expanded user and opens an audit by order ID without an analysis request', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const userId = '30000000-0000-4000-8000-000000000011';
+    const cancelledOrder: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000012', requestId: null, orderStatus: 'cancelled',
+        targetInstagramId: 'cancelled.example', excludedInstagramId: null, planId: 'standard',
+        paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 49000, preflightId: null, preflightScreenArchived: false,
+        userName: '고객', gender: null, birthyear: null, attributionLabel: null, deviceLabel: null,
+        bundle: null, costSnapshot: null,
+    };
+    const refunded = { ...cancelledOrder, orderId: '30000000-0000-4000-8000-000000000013',
+        orderStatus: 'refunded', targetInstagramId: 'refunded.example', partiallyRefunded: false };
+    const partial = { ...cancelledOrder, orderId: '30000000-0000-4000-8000-000000000014',
+        orderStatus: 'completed', targetInstagramId: 'partial.example', partiallyRefunded: true };
+    let failFirstHistoryPage = false;
+    let failAccountRefresh = false;
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/user-order-history') {
+            expect(init?.method).toBe('POST');
+            const request = JSON.parse(String(init?.body));
+            expect(request.userId).toBe(userId);
+            if (failFirstHistoryPage && !request.cursor) {
+                failFirstHistoryPage = false;
+                return Response.json({}, { status: 503 });
+            }
+            return Response.json(request.cursor
+                ? { rows: [partial], nextCursor: 'later-history-page' }
+                : { rows: [refunded, { ...cancelledOrder, partiallyRefunded: false }], nextCursor: 'next-page' });
+        }
+        if (url.pathname === '/api/admin/result-feedback') {
+            expect(JSON.parse(String(init?.body))).toEqual({ userId });
+            return Response.json({ rows: [{
+                id: '30000000-0000-4000-8000-000000000017', request_id: '30000000-0000-4000-8000-000000000018',
+                created_at: '2026-12-03T08:30:00Z', body: '이 고객이 남긴 피드백',
+            }], nextCursor: null });
+        }
+        if (url.pathname === '/api/admin/users') {
+            if (failAccountRefresh) {
+                failAccountRefresh = false;
+                return Response.json({}, { status: 503 });
+            }
+            if (url.searchParams.has('cursor')) return Response.json({ rows: [
+                { id: userId, name: '고객', paid_order_count: 3, refunded_order_count: 1, partially_refunded_order_count: 1, cancelled_order_count: 1 },
+            ], nextCursor: null });
+            return Response.json({ rows: [
+                { id: '30000000-0000-4000-8000-000000000015', name: '환불 고객', paid_order_count: 1, refunded_order_count: 1, cancelled_order_count: 0 },
+                { id: '30000000-0000-4000-8000-000000000016', name: '취소 고객', paid_order_count: 1, refunded_order_count: 0, cancelled_order_count: 1 },
+            ], nextCursor: 'next-user-page' });
+        }
+        if (url.pathname === '/api/admin/orders' && url.searchParams.get('orderId') === cancelledOrder.orderId) {
+            return Response.json({ rows: [cancelledOrder], nextCursor: null });
+        }
+        return Response.json({ rows: [], nextCursor: null });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialTab="table" />));
+        const button = (label: string) => [...container.querySelectorAll('button')].find(el => el.textContent === label)!;
+        expect(fetch.mock.calls.some(([input]) => input === '/api/admin/user-order-history')).toBe(false);
+        await act(async () => button('더 불러오기').click());
+        expect(container.textContent).toContain('3건(환불 1건 · 부분 환불 1건 · 취소 1건)');
+        expect(container.textContent).toContain('1건(환불)');
+        expect(container.textContent).toContain('1건(취소)');
+        const customer = button('고객');
+        customer.focus();
+        await act(async () => customer.click());
+        const drawer = container.querySelector('dialog[open]')!;
+        expect(drawer.querySelector('h2')?.textContent).toBe('고객');
+        expect(drawer.textContent).toContain('계정 정보');
+        expect(drawer.textContent).toContain('이 고객이 남긴 피드백');
+        expect(drawer.textContent).toContain('환불 완료');
+        expect(container.textContent).toContain('취소');
+        await act(async () => button('주문 더 불러오기').click());
+        expect(container.textContent).toContain('부분 환불');
+        fetch.mockClear();
+        failFirstHistoryPage = true;
+        await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 새로고침"]')!.click());
+        expect(fetch.mock.calls.some(([input]) => String(input).includes('cursor=next-user-page'))).toBe(true);
+        const history = container.querySelector('.ac-user-order-history')!;
+        const retry = [...history.querySelectorAll('button')].find(el => el.textContent === '다시 시도')!;
+        await act(async () => retry.click());
+        expect(fetch.mock.calls.filter(([input]) => input === '/api/admin/user-order-history')
+            .map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ userId }, { userId }]);
+        expect(container.textContent).toContain('환불 완료');
+        const order = [...container.querySelectorAll('a')].find(link => link.textContent === '@cancelled.example');
+        const href = new URL(order!.href);
+        expect(href.searchParams.get('orderId')).toBe(cancelledOrder.orderId);
+        failAccountRefresh = true;
+        await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 새로고침"]')!.click());
+        expect(drawer.querySelector('section[aria-labelledby="admin-user-account-title"] [role="alert"]')?.textContent).toContain('다시 시도');
+        await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 닫기"]')!.click());
+        expect(container.querySelector('dialog')).toBeNull();
+        expect(document.activeElement).toBe(customer);
+
+        await act(async () => root.render(<AdminConsole key="audit" initialRequestId="" initialOrderId={href.searchParams.get('orderId')!} />));
+        expect(fetch.mock.calls.some(([input]) => input === `/api/admin/orders?orderId=${cancelledOrder.orderId}`)).toBe(true);
+        expect(container.querySelector('h1')?.textContent).toBe('@cancelled.example');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

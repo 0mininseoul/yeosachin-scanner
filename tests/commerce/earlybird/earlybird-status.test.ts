@@ -103,7 +103,7 @@ describe('earlybird support fallback', () => {
 
 describe('earlybird final analysis failure', () => {
     it.each([['refund_required', 3900], ['no_charge', 0]] as const)(
-        'shows the terminal failure copy for %s',
+        'shows the precision analysis notice for %s',
         (analysisFailure, actualAmountKrw) => {
             const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
                 order: {
@@ -116,13 +116,15 @@ describe('earlybird final analysis failure', () => {
                 },
             }));
 
-            expect(markup).toContain('죄송합니다 ㅠㅠ 이 남자 어려운 남자네요..<br/>열심히 분석해봤지만 위장여사친을 판독하지 못했어요.');
-            expect(markup).toContain('고객센터 문의');
-            if (actualAmountKrw > 0) {
-                expect(markup).toContain('<br/>결제해 주신 건은 3영업일 이내에 환불해드릴게요.');
-            } else {
-                expect(markup).not.toContain('환불해드릴게요.');
-            }
+            expect(markup).toContain('정밀 분석이 필요해요');
+            expect(markup).toContain('이 남자 어려운 남자네요.<br/>');
+            expect(markup).toContain('조금 더 꼼꼼하게 살펴보고,<br/>1영업일 이내에 분석 결과를 이메일로 보내드릴게요.');
+            expect(markup).toMatch(/<a [^>]*href="\/"[^>]*>확인했어요<\/a>/);
+            expect(markup).toContain('border-blood bg-blood');
+            expect(markup).toContain('href="mailto:contact@ascentum.co.kr"');
+            expect(markup.indexOf('확인했어요')).toBeLessThan(markup.indexOf('고객센터 문의'));
+            expect(markup).not.toContain('판독을 완료하지 못했어요');
+            expect(markup).not.toContain('환불');
             expect(markup).not.toContain('새 분석 시작하기');
         }
     );
@@ -568,8 +570,14 @@ describe('earlybird mounted payment return recovery', () => {
             capacityWaitStatus: 'waiting',
             capacityQueuePosition: 2,
             capacityPeopleAhead: 2,
+            resultEmailNotificationAvailable: true,
         });
-        const firstInQueue = { ...waiting, capacityQueuePosition: 1, capacityPeopleAhead: 1 };
+        const firstInQueue = {
+            ...waiting,
+            capacityQueuePosition: 1,
+            capacityPeopleAhead: 1,
+            resultEmailNotificationAvailable: undefined,
+        };
         const started = automaticPendingOrder({
             systemStatus: 'analysis_in_progress',
             progressUrl: `/progress/${requestId}`,
@@ -580,12 +588,20 @@ describe('earlybird mounted payment return recovery', () => {
             .mockResolvedValueOnce(Response.json({ order: started }));
 
         render(waiting);
-        expect(container.textContent).toContain('현재 대기 순번 2번');
-        expect(container.textContent).toContain('예상 대기 시간 약 60분');
-        expect(container.textContent).toContain('화면을 나가 있어도 내 차례가 되면 자동으로 분석이 진행돼요.');
+        const estimate = container.querySelector('[aria-live="polite"] dl');
+        expect(Array.from(estimate?.querySelectorAll('dt') ?? [], item => item.textContent))
+            .toEqual(['현재 대기번호', '예상 대기 시간']);
+        expect(Array.from(estimate?.querySelectorAll('dd') ?? [], item => item.textContent))
+            .toEqual(['2번', '약 60분']);
+        const guidance = container.querySelector('[aria-labelledby="analysis-queue-exit-title"]');
+        expect(guidance?.querySelector('h2')?.textContent?.trim()).toBe('화면을 닫아도 괜찮아요');
+        expect(guidance?.textContent).toContain('내 차례가 되면 자동으로 분석을 시작해요.');
+        expect(guidance?.textContent).toContain('분석이 끝나면 이메일로 알려드릴게요.');
+        expect(container.querySelector('a[href="/mypage"]')?.textContent).toBe('보관함으로 이동');
         await act(async () => { await Promise.resolve(); });
-        expect(container.textContent).toContain('현재 대기 순번 1번');
-        expect(container.textContent).toContain('예상 대기 시간 약 30분');
+        expect(Array.from(estimate?.querySelectorAll('dd') ?? [], item => item.textContent))
+            .toEqual(['1번', '약 30분']);
+        expect(guidance?.textContent).not.toContain('이메일로 알려드릴게요.');
 
         await act(async () => {
             window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
@@ -596,7 +612,7 @@ describe('earlybird mounted payment return recovery', () => {
             `/api/earlybird/orders/latest?plan=standard&orderId=${waiting.orderId}`
         );
         expect(routerMock.replace).toHaveBeenCalledExactlyOnceWith(`/progress/${requestId}`);
-        expect(container.textContent).not.toContain('현재 대기 순번');
+        expect(container.querySelector('[aria-labelledby="analysis-queue-title"]')).toBeNull();
     });
 
     it('waits for the bounded analytics flush before navigating to a request-scoped progress URL', async () => {

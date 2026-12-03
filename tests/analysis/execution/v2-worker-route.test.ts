@@ -14,6 +14,9 @@ const mocks = vi.hoisted(() => ({
     process: vi.fn(),
     processFresh: vi.fn(),
     settleBlockedFresh: vi.fn(),
+    commerceRpc: vi.fn(),
+    listRecoverable: vi.fn(),
+    advance: vi.fn(),
     emit: vi.fn(),
     observeRoute: vi.fn((
         _request: Request,
@@ -35,7 +38,12 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
         approvalScope.run(approval, operation)
     ),
 }));
-vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.commerceRpc } }));
+vi.mock('@/lib/services/earlybird/fulfillment-store', () => ({
+    earlybirdFulfillmentStore: { listRecoverable: mocks.listRecoverable },
+    advanceAdmittedEarlybirdFulfillment: mocks.advance,
+    handoffReadySignedPaidFulfillment: vi.fn(),
+}));
 vi.mock('@/lib/observability/request', () => ({ observeRoute: mocks.observeRoute }));
 vi.mock('@/lib/observability/server', () => ({
     operationalLogger: { emit: mocks.emit },
@@ -90,6 +98,7 @@ const freshAdmissionPayload = {
     dispatchGeneration: 2,
     dispatchToken: '323e4567-e89b-42d3-a456-426614174000',
 };
+const finalizerPayload = { ...payload, jobKey: 'coordinator:finalize', workloadRole: 'paid' as const };
 const approvalScope = new AsyncLocalStorage<unknown>();
 
 function request(
@@ -114,6 +123,7 @@ describe('analysis V2 worker route', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.unstubAllEnvs();
+        vi.useRealTimers();
     });
 
     beforeEach(() => {
@@ -129,6 +139,59 @@ describe('analysis V2 worker route', () => {
         });
         mocks.processFresh.mockResolvedValue('ready');
         mocks.settleBlockedFresh.mockResolvedValue(undefined);
+        mocks.commerceRpc.mockResolvedValue({ data: false, error: null });
+        mocks.listRecoverable.mockResolvedValue([]);
+        mocks.advance.mockResolvedValue(undefined);
+    });
+
+    function useProductionPaidWorker() {
+        vi.stubEnv('NODE_ENV', 'production');
+        vi.stubEnv('K_SERVICE', 'analysis-paid-worker');
+        vi.stubEnv('ANALYSIS_WORKLOAD_ROLE', 'paid');
+    }
+
+    it('advances a single queued order only after the production finalizer releases capacity', async () => {
+        useProductionPaidWorker();
+        mocks.commerceRpc.mockResolvedValueOnce({ data: true, error: null });
+        const next = { orderId: '623e4567-e89b-42d3-a456-426614174000' };
+        mocks.listRecoverable.mockResolvedValueOnce([next]);
+
+        expect((await POST(request(finalizerPayload))).status).toBe(200);
+        expect(mocks.commerceRpc).toHaveBeenCalledWith('complete_published_capacity_order_v1', {
+            p_request_id: payload.requestId,
+        });
+        expect(mocks.listRecoverable).toHaveBeenCalledExactlyOnceWith(1);
+        expect(mocks.advance).toHaveBeenCalledExactlyOnceWith(next);
+
+        mocks.process.mockResolvedValueOnce({ status: 'already_terminal' });
+        expect((await POST(request(finalizerPayload))).status).toBe(200);
+        expect(mocks.listRecoverable).toHaveBeenCalledTimes(1);
+    });
+
+    it('acknowledges a committed result even when advancing the next order fails', async () => {
+        useProductionPaidWorker();
+        mocks.commerceRpc.mockResolvedValueOnce({ data: true, error: null });
+        mocks.listRecoverable.mockResolvedValueOnce([{ orderId: 'next' }]);
+        mocks.advance.mockRejectedValueOnce(new Error('temporary queue failure'));
+
+        const response = await POST(request(finalizerPayload));
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ status: 'completed' });
+    });
+
+    it('bounds the refill and leaves a late queue lookup to periodic recovery', async () => {
+        useProductionPaidWorker();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+        mocks.commerceRpc.mockResolvedValueOnce({ data: true, error: null });
+        let finishLookup!: (orders: unknown[]) => void;
+        mocks.listRecoverable.mockReturnValueOnce(new Promise(resolve => { finishLookup = resolve; }));
+
+        const response = POST(request(finalizerPayload));
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect((await response).status).toBe(200);
+        finishLookup([{ orderId: 'late' }]);
+        await Promise.resolve();
+        expect(mocks.advance).not.toHaveBeenCalled();
     });
 
     it('requires a current Dev grant for fresh admission and analysis jobs', async () => {

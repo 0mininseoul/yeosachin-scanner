@@ -2,7 +2,8 @@
 
 import Image from 'next/image';
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { isAdminConsoleId } from '@/lib/contracts/admin-console';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
 import type { OrderAuditSummary } from '@/lib/services/analysis/order-audit-bundle';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
@@ -22,18 +23,21 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
-import { OrdersView } from './orders-view';
+import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
+import { ErrorNotice, Loading } from './console-ui';
+import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
 import { UsersView, type UsersTab } from './users-view';
 import { PipelineView } from './pipeline-view';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import type { PipelineMap } from '@/lib/services/admin/pipeline-map';
 
-type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline';
-type Selection = { requestId: string | null; order: AdminOrderRow | null };
+type View = 'overview' | 'orders' | 'users' | 'accounts' | 'preflight' | 'pipeline' | 'feedback';
+type OrderDetailLocation = { requestId: string | null; orderId: string | null };
+type Selection = OrderDetailLocation & { order?: AdminOrderRow };
+type OrderAuditHistory = 'list' | OrderDetailLocation;
 
-const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'users', 'pipeline', 'accounts'];
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
 
 const TITLES: Record<View, { title: string; description: string }> = {
     overview: { title: '개요', description: '지금 조치가 필요한 항목과 리소스 상태를 한 화면에서 확인합니다.' },
@@ -41,6 +45,7 @@ const TITLES: Record<View, { title: string; description: string }> = {
     users: { title: '유저', description: '가입자 통계와 유저 DB 테이블' },
     accounts: { title: 'Apify 계정', description: '잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 9개' },
     preflight: { title: 'Preflight', description: '분석할 계정 입력 1회 = 1행 · 사전 점검 완료·실패·미요청과 실패 사유' },
+    feedback: { title: '결과 피드백', description: '결과 페이지 하단에서 사용자가 남긴 피드백을 확인합니다.' },
     pipeline: { title: '파이프라인', description: '대상 계정 입력부터 결과 공개까지 실제 코드의 실행 순서 · 단계를 누르면 상세가 나옵니다.' },
 };
 
@@ -52,6 +57,7 @@ function NavIcon({ view }: { view: View }) {
     if (view === 'accounts') return <svg {...common}><rect x="2" y="6" width="20" height="13" rx="2" /><path d="M2 10h20M6 15h4" /></svg>;
     if (view === 'pipeline') return <svg {...common}><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="3" width="6" height="6" rx="1.5" /><rect x="9" y="15" width="6" height="6" rx="1.5" /><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2" /></svg>;
     if (view === 'preflight') return <svg {...common}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
+    if (view === 'feedback') return <svg {...common}><path d="M21 11.5a8 8 0 0 1-8 8H5l1.5-3.2A8 8 0 1 1 21 11.5Z" /><path d="M9 10h7m-7 4h5" /></svg>;
     return <svg {...common}><circle cx="9" cy="8" r="4" /><path d="M2 21c0-3.9 3.1-7 7-7s7 3.1 7 7M17 4a4 4 0 0 1 0 8M22 21c0-2.9-1.7-5.4-4.2-6.4" /></svg>;
 }
 
@@ -60,30 +66,79 @@ function parseView(value: string | undefined): View {
     return VIEWS.includes(value as View) ? value as View : 'overview';
 }
 
-function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab) {
+function orderAuditHistory(state: { orderAudit?: OrderAuditHistory } | null): OrderAuditHistory | undefined {
+    return state?.orderAudit;
+}
+
+function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab, orderEntry?: OrderAuditHistory, push = false, orderSearch?: string) {
     const url = new URL(window.location.href);
     if (view === 'overview' && !requestId) url.searchParams.delete('view'); else url.searchParams.set('view', view);
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
+    if (!requestId && orderEntry && orderEntry !== 'list' && orderEntry.orderId) url.searchParams.set('orderId', orderEntry.orderId);
+    else url.searchParams.delete('orderId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
-    window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+    url.searchParams.delete('customerOrderId');
+    if (view === 'orders' && orderSearch) url.searchParams.set('orderSearch', orderSearch);
+    else url.searchParams.delete('orderSearch');
+    const history = window.history;
+    const state = { ...history.state };
+    if (orderEntry) state.orderAudit = orderEntry; else delete state.orderAudit;
+    history[push ? 'pushState' : 'replaceState'](state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-export function AdminConsole({ initialRequestId, initialView, initialTab, pipelineMap }: { initialRequestId: string; initialView?: string; initialTab?: string; pipelineMap?: PipelineMap }) {
-    const [view, setView] = useState<View>(() => (UUID.test(initialRequestId) ? 'orders' : parseView(initialView)));
-    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialTab === 'table' ? 'table' : 'stats'));
+export function AdminConsole({ initialRequestId, initialOrderId, initialView, initialTab, initialCustomerOrderId, initialOrderSearch, pipelineMap }: {
+    initialRequestId: string;
+    initialOrderId?: string;
+    initialView?: string;
+    initialTab?: string;
+    initialCustomerOrderId?: string;
+    initialOrderSearch?: string;
+    pipelineMap?: PipelineMap;
+}) {
+    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : initialOrderId || initialOrderSearch || isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
+    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId || initialTab === 'table' ? 'table' : 'stats'));
+    const [customerOrderId, setCustomerOrderId] = useState(initialCustomerOrderId);
     const [searchOpen, setSearchOpen] = useState(false);
     const mainRef = useRef<HTMLElement>(null);
     const scrollTop = useCallback(() => {
-        mainRef.current?.scrollTo({ top: 0 });
+        if (mainRef.current) mainRef.current.scrollTop = 0;
         window.scrollTo({ top: 0 });
     }, []);
-    const [selection, setSelection] = useState<Selection | null>(
-        UUID.test(initialRequestId) ? { requestId: initialRequestId, order: null } : null,
-    );
+    const [selection, setSelection] = useState<Selection | null>(() => {
+        if (initialCustomerOrderId) return null;
+        if (initialOrderId) return { requestId: null, orderId: initialOrderId };
+        return isAdminConsoleId(initialRequestId) ? { requestId: initialRequestId, orderId: null } : null;
+    });
+    const showingOrderList = view === 'orders' && !selection;
+    const orderListRef = useRef<HTMLDivElement>(null);
+    const savedOrderScroll = useRef<{ tableTop: number; tableLeft: number; mainTop: number; pageTop: number }>(null);
+    const saveOrderScroll = useCallback(() => {
+        const table = orderListRef.current;
+        if (!showingOrderList || !table) return;
+        savedOrderScroll.current = {
+            tableTop: table.scrollTop,
+            tableLeft: table.scrollLeft,
+            mainTop: mainRef.current?.scrollTop ?? 0,
+            pageTop: window.scrollY,
+        };
+    }, [showingOrderList]);
+
+    useLayoutEffect(() => {
+        const position = savedOrderScroll.current;
+        const table = orderListRef.current;
+        if (!showingOrderList || !position || !table) return;
+        savedOrderScroll.current = null;
+        table.scrollTop = position.tableTop;
+        table.scrollLeft = position.tableLeft;
+        if (mainRef.current) mainRef.current.scrollTop = position.mainTop;
+        window.scrollTo({ top: position.pageTop });
+    }, [showingOrderList]);
+
     const [detailSummary, setDetailSummary] = useState<OrderAuditSummary | null>(null);
     const [search, setSearch] = useState('');
     const [searchError, setSearchError] = useState<string | null>(null);
     const [syncedAt, setSyncedAt] = useState<string | null>(null);
+    const [refreshVersion, setRefreshVersion] = useState(0);
 
     const [overview, setOverview] = useState<ConsoleOverview | null>(null);
     const [overviewError, setOverviewError] = useState<string | null>(null);
@@ -99,6 +154,24 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
     const [ordersLoading, setOrdersLoading] = useState(true);
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
+    const [orderSearch, setOrderSearch] = useState(initialOrderSearch ?? '');
+    const exactOrderSearchId = orderSearchRequestId(orderSearch);
+    const changeOrderSearch = (value: string) => {
+        setOrderSearch(value);
+        const url = new URL(window.location.href);
+        const requestId = orderSearchRequestId(value);
+        if (requestId) url.searchParams.set('orderSearch', requestId);
+        else url.searchParams.delete('orderSearch');
+        if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+    };
+    const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
+    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, exactOrderSearchId);
+    const [detailAttempt, setDetailAttempt] = useState(0);
+    const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
+    const selectedOrderId = selection?.orderId;
+    const selectedRequestId = selectedOrderId ? null : selection?.requestId;
+    const detailKey = `${selectedOrderId ?? ''}:${selectedRequestId ?? ''}:${refreshVersion}:${detailAttempt}`;
 
     const loadOverview = useCallback(async () => {
         setOverviewError(null);
@@ -141,12 +214,33 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         }
     }, []);
 
-    const refreshAll = useCallback(() => {
-        void Promise.allSettled([loadOverview(), loadInventory(), loadOrders(null)])
+    const refreshAll = useCallback((includeOrderList = true) => {
+        const requests = [loadOverview(), loadInventory()];
+        if (includeOrderList) requests.push(loadOrders(null));
+        void Promise.allSettled(requests)
             .then(() => setSyncedAt(new Date().toISOString()));
     }, [loadInventory, loadOrders, loadOverview]);
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
+
+    useEffect(() => {
+        if (!selectedOrderId && !selectedRequestId) return;
+        const controller = new AbortController();
+        const params = selectedOrderId ? new URLSearchParams({ orderId: selectedOrderId })
+            : new URLSearchParams({ requestId: selectedRequestId ?? '' });
+        void requestJson(`/api/admin/orders?${params}`, adminOrdersSchema, { signal: controller.signal }).then(page => {
+            if (!controller.signal.aborted) setOrderDetail({ key: detailKey, order: page.rows[0] ?? null });
+        }).catch(caught => {
+            if (!controller.signal.aborted) setOrderDetail({ key: detailKey, order: null, error: errorMessage(caught) });
+        });
+        return () => controller.abort();
+    }, [detailKey, selectedOrderId, selectedRequestId]);
+
+    const refreshVisible = () => {
+        setRefreshVersion(version => version + 1);
+        if (!selection) setOrderListRefreshVersion(version => version + 1);
+        refreshAll(!selection);
+    };
 
     const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
         setBusySlot(row.credentialSlot);
@@ -184,45 +278,106 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         }
     }, [loadInventory]);
 
-    const go = useCallback((next: View) => {
+    const showList = useCallback((next: View, resetScroll = true) => {
         setView(next);
         setSelection(null);
         setDetailSummary(null);
         setInventoryActionError(null);
         setSearchError(null);
-        writeLocation(next, null, next === 'users' ? usersTab : undefined);
-        scrollTop();
-    }, [scrollTop, usersTab]);
+        if (resetScroll) scrollTop();
+    }, [scrollTop]);
+
+    const go = useCallback((next: View) => {
+        const entry = orderAuditHistory(window.history.state);
+        if (next === 'orders' && selection && entry && entry !== 'list') {
+            window.history.back();
+            return;
+        }
+        if (!selection || !entry) savedOrderScroll.current = null;
+        setCustomerOrderId(undefined);
+        showList(next);
+        writeLocation(
+            next, null, next === 'users' ? usersTab : undefined,
+            entry === 'list' && next === 'orders' ? 'list' : undefined,
+            entry === 'list' && next !== 'orders',
+            exactOrderSearchId,
+        );
+    }, [exactOrderSearchId, selection, showList, usersTab]);
 
     const switchUsersTab = useCallback((next: UsersTab) => {
         setUsersTab(next);
+        setCustomerOrderId(undefined);
         writeLocation('users', null, next);
         scrollTop();
     }, [scrollTop]);
 
-    const openOrder = useCallback((order: AdminOrderRow) => {
+    const showDetail = useCallback((target: Selection, resetScroll = true) => {
         setView('orders');
-        setSelection({ requestId: order.requestId, order });
+        setSelection(target);
+        setDetailAttempt(value => value + 1);
         setDetailSummary(null);
-        writeLocation('orders', order.requestId);
-        scrollTop();
+        setSearchError(null);
+        if (resetScroll) scrollTop();
     }, [scrollTop]);
 
-    const openRequest = useCallback((requestId: string) => {
-        const known = orders.find(row => row.requestId === requestId);
-        if (known) { openOrder(known); return; }
-        setView('orders');
-        setSelection({ requestId, order: null });
-        setDetailSummary(null);
-        writeLocation('orders', requestId);
-        scrollTop();
-    }, [openOrder, orders, scrollTop]);
+    const openDetail = useCallback((target: Selection) => {
+        saveOrderScroll();
+        const entry = { orderId: target.orderId, requestId: target.requestId };
+        const previousEntry = orderAuditHistory(window.history.state);
+        if (showingOrderList) writeLocation('orders', null, undefined, 'list', false, exactOrderSearchId);
+        writeLocation('orders', target.requestId, undefined, showingOrderList || previousEntry ? entry : undefined, showingOrderList, exactOrderSearchId);
+        showDetail(target);
+    }, [exactOrderSearchId, saveOrderScroll, showDetail, showingOrderList]);
+
+    const openRequestAudit = (requestId: string) => openDetail({ orderId: null, requestId });
+    const openOrder = useCallback((order: AdminOrderRow, exactRequestId?: string) => {
+        openDetail({ orderId: exactRequestId ? null : order.orderId, requestId: exactRequestId ?? order.requestId, order });
+    }, [openDetail]);
+
+    useEffect(() => {
+        const pathname = window.location.pathname;
+        const onPopState = (event: PopStateEvent) => {
+            if (window.location.pathname !== pathname) return;
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('view') === 'orders') {
+                const requestSearch = orderSearchRequestId(params.get('orderSearch') ?? '');
+                setOrderSearch(previous => requestSearch ?? (orderSearchRequestId(previous) ? '' : previous));
+            }
+            const entry = orderAuditHistory(event.state);
+            if (entry && entry !== 'list') {
+                saveOrderScroll();
+                showDetail(entry, false);
+                return;
+            }
+            const auditOrderId = params.get('orderId') ?? '';
+            if (isAdminConsoleId(auditOrderId)) {
+                showDetail({ requestId: null, orderId: auditOrderId }, false);
+                return;
+            }
+            const requestId = params.get('requestId') ?? '';
+            if (isAdminConsoleId(requestId)) {
+                showDetail({ requestId, orderId: null }, false);
+                return;
+            }
+            const orderId = params.get('customerOrderId') ?? '';
+            setCustomerOrderId(isAdminConsoleId(orderId) ? orderId : undefined);
+            if (params.get('view') === 'users') setUsersTab(params.get('tab') === 'table' ? 'table' : 'stats');
+            showList(parseView(params.get('view') ?? undefined), false);
+        };
+        window.addEventListener('popstate', onPopState);
+        return () => window.removeEventListener('popstate', onPopState);
+    }, [saveOrderScroll, showDetail, showList]);
+
+    useEffect(() => {
+        const entry = orderAuditHistory(window.history.state);
+        if (entry && entry !== 'list') showDetail(entry);
+    }, [showDetail]);
 
     const onSearch = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         const value = search.trim();
         setSearchError(null);
-        if (UUID.test(value)) { openRequest(value.toLowerCase()); setSearch(''); setSearchOpen(false); return; }
+        if (isAdminConsoleId(value)) { openDetail({ requestId: value.toLowerCase(), orderId: null }); setSearch(''); setSearchOpen(false); return; }
         const target = value.replace(/^@+/, '').toLowerCase();
         const match = orders.find(row => row.targetInstagramId.toLowerCase() === target);
         if (match) { openOrder(match); setSearch(''); setSearchOpen(false); return; }
@@ -243,18 +398,28 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         accounts: accountAttention,
     };
 
-    const selectedTarget = selection?.order?.targetInstagramId ?? detailSummary?.targetInstagramId;
+    const loadedOrderDetail = orderDetail?.key === detailKey ? orderDetail : undefined;
+    const currentOrder = loadedOrderDetail?.order ?? null;
+    const currentRequestId = currentOrder ? currentOrder.requestId : selection?.requestId ?? null;
+    const selectedTarget = currentOrder?.targetInstagramId ?? selection?.order?.targetInstagramId ?? detailSummary?.targetInstagramId;
     const header = selection
-        ? { title: `@${selectedTarget ?? '주문'}`, description: selection.requestId ? `주문 · 요청 ${selection.requestId}` : `주문 ${selection.order?.orderId ?? ''}` }
+        ? { title: `@${selectedTarget ?? '주문'}`, description: currentRequestId ? `주문 · 요청 ${currentRequestId}` : `주문 ${selectedOrderId ?? ''}` }
         : TITLES[view];
 
     let body: ReactNode;
     if (selection) {
-        body = <OrderDetailView
-            key={selection.order?.orderId ?? selection.requestId ?? 'order'}
-            requestId={selection.requestId}
-            order={selection.order}
+        if (!loadedOrderDetail) body = <Loading label="주문 상세를 불러오는 중…" />;
+        else if (loadedOrderDetail.error || (selectedOrderId && !currentOrder)) body = <ErrorNotice
+            message={loadedOrderDetail.error ? '주문 상세를 불러오지 못했습니다.' : '해당 주문을 찾지 못했습니다.'}
+            onRetry={() => setDetailAttempt(value => value + 1)}
+        />;
+        else body = <OrderDetailView
+            key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
+            requestId={currentRequestId}
+            order={currentOrder}
             onSummary={setDetailSummary}
+            costRefreshKey={refreshVersion}
+            onRetryOrder={currentOrder ? undefined : () => setDetailAttempt(value => value + 1)}
         />;
     } else if (view === 'overview') {
         body = <OverviewView
@@ -269,18 +434,10 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
             onOpenAccounts={() => go('accounts')}
             onOpenOrders={() => go('orders')}
         />;
-    } else if (view === 'orders') {
-        body = <OrdersView
-            rows={orders}
-            loading={ordersLoading}
-            error={ordersError}
-            hasNext={ordersCursor !== null}
-            onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
-            onRetry={() => void loadOrders(null)}
-            onOpen={openOrder}
-        />;
     } else if (view === 'users') {
-        body = <UsersView tab={usersTab} />;
+        body = <UsersView tab={usersTab} customerOrderId={customerOrderId} refreshVersion={refreshVersion} onRefresh={refreshVisible} />;
+    } else if (view === 'feedback') {
+        body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
         body = <AccountsView
             inventory={inventory}
@@ -294,11 +451,11 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
         />;
     } else if (view === 'pipeline') {
         body = pipelineMap ? <PipelineView map={pipelineMap} /> : <p className="ac-alert ac-alert--soft">파이프라인 맵을 불러오지 못했습니다.</p>;
-    } else {
-        body = <PreflightView />;
+    } else if (view === 'preflight') {
+        body = <PreflightView refreshVersion={refreshVersion} />;
     }
 
-    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || (view === 'users' && usersTab === 'table'));
+    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || view === 'feedback' || (view === 'users' && usersTab === 'table'));
 
     return <div className="ac-app">
         <aside className="ac-side">
@@ -352,7 +509,7 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                         <span>주문 바로 열기</span>
                     </button>}
                     <span className="ac-meta">{syncedAt ? `동기화 ${formatDateTime(syncedAt)}` : '동기화 중'}</span>
-                    <button type="button" className="ac-btn" onClick={refreshAll}>새로고침</button>
+                    <button type="button" className="ac-btn" onClick={refreshVisible}>새로고침</button>
                 </div>
             </header>
             {view === 'users' && !selection ? <div className="ac-subtabs" role="tablist" aria-label="유저 화면">
@@ -366,6 +523,23 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, pipeli
                 >{tab === 'stats' ? '통계' : 'DB 테이블'}</button>)}
             </div> : null}
             {searchError ? <p className="ac-alert ac-alert--soft" role="status">{searchError}</p> : null}
+            {view === 'orders' && <OrdersView
+                rows={orders}
+                loading={ordersLoading}
+                error={ordersError}
+                hasNext={ordersCursor !== null}
+                onNext={() => { if (ordersCursor) void loadOrders(ordersCursor); }}
+                onRetry={() => void loadOrders(null)}
+                onOpen={openOrder}
+                onOpenAudit={openRequestAudit}
+                orderFilters={orderFilters}
+                onOrderFiltersChange={setOrderFilters}
+                filteredOrders={filteredOrders}
+                query={orderSearch}
+                onQueryChange={changeOrderSearch}
+                hidden={!showingOrderList}
+                scrollRef={orderListRef}
+            />}
             {body}
         </div></main>
     </div>;

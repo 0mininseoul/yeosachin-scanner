@@ -2,6 +2,7 @@
 
 import { useMemo } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
+import { paidAnalysisQueueLabels } from '@/lib/contracts/paid-analysis-queue';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import {
     accountTone,
@@ -74,10 +75,27 @@ export function OverviewView({
     }, [inventory, onOpenAccounts, onOpenOrder, orders]);
 
     const today = overview?.today;
+    const analysisWait = overviewError ? null : overview?.analysisWait;
+    const customerQueue = overviewError ? null : overview?.customerQueue;
+    const queueLabels = customerQueue?.waiting ? paidAnalysisQueueLabels(customerQueue.queuePosition, customerQueue.peopleAhead) : null;
+    const waitLoading = !overview && !overviewError;
 
     return <div className="ac-stack">
         <ErrorNotice message={overviewError} onRetry={onRetryOverview} />
         <OverviewKpis overview={overview} />
+
+        <div className="ac-kpis">
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">분석 대기</div>
+                <div className="ac-kpi-v">{analysisWait ? <>{formatCount(analysisWait.orderCount)}<small>건</small></> : waitLoading ? '…' : '미상'}</div>
+                <div className="ac-meta">결제 완료 · 분석 시작 전</div>
+            </Card>
+            <Card className="ac-kpi">
+                <div className="ac-kpi-l">예상 대기 시간</div>
+                <div className="ac-kpi-v ac-kpi-v--text">{queueLabels?.time ?? (customerQueue?.waiting === false ? '대기 화면 없음' : waitLoading ? '…' : '미상')}</div>
+                <div className="ac-meta">{queueLabels ? `대기 순번 ${queueLabels.position} · ` : ''}지금 결제 기준</div>
+            </Card>
+        </div>
 
         <div className="ac-kpis">
             <Card className="ac-kpi ac-kpi--alert">

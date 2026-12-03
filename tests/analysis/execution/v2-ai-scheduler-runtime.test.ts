@@ -6,7 +6,7 @@ import {
     type AnalysisV2SchedulerOperationStore,
     type AnalysisV2SchedulerTask,
 } from '../../../lib/services/analysis/v2-ai-scheduler-runtime';
-import { AnalysisV2AiTerminalUnavailableError } from '../../../lib/services/analysis/v2-ai-fallback-policy';
+import { AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiFeatureUnavailableError, AnalysisV2AiTerminalUnavailableError } from '../../../lib/services/analysis/v2-ai-fallback-policy';
 import { AnalysisV2SchedulerContinuationError } from '../../../lib/services/analysis/v2-ai-scheduler-continuation';
 import { AnalysisV2AiCapacityPendingError } from '../../../lib/services/analysis/v2-gemini-lease-store';
 import { withPaidStandardCapacityJob } from '../../../lib/services/analysis/paid-standard-capacity';
@@ -570,5 +570,24 @@ describe('analysis V2 scheduler-v1 runtime', () => {
         });
         expect(unavailable.run).not.toHaveBeenCalled();
         expect(unavailable.terminalFallback).toHaveBeenCalledOnce();
+    });
+
+    it.each([AnalysisV2AiFeatureOverviewUnavailableError, AnalysisV2AiFeatureUnavailableError])('completes the other profiles after a terminal feature outcome on the first delivery (%s)', async FeatureUnavailable => {
+        const store = operationStore();
+        const unavailable = task('unavailable', 'featureAnalysis', 0, vi.fn(async () => {
+            throw new FeatureUnavailable();
+        }));
+        const healthy = task('healthy', 'featureAnalysis', 1);
+
+        await expect(runAnalysisV2FairAiScheduler({
+            capability: 'scheduler-v1', tasks: [unavailable, healthy], operationStore: store,
+            handlerDeadlineAtMs: 1_000_000, nowMs: () => 0,
+        })).resolves.toMatchObject({
+            status: 'completed',
+            completed: [{ key: 'healthy', value: 'healthy' }],
+            terminalUnavailableKeys: ['unavailable'],
+        });
+        expect(store.commitReady).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: 'healthy' }));
+        expect(unavailable.run).toHaveBeenCalledOnce();
     });
 });

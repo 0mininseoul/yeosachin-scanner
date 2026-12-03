@@ -1,3 +1,4 @@
+import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
 import { VertexDispatchAuthorizationError } from '@/lib/services/ai/vertex-dispatch-window';
 import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 import { withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
@@ -58,7 +59,7 @@ import { planGenderTriageMicrobatches } from '@/lib/services/ai/gender-triage-mi
 import type { DevStandardProfileDelivery } from '@/lib/services/dev-ui/standard-profile-delivery';
 import type { ProfileReadySnapshot } from './v2-profile-media-inputs';
 import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from './v2-profile-gender-plan';
-import { AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
+import { AnalysisV2AiFeatureUnavailableError, AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
 import {
     AnalysisV2AiResultRecoveredCutoffError,
     AnalysisV2AiResultRecoveryPendingError,
@@ -93,6 +94,10 @@ export interface AnalysisV2AiJobFence {
     jobKey: string;
     claimToken: string;
     aiStagePolicyVersion: string;
+    followupOutputHeadroom?: boolean;
+    incidentTriageOperations?: ReadonlyMap<string, string>;
+    paidVertexIncidentRecovery?: true;
+    narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -103,7 +108,7 @@ export interface AnalysisV2AiJobFence {
     /** Internal terminal safe-fallback fence; production callers must not set it. */
     schedulerTerminalUnavailable?: boolean;
     admittedStandardResolver?: true;
-    drainStartedPlusResolver?: true;
+    drainStartedOptionalResolver?: true;
     /** The exact candidate's feature checkpoint was reused without a new reservation. */
     cachedFeatureForResolver?: true;
     /**
@@ -292,6 +297,7 @@ function adapter<T>(
         handlerDeadlineAtMs: fence.handlerDeadlineAtMs,
         schedulerRecoveryOnly: fence.schedulerRecoveryOnly,
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
+        paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,
     });
@@ -627,6 +633,41 @@ export function createDurableAnalysisV2AiStageRuntime(
             input,
             assertAiStagePolicyVersion(fence),
         );
+        const acceptedOperation = fence.incidentTriageOperations?.get(accountId);
+        if (acceptedOperation && !pinnedKey) {
+            const schema = z.object({
+                results: z.array(z.object({
+                    accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
+                    result: genderTriageResultSchema,
+                    source: z.literal('checkpoint'),
+                }).strict()).min(1).max(120),
+                operationKey: z.literal(acceptedOperation),
+            }).strict();
+            // A regrouped recovery must never call Gemini for this prior account.
+            const requireSavedResult = async (): Promise<never> => {
+                throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+            };
+            return schedule(fence, {
+                key: acceptedOperation,
+                stage: 'genderTriage',
+                schema,
+                run: requireSavedResult,
+                recover: requireSavedResult,
+                terminalFallback: requireSavedResult,
+            }).then(saved => {
+                const result = saved.results.find(row => row.accountId === accountId);
+                if (!result) throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+                return {
+                    result: result.result,
+                    operationKey: acceptedOperation,
+                    resultHash: analysisV2CanonicalAiResultHash(result.result.assessment),
+                    source: result.source,
+                };
+            });
+        }
+        if (acceptedOperation && acceptedOperation !== pinnedKey) {
+            return Promise.reject(new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT'));
+        }
         const groupKey = pinnedKey ? `${schedulerBatchKey(fence)}:${pinnedKey}` : schedulerBatchKey(fence);
         let group = pendingGenderMicrobatches.get(groupKey);
         if (!group) {
@@ -718,7 +759,7 @@ export function createDurableAnalysisV2AiStageRuntime(
         startGenderResolution(input, fence) {
             assertGenderResolutionPolicyVersion(fence);
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const identity = createGenderResolutionResultIdentity(input, policyVersion);
+            const identity = createGenderResolutionResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
             const audit = adapter(
                 createAudit,
                 fence,
@@ -746,6 +787,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                     const run = () => runGenderResolution(input, audit, {
                         abortSignal: controller.signal,
                         aiStagePolicyVersion: policyVersion,
+                        followupOutputHeadroom: fence.followupOutputHeadroom,
                     });
                     if (fence.admittedStandardResolver && fence.handlerDeadlineAtMs !== undefined
                         && fence.handlerDeadlineAtMs - performance.now() < AI_GEMINI_MIN_REMAINING_MS) {
@@ -851,9 +893,9 @@ export function createDurableAnalysisV2AiStageRuntime(
                         if (state.status !== 'pending') return;
                         state = { status: 'cutoff' };
                         controller.abort(reason);
-                        const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedPlusResolver;
+                        const waitForFencedCutoff = fence.admittedStandardResolver || fence.drainStartedOptionalResolver;
                         try {
-                            const commitMargin = fence.drainStartedPlusResolver ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
+                            const commitMargin = fence.drainStartedOptionalResolver ? ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS : 0;
                             const maxWaitMs = waitForFencedCutoff
                                 ? Math.min(ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS, Math.max(0,
                                     (fence.handlerDeadlineAtMs ?? Infinity) - performance.now() - commitMargin))
@@ -901,6 +943,12 @@ export function createDurableAnalysisV2AiStageRuntime(
                 } : audit;
                 const result = await runFeatures(input, featureAudit, {
                     aiStagePolicyVersion: policyVersion,
+                }).catch(error => {
+                    if (activeFence.paidVertexIncidentRecovery
+                        && error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403) {
+                        throw new AnalysisV2AiFeatureUnavailableError();
+                    }
+                    throw error;
                 });
                 return {
                     result,
@@ -1033,7 +1081,7 @@ export function createDurableAnalysisV2AiStageRuntime(
 
         async partnerSafety(input, fence) {
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const identity = createPartnerSafetyResultIdentity(input, policyVersion);
+            const identity = createPartnerSafetyResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
             if (!identity) {
                 const result = await runPartnerSafety(
                     input,
@@ -1056,7 +1104,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const result = await runPartnerSafety(
                 input,
                 audit,
-                { aiStagePolicyVersion: policyVersion },
+                { aiStagePolicyVersion: policyVersion, followupOutputHeadroom: fence.followupOutputHeadroom },
             );
             return {
                 result,
@@ -1071,27 +1119,34 @@ export function createDurableAnalysisV2AiStageRuntime(
         async narrative(input, fence) {
             const policyVersion = assertAiStagePolicyVersion(fence);
             const interactionSummary = policyVersion === 'ai-stage-policy-v2.11';
-            const identity = createHighRiskNarrativeResultIdentity(
-                input,
-                policyVersion,
-                { interactionSummary, ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
-                    ? { escalationReason: 'high_value' as const } : {}) },
-            );
-            const audit = adapter(
-                createAudit,
-                fence,
-                identity,
-                highRiskNarrativeModelResponseSchema
-            );
+            const outputLimit = interactionSummary && fence.narrativeMaxOutputTokens !== undefined
+                ? { maxOutputTokens: fence.narrativeMaxOutputTokens } : {};
+            const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
+                ? { escalationReason: 'high_value' as const } : {};
+            const prepareVersion = (version: 'v2' | 'v3') => {
+                const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
+                    interactionSummary, interactionSummaryVersion: version, ...outputLimit, ...escalation,
+                });
+                return { version, identity, audit: adapter(createAudit, fence, identity, highRiskNarrativeModelResponseSchema) };
+            };
+            let prepared = prepareVersion(interactionSummary ? 'v2' : 'v3');
+            if (interactionSummary) {
+                // Only a clean first attempt may move to the new prompt key. An old
+                // checkpoint, retry, or preparation error stays on its existing path.
+                const previous = await prepared.audit.prepare();
+                if (previous.result === null && previous.startingAttempt === 1) prepared = prepareVersion('v3');
+            }
+            const { version, identity, audit } = prepared;
             const result = await runNarrative(
                 input,
                 audit,
                 {
                     aiStagePolicyVersion: policyVersion,
-                    ...(interactionSummary ? { narrativeValidationMode: 'interaction_summary' as const } : {}),
-                    ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
-                        ? { escalationReason: 'high_value' as const }
-                        : {}),
+                    ...outputLimit,
+                    ...(interactionSummary ? {
+                        narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
+                    } : {}),
+                    ...escalation,
                 },
             );
             const modelEnvelope = {

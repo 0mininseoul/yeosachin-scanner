@@ -8,7 +8,7 @@ export interface ReplayDatasetPage {
 /** Deliberately exposes only Actor/run GET and dataset list operations. */
 export interface ReplayReadonlyApifyClient {
     resolveActorId(actorSlug: string): Promise<string | null>;
-    run(runId: string): { get(): Promise<{ id?: string; actId?: string; status?: string; defaultDatasetId?: string | null }> };
+    run(runId: string): { get(): Promise<{ id?: string; actId?: string; status?: string; defaultDatasetId?: string | null; startedAt?: string }> };
     dataset(datasetId: string): { listItems(input: { offset: number; limit: number }): Promise<ReplayDatasetPage> };
 }
 
@@ -36,6 +36,7 @@ export async function readCompletedApifyDatasetOnce(input: {
     pageSize?: number;
     maxItems?: number;
     maxBytes?: number;
+    onRunStartedAt?(startedAt: string): void;
 }): Promise<unknown[]> {
     const readState = input.readState ?? new Set<string>();
     const pageSize = input.pageSize ?? 500;
@@ -61,6 +62,7 @@ export async function readCompletedApifyDatasetOnce(input: {
         fail('ANALYSIS_V2_REPLAY_PROVIDER_IDENTITY_MISMATCH');
     }
     if (run.status !== 'SUCCEEDED') fail('ANALYSIS_V2_REPLAY_APIFY_RUN_NOT_SUCCEEDED');
+    if (run.startedAt) input.onRunStartedAt?.(run.startedAt);
     if (!run.defaultDatasetId || !/^[A-Za-z0-9]{1,64}$/.test(run.defaultDatasetId)) fail('ANALYSIS_V2_REPLAY_APIFY_DATASET_MISSING');
     const datasetReadKey = `${input.expected.credentialSlot}:dataset:${run.defaultDatasetId}`;
     if (readState.has(datasetReadKey)) fail('ANALYSIS_V2_REPLAY_DUPLICATE_DATASET_READ');

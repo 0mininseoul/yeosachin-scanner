@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import type { AnalyticsErrorCode } from '@/lib/services/analytics-funnel';
 
 export type PreflightFailureStage = 'request' | 'profile' | 'exclusion';
+export type PreflightRateLimitSource = 'anonymous_daily_cap' | 'anonymous_actor_targets' | 'anonymous_repeat_cap' | 'signed_in_owner';
 export type PreflightFailureReason = Extract<AnalyticsErrorCode,
     | 'HANDLE_FORMAT_INVALID'
     | 'TARGET_NOT_FOUND'
@@ -23,6 +24,7 @@ interface FailureLedgerClient {
 interface RecordPreflightFailureInput {
     userId?: string | null;
     preflightId?: string;
+    rateLimitSource?: PreflightRateLimitSource;
     stage: PreflightFailureStage;
     errorCode: PreflightFailureReason;
     /** Landing journey of the input, so the operator console can show why it failed. */
@@ -67,7 +69,7 @@ export function preflightFailureReason(value: unknown): PreflightFailureReason {
         return 'EXCLUSION_RULE_VIOLATION';
     }
     if (candidate === 'PREFLIGHT_RATE_LIMITED') return 'RATE_LIMITED';
-    if (candidate === 'UNAUTHORIZED') return 'UNAUTHORIZED';
+    if (candidate === 'ACCOUNT_ADMISSION_DENIED') return 'UNAUTHORIZED';
     if (
         candidate === 'QUEUE_UNAVAILABLE'
         || candidate === 'JOB_DISPATCH_NOT_READY'
@@ -98,6 +100,7 @@ export async function recordPreflightFailure(
                 ...(input.userId ? { user_id: input.userId } : {}),
                 ...(input.preflightId ? { preflight_id: input.preflightId } : {}),
                 ...(input.landingJourneyId ? { landing_journey_id: input.landingJourneyId } : {}),
+                ...(input.rateLimitSource ? { rate_limit_source: input.rateLimitSource } : {}),
                 stage: input.stage,
                 error_code: input.errorCode,
             });

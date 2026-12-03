@@ -1,3 +1,4 @@
+import { deliverEarlybirdPaymentAnalytics } from '@/lib/services/earlybird/payment-analytics';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { after, NextResponse } from 'next/server';
@@ -29,6 +30,7 @@ import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-numbe
 import { parseGrobleSellerReference } from '@/lib/services/earlybird/seller-reference';
 import { paidResultEmailEnabled, sealResultEmailRecipient } from '@/lib/services/earlybird/result-email-recipient';
 import {
+    isGrobleSubscriptionEventType,
     parseGrobleEventEnvelope,
     parseGroblePaymentCancelRequestedEvent,
     parseGroblePaymentCompletedEvent,
@@ -91,6 +93,7 @@ type WebhookEventType =
     | 'payment.completed'
     | 'payment.cancel_requested'
     | 'payment.refunded'
+    | 'subscription'
     | 'other';
 
 interface WebhookLogState {
@@ -144,6 +147,7 @@ function canonicalPaymentDisposition(
 }
 
 function safeWebhookEventType(value: string): WebhookEventType {
+    if (isGrobleSubscriptionEventType(value)) return 'subscription';
     return value === 'payment.completed'
         || value === 'payment.cancel_requested'
         || value === 'payment.refunded'
@@ -287,7 +291,10 @@ async function handlePOST(
             disposition: webhookEventType === 'other' ? 'ignored' : 'accepted',
         },
     });
-    if (envelope.type !== 'payment.completed'
+    // Recurring billing is Cherry's alone; the analyzer sells one-time products only.
+    const subscriptionEvent = isGrobleSubscriptionEventType(envelope.type);
+    if (!subscriptionEvent
+        && envelope.type !== 'payment.completed'
         && envelope.type !== 'payment.cancel_requested'
         && envelope.type !== 'payment.refunded') {
         return response(200, { received: true, disposition: 'ignored' });
@@ -326,6 +333,7 @@ async function handlePOST(
         }
         return response(200, { received: true, disposition: cherryDisposition });
     }
+    if (subscriptionEvent) return response(200, { received: true, disposition: 'ignored' });
 
     let persistence;
     let state: WebhookLogState = { webhookEventType };
@@ -702,6 +710,8 @@ async function handlePOST(
     });
 
     if (finalization.disposition === 'accepted' || admittedIdentity !== null) {
+        const recordApprovedPayment = envelope.type === 'payment.completed' && orderId !== null
+            && finalization.disposition === 'accepted';
         const admitted = admittedIdentity;
         const deliver = async () => {
             if (finalization.disposition !== 'accepted') return;
@@ -714,7 +724,13 @@ async function handlePOST(
                 .catch(() => undefined);
         };
         const runAfter = async () => {
-            await Promise.all([deliver(), advance()]);
+            await Promise.all([
+                deliver(),
+                advance(),
+                recordApprovedPayment
+                    ? deliverEarlybirdPaymentAnalytics({ orderId, limit: 1 }).catch(() => undefined)
+                    : Promise.resolve(),
+            ]);
         };
         try {
             after(runAfter);

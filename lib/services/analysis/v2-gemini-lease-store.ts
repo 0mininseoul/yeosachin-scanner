@@ -7,6 +7,7 @@ import {
 } from '@/lib/services/ai/standard-resolver-admission';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { BLITE_MIN_INFERENCE_HEADROOM_MS } from '@/lib/services/precheckout/blite-deadline';
 import {
     AI_GEMINI_LEASE_SECONDS,
     AI_GEMINI_MIN_REMAINING_MS,
@@ -38,7 +39,7 @@ const OPERATION_KEY_PATTERN =
     /^(gender-triage|gender-resolution|feature-analysis|high-risk-narrative|private-account-name|partner-safety):[0-9a-f]{64}$/;
 
 /** B-lite has a shorter, explicit T+86s budget but keeps the established 240s DB lease. */
-export const ANALYSIS_V2_GEMINI_BLITE_MIN_REMAINING_MS = 43_000;
+export const ANALYSIS_V2_GEMINI_BLITE_MIN_REMAINING_MS = BLITE_MIN_INFERENCE_HEADROOM_MS;
 export const ANALYSIS_V2_GEMINI_BLITE_LEASE_SECONDS = 240;
 
 export const ANALYSIS_V2_GEMINI_LEASE_DATABASE_NAMES = Object.freeze({
