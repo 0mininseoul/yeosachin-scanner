@@ -60,7 +60,13 @@ export function UserStatsPanel() {
 
     const genderTotals = GENDERS.map(gender => ({
         ...gender,
-        users: stats.byGenderAge.filter(row => row.gender === gender.key).reduce((t, row) => t + row.users, 0),
+        ...stats.byGenderAge.filter(row => row.gender === gender.key).reduce(
+            (total, row) => ({
+                users: total.users + row.users,
+                paidUsers: total.paidUsers + row.paidUsers,
+            }),
+            { users: 0, paidUsers: 0 },
+        ),
     }));
     const bandRows = AGE_BANDS.map(band => {
         const cells = GENDERS.map(gender => stats.byGenderAge.find(row => row.ageBand === band.key && row.gender === gender.key));
@@ -90,7 +96,12 @@ export function UserStatsPanel() {
                 </div>
                 <div className="ac-meta">가입자 대비 {pct(stats.paidUsers, stats.total)} · 0원·테스트 결제 제외</div>
             </Card>
-            {genderTotals.map(gender => <Card key={gender.key} className="ac-kpi"><div className="ac-kpi-l">{gender.label}</div><div className="ac-kpi-v">{formatCount(gender.users)}<small>명</small></div><div className="ac-meta">{pct(gender.users, stats.total)}</div></Card>)}
+            {genderTotals.map(gender => <Card key={gender.key} className="ac-kpi">
+                <div className="ac-kpi-l">{gender.label}</div>
+                <div className="ac-kpi-v">{formatCount(gender.users)}<small>명</small></div>
+                <div className="ac-meta">전체 가입자 중 {pct(gender.users, stats.total)}</div>
+                <div className="ac-meta">결제 유저 {formatCount(gender.paidUsers)}명 · 전체 결제 유저 중 {pct(gender.paidUsers, stats.paidUsers)}</div>
+            </Card>)}
         </div>
         <div className="ac-cols ac-cols--even">
             <Card title="성별 · 연령대" description="카카오 동의항목 기준 · 올해 기준 나이(출생연도로 계산) · 막대 오른쪽은 결제 유저 수">
