@@ -62,7 +62,7 @@ export function preflightStatusOf(row: LeadInputRow): { tone: Tone | 'restricted
 function ResultCell({ row }: { row: LeadInputRow }) {
     const screenLink = row.preflightScreenAvailable && row.preflightId
         ? <a className="ac-btn ac-btn--sm" href={`/admin0min/preflight/${row.preflightId}`} target="_blank" rel="noreferrer">유저가 본 화면 열기 ↗</a>
-        : null;
+        : row.preflightScreenAvailable === null ? <span className="ac-muted">유저 화면 조회 실패</span> : null;
     if (row.preflightStatus === 'failed') {
         const code = row.preflightErrorCode ?? 'ANALYSIS_FAILED';
         return <>

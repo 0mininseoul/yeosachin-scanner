@@ -232,6 +232,8 @@ export function PrecheckoutImmersive({
     const resultAnnouncedRef = useRef(false);
     const resultViewedRef = useRef(false);
     const screenRecordedRef = useRef(false);
+    const imageRecordedRef = useRef(false);
+    const [loadedProfileImage, setLoadedProfileImage] = useState<string | null>(null);
 
     const emitPrecheckoutEvent = useCallback((
         eventName: PrecheckoutEventName,
@@ -530,7 +532,7 @@ export function PrecheckoutImmersive({
     }, [afterGraphMs, emitPrecheckoutEvent, submittedAtMs, view]);
 
     useEffect(() => {
-        if (devPresentation || screenRecordedRef.current) return;
+        if (devPresentation) return;
         let screen: BliteViewedScreen;
         if (view === 'result') {
             screen = profileResultRef.current ? 'profile' : 'result';
@@ -541,9 +543,12 @@ export function PrecheckoutImmersive({
             return;
         }
         const recordWhenVisible = () => {
-            if (document.hidden || screenRecordedRef.current) return;
+            if (document.hidden) return;
+            const imageVisible = screen === 'result' && Boolean(loadedProfileImage && loadedProfileImage === targetProfileImage);
+            if (screenRecordedRef.current && (!imageVisible || imageRecordedRef.current)) return;
             screenRecordedRef.current = true;
-            recordBliteViewedScreen(preflightId, claimToken, screen, screen === 'result' && Boolean(targetProfileImage));
+            imageRecordedRef.current = imageVisible;
+            recordBliteViewedScreen(preflightId, claimToken, screen, imageVisible);
         };
         if (!document.hidden) {
             recordWhenVisible();
@@ -551,7 +556,7 @@ export function PrecheckoutImmersive({
         }
         document.addEventListener('visibilitychange', recordWhenVisible);
         return () => document.removeEventListener('visibilitychange', recordWhenVisible);
-    }, [claimToken, devPresentation, preflightId, targetProfileImage, view]);
+    }, [claimToken, devPresentation, loadedProfileImage, preflightId, targetProfileImage, view]);
 
     const handleDemoComplete = useCallback(() => {
         finishExit(exitRef.current ?? 'fallback');
@@ -644,6 +649,7 @@ export function PrecheckoutImmersive({
                 targetProfileImage={targetProfileImage}
                 dto={dto}
                 onContinue={goToPlansFromResult}
+                onProfileImageLoad={setLoadedProfileImage}
             />
         );
     }

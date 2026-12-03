@@ -59,7 +59,7 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
             <PrecheckoutFallbackScreen action={viewed.data === 'fallback_retry' ? 'retry' : 'plans'} />
         </Shell>;
     }
-    if (live.error && archived.error) {
+    if (observed.error || (live.error && archived.error)) {
         return <Shell title="불러오지 못했습니다"><p className="mt-4 text-[14px] text-fg-dim">잠시 후 다시 시도해 주세요.</p></Shell>;
     }
     const row = live.data as Record<string, unknown> | null;
@@ -96,6 +96,9 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
         ? await supabaseAdmin.from('precheckout_blite_cache').select('dto')
             .eq('preflight_id', preflightId).eq('state', 'complete').maybeSingle()
         : null;
+    if (cached?.error) {
+        return <Shell title="B-lite 결과를 불러오지 못했습니다"><p className="mt-4 text-[14px] text-fg-dim">잠시 후 다시 시도해 주세요.</p></Shell>;
+    }
     const dto = precheckoutBliteV1Schema.safeParse(cached?.data?.dto);
     return <Shell title={`@${screen.target.username}`}>
         {source === 'archive'

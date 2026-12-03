@@ -248,6 +248,33 @@ describe('PrecheckoutImmersive', () => {
         );
     });
 
+    it.each(['load', 'error'])('records a profile image only after a visible result image emits %s', async (event) => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(completeStatus())));
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                submittedAtMs: Date.parse(SUBMITTED_AT),
+                targetUsername: 'target',
+                targetProfileImage: 'https://example.com/photo.jpg',
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+
+        expect(recordViewedScreen).toHaveBeenCalledExactlyOnceWith(PREFLIGHT_ID, null, 'result', false);
+        const image = container.querySelector('[data-precheckout-result] img');
+        expect(image).not.toBeNull();
+        await act(async () => { image?.dispatchEvent(new Event(event)); });
+        if (event === 'load') {
+            expect(recordViewedScreen).toHaveBeenCalledTimes(2);
+            expect(recordViewedScreen).toHaveBeenLastCalledWith(PREFLIGHT_ID, null, 'result', true);
+        } else {
+            expect(recordViewedScreen).toHaveBeenCalledTimes(1);
+        }
+    });
+
     it('keeps an earlier status read scheduled after the immediate graph-end read', async () => {
         const readyAt = Date.parse(SUBMITTED_AT) + 20_100;
         vi.stubGlobal('fetch', vi.fn(async () => Date.now() < readyAt

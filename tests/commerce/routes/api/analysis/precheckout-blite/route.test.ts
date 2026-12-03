@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
     recordViewedScreen: vi.fn(),
+    updateViewedScreen: vi.fn(),
+    filterUpdate: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
@@ -16,7 +18,7 @@ vi.mock('@/lib/supabase/admin', () => ({
     supabaseAdmin: {
         from: (table: string) => {
             expect(table).toBe('admin_preflight_blite_views');
-            return { upsert: mocks.recordViewedScreen };
+            return { upsert: mocks.recordViewedScreen, update: mocks.updateViewedScreen };
         },
     },
 }));
@@ -63,11 +65,12 @@ function viewedScreenRequest({
     origin = 'https://example.com',
     screen = 'fallback_plans',
     claimToken,
-}: { origin?: string; screen?: string; claimToken?: string } = {}) {
+    showProfileImage = false,
+}: { origin?: string; screen?: string; claimToken?: string; showProfileImage?: boolean } = {}) {
     return new Request('https://example.com/api/analysis/precheckout-blite', {
         method: 'PUT',
         headers: { 'content-type': 'application/json', origin, ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}) },
-        body: JSON.stringify({ preflightId, screen }),
+        body: JSON.stringify({ preflightId, screen, showProfileImage }),
     });
 }
 
@@ -121,6 +124,22 @@ describe('POST /api/analysis/precheckout-blite', () => {
             { onConflict: 'preflight_id', ignoreDuplicates: true },
         );
         expect(mocks.readStatus).not.toHaveBeenCalled();
+    });
+
+    it('updates the image flag only on the recorded result with an authorized image', async () => {
+        mocks.filterUpdate.mockReturnValue({ eq: mocks.filterUpdate });
+        mocks.updateViewedScreen.mockReturnValue({ eq: mocks.filterUpdate });
+        const imageViewed = { screen: 'result', showProfileImage: true };
+
+        expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
+        expect(mocks.updateViewedScreen).not.toHaveBeenCalled();
+
+        mocks.findForOwner.mockResolvedValue({ ...ready(), readySnapshot: { target: { profileImageUrl: 'https://example.com/photo.jpg' } } });
+        expect((await PUT(viewedScreenRequest(imageViewed))).status).toBe(204);
+        expect(mocks.updateViewedScreen).toHaveBeenCalledExactlyOnceWith({ show_profile_image: true });
+        expect(mocks.filterUpdate.mock.calls).toEqual([
+            ['preflight_id', preflightId], ['screen', 'result'], ['show_profile_image', false],
+        ]);
     });
 
     it('uses the anonymous claim and discards a cross-origin or unauthorized record', async () => {

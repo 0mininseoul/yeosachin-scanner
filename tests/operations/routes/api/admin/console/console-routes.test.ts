@@ -197,6 +197,14 @@ describe('operator console routes', () => {
         expect(mocks.filterScreens).toHaveBeenCalledWith('screen', ['fallback_plans', 'fallback_retry']);
     });
 
+    it('preserves lead rows and flags the screen lookup as unavailable when it fails', async () => {
+        mocks.rpc.mockResolvedValue({ data: { rows: [leadRow] }, error: null });
+        mocks.filterScreens.mockResolvedValue({ data: null, error: { message: 'database unavailable' } });
+        const result = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs'));
+        expect(result.status).toBe(200);
+        expect((await result.json()).rows[0]).toMatchObject({ preflightId: leadRow.preflightId, preflightScreenAvailable: null });
+    });
+
     it('validates order customer ids and normalizes gender', async () => {
         expect((await getOrderCustomers(new Request('https://example.test/api/admin/order-customers?requestId=nope'))).status).toBe(400);
         mocks.rpc.mockResolvedValue({ data: { rows: [{

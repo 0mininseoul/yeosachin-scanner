@@ -63,6 +63,14 @@ describe('operator preflight screen page', () => {
         expect(mocks.dto).not.toHaveBeenCalled();
     });
 
+    it('reports a failed screen lookup even if an archive is available', async () => {
+        mocks.maybeSingle.mockImplementation(async (table: string) => (table === 'admin_preflight_blite_views'
+            ? { data: null, error: { message: 'database unavailable' } }
+            : { data: { preflight_id: id }, error: null }));
+        expect(await render()).toContain('불러오지 못했습니다');
+        expect(mocks.screen).not.toHaveBeenCalled();
+    });
+
     it('replays the operator archive after the user-facing preflight is gone', async () => {
         mocks.maybeSingle.mockImplementation(async (table: string) => (table === 'analysis_preflights'
             ? { data: null, error: null }

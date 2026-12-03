@@ -68,9 +68,10 @@ export async function GET(request: Request) {
         const fallbackIds = new Set(observed.data?.map(row => row.preflight_id));
         return privateJson({
             ...page,
-            rows: page.rows.map(row => row.preflightId && fallbackIds.has(row.preflightId)
-                ? { ...row, preflightScreenAvailable: true }
-                : row),
+            rows: page.rows.map(row => {
+                if (!row.preflightId || row.preflightScreenAvailable) return row;
+                return { ...row, preflightScreenAvailable: observed.error ? null : fallbackIds.has(row.preflightId) };
+            }),
         });
     } catch (error) {
         if (error instanceof AdminConsoleCursorInvalidError) {

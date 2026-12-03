@@ -64,9 +64,10 @@ export interface BliteResultScreenProps {
     targetProfileImage?: string | null;
     dto: PrecheckoutBliteV1;
     onContinue?: () => void;
+    onProfileImageLoad?: (url: string) => void;
 }
 
-export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onContinue }: BliteResultScreenProps) {
+export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onContinue, onProfileImageLoad }: BliteResultScreenProps) {
     const target = targetUsername?.trim() || '판독 대상';
     const [failedImage, setFailedImage] = useState<string | null>(null);
 
@@ -93,6 +94,7 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
                         width={44}
                         height={44}
                         unoptimized
+                        onLoad={onProfileImageLoad ? () => onProfileImageLoad(targetProfileImage) : undefined}
                         onError={() => setFailedImage(targetProfileImage)}
                         className="h-11 w-11 shrink-0 rounded-full border border-line-2 object-cover"
                     />
