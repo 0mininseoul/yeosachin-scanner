@@ -44,6 +44,7 @@ import {
     createGenderResolutionResultIdentity,
     createGenderTriageResultIdentity,
     createGenderTriageMicrobatchAccountId,
+    createGenderTriageMicrobatchResponseSchema,
     createGenderTriageMicrobatchResultIdentity,
     createGenderNameOnlyBatchResultIdentity,
     GENDER_NAME_ONLY_MAX_CANDIDATES_PER_BATCH,
@@ -58,6 +59,8 @@ import {
     genderTriage,
     genderTriageMicrobatch,
     genderNameOnlyBatch,
+    plannedGenderTriageOperationKey,
+    prepareGenderTriagePlanAccount,
     highRiskNarrative,
     highRiskNarrativeInputSchema,
     highRiskNarrativeModelResponseSchema,
@@ -4400,6 +4403,97 @@ describe('V2 staged AI services', () => {
             model: 'gemini-3.7-flash',
         });
         expect(identity.modelName).toBe('gemini-3.7-flash');
+    });
+
+    it('uses the existing triage model and a distinct pinned operation for display-name-only accounts', async () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const input = {
+            media: [],
+            displayNameOnly: { candidateId: 'candidate:opaque-fixture', fullName: '김정민' },
+        };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const accounts = [{ accountId, input }];
+        const identity = createGenderTriageMicrobatchResultIdentity(accounts, policy);
+        const imageInput = { media: media().slice(0, 2) };
+        const imageAccountId = createGenderTriageMicrobatchAccountId(imageInput, policy);
+        const imageIdentity = createGenderTriageMicrobatchResultIdentity([
+            { accountId: imageAccountId, input: imageInput },
+        ], policy);
+        expect(identity.modelName).toBe(imageIdentity.modelName);
+        expect(identity.thinkingLevel).toBe(imageIdentity.thinkingLevel);
+        expect(identity.operationKey).not.toBe(imageIdentity.operationKey);
+        expect(plannedGenderTriageOperationKey([prepareGenderTriagePlanAccount(input, policy)], policy))
+            .toBe(identity.operationKey);
+        const sameNameDifferentOwner = {
+            ...input, displayNameOnly: { ...input.displayNameOnly, candidateId: 'candidate:another-fixture' },
+        };
+        expect(createGenderTriageMicrobatchAccountId(sameNameDifferentOwner, policy)).not.toBe(accountId);
+
+        mocks.analyzeWithGemini.mockResolvedValueOnce({
+            accounts: [{ accountId, status: 'ok', accountContext: 'uncertain', assessment: {
+                inferredGender: 'male', confidence: 'medium', ownerConsistency: 'not_visible', evidenceSelectionIds: [],
+            } }],
+        });
+        const result = await genderTriageMicrobatch(accounts, {
+            requestId,
+            operationKey: identity.operationKey,
+            resultIdentity: identity,
+            prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        }, { aiStagePolicyVersion: policy });
+
+        expect(result[0]?.result).toMatchObject({
+            evidenceBasis: 'display_name_only', routingDecision: 'route_to_feature_analysis', analyzedSelectionIds: [],
+        });
+        const [prompt, images, options] = mocks.analyzeWithGemini.mock.calls[0]!;
+        expect(prompt).toContain(JSON.stringify([{ accountId, fullName: '김정민' }]));
+        expect(prompt).not.toMatch(/mediaManifest|hasProfileImage|opaque-fixture|bio/);
+        expect(images).toEqual([]);
+        expect(options).toMatchObject({ promptVersion: identity.promptVersion, stage: 'genderTriage' });
+    });
+
+    it('rejects mixed inputs and unsupported certainty or evidence in display-name-only triage', () => {
+        const policy = AI_STAGE_POLICY_V212_VERSION;
+        const input = { media: [], displayNameOnly: { candidateId: 'candidate:opaque-fixture', fullName: '김정민' } };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const accounts = [{ accountId, input }];
+        const schema = createGenderTriageMicrobatchResponseSchema(accounts);
+        const assessment = {
+            inferredGender: 'male', confidence: 'medium', ownerConsistency: 'not_visible', evidenceSelectionIds: [],
+        };
+        for (const invalid of [
+            { confidence: 'high' }, { ownerConsistency: 'same_person' }, { evidenceSelectionIds: ['profile:fake'] },
+        ]) {
+            expect(schema.safeParse({ accounts: [
+                { accountId, status: 'ok', accountContext: 'uncertain', assessment: { ...assessment, ...invalid } },
+            ] }).success).toBe(false);
+        }
+        const imageInput = { media: media().slice(0, 2) };
+        expect(() => createGenderTriageMicrobatchResultIdentity([
+            ...accounts, { accountId: createGenderTriageMicrobatchAccountId(imageInput, policy), input: imageInput },
+        ], policy)).toThrow('ANALYSIS_V2_GENDER_TRIAGE_MIXED_EVIDENCE');
+        expect(() => createGenderTriageMicrobatchAccountId({ ...input, media: media().slice(0, 2) }, policy))
+            .toThrow('Display-name triage accepts only the display name.');
+    });
+
+    it('leaves final gender unresolved when a display-name prediction has no matching visual evidence', async () => {
+        const input = featureInput({
+            assessment: {
+                inferredGender: 'female', confidence: 'medium', ownerConsistency: 'not_visible',
+                evidenceSelectionIds: [],
+            },
+            routingDecision: 'route_to_feature_analysis',
+            routingReason: 'conserve_female_recall',
+            analyzedSelectionIds: [],
+            v29AccountContext: 'uncertain',
+            evidenceBasis: 'display_name_only',
+        });
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse({
+            evidenceSelectionIds: { ...featureResponse().evidenceSelectionIds, gender: [] },
+        }));
+        const result = await featureAnalysis(input, audit('featureAnalysis', input));
+        expect(result.finalGenderDecision).toBe('unresolved');
     });
 
     describe('CONCIERGE_BATCH_NAME_GENDER_ASSERTIVE flag', () => {
