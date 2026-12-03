@@ -1,0 +1,35 @@
+/* Kakao login bottom sheet, drawn from design/cherry-open-mockups/09-login-sheet.html. */
+.layer { position: fixed; inset: 0; z-index: 50; }
+.scrim { position: absolute; inset: 0; background: #1d101399; }
+.sheet {
+    position: absolute; left: 0; right: 0; bottom: 0; width: min(520px, 100%); margin-inline: auto;
+    padding: 12px 22px calc(30px + env(safe-area-inset-bottom)); border-radius: 28px 28px 0 0;
+    background: var(--paper); box-shadow: 0 -20px 50px -20px #000; outline: none;
+}
+/* The sheet takes focus when it opens; .ch-app's focus ring is for controls inside it. */
+.layer .sheet:focus, .layer .sheet:focus-visible { outline: none; }
+.grab { width: 40px; height: 5px; margin: 0 auto 18px; border-radius: 999px; background: #e3d8cb; }
+.who { display: flex; align-items: center; gap: 10px; }
+.who :global(.ch-face) { width: 44px; height: 44px; flex: none; font-size: 17px; box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--blush); }
+.name { font-size: 14px; font-weight: 800; overflow-wrap: anywhere; }
+.who small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+/* One line at every width: the title and lede shrink with a narrow screen instead of wrapping. */
+.title { margin-top: 18px; font-size: min(23px, calc((100vw - 44px) / 14.6)); font-weight: 800; line-height: 1.35; letter-spacing: -0.04em; white-space: nowrap; }
+.lede { margin-top: 6px; color: var(--muted); font-size: min(12.5px, 3.25vw); line-height: 1.6; letter-spacing: -0.035em; white-space: nowrap; }
+.kakao { margin-top: 22px; }
+/* Kakao Login design guide: #FEE500 container, black symbol, label black at 85%, 12px radius. */
+.kakao :global(button) {
+    display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 58px; padding: 0 20px;
+    border: 0; border-radius: 12px; background: #fee500; color: rgba(0, 0, 0, 0.85); font-size: 16.5px; font-weight: 800;
+}
+.kakao :global(button:hover) { background: #fee500; opacity: 1; }
+.kakao :global(button svg) { width: 20px; height: 20px; flex: none; fill: #000; }
+.resv { margin-top: 14px; text-align: center; }
+.resv summary { display: inline-flex; align-items: center; gap: 4px; padding: 6px 4px; list-style: none; color: #6b5a4f; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.resv summary::-webkit-details-marker { display: none; }
+.chevron { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms; }
+.resv[open] .chevron { transform: rotate(180deg); }
+.resv p { margin: 4px auto 0; max-width: 300px; padding: 11px 14px; border-radius: 14px; background: var(--hero); color: #4a3830; font-size: 12.5px; line-height: 1.55; text-align: left; }
+.resv p b { color: #8f1230; }
+.fine { margin-top: 14px; text-align: center; color: #9a877b; font-size: 11.5px; }
+.fine a { color: #6b5a4f; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }

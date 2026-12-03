@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
+
+vi.mock('@/components/auth-buttons', () => ({
+    AuthButtons: ({ redirectTo, kakaoLabel }: { redirectTo: string; kakaoLabel: string }) =>
+        <button type="button" data-auth-redirect={redirectTo}>{kakaoLabel}</button>,
+}));
+
+import { CherryLoginSheet } from '@/components/cherry/login-sheet';
+import { CherryTargetResult } from '@/components/cherry/target-result';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const ID = '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b';
+const analysis = {
+    headline: '요즘도 인스타를 자주 쓰는 계정이에요',
+    points: [
+        { label: '최근 활동', body: '마지막 게시물이 **3일 전**이에요.' },
+        { label: '팔로잉·팔로워 비율', body: '팔로잉이 팔로워의 **94%**예요.' },
+        { label: '알림으로 알 수 있는 것', body: '새로 맞팔한 사람을 알려드려요.' },
+    ],
+};
+function view(overrides: Partial<CherryTargetView> = {}): CherryTargetView {
+    return {
+        id: ID, status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루', followersCount: 412, followingCount: 388,
+        postsCount: 57, imagePath: '/api/image-proxy?t=x', isPrivate: false, analysis, ...overrides,
+    };
+}
+const privateView = (overrides: Partial<CherryTargetView> = {}) =>
+    view({ result: 'private', isPrivate: true, analysis: null, imagePath: null, followersCount: 286, followingCount: 301, postsCount: 42, ...overrides });
+
+let root: Root;
+let host: HTMLDivElement;
+const fetchMock = vi.fn<typeof fetch>();
+beforeEach(() => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    fetchMock.mockReset();
+    vi.stubGlobal('fetch', fetchMock);
+    window.history.replaceState(null, '', `/cherry/start?check=${ID}`);
+});
+afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+});
+
+async function show(element: React.ReactElement) {
+    await act(async () => root.render(element));
+}
+const text = () => host.textContent ?? '';
+const button = (label: string) => [...host.querySelectorAll('button')].find(item => item.textContent?.includes(label));
+async function click(element: Element | undefined) {
+    expect(element).toBeDefined();
+    await act(async () => (element as HTMLElement).click());
+}
+const result = (target: CherryTargetView, extra: Partial<Parameters<typeof CherryTargetResult>[0]> = {}) => {
+    const props = { target, subject: '남친' as const, signedIn: false, reservationVerified: false, onNotify: vi.fn(), onRestart: vi.fn(), ...extra };
+    return { props, element: <CherryTargetResult {...props} /> };
+};
+
+describe('pre-analysis result', () => {
+    it('shows a public account with its analysis and asks for the alert', async () => {
+        const { props, element } = result(view());
+        await show(element);
+        expect(host.querySelector('h1')?.textContent).toBe('남친 계정을 찾았어요!');
+        expect(text()).toContain('@maru.onair_');
+        expect([...host.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['412', '388', '57']);
+        expect(text()).toContain('계정 분석');
+        expect(text()).toContain(analysis.headline);
+        for (const point of analysis.points) expect(text()).toContain(point.label);
+        expect(host.innerHTML).toContain('<b>3일 전</b>');
+        expect(text()).toContain('맞팔 계정 목록은 구독 후 리포트로 보여드려요');
+        await click(button('새 맞팔 알림 받기'));
+        expect(props.onNotify).toHaveBeenCalledTimes(1);
+        expect(text()).toContain('이 계정에는 아무 알림도 가지 않아요');
+        await click(button('이 계정이 아니에요'));
+        expect(props.onRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the visitor\'s keyword and leaves the analysis out when there is none', async () => {
+        await show(result(view({ analysis: null }), { subject: '전남친' }).element);
+        expect(host.querySelector('h1')?.textContent).toBe('전남친 계정을 찾았어요!');
+        expect(text()).not.toContain('계정 분석');
+        expect(button('새 맞팔 알림 받기')).toBeDefined();
+    });
+
+    it('shows a private account with an initial face, no price, and a Kakao login that returns here', async () => {
+        await show(result(privateView()).element);
+        expect(host.querySelector('h1')?.textContent).toBe('비공개 계정이에요');
+        expect(text()).toContain('🔒 비공개');
+        expect(host.querySelector('.ch-face')?.textContent).toBe('M');
+        expect([...host.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['286', '301', '42']);
+        expect(text()).toContain('비공개 계정은 곧 지원될 예정이에요');
+        expect(text()).not.toMatch(/\d[\d,]*원|%|할인/);
+        expect(button('새 맞팔 알림 받기')).toBeUndefined();
+        const login = host.querySelector('[data-auth-redirect]');
+        expect(login?.getAttribute('data-auth-redirect')).toBe(`/cherry/start?check=${ID}&step=private`);
+        expect(login?.textContent).toBe('카카오 로그인하고 알림 받기');
+        expect(text()).toContain('혹시 사전예약자이신가요?');
+        expect(text()).toContain('사전예약 혜택은 2027년 11월 30일까지 그대로 남아 있어요.');
+    });
+
+    it('saves a signed-in member\'s private request and confirms it', async () => {
+        fetchMock.mockResolvedValue(Response.json({ requested: true }));
+        await show(result(privateView(), { signedIn: true }).element);
+        expect(fetchMock).not.toHaveBeenCalled();
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(fetchMock).toHaveBeenCalledWith('/api/cherry/private-requests', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ targetCheckId: ID }),
+        }));
+        expect(text()).toContain('알림 신청을 받았어요');
+        expect(text()).toContain('비공개 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.');
+    });
+
+    it('saves the request on its own after the Kakao login returns', async () => {
+        window.history.replaceState(null, '', `/cherry/start?check=${ID}&step=private`);
+        fetchMock.mockResolvedValue(Response.json({ requested: true }));
+        await show(result(privateView(), { signedIn: true }).element);
+        await vi.waitFor(() => expect(text()).toContain('알림 신청을 받았어요'));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers the login again when the session ended, and says so when saving failed', async () => {
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
+        await show(result(privateView(), { signedIn: true }).element);
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(host.querySelector('[data-auth-redirect]')).not.toBeNull();
+
+        act(() => root.unmount());
+        root = createRoot(host);
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        await show(result(privateView(), { signedIn: true }).element);
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(text()).toContain('신청하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        expect(button('카카오 로그인하고 알림 받기')?.disabled).toBe(false);
+    });
+
+    it('gives up on a request that hangs instead of staying busy', async () => {
+        fetchMock.mockRejectedValue(new DOMException('timed out', 'TimeoutError'));
+        await show(result(privateView(), { signedIn: true }).element);
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+        expect(text()).toContain('신청하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        expect(button('카카오 로그인하고 알림 받기')?.disabled).toBe(false);
+    });
+
+    it('confirms a verified reservation instead of the fold', async () => {
+        await show(result(privateView(), { signedIn: true, reservationVerified: true }).element);
+        expect(text()).toContain('사전예약 혜택이 확인됐어요');
+        expect(text()).not.toContain('혹시 사전예약자이신가요?');
+    });
+});
+
+describe('Kakao login sheet', () => {
+    const redirectTo = `/cherry/start?check=${ID}&step=plan`;
+
+    it('renders nothing while closed', async () => {
+        await show(<CherryLoginSheet open={false} target={{ username: 'maru.onair_', imagePath: null }} redirectTo={redirectTo} onClose={vi.fn()} />);
+        expect(host.innerHTML).toBe('');
+    });
+
+    it('asks for Kakao login back to the plan step and closes on Escape or outside tap', async () => {
+        const onClose = vi.fn();
+        await show(<CherryLoginSheet open target={{ username: 'maru.onair_', imagePath: null }} redirectTo={redirectTo} onClose={onClose} />);
+        const dialog = host.querySelector('[role="dialog"]');
+        expect(dialog?.getAttribute('aria-modal')).toBe('true');
+        expect(dialog?.querySelector('h2')?.textContent).toBe('로그인하고 지금 바로 알림 받아보세요');
+        expect(text()).toContain('알림은 내 카톡으로만 와요. 이 계정에는 아무 알림도 가지 않아요.');
+        expect(host.querySelector('.ch-face')?.textContent).toBe('M');
+        const login = host.querySelector('[data-auth-redirect]');
+        expect(login?.getAttribute('data-auth-redirect')).toBe(redirectTo);
+        expect(login?.textContent).toBe('카카오로 3초만에 시작하기');
+        expect(text()).toContain('사전예약하셨나요?');
+        expect(text()).toContain('예약한 휴대폰 번호의 카카오 계정으로 로그인하면 사전예약 혜택가가 자동으로 적용돼요.');
+        expect([...host.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/terms', '/privacy#namchin']);
+        await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+        expect(onClose).toHaveBeenCalledTimes(1);
+        await click(host.querySelector('[data-sheet-scrim]') ?? undefined);
+        expect(onClose).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps Tab inside the sheet and gives focus back when it closes', async () => {
+        const opener = document.createElement('button');
+        document.body.append(opener);
+        opener.focus();
+        const sheet = (open: boolean) => <CherryLoginSheet open={open} target={{ username: 'maru.onair_', imagePath: null }} redirectTo={redirectTo} onClose={vi.fn()} />;
+        try {
+            await show(sheet(true));
+            const first = host.querySelector<HTMLElement>('[data-auth-redirect]')!;
+            const last = [...host.querySelectorAll<HTMLElement>('a')].at(-1)!;
+            const tab = (shiftKey: boolean) => {
+                const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true });
+                document.activeElement!.dispatchEvent(event);
+                return event.defaultPrevented;
+            };
+            last.focus();
+            expect(tab(false)).toBe(true);
+            expect(document.activeElement).toBe(first);
+            expect(tab(true)).toBe(true);
+            expect(document.activeElement).toBe(last);
+            await show(sheet(false));
+            expect(document.activeElement).toBe(opener);
+        } finally {
+            opener.remove();
+        }
+    });
+});

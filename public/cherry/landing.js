@@ -1,8 +1,41 @@
-import { campaignClosesAt } from './campaign.mjs';
 import { parseReservationSource, sourceFromReferrer } from './reservation-source.mjs';
 import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const sourceKey = 'cherry:pre-reservation:2026-11:source';
+const adVariant = document.documentElement.hasAttribute('data-organic-concept')
+  ? undefined
+  : document.documentElement.dataset.variant;
+
+function getReservationSource() {
+  const params = new URLSearchParams(window.location.search);
+  const taggedSource = parseReservationSource(params.get('utm_source'));
+  if (!taggedSource && (adVariant || params.has('utm_source'))) return undefined;
+
+  const source = taggedSource ?? sourceFromReferrer(document.referrer);
+  try {
+    if (source) window.sessionStorage.setItem(sourceKey, source);
+    else return parseReservationSource(window.sessionStorage.getItem(sourceKey));
+  } catch {
+    // Storage may be unavailable in in-app or private browsers.
+  }
+  return source;
+}
+
+// Remember where this visit came from for a later subscription, using the reservation's rules.
+// A visit that says nothing leaves an earlier one in place. This runs first so a page that fails
+// further down (an older cached page without the ID field, say) still records it.
+{
+  const attribution = cherryAttribution({ source: getReservationSource(), variant: adVariant });
+  if (attribution) {
+    try {
+      document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
+    } catch {
+      // A blocked cookie only loses the attribution, never the page.
+    }
+  }
+}
 
 // The opening runs on CSS alone; any tap, key or scroll goes straight to the page.
 const openingOver = new Promise((resolve) => {
@@ -194,324 +227,77 @@ mountWhenNear(heroStage, async () => (await import('./3d/hero.js')).mountHero(he
 const flowStage = document.querySelector('[data-flow-stage]');
 mountWhenNear(flowStage, async () => (await import('./3d/trust.js')).mountTrust(flowStage), () => { flowStage.hidden = true; });
 
-const form = document.querySelector('#interest-form');
-const submit = document.querySelector('#submit');
-const error = document.querySelector('#form-error');
-const success = document.querySelector('#form-success');
-const successTitle = document.querySelector('#success-title');
-const closedPanel = document.querySelector('#reservation-closed');
-const closedTitle = document.querySelector('#closed-title');
-const closedCopy = document.querySelector('#closed-copy');
-const emailInput = document.querySelector('#email');
-const phoneInput = document.querySelector('#phone');
-const waitlistTitle = document.querySelector('#waitlist-title');
-const pass = document.querySelector('[data-pass]');
-const passEmail = pass.querySelector('[data-pass-email]');
-const passPhone = pass.querySelector('[data-pass-phone]');
-const passOffer = pass.querySelector('[data-pass-offer]'); // missing on a cached older page
+const checkForm = document.querySelector('#check');
+const checkInput = checkForm.querySelector('input[name="username"]');
 const dock = document.querySelector('[data-dock]');
-const dockTimer = document.querySelector('[data-dock-timer]');
-const completionKey = 'cherry:pre-reservation:2026-11:completed';
-const sourceKey = 'cherry:pre-reservation:2026-11:source';
-const adVariant = document.documentElement.hasAttribute('data-organic-concept')
-  ? undefined
-  : document.documentElement.dataset.variant;
-let reservationsClosed = false;
-let reservationDone = false;
-
-function getReservationSource() {
-  const params = new URLSearchParams(window.location.search);
-  const taggedSource = parseReservationSource(params.get('utm_source'));
-  if (!taggedSource && (adVariant || params.has('utm_source'))) return undefined;
-
-  const source = taggedSource ?? sourceFromReferrer(document.referrer);
-  try {
-    if (source) window.sessionStorage.setItem(sourceKey, source);
-    else return parseReservationSource(window.sessionStorage.getItem(sourceKey));
-  } catch {
-    // Storage may be unavailable in in-app or private browsers.
-  }
-  return source;
-}
-
-// Remember where this visit came from for a later subscription, using the reservation's rules.
-// A visit that says nothing leaves an earlier one in place.
+// The ID goes straight to the free check (a plain GET form, so it works before this script loads).
+// A Meta ad arm travels as `v` like the attribution cookie; an organic concept only sets the wording,
+// because `v` would record the visit as the ad arm.
 {
-  const attribution = cherryAttribution({ source: getReservationSource(), variant: adVariant });
-  if (attribution) {
-    try {
-      document.cookie = cherryAttributionCookie(attribution, window.location.hostname);
-    } catch {
-      // A blocked cookie only loses the attribution, never the page.
-    }
+  const concept = document.documentElement.dataset.variant;
+  const carried = adVariant ? ['v', adVariant] : concept && concept !== 'bf' ? ['concept', concept] : null;
+  if (carried) {
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    [field.name, field.value] = carried;
+    checkForm.append(field);
   }
 }
 
-// Floating reservation button: visible after the hero buttons scroll away, hidden near the form.
-const dockState = { heroVisible: true, waitlistVisible: false };
+// Leaving the page drops analytics that has not been sent yet, so listeners may ask the form to wait
+// for their delivery (`detail.waitUntil`), never longer than a moment.
+const SUBMIT_WAIT_MS = 600;
+let leaving = false;
+window.addEventListener('pageshow', () => { leaving = false; });
+
+checkForm.addEventListener('submit', (event) => {
+  checkInput.value = checkInput.value.trim();
+  if (!checkInput.value) {
+    event.preventDefault();
+    checkInput.focus();
+    return;
+  }
+  if (leaving) {
+    event.preventDefault();
+    return;
+  }
+  const deliveries = [];
+  window.dispatchEvent(new CustomEvent('cherry-check-submitted', { detail: { waitUntil: (promise) => deliveries.push(promise) } }));
+  if (!deliveries.length) return;
+  event.preventDefault();
+  leaving = true;
+  const waited = new Promise((resolve) => setTimeout(resolve, SUBMIT_WAIT_MS));
+  // form.submit() skips this handler, so the ID and the hidden fields go as they are.
+  Promise.race([Promise.allSettled(deliveries), waited]).then(() => checkForm.submit());
+});
+
+for (const link of document.querySelectorAll('[data-check-cta]')) {
+  link.addEventListener('click', (event) => {
+    event.preventDefault();
+    checkForm.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth', block: 'center' });
+    checkInput.focus({ preventScroll: true });
+  });
+}
+
+// Floating button: visible after the ID field scrolls away, hidden near the bottom call to action.
+const dockState = { heroVisible: true, ctaVisible: false };
 
 function updateDock() {
-  const show = !reservationsClosed && !reservationDone && !dockState.heroVisible && !dockState.waitlistVisible;
+  const show = !dockState.heroVisible && !dockState.ctaVisible;
   dock.classList.toggle('is-visible', show);
   dock.inert = !show;
 }
 
 if ('IntersectionObserver' in window) {
+  dock.hidden = false;
+  updateDock();
   const watcher = new IntersectionObserver((entries) => {
     for (const entry of entries) {
-      if (entry.target.id === 'waitlist') dockState.waitlistVisible = entry.isIntersecting;
+      if (entry.target.id === 'waitlist') dockState.ctaVisible = entry.isIntersecting;
       else dockState.heroVisible = entry.isIntersecting;
     }
     updateDock();
   });
-  watcher.observe(document.querySelector('.hero-actions'));
+  watcher.observe(checkForm);
   watcher.observe(document.querySelector('#waitlist'));
 }
-
-function closeReservations() {
-  const focusWasInForm = form.contains(document.activeElement);
-  reservationsClosed = true;
-  submit.disabled = true;
-  form.hidden = true;
-  for (const item of document.querySelectorAll('[data-while-open]')) item.hidden = true;
-  for (const badge of document.querySelectorAll('[data-reservation-badge]')) badge.textContent = '사전 예약 마감';
-  if (!reservationDone) {
-    for (const cta of document.querySelectorAll('[data-reservation-cta]')) cta.textContent = '마감 안내 보기';
-    waitlistTitle.textContent = '이번 초대는\n마감됐어요.';
-  }
-  closedCopy.textContent = '11월 30일 사전 예약 기간이 끝났어요.';
-  updateDock();
-  if (success.hidden) {
-    closedPanel.hidden = false;
-    if (focusWasInForm) closedTitle.focus();
-  }
-}
-
-function showReservationSuccess({ restored = false } = {}) {
-  reservationDone = true;
-  submit.disabled = true;
-  updateDock();
-  pass.classList.add('is-registered');
-  updateOffer(3);
-  if (restored) pass.querySelector('.pass-owner').hidden = true;
-  for (const item of document.querySelectorAll('[data-until-registered]')) item.hidden = true;
-  for (const cta of document.querySelectorAll('[data-reservation-cta]')) cta.textContent = '예약 완료 확인';
-  waitlistTitle.textContent = '초대장 등록을\n마쳤어요.';
-  form.hidden = true;
-  closedPanel.hidden = true;
-  success.hidden = false;
-  if (!restored) successTitle.focus();
-}
-
-function showError(message) {
-  error.textContent = message;
-  error.hidden = false;
-}
-
-function restartTick(tile) {
-  tile.classList.remove('is-tick');
-  void tile.offsetWidth;
-  tile.classList.add('is-tick');
-}
-
-// Each digit keeps one text node and only its text changes. Replacing the node every frame made session
-// replays drop removals and stack old numbers in one slot, and made every recording larger.
-const digitText = (root) => Array.from(root.querySelectorAll('strong'), (digit) => {
-  if (digit.childNodes.length !== 1 || digit.firstChild.nodeType !== Node.TEXT_NODE) digit.replaceChildren(document.createTextNode(''));
-  return digit.firstChild;
-});
-
-function startCountdown(clockOffset) {
-  const template = document.querySelector('#countdown-template');
-  const clocks = Array.from(document.querySelectorAll('[data-countdown]'), (clock) => {
-    clock.append(template.content.cloneNode(true));
-    clock.hidden = false;
-    // Join the hero entrance already under way instead of starting its delay now.
-    for (const animation of clock.getAnimations()) animation.currentTime = document.timeline.currentTime;
-    return {
-      face: clock.querySelector('[role="timer"]'),
-      digits: digitText(clock),
-      tiles: clock.querySelectorAll('.led'),
-    };
-  });
-  // The floating button shows the same LED readout without its own screen-reader label.
-  clocks.push({ face: null, digits: digitText(dockTimer), tiles: dockTimer.querySelectorAll('.led') });
-  dock.hidden = false;
-  updateDock();
-  let previous = [];
-
-  function tick() {
-    if (reservationsClosed) return;
-    const remaining = campaignClosesAt - (Date.now() + clockOffset);
-    if (remaining <= 0) {
-      closeReservations();
-      return;
-    }
-
-    const seconds = Math.floor(remaining / 1_000);
-    const values = [
-      Math.floor(seconds / 86_400),
-      Math.floor(seconds / 3_600) % 24,
-      Math.floor(seconds / 60) % 60,
-      seconds % 60,
-      remaining % 1_000,
-    ];
-    const isFirstFrame = previous.length === 0;
-    for (const [index, value] of values.entries()) {
-      if (value === previous[index]) continue;
-      const formatted = String(value).padStart(index === 4 ? 3 : 2, '0');
-      for (const { digits, tiles } of clocks) {
-        digits[index].data = formatted;
-        if (index < 4 && !isFirstFrame && !prefersReducedMotion) restartTick(tiles[index]);
-      }
-    }
-    if (values.some((value, index) => index < 4 && value !== previous[index])) {
-      for (const { face } of clocks) {
-        face?.setAttribute('aria-label', `사전 예약 마감까지 ${values[0]}일 ${values[1]}시간 ${values[2]}분 ${values[3]}초`);
-      }
-    }
-    previous = values;
-    requestAnimationFrame(tick);
-  }
-
-  tick();
-}
-
-async function initializeReservationForm() {
-  let clockOffset = 0;
-  try {
-    const response = await fetch(form.action, { signal: AbortSignal.timeout(3_000) });
-    if (response.ok) {
-      const { status, serverTime } = await response.json();
-      if (status === 'closed') {
-        closeReservations();
-        return;
-      }
-      if (Number.isFinite(serverTime)) clockOffset = serverTime - Date.now();
-    }
-  } catch {
-    // Fall back to the device clock when the status request is unavailable.
-  }
-  startCountdown(clockOffset);
-  submit.disabled = reservationsClosed || reservationDone;
-}
-
-const reservationSource = getReservationSource();
-try {
-  if (window.localStorage.getItem(completionKey) === '1') showReservationSuccess({ restored: true });
-} catch {
-  // The form still works when the browser restricts local storage.
-}
-void initializeReservationForm();
-
-// Format Korean mobile numbers as they are typed (010-1234-5678) without moving a mid-text caret.
-phoneInput.addEventListener('input', (event) => {
-  const { value, selectionStart } = phoneInput;
-  if (event.inputType?.startsWith('delete') || selectionStart !== value.length || value.trim().startsWith('+')) return;
-  const digits = value.replace(/\D/g, '');
-  if (!digits.startsWith('01') || digits.length > 11) return; // too long: leave it for validation, never cut digits
-  const formatted = digits.length <= 3
-    ? digits
-    : digits.length <= 7
-      ? `${digits.slice(0, 3)}-${digits.slice(3)}`
-      : digits.length <= 10
-        ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`
-        : `${digits.slice(0, 3)}-${digits.slice(3, 7)}-${digits.slice(7)}`;
-  if (formatted !== value) phoneInput.value = formatted;
-});
-
-// The invitation shows a masked copy of what is being typed. Nothing leaves the page here.
-function fillPass() {
-  const email = emailInput.value.trim();
-  const at = email.indexOf('@');
-  const digits = phoneInput.value.replace(/\D/g, '').replace(/^82/, '0').replace(/^00/, '0');
-  const entries = [
-    [passEmail, email && `${email[0]}•••${at > 0 ? email.slice(at) : ''}`],
-    [passPhone, digits && `${digits.slice(0, 3)}-••••${digits.length >= 10 ? `-${digits.slice(-4)}` : ''}`],
-  ];
-  for (const [field, text] of entries) {
-    field.textContent = text || '등록 전';
-    field.classList.toggle('is-filled', Boolean(text));
-  }
-  // The 51% discount opens one step per finished contact; it is only "확정" once the reservation succeeds.
-  const done = [emailInput.validity.valid && at > 0, /^010\d{8}$/.test(digits)].filter(Boolean).length;
-  updateOffer(reservationDone ? 3 : done);
-}
-
-function updateOffer(step) {
-  pass.classList.toggle('is-half', step === 1);
-  pass.classList.toggle('is-open', step >= 2);
-  if (passOffer) passOffer.textContent = ['잠김', '하나 남았어요', '예약하면 확정', '확정'][step];
-}
-
-form.addEventListener('input', fillPass);
-fillPass();
-
-if (!prefersReducedMotion && window.matchMedia('(hover: hover)').matches) {
-  const face = pass.querySelector('.pass-face');
-  pass.addEventListener('pointermove', (event) => {
-    const box = pass.getBoundingClientRect();
-    const x = (event.clientX - box.left) / box.width;
-    const y = (event.clientY - box.top) / box.height;
-    face.style.setProperty('--shine-x', `${x * 100}%`);
-    face.style.setProperty('--shine-y', `${y * 100}%`);
-    face.style.setProperty('--tilt-x', `${(0.5 - y) * 10}deg`);
-    face.style.setProperty('--tilt-y', `${(x - 0.5) * 12}deg`);
-  });
-  pass.addEventListener('pointerleave', () => {
-    for (const name of ['--shine-x', '--shine-y', '--tilt-x', '--tilt-y']) face.style.removeProperty(name);
-  });
-}
-
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (submit.disabled) return;
-  window.dispatchEvent(new Event('cherry-reservation-submitted'));
-
-  error.hidden = true;
-  const fields = new FormData(form);
-  submit.disabled = true;
-  form.setAttribute('aria-busy', 'true');
-
-  try {
-    const response = await fetch(form.action, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: fields.get('email'),
-        phone: fields.get('phone'),
-        consent: fields.has('consent'),
-        privateAck: fields.has('private_ack'),
-        ...(reservationSource ? { source: reservationSource } : adVariant ? { variant: adVariant } : {}),
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-    if (response.status === 410) {
-      closeReservations();
-      return;
-    }
-    if (response.status === 400) {
-      showError('이메일, 국내 휴대폰 번호와 체크박스 두 개를 확인해 주세요.');
-      return;
-    }
-    if (!response.ok || (await response.json()).received !== true) {
-      showError('등록을 완료하지 못했어요. 입력 내용을 확인하고 다시 시도해 주세요.');
-      return;
-    }
-
-    try {
-      window.localStorage.setItem(completionKey, '1');
-    } catch {
-      // A successful reservation still shows confirmation without storage.
-    }
-    showReservationSuccess();
-    window.dispatchEvent(new Event('cherry-reservation-completed'));
-    // Send only the ad arm to the Meta pixel, when configured.
-    window.fbq?.('track', 'Lead', { content_name: reservationSource ? 'none' : adVariant ?? 'none' });
-  } catch {
-    showError('서버에 연결할 수 없어요. 잠시 후 다시 시도해 주세요.');
-  } finally {
-    submit.disabled = reservationsClosed || reservationDone;
-    form.removeAttribute('aria-busy');
-  }
-});

@@ -1,4 +1,4 @@
-import { CHERRY_EVENTS, initAmplitude, markAnalyticsIdentityReady, trackEvent } from './analytics';
+import { CHERRY_EVENTS, flushAnalytics, initAmplitude, markAnalyticsIdentityReady, trackEvent } from './analytics';
 import { createClient } from '../supabase/client';
 import { inject } from '@vercel/analytics';
 import { isDevUiTelemetryDisabled } from '../constants/dev-ui';
@@ -20,7 +20,7 @@ void (async () => {
         if (error && error.name !== 'AuthSessionMissingError') return;
         if (await initAmplitude(user?.id ?? null)) markAnalyticsIdentityReady();
     } catch {
-        // Tracking is best-effort and must not affect reservations.
+        // Tracking is best-effort and must not affect the page.
     }
 })();
 // The Meta A/B arm the server rendered (?v=bf|crush|ex); absent for visitors without one.
@@ -32,11 +32,17 @@ const properties = variant ? { variant } : undefined;
 
 trackEvent(CHERRY_EVENTS.VIEWED, properties);
 
+// Every call to action leads to the ID field; submitting it is the primary one.
 document.addEventListener('click', event => {
     const target = event.target;
-    if (target instanceof Element && target.closest('a[href="#waitlist"]')) {
+    if (target instanceof Element && target.closest('[data-check-cta]')) {
         trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties);
     }
+});
+// The form leaves the page right away, so it waits (briefly) for this event to be sent first.
+window.addEventListener('cherry-check-submitted', event => {
+    trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties);
+    (event as CustomEvent<{ waitUntil?: (delivery: Promise<unknown>) => void } | null>).detail?.waitUntil?.(flushAnalytics());
 });
 window.addEventListener('cherry-reservation-submitted', () => trackEvent(CHERRY_EVENTS.RESERVATION_SUBMITTED, properties));
 window.addEventListener('cherry-reservation-completed', () => trackEvent(CHERRY_EVENTS.RESERVATION_COMPLETED, properties));

@@ -1,5 +1,6 @@
 import { forgetCherryBillingKey } from './billing';
 import { deleteCherryImages } from './images';
+import { forgetCherryPrivateRequests } from './private-requests';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 
 /** PostgREST's answer before the Cherry schema exists; there is nothing to remove then. */
@@ -16,5 +17,6 @@ export async function purgeCherryAccount(userId: string): Promise<void> {
     }
     await deleteCherryImages(keys);
     await forgetCherryBillingKey(userId);
+    await forgetCherryPrivateRequests(userId);
     await cherryRpc('cherry_purge_account', { p_user: userId });
 }

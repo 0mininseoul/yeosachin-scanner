@@ -8,9 +8,10 @@ import { createImageProxyPath } from '@/lib/services/media/image-proxy-token';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { collectCherryProfiles } from './checks';
 import { CherryDeferError } from './errors';
-import type { CherryProfile } from './instagram';
+import type { CherryProfile, CherryProfileResult } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
-import { isCherryTargetBlocked, loadCherrySettings } from './store';
+import { isCherryTargetBlocked, loadCherrySettings, type CherrySettings } from './store';
+import { analyzeCherryTarget, readStoredCherryAnalysis, type CherryTargetAnalysis } from './target-analysis';
 
 const LEASE_SECONDS = 150;
 const MAX_ATTEMPTS = 4;
@@ -33,6 +34,7 @@ export interface CherryTargetCheck {
     attempts: number;
     user_id: string | null;
     expires_at: string;
+    analysis: CherryTargetAnalysis | null;
 }
 
 /** Everything a browser may be told about an account lookup. */
@@ -46,6 +48,10 @@ export interface CherryTargetView {
     followingCount: number | null;
     postsCount: number | null;
     imagePath: string | null;
+    /** A private account shows its profile but cannot be monitored yet. */
+    isPrivate: boolean;
+    /** AI account summary for a public account; null when it was off, failed or not applicable. */
+    analysis: CherryTargetAnalysis | null;
 }
 
 const IP_DAILY_LIMIT = 15;
@@ -78,12 +84,15 @@ function proxiedImage(url: string | null): string | null {
 
 export function targetView(row: CherryTargetCheck): CherryTargetView {
     const done = row.status === 'done' || row.status === 'failed';
-    const visible = row.result_code === 'ok' || row.result_code === 'too_large';
+    // A private account shows the profile the provider returned, photo included (design §3-4).
+    const visible = row.result_code === 'ok' || row.result_code === 'too_large' || row.result_code === 'private';
     return {
         id: row.id, status: done ? 'done' : 'pending', result: row.status === 'failed' ? 'unavailable' : row.result_code, username: row.username,
         fullName: visible ? row.full_name : null, followersCount: visible ? row.followers_count : null,
         followingCount: visible ? row.following_count : null, postsCount: visible ? row.posts_count : null,
         imagePath: visible ? proxiedImage(row.profile_pic_url) : null,
+        isPrivate: row.result_code === 'private',
+        analysis: row.result_code === 'ok' ? readStoredCherryAnalysis(row.analysis) : null,
     };
 }
 
@@ -112,7 +121,7 @@ async function lookupSlot(checkId: string): Promise<ApifyCredentialSlot> {
     return selectPreflightApifyCredentialSlot(checkId);
 }
 
-async function claim(id: string): Promise<(CherryTargetCheck & { lease_token: string }) | null> {
+async function claim(id: string): Promise<ClaimedTargetCheck | null> {
     const now = new Date();
     const { data: current, error: readError } = await supabaseAdmin.from('cherry_target_checks').select('attempts').eq('id', id).maybeSingle();
     assertNoDatabaseError('target_check_read', readError);
@@ -123,7 +132,7 @@ async function claim(id: string): Promise<(CherryTargetCheck & { lease_token: st
     }).eq('id', id).eq('attempts', current.attempts)
         .or(`status.eq.queued,and(status.eq.running,lease_expires_at.lt."${now.toISOString()}")`).select('*');
     assertNoDatabaseError('target_check_claim', error);
-    return (data?.[0] as (CherryTargetCheck & { lease_token: string }) | undefined) ?? null;
+    return (data?.[0] as ClaimedTargetCheck | undefined) ?? null;
 }
 
 async function finish(check: { id: string; lease_token: string }, patch: Record<string, unknown>): Promise<void> {
@@ -132,33 +141,62 @@ async function finish(check: { id: string; lease_token: string }, patch: Record<
     assertNoDatabaseError('target_check_finish', error);
 }
 
-export async function processTargetCheck(id: string, deadlineAtMs: number): Promise<'done' | 'deferred' | 'skipped'> {
-    const check = await claim(id);
-    if (!check) return 'skipped';
-    const complete = (result_code: CherryTargetResult, profile?: CherryProfile) => finish(check, {
-        status: 'done', result_code, completed_at: new Date().toISOString(),
-        ...(profile ? {
-            instagram_id: profile.id, full_name: profile.fullName, followers_count: profile.followersCount,
-            following_count: profile.followingCount, posts_count: profile.postsCount, profile_pic_url: profile.profilePicUrl,
-        } : {}),
-    });
-    try {
+type ClaimedTargetCheck = CherryTargetCheck & { lease_token: string };
+
+export interface CherryTargetCheckDeps {
+    claim(id: string): Promise<ClaimedTargetCheck | null>;
+    finish(check: { id: string; lease_token: string }, patch: Record<string, unknown>): Promise<void>;
+    collectProfile(check: ClaimedTargetCheck, deadlineAtMs: number): Promise<CherryProfileResult | undefined>;
+    loadSettings(): Promise<Pick<CherrySettings, 'max_relationships' | 'ai_enabled'>>;
+    isBlocked(instagramId: string, username: string): Promise<boolean>;
+    /** Must settle by `deadlineAtMs`, the same deadline the collection had. */
+    analyze(profile: CherryProfile, deadlineAtMs: number): Promise<CherryTargetAnalysis | null>;
+}
+
+const defaultDeps: CherryTargetCheckDeps = {
+    claim,
+    finish,
+    collectProfile: async (check, deadlineAtMs) => {
         const { profiles } = await collectCherryProfiles({
             ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null, slot: await lookupSlot(check.id),
             usernames: [check.username], deadlineAtMs, reuseSeconds: 3600,
         });
-        const result = profiles.get(check.username);
+        return profiles.get(check.username);
+    },
+    loadSettings: loadCherrySettings,
+    isBlocked: isCherryTargetBlocked,
+    analyze: (profile, deadlineAtMs) => analyzeCherryTarget(profile, { deadlineAtMs }),
+};
+
+export async function processTargetCheck(
+    id: string, deadlineAtMs: number, overrides: Partial<CherryTargetCheckDeps> = {},
+): Promise<'done' | 'deferred' | 'skipped'> {
+    const deps = { ...defaultDeps, ...overrides };
+    const check = await deps.claim(id);
+    if (!check) return 'skipped';
+    const complete = (result_code: CherryTargetResult, profile?: CherryProfile, analysis: CherryTargetAnalysis | null = null) => deps.finish(check, {
+        status: 'done', result_code, completed_at: new Date().toISOString(),
+        ...(profile ? {
+            instagram_id: profile.id, full_name: profile.fullName, followers_count: profile.followersCount,
+            following_count: profile.followingCount, posts_count: profile.postsCount, profile_pic_url: profile.profilePicUrl, analysis,
+        } : {}),
+    });
+    try {
+        const result = await deps.collectProfile(check, deadlineAtMs);
         if (result?.status === 'not_found') await complete('not_found');
         else if (result?.status === 'found') {
-            const settings = await loadCherrySettings();
-            const blocked = await isCherryTargetBlocked(result.profile.id, result.profile.username);
-            await complete(blocked ? 'blocked' : judgeTarget(result.profile, { maxRelationships: settings.max_relationships }), result.profile);
+            const settings = await deps.loadSettings();
+            const blocked = await deps.isBlocked(result.profile.id, result.profile.username);
+            const verdict = blocked ? 'blocked' : judgeTarget(result.profile, { maxRelationships: settings.max_relationships });
+            // Only an account that can be registered gets the AI summary; its failure never changes the verdict.
+            const analysis = verdict === 'ok' && settings.ai_enabled ? await deps.analyze(result.profile, deadlineAtMs).catch(() => null) : null;
+            await complete(verdict, result.profile, analysis);
         } else await complete('unavailable');
         return 'done';
     } catch (error) {
         const stop = check.attempts >= MAX_ATTEMPTS || (error instanceof CherryDeferError && error.options.terminal);
         if (stop) await complete('unavailable');
-        else await finish(check, { status: 'queued' });
+        else await deps.finish(check, { status: 'queued' });
         return stop ? 'done' : 'deferred';
     }
 }

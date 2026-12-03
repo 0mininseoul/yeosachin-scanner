@@ -36,7 +36,7 @@ describe('cherry landing variant', () => {
             '<html lang="ko" data-variant="ex">',
             '<span>전남친은 나랑 헤어지고</span>',
             '인스타 아이디 하나면 돼요',
-            '전남친에게는 비밀로 할게요.',
+            'placeholder="전남친 인스타그램 아이디"',
             '/cherry/og-ex.jpg',
             'class="fallback-count">전남친 팔로잉',
         ]) expect(html).toContain(text);
@@ -66,7 +66,7 @@ describe('cherry landing variant', () => {
             '<html lang="ko" data-variant="crush">',
             '내 짝남은 내가 모르는 사이',
             '인스타 아이디 하나면 돼요',
-            '짝남에게는 비밀로 할게요.',
+            'placeholder="짝남 인스타그램 아이디"',
             '/cherry/og-crush.jpg',
             'class="fallback-count">짝남 팔로잉',
         ]) expect(html).toContain(text);
@@ -79,7 +79,7 @@ describe('cherry landing variant', () => {
     });
 
     it.each(['', '?v=bf&utm_source=meta', '?v=crush', '?utm_source=chatgpt.com'])(
-        'serves the reservation copy and search metadata in the initial HTML: %s',
+        'serves the launch copy and search metadata in the initial HTML: %s',
         async (query) => {
             const { GET } = await import('@/app/cherry/route');
             const url = 'https://yeosachin.com/cherry';
@@ -90,9 +90,9 @@ describe('cherry landing variant', () => {
             const schema = JSON.parse(html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1] ?? '');
             expect(schema.mainEntity).toMatchObject({ '@type': 'Service', name: '체리', url });
             const target = query === '?v=crush' ? '짝남' : '남친';
-            expect(html).toContain(`<title>체리 · ${target} 맞팔 알리미 | 사전 예약</title>`);
+            expect(html).toContain(`<title>체리 · ${target} 맞팔 알리미</title>`);
             expect(html).toContain(`${target}이 맞팔하자마자 누군지 카톡으로 알려드려요.`);
-            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 사전예약 (선착순 300명)"`);
+            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 10일까지 얼리버드 최대 35% 할인"`);
             expect(html.match(/<details>/g)).toHaveLength(5);
             expect(html).not.toContain('<details open>');
         },
