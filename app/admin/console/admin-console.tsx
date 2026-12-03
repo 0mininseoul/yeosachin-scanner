@@ -333,13 +333,17 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
         const pathname = window.location.pathname;
         const onPopState = (event: PopStateEvent) => {
             if (window.location.pathname !== pathname) return;
+            const params = new URLSearchParams(window.location.search);
+            if (params.get('view') === 'orders') {
+                const requestSearch = orderSearchRequestId(params.get('orderSearch') ?? '');
+                setOrderSearch(previous => requestSearch ?? (orderSearchRequestId(previous) ? '' : previous));
+            }
             const entry = orderAuditHistory(event.state);
             if (entry && entry !== 'list') {
                 saveOrderScroll();
                 showDetail(entry, false);
                 return;
             }
-            const params = new URLSearchParams(window.location.search);
             const requestId = params.get('requestId') ?? '';
             if (isAdminConsoleId(requestId)) {
                 showDetail({ requestId, orderId: null }, false);

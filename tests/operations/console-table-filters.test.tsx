@@ -263,7 +263,16 @@ it('keeps the bookmarked order search current and offers the exact audit when no
         await act(async () => button('개요').click());
         await act(async () => button('주문 감사').click());
         expect(new URLSearchParams(window.location.search).get('orderSearch')).toBe(nextRequest);
-        await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, ''));
+        window.history.pushState(window.history.state, '', window.location.href);
+        await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, firstRequest));
+        await act(async () => {
+            const back = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+            window.history.back();
+            await back;
+        });
+        const restoredSearch = container.querySelector<HTMLInputElement>('input[type="search"]')!;
+        expect(restoredSearch.value).toBe(nextRequest);
+        await act(async () => changeInput(restoredSearch, ''));
         expect(new URLSearchParams(window.location.search).has('orderSearch')).toBe(false);
     } finally {
         await act(async () => root.unmount());
