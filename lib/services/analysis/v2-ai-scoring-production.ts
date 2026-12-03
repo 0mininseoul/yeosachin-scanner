@@ -46,6 +46,7 @@ export type AnalysisV2ProductionEnvironment = Record<string, string | undefined>
 const PAID_V211_NARRATIVE_OUTPUT_TOKENS = 12_288;
 // Keep this cutoff fixed across worker releases so a retry uses the same operation key.
 const PAID_V211_NARRATIVE_OUTPUT_ROLLOUT_MS = Date.parse('2026-12-02T21:10:00Z');
+const PAID_V211_NARRATIVE_COMPOSITION_ROLLOUT_MS = Date.parse('2026-12-03T18:30:00Z');
 
 function createProductionResultImageCapture(
     env: AnalysisV2ProductionEnvironment
@@ -133,7 +134,7 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
                 }
                 return count > 0;
             },
-            async loadNarrativeMaxOutputTokens(requestId: string) {
+            async loadNarrativeRelease(requestId: string) {
                 const { data, error } = await supabaseAdmin.from('analysis_requests')
                     .select('created_at').eq('id', requestId).single();
                 const createdAt = typeof data?.created_at === 'string' ? Date.parse(data.created_at) : NaN;
@@ -142,8 +143,11 @@ export function createProductionAnalysisV2AiScoringExecutorDependencies(
                 }
                 // The limit is part of the durable attempt identity. All deliveries of
                 // a previously created request must keep its historical limit.
-                return createdAt >= PAID_V211_NARRATIVE_OUTPUT_ROLLOUT_MS
-                    ? PAID_V211_NARRATIVE_OUTPUT_TOKENS : undefined;
+                return {
+                    maxOutputTokens: createdAt >= PAID_V211_NARRATIVE_OUTPUT_ROLLOUT_MS
+                        ? PAID_V211_NARRATIVE_OUTPUT_TOKENS : undefined,
+                    varyComposition: createdAt >= PAID_V211_NARRATIVE_COMPOSITION_ROLLOUT_MS,
+                };
             },
         } : {}),
         revenueFinalQualityGate: createAnalysisV2RevenueFinalQualityGate(),

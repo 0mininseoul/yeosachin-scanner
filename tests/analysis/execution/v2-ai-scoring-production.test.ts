@@ -20,9 +20,11 @@ describe('analysis V2 production AI/scoring registry', () => {
         });
         single.mockResolvedValueOnce({ data: { created_at: '2026-12-02T21:09:59Z' }, error: null });
         single.mockResolvedValueOnce({ data: { created_at: rollout }, error: null });
-        const load = dependencies.loadNarrativeMaxOutputTokens!;
-        await expect(load('existing-request')).resolves.toBeUndefined();
-        await expect(load('new-request')).resolves.toBe(12_288);
+        single.mockResolvedValueOnce({ data: { created_at: '2026-12-03T18:30:00Z' }, error: null });
+        const load = dependencies.loadNarrativeRelease!;
+        await expect(load('existing-request')).resolves.toEqual({ maxOutputTokens: undefined, varyComposition: false });
+        await expect(load('new-request')).resolves.toEqual({ maxOutputTokens: 12_288, varyComposition: false });
+        await expect(load('new-composition')).resolves.toEqual({ maxOutputTokens: 12_288, varyComposition: true });
     });
 
     it('always wires strict primary/final quality dependencies so a strict marker cannot auto-finalize through an optional gap', () => {
