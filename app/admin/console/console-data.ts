@@ -71,6 +71,7 @@ const overviewBucketSchema = z.object({
     unsettledCalls: count,
     visitors: count.nullable(),
     preflightRequests: count.nullable().default(null),
+    revenueKrw: count.nullable().default(null),
 });
 
 export const overviewSchema = z.object({
@@ -81,6 +82,7 @@ export const overviewSchema = z.object({
     customerQueue: paidAnalysisQueueEstimateSchema.nullable().default(null),
     signups: z.object({ total: count, today: count, last7Days: count }),
     conversion: z.object({ payers: count, visitors: count.nullable(), ratePercent: z.number().nullable() }),
+    revenue: z.object({ since: z.string(), totalKrw: count }).nullable().default(null),
     today: overviewBucketSchema,
     daily: z.array(overviewBucketSchema),
     weekly: z.array(overviewBucketSchema),

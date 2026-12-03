@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { formatCount, formatUsd, type ConsoleOverview, type OverviewBucket } from './console-data';
+import { formatCount, formatKrw, formatUsd, type ConsoleOverview, type OverviewBucket } from './console-data';
 import { Card, Loading, Segmented } from './console-ui';
 import { TrendChart } from './trend-chart';
 
@@ -115,6 +115,16 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 pointTotal={cherry ? undefined : { label: '전체 결제자', values: buckets.map(b => b.payers) }}
                 note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '실결제일 기준 · 결제 후 환불·취소 포함 · 전체 결제자는 일·주 안에서 중복 제거'}
             />
+            {!cherry && <TrendChart
+                title="매출"
+                total={formatKrw(overview.revenue?.totalKrw)}
+                totalNote={overview.revenue ? `${kstDayLabel(overview.revenue.since)}부터 누적` : '누적 매출'}
+                labels={labels.axis}
+                tooltipLabels={labels.tooltip}
+                series={[{ name: '매출', color: '#087c8c', fill: 'rgba(8,124,140,0.22)', values: buckets.map(bucket => bucket.revenueKrw) }]}
+                format={formatKrw}
+                note={overview.revenue ? '실결제일 기준 · 환불·취소 및 환불 예정 제외' : '매출 데이터를 불러오지 못했습니다.'}
+            />}
             <TrendChart
                 title="지출된 원가"
                 total={formatUsd(buckets.reduce((t, b) => t + b.knownCostUsd, 0))}
