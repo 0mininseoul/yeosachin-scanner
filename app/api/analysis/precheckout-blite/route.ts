@@ -13,6 +13,7 @@ import {
 import { readAnonymousAnalysisV2Preflight } from '@/lib/services/analysis/anonymous-preflight';
 import { precheckoutBliteTerminalStore } from '@/lib/services/precheckout/blite-store';
 import {
+    BLITE_PROFILE_RESULT_HEADER,
     parseBliteBrowserStatusV1,
     toBliteStatusV1,
 } from '@/lib/services/precheckout/blite-status-contract';
@@ -113,7 +114,8 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     if (body.state === 'complete') return NextResponse.json(body, { status: 200, headers: noStoreHeaders });
 
     const snapshot = stored.readySnapshot;
-    const profileResult = !verifiedDevUserId && snapshot?.accessMode === 'production'
+    const profileResult = request.headers.get(BLITE_PROFILE_RESULT_HEADER) === '1'
+        && !verifiedDevUserId && snapshot?.accessMode === 'production'
         && snapshot.target.isPrivate === false
         ? {
             state: 'profile_result',

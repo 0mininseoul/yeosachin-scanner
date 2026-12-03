@@ -7,7 +7,11 @@ import {
     type PrecheckoutBliteV1,
 } from '@/lib/services/precheckout/blite-contract';
 import { BliteProfileResultScreen, BliteResultScreen } from '@/components/blite-result';
-import { bliteProfileResultSchema, type BliteProfileResult } from '@/lib/services/precheckout/blite-status-contract';
+import {
+    BLITE_PROFILE_RESULT_HEADER,
+    bliteProfileResultSchema,
+    type BliteProfileResult,
+} from '@/lib/services/precheckout/blite-status-contract';
 import { CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
 import { PrecheckoutDemo } from '@/components/precheckout-demo';
 import { PRECHECKOUT_DEMO_DURATION_MS } from '@/components/precheckout-stage-graphs';
@@ -85,6 +89,7 @@ async function fetchPrecheckoutBlite(
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
+                    [BLITE_PROFILE_RESULT_HEADER]: '1',
                     ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}),
                 },
                 body: JSON.stringify({ preflightId }),
@@ -231,7 +236,7 @@ export function PrecheckoutImmersive({
     }, [devPresentation, preflightId]);
 
     const afterGraphMs = useCallback((now: number) => boundedDemoDurationMs(
-        initialPassCompletedAtRef.current ?? (visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS),
+        visibleEntryAtMs + PRECHECKOUT_DEMO_DURATION_MS,
         now,
     ), [visibleEntryAtMs]);
 

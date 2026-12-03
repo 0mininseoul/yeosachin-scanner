@@ -371,6 +371,9 @@ describe('PrecheckoutImmersive', () => {
 
         expect(fetchMock).toHaveBeenCalledOnce();
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { after_graph_ms: 100_000 },
+        );
     });
 
     it('queues the graph-end refresh behind an in-flight parent read', async () => {

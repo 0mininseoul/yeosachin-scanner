@@ -31,6 +31,8 @@ export const bliteStatusV1Schema = z.discriminatedUnion('state', [
 
 export type BliteStatusV1 = z.infer<typeof bliteStatusV1Schema>;
 
+export const BLITE_PROFILE_RESULT_HEADER = 'x-precheckout-blite-profile-result';
+
 export const bliteProfileResultSchema = z.object({
     followersCount: z.number().int().nonnegative(),
     followingCount: z.number().int().nonnegative(),

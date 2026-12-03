@@ -26,6 +26,7 @@ vi.mock('@/lib/services/dev-ui/live-analysis', () => ({
 }));
 vi.mock('@/lib/services/dev-ui/routes', () => ({ shouldHandleDevUiRequest: mocks.shouldHandleDevUiRequest }));
 
+import { BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
 import { POST, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -238,17 +239,22 @@ describe('POST /api/analysis/precheckout-blite', () => {
                 target: { isPrivate: false, followersCount: 250, followingCount: 30, bio: 'not in response' },
             },
         });
-        mocks.readStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({
-            state: 'failed', submittedAt, deadlineAt,
-        }).mockResolvedValueOnce({
-            state: 'pending', submittedAt, deadlineAt,
-        });
+        const failure = { state: 'failed', submittedAt, deadlineAt };
+        mocks.readStatus.mockResolvedValueOnce(null)
+            .mockResolvedValueOnce(failure)
+            .mockResolvedValueOnce(failure)
+            .mockResolvedValueOnce({ state: 'pending', submittedAt, deadlineAt });
 
-        const outsideCohort = await POST(request());
+        const supportsProfileResult = { [BLITE_PROFILE_RESULT_HEADER]: '1' };
+        const outsideCohort = await POST(request(supportsProfileResult));
         expect(outsideCohort.status).toBe(200);
         expect(await outsideCohort.json()).toEqual({ state: 'unavailable' });
 
-        const failed = await POST(request());
+        const legacyClient = await POST(request());
+        expect(legacyClient.status).toBe(200);
+        expect((await legacyClient.json()).state).toBe('failed');
+
+        const failed = await POST(request(supportsProfileResult));
         expect(failed.status).toBe(200);
         expect(await failed.json()).toEqual({
             state: 'profile_result',
