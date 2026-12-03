@@ -3499,6 +3499,53 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
+    it.each([true, false])('runs only the final missing retained Basic profile once (success: %s)', async repairSucceeds => {
+        const retained = ['first', 'second', 'third', 'fourth'];
+        const usernames = [...Array.from({ length: 60 }, (_, index) => 'candidate' + index), ...retained];
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const profileStore = inMemoryProfileStore({
+            requestId, jobKey: 'track:profiles:batch:2', requestedUsernames: retained,
+            frozenUnresolvedUsernames: ['first', 'second'],
+            primaryResults: [incompleteFailure('first', 'apify'), incompleteFailure('second', 'apify'),
+                success('third', 'apify'), success('fourth', 'apify')],
+            fallbackResults: [success('first', 'apify'), incompleteFailure('second', 'apify')],
+            primaryCapturedAt: capturedAt, fallbackCapturedAt: capturedAt, ...unrepaired(),
+        });
+        const providers = providerStore();
+        const fetcher = vi.fn();
+        const repair = vi.fn(async () => [repairSucceeds ? success('second', 'apify') : incompleteFailure('second', 'apify')]);
+        const execute = createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(requestContext({
+                paidVertexIncidentRecovery: true,
+                paidBasicProfileShortfall: true,
+                paidBasicProfileFinalRepair: true,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            profileCheckpointStore: profileStore.store,
+            providerRunStore: providers.value,
+            providerRunAdoptionStore: adoptedRelationshipStore().value,
+            evidenceStore: relationshipEvidence(usernames),
+            getProfilesBatchV2: fetcher,
+            runProfileRepair: repair,
+            env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+        });
+        const context = stageContext('profile_fetch', state({ relationships: relationshipManifest(topology) }), 2);
+        for (let delivery = 0; delivery < 2; delivery++) {
+            if (repairSucceeds) {
+                await expect(execute(context)).resolves.toMatchObject({ checkpoint: { manifest: { batch: 2, itemCount: 4 } } });
+            } else {
+                await expect(execute(context)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+            }
+        }
+        expect(fetcher).not.toHaveBeenCalled();
+        expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usernames: ['second'], credentialSlot: 'secondary' }));
+        expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0027, operationKey: expect.stringMatching(/^profile-repair:/),
+        }));
+        expect(profileStore.store.checkpointRepair).toHaveBeenCalledOnce();
+        expect(profileStore.store.checkpointFallback).not.toHaveBeenCalled();
+    });
+
     it('fails an incomplete ordinary Apify batch closed without fallback or repair spend', async () => {
         const usernames = ['alice', 'bob'];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);

@@ -1349,7 +1349,8 @@ async function durableFreshApifyProfiles(input: {
     if (resume && !isDirectApifyProfileResume(resume) && !(
         hasScopedFallback && resume.fallbackCapturedAt !== null
         && resume.primaryResults.every(result => result.outcome.source === 'apify')
-        && resume.repairCapturedAt === null && resume.repairResults.length === 0
+        && (request.paidBasicProfileFinalRepair
+            || (resume.repairCapturedAt === null && resume.repairResults.length === 0))
     )) {
         throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_UNPROVEN');
     }
@@ -1632,8 +1633,8 @@ async function durableProfiles(input: {
 
 /**
  * One at-most-once repair pass over a legacy beta/test profile batch that the primary+fallback
- * merge left short of the 90% gate. Paid production direct-fresh batches return before this
- * function can bind the replacement Actor. The repair path runs only over the still-failed
+ * merge left short of the 90% gate. A single enrolled paid batch can also use this path.
+ * The repair runs only over the still-failed
  * frozen-unresolved subset, checkpoints those outcomes as the third `repair` attempt, and returns
  * the merged resume for the gate to re-evaluate.
  */
@@ -1645,6 +1646,7 @@ async function repairProfileBatch(input: {
     resume: AnalysisV2ProfileFetchResume;
 }): Promise<AnalysisV2ProfileFetchResume> {
     const { dependencies, claim, request, usernames, resume } = input;
+    const scopedFinalRepair = request.paidBasicProfileFinalRepair === true;
     if (!isBetaFreePoolRequest(request)
         && collectionProviderForRequest(request, dependencies) === 'selfhosted_auth') {
         return resume;
@@ -1654,7 +1656,7 @@ async function repairProfileBatch(input: {
     // completeness gate fails closed until an operator retry/recovery policy
     // is introduced. Beta and authorized test requests retain their legacy
     // repair behavior below.
-    if (!isBetaFreePoolRequest(request)
+    if (!scopedFinalRepair && !isBetaFreePoolRequest(request)
         && !isAuthorizedTestOperationRequest(request)
         && collectionProviderForRequest(request, dependencies) === 'apify') {
         return resume;
@@ -1670,6 +1672,13 @@ async function repairProfileBatch(input: {
     // The still-failed frozen-unresolved subset. `unavailable` is never admitted, so a shortfall
     // made entirely of settled-unavailable accounts yields an empty set and no run.
     const repairUsernames = deriveRepairUsernames(resume);
+    if (scopedFinalRepair && (
+        !request.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'
+        || usernames.length !== 4 || repairUsernames.length !== 1
+        || resume.fallbackCapturedAt === null || resume.fallbackResults.length !== 2
+        || !resume.fallbackResults.some(({ outcome }) => outcome.requestedUsername === repairUsernames[0]
+            && outcome.status === 'failed' && outcome.failureCategory === 'incomplete')
+    )) throw new Error('PAID_BASIC_PROFILE_FINAL_REPAIR_EVIDENCE_DRIFT');
     if (repairUsernames.length === 0) return resume;
     if (isRevenueCostLedgerRequest(request)) {
         // The applied provider-cost SQL intentionally has no authorized fresh
@@ -1679,6 +1688,7 @@ async function repairProfileBatch(input: {
 
     const identity = profileIdentity(claim);
     const canonicalInput = profileRepairIdentity(repairUsernames);
+    const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
     const mutableProviderRun: ProviderRunCheckpoint = {};
     const binding = await bindApifyRun({
         dependencies,
@@ -1687,10 +1697,11 @@ async function repairProfileBatch(input: {
         // Legacy seven-key policies intentionally alias this through the resolver; beta's frozen
         // eight-key map gets its own slot and reservation family.
         operation: 'profile-repair',
-        operationKey: createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput),
+        operationKey,
         inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
         actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
         maxChargeUsd: profileRepairMaximumCharge(repairUsernames.length),
+        requireCurrentProviderRun: scopedFinalRepair,
     });
     Object.assign(mutableProviderRun, binding.checkpoint);
     const credentialSlot = binding.checkpoint.credentialSlot;
@@ -1710,6 +1721,9 @@ async function repairProfileBatch(input: {
     } catch (error) {
         if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
         throw error;
+    }
+    if (scopedFinalRepair) {
+        await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
     }
     return dependencies.profileCheckpointStore.checkpointRepair({
         ...identity,

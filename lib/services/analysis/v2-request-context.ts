@@ -32,6 +32,7 @@ const contextSchema = z.object({
     paidVertexIncidentRecovery: z.literal(true).optional(),
     paidBasicProfileShortfall: z.literal(true).optional(),
     paidBasicFollowerPair: z.literal(true).optional(),
+    paidBasicProfileFinalRepair: z.literal(true).optional(),
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
@@ -57,6 +58,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidVertexIncidentRecovery?: true;
     paidBasicProfileShortfall?: true;
     paidBasicFollowerPair?: true;
+    paidBasicProfileFinalRepair?: true;
     planId: PlanId;
     followersDeclaredCount: number;
     followingDeclaredCount: number;
@@ -157,6 +159,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasicProfileFinalRepair
+                    && (!parsed.data.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'))
                 || (parsed.data.paidCouponProfileReplay === true
                     && (parsed.data.planId !== 'plus'
                         || parsed.data.accessMode !== 'production'
