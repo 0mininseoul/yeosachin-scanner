@@ -1576,7 +1576,7 @@ case "$command_line" in
         fi
       fi
     elif [[ "$job" == "analysis-v2-preflight-retention" ]]; then
-      schedule='*/5 * * * *'
+      schedule='* * * * *'
       uri='https://analysis-worker-test.asia-northeast3.run.app/api/analysis/preflight/retention'
       deadline='60s'
       scheduler_state=''
