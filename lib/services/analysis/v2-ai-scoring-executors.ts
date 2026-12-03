@@ -12,7 +12,11 @@ import {
     sealDevStandardArchive,
 } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createHash } from 'node:crypto';
-import type { PaidCouponProfileMediaRecovery, PaidVertexIncidentProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
+import type {
+    PaidCouponProfileMediaRecovery,
+    PaidVertexIncidentProfileMediaRecovery,
+    RetainedBasicProfileRecovery,
+} from './v2-paid-coupon-media-recovery';
 import {
     MAX_RECENT_POSTS,
     selectAnalysisMedia,
@@ -121,6 +125,7 @@ import {
     AnalysisV2GenderResolutionCutoffPersistenceError,
     type AnalysisV2AiStageRuntime,
     type AnalysisV2GenderResolutionHandle,
+    type AnalysisV2AiJobFence,
     type AnalysisV2GenderResolutionState,
     type ResolverCutoffReason,
 } from './v2-ai-stage-runtime';
@@ -787,6 +792,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     sourceMediaArchive: AnalysisV2SourceMediaArchiveStore;
     paidCouponMediaRecovery?: PaidCouponProfileMediaRecovery;
     paidVertexIncidentMediaRecovery?: PaidVertexIncidentProfileMediaRecovery;
+    retainedBasicProfileRecovery?: RetainedBasicProfileRecovery;
     profileMediaInputs?: ProfileMediaInputStore;
     devStandardEvalCapture?: (build: DevStandardEvalBuilder) => Promise<void>;
     ai: AnalysisV2AiStageRuntime;
@@ -2284,17 +2290,27 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     : []));
             }
             const jobFence = aiJobFence(context);
+            const retainedBasic = context.state.planId === 'basic' && context.job.batch === 0
+                && context.claim.generation >= 2 ? await dependencies.retainedBasicProfileRecovery?.load({
+                    ...jobFence, jobInputHash: context.claim.inputHash,
+                }) : null;
             const incidentRecovery = context.paidVertexIncidentRecovery
                 ? await dependencies.paidVertexIncidentMediaRecovery?.load(jobFence) : null;
             if (context.paidVertexIncidentRecovery && !incidentRecovery) {
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
-            if (incidentRecovery?.acceptedAccountsByCandidate.size) {
+            const archivedAccounts = retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
+            if (archivedAccounts?.size) {
                 const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile)
                     .map(item => analysisV2CandidateId(item.username)));
-                if ([...incidentRecovery.acceptedAccountsByCandidate.keys()].some(id => !candidateIds.has(id))) {
+                if ([...archivedAccounts.keys()].some(id => !candidateIds.has(id))) {
                     throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
                 }
+            }
+            function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
+                return retainedBasic?.acceptedAccountsByCandidate.has(candidateId)
+                    ? { ...fence, retainedBasicProfileHistory: retainedBasic.history }
+                    : fence;
             }
             const aiFence = incidentRecovery
                 ? { ...jobFence, incidentTriageOperations: incidentRecovery.acceptedOperations }
@@ -2404,7 +2420,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 candidateOrdinal: number,
                 stage: 'triage' | 'feature_remainder',
             ) {
-                const savedBytes = await recoveryMedia?.(candidateId, stage, selected);
+                const archivedMedia = retainedBasic?.acceptedAccountsByCandidate.has(candidateId) ? retainedBasic.reader : null;
+                const savedBytes = archivedMedia
+                    ? await archivedMedia(candidateId, stage, selected)
+                    : await recoveryMedia?.(candidateId, stage, selected);
+                if (archivedMedia && savedBytes?.size !== selected.length) {
+                    throw new Error('PAID_BASIC_1145_PROFILE_MEDIA_SELECTION_DRIFT');
+                }
                 return normalizeAnalysisV2MediaSelections(
                     selected, async item => savedBytes?.get(item.selectionId) ?? dependencies.normalizeMedia(item),
                     aiFence.aiStagePolicyVersion, failures => {
@@ -2584,13 +2606,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         profileEvidence, triageSha256,
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
-                    const acceptedAccount = incidentRecovery?.acceptedAccountsByCandidate.get(candidateId);
+                    const acceptedAccount = archivedAccounts?.get(candidateId);
                     if (acceptedAccount
                         && prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion).accountId !== acceptedAccount) {
                         throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
                     }
                     if (!plannedGender) {
-                        return analyzePreparedProfile(evidence, triageNormalized, () => dependencies.ai.gender(input, aiFence));
+                        return analyzePreparedProfile(evidence, triageNormalized, () => (
+                            dependencies.ai.gender(input, fenceForCandidate(aiFence, candidateId))
+                        ));
                     }
                     const byteSize = [...triageNormalized.bytes.values()].reduce((sum, bytes) => sum + bytes.length, 0);
                     const retain = retainedBytes + byteSize <= ANALYSIS_V2_MEDIA_BUNDLE_MAX_BYTES;
@@ -2793,6 +2817,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const featureKey = inputStore
                         ? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey : null;
                     const featureRemainderSha256 = await pinProfileFeatureMedia(featureMedia, featureKey, true);
+                    const candidateResolverFence = fenceForCandidate(resolverFence, candidateId);
+                    const candidateFeatureFence = fenceForCandidate(scheduledProfileFence, candidateId);
                     let resolverHandle: AnalysisV2GenderResolutionHandle | null = null;
                     let featureReservedThisDelivery = false;
                     const startResolver = (cachedFeature = false) => {
@@ -2802,19 +2828,19 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             return;
                         }
                         resolverHandle = dependencies.ai.startGenderResolution({ media: resolverMedia },
-                            cachedFeature ? { ...resolverFence, cachedFeatureForResolver: true } : resolverFence);
+                            cachedFeature ? { ...candidateResolverFence, cachedFeatureForResolver: true } : candidateResolverFence);
                         startedResolverHandles.push(resolverHandle);
                     };
                     if (!admittedResolver) startResolver();
                     let features: Awaited<ReturnType<AnalysisV2AiStageRuntime['features']>>;
                     try {
                         features = admittedResolver
-                            ? await dependencies.ai.features(featureInput, scheduledProfileFence, () => {
+                            ? await dependencies.ai.features(featureInput, candidateFeatureFence, () => {
                                 freshFeatureAttempt = true;
                                 featureReservedThisDelivery = true;
                                 startResolver();
                             })
-                            : await dependencies.ai.features(featureInput, scheduledProfileFence);
+                            : await dependencies.ai.features(featureInput, candidateFeatureFence);
                         // A reused feature has no fresh dispatch boundary. Its resolver still
                         // reads the exact checkpoint before deciding whether to call the provider.
                         if (admittedResolver && shouldStartResolver && !resolverHandle) {
