@@ -550,7 +550,10 @@ export function PrecheckoutImmersive({
             if (!recordedViewRef.current) {
                 const id = globalThis.crypto?.randomUUID?.();
                 if (!id) return;
-                recordedViewRef.current = { id, startedAtMs: Date.now() };
+                recordedViewRef.current = {
+                    id,
+                    startedAtMs: Math.round(performance.timeOrigin + performance.now()),
+                };
             }
             screenRecordedRef.current = true;
             imageRecordedRef.current = imageVisible;
