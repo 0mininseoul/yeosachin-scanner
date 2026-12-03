@@ -650,8 +650,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 && !request.paidCouponScoreRecovery
                 && !request.paidVertexIncidentRecovery;
             const canSupplementFollowers = side === 'followers' && ordinaryProduction;
-            const followingCoregentEnabled = side === 'following' && ordinaryProduction
-                && request.orderScopedCredentialSlot == null
+            const followingCoregentEnabled = side === 'following'
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED === 'true';
             const followerSupplementEnabled = canSupplementFollowers
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
@@ -717,6 +716,15 @@ export function createAnalysisV2RelationshipsExecutor(
                 );
                 return { provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined };
             };
+            const executeCoregentFollowing = () => executeApify(
+                canonicalProviderInput(['relationship-coregent-following-v1', apifyCanonicalInput]),
+                APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                checkedMaximumCharge(
+                    coregentFollowingMaximumCharge(declaredCount),
+                    APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
+                    'Coregent following fallback'
+                )
+            );
             const readFollowerSupplement = async (
                 replacementInput: string,
                 original: StoredAnalysisV2ProviderRun,
@@ -830,7 +838,16 @@ export function createAnalysisV2RelationshipsExecutor(
                             )
                         );
                     } catch (replacementError) {
-                        if (!followingCoregentEnabled
+                        if (followingCoregentEnabled && request.paidVertexIncidentRecovery
+                            && request.orderScopedCredentialSlot === 'secondary'
+                            && replacementActor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+                            && error instanceof AuthorizedAdoptedRelationshipIncompleteError
+                            && error.cause instanceof RelationshipCoverageIncompleteError
+                            && replacementError instanceof AuthorizedAdoptedRelationshipIncompleteError
+                            && replacementError.cause instanceof RelationshipCoverageIncompleteError) {
+                            return executeCoregentFollowing();
+                        }
+                        if (!ordinaryProduction || !followingCoregentEnabled || request.orderScopedCredentialSlot != null
                             || replacementActor !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                             || !(error instanceof RelationshipCoverageIncompleteError)
                             || !(replacementError instanceof RelationshipCoverageIncompleteError)
@@ -850,15 +867,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        return executeApify(
-                            canonicalProviderInput(['relationship-coregent-following-v1', apifyCanonicalInput]),
-                            APIFY_COREGENT_FOLLOWING_ACTOR_ID,
-                            checkedMaximumCharge(
-                                coregentFollowingMaximumCharge(declaredCount),
-                                APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
-                                'Coregent following fallback'
-                            )
-                        );
+                        return executeCoregentFollowing();
                     }
                 }
             };
