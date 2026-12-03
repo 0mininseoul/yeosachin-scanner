@@ -25,11 +25,23 @@ BEGIN
                    OR EXISTS (
                        SELECT 1
                        FROM public.earlybird_webhook_events AS event
-                       WHERE event.order_id = o.id
-                         AND event.payment_id = o.payment_id
-                         AND event.disposition = 'partial_refund_recorded'
+                       WHERE event.payment_id = o.payment_id
                          AND event.refund_amount_krw > 0
+                         AND event.refund_amount_krw <= o.actual_amount_krw
                          AND event.refunded_at <= p_now
+                         AND (
+                             (event.order_id = o.id AND event.disposition = 'partial_refund_recorded')
+                             OR (
+                                 -- A signed partial refund can arrive before its payment is linked.
+                                 event.order_id IS NULL
+                                 AND event.disposition = 'refund_unmatched'
+                                 AND event.event_type = 'payment.refunded'
+                                 AND event.partial_refund IS TRUE
+                                 AND event.product_id = o.expected_groble_product_id
+                                 AND event.product_id = o.actual_groble_product_id
+                                 AND event.amount_krw = o.actual_amount_krw
+                             )
+                         )
                    )
                ) AS refunded_or_cancelled
         FROM public.earlybird_orders AS o
