@@ -3709,7 +3709,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 const persistence = Promise.all(persistenceTasks).then(() => undefined);
                 const analyzed = await awaitArchivedAi(
                     dependencies.ai.partnerSafety({
-                        feature: outcome.feature,
+                        // Screening uses the terminal classification. Keep the stored feature
+                        // checkpoint intact when a later gender resolution verified this candidate.
+                        feature: outcome.status === 'verified_female'
+                            && outcome.classificationSource === 'gender_resolution'
+                            && outcome.genderResolutionStatus === 'ready_applied'
+                            ? { ...outcome.feature, finalGenderDecision: 'verified_female' }
+                            : outcome.feature,
                         contactSheet,
                         partnerCaptions,
                     }, aiJobFence(context)),

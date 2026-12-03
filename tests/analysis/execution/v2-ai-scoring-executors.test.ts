@@ -3680,6 +3680,17 @@ describe('V2 AI and scoring executors', () => {
     it('passes only the 17 bounded captions aligned with successful contact-sheet cells', async () => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.carousel');
+        const rawFeature = candidate.feature!;
+        candidate.feature = {
+            ...rawFeature,
+            features: { ...rawFeature.features, genderConfidence: 'medium' },
+            finalGenderDecision: 'unresolved',
+        };
+        candidate.baselineClassification = 'unresolved';
+        candidate.classificationSource = 'gender_resolution';
+        candidate.genderResolutionStatus = 'ready_applied';
+        candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
+        candidate.genderResolutionResultHash = digest('carousel-resolver-result');
         memoryState.outcomes = [candidate];
         memoryState.screening = {
             revision: 1,
@@ -3773,6 +3784,8 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.ai.partnerSafety).toHaveBeenCalledOnce();
         expect(deps.targetProfiles.loadTargetProfile).toHaveBeenCalledOnce();
         const partnerInput = vi.mocked(deps.ai.partnerSafety).mock.calls[0]![0];
+        expect(partnerInput.feature.finalGenderDecision).toBe('verified_female');
+        expect(candidate.feature?.finalGenderDecision).toBe('unresolved');
         expect(partnerInput.contactSheet?.sourceSelectionIds).toHaveLength(17);
         expect(partnerInput.partnerCaptions).toHaveLength(17);
         expect(partnerInput.partnerCaptions?.map(row => row.selectionId)).toEqual(
