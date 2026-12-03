@@ -536,84 +536,104 @@ function parseApifyChildPosts(
     return { mediaItems, declaredMediaCount: mediaItems.length };
 }
 
-/** latestPosts를 InstagramPost[] 형식으로 변환 */
-function parseLatestPosts(rawPosts: unknown): InstagramPost[] {
+function parseApifyLatestPost(item: unknown, index: number): InstagramPost {
+    const parsed = latestPostSchema.safeParse(item);
+    if (!parsed.success) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
+        );
+    }
+    const post = parsed.data;
+    const type = normalizeApifyPostType(
+        post.type,
+        post.productType,
+        `Apify latestPosts ${index}번`
+    );
+    const taggedUsers = (post.taggedUsers ?? []).map((user) => user.username);
+    const thumbnailUrl = displayThumbnail(
+        post.displayUrl,
+        `Apify latestPosts ${index}번`,
+        post.videoUrl
+    );
+    if (
+        type !== 'carousel'
+        && ((post.childPosts?.length ?? 0) > 0 || (post.images?.length ?? 0) > 0)
+    ) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 carousel 필드가 서로 모순됩니다.`
+        );
+    }
+    if ((type === 'image' || type === 'carousel') && post.videoUrl) {
+        throw new Error(
+            `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 videoUrl이 서로 모순됩니다.`
+        );
+    }
+
+    const carousel = type === 'carousel'
+        ? parseApifyChildPosts(post, index)
+        : undefined;
+    const mentionedUsers = mergeInstagramMentions(
+        post.mentions ?? [],
+        carousel?.mediaItems.map(media => media.caption) ?? []
+    );
+    const likesCountHidden = post.likesCount === -1;
+    const commentsCountHidden = post.commentsCount === -1;
+
+    return {
+        id: String(post.id),
+        shortCode: post.shortCode,
+        caption: post.caption ?? undefined,
+        hashtags: post.hashtags ?? [],
+        imageUrl: thumbnailUrl,
+        ...(type === 'video' || type === 'reel' ? { thumbnailUrl } : {}),
+        videoUrl: post.videoUrl || undefined,
+        type,
+        ...(carousel
+            ? {
+                mediaItems: carousel.mediaItems,
+                declaredMediaCount: carousel.declaredMediaCount,
+                childrenComplete: true,
+            }
+            : {}),
+        likesCount: likesCountHidden ? 0 : post.likesCount ?? 0,
+        commentsCount: commentsCountHidden ? 0 : post.commentsCount ?? 0,
+        ...(likesCountHidden ? { likesCountHidden: true as const } : {}),
+        ...(commentsCountHidden ? { commentsCountHidden: true as const } : {}),
+        timestamp: normalizeInstagramTimestamp(post.timestamp),
+        taggedUsers,
+        mentionedUsers,
+    };
+}
+
+function parseLatestPosts(rawPosts: unknown, retainValidSamples = false): InstagramPost[] {
     if (rawPosts === undefined) return [];
     if (!Array.isArray(rawPosts)) {
         throw new Error('SCRAPING_SCHEMA_ERROR: Apify latestPosts가 배열이 아닙니다.');
     }
+    const samples = rawPosts.slice(0, 10);
+    if (!retainValidSamples) return samples.map(parseApifyLatestPost);
 
-    return rawPosts.slice(0, 10).map((item, index) => {
-        const parsed = latestPostSchema.safeParse(item);
-        if (!parsed.success) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
-            );
+    const posts: InstagramPost[] = [];
+    let firstInvalidSample: Error | undefined;
+    for (const [index, item] of samples.entries()) {
+        try {
+            posts.push(parseApifyLatestPost(item, index));
+        } catch (error) {
+            if (!(error instanceof Error) || !error.message.startsWith('SCRAPING_SCHEMA_ERROR: Apify latestPosts ')) {
+                throw error;
+            }
+            firstInvalidSample ??= error;
         }
-        const post = parsed.data;
-        const type = normalizeApifyPostType(
-            post.type,
-            post.productType,
-            `Apify latestPosts ${index}번`
-        );
-        const taggedUsers = (post.taggedUsers ?? []).map((user) => user.username);
-        const thumbnailUrl = displayThumbnail(
-            post.displayUrl,
-            `Apify latestPosts ${index}번`,
-            post.videoUrl
-        );
-        if (
-            type !== 'carousel'
-            && ((post.childPosts?.length ?? 0) > 0 || (post.images?.length ?? 0) > 0)
-        ) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 carousel 필드가 서로 모순됩니다.`
-            );
-        }
-        if ((type === 'image' || type === 'carousel') && post.videoUrl) {
-            throw new Error(
-                `SCRAPING_SCHEMA_ERROR: Apify latestPosts ${index}번의 type과 videoUrl이 서로 모순됩니다.`
-            );
-        }
-
-        const carousel = type === 'carousel'
-            ? parseApifyChildPosts(post, index)
-            : undefined;
-        const mentionedUsers = mergeInstagramMentions(
-            post.mentions ?? [],
-            carousel?.mediaItems.map(media => media.caption) ?? []
-        );
-        const likesCountHidden = post.likesCount === -1;
-        const commentsCountHidden = post.commentsCount === -1;
-
-        return {
-            id: String(post.id),
-            shortCode: post.shortCode,
-            caption: post.caption ?? undefined,
-            hashtags: post.hashtags ?? [],
-            imageUrl: thumbnailUrl,
-            ...(type === 'video' || type === 'reel' ? { thumbnailUrl } : {}),
-            videoUrl: post.videoUrl || undefined,
-            type,
-            ...(carousel
-                ? {
-                    mediaItems: carousel.mediaItems,
-                    declaredMediaCount: carousel.declaredMediaCount,
-                    childrenComplete: true,
-                }
-                : {}),
-            likesCount: likesCountHidden ? 0 : post.likesCount ?? 0,
-            commentsCount: commentsCountHidden ? 0 : post.commentsCount ?? 0,
-            ...(likesCountHidden ? { likesCountHidden: true as const } : {}),
-            ...(commentsCountHidden ? { commentsCountHidden: true as const } : {}),
-            timestamp: normalizeInstagramTimestamp(post.timestamp),
-            taggedUsers,
-            mentionedUsers,
-        };
-    });
+    }
+    if (posts.length === 0 && firstInvalidSample) throw firstInvalidSample;
+    return posts;
 }
 
-function mapProfile(profile: Record<string, unknown>, posts: 'full' | 'preview' | 'summary'): InstagramProfile {
+function mapProfile(
+    profile: Record<string, unknown>,
+    posts: 'full' | 'preview' | 'summary',
+    retainValidSamples = false,
+): InstagramProfile {
     const includePosts = posts !== 'summary';
     const parsed = profileSchema.safeParse(profile);
     if (!parsed.success) {
@@ -622,7 +642,7 @@ function mapProfile(profile: Record<string, unknown>, posts: 'full' | 'preview' 
         );
     }
     const value = parsed.data;
-    const latestPosts = includePosts ? parseLatestPosts(value.latestPosts) : undefined;
+    const latestPosts = includePosts ? parseLatestPosts(value.latestPosts, retainValidSamples) : undefined;
     if (posts === 'full' && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
         throw new Error(
             'SCRAPING_INCOMPLETE_ERROR: Apify public profile has posts but no usable latestPosts.'
@@ -681,7 +701,7 @@ function mapOrdinaryPreflightProfile(
         }
     }
     try {
-        return mapProfile(item, mode);
+        return mapProfile(item, mode, mode === 'preview');
     } catch (error) {
         if (
             mode !== 'preview'
@@ -1298,6 +1318,14 @@ export function makeApifyProvider(
             : APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD;
         const apify = client(context?.credentialSlot);
         const durableRun = hasDurableProfileRunCheckpoint(context);
+        const readDataset = (datasetId: string) => waitForSettledApifyProfileDataset(
+            apify,
+            datasetId,
+            1,
+            settings,
+            context?.invocationDeadlineAtMs,
+        );
+        let previewDataset: ReturnType<typeof readDataset> | undefined;
         let run;
         try {
             run = await runWithApifyActorSlot(
@@ -1319,6 +1347,14 @@ export function makeApifyProvider(
                             maxItems: 2,
                             maxTotalChargeUsd: maximumChargeUsd,
                             executionMaxTotalChargeUsd: runMaximumChargeUsd,
+                            ...(context?.preflightPreview && project === mapOrdinaryPreflightProfile
+                                ? {
+                                    onSuccessfulDataset: (datasetId: string) => {
+                                        previewDataset = readDataset(datasetId);
+                                        void previewDataset.catch(() => undefined);
+                                    },
+                                }
+                                : {}),
                             ...(effectiveInvocationWaitLimitSecs === undefined
                                 ? {}
                                 : { invocationWaitLimitSecs: effectiveInvocationWaitLimitSecs }),
@@ -1364,13 +1400,7 @@ export function makeApifyProvider(
 
         let page;
         try {
-            page = await waitForSettledApifyProfileDataset(
-                apify,
-                run.defaultDatasetId,
-                1,
-                settings,
-                context?.invocationDeadlineAtMs
-            );
+            page = await (previewDataset ?? readDataset(run.defaultDatasetId));
         } catch (error) {
             if (
                 durableRun

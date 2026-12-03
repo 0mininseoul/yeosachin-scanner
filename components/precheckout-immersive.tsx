@@ -35,6 +35,7 @@ type PrecheckoutEventName = typeof PRECHECKOUT_EVENTS[keyof typeof PRECHECKOUT_E
 type DemoExit = 'result' | 'fallback';
 type ImmersiveView = 'demo' | 'delayed' | 'genderConfirm' | 'result' | 'fallback' | 'rejected';
 type FallbackAction = 'plans' | 'retry';
+type GenderConfirmation = 'confirmed' | 'rejected';
 type FallbackReason =
     | 'blite_unavailable'
     | 'blite_terminal'
@@ -58,6 +59,11 @@ const browserBliteRequests = new Map<string, Promise<BrowserBliteStatus>>();
 
 export function __resetBrowserBliteRequestsForTest(): void {
     browserBliteRequests.clear();
+}
+
+function needsGenderConfirmation(dto: PrecheckoutBliteV1): boolean {
+    return dto.genderRead.likelyFemale
+        && dto.genderRead.confidence >= PRECHECKOUT_BLITE_LIKELY_FEMALE_CONFIDENCE_THRESHOLD;
 }
 
 function boundedDemoDurationMs(startedAtMs: number, finishedAtMs: number): number {
@@ -207,6 +213,8 @@ export function PrecheckoutImmersive({
     const [dto, setDto] = useState<PrecheckoutBliteV1 | null>(null);
     const dtoRef = useRef<PrecheckoutBliteV1 | null>(null);
     const profileResultRef = useRef<BliteProfileResult | null>(null);
+    const genderConfirmationRef = useRef<GenderConfirmation | null>(null);
+    const [genderAnswered, setGenderAnswered] = useState(false);
     const exitRef = useRef<DemoExit | null>(null);
     const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const settledExitRef = useRef(false);
@@ -251,9 +259,12 @@ export function PrecheckoutImmersive({
         });
         const resultDto = finalExit === 'result' ? dtoRef.current : null;
         if (resultDto) {
-            const needsGenderConfirm = resultDto.genderRead.likelyFemale
-                && resultDto.genderRead.confidence >= PRECHECKOUT_BLITE_LIKELY_FEMALE_CONFIDENCE_THRESHOLD;
-            setView(needsGenderConfirm ? 'genderConfirm' : 'result');
+            if (needsGenderConfirmation(resultDto)) {
+                const answer = genderConfirmationRef.current;
+                setView(answer === null ? 'genderConfirm' : answer === 'confirmed' ? 'result' : 'rejected');
+            } else {
+                setView('result');
+            }
             return;
         }
         setView(finalExit === 'result' && profileResultRef.current ? 'result' : 'fallback');
@@ -543,15 +554,35 @@ export function PrecheckoutImmersive({
         onGoToPlans();
     }, [emitPrecheckoutEvent, onGoToPlans, onRetry]);
 
+    const answerGenderConfirmation = (outcome: GenderConfirmation) => {
+        if (genderConfirmationRef.current !== null) return;
+        genderConfirmationRef.current = outcome;
+        setGenderAnswered(true);
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
+            gender_confirmation_outcome: outcome,
+        });
+        if (settledExitRef.current) setView(outcome === 'confirmed' ? 'result' : 'rejected');
+    };
+    const genderConfirmation = dto && !genderAnswered && needsGenderConfirmation(dto) ? (
+        <GenderConfirmScreen
+            dto={dto}
+            onYes={() => answerGenderConfirmation('confirmed')}
+            onNo={() => answerGenderConfirmation('rejected')}
+        />
+    ) : null;
+
     if (view === 'demo') {
         return (
-            <PrecheckoutDemo
-                mode="waiting"
-                startedAtMs={visibleEntryAtMs}
-                onInitialPassComplete={handleInitialPassComplete}
-                onComplete={handleDemoComplete}
-                onError={handleDemoError}
-            />
+            <>
+                <PrecheckoutDemo
+                    mode="waiting"
+                    startedAtMs={visibleEntryAtMs}
+                    onInitialPassComplete={handleInitialPassComplete}
+                    onComplete={handleDemoComplete}
+                    onError={handleDemoError}
+                />
+                {genderConfirmation}
+            </>
         );
     }
 
@@ -568,25 +599,7 @@ export function PrecheckoutImmersive({
         );
     }
 
-    if (view === 'genderConfirm' && dto) {
-        return (
-            <GenderConfirmScreen
-                dto={dto}
-                onYes={() => {
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
-                        gender_confirmation_outcome: 'confirmed',
-                    });
-                    setView('result');
-                }}
-                onNo={() => {
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
-                        gender_confirmation_outcome: 'rejected',
-                    });
-                    setView('rejected');
-                }}
-            />
-        );
-    }
+    if (view === 'genderConfirm') return genderConfirmation;
 
     const goToPlansFromResult = () => {
         emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED);

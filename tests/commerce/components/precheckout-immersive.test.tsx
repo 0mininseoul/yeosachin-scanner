@@ -1036,6 +1036,27 @@ describe('PrecheckoutImmersive', () => {
         expect(onGoToPlans).toHaveBeenCalledOnce();
     });
 
+    it('accepts the direction confirmation during the graphs and reveals the full result at the end', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            ...completeStatus(),
+            dto: validDto({
+                genderRead: { likelyFemale: true, confidence: 0.9, reasons: ['근거 하나', '근거 둘', '근거 셋'] },
+            }),
+        })));
+        const onGoToPlans = vi.fn();
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID, claimToken: null, onGoToPlans,
+            }));
+        });
+        await settleUi();
+        clickButton(container, '예');
+        expect(container.querySelector('[data-precheckout-result]')).toBeNull();
+        await advance(20_000);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+        expect(onGoToPlans).not.toHaveBeenCalled();
+    });
+
     it('suppresses the result and reports no fallback when a high-confidence gender read is rejected', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
             ...completeStatus(),

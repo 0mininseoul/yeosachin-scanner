@@ -2814,6 +2814,54 @@ describe('apifyProvider', () => {
         }
     });
 
+    it('retains validated recent posts when one ordinary preview post is malformed', async () => {
+        const valid = {
+            id: '123456789', shortCode: 'valid', type: 'Image',
+            displayUrl: 'https://example.test/cover.jpg', timestamp: '2026-12-01T12:00:00Z',
+        };
+        const { client, call } = mockClient([{
+            ...profileItem('target'), postsCount: 2,
+            latestPosts: [{ ...valid, shortCode: 'bad', type: 'Sidecar' }, valid],
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true,
+        } as const;
+
+        await expect(provider.getOrdinaryPreflightProfile('target', context)).resolves.toMatchObject({
+            postsCount: 2, latestPosts: [{ shortCode: 'valid' }],
+        });
+        await expect(provider.getProfile!('target', { ...context, preflightPreview: false }))
+            .rejects.toThrow('childPosts');
+        expect(call).not.toHaveBeenCalled();
+    });
+
+    it('starts the ordinary preview dataset read while the terminal receipt is being committed', async () => {
+        const { client, listItems } = mockClient([profileItem('target')]);
+        let commit!: () => void;
+        const receipt = new Promise<void>(resolve => { commit = resolve; });
+        const terminal = vi.fn(() => receipt);
+        const provider = makeApifyProvider({ client, env: {} });
+        const read = provider.getOrdinaryPreflightProfile('target', {
+            resumeRunId: 'StoredRun12345678', logicalProvider: 'apify', actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary', maxChargeUsd: 0.003, recordUsage: vi.fn(),
+            preflightPreview: true, onCostRunFinished: terminal,
+        });
+        let delivered = false;
+        void read.then(() => { delivered = true; });
+        try {
+            await vi.waitFor(() => expect(terminal).toHaveBeenCalledOnce());
+            expect(listItems).toHaveBeenCalledOnce();
+            expect(delivered).toBe(false);
+        } finally {
+            commit();
+            await read;
+        }
+        expect(listItems).toHaveBeenCalledOnce();
+    });
+
     it('uses a verified summary when an ordinary preview carousel has no children', async () => {
         const row = {
             ...profileItem('target'),
