@@ -1576,7 +1576,10 @@ case "$command_line" in
         fi
       fi
     elif [[ "$job" == "analysis-v2-preflight-retention" ]]; then
-      schedule='* * * * *'
+      schedule='0-59/5,1-59/5,3-59/5,4-59/5 * * * *'
+      if [[ "${FAKE_GCLOUD_RETENTION_LEGACY_SCHEDULE:-false}" == "true" ]]; then
+        schedule='*/5 * * * *'
+      fi
       uri='https://analysis-worker-test.asia-northeast3.run.app/api/analysis/preflight/retention'
       deadline='60s'
       scheduler_state=''
@@ -5084,6 +5087,15 @@ assert_contains "$temp_dir/scheduler-drift-apply.out" \
   "safety pause applied before reporting scheduler configuration drift"
 [[ "$(<"$temp_dir/recovery-scheduler-state")" == "PAUSED" ]] \
   || fail "recovery Scheduler drift failure did not first stop the disabled job"
+
+if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=ready' \
+  'FAKE_GCLOUD_RETENTION_LEGACY_SCHEDULE=true' \
+  bash "$script_dir/configure-analysis-v2-maintenance.sh" --check \
+  >"$temp_dir/retention-scheduler-legacy-check.out" 2>&1; then
+  fail "legacy retention schedule unexpectedly satisfied the new contract"
+fi
+assert_contains "$temp_dir/retention-scheduler-legacy-check.out" \
+  "scheduler job has drifted: analysis-v2-preflight-retention"
 
 printf 'ENABLED\n' >"$temp_dir/retention-scheduler-state"
 : >"$temp_dir/retention-scheduler-mutations.out"

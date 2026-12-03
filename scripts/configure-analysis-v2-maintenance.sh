@@ -9,7 +9,8 @@ readonly SCHEDULER_API="cloudscheduler.googleapis.com"
 # Every five minutes, offset from retention so the two maintenance calls never
 # reach the concurrency-1 paid worker in the same minute.
 readonly RECOVERY_SCHEDULE="2-59/5 * * * *"
-readonly RETENTION_SCHEDULE="* * * * *"
+# Reserve minutes ending in 2 or 7 for paid recovery on the same service.
+readonly RETENTION_SCHEDULE="0-59/5,1-59/5,3-59/5,4-59/5 * * * *"
 readonly TIME_ZONE="Etc/UTC"
 readonly RETRY_COUNT="3"
 readonly MAX_RETRY_DURATION="300s"
