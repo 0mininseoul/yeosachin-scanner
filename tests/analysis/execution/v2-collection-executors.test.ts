@@ -1998,14 +1998,20 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short', 'saved-complete', 'saved-unavailable'] as const)(
+    it.each(['covered', 'short', 'saved-complete', 'saved-unavailable', 'second-covered', 'second-short'] as const)(
         'reuses the original Standard follower receipts before considering Coregent (%s)', async scenario => {
             const providers = providerStore();
-            const canonical = canonicalProviderInput(['relationship-v2','followers','target','302','standard','apify-no-cookie']);
+            const second = scenario.startsWith('second-');
+            const declared = second ? 694 : 302;
+            const qualifying = second ? 688 : 299;
+            const covered = scenario === 'covered' || scenario === 'second-covered';
+            const short = scenario === 'short' || scenario === 'second-short';
+            const canonical = canonicalProviderInput(['relationship-v2', 'followers', 'target',
+                String(declared), 'standard', 'apify-no-cookie']);
             const oldInputs = [
-                [canonical, APIFY_RELATIONSHIP_ACTOR_ID, 0.2567],
+                [canonical, APIFY_RELATIONSHIP_ACTOR_ID, second ? 0.5899 : 0.2567],
                 [canonicalProviderInput(['relationship-incomplete-replacement-v1', canonical]),
-                    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, 0.604],
+                    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, second ? 1.388 : 0.604],
             ] as const;
             const oldRuns = new Map(oldInputs.map(([providerInput, actorId, maxChargeUsd]) => {
                 const operationKey = createAnalysisV2ProviderOperationKey('relationship-followers', providerInput);
@@ -2039,23 +2045,23 @@ describe('analysis V2 concrete collection executors', () => {
             const execute = createAnalysisV2RelationshipsExecutor({
                 requestContextStore: contextStore(requestContext({
                     planId: 'standard', detailedMutualLimit: 600, paidStandardCoregentFollowers: true,
-                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 302, followingDeclaredCount: 448,
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: declared, followingDeclaredCount: second ? 318 : 448,
                 })),
                 providerRunStore: providers.value, getFollowing,
                 getFollowers: async (_username, count, options) => {
-                    expect(count).toBe(302);
+                    expect(count).toBe(declared);
                     const binding = options?.providerRun;
                     if (binding?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
-                        expect(binding.maxChargeUsd).toBe(0.4775);
-                        expect(options?.expectedResultCount).toBe(302);
-                        return getFollowerRows(scenario === 'short' ? 298 : 299);
+                        expect(binding.maxChargeUsd).toBe(second ? 0.9675 : 0.4775);
+                        expect(options?.expectedResultCount).toBe(declared);
+                        return getFollowerRows(short ? qualifying - 1 : qualifying);
                     }
                     expect(binding?.resumeRunId).toBeTruthy();
                     expect(binding?.actorId).not.toBe(APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID);
                     if (binding?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'saved-unavailable') {
                         throw new Error('dataset unavailable');
                     }
-                    return getFollowerRows(scenario === 'saved-complete' ? 299 : 294);
+                    return getFollowerRows(scenario === 'saved-complete' ? qualifying : second ? 602 : 294);
                 },
                 evidenceStore: {
                     checkpointRelationshipSide,
@@ -2063,11 +2069,11 @@ describe('analysis V2 concrete collection executors', () => {
                 } as unknown as AnalysisV2EvidenceStore,
             });
             await expect(execute(stageContext('relationships', state({ planId: 'standard' })))).rejects.toThrow(
-                scenario === 'short' ? '298 unique of 302'
+                short ? `${qualifying - 1} unique of ${declared}`
                     : scenario === 'saved-unavailable' ? 'ADOPTION_DATASET_UNAVAILABLE' : 'stop after checkpoint');
-            expect(starts).toEqual(scenario === 'covered' || scenario === 'short' ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []);
+            expect(starts).toEqual(covered || short ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []);
             expect(getFollowing).not.toHaveBeenCalled();
-            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'covered' || scenario === 'saved-complete' ? 1 : 0);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(covered || scenario === 'saved-complete' ? 1 : 0);
         }
     );
 

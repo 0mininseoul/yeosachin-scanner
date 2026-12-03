@@ -179,7 +179,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.paidStandardCoregentFollowers
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
-                        || parsed.data.followersDeclaredCount !== 302 || parsed.data.followingDeclaredCount !== 448
+                        || !(parsed.data.followersDeclaredCount === 302 && parsed.data.followingDeclaredCount === 448
+                            || parsed.data.followersDeclaredCount === 694 && parsed.data.followingDeclaredCount === 318)
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasicProfileFinalRepair
                     && (!parsed.data.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'))
