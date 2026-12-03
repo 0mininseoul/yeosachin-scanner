@@ -1,6 +1,6 @@
 'use client';
 
-import { adminConsolePath } from '@/lib/contracts/admin-console';
+import { adminOrderSearchPath } from '@/lib/contracts/admin-console';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminResultFeedbackSchema } from '@/lib/contracts/admin-result-feedback';
@@ -63,7 +63,7 @@ export function ResultFeedbackView() {
                 {page.rows.map(row => <tr key={row.id}>
                     <td className="ac-muted"><time dateTime={row.created_at}>{formatDateTime(row.created_at)}</time></td>
                     <td className="ac-feedback-body">{row.body}</td>
-                    <td className="ac-feedback-request"><a className="ac-link" href={adminConsolePath(row.request_id)}><code>{row.request_id}</code></a></td>
+                    <td className="ac-feedback-request"><a className="ac-link" href={adminOrderSearchPath(row.request_id)}><code>{row.request_id}</code></a></td>
                 </tr>)}
             </tbody>
         </table>

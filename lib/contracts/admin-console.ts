@@ -8,6 +8,12 @@ export function isAdminConsoleId(value: string): boolean {
     return CONSOLE_ID.test(value);
 }
 
+export function adminOrderSearchPath(requestId: string): string {
+    return isAdminConsoleId(requestId)
+        ? `${ADMIN_CONSOLE_PATH}?${new URLSearchParams({ view: 'orders', orderSearch: requestId })}`
+        : ADMIN_CONSOLE_PATH;
+}
+
 export function adminOrderCustomerPath(orderId: string): string {
     return isAdminConsoleId(orderId)
         ? `${ADMIN_CONSOLE_PATH}?${new URLSearchParams({ view: 'users', tab: 'table', customerOrderId: orderId })}`
@@ -35,5 +41,8 @@ export function readAdminConsoleDestination(rawPath: string | null): string | nu
         return adminOrderCustomerPath(customerOrderIds[0]!);
     }
     const requestIds = url.searchParams.getAll('requestId');
-    return adminConsolePath(requestIds.length === 1 ? requestIds[0] : undefined);
+    if (requestIds.length === 1 && isAdminConsoleId(requestIds[0]!)) return adminConsolePath(requestIds[0]);
+    const orderSearch = url.searchParams.getAll('orderSearch');
+    return pathname === ADMIN_CONSOLE_PATH && orderSearch.length === 1
+        ? adminOrderSearchPath(orderSearch[0]!) : ADMIN_CONSOLE_PATH;
 }

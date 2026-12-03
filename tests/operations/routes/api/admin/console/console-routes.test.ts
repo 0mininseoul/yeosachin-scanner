@@ -485,7 +485,7 @@ describe('operator console routes', () => {
         expect(response.headers.get('Cache-Control')).toBe('private, no-store');
         expect(await response.json()).toEqual({ rows: [{ id: operatorId, name: '고객' }], nextCursor: null });
         expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_orders_filtered', expect.objectContaining({ p_order_id: id }));
-        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users', expect.objectContaining({ p_search: operatorId }));
+        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_filtered', expect.objectContaining({ p_user_id: operatorId, p_search: null }));
     });
 
     it.each(['not_requested', 'restricted', 'failed'])('forwards the %s preflight filter to the lead RPC', async status => {

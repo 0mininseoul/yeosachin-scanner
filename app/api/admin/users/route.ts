@@ -28,7 +28,7 @@ export async function GET(request: Request) {
         if (orderId) {
             const orders = await loadAdminOrders(supabaseAdmin, { orderId, pageSize: 1 });
             const userId = orders.rows[0]?.userId;
-            const user = userId ? await loadAdminUsers(supabaseAdmin, { search: userId, pageSize: 1 }) : null;
+            const user = userId ? await loadAdminUsers(supabaseAdmin, { userId, pageSize: 1 }) : null;
             return privateJson({ rows: user?.rows.filter(row => row.id === userId) ?? [], nextCursor: null });
         }
         return privateJson(await loadAdminUsers(supabaseAdmin, {

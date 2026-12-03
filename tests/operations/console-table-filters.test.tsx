@@ -4,14 +4,16 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
 import type { AdminOrderRow } from '@/app/admin/console/console-data';
-import { OrdersView, type OrderFilters } from '@/app/admin/console/orders-view';
+import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 
 function Orders() {
     const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const [query, setQuery] = useState('');
+    const filteredOrders = useFilteredOrders(filters, 0, orderSearchRequestId(query));
     return <OrdersView
         rows={[]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}}
-        orderFilters={filters} onOrderFiltersChange={setFilters} refreshVersion={0}
+        orderFilters={filters} onOrderFiltersChange={setFilters} filteredOrders={filteredOrders} query={query} onQueryChange={setQuery}
     />;
 }
 
@@ -174,6 +176,7 @@ it.each(['console', 'browser'] as const)('returns via %s navigation to the same 
             await act(async () => button('유저').click());
             await traverseHistory(() => window.history.back());
             expect(container.querySelector('h1')?.textContent).toBe('주문 감사');
+            expect(button('@second.example')).toBeDefined();
             await traverseHistory(() => window.history.forward());
             expect(container.querySelector('h1')?.textContent).toBe('유저');
         }

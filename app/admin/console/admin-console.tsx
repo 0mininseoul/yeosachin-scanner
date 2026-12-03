@@ -23,7 +23,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView } from './order-detail-view';
-import { OrdersView, type OrderFilters } from './orders-view';
+import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
@@ -76,20 +76,22 @@ function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab
     if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
     url.searchParams.delete('customerOrderId');
+    if (view !== 'orders') url.searchParams.delete('orderSearch');
     const history = window.history;
     const state = { ...history.state };
     if (orderEntry) state.orderAudit = orderEntry; else delete state.orderAudit;
     history[push ? 'pushState' : 'replaceState'](state, '', `${url.pathname}${url.search}${url.hash}`);
 }
 
-export function AdminConsole({ initialRequestId, initialView, initialTab, initialCustomerOrderId, pipelineMap }: {
+export function AdminConsole({ initialRequestId, initialView, initialTab, initialCustomerOrderId, initialOrderSearch, pipelineMap }: {
     initialRequestId: string;
     initialView?: string;
     initialTab?: string;
     initialCustomerOrderId?: string;
+    initialOrderSearch?: string;
     pipelineMap?: PipelineMap;
 }) {
-    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
+    const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : initialOrderSearch || isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
     const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId || initialTab === 'table' ? 'table' : 'stats'));
     const [customerOrderId, setCustomerOrderId] = useState(initialCustomerOrderId);
     const [searchOpen, setSearchOpen] = useState(false);
@@ -146,8 +148,10 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
     const [ordersLoading, setOrdersLoading] = useState(true);
     const [ordersError, setOrdersError] = useState<string | null>(null);
     const ordersSequence = useRef(0);
+    const [orderSearch, setOrderSearch] = useState(initialOrderSearch ?? '');
     const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
     const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
+    const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, orderSearchRequestId(orderSearch));
     const [detailAttempt, setDetailAttempt] = useState(0);
     const [orderDetail, setOrderDetail] = useState<{ key: string; order: AdminOrderRow | null; error?: string }>();
     const selectedOrderId = selection?.orderId;
@@ -503,7 +507,9 @@ export function AdminConsole({ initialRequestId, initialView, initialTab, initia
                 onOpen={openOrder}
                 orderFilters={orderFilters}
                 onOrderFiltersChange={setOrderFilters}
-                refreshVersion={orderListRefreshVersion}
+                filteredOrders={filteredOrders}
+                query={orderSearch}
+                onQueryChange={setOrderSearch}
                 hidden={!showingOrderList}
                 scrollRef={orderListRef}
             />}

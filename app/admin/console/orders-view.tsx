@@ -41,7 +41,12 @@ const STATUS_LABEL: Record<AdminOrderStatusFilter, string> = {
     overflow_refund_required: '환불 필요', refunded: '환불 완료', cancelled: '취소',
 };
 
-function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, requestId?: string) {
+export function orderSearchRequestId(query: string): string | undefined {
+    const id = query.trim().toLowerCase();
+    return isAdminConsoleId(id) ? id : undefined;
+}
+
+export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, requestId?: string) {
     const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
     const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
     const activeFetch = useRef<AbortController | null>(null);
@@ -97,7 +102,7 @@ function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, r
         filterLoading, loadFiltered };
 }
 
-export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, refreshVersion, hidden, scrollRef }: {
+export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, orderFilters, onOrderFiltersChange, filteredOrders, query, onQueryChange, hidden, scrollRef }: {
     rows: readonly AdminOrderRow[];
     loading: boolean;
     error: string | null;
@@ -107,16 +112,16 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     onOpen: (row: AdminOrderRow, exactRequestId?: string) => void;
     orderFilters: OrderFilters;
     onOrderFiltersChange: Dispatch<SetStateAction<OrderFilters>>;
-    refreshVersion: number;
+    filteredOrders: ReturnType<typeof useFilteredOrders>;
+    query: string;
+    onQueryChange: (query: string) => void;
     hidden?: boolean;
     scrollRef?: RefObject<HTMLDivElement | null>;
 }) {
     const [audit, setAudit] = useState<AuditFilter>('all');
     const [plan, setPlan] = useState<PlanFilter>('all');
-    const [query, setQuery] = useState('');
     const needle = query.trim().replace(/^@+/, '').toLowerCase();
-    const requestId = isAdminConsoleId(needle) ? needle : undefined;
-    const filteredOrders = useFilteredOrders(orderFilters, refreshVersion, requestId);
+    const requestId = orderSearchRequestId(query);
     const { status, from, to } = orderFilters;
     const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered } = filteredOrders;
     const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
@@ -150,7 +155,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         scrollRef={scrollRef}
         tools={<TableTools
             summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
-            search={{ value: query, onChange: setQuery, label: '주문 검색', placeholder: '분석 요청 ID · 대상 · 제외 계정 · 고객 이름' }}
+            search={{ value: query, onChange: onQueryChange, label: '주문 검색', placeholder: '분석 요청 ID · 대상 · 제외 계정 · 고객 이름' }}
             activeFilters={requestId ? [] : activeFilters}
             filters={requestId ? <span className="ac-meta">분석 요청 ID로 전체 주문을 조회합니다.</span> : <>
                 <label className="ac-field">주문 상태
@@ -194,7 +199,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 <th scope="col"><span className="ac-sr">열기</span></th>
             </tr></thead>
             <tbody>
-                {visible.length === 0 && !listLoading ? <EmptyRow colSpan={8}>{listError ? '주문 목록을 확인할 수 없습니다.' : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
+                {visible.length === 0 && !listLoading ? <EmptyRow colSpan={8}>{listError ? '주문 목록을 확인할 수 없습니다.' : requestId ? '이 분석 요청 ID와 연결된 결제 주문이 없습니다.' : '조건에 맞는 주문이 없습니다.'}</EmptyRow> : null}
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>
