@@ -22,6 +22,10 @@ const deadlineMigration = readFileSync(new URL(
     '../../../supabase/migrations/20260814150000_precheckout_blite_deadline_90.sql',
     import.meta.url,
 ), 'utf8');
+const elapsedActivationMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261203111000_skip_elapsed_precheckout_blite_activation.sql',
+    import.meta.url,
+), 'utf8');
 const claimedTargetHashMigration = readFileSync(new URL(
     '../../../supabase/migrations/20260814160000_read_claimed_preflight_target_hash.sql',
     import.meta.url,
@@ -332,6 +336,7 @@ async function createDb(): Promise<PGlite> {
         [PREFLIGHT_LEGACY_CLOCK],
     );
     await db.exec(deadlineMigration);
+    await db.exec(elapsedActivationMigration);
     await db.exec(claimedTargetHashMigration);
     await db.exec(expiryScanMigration);
     await db.exec(statusDeadlineMigration);
@@ -464,6 +469,37 @@ afterEach(async () => {
 });
 
 describe('precheckout B-lite source and lease lifecycle', () => {
+    it('skips an elapsed preview without activating it, while validating the live claim', async () => {
+        const database = await createDb();
+        await database.query(
+            `INSERT INTO public.analysis_preflights(
+                id, user_id, status, expires_at, lease_token, lease_expires_at, created_at
+            ) VALUES (
+                $1, $2, 'processing', clock_timestamp() + interval '10 minutes',
+                $3, clock_timestamp() + interval '5 minutes', clock_timestamp() - interval '100 seconds'
+            )`,
+            [PREFLIGHT_A, USER_ID, CLAIM_TOKEN],
+        );
+        const sql = 'SELECT public.activate_precheckout_blite_cohort_v2($1,$2) AS result';
+        await expect(database.query(sql, [PREFLIGHT_A, USER_ID]))
+            .rejects.toThrow('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST');
+
+        const skipped = await database.query(sql, [PREFLIGHT_A, CLAIM_TOKEN]);
+        expect(skipped.rows).toEqual([{ result: null }]);
+        const state = await database.query(
+            'SELECT status, precheckout_blite_cohort, deadline_at FROM public.analysis_preflights WHERE id=$1',
+            [PREFLIGHT_A],
+        );
+        expect(state.rows).toEqual([{ status: 'processing', precheckout_blite_cohort: false, deadline_at: null }]);
+
+        const current = await seedProcessingPreflight(database, PREFLIGHT_B);
+        const active = await database.query<{ result: typeof current }>(sql, [PREFLIGHT_B, CLAIM_TOKEN]);
+        const clock = active.rows[0]!.result;
+        expect(Date.parse(clock.submittedAt)).toBe(Date.parse(current.submittedAt));
+        expect(Date.parse(clock.deadlineAt)).toBe(Date.parse(current.deadlineAt));
+        expect(Date.parse(clock.expiresAt)).toBe(Date.parse(current.expiresAt));
+    });
+
     it('reproduces HMAC drift and reads the persisted target hash under the live claim fence', async () => {
         const database = await createDb();
         await seedProcessingPreflight(database, PREFLIGHT_HASH_DRIFT, { userId: null });
