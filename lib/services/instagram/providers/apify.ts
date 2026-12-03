@@ -1277,6 +1277,7 @@ export function makeApifyProvider(
         invocationWaitLimitSecs: number | undefined,
         context: ProviderCallContext | undefined,
         project: (row: Record<string, unknown>, posts: 'full' | 'preview' | 'summary') => T,
+        readDatasetWhileCheckpointing = false,
     ): Promise<T | null> {
         const settings = profileSettings();
         let effectiveInvocationWaitLimitSecs = invocationWaitLimitSecs;
@@ -1347,7 +1348,7 @@ export function makeApifyProvider(
                             maxItems: 2,
                             maxTotalChargeUsd: maximumChargeUsd,
                             executionMaxTotalChargeUsd: runMaximumChargeUsd,
-                            ...(context?.preflightPreview && project === mapOrdinaryPreflightProfile
+                            ...(readDatasetWhileCheckpointing
                                 ? {
                                     onSuccessfulDataset: (datasetId: string) => {
                                         previewDataset = readDataset(datasetId);
@@ -1474,7 +1475,7 @@ export function makeApifyProvider(
     const getOrdinaryPreflightProfile: OrdinaryPreflightReader = (username, context) => {
         const preview = context?.preflightPreview === true;
         return getSingleProfile(username, preview, preview ? undefined : summaryWaitLimit(context),
-            context, mapOrdinaryPreflightProfile);
+            context, mapOrdinaryPreflightProfile, preview);
     };
 
     async function collectProfilesBatch(

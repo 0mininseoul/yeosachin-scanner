@@ -2833,7 +2833,7 @@ describe('apifyProvider', () => {
         await expect(provider.getOrdinaryPreflightProfile('target', context)).resolves.toMatchObject({
             postsCount: 2, latestPosts: [{ shortCode: 'valid' }],
         });
-        await expect(provider.getProfile!('target', { ...context, preflightPreview: false }))
+        await expect(provider.getProfile!('target', { ...context, preflightPreview: undefined }))
             .rejects.toThrow('childPosts');
         expect(call).not.toHaveBeenCalled();
     });
