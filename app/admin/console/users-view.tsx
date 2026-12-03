@@ -194,6 +194,7 @@ export function UsersView({ tab, customerOrderId, refreshVersion, onRefresh }: {
 function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; refreshVersion: number; onRefresh: () => void }) {
     const [search, setSearch] = useState('');
     const [debounced, setDebounced] = useState('');
+    const [withdrawnOnly, setWithdrawnOnly] = useState(false);
     const [rows, setRows] = useState<UserRow[]>([]);
     const [nextCursor, setNextCursor] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
@@ -218,6 +219,7 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
         const requestedId = userIdSchema.safeParse(debounced);
         const exactUserId = !orderId && requestedId.success ? requestedId.data : null;
         if (debounced && !exactUserId) params.set('search', debounced.slice(0, 100));
+        if (withdrawnOnly) params.set('withdrawnOnly', 'true');
         try {
             const fetched: UserRow[] = [];
             let next = cursor;
@@ -227,7 +229,7 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                 const body = exactUserId ? await requestJson('/api/admin/users', usersSchema, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ userId: exactUserId }),
+                    body: JSON.stringify({ userId: exactUserId, ...(withdrawnOnly ? { withdrawnOnly } : {}) }),
                 }) : await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
                 if (sequence.current !== current) return;
                 fetched.push(...body.rows);
@@ -248,13 +250,23 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
         } finally {
             if (sequence.current === current) setLoading(false);
         }
-    }, [debounced, orderId]);
+    }, [debounced, orderId, withdrawnOnly]);
 
     useEffect(() => {
         const refreshing = lastRefresh.current !== refreshVersion;
         lastRefresh.current = refreshVersion;
         void load(null, refreshing ? Math.max(1, loadedPages.current) : 1, refreshing);
     }, [load, refreshVersion]);
+
+    const changeWithdrawalFilter = (next: boolean) => {
+        sequence.current += 1;
+        loadedPages.current = 0;
+        setWithdrawnOnly(next);
+        setOpen(null);
+        setRows([]);
+        setNextCursor(null);
+        setLoading(true);
+    };
 
     const selectedUser = rows.find(row => row.id === open);
     return <>
@@ -264,6 +276,15 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                     ? <><b>고객 상세</b><a className="ac-link" href={`${ADMIN_CONSOLE_PATH}?view=orders`}>← 주문 감사</a></>
                     : <><b>유저 DB</b><span className="ac-muted">가입 최신순 · 이름을 눌러 상세 보기</span></>}
                 search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '유저 ID · 이름 · 닉네임 · 이메일 · 전화번호' }}
+                filters={orderId ? undefined : <label className="ac-field">계정 상태
+                    <select value={withdrawnOnly ? 'withdrawn' : 'all'} onChange={event => changeWithdrawalFilter(event.target.value === 'withdrawn')}>
+                        <option value="all">전체 계정</option>
+                        <option value="withdrawn">탈퇴 계정만</option>
+                    </select>
+                </label>}
+                activeFilters={withdrawnOnly
+                    ? [{ key: 'withdrawn', label: '탈퇴 계정만', onClear: () => changeWithdrawalFilter(false) }]
+                    : []}
             />}
             error={error}
             onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}

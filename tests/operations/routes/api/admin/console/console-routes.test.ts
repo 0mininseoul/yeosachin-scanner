@@ -550,6 +550,24 @@ describe('operator console routes', () => {
         expect(mocks.from).not.toHaveBeenCalled();
     });
 
+    it('passes the withdrawal filter to both paged and exact user queries', async () => {
+        const endpoint = 'https://example.test/api/admin/users';
+        mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
+        expect((await getUsers(new Request(`${endpoint}?withdrawnOnly=true&search=somebody`))).status).toBe(200);
+        expect(mocks.rpc).toHaveBeenNthCalledWith(1, 'load_admin_users_with_withdrawal', expect.objectContaining({
+            p_search: 'somebody', p_withdrawn_only: true,
+        }));
+
+        const result = await lookupUser(new Request(endpoint, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: operatorId, withdrawnOnly: true }),
+        }));
+        expect(await result.json()).toEqual({ rows: [], nextCursor: null });
+        expect(mocks.rpc).toHaveBeenNthCalledWith(2, 'load_admin_users_with_withdrawal', expect.objectContaining({
+            p_user_id: operatorId, p_withdrawn_only: true,
+        }));
+    });
+
     it('requires an operator and matches an exact user ID for the direct lookup', async () => {
         const request = (userId: string) => new Request('https://example.test/api/admin/users', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ userId }),
