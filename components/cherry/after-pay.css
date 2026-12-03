@@ -1,0 +1,101 @@
+/* Track E screens: after payment (mockup 06), mutual report (07), report form, footer. Tokens come from app/cherry/cherry.css. */
+
+/* Footer: one small corner link, out of members' way. */
+.ch-foot { display: flex; justify-content: flex-end; width: min(520px, 100%); margin-inline: auto; padding: 0 20px 18px; }
+.ch-foot a { padding: 6px 2px; color: #b3a294; font-size: 11.5px; }
+.ch-foot a:hover { color: var(--muted); }
+.ch-report + .ch-foot { width: 100%; max-width: none; padding-inline: max(20px, calc((100% - 480px) / 2)); background: var(--night); }
+.ch-report + .ch-foot a { color: #7d6459; }
+
+/* Report form */
+.ch-report-who { border: 0; padding: 0; margin: 0; }
+.ch-report-who legend { margin-bottom: 8px; font-size: 14px; font-weight: 700; }
+.ch-choice { display: flex; flex-wrap: wrap; gap: 10px; }
+.ch-choice label { display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; border: 1.5px solid #cbb9ad; border-radius: 14px; background: #fff; font-size: 15px; }
+.ch-choice label:has(input:checked) { border-color: var(--cherry); background: #fff6f4; }
+.ch-choice input { width: 18px; height: 18px; accent-color: var(--cherry); }
+.ch-textarea { width: 100%; padding: 14px 18px; font: inherit; border: 1.5px solid #cbb9ad; border-radius: 18px; background: #fff; font-size: 16px; line-height: 1.55; resize: vertical; outline: none; }
+.ch-textarea:focus { border-color: var(--cherry); }
+.ch-textarea::placeholder { color: #9a877b; }
+
+/* After payment (06) */
+.ch-celebrate { position: relative; margin-top: 14px; padding: 34px 20px 26px; border-radius: 28px; background: var(--hero); text-align: center; overflow: hidden; }
+.ch-celebrate > img { display: block; width: 74px; height: 74px; margin: 0 auto; filter: drop-shadow(0 14px 18px #c0183655); }
+.ch-celebrate .ch-title { margin-top: 14px; }
+.ch-celebrate .ch-lead { margin-top: 8px; font-size: 14.5px; }
+.ch-confetti i { position: absolute; width: 8px; height: 14px; border-radius: 3px; }
+.ch-steps { margin-top: 28px; }
+.ch-steps h2, .ch-preview h2 { font-size: 17px; font-weight: 800; letter-spacing: -0.03em; }
+.ch-steps ol { margin-top: 14px; }
+.ch-steps li { position: relative; display: grid; grid-template-columns: 32px 1fr; gap: 14px; padding-bottom: 22px; }
+.ch-steps li:not(:last-child)::before { content: ''; position: absolute; left: 15px; top: 34px; bottom: 2px; width: 2px; background: var(--line); }
+.ch-steps li.is-done:not(:last-child)::before { background: var(--cherry); }
+.ch-mark { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; font-family: var(--digits); font-size: 16px; font-weight: 700; }
+.is-done .ch-mark { background: var(--cherry); color: #fff; font-family: inherit; font-size: 15px; font-weight: 900; }
+.is-run .ch-mark { border: 3px solid var(--blush); border-top-color: var(--cherry); animation: ch-spin 900ms linear infinite; }
+.is-wait .ch-mark { border: 1.5px solid #cbb9ad; color: #9a877b; background: #fff; }
+.ch-steps b { display: block; padding-top: 4px; font-size: 15.5px; font-weight: 800; letter-spacing: -0.02em; }
+.is-wait b { color: var(--muted); }
+.ch-steps small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
+.ch-steps .ch-tag { display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 10px; background: #fff; border: 1px solid var(--line); color: var(--ink); font-size: 12.5px; font-weight: 800; }
+.is-run b::after { content: '진행 중'; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #fde7e6; color: var(--cherry); font-size: 11.5px; vertical-align: 2px; }
+.ch-channel { margin-top: 4px; }
+.ch-channel .ch-button { gap: 10px; }
+.ch-channel .ch-note { margin-top: 9px; text-align: center; font-size: 12.5px; }
+.ch-preview { margin-top: 30px; }
+.ch-preview-frame { margin-top: 12px; border-radius: 24px; overflow: hidden; box-shadow: 0 26px 50px -30px #54442b88; background: #b8cbd9; }
+.ch-home-link { margin-top: 22px; }
+@media (prefers-reduced-motion: reduce) { .is-run .ch-mark { animation-duration: 4s; } }
+
+/* KakaoTalk chat preview */
+.k-body { padding: 18px 14px 28px; }
+.k-date { width: fit-content; margin: 4px auto 18px; padding: 4px 12px; border-radius: 999px; background: #1f2a331f; color: #2b3a46; font-size: 11.5px; }
+.k-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 9px; }
+.k-avatar { width: 38px; height: 38px; border-radius: 13px; background: #fff; }
+.k-name { margin-bottom: 5px; color: #2b3a46; font-size: 12px; }
+.k-card { overflow: hidden; width: min(100%, 290px); border-radius: 15px; background: #fffdfa; color: var(--ink); }
+.k-card-top { display: flex; align-items: center; gap: 7px; padding: 9px 13px; background: #fee500; font-size: 12px; font-weight: 800; color: #191600; }
+.k-card-body { padding: 16px 14px 14px; }
+.k-kicker { color: var(--muted); font-size: 12px; }
+.k-card h3 { margin-top: 5px; font-size: 19px; line-height: 1.3; letter-spacing: -0.04em; font-weight: 800; }
+.k-button { display: grid; place-items: center; min-height: 42px; margin-top: 12px; border-radius: 10px; background: #f3ece4; font-size: 13.5px; font-weight: 800; }
+.k-time { margin-top: 5px; color: #40515e; font-size: 11px; }
+.k-accounts { margin-top: 10px; }
+.k-accounts li { display: flex; align-items: center; gap: 10px; padding-block: 9px; }
+.k-accounts li + li { border-top: 1px solid var(--line); }
+.k-accounts img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
+.k-accounts b { display: block; font-size: 13px; }
+.k-accounts small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+
+/* Mutual report (07) */
+.ch-report .ch-mutual-title { margin-top: 18px; font-size: 25px; line-height: 1.35; }
+.ch-report .ch-mutual-title span { display: block; margin-top: 4px; color: var(--night-muted); font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
+.ch-sum { margin-top: 18px; display: grid; grid-template-columns: 1.2fr 1fr 1fr; border-radius: 20px; background: #2a141a; box-shadow: 0 0 0 1px #4a2b33 inset; }
+.ch-sum div { padding: 14px 16px; }
+.ch-sum div + div { border-left: 1px solid #4a2b33; }
+.ch-sum dt { color: var(--night-muted); font-size: 12.5px; }
+.ch-sum dd { font-family: var(--digits); font-size: 30px; font-weight: 700; line-height: 1.15; }
+.ch-sum div:first-child dd { color: var(--night-accent); }
+.ch-sum dd small { margin-left: 2px; color: var(--night-muted); font-family: var(--font-paperlogy), sans-serif; font-size: 14px; }
+.ch-sumline { margin-top: 10px; color: var(--night-muted); font-size: 13.5px; }
+.ch-tabs { margin-top: 24px; display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #4a2b33; }
+.ch-tabs button { padding: 13px 0 12px; color: var(--night-muted); font-size: 15px; font-weight: 800; }
+.ch-tabs button[aria-selected='true'] { color: var(--night-text); box-shadow: inset 0 -3px 0 var(--night-accent); }
+.ch-tabs b { margin-left: 4px; font-family: var(--digits); font-size: 17px; }
+.ch-tabs button[aria-selected='true'] b { color: var(--night-accent); }
+.ch-mutuals li { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid #3a2128; }
+.ch-avatar { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 50%; color: #4a1a26; font-size: 17px; font-weight: 800; }
+.ch-who { flex: 1; min-width: 0; }
+.ch-who b { display: block; font-size: 15px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-who small { display: block; color: var(--night-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-ig { flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 8px 13px 8px 10px; border-radius: 999px; background: #fff4f1; color: var(--ink); font-size: 12.5px; font-weight: 800; }
+.ch-ig:hover { background: #ffe2de; }
+.ch-ig svg { width: 17px; height: 17px; fill: none; stroke: #d6246e; stroke-width: 2; }
+.ch-ig svg .dot { fill: #d6246e; stroke: none; }
+.ch-more { margin-top: 18px; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 50px; border-radius: 999px; box-shadow: 0 0 0 1px #4a2b33 inset; color: var(--night-text); font-size: 14.5px; font-weight: 800; }
+.ch-more:hover { background: #2a141a; }
+.ch-mutual-empty { margin-top: 18px; color: var(--night-muted); font-size: 14px; }
+.ch-mutual-foot { margin-top: 22px; }
+.ch-mutual-link { display: block; margin-top: 14px; padding: 16px 18px; border-radius: 18px; background: var(--hero); }
+.ch-mutual-link:hover strong { color: var(--cherry); }
+.ch-mutual-link strong { display: block; font-weight: 800; transition: color 150ms ease; }

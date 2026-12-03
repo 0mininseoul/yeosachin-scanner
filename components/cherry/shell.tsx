@@ -1,6 +1,8 @@
 import Image from 'next/image';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
+import { CHERRY_PUBLIC_URL } from '@/lib/constants/cherry-public-url';
+import './after-pay.css';
 
 export function CherryBar({ link }: { link?: { href: string; label: string } }) {
     return <header className="ch-bar">
@@ -32,4 +34,11 @@ export function CherryPair({ left, right }: { left: ReactNode; right: ReactNode 
         {left}
         {right}
     </div>;
+}
+
+/** A small corner link for the monitored account, kept out of the way of members. */
+export function CherryFooter({ live }: { live: boolean }) {
+    // The public address is cherry.yeosachin.com/report; before the domain is live the page is reached directly.
+    const href = live ? new URL('report', CHERRY_PUBLIC_URL).href : '/cherry/report';
+    return <footer className="ch-foot"><a href={href}>신고</a></footer>;
 }
