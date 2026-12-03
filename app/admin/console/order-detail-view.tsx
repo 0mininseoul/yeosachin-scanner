@@ -369,7 +369,9 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
     const divergence = useMemo(() => deriveFirstDivergence(specs.map(spec => ({ key: spec.key, declared: spec.declared, collected: spec.collected }))), [specs]);
 
     if (order && (order.bundle === null || !requestId)) {
-        return <OrderOnlyView order={order} costRefreshKey={costRefreshKey} note={order.orderStatus === 'completed'
+        return <OrderOnlyView order={order} costRefreshKey={costRefreshKey} note={order.retainedOrder
+            ? '탈퇴 계정의 주문입니다. 결제 기록과 원가 집계를 볼 수 있습니다.'
+            : order.orderStatus === 'completed'
             ? '이 주문은 영구 감사 번들이 없어 증거 단계별 목록을 볼 수 없습니다. (감사 번들은 2026-09-04 이후 조립된 주문부터 있습니다.)'
             : '분석이 끝나지 않았거나 환불된 주문이라 감사 번들이 없습니다.'} />;
     }

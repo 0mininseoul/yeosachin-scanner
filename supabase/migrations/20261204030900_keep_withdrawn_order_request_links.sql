@@ -46,7 +46,7 @@ CREATE FUNCTION public.load_admin_order_detail_with_retained_link(
     p_page_size INTEGER
 )
 RETURNS JSONB
-LANGUAGE plpgsql STABLE SET search_path = ''
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
     v_detail JSONB;
@@ -87,8 +87,18 @@ BEGIN
             COALESCE(pg_catalog.jsonb_agg(
                 CASE WHEN orders.disclosure_text = 'retained_order_ledger'
                     THEN detail.row_data || pg_catalog.jsonb_build_object(
+                        'retainedOrder', TRUE,
                         'requestId', NULL, 'bundle', NULL, 'resultPublished', FALSE,
-                        'preflightId', NULL, 'preflightScreenArchived', FALSE
+                        'preflightId', NULL, 'preflightScreenArchived', FALSE,
+                        'costSnapshot', CASE WHEN detail.row_data->>'bundle' IS NULL
+                            THEN detail.row_data->'costSnapshot'
+                            ELSE pg_catalog.jsonb_build_object(
+                                'knownUsd', detail.row_data->'bundle'->'knownUsd',
+                                'conservativeUsd', detail.row_data->'bundle'->'conservativeUsd',
+                                'complete', detail.row_data->'bundle'->>'costStatus' = 'complete',
+                                'usageUnknown', detail.row_data->'bundle'->>'costStatus' = 'unknown',
+                                'costStatus', detail.row_data->'bundle'->>'costStatus'
+                            ) END
                     )
                     ELSE detail.row_data
                 END ORDER BY detail.position

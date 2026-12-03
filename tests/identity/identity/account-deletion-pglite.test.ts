@@ -148,7 +148,9 @@ $$ SELECT coalesce($1,$2,0) > 0 $$;
 CREATE FUNCTION public.load_admin_orders_filtered(timestamptz,uuid,integer,text,timestamptz,timestamptz,uuid,uuid)
 RETURNS jsonb LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('rows',coalesce(jsonb_agg(jsonb_build_object(
-    'orderId', o.id, 'requestId', o.result_request_id, 'bundle', jsonb_build_object('placeholder', true),
+    'orderId', o.id, 'requestId', o.result_request_id, 'bundle', jsonb_build_object(
+        'knownUsd', 0.30, 'conservativeUsd', 0.50, 'costStatus', 'partial'
+    ), 'costSnapshot', NULL,
     'resultPublished', o.result_request_id IS NOT NULL, 'preflightId', o.preflight_id, 'preflightScreenArchived', true
   )), '[]'::jsonb))
  FROM public.earlybird_orders o WHERE o.paid_at IS NOT NULL
@@ -159,7 +161,9 @@ LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object('rows',coalesce(jsonb_agg(to_jsonb(account)),'[]'::jsonb))
  FROM public.users account WHERE $1 IS NULL OR account.id=$1
 $$;
-GRANT SELECT ON public.earlybird_orders,public.earlybird_fulfillments,public.analysis_requests,public.users TO service_role;
+ALTER TABLE public.earlybird_fulfillments ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.earlybird_fulfillments FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.earlybird_orders,public.analysis_requests,public.users TO service_role;
 `);
 await db.exec(migration);
 await db.exec(hotfixMigration);
@@ -240,9 +244,15 @@ describe('account deletion migration', () => {
             .toEqual([{ request_id: ownerRequest, body: '결과 검토를 요청합니다.' }]);
         expect((await db.query(`SELECT request_id,order_id FROM public.admin_retained_order_request_links`)).rows)
             .toEqual([{ request_id: ownerRequest, order_id: '3d809496-1cb8-4e4f-a081-8efc14a7a64d' }]);
-        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows)
-            .toEqual([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
-                resultPublished: false, preflightId: null, preflightScreenArchived: false }] }]);
+        await db.exec('SET ROLE service_role');
+        try {
+            expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows)
+                .toEqual([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
+                    retainedOrder: true, resultPublished: false, preflightId: null, preflightScreenArchived: false,
+                    costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50, complete: false, usageUnknown: false, costStatus: 'partial' } }] }]);
+        } finally {
+            await db.exec('RESET ROLE');
+        }
         expect((await db.query(`SELECT gender,birthyear,signup_attribution_label FROM public.users WHERE id=$1`, [owner])).rows)
             .toEqual([{ gender: null, birthyear: null, signup_attribution_label: 'UTM: 카카오' }]);
         expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
@@ -285,8 +295,21 @@ describe('account deletion migration', () => {
             disclosure_text,status,paid_at,actual_amount_krw)
             VALUES ($1,$2,'deleted',0,0,'skip','retained_order_ledger','completed','2026-08-10T00:00:00Z',14900)`, [oldOrder, other]);
         await db.query(`INSERT INTO public.earlybird_fulfillments VALUES ($1,$2,'completed')`, [oldOrder, otherRequest]);
-        expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows[0])
-            .toMatchObject({ rows: [{ orderId: oldOrder, requestId: null, bundle: null }] });
+        await db.exec('SET ROLE service_role');
+        try {
+            await expect(db.query('SELECT 1 FROM public.earlybird_fulfillments')).rejects.toThrow(/permission denied/);
+            expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows[0])
+                .toMatchObject({ rows: [{ orderId: oldOrder, requestId: null, bundle: null }] });
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+        await db.exec('SET ROLE authenticated');
+        try {
+            await expect(db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)`, [otherRequest]))
+                .rejects.toThrow(/permission denied/);
+        } finally {
+            await db.exec('RESET ROLE');
+        }
 
         await db.query(`UPDATE public.earlybird_fulfillments SET request_id=$1 WHERE order_id=$2`, [ownerRequest, oldOrder]);
         expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [otherRequest])).rows)

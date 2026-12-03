@@ -185,11 +185,13 @@ const adminOrderRowSchema = z.object({
         assembledAt: timestamp,
         retentionState: z.enum(['retained', 'pending', 'fenced', 'unknown']),
     }).nullable(),
+    retainedOrder: z.boolean().optional(),
     costSnapshot: z.object({
         knownUsd: usdValue.nullable(),
         conservativeUsd: usdValue.nullable(),
         complete: z.boolean(),
         usageUnknown: z.boolean(),
+        costStatus: z.enum(['complete', 'partial', 'unknown', 'not_available']).optional(),
     }).nullable(),
     cursorPaidAt: timestamp,
     cursorId: z.string().uuid(),
