@@ -116,6 +116,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             '일반 익명 사전 점검은 유효한 프로필 캐시를 재사용합니다. 새로 수집할 때는 잔액·동시 실행·분당 호출 한도에 여유가 있는 Apify 무료 계정 중 가장 오래 쉬었던 계정을 선택합니다.',
             '비공개·없는 계정·형식 오류를 판정하고 팔로워·팔로잉 수로 필요한 플랜을 계산합니다. 일반 사전 점검은 대상과 필수 프로필 정보가 확인되면 게시물 총수나 미리보기 게시물 일부가 빠져도 플랜을 안내합니다. 게시물 총수가 없는 응답은 캐시에서 제외하고, 미리보기를 구성할 수 없는 응답은 B-lite에서 제외합니다.',
             '승인된 Dev Standard 재생은 봉인된 대상 프로필과 사전 판독 결과를 사용합니다.',
+            '별도 정산 작업이 주기적으로 Apify 사용액을 확인해 실제 사용액을 기록하고 보류 비용을 정리합니다.',
         ],
         services: 'Apify 무료 계정 풀',
         numbers: [
@@ -123,7 +124,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
         failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. Cloud Tasks가 프로젝트 결제 비활성화로 일반 운영 접수를 거절하면 작업 예약과 결과 조회를 유지합니다. 복구 경로는 유효한 예약을 다시 큐에 넣습니다. 원본이 이미 정리된 일반 v2 사전 점검 작업은 워커가 재시도 없이 종료합니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',
-        code: ['app/api/analysis/preflight/route.ts', 'app/api/analysis/preflight/recover/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
+        code: ['app/api/analysis/preflight/route.ts', 'app/api/analysis/preflight/recover/route.ts', 'app/api/analysis/preflight/retention/route.ts', 'lib/services/analysis/preflight.ts', 'lib/services/analysis/preflight-failure-ledger.ts'],
     },
     plan: {
         col: 2, row: 0, kind: 'infra', title: '제외 계정 · 플랜', subtitle: '여자친구 제외 · 플랜 카드',

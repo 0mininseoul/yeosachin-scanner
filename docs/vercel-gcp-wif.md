@@ -134,10 +134,12 @@ gcloud scheduler jobs resume analysis-v2-recovery \
 
 | 작업 | 주기 | 경로 | gate별 상태 | deadline |
 | --- | --- | --- | --- | --- |
-| 멈춘 V2 job 복구 | 매 1분 | `/api/analysis/v2/recover` | recovery `false`: `PAUSED`, `true`: `ENABLED` | 300초 |
-| preflight PII scrub/purge | 매 5분 | `/api/analysis/preflight/retention` | 항상 `ENABLED` | 60초 |
+| 멈춘 V2 job 복구 | 5분마다 2분 경과 시점 | `/api/analysis/v2/recover` | recovery `false`: `PAUSED`, `true`: `ENABLED` | 300초 |
+| Preflight 사용액 정산 및 PII 정리 | 5분마다 네 차례 (0·1·3·4분) | `/api/analysis/preflight/retention` | 항상 `ENABLED` | 60초 |
 
 두 작업은 retry 3회, 최대 retry 기간 300초, 10~60초 backoff를 사용한다. recovery gate가 꺼진 동안 job 정의는 보존하되 pause하여 의도된 503 재시도를 만들지 않는다. gate 전환에 따른 pause/resume은 정상 reconciliation이므로 `--reconcile-jobs`가 필요 없다. schedule·URI·OIDC·retry 같은 구조적 drift가 발견되면 잘못된 작업이 계속 실행되지 않도록 apply가 해당 job을 먼저 pause하고, 명시적 `--reconcile-jobs` 승인 없이는 구조를 바꾸지 않는다. retention route는 한 번에 expired 항목 250개와 terminal 항목 250개만 요청한다. 두 route는 maintenance 서비스 계정 이메일과 Cloud Run origin audience를 모두 검증하며 브라우저 세션과 무관하게 동작한다.
+
+기존 5분 주기에서 전환할 때는 기존 URI와 OIDC 신원을 확인한 다음 `configure-analysis-v2-maintenance.sh --dry-run --reconcile-jobs`로 변경 대상을 확인하고, 같은 설정으로 `configure-analysis-v2-maintenance.sh --reconcile-jobs`를 실행한다. 이후 `--check`로 새 주기와 `ENABLED` 상태를 확인한다. 주기만 기존 값인 작업은 전환을 승인하기 전까지 실행 상태를 보존한다. 두 작업의 최초 실행은 다른 분에 예약되며 재시도는 이후 분과 겹칠 수 있다. 정산, 잔액 갱신, PII 정리는 기존 요청 처리 한도와 보존 시간을 적용한다.
 
 rollback은 known-good recovery가 `true`여도 recovery job의 구조가 exact일 때만 resume한다. URI, audience, schedule 등이 drift된 job은 복구 과정에서도 `PAUSED`로 남겨 잘못된 endpoint를 자동 호출하지 않는다.
 
