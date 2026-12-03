@@ -126,6 +126,10 @@ export function isSafeInteractionCardSubject(value: string): boolean {
         && !hasAmbiguousInteractionLikeWording(value);
 }
 
+export function hasRiskNarrativeProfileLead(value: string): boolean {
+    return /(?:프로필|소개글|소개\s*문구|게시물|피드|사진|캡션)/u.test(value);
+}
+
 // The durable result has two 180-character paragraphs. New cards contain one
 // sentence in the first paragraph and two in the second, each rendered on its own line.
 export function interactionCardSentences(blocks: readonly string[]): string[] | null {
@@ -137,7 +141,8 @@ export function interactionCardSentences(blocks: readonly string[]): string[] | 
     if (new Set(sentences).size !== 3 || !sentences.every(s => /(?:요|죠)[.!?]$/u.test(s))
         || hasPublicRiskCoverageCaveat(text)
         || interactionCardBlockedText.test(text)
-        || !/(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(text)) return null;
+        || (!/(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(text)
+            && !hasRiskNarrativeProfileLead(sentences[0]))) return null;
     return sentences;
 }
 

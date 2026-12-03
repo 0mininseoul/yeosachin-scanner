@@ -208,7 +208,10 @@ export function hasV211NarrativeSubjects(
 ): boolean {
     if (interactionCardSentences([first, second])) {
         const text = first + second;
-        return !genericRoleLabel(text) && text.includes(subjects.candidate) && text.includes(subjects.target);
+        const prose = text.replaceAll(subjects.candidate, '').replaceAll(subjects.target, '');
+        const hasInteraction = /(?:댓글|좋아요|태그|멘션|맞팔|서로 팔로우)/u.test(prose);
+        return !genericRoleLabel(text) && text.includes(subjects.candidate)
+            && (!hasInteraction || text.includes(subjects.target));
     }
     return !genericRoleLabel(first + second)
         && first.includes(subjects.candidate)
