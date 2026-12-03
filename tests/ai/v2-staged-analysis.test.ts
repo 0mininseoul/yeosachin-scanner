@@ -15,6 +15,7 @@ vi.mock('@/lib/observability/server', () => ({
 }));
 
 import { parseSafePublicRiskNarrative } from '@/lib/services/analysis/narrative-privacy';
+import { createDurableAnalysisV2AiStageRuntime } from '@/lib/services/analysis/v2-ai-stage-runtime';
 import {
     AnalysisV2AiResultRateLimitExhaustedError,
     createAnalysisV2AiAuditAdapter,
@@ -2497,6 +2498,115 @@ describe('V2 staged AI services', () => {
         expect(result.lines[1].endsWith(final)).toBe(distinctPosts);
     });
 
+    it('requires verified tags and mentions even when likes and comments are already in the card', async () => {
+        const input = narrativeInput();
+        input.interactions.candidateToTargetTag = observed('tag:candidate-to-target');
+        input.interactions.targetToCandidateMention = observed('mention:target-to-candidate');
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        mocks.analyzeWithGemini.mockImplementation(async (prompt, _images, { schema }) => {
+            expect(prompt).toContain('댓글이나 좋아요가 있어도 다른 종류의 확인된 반응을 생략하지 마세요.');
+            const lines = [
+                { text: '박민지님이 김준호님에게 댓글·좋아요·태그를 남겼어요.',
+                    evidenceRefs: ['comment:1', 'like:candidate-to-target', 'tag:candidate-to-target'] },
+                { text: '김준호님도 박민지님에게 좋아요·멘션을 남겼어요. 방향이 바뀌어도 이어지는 반응이 눈에 띄어요.',
+                    evidenceRefs: ['like:target-to-candidate', 'mention:target-to-candidate'] },
+            ];
+            for (const signal of ['·태그', '·멘션']) {
+                expect(schema.safeParse({ lines: lines.map(line => ({ ...line, text: line.text.replace(signal, '') })) }).success).toBe(false);
+            }
+            for (const text of [
+                '박민지님이 김준호님에게 댓글·좋아요·태그를 남기지 않았어요.',
+                '박민지님이 누굴 떠올렸을까요? 김준호님에게 댓글·좋아요·태그가 보였어요.',
+            ]) {
+                expect(schema.safeParse({ lines: [{ ...lines[0], text }, lines[1]] }).success).toBe(false);
+            }
+            return schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(identity.promptVersion).toBe('high-risk-interactions-v3');
+        expect(result.lines.join(' ')).toMatch(/댓글·좋아요·태그/u);
+        expect(result.lines[1]).toContain('멘션');
+    });
+
+    it.each(['박민지', '댓글러'])('rejects a mutual-follow paraphrase and accepts distinct questions for %s', async candidateName => {
+        const input = narrativeInput();
+        input.publicSubjects.candidateFullName = candidateName;
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetComment = notObserved();
+        input.interactions.candidateToTargetLike = notObserved();
+        input.interactions.targetToCandidateLike = notObserved();
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        const lead = { text: `${candidateName}님과 김준호님은 맞팔이에요.`, evidenceRefs: [input.interactions.coverage.evidenceRefId] };
+        mocks.analyzeWithGemini.mockImplementation(async (_prompt, _images, { schema }) => {
+            const detail = { text: '처음엔 어떻게 서로의 이름이 눈에 들어왔을까요? 하필 이 이름이 유독 마음에 걸리는 건 왜일까요?', evidenceRefs: lead.evidenceRefs };
+            for (const text of [
+                '두 계정의 접점은 맞팔 목록에서 볼 수 있어요. 이 연결은 양쪽 계정의 팔로우 목록에 남아 있어요.',
+                '두 계정은 친해서 댓글을 주고받았을까요? 왜 이 이름은 그냥 넘기기 어려울까요?',
+                '왜 다시 팔로우를 눌렀을까요? 이 이름이 유독 낯익어 보이는 이유는 뭘까요?',
+            ]) {
+                expect(schema.safeParse({ lines: [lead, { text, evidenceRefs: lead.evidenceRefs }] }).success).toBe(false);
+            }
+            const denial = { ...lead, text: lead.text.replace('맞팔이에요.', '맞팔이 아니에요.') };
+            expect(schema.safeParse({ lines: [denial, detail] }).success).toBe(false);
+            return schema.parse({ lines: [lead, detail] });
+        });
+        const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
+        expect(result.lines[0]).toBe(lead.text);
+        expect(result.lines[1].match(/\?/g)).toHaveLength(2);
+    });
+
+    it.each(['checkpoint', 'retry', 'unconfirmed', 'clean'] as const)(
+        'keeps existing narrative attempts fenced while selecting copy for a %s operation', async scenario => {
+            const input = narrativeInput();
+            const policy = AI_STAGE_POLICY_V211_VERSION;
+            const prior = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, interactionSummaryVersion: 'v2' });
+            const revised = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true });
+            const readPrior = vi.fn(async () => {
+                if (scenario === 'unconfirmed') throw new Error('unconfirmed previous call');
+                const checkpoint = { lines: [
+                    { text: '박민지님과 김준호님은 서로 팔로우하고 있어요.', evidenceRefs: ['coverage:target-interactions'] },
+                    { text: '이름이 눈에 밟히네요. 어디서 서로를 알게 됐을까요?', evidenceRefs: ['coverage:target-interactions'] },
+                ] };
+                return { result: scenario === 'checkpoint' ? checkpoint : null, source: null,
+                    startingAttempt: scenario === 'retry' ? 2 : 1 };
+            });
+            const createAudit = vi.fn(options => ({
+                requestId: options.requestId,
+                operationKey: options.resultIdentity.operationKey,
+                resultIdentity: options.resultIdentity,
+                resultSchema: options.resultSchema,
+                async prepare() {
+                    const prepared = await readPrior();
+                    return { ...prepared, result: prepared.result === null ? null : options.resultSchema.parse(prepared.result) };
+                },
+                onBeforeAttempt: vi.fn(),
+                onAttemptTelemetry: vi.fn(),
+            }));
+            const runNarrative = vi.fn().mockResolvedValue({
+                lines: ['김준호님과 박민지님은 서로 팔로우하고 있어요.', '어떻게 알게 됐을까요? 어떤 계기가 있었을까요?'],
+                evidenceRefs: [[], []], source: 'gemini',
+            });
+            const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runNarrative });
+            const operation = runtime.narrative(input, { requestId, claimToken: '223e4567-e89b-42d3-a456-426614174000',
+                jobKey: 'track:narratives:batch:0', aiStagePolicyVersion: policy });
+            if (scenario === 'unconfirmed') {
+                await expect(operation).rejects.toThrow('unconfirmed previous call');
+                expect(runNarrative).not.toHaveBeenCalled();
+            } else {
+                const wanted = scenario === 'clean' ? revised : prior;
+                await expect(operation).resolves.toMatchObject({ operationKey: wanted.operationKey });
+                expect(runNarrative).toHaveBeenCalledExactlyOnceWith(input, expect.objectContaining({ resultIdentity: wanted }),
+                    expect.objectContaining({ interactionSummaryVersion: scenario === 'clean' ? 'v3' : 'v2' }));
+            }
+            expect(readPrior).toHaveBeenCalledOnce();
+            expect(createAudit).toHaveBeenNthCalledWith(1, expect.objectContaining({ resultIdentity: prior }));
+        },
+    );
+
     it.each([
         'mutual likes', 'no reactions', 'short comment', 'comment overlapping generic copy',
         'name username', 'decorated display name', 'sentence-breaking display name',
@@ -2527,6 +2637,10 @@ describe('V2 staged AI services', () => {
         mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
         const result = await highRiskNarrative(input, hooks, { aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary' });
         expect(result.lines.join(' ')).toContain(hasComment ? '댓글' : hasLikes ? '좋아요' : '맞팔');
+        if (scenario === 'no reactions') {
+            expect(result.lines[1].match(/\?/g)).toHaveLength(2);
+            expect(result.lines[1]).not.toMatch(/맞팔|팔로우|팔로잉/u);
+        }
         if (unsafeSubject) {
             expect(result.lines[0]).toContain(input.forbiddenIdentifiers.candidateUsername);
             expect(result.lines.join(' ')).not.toContain('하트 요정');

@@ -1112,28 +1112,32 @@ export function createDurableAnalysisV2AiStageRuntime(
             const interactionSummary = policyVersion === 'ai-stage-policy-v2.11';
             const outputLimit = interactionSummary && fence.narrativeMaxOutputTokens !== undefined
                 ? { maxOutputTokens: fence.narrativeMaxOutputTokens } : {};
-            const identity = createHighRiskNarrativeResultIdentity(
-                input,
-                policyVersion,
-                { interactionSummary, ...outputLimit, ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
-                    ? { escalationReason: 'high_value' as const } : {}) },
-            );
-            const audit = adapter(
-                createAudit,
-                fence,
-                identity,
-                highRiskNarrativeModelResponseSchema
-            );
+            const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
+                ? { escalationReason: 'high_value' as const } : {};
+            const prepareVersion = (version: 'v2' | 'v3') => {
+                const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
+                    interactionSummary, interactionSummaryVersion: version, ...outputLimit, ...escalation,
+                });
+                return { version, identity, audit: adapter(createAudit, fence, identity, highRiskNarrativeModelResponseSchema) };
+            };
+            let prepared = prepareVersion(interactionSummary ? 'v2' : 'v3');
+            if (interactionSummary) {
+                // Only a clean first attempt may move to the new prompt key. An old
+                // checkpoint, retry, or preparation error stays on its existing path.
+                const previous = await prepared.audit.prepare();
+                if (previous.result === null && previous.startingAttempt === 1) prepared = prepareVersion('v3');
+            }
+            const { version, identity, audit } = prepared;
             const result = await runNarrative(
                 input,
                 audit,
                 {
                     aiStagePolicyVersion: policyVersion,
                     ...outputLimit,
-                    ...(interactionSummary ? { narrativeValidationMode: 'interaction_summary' as const } : {}),
-                    ...(aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
-                        ? { escalationReason: 'high_value' as const }
-                        : {}),
+                    ...(interactionSummary ? {
+                        narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
+                    } : {}),
+                    ...escalation,
                 },
             );
             const modelEnvelope = {
