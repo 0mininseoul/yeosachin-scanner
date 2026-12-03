@@ -10,9 +10,17 @@ LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path = '' AS $$
                pg_catalog.date_trunc('week', p_now AT TIME ZONE 'Asia/Seoul')::DATE AS this_week
     ), paid_by_day AS (
         SELECT (orders.paid_at AT TIME ZONE 'Asia/Seoul')::DATE AS paid_day,
-               pg_catalog.sum(orders.actual_amount_krw) AS amount_krw
+               pg_catalog.sum(GREATEST(0, orders.actual_amount_krw - COALESCE(refunds.amount_krw, 0))) AS amount_krw
         FROM public.earlybird_orders AS orders
         CROSS JOIN bounds
+        LEFT JOIN LATERAL (
+            SELECT pg_catalog.sum(event.refund_amount_krw) AS amount_krw
+            FROM public.earlybird_webhook_events AS event
+            WHERE event.order_id = orders.id
+              AND event.payment_id = orders.payment_id
+              AND event.disposition = 'partial_refund_recorded'
+              AND event.refunded_at <= p_now
+        ) AS refunds ON TRUE
         WHERE orders.paid_at >= bounds.since::TIMESTAMP AT TIME ZONE 'Asia/Seoul'
           AND orders.paid_at <= p_now
           AND orders.payment_id IS NOT NULL

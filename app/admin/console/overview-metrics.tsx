@@ -123,7 +123,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 tooltipLabels={labels.tooltip}
                 series={[{ name: '매출', color: '#087c8c', fill: 'rgba(8,124,140,0.22)', values: buckets.map(bucket => bucket.revenueKrw) }]}
                 format={formatKrw}
-                note={overview.revenue ? '실결제일 기준 · 환불·취소 및 환불 예정 제외' : '매출 데이터를 불러오지 못했습니다.'}
+                note={overview.revenue ? '결제일 기준 · 환불·취소 및 환불 예정 제외 · 부분 환불액 차감' : '매출 데이터를 불러오지 못했습니다.'}
             />}
             <TrendChart
                 title="지출된 원가"
