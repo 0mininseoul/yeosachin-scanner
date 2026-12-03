@@ -114,6 +114,7 @@ BEGIN
         WHERE j.request_id = p_request_id AND j.job_key = p_job_key AND j.status = 'processing'
           AND j.lease_token = p_claim_token AND j.input_hash = p_job_input_hash
           AND j.lease_expires_at > clock_timestamp() AND j.dispatch_workload_role = 'paid'
+          AND j.dispatch_contract_version = 2
     ) OR public.earlybird_vertex_incident_checkpoint_source(p_request_id) IS NULL
     THEN RAISE EXCEPTION 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_FENCE_MISMATCH'; END IF;
     RETURN public.earlybird_standard_reverse_like_sources(p_request_id);
@@ -167,6 +168,8 @@ BEGIN
     SELECT * INTO STRICT cleanup FROM public.analysis_v2_provider_cleanup_intents c WHERE c.request_id = prior.request_id;
     IF paid.status <> 'analysis_in_progress' OR f.status <> 'manual_review' OR f.lease_token IS NOT NULL
        OR f.request_id IS DISTINCT FROM prior.request_id
+       OR NOT EXISTS (SELECT FROM public.earlybird_standard_narrative_replays h WHERE h.order_id = paid.id
+            AND public.earlybird_standard_narrative_replay_proven(paid.id,h.source_request_id))
        OR (f.capacity_acquired_at IS NOT NULL AND f.capacity_acquired_at IS DISTINCT FROM prior.resumed_at)
        OR NOT EXISTS (SELECT FROM public.analysis_requests r WHERE r.id = prior.request_id AND r.status = 'failed'
             AND r.error_message = failure.error_code AND r.preflight_id = paid.preflight_id AND r.user_id = paid.user_id)
