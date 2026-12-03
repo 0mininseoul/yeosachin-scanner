@@ -1647,62 +1647,69 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
-    it.each([true, false])('opens the paid following recovery only with two approved partial receipts (%s)', async approved => {
-        const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
-        const providers = providerStore();
-        const adoption: AnalysisV2ProviderRunAdoptionStore = {
-            resolve: vi.fn(async input => ({
-                sourceRequestId: '8df77338-2672-4ef2-93fe-13a0683ec9b4',
-                sourceJobKey: input.jobKey,
-                operationKey: input.operationKey,
-                inputHash: input.inputHash,
-                logicalProvider: input.logicalProvider,
-                actorId: input.actorId,
-                credentialSlot: input.credentialSlot,
-                maxChargeUsd: input.maxChargeUsd,
-                runId: input.operationKey.startsWith('relationship-followers:')
-                    ? 'SavedFollowers123' : input.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
-                        ? 'SavedOfficial123' : 'SavedFollowing123',
-                actualUsageUsd: 0.01,
-                usageReconciledAt: capturedAt,
-                ...(input.operationKey.startsWith('relationship-following:')
-                    && (input.actorId === APIFY_RELATIONSHIP_ACTOR_ID || approved)
-                    ? { allowRelationshipIncompleteReplacement: true as const } : {}),
-            })),
-        };
-        const executor = createAnalysisV2RelationshipsExecutor({
-            requestContextStore: contextStore(requestContext({
-                paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
-                followersDeclaredCount: 1, followingDeclaredCount: 1,
-            })),
-            providerRunStore: providers.value,
-            providerRunAdoptionStore: adoption,
-            getFollowers: async (_username, _count, options) => {
-                expect(options?.providerRun?.resumeRunId).toBe('SavedFollowers123');
-                return rows;
-            },
-            getFollowing: async (_username, _count, options) => {
-                expect(options?.expectedResultCount).toBe(1);
-                if (options?.providerRun?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) return rows;
-                expect(['SavedFollowing123', 'SavedOfficial123']).toContain(options?.providerRun?.resumeRunId);
-                throw new RelationshipCoverageIncompleteError(0, 1);
-            },
-            evidenceStore: {
-                checkpointRelationshipSide: vi.fn(async input => input),
-                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
-            } as unknown as AnalysisV2EvidenceStore,
-            env: { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
-        });
-        const attempt = () => executor(stageContext('relationships', state()));
-        const expected = approved ? 'stop after checkpoint' : 'ADOPTION_DATASET_UNAVAILABLE';
-        await expect(attempt()).rejects.toThrow(expected);
-        await expect(attempt()).rejects.toThrow(expected);
-        const fresh = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
-        expect(fresh.map(input => input.actorId)).toEqual(approved ? [
-            APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_COREGENT_FOLLOWING_ACTOR_ID,
-        ] : []);
-        expect(new Set(fresh.map(input => input.operationKey)).size).toBe(approved ? 1 : 0);
-    });
+    it.each(['approved', 'unapproved-official', 'untyped-shortfall'] as const)(
+        'opens paid following recovery only with two approved, typed shortfalls (%s)', async scenario => {
+            const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
+            const providers = providerStore();
+            const adoption: AnalysisV2ProviderRunAdoptionStore = {
+                resolve: vi.fn(async input => ({
+                    sourceRequestId: '8df77338-2672-4ef2-93fe-13a0683ec9b4',
+                    sourceJobKey: input.jobKey,
+                    operationKey: input.operationKey,
+                    inputHash: input.inputHash,
+                    logicalProvider: input.logicalProvider,
+                    actorId: input.actorId,
+                    credentialSlot: input.credentialSlot,
+                    maxChargeUsd: input.maxChargeUsd,
+                    runId: input.operationKey.startsWith('relationship-followers:')
+                        ? 'SavedFollowers123' : input.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+                            ? 'SavedOfficial123' : 'SavedFollowing123',
+                    actualUsageUsd: 0.01,
+                    usageReconciledAt: capturedAt,
+                    ...(input.operationKey.startsWith('relationship-following:')
+                        && (input.actorId === APIFY_RELATIONSHIP_ACTOR_ID || scenario !== 'unapproved-official')
+                        ? { allowRelationshipIncompleteReplacement: true as const } : {}),
+                })),
+            };
+            const executor = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: 1, followingDeclaredCount: 1,
+                })),
+                providerRunStore: providers.value,
+                providerRunAdoptionStore: adoption,
+                getFollowers: async (_username, _count, options) => {
+                    expect(options?.providerRun?.resumeRunId).toBe('SavedFollowers123');
+                    return rows;
+                },
+                getFollowing: async (_username, _count, options) => {
+                    expect(options?.expectedResultCount).toBe(1);
+                    if (options?.providerRun?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) return rows;
+                    expect(['SavedFollowing123', 'SavedOfficial123']).toContain(options?.providerRun?.resumeRunId);
+                    if (scenario === 'untyped-shortfall' && options?.providerRun?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
+                        throw new Error('SCRAPING_INCOMPLETE_ERROR: missing data without verified coverage.');
+                    }
+                    throw new RelationshipCoverageIncompleteError(0, 1);
+                },
+                evidenceStore: {
+                    checkpointRelationshipSide: vi.fn(async input => input),
+                    freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+                } as unknown as AnalysisV2EvidenceStore,
+                env: { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
+            });
+            const attempt = () => executor(stageContext('relationships', state()));
+            const approved = scenario === 'approved';
+            const expected = approved ? 'stop after checkpoint' : scenario === 'unapproved-official'
+                ? 'ADOPTION_DATASET_UNAVAILABLE' : 'missing data without verified coverage';
+            await expect(attempt()).rejects.toThrow(expected);
+            await expect(attempt()).rejects.toThrow(expected);
+            const fresh = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+            expect(fresh.map(input => input.actorId)).toEqual(approved ? [
+                APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+            ] : []);
+            expect(new Set(fresh.map(input => input.operationKey)).size).toBe(approved ? 1 : 0);
+        }
+    );
 
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({
