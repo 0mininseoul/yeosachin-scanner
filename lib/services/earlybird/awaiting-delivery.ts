@@ -1,4 +1,4 @@
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { loadEarlybirdFinalAnalysisFailures } from './order-status';
@@ -14,6 +14,7 @@ const awaitingOrderRowSchema = z.object({
     target_instagram_id: z.string().min(1).max(30),
     plan_id: z.enum(['basic', 'standard', 'plus']),
     result_request_id: z.string().uuid().nullable(),
+    disclosure_version: z.string(),
     paid_at: z.string().datetime({ offset: true }).nullable(),
     created_at: z.string().datetime({ offset: true }),
 });
@@ -25,6 +26,7 @@ export interface AwaitingEarlybirdDelivery {
     createdAt: string | null;
     resultRequestId: string | null;
     analysisFailed?: true;
+    automaticDelivery?: true;
 }
 
 export class AwaitingEarlybirdDeliveryLookupError extends Error {
@@ -39,7 +41,7 @@ export async function listAwaitingEarlybirdDeliveries(
 ): Promise<readonly AwaitingEarlybirdDelivery[]> {
     const { data, error } = await supabaseAdmin
         .from('earlybird_orders')
-        .select('id, user_id, target_instagram_id, plan_id, result_request_id, paid_at, created_at')
+        .select('id, user_id, target_instagram_id, plan_id, result_request_id, disclosure_version, paid_at, created_at')
         .eq('user_id', userId)
         .in('status', AWAITING_DELIVERY_STATUSES);
 
@@ -63,6 +65,9 @@ export async function listAwaitingEarlybirdDeliveries(
             planId: order.plan_id,
             createdAt: order.paid_at ?? order.created_at,
             resultRequestId: order.result_request_id,
+            ...(order.paid_at && order.disclosure_version === EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION
+                ? { automaticDelivery: true as const }
+                : {}),
         }));
     }
     const failed = new Set<string>();

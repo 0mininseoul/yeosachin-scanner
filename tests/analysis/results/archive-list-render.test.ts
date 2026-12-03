@@ -1,7 +1,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { ArchiveEntry } from '../../../lib/services/analysis/archive-entries';
+import { buildArchiveEntries, type ArchiveEntry } from '../../../lib/services/analysis/archive-entries';
 import type { OwnerAnalysisHistoryItemV1 } from '../../../lib/services/analysis/owner-history';
 
 vi.mock('next/navigation', () => ({
@@ -60,6 +60,23 @@ describe('mypage archive list rendering', () => {
 
         expect(markup).not.toContain('<button');
         expect(markup).not.toContain('<a');
+    });
+
+    it('links a paid automatic order without a request to its own status page', () => {
+        const order = awaitingDeliveryEntry();
+        const markup = renderToStaticMarkup(createElement(AnalysisList, {
+            initialEntries: buildArchiveEntries([], [{
+                orderId: order.orderId,
+                targetInstagramId: order.targetInstagramId,
+                planId: 'basic',
+                createdAt: order.createdAt,
+                resultRequestId: null,
+                automaticDelivery: true,
+            }]),
+        }));
+
+        expect(markup).toContain('결과 대기 중');
+        expect(markup).toContain(`href="/earlybird?plan=basic&amp;orderId=${order.orderId}"`);
     });
 
     it('shows a paid order eligible for precision review as in progress and links to its notice', () => {
