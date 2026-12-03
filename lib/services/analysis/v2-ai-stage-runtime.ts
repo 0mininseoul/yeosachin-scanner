@@ -1,3 +1,4 @@
+import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
 import { VertexDispatchAuthorizationError } from '@/lib/services/ai/vertex-dispatch-window';
 import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 import { withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
@@ -95,6 +96,7 @@ export interface AnalysisV2AiJobFence {
     aiStagePolicyVersion: string;
     followupOutputHeadroom?: boolean;
     incidentTriageOperations?: ReadonlyMap<string, string>;
+    paidVertexIncidentRecovery?: true;
     narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
@@ -295,6 +297,7 @@ function adapter<T>(
         handlerDeadlineAtMs: fence.handlerDeadlineAtMs,
         schedulerRecoveryOnly: fence.schedulerRecoveryOnly,
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
+        paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,
     });
@@ -940,6 +943,12 @@ export function createDurableAnalysisV2AiStageRuntime(
                 } : audit;
                 const result = await runFeatures(input, featureAudit, {
                     aiStagePolicyVersion: policyVersion,
+                }).catch(error => {
+                    if (activeFence.paidVertexIncidentRecovery
+                        && error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403) {
+                        throw new AnalysisV2AiTerminalUnavailableError();
+                    }
+                    throw error;
                 });
                 return {
                     result,

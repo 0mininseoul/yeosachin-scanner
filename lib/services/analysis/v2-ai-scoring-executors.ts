@@ -2169,6 +2169,7 @@ function aiJobFence(
         aiStagePolicyVersion: policy.aiStagePolicyVersion,
         schedulerCapability: policy.schedulerCapability,
         followupOutputHeadroom: policy.followupOutputHeadroom,
+        paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
         handlerDeadlineAtMs: context.handlerDeadlineAtMs,
     };
 }
