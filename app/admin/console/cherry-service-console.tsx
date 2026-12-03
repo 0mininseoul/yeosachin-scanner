@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { loadCherryAdminOverview, CherryAdminAction } from '@/lib/services/cherry/admin';
 import { CherryOverviewView } from './cherry-overview-view';
+import { CherryTargetReportPanel } from './cherry-target-report-panel';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import { Card, Chip, EmptyRow, ErrorNotice, Loading } from './console-ui';
 import { CherryMembersView, CherrySubscriptionsView } from './cherry-records-console';
@@ -194,6 +195,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                         <button type="button" className="ac-link" disabled={busy || !email} onClick={() => act({ action: 'tester', email, enabled: false })}>허용 해제</button>
                     </form>
                 </Card>
+                <CherryTargetReportPanel />
                 <Card title="환불" description="그로블은 판매자 환불 API가 없어 그로블 대시보드에서 금액만큼 환불하고, 정기결제도 해지한 뒤 완료로 표시합니다. 신고 영구 차단·비공개 전환은 남은 기간 일할 금액입니다.">
                     <Table label="환불" head={['요청', '대상', '결제사', '금액', '사유', '상태', '처리']} empty="환불 요청이 없습니다.">
                         {overview.refunds.map(refund => {
