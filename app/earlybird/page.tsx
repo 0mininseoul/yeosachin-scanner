@@ -9,6 +9,7 @@ import { loadLatestEarlybirdOrder } from '@/lib/services/earlybird/order-status'
 import { earlybirdStatusNavigationTarget } from '@/lib/services/earlybird/payment-pending-status-refresh';
 import { EarlybirdStatus } from './earlybird-status';
 import { requireActiveAccountSession } from '@/lib/services/identity/account-principal-store';
+import queueStyles from './analysis-queue.module.css';
 
 export const dynamic = 'force-dynamic';
 
@@ -62,9 +63,9 @@ export default async function EarlybirdPage({
     if (immediateTarget) redirect(immediateTarget);
 
     return (
-        <div className="min-h-dvh">
+        <div className={`min-h-dvh ${queueStyles.page}`}>
             <TopBar />
-            <main className="mx-auto max-w-[500px] px-5 pb-16 pt-10">
+            <main className={`mx-auto max-w-[500px] px-5 pb-16 pt-10 ${queueStyles.content}`}>
                 {order ? (
                     <EarlybirdStatus
                         order={order}

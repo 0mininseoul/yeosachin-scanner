@@ -14,8 +14,12 @@ export type PaidAnalysisQueueEstimate = z.infer<typeof paidAnalysisQueueEstimate
 export function paidAnalysisQueueLabels(queuePosition?: number, peopleAhead?: number) {
     if (queuePosition === undefined || peopleAhead === undefined) return null;
     const estimatedWaitMinutes = peopleAhead * 30;
+    const positionNumber = queuePosition.toLocaleString('ko-KR');
+    const waitMinutes = estimatedWaitMinutes === 0 ? null : estimatedWaitMinutes.toLocaleString('ko-KR');
     return {
-        position: `${queuePosition.toLocaleString('ko-KR')}번`,
-        time: estimatedWaitMinutes === 0 ? '곧 시작' : `약 ${estimatedWaitMinutes.toLocaleString('ko-KR')}분`,
+        position: `${positionNumber}번`,
+        time: waitMinutes === null ? '곧 시작' : `약 ${waitMinutes}분`,
+        positionNumber,
+        waitMinutes,
     };
 }

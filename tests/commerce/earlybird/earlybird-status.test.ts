@@ -570,8 +570,14 @@ describe('earlybird mounted payment return recovery', () => {
             capacityWaitStatus: 'waiting',
             capacityQueuePosition: 2,
             capacityPeopleAhead: 2,
+            resultEmailNotificationAvailable: true,
         });
-        const firstInQueue = { ...waiting, capacityQueuePosition: 1, capacityPeopleAhead: 1 };
+        const firstInQueue = {
+            ...waiting,
+            capacityQueuePosition: 1,
+            capacityPeopleAhead: 1,
+            resultEmailNotificationAvailable: undefined,
+        };
         const started = automaticPendingOrder({
             systemStatus: 'analysis_in_progress',
             progressUrl: `/progress/${requestId}`,
@@ -582,14 +588,20 @@ describe('earlybird mounted payment return recovery', () => {
             .mockResolvedValueOnce(Response.json({ order: started }));
 
         render(waiting);
-        expect(container.textContent).toContain('현재 대기 순번 2번');
-        expect(container.textContent).toContain('예상 대기 시간 약 60분');
-        const guidance = container.querySelector('[aria-label="자동 분석 안내"]');
-        expect(guidance?.querySelector('h2')?.textContent?.trim()).toBe('화면을 나가도 괜찮아요');
+        const estimate = container.querySelector('[aria-live="polite"] dl');
+        expect(Array.from(estimate?.querySelectorAll('dt') ?? [], item => item.textContent))
+            .toEqual(['현재 대기번호', '예상 대기 시간']);
+        expect(Array.from(estimate?.querySelectorAll('dd') ?? [], item => item.textContent))
+            .toEqual(['2번', '약 60분']);
+        const guidance = container.querySelector('[aria-labelledby="analysis-queue-exit-title"]');
+        expect(guidance?.querySelector('h2')?.textContent?.trim()).toBe('화면을 닫아도 괜찮아요');
         expect(guidance?.textContent).toContain('내 차례가 되면 자동으로 분석을 시작해요.');
+        expect(guidance?.textContent).toContain('분석이 끝나면 이메일로 알려드릴게요.');
+        expect(container.querySelector('a[href="/mypage"]')?.textContent).toBe('보관함으로 이동');
         await act(async () => { await Promise.resolve(); });
-        expect(container.textContent).toContain('현재 대기 순번 1번');
-        expect(container.textContent).toContain('예상 대기 시간 약 30분');
+        expect(Array.from(estimate?.querySelectorAll('dd') ?? [], item => item.textContent))
+            .toEqual(['1번', '약 30분']);
+        expect(guidance?.textContent).not.toContain('이메일로 알려드릴게요.');
 
         await act(async () => {
             window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
@@ -600,7 +612,7 @@ describe('earlybird mounted payment return recovery', () => {
             `/api/earlybird/orders/latest?plan=standard&orderId=${waiting.orderId}`
         );
         expect(routerMock.replace).toHaveBeenCalledExactlyOnceWith(`/progress/${requestId}`);
-        expect(container.textContent).not.toContain('현재 대기 순번');
+        expect(container.querySelector('[aria-labelledby="analysis-queue-title"]')).toBeNull();
     });
 
     it('waits for the bounded analytics flush before navigating to a request-scoped progress URL', async () => {
