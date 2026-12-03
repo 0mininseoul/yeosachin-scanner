@@ -61,8 +61,10 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
 export function OverviewTrends({ overview, overviewError, cherry = false }: MetricsProps & { overviewError: string | null }) {
     const [period, setPeriod] = useState<'daily' | 'weekly'>('daily');
     const [costView, setCostView] = useState<'all' | 'apify'>('all');
-    const apifyOnly = !cherry && costView === 'apify';
     const buckets = overview ? (period === 'daily' ? overview.daily : overview.weekly) : [];
+    const hasApifyCosts = !cherry && buckets.length > 0
+        && buckets.every(b => b.apifyKnownCostUsd !== undefined && b.apifyConservativeCostUsd !== undefined);
+    const apifyOnly = hasApifyCosts && costView === 'apify';
     const labels = bucketLabels(buckets, period === 'weekly');
     const span = period === 'daily' ? '최근 14일' : '최근 8주';
     const visitors = buckets.map(bucket => bucket.visitors);
@@ -70,7 +72,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
     const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
-    const knownCosts = buckets.map(bucket => apifyOnly ? bucket.preflightCostUsd + bucket.analysisCostUsd : bucket.knownCostUsd);
+    const knownCosts = buckets.map(bucket => apifyOnly ? bucket.apifyKnownCostUsd! : bucket.knownCostUsd);
     const estimatedCosts = buckets.map((bucket, index) => {
         const conservative = apifyOnly ? bucket.apifyConservativeCostUsd : bucket.conservativeCostUsd;
         return conservative === undefined ? null : Math.max(0, conservative - knownCosts[index]!);
@@ -134,7 +136,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
             />}
             <TrendChart
                 title="지출된 원가"
-                actions={!cherry && <Segmented label="원가 범위" value={costView} onChange={setCostView} options={[
+                actions={hasApifyCosts && <Segmented label="원가 범위" value={costView} onChange={setCostView} options={[
                     { value: 'all', label: '전체' }, { value: 'apify', label: 'Apify' },
                 ]} />}
                 total={formatUsd(sum(knownCosts))}
@@ -147,7 +149,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 ]}
                 format={formatUsd}
                 note={cherry ? '체리 Apify 수집량과 AI 토큰 기준 · 사용량 미확인 호출은 예약액으로 표시 · 알림 발송비와 인프라 제외'
-                    : apifyOnly ? '사전 분석·본 분석의 Apify 호출 · 미정산 호출은 예약액 기준'
+                    : apifyOnly ? '사전 분석·본 분석의 Apify 호출 · 예약 상한은 추정분에 포함'
                         : '결제하지 않은 preflight를 포함한 모든 Apify·AI 호출 · 인프라 비용 제외'}
             />
         </div>}

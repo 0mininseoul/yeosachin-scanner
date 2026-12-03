@@ -41,6 +41,7 @@ const bucketSchema = z.object({
     /** knownCostUsd plus max charge / pre-call estimate of unsettled calls. */
     conservativeCostUsd: usd,
     apifyConservativeCostUsd: usd.optional(),
+    apifyKnownCostUsd: usd.optional(),
     preflightCostUsd: usd,
     analysisCostUsd: usd,
     aiCostUsd: usd,

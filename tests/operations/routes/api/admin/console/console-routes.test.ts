@@ -245,7 +245,7 @@ describe('operator console routes', () => {
         };
         const analyzerOverview = {
             ...overview,
-            daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1, apifyConservativeCostUsd: 0.6 })),
+            daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1, apifyConservativeCostUsd: 0.6, apifyKnownCostUsd: 0.4 })),
             weekly: overview.weekly.map(row => ({ ...row, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2, apifyConservativeCostUsd: 0.7 })),
         };
         Object.entries({
@@ -286,6 +286,7 @@ describe('operator console routes', () => {
         expect(body.daily[0]?.revenueKrw).toBeNull();
         expect(body.weekly.at(-1)?.revenueKrw).toBe(14900);
         expect(body.today.apifyConservativeCostUsd).toBe(0.6);
+        expect(body.today.apifyKnownCostUsd).toBe(0.4);
         expect(body.weekly.at(-1)?.apifyConservativeCostUsd).toBe(0.7);
         expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
