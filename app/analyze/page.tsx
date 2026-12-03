@@ -73,6 +73,7 @@ import { LoginModal } from '@/components/login-modal';
 import { PreflightPendingStatus, PreflightStatusRetryNotice } from '@/components/preflight-pending-status';
 import { PrecheckoutImmersive } from '@/components/precheckout-immersive';
 import { AnalysisPlanCards, AnalysisPlanSection } from '@/components/analysis-plan-selection';
+import { EarlybirdPlanCountdown, useEarlybirdPromotionActive } from '@/components/earlybird-plan-countdown';
 import {
     AnalysisExclusionPanel,
     AnalysisInstagramInput,
@@ -97,6 +98,7 @@ interface CheckoutStatusCta {
 
 export default function AnalyzePage() {
     const devPresentation = isDevUiPresentation();
+    const earlybirdPromotionActive = useEarlybirdPromotionActive();
     const [fixtureScenario, setFixtureScenario] = useState<DevFixtureScenario>('complete');
     const [instagramId, setInstagramId] = useState('');
     const [girlfriendInstagramId, setGirlfriendInstagramId] = useState('');
@@ -904,6 +906,13 @@ export default function AnalyzePage() {
         );
     }
 
+    const showEarlybirdPromotion = earlybirdPromotionActive
+        && !devPresentation
+        && !autoCheckoutTransitionVisible
+        && exclusionDecided
+        && activePrecheckoutSurface === 'legacy'
+        && !!readyPreflight;
+
     return (
         <div className="min-h-dvh">
             <Suspense fallback={null}>
@@ -919,6 +928,8 @@ export default function AnalyzePage() {
                     </button>
                 ) : undefined}
             />
+
+            {showEarlybirdPromotion && <EarlybirdPlanCountdown />}
 
             <main className="mx-auto max-w-[500px] px-5 pb-16 pt-7">
                 {devPresentation && <p className="mb-5 border-l-2 border-amber pl-3 text-[13px] text-fg-dim">Dev UI 검증 · 입력한 이름의 합성 프로필을 사용합니다. 모의 결제 후 더미 분석이 진행됩니다.</p>}
@@ -1052,6 +1063,7 @@ export default function AnalyzePage() {
                                         requiredPlan={readyPreflight.requiredPlan}
                                         selectedPlan={effectiveSelectedPlan}
                                         onPlanSelection={handlePlanSelection}
+                                        showEarlybirdDeadline={showEarlybirdPromotion}
                                     />
 
                                     {readyPreflight
