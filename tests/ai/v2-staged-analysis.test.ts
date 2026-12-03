@@ -2504,6 +2504,11 @@ describe('V2 staged AI services', () => {
             expect(prompt).toContain('양방향이어도 좋아요는 정확히 한 문장');
             const repeated = { lines: [lines[0], { ...lines[1], text: lines[1].text.replace(post, '좋아요를 남겨준 점도 다시 눈에 띄어요.') }] };
             expect(schema.safeParse(repeated).success).toBe(false);
+            const filler = lines.map(line => ({
+                text: line.text.replace(post, '자세한 내용은 이미지에서 확인할 수 있어요.'),
+                evidenceRefs: [...line.evidenceRefs, input.media[0].selectionId],
+            }));
+            expect(schema.safeParse({ lines: filler }).success).toBe(false);
             expect(schema.safeParse({ lines: [
                 { text: reaction, evidenceRefs: likeRefs },
                 { text: profile + ' ' + post, evidenceRefs: ['profile:bio', 'caption:1'] },
@@ -2538,6 +2543,29 @@ describe('V2 staged AI services', () => {
         expect(result.lines[profileFirst ? 1 : 0]).toContain('좋아요');
         expect(result.lines.join(' ')).toContain('필름카메라');
         expect(result.lines.join(' ')).toContain('도예');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
+    it('repairs a like-only card when the only saved profile cue would look like another like', async () => {
+        const input = narrativeInput();
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetComment = notObserved();
+        input.bio = '하트';
+        input.captions = [];
+        input.media = [];
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const style = { interactionSummaryVersion: 'v4' as const, interactionSummaryProfileFirst: true };
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, ...style });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        const invalid = new GeminiResponseValidationError('invalid card', {
+            category: 'schema_validation', issues: [{ path: 'lines', code: 'custom' }], truncated: false,
+        });
+        mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
+        const result = await highRiskNarrative(input, hooks, {
+            ...style, aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
+        });
+        expect(result.lines[0].match(/좋아요/gu)).toHaveLength(1);
+        expect(result.lines[1]).not.toContain('하트');
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
