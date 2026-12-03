@@ -2473,6 +2473,103 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
+    it.each([false, true])('uses one like sentence and varies the opening: %s', async profileFirst => {
+        const input = narrativeInput();
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetComment = notObserved();
+        input.bio = '도예 작업실에서 그릇을 만들어요.';
+        input.captions[0].text = '필름카메라로 오래된 간판을 기록해요.';
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const style = { interactionSummaryVersion: 'v4' as const, interactionSummaryProfileFirst: profileFirst };
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, ...style });
+        const other = createHighRiskNarrativeResultIdentity(input, policy, {
+            interactionSummary: true, ...style, interactionSummaryProfileFirst: !profileFirst,
+        });
+        expect(identity.operationKey).not.toBe(other.operationKey);
+        expect(identity).toMatchObject({ modelName: other.modelName, thinkingLevel: other.thinkingLevel });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        const reaction = '박민지님과 김준호님은 서로의 게시물에 좋아요를 눌렀어요.';
+        const profile = '박민지님은 프로필 소개에 도예 작업실 이야기를 적어뒀어요.';
+        const post = '게시물에는 필름카메라로 찍은 오래된 간판을 남겨요.';
+        const likeRefs = ['like:candidate-to-target', 'like:target-to-candidate'];
+        const lines = profileFirst ? [
+            { text: profile, evidenceRefs: ['profile:bio'] },
+            { text: reaction + ' ' + post, evidenceRefs: [...likeRefs, 'caption:1'] },
+        ] : [
+            { text: reaction, evidenceRefs: likeRefs },
+            { text: profile + ' ' + post, evidenceRefs: ['profile:bio', 'caption:1'] },
+        ];
+        mocks.analyzeWithGemini.mockImplementation(async (prompt, _images, { schema }) => {
+            expect(prompt).toContain(profileFirst ? '직접 반응은 두 번째 문장부터' : '확인된 행동으로 시작');
+            expect(prompt).toContain('양방향이어도 좋아요는 정확히 한 문장');
+            const repeated = { lines: [lines[0], { ...lines[1], text: lines[1].text.replace(post, '좋아요를 남겨준 점도 다시 눈에 띄어요.') }] };
+            expect(schema.safeParse(repeated).success).toBe(false);
+            expect(schema.safeParse({ lines: [
+                { text: reaction, evidenceRefs: likeRefs },
+                { text: profile + ' ' + post, evidenceRefs: ['profile:bio', 'caption:1'] },
+            ] }).success).toBe(!profileFirst);
+            return schema.parse({ lines });
+        });
+        const result = await highRiskNarrative(input, hooks, {
+            ...style, aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
+        });
+        expect(result.lines).toEqual(lines.map(line => line.text));
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('repairs repeated likes using sourced details without another model call: %s', async profileFirst => {
+        const input = narrativeInput();
+        input.interactions.comments = [];
+        input.interactions.candidateToTargetComment = notObserved();
+        input.bio = '도예 작업실에서 그릇을 만들어요.';
+        input.captions[0].text = '필름카메라로 오래된 간판을 기록해요.';
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const style = { interactionSummaryVersion: 'v4' as const, interactionSummaryProfileFirst: profileFirst };
+        const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, ...style });
+        const hooks = { ...audit('highRiskNarrative', input, policy), operationKey: identity.operationKey, resultIdentity: identity };
+        const invalid = new GeminiResponseValidationError('repeated likes', {
+            category: 'schema_validation', issues: [{ path: 'lines', code: 'custom' }], truncated: false,
+        });
+        mocks.analyzeWithGemini.mockRejectedValueOnce(new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR', { cause: invalid }));
+        const result = await highRiskNarrative(input, hooks, {
+            ...style, aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
+        });
+        expect(result.lines.join(' ').match(/좋아요/gu)).toHaveLength(1);
+        expect(result.lines[profileFirst ? 1 : 0]).toContain('좋아요');
+        expect(result.lines.join(' ')).toContain('필름카메라');
+        expect(result.lines.join(' ')).toContain('도예');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['v2', 'v3', null] as const)('only selects the varied prompt after checking existing operations: %s', async retained => {
+        const input = narrativeInput();
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const prepare = vi.fn(async (promptVersion: string) => ({
+            source: null, result: null,
+            startingAttempt: promptVersion === `high-risk-interactions-${retained}` ? 2 : 1,
+        }));
+        const runNarrative = vi.fn().mockResolvedValue({
+            lines: ['첫 문장이에요.', '다음 문장이에요. 마지막 문장이에요.'],
+            evidenceRefs: [[], []], source: 'gemini',
+        });
+        const createAudit: NonNullable<Parameters<typeof createDurableAnalysisV2AiStageRuntime>[0]['createAudit']> =
+            options => ({
+                requestId: options.requestId, operationKey: options.resultIdentity.operationKey,
+                resultIdentity: options.resultIdentity, resultSchema: options.resultSchema,
+                prepare: () => prepare(options.resultIdentity.promptVersion),
+                onBeforeAttempt: vi.fn(), onAttemptTelemetry: vi.fn(),
+            });
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runNarrative });
+        await runtime.narrative(input, {
+            requestId, claimToken: '223e4567-e89b-42d3-a456-426614174000', // gitleaks:allow
+            jobKey: 'track:narratives:batch:0', aiStagePolicyVersion: policy, narrativeComposition: 'profile_first',
+        });
+        expect(prepare.mock.calls.flat()).toEqual(retained === 'v2'
+            ? ['high-risk-interactions-v2'] : ['high-risk-interactions-v2', 'high-risk-interactions-v3']);
+        expect(runNarrative).toHaveBeenCalledExactlyOnceWith(input, expect.anything(),
+            expect.objectContaining({ interactionSummaryVersion: retained ?? 'v4', interactionSummaryProfileFirst: true }));
+    });
+
     it.each([false, true])('keeps emphatic attention when comments span distinct posts: %s', async distinctPosts => {
         const input = narrativeInput();
         input.interactions.candidateToTargetLike = notObserved();

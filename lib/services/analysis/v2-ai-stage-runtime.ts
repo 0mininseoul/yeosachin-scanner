@@ -98,6 +98,7 @@ export interface AnalysisV2AiJobFence {
     incidentTriageOperations?: ReadonlyMap<string, string>;
     paidVertexIncidentRecovery?: true;
     narrativeMaxOutputTokens?: number;
+    narrativeComposition?: 'reaction_first' | 'profile_first';
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -1123,9 +1124,11 @@ export function createDurableAnalysisV2AiStageRuntime(
                 ? { maxOutputTokens: fence.narrativeMaxOutputTokens } : {};
             const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                 ? { escalationReason: 'high_value' as const } : {};
-            const prepareVersion = (version: 'v2' | 'v3') => {
+            const profileFirst = fence.narrativeComposition === 'profile_first';
+            const prepareVersion = (version: 'v2' | 'v3' | 'v4') => {
                 const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
-                    interactionSummary, interactionSummaryVersion: version, ...outputLimit, ...escalation,
+                    interactionSummary, interactionSummaryVersion: version,
+                    interactionSummaryProfileFirst: profileFirst, ...outputLimit, ...escalation,
                 });
                 return { version, identity, audit: adapter(createAudit, fence, identity, highRiskNarrativeModelResponseSchema) };
             };
@@ -1134,7 +1137,13 @@ export function createDurableAnalysisV2AiStageRuntime(
                 // Only a clean first attempt may move to the new prompt key. An old
                 // checkpoint, retry, or preparation error stays on its existing path.
                 const previous = await prepared.audit.prepare();
-                if (previous.result === null && previous.startingAttempt === 1) prepared = prepareVersion('v3');
+                if (previous.result === null && previous.startingAttempt === 1) {
+                    prepared = prepareVersion('v3');
+                    if (fence.narrativeComposition) {
+                        const current = await prepared.audit.prepare();
+                        if (current.result === null && current.startingAttempt === 1) prepared = prepareVersion('v4');
+                    }
+                }
             }
             const { version, identity, audit } = prepared;
             const result = await runNarrative(
@@ -1145,6 +1154,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                     ...outputLimit,
                     ...(interactionSummary ? {
                         narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
+                        interactionSummaryProfileFirst: profileFirst,
                     } : {}),
                     ...escalation,
                 },

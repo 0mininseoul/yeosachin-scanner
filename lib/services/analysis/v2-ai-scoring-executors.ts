@@ -796,7 +796,10 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     profileAiConcurrency?: number;
     partnerSafetyConcurrency?: number;
     narrativeConcurrency?: number;
-    loadNarrativeMaxOutputTokens?: (requestId: string) => Promise<number | undefined>;
+    loadNarrativeRelease?: (requestId: string) => Promise<{
+        maxOutputTokens?: number;
+        varyComposition: boolean;
+    }>;
     isAutomaticPaidOrder?: (requestId: string) => Promise<boolean>;
     analysisLifecycleEventEmitter?: typeof emitAnalysisLifecycleEvent;
     /**
@@ -3956,14 +3959,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
         },
 
         async narrative(context) {
-            const [finalScores, outcomes, targetEvidence, reverse, target, narrativeMaxOutputTokens] = await Promise.all([
+            const [finalScores, outcomes, targetEvidence, reverse, target, narrativeRelease] = await Promise.all([
                 dependencies.stageStore.loadFinalScores(checkpointClaim(context)),
                 dependencies.stageStore.loadProfileAiOutcomes(checkpointClaim(context)),
                 dependencies.evidence.loadTargetEvidence(checkpointClaim(context)),
                 dependencies.stageStore.loadReverseLikes(checkpointClaim(context)),
                 dependencies.targetProfiles.loadTargetProfile(checkpointClaim(context)),
                 context.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
-                    ? dependencies.loadNarrativeMaxOutputTokens?.(context.claim.requestId) : undefined,
+                    ? dependencies.loadNarrativeRelease?.(context.claim.requestId) : undefined,
             ]);
             if (!finalScores || !reverse) {
                 throw new Error('ANALYSIS_V2_NARRATIVE_DEPENDENCY_MISSING');
@@ -3973,14 +3976,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             }
             const outcomeById = new Map(outcomes.map(row => [row.candidateId, row]));
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
-            const fence = { ...aiJobFence(context), narrativeMaxOutputTokens };
+            const fence = { ...aiJobFence(context), narrativeMaxOutputTokens: narrativeRelease?.maxOutputTokens };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')
                 ? new Map<string, V211CopySubjects>()
                 : undefined;
             const rows = await runBounded(
                 finalScores.narrativeCandidateIds,
                 narrativeConcurrency,
-                async candidateId => {
+                async (candidateId, index) => {
                     const outcome = outcomeById.get(candidateId);
                     if (
                         !outcome?.profile
@@ -4033,7 +4036,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         ...input.forbiddenIdentifiers,
                         ...input.publicSubjects,
                     });
-                    const analyzed = await dependencies.ai.narrative(input, fence);
+                    const analyzed = await dependencies.ai.narrative(input, {
+                        ...fence,
+                        ...(narrativeRelease?.varyComposition
+                            ? { narrativeComposition: index % 2 === 0 ? 'reaction_first' : 'profile_first' }
+                            : {}),
+                    });
                     return {
                         candidateId,
                         lines: analyzed.result.lines,
