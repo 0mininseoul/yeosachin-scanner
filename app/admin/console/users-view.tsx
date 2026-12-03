@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { PAGE_SIZE, errorMessage, formatCount, formatDateTime, formatKrw, requestJson } from './console-data';
-import { Chip, EmptyRow } from './console-ui';
+import { Chip, EmptyRow, ErrorNotice } from './console-ui';
 import { TablePanel, TableTools } from './table-panel';
 import { UserOrderHistory } from './user-order-history';
 import { UserFeedbackHistory } from './result-feedback-view';
@@ -65,8 +65,15 @@ function lifecycleTone(value: UserRow[string]): 'ok' | 'warn' | 'block' | 'none'
     return 'none';
 }
 
-function UserDetailDrawer({ row, refreshVersion, onRefresh, onClose }: { row: UserRow; refreshVersion: number; onRefresh: () => void; onClose: () => void }) {
+function UserDetailDrawer({ row, refreshVersion, error, onRefresh, onClose }: {
+    row: UserRow;
+    refreshVersion: number;
+    error: string | null;
+    onRefresh: () => void;
+    onClose: () => void;
+}) {
     const dialogRef = useRef<HTMLDialogElement>(null);
+    const pressedBackdrop = useRef(false);
     const extraKeys = Object.keys(row).filter(key => !FIELD_ORDER.includes(key)).sort();
 
     useEffect(() => {
@@ -89,7 +96,12 @@ function UserDetailDrawer({ row, refreshVersion, onRefresh, onClose }: { row: Us
         aria-modal="true"
         aria-labelledby="admin-user-drawer-title"
         onCancel={event => { event.preventDefault(); onClose(); }}
-        onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+        onPointerDown={event => { pressedBackdrop.current = event.button === 0 && event.target === event.currentTarget; }}
+        onPointerCancel={() => { pressedBackdrop.current = false; }}
+        onPointerUp={event => {
+            if (pressedBackdrop.current && event.target === event.currentTarget) onClose();
+            pressedBackdrop.current = false;
+        }}
     >
         <header className="ac-user-drawer-header">
             <h2 id="admin-user-drawer-title">{str(row.name) ?? str(row.nickname) ?? '유저 상세'}</h2>
@@ -101,6 +113,7 @@ function UserDetailDrawer({ row, refreshVersion, onRefresh, onClose }: { row: Us
         <div className="ac-user-drawer-body">
             <section aria-labelledby="admin-user-account-title">
                 <header className="ac-card-h"><h3 id="admin-user-account-title">계정 정보</h3></header>
+                <ErrorNotice message={error} onRetry={onRefresh} />
                 <dl className="ac-user-fields">
                     {[...FIELD_ORDER.filter(key => key in row), ...extraKeys].map(key => <div key={key}>
                         <dt>{FIELD_LABEL[key] ?? key}<small>{key}</small></dt>
@@ -133,6 +146,7 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
     const sequence = useRef(0);
     const loadedPages = useRef(0);
     const lastRefresh = useRef(refreshVersion);
+    const openedFromOrder = useRef(false);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebounced(search.trim()), 300);
@@ -161,7 +175,10 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
             loadedPages.current = cursor ? loadedPages.current + pageCount : pageCount;
             setRows(previous => cursor ? [...previous, ...fetched] : fetched);
             setNextCursor(next);
-            if (orderId) setOpen(fetched[0]?.id ?? null);
+            if (orderId && !openedFromOrder.current && fetched[0]) {
+                openedFromOrder.current = true;
+                setOpen(fetched[0].id);
+            }
         } catch (caught) {
             if (sequence.current !== current) return;
             if (!cursor && !keepRowsOnError) { setRows([]); setNextCursor(null); }
@@ -218,6 +235,6 @@ function UsersTable({ orderId, refreshVersion, onRefresh }: { orderId?: string; 
                 </tbody>
             </table>
         </TablePanel>
-        {selectedUser ? <UserDetailDrawer key={selectedUser.id} row={selectedUser} refreshVersion={refreshVersion} onRefresh={onRefresh} onClose={() => setOpen(null)} /> : null}
+        {selectedUser ? <UserDetailDrawer key={selectedUser.id} row={selectedUser} refreshVersion={refreshVersion} error={error} onRefresh={onRefresh} onClose={() => setOpen(null)} /> : null}
     </>;
 }

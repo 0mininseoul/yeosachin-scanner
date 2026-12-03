@@ -295,6 +295,7 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
     const partial = { ...cancelledOrder, orderId: '30000000-0000-4000-8000-000000000014',
         orderStatus: 'completed', targetInstagramId: 'partial.example', partiallyRefunded: true };
     let failFirstHistoryPage = false;
+    let failAccountRefresh = false;
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
         const url = new URL(String(input), 'https://example.test');
         if (url.pathname === '/api/admin/user-order-history') {
@@ -317,6 +318,10 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
             }], nextCursor: null });
         }
         if (url.pathname === '/api/admin/users') {
+            if (failAccountRefresh) {
+                failAccountRefresh = false;
+                return Response.json({}, { status: 503 });
+            }
             if (url.searchParams.has('cursor')) return Response.json({ rows: [
                 { id: userId, name: '고객', paid_order_count: 3, refunded_order_count: 1, partially_refunded_order_count: 1, cancelled_order_count: 1 },
             ], nextCursor: null });
@@ -366,6 +371,9 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
         const order = [...container.querySelectorAll('a')].find(link => link.textContent === '@cancelled.example');
         const href = new URL(order!.href);
         expect(href.searchParams.get('orderId')).toBe(cancelledOrder.orderId);
+        failAccountRefresh = true;
+        await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 새로고침"]')!.click());
+        expect(drawer.querySelector('section[aria-labelledby="admin-user-account-title"] [role="alert"]')?.textContent).toContain('다시 시도');
         await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 닫기"]')!.click());
         expect(container.querySelector('dialog')).toBeNull();
         expect(document.activeElement).toBe(customer);
