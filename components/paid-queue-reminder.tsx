@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { z } from 'zod';
 import { primaryCls } from '@/components/case-ui';
 import { PAID_EARLYBIRD_PLAN_IDS } from '@/lib/domain/earlybird/catalog';
+import styles from './paid-queue-reminder.module.css';
 
 const responseSchema = z.object({
     order: z.object({
@@ -28,6 +29,7 @@ function dismissedInThisTab(orderId: string) {
 export function PaidQueueReminder() {
     const [order, setOrder] = useState<z.infer<typeof responseSchema>['order']>(null);
     const dialog = useRef<HTMLDialogElement>(null);
+    const title = useRef<HTMLHeadingElement>(null);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -50,7 +52,10 @@ export function PaidQueueReminder() {
     }, []);
 
     useEffect(() => {
-        if (order && dialog.current && !dialog.current.open) dialog.current.showModal();
+        if (order && dialog.current && !dialog.current.open) {
+            dialog.current.showModal();
+            title.current?.focus({ preventScroll: true });
+        }
     }, [order]);
 
     if (!order) return null;
@@ -72,26 +77,31 @@ export function PaidQueueReminder() {
             onClose={dismiss}
             aria-labelledby="paid-queue-reminder-title"
             aria-describedby="paid-queue-reminder-description"
-            className="m-auto w-[calc(100%_-_2.5rem)] max-w-sm border border-line bg-ink-2 p-6 text-fg shadow-2xl backdrop:bg-ink/80"
+            className={`${styles.dialog} anim-sheet-rise`}
         >
-            <div className="flex items-start justify-between gap-3">
-                <h2 id="paid-queue-reminder-title" className="text-xl font-extrabold tracking-tight">
-                    아직 분석 대기 중이에요
-                </h2>
+            <div className={styles.message}>
+                <span className={styles.radar} aria-hidden="true" />
                 <button
                     type="button"
-                    className="shrink-0 px-2 py-1 text-sm font-semibold text-fg-dim hover:text-fg"
+                    className={styles.close}
+                    aria-label="닫기"
                     onClick={() => dialog.current?.close()}
                 >
-                    닫기
+                    <span aria-hidden="true" />
                 </button>
+                <h2 ref={title} id="paid-queue-reminder-title" tabIndex={-1} className={styles.title}>
+                    아직 분석<br />{' '}대기 중이에요
+                </h2>
+                <p id="paid-queue-reminder-description" className={styles.description}>
+                    화면을 닫아도 내 차례가 되면 자동으로 분석을 시작해요.
+                </p>
             </div>
-            <p id="paid-queue-reminder-description" className="mt-3 text-sm leading-relaxed text-fg-dim">
-                내 차례가 되면 자동으로 분석을 시작해요.
-            </p>
-            <Link href={href} prefetch={false} onClick={dismiss} className={`mt-5 ${primaryCls}`}>
-                대기 화면 보기
-            </Link>
+            <div className={styles.footer}>
+                <Link href={href} prefetch={false} onClick={dismiss} className={`${primaryCls} ${styles.action}`}>
+                    대기 화면 보기
+                    <span className={styles.arrow} aria-hidden="true" />
+                </Link>
+            </div>
         </dialog>
     );
 }
