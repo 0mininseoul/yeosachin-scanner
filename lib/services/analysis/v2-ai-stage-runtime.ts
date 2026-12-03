@@ -100,7 +100,7 @@ export interface AnalysisV2AiJobFence {
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     paidVertexIncidentRecovery?: true;
     narrativeMaxOutputTokens?: number;
-    narrativeComposition?: 'reaction_first' | 'profile_first';
+    narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -1145,7 +1145,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                 ? { escalationReason: 'high_value' as const } : {};
             const profileFirst = fence.narrativeComposition === 'profile_first';
-            const prepareVersion = (version: 'v2' | 'v3' | 'v4') => {
+            const prepareVersion = (version: 'v2' | 'v3' | 'v4' | 'v5') => {
                 const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
                     interactionSummary, interactionSummaryVersion: version,
                     interactionSummaryProfileFirst: profileFirst, ...outputLimit, ...escalation,
@@ -1161,7 +1161,13 @@ export function createDurableAnalysisV2AiStageRuntime(
                     prepared = prepareVersion('v3');
                     if (fence.narrativeComposition) {
                         const current = await prepared.audit.prepare();
-                        if (current.result === null && current.startingAttempt === 1) prepared = prepareVersion('v4');
+                        if (current.result === null && current.startingAttempt === 1) {
+                            prepared = prepareVersion('v4');
+                            if (fence.narrativeComposition === 'reaction_last') {
+                                const retained = await prepared.audit.prepare();
+                                if (retained.result === null && retained.startingAttempt === 1) prepared = prepareVersion('v5');
+                            }
+                        }
                     }
                 }
             }
