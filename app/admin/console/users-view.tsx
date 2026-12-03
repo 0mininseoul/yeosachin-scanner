@@ -26,7 +26,8 @@ const FIELD_LABEL: Record<string, string> = {
     account_class: '계정 분류', traffic_class: '트래픽 분류', lifecycle: '계정 상태',
     classification_version: '분류 버전', first_paid_at: '첫 결제 시각', signup_attribution_label: '가입 유입 경로',
     created_at: '가입 시각', updated_at: '수정 시각',
-    paid_order_count: '결제 주문 수', refunded_order_count: '환불 주문 수', cancelled_order_count: '취소 주문 수',
+    paid_order_count: '결제 주문 수', refunded_order_count: '환불 주문 수',
+    partially_refunded_order_count: '부분 환불 주문 수', cancelled_order_count: '취소 주문 수',
     paid_amount_krw: '누적 결제 금액', last_paid_at: '마지막 결제 시각',
     lead_input_count: '분석 입력 수',
 };
@@ -51,6 +52,7 @@ function paidOrderCountLabel(row: UserRow): string {
     const total = Number(row.paid_order_count ?? 0);
     const reversals = [
         { label: '환불', count: Number(row.refunded_order_count ?? 0) },
+        { label: '부분 환불', count: Number(row.partially_refunded_order_count ?? 0) },
         { label: '취소', count: Number(row.cancelled_order_count ?? 0) },
     ].filter(({ count }) => count > 0).map(({ label, count }) => total === 1 ? label : `${label} ${formatCount(count)}건`);
     return `${formatCount(total)}건${reversals.length ? `(${reversals.join(' · ')})` : ''}`;
@@ -77,36 +79,51 @@ function UsersTable({ orderId, refreshVersion }: { orderId?: string; refreshVers
     const [error, setError] = useState<string | null>(null);
     const [open, setOpen] = useState<string | null>(null);
     const sequence = useRef(0);
+    const loadedPages = useRef(0);
+    const lastRefresh = useRef(refreshVersion);
 
     useEffect(() => {
         const timer = window.setTimeout(() => setDebounced(search.trim()), 300);
         return () => window.clearTimeout(timer);
     }, [search]);
 
-    const load = useCallback(async (cursor: string | null) => {
+    const load = useCallback(async (cursor: string | null, pages = 1, keepRowsOnError = false) => {
         const current = sequence.current + 1;
         sequence.current = current;
         setLoading(true);
         setError(null);
         const params = orderId ? new URLSearchParams({ orderId }) : new URLSearchParams({ pageSize: String(PAGE_SIZE) });
         if (debounced) params.set('search', debounced.slice(0, 100));
-        if (cursor) params.set('cursor', cursor);
         try {
-            const body = await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
-            if (sequence.current !== current) return;
-            setRows(previous => (cursor ? [...previous, ...body.rows as UserRow[]] : body.rows as UserRow[]));
-            setNextCursor(body.nextCursor);
-            if (orderId) setOpen(body.rows[0]?.id ?? null);
+            const fetched: UserRow[] = [];
+            let next = cursor;
+            let pageCount = 0;
+            do {
+                if (next) params.set('cursor', next); else params.delete('cursor');
+                const body = await requestJson(`/api/admin/users?${params.toString()}`, usersSchema);
+                if (sequence.current !== current) return;
+                fetched.push(...body.rows);
+                next = body.nextCursor;
+                pageCount += 1;
+            } while (next && pageCount < pages);
+            loadedPages.current = cursor ? loadedPages.current + pageCount : pageCount;
+            setRows(previous => cursor ? [...previous, ...fetched] : fetched);
+            setNextCursor(next);
+            if (orderId) setOpen(fetched[0]?.id ?? null);
         } catch (caught) {
             if (sequence.current !== current) return;
-            if (!cursor) { setRows([]); setNextCursor(null); }
+            if (!cursor && !keepRowsOnError) { setRows([]); setNextCursor(null); }
             setError(errorMessage(caught, '유저 목록을 불러오지 못했습니다.'));
         } finally {
             if (sequence.current === current) setLoading(false);
         }
     }, [debounced, orderId]);
 
-    useEffect(() => { void load(null); }, [load, refreshVersion]);
+    useEffect(() => {
+        const refreshing = lastRefresh.current !== refreshVersion;
+        lastRefresh.current = refreshVersion;
+        void load(null, refreshing ? Math.max(1, loadedPages.current) : 1, refreshing);
+    }, [load, refreshVersion]);
 
     return <TablePanel
         tools={<TableTools
@@ -116,7 +133,7 @@ function UsersTable({ orderId, refreshVersion }: { orderId?: string; refreshVers
             search={orderId ? undefined : { value: search, onChange: setSearch, label: '유저 검색', placeholder: '이름 · 닉네임 · 이메일 · 전화번호' }}
         />}
         error={error}
-        onRetry={() => void load(null)}
+        onRetry={() => void load(null, Math.max(1, loadedPages.current), rows.length > 0)}
         loading={loading}
         loadedLabel={`${rows.length}명 불러옴`}
         hasNext={nextCursor !== null}

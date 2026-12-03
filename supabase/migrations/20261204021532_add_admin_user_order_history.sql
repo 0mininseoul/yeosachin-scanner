@@ -1,7 +1,44 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 
-CREATE FUNCTION public.load_admin_user_order_history(
+CREATE VIEW public.admin_user_paid_orders
+WITH (security_invoker = TRUE)
+AS
+SELECT o.id, o.user_id, o.status, o.plan_id, o.target_instagram_id, o.paid_at, o.actual_amount_krw,
+       o.status NOT IN ('refunded', 'cancelled') AND EXISTS (
+           SELECT 1
+           FROM public.earlybird_webhook_events AS event
+           WHERE event.payment_id = o.payment_id
+             AND event.refund_amount_krw > 0
+             AND event.refund_amount_krw <= o.actual_amount_krw
+             AND event.refunded_at <= pg_catalog.now()
+             AND (
+                 (event.order_id = o.id AND event.disposition = 'partial_refund_recorded')
+                 OR (
+                     event.order_id IS NULL
+                     AND event.disposition = 'refund_unmatched'
+                     AND event.event_type = 'payment.refunded'
+                     AND event.partial_refund IS TRUE
+                     AND event.product_id = o.expected_groble_product_id
+                     AND event.product_id = o.actual_groble_product_id
+                     AND event.amount_krw = o.actual_amount_krw
+                 )
+             )
+       ) AS partially_refunded
+FROM public.earlybird_orders AS o
+WHERE o.paid_at IS NOT NULL
+  AND o.payment_id IS NOT NULL
+  AND o.actual_amount_krw > 0
+  AND o.status IN (
+      'paid', 'analysis_in_progress', 'completed',
+      'refund_pending', 'refunded', 'overflow_refund_required', 'cancelled'
+  )
+  AND public.admin_console_is_real_order(o.actual_amount_krw, o.expected_amount_krw, o.preflight_id);
+
+REVOKE ALL ON TABLE public.admin_user_paid_orders FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON TABLE public.admin_user_paid_orders TO service_role;
+
+CREATE OR REPLACE FUNCTION public.load_admin_user_order_history(
     p_user_id UUID,
     p_cursor_paid_at TIMESTAMPTZ,
     p_cursor_id UUID,
@@ -11,12 +48,9 @@ RETURNS JSONB
 LANGUAGE SQL STABLE SET search_path = ''
 AS $$
     WITH page AS (
-        SELECT o.id, o.status, o.plan_id, o.target_instagram_id, o.paid_at, o.actual_amount_krw,
-               o.payment_id, o.expected_groble_product_id, o.actual_groble_product_id
-        FROM public.earlybird_orders AS o
+        SELECT o.id, o.status, o.plan_id, o.target_instagram_id, o.paid_at, o.actual_amount_krw, o.partially_refunded
+        FROM public.admin_user_paid_orders AS o
         WHERE o.user_id = p_user_id
-          AND o.paid_at IS NOT NULL
-          AND public.admin_console_is_real_order(o.actual_amount_krw, o.expected_amount_krw, o.preflight_id)
           AND (p_cursor_paid_at IS NULL OR (o.paid_at, o.id) < (p_cursor_paid_at, p_cursor_id))
         ORDER BY o.paid_at DESC, o.id DESC
         LIMIT LEAST(GREATEST(p_page_size, 1), 51)
@@ -29,26 +63,7 @@ AS $$
             'targetInstagramId', o.target_instagram_id,
             'paidAt', o.paid_at,
             'paidAmountKrw', o.actual_amount_krw,
-            'partiallyRefunded', EXISTS (
-                SELECT 1
-                FROM public.earlybird_webhook_events AS event
-                WHERE event.payment_id = o.payment_id
-                  AND event.refund_amount_krw > 0
-                  AND event.refund_amount_krw <= o.actual_amount_krw
-                  AND event.refunded_at <= pg_catalog.now()
-                  AND (
-                      (event.order_id = o.id AND event.disposition = 'partial_refund_recorded')
-                      OR (
-                          event.order_id IS NULL
-                          AND event.disposition = 'refund_unmatched'
-                          AND event.event_type = 'payment.refunded'
-                          AND event.partial_refund IS TRUE
-                          AND event.product_id = o.expected_groble_product_id
-                          AND event.product_id = o.actual_groble_product_id
-                          AND event.amount_krw = o.actual_amount_krw
-                      )
-                  )
-            )
+            'partiallyRefunded', o.partially_refunded
         )
         ORDER BY o.paid_at DESC, o.id DESC
     ), '[]'::JSONB))
@@ -115,6 +130,7 @@ BEGIN
         (pg_catalog.to_jsonb(page) - 'sort_at') || pg_catalog.jsonb_build_object(
             'paid_order_count', orders.paid_count,
             'refunded_order_count', orders.refunded_count,
+            'partially_refunded_order_count', orders.partially_refunded_count,
             'cancelled_order_count', orders.cancelled_count,
             'paid_amount_krw', orders.paid_amount,
             'last_paid_at', orders.last_paid_at,
@@ -129,11 +145,11 @@ BEGIN
         SELECT pg_catalog.count(*) AS paid_count,
                pg_catalog.count(*) FILTER (WHERE o.status = 'refunded') AS refunded_count,
                pg_catalog.count(*) FILTER (WHERE o.status = 'cancelled') AS cancelled_count,
+               pg_catalog.count(*) FILTER (WHERE o.partially_refunded) AS partially_refunded_count,
                COALESCE(pg_catalog.sum(o.actual_amount_krw) FILTER (WHERE o.status IN ('paid', 'analysis_in_progress', 'completed')), 0) AS paid_amount,
                pg_catalog.max(o.paid_at) AS last_paid_at
-        FROM public.earlybird_orders AS o
-        WHERE o.user_id = page.id AND o.paid_at IS NOT NULL
-          AND public.admin_console_is_real_order(o.actual_amount_krw, o.expected_amount_krw, o.preflight_id)
+        FROM public.admin_user_paid_orders AS o
+        WHERE o.user_id = page.id
     ) AS orders ON TRUE
     LEFT JOIN LATERAL (
         SELECT pg_catalog.count(*) AS lead_count

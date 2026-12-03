@@ -23,7 +23,7 @@ const STATUS: Record<Order['orderStatus'], { label: string; tone: ChipTone }> = 
 export function UserOrderHistory({ userId, refreshVersion }: { userId: string; refreshVersion: number }) {
     const [page, setPage] = useState<AdminUserOrderHistory>({ rows: [], nextCursor: null });
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<{ message: string; cursor: string | null } | null>(null);
     const activeRequest = useRef<AbortController | null>(null);
 
     const load = useCallback(async (cursor: string | null) => {
@@ -43,7 +43,7 @@ export function UserOrderHistory({ userId, refreshVersion }: { userId: string; r
                 setPage(previous => ({ rows: cursor ? [...previous.rows, ...next.rows] : next.rows, nextCursor: next.nextCursor }));
             }
         } catch (caught) {
-            if (!controller.signal.aborted) setError(errorMessage(caught, '결제 주문 내역을 불러오지 못했습니다.'));
+            if (!controller.signal.aborted) setError({ message: errorMessage(caught, '결제 주문 내역을 불러오지 못했습니다.'), cursor });
         } finally {
             if (activeRequest.current === controller) {
                 activeRequest.current = null;
@@ -62,7 +62,7 @@ export function UserOrderHistory({ userId, refreshVersion }: { userId: string; r
 
     return <section className="ac-user-order-history" aria-labelledby={`user-order-history-${userId}`}>
         <header className="ac-card-h"><h2 id={`user-order-history-${userId}`}>결제 주문 내역</h2></header>
-        <ErrorNotice message={error} onRetry={() => void load(page.nextCursor)} />
+        {error ? <ErrorNotice message={error.message} onRetry={() => void load(error.cursor)} /> : null}
         {loading && page.rows.length === 0 ? <Loading label="결제 주문 내역을 불러오는 중…" /> : null}
         {!loading && !error && page.rows.length === 0 ? <p className="ac-empty">결제 주문 내역이 없습니다.</p> : null}
         {page.rows.length > 0 ? <div className="ac-table-box">
