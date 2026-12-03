@@ -3,6 +3,8 @@
 import Image from 'next/image';
 import { useState, type CSSProperties } from 'react';
 import { CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
+import type { BliteProfileResult } from '@/lib/services/precheckout/blite-status-contract';
+import { computePrecheckoutBliteCandidateRange } from '@/lib/services/precheckout/blite-range';
 import type {
     PrecheckoutBliteSignalBand,
     PrecheckoutBliteV1,
@@ -213,6 +215,51 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
 
                 <p className="mt-4 text-[12px] leading-relaxed text-fg-mute">
                     팔로워·팔로잉 규모를 바탕으로 추정했어요. 전체 판독에서 후보별 관계 신호를 확인할 수 있어요.
+                </p>
+                <PrimaryButton size="lg" onClick={onContinue} className="mt-5">
+                    상세 분석 보기
+                </PrimaryButton>
+            </CaseCard>
+        </section>
+    );
+}
+
+export function BliteProfileResultScreen({
+    profile,
+    onContinue,
+}: {
+    profile: BliteProfileResult;
+    onContinue: () => void;
+}) {
+    const { followersCount, followingCount } = profile;
+    const range = followersCount > 0 && followingCount > 0
+        ? computePrecheckoutBliteCandidateRange(followersCount, followingCount)
+        : null;
+    const countFormat = new Intl.NumberFormat('ko-KR');
+
+    return (
+        <section data-precheckout-profile-result aria-label="공개 프로필 사전 분석 결과">
+            <CaseCard data-precheckout-result-card className="p-5">
+                <Eyebrow>사전 분석 결과</Eyebrow>
+                <h2 className="mt-3 text-lg font-bold text-fg">공개 프로필 사전 분석</h2>
+                <dl className="mt-4 grid grid-cols-2 gap-4">
+                    <div>
+                        <dt className="text-xs text-fg-mute">팔로워</dt>
+                        <dd className="num mt-1 text-xl font-bold text-fg">{countFormat.format(followersCount)}</dd>
+                    </div>
+                    <div>
+                        <dt className="text-xs text-fg-mute">팔로잉</dt>
+                        <dd className="num mt-1 text-xl font-bold text-fg">{countFormat.format(followingCount)}</dd>
+                    </div>
+                </dl>
+                {range && (
+                    <p className="mt-4 text-sm text-fg">
+                        팔로워·팔로잉 규모로 추정한 판독 후보 범위
+                        <strong className="ml-2">{range.min}~{range.max}명</strong>
+                    </p>
+                )}
+                <p className="mt-3 text-xs leading-relaxed text-fg-mute">
+                    이번 결과에는 공개 프로필에서 확인한 정보만 담았어요. 게시물 기반 성향·관계 신호는 표시되지 않아요.
                 </p>
                 <PrimaryButton size="lg" onClick={onContinue} className="mt-5">
                     상세 분석 보기

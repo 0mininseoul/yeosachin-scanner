@@ -31,11 +31,22 @@ export const bliteStatusV1Schema = z.discriminatedUnion('state', [
 
 export type BliteStatusV1 = z.infer<typeof bliteStatusV1Schema>;
 
+export const bliteProfileResultSchema = z.object({
+    followersCount: z.number().int().nonnegative(),
+    followingCount: z.number().int().nonnegative(),
+}).strict();
+
+export type BliteProfileResult = z.infer<typeof bliteProfileResultSchema>;
+
 const bliteBrowserAdditionalStatusV1Schema = z.discriminatedUnion('state', [
     z.object({
         state: z.literal('parent_pending'),
         parentState: z.enum(['pending', 'processing']),
         retryAfterMs: z.number().int().min(500).max(2_000),
+    }).strict(),
+    z.object({
+        state: z.literal('profile_result'),
+        profile: bliteProfileResultSchema,
     }).strict(),
     z.object({ state: z.literal('unavailable') }).strict(),
     z.object({ state: z.literal('terminal') }).strict(),

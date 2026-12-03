@@ -13,6 +13,7 @@ const analyticsMocks = vi.hoisted(() => ({
     PRECHECKOUT_EVENTS: {
         BLITE_AVAILABLE: 'precheckout_blite_available',
         BLITE_RESULT_VIEWED: 'precheckout_blite_result_viewed',
+        BLITE_PROFILE_RESULT_VIEWED: 'precheckout_blite_profile_result_viewed',
         BLITE_FALLBACK_SELECTED: 'precheckout_blite_fallback_selected',
         BLITE_FALLBACK_CTA_CLICKED: 'precheckout_blite_fallback_cta_clicked',
         BLITE_GENDER_CONFIRMATION_COMPLETED: 'precheckout_blite_gender_confirmation_completed',
@@ -239,7 +240,7 @@ describe('PrecheckoutImmersive', () => {
         expect(fetchMock).toHaveBeenCalledTimes(readsDuringDemo + 1);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 23_000 },
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 23_000, after_graph_ms: 0 },
         );
     });
 
@@ -289,7 +290,7 @@ describe('PrecheckoutImmersive', () => {
         await advance(1_001);
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_result_viewed', PREFLIGHT_ID,
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { after_graph_ms: 2_000 },
         );
     });
 
@@ -306,13 +307,107 @@ describe('PrecheckoutImmersive', () => {
         });
         await settleUi();
         await advance(20_000);
-        await advance(12_000);
+        await advance(30_000);
         const readsAtCutoff = fetchMock.mock.calls.length;
 
         await advance(4_999);
         expect(fetchMock).toHaveBeenCalledTimes(readsAtCutoff);
         await advance(1);
         expect(fetchMock).toHaveBeenCalledTimes(readsAtCutoff + 1);
+    });
+
+    it('rechecks immediately on foreground resume with a single status read', async () => {
+        let ready = false;
+        const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+        const fetchMock = vi.fn(async () => ready
+            ? jsonResponse(completeStatus())
+            : jsonResponse(parentPendingStatus(), 202));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+        const readsWhileHidden = fetchMock.mock.calls.length;
+        ready = true;
+        await advance(120_000);
+        expect(fetchMock).toHaveBeenCalledTimes(readsWhileHidden);
+
+        hidden.mockReturnValue(false);
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        window.dispatchEvent(new Event('pageshow'));
+        await advance(1);
+
+        expect(fetchMock).toHaveBeenCalledTimes(readsWhileHidden + 1);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+    });
+
+    it('queues the graph-end refresh behind an in-flight parent read', async () => {
+        let resolveRead!: (response: Response) => void;
+        const slowRead = new Promise<Response>(resolve => { resolveRead = resolve; });
+        const fetchMock = vi.fn(async () => {
+            const ms = Date.now() - Date.parse(SUBMITTED_AT);
+            if (ms < 19_500) return jsonResponse({ ...parentPendingStatus(), retryAfterMs: 1_500 }, 202);
+            if (ms < 20_050) return slowRead;
+            return jsonResponse(completeStatus());
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onGoToPlans: vi.fn(),
+            }));
+        });
+        await settleUi();
+        await advance(19_500);
+        const callsAtGraphEnd = fetchMock.mock.calls.length;
+        await advance(550);
+        expect(fetchMock).toHaveBeenCalledTimes(callsAtGraphEnd);
+
+        await act(async () => resolveRead(jsonResponse(parentPendingStatus(), 202)));
+        await advance(1);
+        expect(fetchMock).toHaveBeenCalledTimes(callsAtGraphEnd + 1);
+        expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
+    });
+
+    it('shows and tracks the verified profile result separately from the full result', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({
+            state: 'profile_result', profile: { followersCount: 1200, followingCount: 300 },
+        })));
+        const onGoToPlans = vi.fn();
+        const onBliteResultShown = vi.fn();
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                onBliteResultShown,
+                onGoToPlans,
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+
+        expect(container.querySelector('[data-precheckout-profile-result]')?.textContent).toContain('1,200');
+        expect(container.querySelector('[data-precheckout-fallback]')).toBeNull();
+        expect(onBliteResultShown).toHaveBeenCalledOnce();
+        expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
+            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0 },
+        );
+        expect(analyticsMocks.trackPrecheckoutEvent).not.toHaveBeenCalledWith(
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, expect.anything(),
+        );
+        clickButton(container, '상세 분석 보기');
+        expect(onGoToPlans).toHaveBeenCalledOnce();
     });
 
     it('keeps plans closed until the full B-lite result CTA is clicked', async () => {
@@ -335,14 +430,14 @@ describe('PrecheckoutImmersive', () => {
             'precheckout_blite_available', PREFLIGHT_ID,
         );
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_demo_completed', PREFLIGHT_ID, { demo_mode: 'result', duration_ms: 20_000 },
+            'precheckout_demo_completed', PREFLIGHT_ID, { demo_mode: 'result', duration_ms: 20_000, after_graph_ms: 0 },
         );
         expect(container.querySelector('[data-precheckout-fallback]')).toBeNull();
         expect(container.querySelector('[data-precheckout-demo-mode="waiting"]')).toBeNull();
         expect(container.querySelector('[data-precheckout-result]')).not.toBeNull();
         expect(container.textContent).not.toContain('성별 판독 요약');
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 20_000 },
+            'precheckout_blite_result_viewed', PREFLIGHT_ID, { duration_ms: 20_000, after_graph_ms: 0 },
         );
         expect(container.textContent).toContain('@target');
         expect(container.textContent).toContain('관계를 자주 드러내는 활발한 소통형 계정');
@@ -383,7 +478,7 @@ describe('PrecheckoutImmersive', () => {
         expect(container.textContent).not.toContain('다시 확인하기');
         expect(onGoToPlans).not.toHaveBeenCalled();
         expect(onRetry).not.toHaveBeenCalled();
-        expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(40);
+        expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(64);
     });
 
     it('keeps fail-open transient reads in the static delayed state without elapsed retry', async () => {

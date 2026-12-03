@@ -32,6 +32,7 @@ type PropertyName =
     | 'decision'
     | 'demo_mode'
     | 'duration_ms'
+    | 'after_graph_ms'
     | 'duration_range'
     | 'estimate_version'
     | 'error_code'
@@ -185,6 +186,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
     duration_ms: integerValidator(0, 86_400_000),
+    after_graph_ms: integerValidator(0, 86_400_000),
     duration_range: enumValidator(['4_6', '5_8', '8_12', '10_15', '60_90_seconds']),
     error_code: registeredErrorCodeValidator,
     estimate_version: enumValidator(['v1', 'demo-v1']),
@@ -279,7 +281,8 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [EVENTS.RESULT_SHARED]: ['request_id', 'share_channel'],
     [EVENTS.RESULT_FEEDBACK_SUBMITTED]: ['request_id'],
     [PRECHECKOUT_EVENTS.BLITE_AVAILABLE]: ['preflight_id'],
-    [PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED]: ['preflight_id', 'duration_ms'],
+    [PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED]: ['preflight_id', 'duration_ms', 'after_graph_ms'],
+    [PRECHECKOUT_EVENTS.BLITE_PROFILE_RESULT_VIEWED]: ['preflight_id', 'duration_ms', 'after_graph_ms'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_SELECTED]: ['preflight_id', 'fallback_reason'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_CTA_CLICKED]: [
         'preflight_id',
@@ -292,7 +295,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     ],
     [PRECHECKOUT_EVENTS.BLITE_PREVIEW_CTA_CLICKED]: ['preflight_id'],
     [PRECHECKOUT_EVENTS.DEMO_STARTED]: ['preflight_id', 'demo_mode'],
-    [PRECHECKOUT_EVENTS.DEMO_COMPLETED]: ['preflight_id', 'demo_mode', 'duration_ms'],
+    [PRECHECKOUT_EVENTS.DEMO_COMPLETED]: ['preflight_id', 'demo_mode', 'duration_ms', 'after_graph_ms'],
     [PRECHECKOUT_EVENTS.DEMO_FAILED]: ['preflight_id', 'demo_mode', 'duration_ms'],
     [PRECHECKOUT_EVENTS.PLAN_GATE_REACHED]: ['preflight_id', 'demo_mode'],
     [REVENUE_SHARE_EVENTS.INITIATED]: ['request_id', 'share_channel', 'share_outcome'],

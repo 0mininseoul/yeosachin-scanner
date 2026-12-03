@@ -230,6 +230,33 @@ describe('POST /api/analysis/precheckout-blite', () => {
         expect(await response.json()).toEqual({ state: 'unavailable' });
     });
 
+    it('returns verified public profile counts when the complete B-lite is unavailable', async () => {
+        mocks.findForOwner.mockResolvedValue({
+            ...ready(),
+            readySnapshot: {
+                accessMode: 'production',
+                target: { isPrivate: false, followersCount: 250, followingCount: 30, bio: 'not in response' },
+            },
+        });
+        mocks.readStatus.mockResolvedValueOnce(null).mockResolvedValueOnce({
+            state: 'failed', submittedAt, deadlineAt,
+        }).mockResolvedValueOnce({
+            state: 'pending', submittedAt, deadlineAt,
+        });
+
+        for (let index = 0; index < 2; index += 1) {
+            const response = await POST(request());
+            expect(response.status).toBe(200);
+            expect(await response.json()).toEqual({
+                state: 'profile_result',
+                profile: { followersCount: 250, followingCount: 30 },
+            });
+        }
+        const pending = await POST(request());
+        expect(pending.status).toBe(202);
+        expect((await pending.json()).state).toBe('pending');
+    });
+
     it('returns explicit terminal and expired parent states without reading B-lite', async () => {
         mocks.findForOwner.mockResolvedValueOnce({ ...ready(), status: 'blocked' });
         const terminal = await POST(request());
