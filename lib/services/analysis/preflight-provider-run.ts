@@ -923,6 +923,8 @@ export async function bindPreflightProviderRunCheckpoint(input: {
     claim: PreflightProviderRunClaim;
     inputHash: string;
     identity: ProviderIdentity;
+    /** A run already read with this same preflight claim, before choosing the provider path. */
+    loadedRun?: StoredPreflightProviderRun | null;
     /** New anonymous/B-lite/free admission uses the database best-fit fence. */
     freePool?: boolean;
     /** Initial B-lite collection can reserve the full Actor execution limit. */
@@ -949,7 +951,7 @@ export async function bindPreflightProviderRunCheckpoint(input: {
         claimToken: input.claim.claimToken,
         inputHash: input.inputHash,
     };
-    let current = await input.store.load(claimInput);
+    let current = input.loadedRun === undefined ? await input.store.load(claimInput) : input.loadedRun;
     if (current) {
         assertRunClaim(current, claimInput);
         if (input.freePool) {

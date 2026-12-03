@@ -27,6 +27,7 @@ export type PrecheckoutBliteProfileFailureCategory =
 export type PrecheckoutBliteInferenceFailureReason = 'provider' | 'timeout' | 'invalid' | 'rate_limited';
 
 export type PrecheckoutBliteFinalizerFailureReason = 'schema_cache_miss' | 'fence_lost';
+type PrecheckoutBliteSourceSkipReason = 'collection_cutoff' | 'no_usable_posts';
 
 interface CreatePrecheckoutBliteObservabilityOptions {
     preflightId: string;
@@ -206,6 +207,24 @@ export function createPrecheckoutBliteObservability({
                 // Observability must never change the preflight outcome.
             }
         },
+        sourceSkipped(reason: PrecheckoutBliteSourceSkipReason): void {
+            try {
+                operationalLogger.emit({
+                    event: 'precheckout_blite.source_skipped',
+                    severity: 'info',
+                    fields: {
+                        preflight_id: preflightId,
+                        provider: 'apify',
+                        operation: 'precheckout_blite',
+                        duration_ms: Math.max(0, now() - startedAtMs),
+                        disposition: 'fallback',
+                        correlation: reason,
+                    },
+                });
+            } catch {
+                // Observability must never change the precheckout response.
+            }
+        },
         inferenceAttempt(telemetry: GeminiAttemptTelemetry): void {
             if (telemetry.disposition === 'success') return;
             if (telemetry.disposition === 'rate_limited' && telemetry.attempt < 4) return;
@@ -246,9 +265,5 @@ type PrecheckoutBliteObservabilityImplementation =
 /** Optional keeps injected legacy sinks source-compatible while the default sink records it. */
 export type PrecheckoutBliteObservability = Omit<
     PrecheckoutBliteObservabilityImplementation,
-    'sourceFinalizerFailed'
-> & {
-    sourceFinalizerFailed?: (
-        reason: PrecheckoutBliteFinalizerFailureReason,
-    ) => void;
-};
+    'sourceFinalizerFailed' | 'sourceSkipped'
+> & Partial<Pick<PrecheckoutBliteObservabilityImplementation, 'sourceFinalizerFailed' | 'sourceSkipped'>>;
