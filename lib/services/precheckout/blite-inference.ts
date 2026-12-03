@@ -45,6 +45,7 @@ const MAX_HASHTAGS_PER_POST = 15;
 // Gemini 3 counts thinking tokens against maxOutputTokens. Keep reasoning minimal for this
 // compact schema and leave enough room for the complete JSON response.
 const PRECHECKOUT_BLITE_MAX_OUTPUT_TOKENS = 3072;
+const PRECHECKOUT_BLITE_IMAGE_BUDGET_MS = 2_000;
 
 function toMonotonicDeadline(epochDeadlineAtMs: number): number {
     return performance.now() + Math.max(0, epochDeadlineAtMs - Date.now());
@@ -602,9 +603,11 @@ export async function inferPrecheckoutBlite(
                 {
                     policy: precheckoutBliteImagePolicy(),
                     abortSignal: effectiveDeadline.signal,
-                    ...(inferenceDeadlineAtMs !== undefined
-                        ? { deadlineAtMs: inferenceDeadlineAtMs }
-                        : {}),
+                    returnReadyOnAbort: true,
+                    deadlineAtMs: Math.min(
+                        Date.now() + PRECHECKOUT_BLITE_IMAGE_BUDGET_MS,
+                        inferenceDeadlineAtMs ?? Infinity,
+                    ),
                 },
             );
             assertInferenceActive(effectiveDeadline.signal, inferenceDeadlineAtMs);

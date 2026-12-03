@@ -541,6 +541,19 @@ describe('inferPrecheckoutBlite', () => {
             .toBeInstanceOf(AbortSignal);
     });
 
+    it('bounds optional image preparation to two seconds of the inference window', async () => {
+        vi.useFakeTimers();
+        try {
+            const now = Date.now();
+            mocks.analyzeWithGemini.mockResolvedValue(validModelResponse());
+            const result = await inferPrecheckoutBlite(source(), inferenceOptions());
+            expect(result).not.toBeNull();
+            expect(mocks.prepareAnalysisImages.mock.calls[0][2].deadlineAtMs).toBe(now + 2_000);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('still calls Gemini without image evidence when all media preparation fails', async () => {
         mocks.prepareAnalysisImages.mockResolvedValue([]);
         mocks.analyzeWithGemini.mockResolvedValue(validModelResponse());

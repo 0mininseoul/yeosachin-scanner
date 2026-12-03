@@ -141,6 +141,7 @@ export interface ApifyActorRunOptions {
     maxTotalChargeUsd: number;
     executionMaxTotalChargeUsd?: number;
     invocationWaitLimitSecs?: number;
+    onSuccessfulDataset?: (datasetId: string) => void;
 }
 
 export interface ApifyRelationshipActorDefinition {
@@ -634,6 +635,11 @@ export async function startOrResumeApifyActor(
                 return undefined;
         }
     })();
+    const freeTierQuotaReached = terminalStatus && hasExplicitFreeTierQuotaSignal(run.statusMessage);
+    if (terminalStatus === 'succeeded' && run.defaultDatasetId && !freeTierQuotaReached) {
+        // The consumer may begin a read here. It receives the run only after the durable receipt.
+        options.onSuccessfulDataset?.(run.defaultDatasetId);
+    }
     if (terminalStatus) {
         try {
             await context?.onCostRunFinished?.({
@@ -655,7 +661,7 @@ export async function startOrResumeApifyActor(
             );
         }
     }
-    if (terminalStatus && hasExplicitFreeTierQuotaSignal(run.statusMessage)) {
+    if (freeTierQuotaReached) {
         throw new Error(APIFY_PROVIDER_QUOTA_ERROR_CODE);
     }
     if (!terminalStatus && RESUMABLE_APIFY_RUN_STATUSES.has(run.status) && durablyCheckpointed) {

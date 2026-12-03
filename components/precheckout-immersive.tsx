@@ -35,6 +35,7 @@ type PrecheckoutEventName = typeof PRECHECKOUT_EVENTS[keyof typeof PRECHECKOUT_E
 type DemoExit = 'result' | 'fallback';
 type ImmersiveView = 'demo' | 'delayed' | 'genderConfirm' | 'result' | 'fallback' | 'rejected';
 type FallbackAction = 'plans' | 'retry';
+type GenderConfirmation = 'confirmed' | 'rejected';
 type FallbackReason =
     | 'blite_unavailable'
     | 'blite_terminal'
@@ -58,6 +59,11 @@ const browserBliteRequests = new Map<string, Promise<BrowserBliteStatus>>();
 
 export function __resetBrowserBliteRequestsForTest(): void {
     browserBliteRequests.clear();
+}
+
+function needsGenderConfirmation(dto: PrecheckoutBliteV1): boolean {
+    return dto.genderRead.likelyFemale
+        && dto.genderRead.confidence >= PRECHECKOUT_BLITE_LIKELY_FEMALE_CONFIDENCE_THRESHOLD;
 }
 
 function boundedDemoDurationMs(startedAtMs: number, finishedAtMs: number): number {
@@ -207,6 +213,8 @@ export function PrecheckoutImmersive({
     const [dto, setDto] = useState<PrecheckoutBliteV1 | null>(null);
     const dtoRef = useRef<PrecheckoutBliteV1 | null>(null);
     const profileResultRef = useRef<BliteProfileResult | null>(null);
+    const genderConfirmationRef = useRef<GenderConfirmation | null>(null);
+    const [genderAnswered, setGenderAnswered] = useState(false);
     const exitRef = useRef<DemoExit | null>(null);
     const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const settledExitRef = useRef(false);
@@ -251,9 +259,12 @@ export function PrecheckoutImmersive({
         });
         const resultDto = finalExit === 'result' ? dtoRef.current : null;
         if (resultDto) {
-            const needsGenderConfirm = resultDto.genderRead.likelyFemale
-                && resultDto.genderRead.confidence >= PRECHECKOUT_BLITE_LIKELY_FEMALE_CONFIDENCE_THRESHOLD;
-            setView(needsGenderConfirm ? 'genderConfirm' : 'result');
+            if (needsGenderConfirmation(resultDto)) {
+                const answer = genderConfirmationRef.current;
+                setView(answer === null ? 'genderConfirm' : answer === 'confirmed' ? 'result' : 'rejected');
+            } else {
+                setView('result');
+            }
             return;
         }
         setView(finalExit === 'result' && profileResultRef.current ? 'result' : 'fallback');
@@ -543,15 +554,36 @@ export function PrecheckoutImmersive({
         onGoToPlans();
     }, [emitPrecheckoutEvent, onGoToPlans, onRetry]);
 
-    if (view === 'demo') {
+    const answerGenderConfirmation = (outcome: GenderConfirmation) => {
+        if (genderConfirmationRef.current !== null) return;
+        genderConfirmationRef.current = outcome;
+        setGenderAnswered(true);
+        emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
+            gender_confirmation_outcome: outcome,
+        });
+        if (settledExitRef.current) setView(outcome === 'confirmed' ? 'result' : 'rejected');
+    };
+    const genderConfirmation = dto && !genderAnswered && needsGenderConfirmation(dto) ? (
+        <GenderConfirmScreen
+            dto={dto}
+            compact={view === 'demo'}
+            onYes={() => answerGenderConfirmation('confirmed')}
+            onNo={() => answerGenderConfirmation('rejected')}
+        />
+    ) : null;
+
+    if (view === 'demo' || view === 'genderConfirm') {
         return (
             <PrecheckoutDemo
                 mode="waiting"
+                showGraphs={view === 'demo'}
                 startedAtMs={visibleEntryAtMs}
                 onInitialPassComplete={handleInitialPassComplete}
                 onComplete={handleDemoComplete}
                 onError={handleDemoError}
-            />
+            >
+                {genderConfirmation}
+            </PrecheckoutDemo>
         );
     }
 
@@ -564,26 +596,6 @@ export function PrecheckoutImmersive({
                 targetInstagramId={targetUsername}
                 state={delayedState}
                 parentState={delayedParentState}
-            />
-        );
-    }
-
-    if (view === 'genderConfirm' && dto) {
-        return (
-            <GenderConfirmScreen
-                dto={dto}
-                onYes={() => {
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
-                        gender_confirmation_outcome: 'confirmed',
-                    });
-                    setView('result');
-                }}
-                onNo={() => {
-                    emitPrecheckoutEvent(PRECHECKOUT_EVENTS.BLITE_GENDER_CONFIRMATION_COMPLETED, {
-                        gender_confirmation_outcome: 'rejected',
-                    });
-                    setView('rejected');
-                }}
             />
         );
     }
@@ -623,39 +635,55 @@ export function PrecheckoutImmersive({
 
 function GenderConfirmScreen({
     dto,
+    compact,
     onYes,
     onNo,
 }: {
     dto: PrecheckoutBliteV1;
+    compact: boolean;
     onYes: () => void;
     onNo: () => void;
 }) {
     return (
-        <CaseCard bracket="var(--color-amber)" className="mt-7 p-6 text-center">
+        <CaseCard
+            bracket="var(--color-amber)"
+            className={compact ? 'mt-3 shrink-0 p-3 text-center' : 'mt-7 p-6 text-center'}
+        >
             <Eyebrow className="justify-center">판독 방향 확인</Eyebrow>
-            <h2 className="mt-3 text-[19px] font-extrabold leading-snug text-fg">
+            <h2 className={compact
+                ? 'mt-1 text-sm font-extrabold text-fg'
+                : 'mt-3 text-[19px] font-extrabold leading-snug text-fg'}
+            >
                 이 계정의 인물이 남자가 맞나요?
             </h2>
-            <p data-amp-block className="mt-2.5 text-[13px] leading-relaxed text-fg-dim">
-                공개 게시물과 프로필 신호를 1차로 추론한 결과, 이 계정의 인물이{' '}
-                <span className="font-bold text-fg">여성일 가능성이 높다는 고신뢰 판독</span>이 나왔습니다.
-                판독 방향이 어긋나지 않도록, 시작 전에 한 번만 확인이 필요해요.
-            </p>
+            {compact ? (
+                <p data-amp-block className="mt-1 text-xs text-fg-dim">
+                    공개 정보에서 여성일 가능성이 높게 나왔어요. 판독 방향을 확인해 주세요.
+                </p>
+            ) : (
+                <>
+                    <p data-amp-block className="mt-2.5 text-[13px] leading-relaxed text-fg-dim">
+                        공개 게시물과 프로필 신호를 1차로 추론한 결과, 이 계정의 인물이{' '}
+                        <span className="font-bold text-fg">여성일 가능성이 높다는 고신뢰 판독</span>이 나왔습니다.
+                        판독 방향이 어긋나지 않도록, 시작 전에 한 번만 확인이 필요해요.
+                    </p>
 
-            <div data-amp-block className="mt-4 border border-line bg-ink-2 p-3.5 text-left">
-                <p className="label-ko">이렇게 본 이유</p>
-                <ul className="mt-2 list-disc space-y-1.5 pl-4 text-[12px] leading-relaxed text-fg-dim">
-                    {dto.genderRead.reasons.map(reason => (
-                        <li key={reason}>{reason}</li>
-                    ))}
-                </ul>
-            </div>
+                    <div data-amp-block className="mt-4 border border-line bg-ink-2 p-3.5 text-left">
+                        <p className="label-ko">이렇게 본 이유</p>
+                        <ul className="mt-2 list-disc space-y-1.5 pl-4 text-[12px] leading-relaxed text-fg-dim">
+                            {dto.genderRead.reasons.map(reason => (
+                                <li key={reason}>{reason}</li>
+                            ))}
+                        </ul>
+                    </div>
+                </>
+            )}
 
-            <div className="mt-5 flex gap-2.5">
+            <div className={compact ? 'mt-2 flex gap-2.5' : 'mt-5 flex gap-2.5'}>
                 <button
                     type="button"
                     onClick={onNo}
-                    className="flex-1 border border-line-2 bg-transparent px-5 py-4 text-[15px] font-bold text-fg transition-colors duration-150 hover:border-fg-dim hover:bg-panel"
+                    className={`flex-1 border border-line-2 bg-transparent px-5 text-[15px] font-bold text-fg transition-colors duration-150 hover:border-fg-dim hover:bg-panel ${compact ? 'py-2' : 'py-4'}`}
                 >
                     아니오
                 </button>
@@ -663,7 +691,7 @@ function GenderConfirmScreen({
                     예
                 </PrimaryButton>
             </div>
-            <p className="mt-2.5 text-[11px] text-fg-mute">
+            <p className={compact ? 'mt-1 text-[11px] text-fg-mute' : 'mt-2.5 text-[11px] text-fg-mute'}>
                 &quot;아니오&quot;를 선택하면 이 미리보기는 안전하게 종료돼요.
             </p>
         </CaseCard>
