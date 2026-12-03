@@ -117,7 +117,7 @@ export function UserStatsPanel() {
                     title="가입자"
                     total={`${formatCount(visibleSignupTotal)}명`}
                     totalNote={`최근 ${signupPeriod}일 합계`}
-                    labels={visibleDays.map((row, i) => (i === last ? '오늘' : i % labelInterval === 0 ? dayLabel(row.day) : ''))}
+                    labels={visibleDays.map((row, i) => (i === last ? '오늘' : i % labelInterval === 0 && i < last - 1 ? dayLabel(row.day) : ''))}
                     tooltipLabels={visibleDays.map((row, i) => (i === last ? `${dayLabel(row.day)} · 오늘` : dayLabel(row.day)))}
                     series={[{ name: '가입자', color: '#2e9e5b', fill: 'rgba(46,158,91,0.2)', values: visibleDays.map(row => row.signups) }]}
                     format={value => `${formatCount(value)}명`}

@@ -38,6 +38,12 @@ BEGIN
                EXISTS (
                    SELECT 1 FROM public.earlybird_orders AS o
                    WHERE o.user_id = account.id AND o.paid_at IS NOT NULL
+                     AND o.payment_id IS NOT NULL
+                     AND o.actual_amount_krw > 0
+                     AND o.status IN (
+                         'paid', 'analysis_in_progress', 'completed',
+                         'refund_pending', 'refunded', 'overflow_refund_required', 'cancelled'
+                     )
                      AND public.admin_console_is_real_order(o.actual_amount_krw, o.expected_amount_krw, o.preflight_id)
                ) AS paid,
                (account.created_at AT TIME ZONE v_tz)::DATE AS signup_day
