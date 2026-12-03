@@ -111,7 +111,8 @@ const evidenceRefIdSchema = z.string().trim().min(1).max(240);
 const mediaContextSchema = z.object({
     bundleId: z.string().regex(/^bundle:[a-f0-9]{64}$/),
     selectionIds: z.array(selectionIdSchema).min(1).max(11),
-    triageAnalyzedSelectionIds: z.array(selectionIdSchema).min(1).max(5),
+    triageAnalyzedSelectionIds: z.array(selectionIdSchema).max(5),
+    triageEvidenceBasis: z.literal('display_name_only').optional(),
     featureAnalyzedSelectionIds: z.array(selectionIdSchema).max(11),
     captions: z.array(z.object({
         evidenceRefId: evidenceRefIdSchema,
@@ -124,6 +125,9 @@ const mediaContextSchema = z.object({
         mentionedUsers: z.array(usernameSchema).max(50),
     }).strict()).max(8),
 }).strict().superRefine((value, context) => {
+    if ((value.triageAnalyzedSelectionIds.length === 0) !== (value.triageEvidenceBasis === 'display_name_only')) {
+        context.addIssue({ code: 'custom', path: ['triageAnalyzedSelectionIds'], message: 'Triage evidence basis mismatch.' });
+    }
     const selected = new Set(value.selectionIds);
     if (selected.size !== value.selectionIds.length) {
         context.addIssue({ code: 'custom', path: ['selectionIds'], message: 'Duplicate selection id.' });
@@ -162,6 +166,7 @@ export interface AnalysisV2CandidateMediaContext {
     bundleId: string;
     selectionIds: readonly string[];
     triageAnalyzedSelectionIds: readonly string[];
+    triageEvidenceBasis?: 'display_name_only';
     featureAnalyzedSelectionIds: readonly string[];
     captions: readonly Readonly<{
         evidenceRefId: string;

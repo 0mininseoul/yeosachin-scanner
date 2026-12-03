@@ -174,6 +174,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     schedulerCapability?: AiSchedulerCapability;
     followupOutputHeadroom?: boolean;
     paidVertexIncidentRecovery?: true;
+    publicDisplayNameTriage?: true;
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
@@ -688,6 +689,7 @@ export async function executeAnalysisV2DagJob(
             schedulerCapability,
             followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
             paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
+            publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
         };
     };
     dependencies.onPhase?.('policy_load');
@@ -755,6 +757,7 @@ export async function executeAnalysisV2DagJob(
         schedulerCapability: aiPolicy?.schedulerCapability ?? 'legacy',
         followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
         paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
+        publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,

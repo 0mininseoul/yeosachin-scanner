@@ -564,6 +564,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                 const envelopeSchema = z.object({
                     results: z.array(z.object({
                         accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
+                        candidateId: z.string().regex(/^candidate:[0-9a-f]{40}$/).optional(),
                         result: genderTriageResultSchema,
                         source: z.enum(['checkpoint', 'safe_fallback']),
                     }).strict()).length(chunk.length),
@@ -605,6 +606,10 @@ export function createDurableAnalysisV2AiStageRuntime(
                     const result = byAccount.get(plan.accountId);
                     if (!result) {
                         throw new Error('ANALYSIS_V2_GENDER_TRIAGE_MICROBATCH_RESULT_MISSING');
+                    }
+                    if (result.candidateId !== plan.input.displayNameOnly?.candidateId
+                        || (result.result.evidenceBasis === 'display_name_only') !== Boolean(plan.input.displayNameOnly)) {
+                        throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
                     }
                     const completedResult = {
                         result: result.result,

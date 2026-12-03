@@ -27,6 +27,7 @@ export interface AnalysisV2AiPolicyStore {
         snapshot: Record<string, string>;
         followupOutputHeadroom: boolean;
         paidVertexIncidentRecovery?: true;
+        publicDisplayNameTriage?: true;
     } | null>;
 }
 
@@ -34,6 +35,7 @@ const runtimePolicySchema = z.object({
     snapshot: z.record(z.string(), aiPolicyVersionSchema),
     followupOutputHeadroom: z.boolean(),
     paidVertexIncidentRecovery: z.literal(true).optional(),
+    publicDisplayNameTriage: z.literal(true).optional(),
 }).strict().nullable();
 
 function safeRpcCode(error: RpcError): string {
