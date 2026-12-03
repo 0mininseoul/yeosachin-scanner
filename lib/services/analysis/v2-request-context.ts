@@ -33,6 +33,7 @@ const contextSchema = z.object({
     paidBasicProfileShortfall: z.literal(true).optional(),
     paidBasicFollowerPair: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
+    paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
@@ -59,6 +60,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicProfileShortfall?: true;
     paidBasicFollowerPair?: true;
     paidBasicProfileFinalRepair?: true;
+    paidBasicPrivateNameRecoveryKey?: string;
     planId: PlanId;
     followersDeclaredCount: number;
     followingDeclaredCount: number;
@@ -162,6 +164,11 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasicProfileFinalRepair
                     && (!parsed.data.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'))
+                || (parsed.data.paidBasicPrivateNameRecoveryKey
+                    && (!parsed.data.paidVertexIncidentRecovery
+                        || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidCouponProfileReplay === true
                     && (parsed.data.planId !== 'plus'
                         || parsed.data.accessMode !== 'production'

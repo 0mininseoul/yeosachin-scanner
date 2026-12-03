@@ -1,4 +1,7 @@
 import { createHash } from 'node:crypto';
+import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
+import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
+import { analysisV2CandidateId } from './v2-candidate-identity';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
@@ -1030,6 +1033,18 @@ export function createAnalysisV2RelationshipsExecutor(
         });
         if (!staging || staging.excludedUsername !== request.excludedUsername) {
             throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
+        }
+        if (request.paidBasicPrivateNameRecoveryKey) {
+            const oldInput = staging.privateMutualRows.map(row => ({
+                id: analysisV2CandidateId(row.username),
+                username: row.username,
+                ...(row.fullName ? { fullName: row.fullName } : {}),
+            }));
+            if (oldInput.length !== 42 || staging.detailedPublicUsernames.length !== 31
+                || createPrivateNameBatchIdentity(oldInput, AI_STAGE_POLICY_V211_VERSION).operationKey
+                    !== request.paidBasicPrivateNameRecoveryKey) {
+                throw new Error('PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
+            }
         }
         if (
             request.excludedUsername
