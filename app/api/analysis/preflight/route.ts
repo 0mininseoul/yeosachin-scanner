@@ -306,8 +306,8 @@ async function handleAnonymousPOST(
                     provider_code: metadata.providerCode,
                 });
                 if (error instanceof PreflightTaskEnqueueError
-                    && error.disposition === 'replayable') {
-                    return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED') {
+                    return NextResponse.json(acceptedPreflightDto(created, claim.token), { status: 202 });
                 }
                 return failed(503, 'QUEUE_UNAVAILABLE', '사전 점검 작업 큐를 사용할 수 없습니다.');
             }
@@ -650,6 +650,13 @@ async function handlePOST(
                     missing_module: metadata.missingModule,
                     provider_code: metadata.providerCode,
                 });
+                if (
+                    !devLive && accessMode === 'production'
+                    && error instanceof PreflightTaskEnqueueError
+                    && error.failureCode === 'CLOUD_TASKS_BILLING_DISABLED'
+                ) {
+                    return NextResponse.json(acceptedPreflightDto(created), { status: 202 });
+                }
                 if (
                     error instanceof PreflightTaskEnqueueError
                     && error.disposition === 'terminal'
