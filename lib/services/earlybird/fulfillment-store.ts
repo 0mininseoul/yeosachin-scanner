@@ -132,6 +132,7 @@ export type EarlybirdFulfillmentReconciliation = Readonly<{
 export interface EarlybirdFulfillmentStore {
     recoverSignedAdmissions(limit: number): Promise<void>;
     claimCapacity(orderId: string): Promise<'ready' | 'waiting' | 'ineligible' | 'retry'>;
+    resumePaidNarrative?(orderId: string): Promise<'unregistered' | 'waiting' | 'resumed' | 'retry' | 'manual_review'>;
     admit(orderId: string): Promise<EarlybirdFulfillmentIdentity>;
     autoAdmitEligible(limit: number): Promise<readonly EarlybirdFulfillmentIdentity[]>;
     listRecoverable(limit: number): Promise<readonly EarlybirdFulfillmentIdentity[]>;
@@ -438,6 +439,16 @@ export function createEarlybirdFulfillmentStore(
             if (isPostgresStatementTimeout(error)) return 'retry';
             if (error || (data !== 'ready' && data !== 'waiting' && data !== 'ineligible' && data !== 'retry')) persistenceError(error);
             return data;
+        },
+
+        async resumePaidNarrative(orderId) {
+            const { data, error } = await dependencies.rpc('resume_queued_paid_narrative', {
+                p_order_id: validatedOrderId(orderId),
+            });
+            if (isPostgresStatementTimeout(error)) return 'retry';
+            const parsed = z.enum(['unregistered', 'waiting', 'resumed', 'retry', 'manual_review']).safeParse(data);
+            if (error || !parsed.success) persistenceError(error);
+            return parsed.data;
         },
 
         async admit(orderId) {
@@ -841,6 +852,17 @@ export async function advanceAdmittedEarlybirdFulfillment(
         throw new EarlybirdFulfillmentError(
             'EARLYBIRD_FULFILLMENT_OPERATOR_ADMISSION_REQUIRED'
         );
+    }
+
+    if (identity.requestId && dependencies.store.resumePaidNarrative) {
+        const recovery = await dependencies.store.resumePaidNarrative(identity.orderId);
+        if (recovery === 'resumed') {
+            await dependencies.dispatchAnalysisJob(identity.requestId, 'track:narratives:batch:0');
+            return result(identity.orderId, 'analysis_in_progress', identity.requestId, 'monitor_analysis');
+        }
+        if (recovery === 'waiting') return result(identity.orderId, identity.status, identity.requestId, 'wait_for_capacity');
+        if (recovery === 'retry') return result(identity.orderId, identity.status, identity.requestId, 'retry_handoff');
+        if (recovery === 'manual_review') return result(identity.orderId, recovery, identity.requestId, 'manual_review');
     }
 
     const capacity = await dependencies.store.claimCapacity(identity.orderId);

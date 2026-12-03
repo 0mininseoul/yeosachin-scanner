@@ -1268,7 +1268,7 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(attemptStore.terminalize).not.toHaveBeenCalled();
     });
 
-    it('distinguishes a durable narrative rejection without opening another attempt', async () => {
+    it.each([false, true])('opens one settled narrative retry only when authorized (%s)', async (authorized) => {
         const narrativeIdentity = identity({
             stage: 'highRiskNarrative',
             cacheScope: 'request',
@@ -1276,12 +1276,14 @@ describe('analysis V2 Gemini audit adapter', () => {
         });
         const narrativeJob = 'track:narratives:batch:0';
         const reserve = vi.fn();
+        const authorize = vi.fn().mockResolvedValue(authorized);
         const adapter = createAnalysisV2AiAuditAdapter({
             requestId,
             jobKey: narrativeJob,
             claimToken,
             resultIdentity: narrativeIdentity,
             resultSchema,
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11',
             attemptStore: {
                 reserve,
                 terminalize: vi.fn(),
@@ -1301,9 +1303,17 @@ describe('analysis V2 Gemini audit adapter', () => {
                 terminalizeSuccess: vi.fn(),
                 loadRequest: vi.fn().mockResolvedValue(null),
                 checkpointGlobalHit: vi.fn(),
+                canRetryRejectedPaidNarrative: authorize,
             } as unknown as AnalysisV2AiResultStore,
         });
-        await expect(adapter.prepare()).rejects.toBeInstanceOf(AnalysisV2AiDurableNarrativeRejectionError);
+        if (authorized) {
+            await expect(adapter.prepare()).resolves.toEqual({
+                result: null, source: null, startingAttempt: 2, singleProviderCall: true,
+            });
+        } else {
+            await expect(adapter.prepare()).rejects.toBeInstanceOf(AnalysisV2AiDurableNarrativeRejectionError);
+        }
+        expect(authorize).toHaveBeenCalledOnce();
         expect(reserve).not.toHaveBeenCalled();
     });
 
