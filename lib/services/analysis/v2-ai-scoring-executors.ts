@@ -1260,7 +1260,10 @@ function screenedAccountContext(
     if (!outcome.profile) return 'uncertain';
     let expectedMedia: AnalysisV2ProfileAiOutcome['mediaSelectionProvenance'];
     try {
-        expectedMedia = mediaSelectionProvenance(mediaPolicy(outcome.profile, true));
+        const media = mediaSelectionProvenance(mediaPolicy(outcome.profile, true));
+        expectedMedia = media && outcome.triage?.evidenceBasis === 'display_name_only'
+            ? { ...media, triageSelectedCount: 0 }
+            : media;
     } catch {
         return 'uncertain';
     }

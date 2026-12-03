@@ -4125,6 +4125,26 @@ describe('V2 AI and scoring executors', () => {
         screened.accountContextOverride = 'official_group_or_brand';
         screened.officialScreeningStatus = 'corroborated_official';
         screened.officialExclusionReason = 'model_group_context_plus_profile_signals';
+        const screenedFromName = verifiedOutcome('band.named');
+        screenedFromName.profile = { ...screened.profile!, username: 'band.named' };
+        screenedFromName.triage = {
+            ...screenedFromName.triage!,
+            assessment: {
+                ...screenedFromName.triage!.assessment,
+                confidence: 'medium',
+                ownerConsistency: 'not_visible',
+                evidenceSelectionIds: [],
+            },
+            analyzedSelectionIds: [],
+            evidenceBasis: 'display_name_only',
+        };
+        screenedFromName.feature!.features.accountContext = 'official_group_or_brand';
+        screenedFromName.aiStagePolicyVersion = 'ai-stage-policy-v2.11';
+        screenedFromName.inputQualityPolicy = 'input-quality-v2.8';
+        screenedFromName.mediaSelectionProvenance = { ...provenance, triageSelectedCount: 0 };
+        screenedFromName.accountContextOverride = 'official_group_or_brand';
+        screenedFromName.officialScreeningStatus = 'corroborated_official';
+        screenedFromName.officialExclusionReason = 'model_group_context_plus_profile_signals';
         const uncorroborated = verifiedOutcome('person.club');
         uncorroborated.feature!.features.accountContext = 'official_group_or_brand';
         uncorroborated.aiStagePolicyVersion = 'ai-stage-policy-v2.8';
@@ -4158,6 +4178,7 @@ describe('V2 AI and scoring executors', () => {
         const memoryState = memory();
         memoryState.outcomes = [
             screened,
+            screenedFromName,
             uncorroborated,
             missingCheckpoint,
             missingEntireCheckpoint,
@@ -4179,6 +4200,7 @@ describe('V2 AI and scoring executors', () => {
                     excluded: null,
                     usernames: [
                         screened.instagramId,
+                        screenedFromName.instagramId,
                         uncorroborated.instagramId,
                         missingCheckpoint.instagramId,
                         missingEntireCheckpoint.instagramId,
@@ -4199,6 +4221,7 @@ describe('V2 AI and scoring executors', () => {
             accountContext: candidate.accountContext,
         }))).toEqual([
             { username: 'band.account', accountContext: 'official_group_or_brand' },
+            { username: 'band.named', accountContext: 'official_group_or_brand' },
             { username: 'person.club', accountContext: 'uncertain' },
             { username: 'partial.checkpoint', accountContext: 'uncertain' },
             { username: 'missing.checkpoint', accountContext: 'uncertain' },
