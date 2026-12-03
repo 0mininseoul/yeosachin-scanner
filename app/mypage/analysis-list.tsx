@@ -82,7 +82,7 @@ export default function AnalysisList({ initialEntries }: Props) {
                             </span>
                         </>
                     );
-                    if (entry.analysisFailed) {
+                    if (entry.analysisFailed || entry.automaticDelivery) {
                         const href = `/earlybird?plan=${encodeURIComponent(entry.planId)}&orderId=${encodeURIComponent(entry.orderId)}`;
                         return <Link key={entry.orderId} href={href} data-amp-block className={rowClass}>{row}</Link>;
                     }
