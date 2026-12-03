@@ -11,7 +11,11 @@ import {
     classifyPreflightWorkerFailure,
 } from '@/lib/services/analysis/preflight';
 import { preflightWorkerErrorCode } from '@/lib/observability/preflight-events';
-import { handoffReadySignedPaidFulfillment } from '@/lib/services/earlybird/fulfillment-store';
+import {
+    advanceAdmittedEarlybirdFulfillment,
+    earlybirdFulfillmentStore,
+    handoffReadySignedPaidFulfillment,
+} from '@/lib/services/earlybird/fulfillment-store';
 import { settleBlockedFreshAdmission } from '@/lib/services/analysis/fresh-admission-worker-runtime';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
@@ -74,6 +78,31 @@ const CAPACITY_WAIT_ERROR_CODES = new Set([
     'ANALYSIS_V2_AI_QUARANTINE_ACTIVE',
     'ANALYSIS_V2_AI_RESULT_RECOVERY_PENDING',
 ]);
+
+// A confirmed completion can free a position before the next periodic sweep.
+// Bound how long the completed task waits for this best-effort handoff.
+const PAID_SLOT_REFILL_MAX_MS = 2_000;
+
+async function refillReleasedPaidSlot(handlerDeadlineAtMs: number): Promise<void> {
+    const deadline = Math.min(handlerDeadlineAtMs, performance.now() + PAID_SLOT_REFILL_MAX_MS);
+    const remainingMs = deadline - performance.now();
+    if (remainingMs <= 0) return;
+
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            (async () => {
+                const [next] = await earlybirdFulfillmentStore.listRecoverable(1);
+                if (next && performance.now() < deadline) {
+                    await advanceAdmittedEarlybirdFulfillment(next);
+                }
+            })(),
+            new Promise<void>(resolve => { timeout = setTimeout(resolve, remainingMs); }),
+        ]);
+    } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+    }
+}
 
 function safeErrorCode(value: unknown, fallback: string): string {
     return isAnalysisV2WorkerErrorCode(value)
@@ -357,9 +386,10 @@ async function handlePOST(
     const paidDelivery = delivery as AnalysisV2TaskDelivery;
     const jobKey = observableAnalysisV2JobKey(paidDelivery.jobKey);
     const analysisRequestId = paidDelivery.requestId;
+    const handlerDeadlineAtMs = startedAtMs + taskContract.handlerWindowMs;
     try {
         const outcome = await runWithApproval(() => processAnalysisV2TaskDelivery(paidDelivery, {
-            handlerDeadlineAtMs: startedAtMs + taskContract.handlerWindowMs,
+            handlerDeadlineAtMs,
             jobLeaseSeconds: taskContract.jobLeaseSeconds,
         }));
         if (outcome.status === 'retry') {
@@ -413,7 +443,13 @@ async function handlePOST(
             try {
                 // Commit the commercial projection before the owner's next poll.
                 // The existing recovery sweep handles a busy row or lost response.
-                await supabaseAdmin.rpc('complete_published_capacity_order_v1', { p_request_id: analysisRequestId });
+                const completed = await supabaseAdmin.rpc(
+                    'complete_published_capacity_order_v1', { p_request_id: analysisRequestId },
+                );
+                if (!completed.error && completed.data === true) {
+                    // Selection and claim share the sweep's FIFO, capacity, and delivery fences.
+                    await refillReleasedPaidSlot(handlerDeadlineAtMs);
+                }
             } catch {
                 // The result is already durable. Retrying the analysis would duplicate work.
             }

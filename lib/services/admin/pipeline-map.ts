@@ -367,12 +367,13 @@ const RESULT: Record<string, NodeSpec> = {
         does: [
             'DB가 주문·이행의 발행 조건을 확인한 뒤에만 유료 결과를 읽을 수 있게 합니다.',
             '주문을 완료로 바꿉니다.',
+            '유료 주문 완료가 확인되면 기존 대기 순서에서 다음 주문 한 건을 배차합니다. 어려우면 정기 배차가 이어갑니다.',
             '결과 안내 메일은 발행이 확인된 뒤 예약된 복구 작업에서 보냅니다.',
         ],
         services: 'Resend (결과 안내 메일)',
         numbers: [{ label: '발행 확인', value: 'isAnalysisResultAuthoritativelyPublished' }],
         failure: '발행 전에는 결과 화면이 대기 상태로 보입니다.',
-        code: ['lib/services/analysis/result-publication-authority.ts', 'lib/services/earlybird/result-email.ts'],
+        code: ['lib/services/analysis/result-publication-authority.ts', 'app/api/analysis/v2/worker/route.ts', 'lib/services/earlybird/result-email.ts'],
     },
     result: {
         col: 1, row: 0, kind: 'infra', title: '결과 화면', subtitle: '/result · 이미지 보관',
