@@ -3360,6 +3360,72 @@ describe('analysis V2 concrete collection executors', () => {
         expect(fetcher).toHaveBeenCalledOnce();
     });
 
+    it.each([true, false])('recovers just the two attested missing Basic profiles (%s)', async (expectedFailures) => {
+        const retained = ['first', 'second', 'third', 'fourth'];
+        const usernames = [...Array.from({ length: 60 }, (_, index) => 'candidate' + index), ...retained];
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const profileStore = inMemoryProfileStore(null);
+        const providers = providerStore();
+        const adoption = adoptedRelationshipStore();
+        const initial = [
+            incompleteFailure('first', 'apify'),
+            expectedFailures ? incompleteFailure('second', 'apify') : success('second', 'apify'),
+            expectedFailures ? success('third', 'apify') : incompleteFailure('third', 'apify'),
+            success('fourth', 'apify'),
+        ];
+        const fetcher = vi.fn(async (
+            requested: readonly string[],
+            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1],
+        ) => {
+            const result = requested.length === 4 ? initial : requested.map(name => success(name, 'apify'));
+            if (requested.length === 4) expect(options.providerRun?.resumeRunId).toMatch(/^adopted/);
+            await options.persistAttemptOutcomes({
+                attempt: 'fresh_apify', source: 'apify', requestedUsernames: requested, results: result,
+            });
+            return {
+                results: result,
+                profiles: result.flatMap(row => 'profile' in row ? [row.profile] : []),
+                primaryResults: result,
+                fallbackResults: [],
+                frozenUnresolvedUsernames: [],
+            };
+        });
+        const execute = createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(requestContext({
+                paidVertexIncidentRecovery: true,
+                paidBasicProfileShortfall: true,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            profileCheckpointStore: profileStore.store,
+            providerRunStore: providers.value,
+            providerRunAdoptionStore: adoption.value,
+            evidenceStore: relationshipEvidence(usernames),
+            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
+            env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+        });
+        const context = stageContext('profile_fetch', state({ relationships: relationshipManifest(topology) }), 2);
+
+        if (expectedFailures) {
+            const recovered = await execute(context);
+            expect(recovered.checkpoint.manifest).toMatchObject({ batch: 2, itemCount: 4 });
+            expect(await execute(context)).toEqual(recovered);
+            expect(fetcher.mock.calls.map(([requested]) => requested)).toEqual([
+                retained, ['first', 'second'],
+            ]);
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledOnce();
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
+                maxChargeUsd: 0.0052,
+            }));
+            expect(profileStore.store.checkpointFreshApify).toHaveBeenCalledOnce();
+            expect(profileStore.store.checkpointFallback).toHaveBeenCalledOnce();
+        } else {
+            await expect(execute(context)).rejects.toThrow('PAID_BASIC_PROFILE_SHORTFALL_EVIDENCE_DRIFT');
+            expect(fetcher).toHaveBeenCalledOnce();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+            expect(profileStore.store.checkpointFallback).not.toHaveBeenCalled();
+        }
+    });
+
     it('fails an incomplete ordinary Apify batch closed without fallback or repair spend', async () => {
         const usernames = ['alice', 'bob'];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
