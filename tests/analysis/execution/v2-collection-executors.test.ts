@@ -1998,6 +1998,74 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each(['covered', 'short', 'awaiting-target', 'official-unavailable', 'following-short'] as const)(
+        'rebuilds the original Basic relationship checkpoints before one independent Coregent call (%s)', async scenario => {
+            const providers = providerStore();
+            const request = requestContext({
+                paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
+                followersDeclaredCount: 313, followingDeclaredCount: 297,
+                paidBasicCoregentRetainedFollowers: scenario === 'awaiting-target' ? 'awaiting_target' : 'ready',
+            });
+            const adoption: AnalysisV2ProviderRunAdoptionStore = {
+                resolve: vi.fn(async input => ({
+                    sourceRequestId: '8df77338-2672-4ef2-93fe-13a0683ec9b4', sourceJobKey: input.jobKey,
+                    operationKey: input.operationKey, inputHash: input.inputHash, logicalProvider: input.logicalProvider,
+                    actorId: input.actorId, credentialSlot: input.credentialSlot, maxChargeUsd: input.maxChargeUsd,
+                    runId: input.operationKey.startsWith('relationship-following:') ? 'SavedFollowing123'
+                        : input.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID ? 'SavedOfficial123' : 'SavedPrimary123',
+                    actualUsageUsd: 0.1, usageReconciledAt: capturedAt,
+                    allowRelationshipIncompleteReplacement: true as const, allowStandaloneFollowerSupplement: true as const,
+                })),
+            };
+            const rows = (prefix: string, size: number) => Array.from({ length: size }, (_, i) => ({
+                username: `${prefix}_${i}`, isVerified: false, isPrivate: false,
+            }));
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(request), providerRunStore: providers.value,
+                providerRunAdoptionStore: adoption,
+                getFollowing: async (_username, count, options) => {
+                    expect(count).toBe(297);
+                    expect(options?.providerRun?.resumeRunId).toBe('SavedFollowing123');
+                    if (scenario === 'following-short') throw new RelationshipCoverageIncompleteError(294, 297);
+                    return rows('following', 297);
+                },
+                getFollowers: async (_username, count, options) => {
+                    expect(count).toBe(313);
+                    const binding = options?.providerRun;
+                    if (binding?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+                        expect(binding.maxChargeUsd).toBe(0.49125);
+                        expect(checkpointRelationshipSide.mock.calls[0]?.[0].side).toBe('following');
+                        return rows('coregent', scenario === 'short' ? 309 : 310);
+                    }
+                    expect(binding?.actorId).not.toBe(APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID);
+                    expect(binding?.resumeRunId).toBe(binding?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+                        ? 'SavedOfficial123' : 'SavedPrimary123');
+                    if (binding?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-unavailable') {
+                        throw new Error('dataset unavailable');
+                    }
+                    throw new RelationshipCoverageIncompleteError(305, 313);
+                },
+                evidenceStore: {
+                    checkpointRelationshipSide,
+                    freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+                } as unknown as AnalysisV2EvidenceStore,
+            });
+            const expected = {
+                covered: 'stop after checkpoint', short: '309 unique of 313',
+                'awaiting-target': 'RECONCILIATION_NOT_READY',
+                'official-unavailable': 'ADOPTION_DATASET_UNAVAILABLE',
+                'following-short': '294 unique of 297',
+            }[scenario];
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow(expected);
+            const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId);
+            expect(bindings).toEqual(scenario === 'covered' || scenario === 'short' ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []);
+            const writtenSides = checkpointRelationshipSide.mock.calls.map(([input]) => input.side);
+            expect(writtenSides).toEqual(scenario === 'covered' ? ['following', 'followers']
+                : scenario === 'following-short' ? [] : ['following']);
+        }
+    );
+
     it.each(['covered', 'short', 'saved-complete', 'saved-unavailable', 'second-covered', 'second-short'] as const)(
         'reuses the original Standard follower receipts before considering Coregent (%s)', async scenario => {
             const providers = providerStore();

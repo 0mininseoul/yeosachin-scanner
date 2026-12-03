@@ -877,6 +877,12 @@ export function createAnalysisV2RelationshipsExecutor(
                                     throw officialError;
                                 }
                             }
+                            if (request.paidBasicCoregentRetainedFollowers) {
+                                if (request.paidBasicCoregentRetainedFollowers !== 'ready') {
+                                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                                }
+                                return executeCoregentFollowers();
+                            }
                             // The retained lists are historical. The new list must clear coverage by itself.
                             const maximumCharge = checkedMaximumCharge(Number((
                                 declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
@@ -1104,11 +1110,16 @@ export function createAnalysisV2RelationshipsExecutor(
 
         // The database authorizes this only when the current request already holds
         // a verified following checkpoint for the same relationship job and count.
-        await awaitSettledBranches([
-            signal => collect('followers', signal),
-            signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers || request.paidStandardCoregentFollowers
-                ? Promise.resolve() : collect('following', signal),
-        ] as const);
+        if (request.paidBasicCoregentRetainedFollowers) {
+            await awaitSettledBranches([signal => collect('following', signal)] as const);
+            await awaitSettledBranches([signal => collect('followers', signal)] as const);
+        } else {
+            await awaitSettledBranches([
+                signal => collect('followers', signal),
+                signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers || request.paidStandardCoregentFollowers
+                    ? Promise.resolve() : collect('following', signal),
+            ] as const);
+        }
         const manifest = await dependencies.evidenceStore.freezeRelationships({
             ...claim,
             detailedMutualLimit: request.detailedMutualLimit,
