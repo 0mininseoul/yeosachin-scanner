@@ -1303,7 +1303,9 @@ async function durableFreshApifyProfiles(input: {
     // Inspect a retained direct-Apify checkpoint before binding a provider row.
     // Both strict and paid Earlybird direct-fresh admissions reject any mixed
     // fallback/repair state before provider work.
-    const resume = !isRevenueCostLedgerRequest(request)
+    const hasScopedFallback = request.paidBasicProfileShortfall === true
+        && claim.jobKey === 'track:profiles:batch:2';
+    const resume = !hasScopedFallback && !isRevenueCostLedgerRequest(request)
         && dependencies.profileCheckpointStore.loadFreshApifyRetry
         ? await dependencies.profileCheckpointStore.loadFreshApifyRetry({
             ...identity,
@@ -1311,7 +1313,11 @@ async function durableFreshApifyProfiles(input: {
             providerInputHash,
         })
         : await dependencies.profileCheckpointStore.load(identity);
-    if (resume && !isDirectApifyProfileResume(resume)) {
+    if (resume && !isDirectApifyProfileResume(resume) && !(
+        hasScopedFallback && resume.fallbackCapturedAt !== null
+        && resume.primaryResults.every(result => result.outcome.source === 'apify')
+        && resume.repairCapturedAt === null && resume.repairResults.length === 0
+    )) {
         throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_UNPROVEN');
     }
     if (
@@ -1376,6 +1382,65 @@ async function durableFreshApifyProfiles(input: {
         throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_MISSING');
     }
     if (captureSourceProof) await captureSourceProof();
+    return stored;
+}
+
+async function completeRetainedBasicProfileBatch(input: {
+    dependencies: ResolvedDependencies;
+    claim: AnalysisV2CollectionJobClaim;
+    request: AnalysisV2CollectionRequestContext;
+    usernames: readonly string[];
+    resume: AnalysisV2ProfileFetchResume;
+}): Promise<AnalysisV2ProfileFetchResume> {
+    const { dependencies, claim, request, usernames, resume } = input;
+    if (!request.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'
+        || resume.fallbackCapturedAt !== null) return resume;
+
+    const missing = resume.frozenUnresolvedUsernames;
+    if (usernames.length !== 4 || missing.length !== 2
+        || missing[0] !== usernames[0] || missing[1] !== usernames[1]
+        || resume.primaryResults.length !== 4
+        || resume.primaryResults.some((result, index) => (
+            result.outcome.requestedUsername !== usernames[index]
+            || result.outcome.status !== (index < 2 ? 'failed' : 'success')
+            || (index < 2 && result.outcome.failureCategory !== 'incomplete')
+        ))) {
+        throw new Error('PAID_BASIC_PROFILE_SHORTFALL_EVIDENCE_DRIFT');
+    }
+
+    const canonicalInput = profileFallbackIdentity(missing);
+    const operationKey = createAnalysisV2ProviderOperationKey('profile-fallback', canonicalInput);
+    const binding = await bindApifyRun({
+        dependencies,
+        claim,
+        request,
+        operation: 'profile-fallback',
+        operationKey,
+        inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
+        actorId: PROFILE_ACTOR_ID,
+        maxChargeUsd: profileMaximumCharge(missing.length, dependencies.env),
+        requireCurrentProviderRun: true,
+    });
+    let stored: AnalysisV2ProfileFetchResume | undefined;
+    await dependencies.getProfilesBatchV2(missing, {
+        requestId: claim.requestId,
+        freshApifyOnly: true,
+        allowApifyFallback: false,
+        providerRun: binding.checkpoint,
+        persistAttemptOutcomes: async snapshot => {
+            if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
+                throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
+            }
+            await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
+            stored = await dependencies.profileCheckpointStore.checkpointFallback({
+                ...profileIdentity(claim),
+                results: checkpointAttemptResults(snapshot.results),
+            });
+        },
+    });
+    if (!stored?.fallbackCapturedAt) {
+        throw new Error('PAID_BASIC_PROFILE_SHORTFALL_CHECKPOINT_MISSING');
+    }
     return stored;
 }
 
@@ -2165,8 +2230,11 @@ export function createAnalysisV2ProfileFetchExecutor(
             onProfileStart: reportProfileStart,
             onProfileResolved: reportProfileResolved,
         });
-        const repaired = currentDevStandardArchive()?.mode === 'replay' ? resume : await repairProfileBatch({
+        const recovered = await completeRetainedBasicProfileBatch({
             dependencies, claim, request, usernames, resume,
+        });
+        const repaired = currentDevStandardArchive()?.mode === 'replay' ? recovered : await repairProfileBatch({
+            dependencies, claim, request, usernames, resume: recovered,
         });
         const results = durableTerminalProfileResults(repaired, usernames);
         const archive = currentDevStandardArchive();
