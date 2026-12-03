@@ -12,7 +12,7 @@
 }
 
 .dialog[open] {
-    animation: sheet-rise 240ms var(--ease-settle) both;
+    animation-duration: 240ms;
 }
 
 .dialog::backdrop {

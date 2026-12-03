@@ -77,7 +77,7 @@ export function PaidQueueReminder() {
             onClose={dismiss}
             aria-labelledby="paid-queue-reminder-title"
             aria-describedby="paid-queue-reminder-description"
-            className={styles.dialog}
+            className={`${styles.dialog} anim-sheet-rise`}
         >
             <div className={styles.message}>
                 <span className={styles.radar} aria-hidden="true" />
