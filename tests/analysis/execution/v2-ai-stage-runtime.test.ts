@@ -827,6 +827,63 @@ describe('durable V2 AI stage runtime', () => {
         expect(first.resultHash).toMatch(/^[a-f0-9]{64}$/);
     });
 
+    it.each([true, false])('replays a previously accepted recovery account only from its original scheduler operation (%s)', async hasSavedResult => {
+        const input: GenderTriageInput = { media: [{
+            selectionId: 'profile:recoverable',
+            kind: 'profile',
+            normalizedJpegBase64: '/9j/2Q==',
+        }] };
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const priorKey = `gender-triage:${'f'.repeat(64)}`;
+        const runGenderMicrobatch = vi.fn();
+        const recoveryFence = {
+            ...fence,
+            aiStagePolicyVersion: policy,
+            schedulerCapability: 'scheduler-v1' as const,
+            handlerDeadlineAtMs: performance.now() + 300_000,
+            incidentTriageOperations: new Map([[accountId, priorKey]]),
+        };
+        const result = {
+            assessment: {
+                inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                evidenceSelectionIds: [input.media[0]!.selectionId],
+            },
+            routingDecision: 'route_to_feature_analysis',
+            routingReason: 'conserve_female_recall',
+            analyzedSelectionIds: [input.media[0]!.selectionId],
+            v29AccountContext: 'personal',
+        };
+        const runScheduler = vi.fn(async (options: AnalysisV2SchedulerRuntimeOptions<unknown>) => {
+            expect(options.tasks.map(task => task.key)).toEqual([priorKey]);
+            const task = options.tasks[0]!;
+            const value = hasSavedResult ? {
+                operationKey: priorKey,
+                results: [{ accountId, result, source: 'checkpoint' }],
+            } : await task.run();
+            return {
+                status: 'completed' as const,
+                completed: [{ key: task.key, stage: task.stage, value }],
+                remainingKeys: [],
+                recoveryPendingKeys: [],
+                terminalUnavailableKeys: [],
+                continuationDelayMs: 1_000,
+            };
+        });
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            runGenderMicrobatch,
+            runScheduler: runScheduler as never,
+            createSchedulerOperationStore: vi.fn(() => ({ claim: vi.fn(), commitReady: vi.fn() })) as never,
+        });
+        const output = runtime.gender(input, recoveryFence);
+        if (hasSavedResult) {
+            await expect(output).resolves.toMatchObject({ result, operationKey: priorKey, source: 'checkpoint' });
+        } else {
+            await expect(output).rejects.toThrow('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+        }
+        expect(runGenderMicrobatch).not.toHaveBeenCalled();
+    });
+
     it('coalesces duplicate v2.9 gender members before the one durable batch operation', async () => {
         const runGenderMicrobatch = vi.fn(async accounts => accounts.map((account: {
             accountId: string;

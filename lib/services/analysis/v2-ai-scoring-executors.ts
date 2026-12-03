@@ -12,7 +12,7 @@ import {
     sealDevStandardArchive,
 } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createHash } from 'node:crypto';
-import type { PaidCouponProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
+import type { PaidCouponProfileMediaRecovery, PaidVertexIncidentProfileMediaRecovery } from './v2-paid-coupon-media-recovery';
 import {
     MAX_RECENT_POSTS,
     selectAnalysisMedia,
@@ -785,6 +785,7 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     /** Required archive for every normalized image set actually passed to V2 AI. */
     sourceMediaArchive: AnalysisV2SourceMediaArchiveStore;
     paidCouponMediaRecovery?: PaidCouponProfileMediaRecovery;
+    paidVertexIncidentMediaRecovery?: PaidVertexIncidentProfileMediaRecovery;
     profileMediaInputs?: ProfileMediaInputStore;
     devStandardEvalCapture?: (build: DevStandardEvalBuilder) => Promise<void>;
     ai: AnalysisV2AiStageRuntime;
@@ -2279,7 +2280,22 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     ? [{ kind: 'female', candidateLocator: analysisV2CandidateId(item.username), sourceUrl: item.profile.profilePicUrl ?? null }]
                     : []));
             }
-            const aiFence = aiJobFence(context);
+            const jobFence = aiJobFence(context);
+            const incidentRecovery = context.paidVertexIncidentRecovery
+                ? await dependencies.paidVertexIncidentMediaRecovery?.load(jobFence) : null;
+            if (context.paidVertexIncidentRecovery && !incidentRecovery) {
+                throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
+            }
+            if (incidentRecovery?.acceptedAccountsByCandidate.size) {
+                const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile)
+                    .map(item => analysisV2CandidateId(item.username)));
+                if ([...incidentRecovery.acceptedAccountsByCandidate.keys()].some(id => !candidateIds.has(id))) {
+                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                }
+            }
+            const aiFence = incidentRecovery
+                ? { ...jobFence, incidentTriageOperations: incidentRecovery.acceptedOperations }
+                : jobFence;
             const profileConcurrency = analysisV2ProfilePipelineConcurrency(
                 aiFence.aiStagePolicyVersion,
                 aiFence.schedulerCapability,
@@ -2377,8 +2393,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
             }
             const savedBySlot = new Map(saved.inputs.map(row => [`${row.ordinal}:${row.stage}`, row]));
-            const recoveryMedia = context.state.planId === 'plus'
-                ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null;
+            const recoveryMedia = incidentRecovery?.reader ?? (context.state.planId === 'plus'
+                ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null);
             async function normalizeProfileMedia(
                 selected: readonly SelectedAnalysisMedia[],
                 candidateId: string,
@@ -2565,6 +2581,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         profileEvidence, triageSha256,
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
+                    const acceptedAccount = incidentRecovery?.acceptedAccountsByCandidate.get(candidateId);
+                    if (acceptedAccount
+                        && prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion).accountId !== acceptedAccount) {
+                        throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                    }
                     if (!plannedGender) {
                         return analyzePreparedProfile(evidence, triageNormalized, () => dependencies.ai.gender(input, aiFence));
                     }

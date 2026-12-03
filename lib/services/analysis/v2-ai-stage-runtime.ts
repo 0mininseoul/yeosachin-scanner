@@ -94,6 +94,7 @@ export interface AnalysisV2AiJobFence {
     claimToken: string;
     aiStagePolicyVersion: string;
     followupOutputHeadroom?: boolean;
+    incidentTriageOperations?: ReadonlyMap<string, string>;
     narrativeMaxOutputTokens?: number;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
@@ -629,6 +630,41 @@ export function createDurableAnalysisV2AiStageRuntime(
             input,
             assertAiStagePolicyVersion(fence),
         );
+        const acceptedOperation = fence.incidentTriageOperations?.get(accountId);
+        if (acceptedOperation && !pinnedKey) {
+            const schema = z.object({
+                results: z.array(z.object({
+                    accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
+                    result: genderTriageResultSchema,
+                    source: z.literal('checkpoint'),
+                }).strict()).min(1).max(120),
+                operationKey: z.literal(acceptedOperation),
+            }).strict();
+            // A regrouped recovery must never call Gemini for this prior account.
+            const requireSavedResult = async (): Promise<never> => {
+                throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+            };
+            return schedule(fence, {
+                key: acceptedOperation,
+                stage: 'genderTriage',
+                schema,
+                run: requireSavedResult,
+                recover: requireSavedResult,
+                terminalFallback: requireSavedResult,
+            }).then(saved => {
+                const result = saved.results.find(row => row.accountId === accountId);
+                if (!result) throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+                return {
+                    result: result.result,
+                    operationKey: acceptedOperation,
+                    resultHash: analysisV2CanonicalAiResultHash(result.result.assessment),
+                    source: result.source,
+                };
+            });
+        }
+        if (acceptedOperation && acceptedOperation !== pinnedKey) {
+            return Promise.reject(new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT'));
+        }
         const groupKey = pinnedKey ? `${schedulerBatchKey(fence)}:${pinnedKey}` : schedulerBatchKey(fence);
         let group = pendingGenderMicrobatches.get(groupKey);
         if (!group) {
