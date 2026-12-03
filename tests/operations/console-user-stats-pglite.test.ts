@@ -28,7 +28,7 @@ it('counts confirmed payments after refund or cancellation once per user', async
                 )';
             INSERT INTO users
                 SELECT id, 'female', '2000', 'direct', '2026-12-03 00:00+09'
-                FROM generate_series(1, 9) AS t(id);
+                FROM generate_series(1, 10) AS t(id);
             INSERT INTO analysis_preflights VALUES (42, 5, 'test_entitlement');
             INSERT INTO earlybird_orders VALUES
                 (1, '2026-12-03 01:00+09', 'refund', 'refunded', 3900, 3900, NULL),
@@ -40,17 +40,18 @@ it('counts confirmed payments after refund or cancellation once per user', async
                 (6, '2026-12-03 01:00+09', 'pending-refund', 'refund_pending', 3900, 3900, NULL),
                 (7, NULL, NULL, 'payment_pending', NULL, 3900, NULL),
                 (8, '2026-12-03 01:00+09', 'mismatch', 'payment_failed', 6900, 3900, NULL),
-                (9, '2026-12-03 01:00+09', NULL, 'cancelled', 3900, 3900, NULL);
+                (9, '2026-12-03 01:00+09', NULL, 'cancelled', 3900, 3900, NULL),
+                (10, '2026-12-03 01:00+09', 'refund-only', 'refunded', 3900, 3900, NULL);
         `);
         await db.exec(migration);
         const { rows } = await db.query<{ stats: Record<string, unknown> }>(
             "SELECT public.load_admin_user_stats('2026-12-03 12:00+09', 30) AS stats",
         );
         expect(rows[0]?.stats).toMatchObject({
-            total: 9,
-            paidUsers: 3,
-            byGenderAge: [{ users: 9, paidUsers: 3 }],
-            bySource: [{ users: 9, paidUsers: 3 }],
+            total: 10,
+            paidUsers: 4,
+            byGenderAge: [{ users: 10, paidUsers: 4 }],
+            bySource: [{ users: 10, paidUsers: 4 }],
         });
     } finally {
         await db.close();
