@@ -22,7 +22,7 @@ import {
 } from './console-data';
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
-import { OrderDetailView } from './order-detail-view';
+import { OrderDetailView, OrderTimeline } from './order-detail-view';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
@@ -413,14 +413,17 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             message={loadedOrderDetail.error ? '주문 상세를 불러오지 못했습니다.' : '해당 주문을 찾지 못했습니다.'}
             onRetry={() => setDetailAttempt(value => value + 1)}
         />;
-        else body = <OrderDetailView
-            key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
-            requestId={currentRequestId}
-            order={currentOrder}
-            onSummary={setDetailSummary}
-            costRefreshKey={refreshVersion}
-            onRetryOrder={currentOrder ? undefined : () => setDetailAttempt(value => value + 1)}
-        />;
+        else body = <div className="ac-stack">
+            {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
+            <OrderDetailView
+                key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
+                requestId={currentRequestId}
+                order={currentOrder}
+                onSummary={setDetailSummary}
+                costRefreshKey={refreshVersion}
+                onRetryOrder={currentOrder ? undefined : () => setDetailAttempt(value => value + 1)}
+            />
+        </div>;
     } else if (view === 'overview') {
         body = <OverviewView
             overview={overview}

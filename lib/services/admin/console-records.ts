@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { adminOrderTimelineSchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
@@ -185,6 +186,8 @@ const adminOrderRowSchema = z.object({
         assembledAt: timestamp,
         retentionState: z.enum(['retained', 'pending', 'fenced', 'unknown']),
     }).nullable(),
+    timeline: adminOrderTimelineSchema.optional(),
+    timelineRequestId: z.string().uuid().nullish(),
     retainedOrder: z.boolean().optional(),
     costSnapshot: z.object({
         knownUsd: usdValue.nullable(),
