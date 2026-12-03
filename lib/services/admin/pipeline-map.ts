@@ -321,7 +321,10 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
     },
     partner_safety: {
         col: 3, row: 5, kind: 'ai', title: '파트너 근거 확인', subtitle: 'partner_safety',
-        does: ['검증 대상의 게시물에서 연인으로 보이는 근거를 확인합니다.'],
+        does: [
+            '검증 대상의 게시물에서 연인으로 보이는 근거를 확인합니다.',
+            '저장 전에 재사용한 프로필 판독의 출처를 작업당 한 번 검증합니다.',
+        ],
         services: 'Gemini',
         numbers: [
             { label: '약한 근거', value: `원점수 ${WEAK_PARTNER_RAW_ADJUSTMENT}` },
