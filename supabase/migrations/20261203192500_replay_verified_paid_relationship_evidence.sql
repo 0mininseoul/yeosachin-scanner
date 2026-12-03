@@ -153,12 +153,12 @@ END;
 $migration$;
 
 CREATE FUNCTION public.enqueue_earlybird_relationship_evidence_recovery(p_order_id uuid, p_source_request_id uuid)
-RETURNS boolean LANGUAGE plpgsql SET search_path = '' AS $$
+RETURNS boolean LANGUAGE plpgsql SET search_path = '' SET lock_timeout = '1s' AS $$
 DECLARE
     v_queued_at timestamptz;
 BEGIN
     PERFORM 1 FROM public.paid_analysis_capacity_policy
-    WHERE singleton AND max_active IS NOT NULL FOR UPDATE;
+    WHERE singleton AND max_active IS NOT NULL FOR UPDATE NOWAIT;
     IF NOT FOUND THEN RAISE EXCEPTION 'PAID_RELATIONSHIP_RECOVERY_CAPACITY_DISABLED'; END IF;
 
     INSERT INTO public.earlybird_relationship_evidence_recoveries (order_id, source_request_id)
@@ -177,10 +177,12 @@ BEGIN
 
     -- The normal rearm restores the historical paid time. This scoped repair
     -- joins at enrollment time, with the same timestamp retained for rebound.
-    UPDATE public.earlybird_fulfillments
+    UPDATE public.earlybird_fulfillments fulfillment
     SET capacity_queued_at = v_queued_at, capacity_waited = true
-    WHERE order_id = p_order_id AND status = 'admission_pending' AND request_id IS NULL
-      AND capacity_queued_at IS NOT NULL AND capacity_acquired_at IS NULL;
+    FROM public.earlybird_orders paid
+    WHERE paid.id = p_order_id AND fulfillment.order_id = paid.id AND fulfillment.status = 'admission_pending'
+      AND fulfillment.request_id IS NULL AND fulfillment.capacity_queued_at = paid.paid_at
+      AND fulfillment.capacity_acquired_at IS NULL;
     IF NOT FOUND THEN RAISE EXCEPTION 'PAID_RELATIONSHIP_RECOVERY_QUEUE_NOT_READY'; END IF;
     RETURN true;
 END;
