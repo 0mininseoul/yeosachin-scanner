@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { adminOrderStatusFilterSchema } from '@/lib/contracts/admin-order-filters';
+import { adminOrderSortSchema, adminOrderStatusFilterSchema } from '@/lib/contracts/admin-order-filters';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { AdminConsoleCursorInvalidError, loadAdminOrders } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
@@ -11,6 +11,7 @@ const querySchema = z.object({
     cursor: z.string().min(1).max(256).optional(),
     pageSize: z.string().regex(/^(?:[1-9]|[1-4][0-9]|50)$/).optional(),
     status: adminOrderStatusFilterSchema.optional(),
+    sort: adminOrderSortSchema.optional(),
     from: z.string().datetime({ offset: true }).optional(),
     to: z.string().datetime({ offset: true }).optional(),
     orderId: z.string().uuid().optional(),
@@ -27,14 +28,14 @@ export async function GET(request: Request) {
     }
     const parsed = querySchema.safeParse(Object.fromEntries(params));
     if (!parsed.success) return privateJson({ error: 'Invalid order request' }, 400);
-    const { cursor, pageSize, status, from, to, orderId, requestId } = parsed.data;
+    const { cursor, pageSize, status, sort, from, to, orderId, requestId } = parsed.data;
     const detail = Boolean(orderId || requestId);
-    if ((from && to && Date.parse(from) >= Date.parse(to)) || (orderId && requestId) || (detail && (cursor || status || from || to))) {
+    if ((from && to && Date.parse(from) >= Date.parse(to)) || (orderId && requestId) || (detail && (cursor || status || sort || from || to))) {
         return privateJson({ error: 'Invalid order request' }, 400);
     }
     try {
         const page = await loadAdminOrders(supabaseAdmin, {
-            cursor, status, from, to, orderId, requestId,
+            cursor, status, sort, from, to, orderId, requestId,
             pageSize: detail ? 1 : pageSize ? Number(pageSize) : 25,
         });
         if (status === 'analysis_in_progress' || status === 'analysis_delayed' || status === 'precision_review') {

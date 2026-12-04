@@ -41,7 +41,7 @@ const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', '
 
 const TITLES: Record<View, { title: string; description: string }> = {
     overview: { title: '개요', description: '지금 조치가 필요한 항목과 리소스 상태를 한 화면에서 확인합니다.' },
-    orders: { title: '주문 감사', description: '결제 완료된 모든 주문 · 결제 시각 최신순 · 감사 번들이 있으면 함께 표시합니다.' },
+    orders: { title: '주문 감사', description: '결제 완료된 모든 주문 · 감사 번들이 있으면 함께 표시합니다.' },
     users: { title: '유저', description: '가입자 통계와 유저 DB 테이블' },
     accounts: { title: 'Apify 계정', description: '잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 9개' },
     preflight: { title: 'Preflight', description: '분석할 계정 입력 1회 = 1행 · 사전 점검 완료·실패·미요청과 실패 사유' },
@@ -164,7 +164,7 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
         else url.searchParams.delete('orderSearch');
         if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
     };
-    const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const [orderFilters, setOrderFilters] = useState<OrderFilters>({ status: '', from: '', to: '', sort: 'paidAt' });
     const [orderListRefreshVersion, setOrderListRefreshVersion] = useState(0);
     const filteredOrders = useFilteredOrders(orderFilters, orderListRefreshVersion, exactOrderSearchId);
     const [detailAttempt, setDetailAttempt] = useState(0);

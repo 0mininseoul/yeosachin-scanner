@@ -6,3 +6,7 @@ export const adminOrderStatusFilterSchema = z.enum([
 ]);
 
 export type AdminOrderStatusFilter = z.infer<typeof adminOrderStatusFilterSchema>;
+
+export const adminOrderSortSchema = z.enum(['paidAt', 'completedAt']);
+
+export type AdminOrderSort = z.infer<typeof adminOrderSortSchema>;

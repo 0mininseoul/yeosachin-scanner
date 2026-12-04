@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { adminConsolePath, adminOrderCustomerPath, isAdminConsoleId } from '@/lib/contracts/admin-console';
-import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
+import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     PAGE_SIZE,
     adminOrderStatus,
@@ -22,7 +22,7 @@ import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-ra
 
 type AuditFilter = 'all' | 'attention' | 'ok';
 type PlanFilter = 'all' | 'basic' | 'standard' | 'plus';
-export type OrderFilters = { status: AdminOrderStatusFilter | ''; from: string; to: string };
+export type OrderFilters = { status: AdminOrderStatusFilter | ''; from: string; to: string; sort: AdminOrderSort };
 
 export function CustomerCell({ customer, orderId }: { customer: OrderCustomer | undefined; orderId: string }) {
     if (!customer) return <span className="ac-muted">미상</span>;
@@ -48,17 +48,18 @@ export function orderSearchRequestId(query: string): string | undefined {
 
 export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, requestId?: string) {
     const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
-    const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
+    const [filteredError, setFilteredError] = useState<{ key: string; message: string; cursor: string | null }>();
     const activeFetch = useRef<AbortController | null>(null);
     const [filterLoading, setFilterLoading] = useState(false);
-    const { status, from, to } = orderFilters;
-    const serverFiltered = Boolean(requestId || status || from || to);
+    const { status, from, to, sort } = orderFilters;
+    const serverFiltered = Boolean(requestId || status || from || to || sort === 'completedAt');
     const invalidRange = !requestId && Boolean(from && to && from > to);
     const params = new URLSearchParams({ pageSize: String(PAGE_SIZE) });
     if (requestId) {
         params.set('requestId', requestId);
     } else {
         if (status) params.set('status', status);
+        if (sort === 'completedAt') params.set('sort', sort);
         if (!invalidRange) setKstDateRange(params, from, to);
     }
     const filterParams = params.toString();
@@ -80,7 +81,7 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
                 nextCursor: result.nextCursor,
             }));
         } catch (caught) {
-            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught) });
+            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught), cursor });
         } finally {
             if (activeFetch.current === controller) {
                 activeFetch.current = null;
@@ -98,8 +99,9 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
     }, [loadFiltered]);
 
     const activePage = filteredPage?.key === filterKey ? filteredPage : undefined;
-    return { serverFiltered, invalidRange, activePage, filteredError: filteredError?.key === filterKey ? filteredError.message : null,
-        filterLoading, loadFiltered };
+    const activeError = filteredError?.key === filterKey ? filteredError : undefined;
+    return { serverFiltered, invalidRange, activePage, filteredError: activeError?.message ?? null,
+        filterLoading, loadFiltered, retryFiltered: () => void loadFiltered(activeError?.cursor ?? null) };
 }
 
 export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, onOpenAudit, orderFilters, onOrderFiltersChange, filteredOrders, query, onQueryChange, hidden, scrollRef }: {
@@ -123,8 +125,8 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     const [plan, setPlan] = useState<PlanFilter>('all');
     const needle = query.trim().replace(/^@+/, '').toLowerCase();
     const requestId = orderSearchRequestId(query);
-    const { status, from, to } = orderFilters;
-    const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered } = filteredOrders;
+    const { status, from, to, sort } = orderFilters;
+    const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered, retryFiltered } = filteredOrders;
     const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
     const listError = invalidRange ? '종료일은 시작일보다 빠를 수 없습니다.'
         : serverFiltered ? filteredError : error;
@@ -150,13 +152,24 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         ...(plan !== 'all' ? [{ key: 'plan', label: `요금제 ${plan}`, onClear: () => setPlan('all') }] : []),
     ];
     const filtered = visible.length !== listedRows.length;
+    const sortByCompletion = !requestId && sort === 'completedAt';
+    const dateLabel = sortByCompletion ? '완료 시각' : '결제 시각';
 
     return <TablePanel
         hidden={hidden}
         scrollRef={scrollRef}
         tools={<TableTools
-            summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · 결제 시각 최신순 · 한국시간</span></>}
+            summary={<><b>결제 주문</b><span className="ac-muted">{filtered ? `${visible.length} / ${listedRows.length}건` : `${listedRows.length}건`} · {dateLabel} 최신순 · 한국시간</span></>}
             search={{ value: query, onChange: onQueryChange, label: '주문 검색', placeholder: '분석 요청 ID · 대상 · 제외 계정 · 고객 이름' }}
+            actions={requestId ? null : <Segmented<AdminOrderSort>
+                label="주문 정렬"
+                value={sort}
+                onChange={value => {
+                    if (scrollRef?.current) scrollRef.current.scrollTop = 0;
+                    onOrderFiltersChange(previous => ({ ...previous, sort: value }));
+                }}
+                options={[{ value: 'paidAt', label: '결제 시각' }, { value: 'completedAt', label: '완료 시각' }]}
+            />}
             activeFilters={requestId ? [] : activeFilters}
             filters={requestId ? <span className="ac-meta">분석 요청 ID로 전체 주문을 조회합니다.</span> : <>
                 <label className="ac-field">주문 상태
@@ -185,7 +198,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
             </>}
         />}
         error={listError}
-        onRetry={invalidRange ? undefined : serverFiltered ? () => void loadFiltered(activePage?.nextCursor ?? null) : onRetry}
+        onRetry={invalidRange ? undefined : serverFiltered ? retryFiltered : onRetry}
         loading={listLoading}
         loadedLabel={`${listedRows.length}건 불러옴`}
         hasNext={!listError && more}
@@ -194,7 +207,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
         <table className="ac-table">
             <caption className="ac-sr">결제 주문 목록</caption>
             <thead><tr>
-                <th scope="col">대상 · 결제 시각</th><th scope="col">고객</th><th scope="col">유입 경로</th>
+                <th scope="col">대상 · {dateLabel}</th><th scope="col">고객</th><th scope="col">유입 경로</th>
                 <th scope="col" className="ac-num">결제</th><th scope="col" className="ac-num">실측 원가</th>
                 <th scope="col">상태</th><th scope="col">결함 코드</th>
                 <th scope="col"><span className="ac-sr">열기</span></th>
@@ -213,7 +226,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>
-                        <td><button type="button" className="ac-link" onClick={() => onOpen(row, requestId)}>@{row.targetInstagramId}</button><span className="ac-sub">{formatDateTime(row.paidAt)}{row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}</span></td>
+                        <td><button type="button" className="ac-link" onClick={() => onOpen(row, requestId)}>@{row.targetInstagramId}</button><span className="ac-sub">{sortByCompletion ? row.completedAt ? formatDateTime(row.completedAt) : '완료 기록 없음' : formatDateTime(row.paidAt)}{row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}</span></td>
                         <td><CustomerCell customer={customer} orderId={row.orderId} /></td>
                         <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>
                         <td className="ac-num"><b className="ac-strong">{formatKrw(row.paidAmountKrw)}</b><span className="ac-sub">{row.planId}</span></td>
