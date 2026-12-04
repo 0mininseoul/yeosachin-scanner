@@ -99,6 +99,12 @@ it('binds partial supplemental rows to their target count and verified summary',
     )).toThrow('SCRAPING_INCOMPLETE_ERROR');
     expect(() => parseApifyFollowerSupplementDataset([account], 'target', 'followers', 100))
         .toThrow('SCRAPING_INCOMPLETE_ERROR');
+    expect(parseApifyFollowerSupplementDataset(
+        [{ ...account, listType: 'following' }, { ...summary, listType: 'following' }], 'target', 'following', 100,
+    )).toHaveLength(1);
+    expect(() => parseApifyFollowerSupplementDataset(
+        [account, { ...summary, listType: 'following' }], 'target', 'following', 100,
+    )).toThrow('SCRAPING_SCHEMA_ERROR');
 });
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {

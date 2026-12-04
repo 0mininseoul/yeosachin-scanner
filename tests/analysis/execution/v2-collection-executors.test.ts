@@ -2169,8 +2169,11 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short', 'blocked', 'unsettled'] as const)(
+    it.each(['covered', 'short', 'blocked', 'unsettled', 'nologin-covered', 'nologin-short'] as const)(
         'collects one independent paid CoderX following list with the native Apify checkpoint (%s)', async scenario => {
+            const noLogin = scenario.startsWith('nologin-');
+            const short = scenario === 'short' || scenario === 'nologin-short';
+            const covered = scenario === 'covered' || scenario === 'nologin-covered';
             const providers = providerStore();
             if (scenario === 'unsettled') {
                 const prior = providers.load.getMockImplementation()!;
@@ -2183,11 +2186,13 @@ describe('analysis V2 concrete collection executors', () => {
             const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
                 expect(limit).toBe(358);
                 expect(options).toMatchObject({
-                    provider: 'coderx', fallback: false, expectedResultCount: 358,
-                    providerRun: { actorId: CODERX_RELATIONSHIP_ACTOR_ID, credentialSlot: 'secondary',
-                        logicalProvider: 'apify', maxChargeUsd: 0.4674, requireVerifiedActorInput: true },
+                    provider: noLogin ? 'apify' : 'coderx', fallback: false,
+                    ...(!noLogin ? { expectedResultCount: 358 } : {}),
+                    providerRun: { actorId: noLogin ? 'nologin/instagram-followers-scraper' : CODERX_RELATIONSHIP_ACTOR_ID,
+                        credentialSlot: 'secondary', logicalProvider: 'apify', maxChargeUsd: noLogin ? 0.4684 : 0.4674,
+                        ...(!noLogin ? { requireVerifiedActorInput: true } : {}) },
                 });
-                return Array.from({ length: scenario === 'short' ? 354 : 355 }, (_, index) => ({
+                return Array.from({ length: short ? 354 : 355 }, (_, index) => ({
                     username: `following_${index}`, providerUserId: String(index + 1),
                     isPrivate: false, isVerified: false,
                 }));
@@ -2196,6 +2201,7 @@ describe('analysis V2 concrete collection executors', () => {
             const execute = createAnalysisV2RelationshipsExecutor({
                 requestContextStore: contextStore(requestContext({
                     paidBasicCoderXFollowing: scenario === 'blocked' ? 'blocked' : 'ready',
+                    ...(noLogin ? { paidBasic1700FollowingRepair: true as const } : {}),
                     orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 331, followingDeclaredCount: 358,
                 })),
                 providerRunStore: providers.value, getFollowers, getFollowing,
@@ -2207,13 +2213,13 @@ describe('analysis V2 concrete collection executors', () => {
             await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
                 scenario === 'blocked' ? 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
                     : scenario === 'unsettled' ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
-                        : scenario === 'short' ? '354 unique of 358' : 'stop after checkpoint',
+                        : short ? '354 unique of 358' : 'stop after checkpoint',
             );
             expect(getFollowers).not.toHaveBeenCalled();
             expect(getFollowing).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
             expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
-            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
-            if (scenario === 'covered') {
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(covered ? 1 : 0);
+            if (covered) {
                 expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
                     side: 'following', declaredCount: 358, source: { provider: 'apify', status: 'collected' },
                 });

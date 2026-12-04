@@ -1108,7 +1108,7 @@ function relationshipDefinition(
 
 const followerSupplementRowSchema = z.object({
     sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
-    listType: z.literal('followers'),
+    listType: z.enum(['followers', 'following']),
     username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
     id: decimalIdSchema,
     fullName: z.string().nullish(),
@@ -1119,7 +1119,7 @@ const followerSupplementRowSchema = z.object({
 
 const followerSupplementSummarySchema = z.object({
     sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
-    listType: z.literal('followers'),
+    listType: z.enum(['followers', 'following']),
     counter: z.number().int(),
     asked: z.number().int(),
     delivered: z.number().int().nonnegative(),
@@ -1133,13 +1133,12 @@ export function parseApifyFollowerSupplementDataset(
     kind: ApifyRelationshipKind,
     actorLimit: number
 ) {
-    if (kind !== 'followers') throw new Error('SCRAPING_SCHEMA_ERROR: follower supplement received a following request.');
     const rows = [];
     let delivered: number | undefined;
     for (const item of items) {
         if (item.rowType === 'summary') {
             const summary = followerSupplementSummarySchema.safeParse(item);
-            if (delivered !== undefined || !summary.success
+            if (delivered !== undefined || !summary.success || summary.data.listType !== kind
                 || summary.data.sourceUsername.toLowerCase() !== username.toLowerCase()
                 || summary.data.counter !== actorLimit || summary.data.asked !== actorLimit) {
                 throw new Error('SCRAPING_INCOMPLETE_ERROR: follower supplement summary differs from the frozen count.');
@@ -1148,7 +1147,8 @@ export function parseApifyFollowerSupplementDataset(
             continue;
         }
         const parsed = followerSupplementRowSchema.safeParse(item);
-        if (!parsed.success || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()) {
+        if (!parsed.success || parsed.data.listType !== kind
+            || parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()) {
             throw new Error('SCRAPING_SCHEMA_ERROR: invalid follower supplement row.');
         }
         rows.push({
@@ -1178,9 +1178,9 @@ function followerSupplementDefinition(
         maximumMetadataItems: 1,
         estimatedCostPerResultUsd: APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD,
         maximumEstimatedCostUsd: 1.6,
-        buildInput: (username, _kind, resultsLimit) => ({
+        buildInput: (username, kind, resultsLimit) => ({
             usernames: [username],
-            listType: 'followers',
+            listType: kind,
             maxPerProfile: resultsLimit,
             includeProfiles: false,
             includeEngagement: false,
@@ -1716,7 +1716,10 @@ export function makeApifyProvider(
         if (context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
             definition = officialRelationshipDefinition(primary);
         } else if (context?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
-            if (kind !== 'followers') throw new Error('SCRAPING_CONFIG_ERROR: follower supplement is limited to followers.');
+            if (kind === 'following' && (context.credentialSlot !== 'secondary'
+                || !context.resumeRunId && !(context.onBeforeRunStart && context.onRunStarted))) {
+                throw new Error('SCRAPING_CONFIG_ERROR: supplementary following requires a paid recovery fence.');
+            }
             definition = followerSupplementDefinition(primary);
         } else if (context?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
             if (kind === 'followers'
