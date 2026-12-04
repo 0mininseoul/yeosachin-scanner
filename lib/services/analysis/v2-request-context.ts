@@ -47,6 +47,7 @@ const contextSchema = z.object({
     paidStandard0416CoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidStandard0416OfficialArchive: z.enum(['blocked', 'ready']).optional(),
     paidStandard1053CoderXFollowers: z.enum(['blocked', 'ready']).optional(),
+    paidStandard1053FollowerUnion: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
     paidBasic0501CoregentArchive: z.enum(['blocked', 'ready']).optional(),
@@ -131,6 +132,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidStandard0416CoderXFollowing?: 'blocked' | 'ready';
     paidStandard0416OfficialArchive?: 'blocked' | 'ready';
     paidStandard1053CoderXFollowers?: 'blocked' | 'ready';
+    paidStandard1053FollowerUnion?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
     paidBasic0501CoregentArchive?: 'blocked' | 'ready';
@@ -386,6 +388,13 @@ export function createAnalysisV2CollectionRequestContextStore(
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || !parsed.data.relationshipCoveragePolicy || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.followersDeclaredCount !== 694 || parsed.data.followingDeclaredCount !== 318
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidStandard1053FollowerUnion
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || !parsed.data.relationshipCoveragePolicy || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.paidStandard1053CoderXFollowers
                         || parsed.data.followersDeclaredCount !== 694 || parsed.data.followingDeclaredCount !== 318
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentFollowers
