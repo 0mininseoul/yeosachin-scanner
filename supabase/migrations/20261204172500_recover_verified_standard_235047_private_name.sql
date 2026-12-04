@@ -125,11 +125,30 @@ CREATE FUNCTION public.earlybird_standard_235047_profile_receipt(
       AND public.earlybird_vertex_incident_checkpoint_source(p_request)=scoped.source_request_id;
 $$;
 
+-- Domain-separated digests bind each ordered subset to the original paid
+-- operation. They commit to membership without exposing candidate names.
+CREATE FUNCTION public.earlybird_standard_235047_profile_membership(p_operation text,p_usernames text[])
+RETURNS text LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+    SELECT identity.input_hash
+    FROM public.paid_coupon_profile_replay_provider_key('profile-fallback',
+        ARRAY['paid-retained-profile-membership-v1',p_operation]||p_usernames) identity;
+$$;
+
+CREATE FUNCTION public.earlybird_standard_235047_expected_profile_membership()
+RETURNS jsonb LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+    SELECT jsonb_build_object(
+        'collectedMembership','ef454ca052886db2ab308d40d897d7d61a6c4acb491e5bc6eb21d0c6b3ee045f',
+        'missingMembership','443b3a9eeb07ced08f5eb8625b73b8e53c0a8fb11e85de486f47d9cca5df3695'
+    );
+$$;
+
 CREATE FUNCTION public.load_earlybird_standard_235047_aborted_profile(
     p_request uuid,p_job text,p_claim uuid,p_job_hash text,p_operation text,p_provider_hash text
-) RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-    SELECT run_id::text
-    FROM public.earlybird_standard_235047_profile_receipt(p_request,p_job,p_claim,p_job_hash,p_operation,p_provider_hash);
+) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+    SELECT jsonb_build_object('runId',run_id)
+        || public.earlybird_standard_235047_expected_profile_membership()
+    FROM public.earlybird_standard_235047_profile_receipt(p_request,p_job,p_claim,p_job_hash,p_operation,p_provider_hash)
+    WHERE run_id IS NOT NULL;
 $$;
 
 CREATE FUNCTION public.earlybird_standard_235047_allows_profile_charge(
@@ -164,6 +183,14 @@ CREATE FUNCTION public.earlybird_standard_235047_allows_profile_charge(
             )=(original.operation_key,original.input_hash,'apify','apify/instagram-profile-scraper','secondary',0.078))
             OR (retained.batch=4 AND batch.requested_usernames=retained.usernames AND batch.fallback_completed_at IS NOT NULL
                 AND batch.frozen_unresolved_usernames=missing.usernames
+                AND public.earlybird_standard_235047_profile_membership(original.operation_key,missing.usernames)
+                    =public.earlybird_standard_235047_expected_profile_membership()->>'missingMembership'
+                AND (SELECT public.earlybird_standard_235047_profile_membership(original.operation_key,
+                        array_agg(outcome.username::text ORDER BY outcome.ordinal))
+                     FROM public.analysis_v2_profile_fetch_outcomes outcome
+                     WHERE (outcome.request_id,outcome.job_key)=(p_request,p_job)
+                       AND (outcome.attempt,outcome.source,outcome.status)=('fresh_apify','apify','success'))
+                    =public.earlybird_standard_235047_expected_profile_membership()->>'collectedMembership'
                 AND EXISTS (
                     SELECT FROM public.earlybird_standard_235047_profile_receipt(
                         p_request,p_job,p_claim,job.input_hash,original.operation_key,original.input_hash
@@ -181,6 +208,8 @@ CREATE FUNCTION public.earlybird_standard_235047_allows_profile_charge(
 $$;
 
 REVOKE ALL ON FUNCTION public.earlybird_standard_235047_scope(uuid),
+    public.earlybird_standard_235047_profile_membership(text,text[]),
+    public.earlybird_standard_235047_expected_profile_membership(),
     public.earlybird_standard_235047_profile_receipt(uuid,text,uuid,text,text,text),
     public.earlybird_standard_235047_allows_profile_charge(uuid,text,uuid,text,text,text,text,text,numeric),
     public.load_earlybird_standard_235047_aborted_profile(uuid,text,uuid,text,text,text)
@@ -255,9 +284,19 @@ BEGIN
               SELECT FROM public.earlybird_standard_235047_profile_batches(v_provider.request_id) saved
               WHERE saved.batch=4 AND saved.usernames=p_requested_usernames
            )
-           OR (SELECT count(*) FROM jsonb_array_elements(p_outcomes) rows(value) WHERE value->>'status'='success')<>10
-           OR (SELECT count(*) FROM jsonb_array_elements(p_outcomes) rows(value)
-               WHERE (value->>'status',value->>'failure_category')=('failed','incomplete'))<>3
+           OR NOT EXISTS (
+               SELECT FROM (
+                   SELECT array_agg(value->>'username' ORDER BY position) FILTER (WHERE value->>'status'='success') AS collected,
+                          array_agg(value->>'username' ORDER BY position)
+                            FILTER (WHERE (value->>'status',value->>'failure_category')=('failed','incomplete')) AS missing
+                   FROM jsonb_array_elements(p_outcomes) WITH ORDINALITY rows(value,position)
+               ) membership
+               WHERE cardinality(membership.collected)=10 AND cardinality(membership.missing)=3
+                 AND jsonb_build_object(
+                     'collectedMembership',public.earlybird_standard_235047_profile_membership(p_operation_key,membership.collected),
+                     'missingMembership',public.earlybird_standard_235047_profile_membership(p_operation_key,membership.missing)
+                 )=public.earlybird_standard_235047_expected_profile_membership()
+           )
         THEN RAISE EXCEPTION 'PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT'; END IF;
         v_adopted := TRUE;
     ELSIF v_provider.request_id IS NULL THEN

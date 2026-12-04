@@ -16,6 +16,7 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import { CODERX_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/coderx';
+import * as apifyRelationship from '@/lib/services/instagram/providers/apify-relationship';
 import { PAID_BASIC_PROFILE_RECOVERY_BUILD, PAID_RETAINED_PROFILE_RECOVERY_BUILD } from '@/lib/services/instagram/providers/apify-profile-details';
 import { profileRepairIdentity } from '@/lib/services/analysis/v2-profile-repair';
 import { createAnalysisV2ProviderInputHash, createAnalysisV2ProviderOperationKey } from '@/lib/services/analysis/v2-provider-run-store';
@@ -4205,6 +4206,66 @@ describe('analysis V2 concrete collection executors', () => {
         } else {
             expect(repair).not.toHaveBeenCalled();
             expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        }
+    });
+
+    it('rejects a ten-row retained Dataset if a collected and omitted candidate trade places', async () => {
+        const retained = Array.from({ length: 13 }, (_, index) => 'retained' + index);
+        const usernames = [...Array.from({ length: 120 }, (_, index) => 'candidate' + index), ...retained];
+        const missing = [retained[1], retained[6], retained[11]];
+        const changedMissing = [retained[0], retained[6], retained[11]];
+        const operation = createAnalysisV2ProviderOperationKey(
+            'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...retained]),
+        );
+        const membership = (names: string[]) => createAnalysisV2ProviderInputHash(canonicalProviderInput([
+            'paid-retained-profile-membership-v1', operation, ...names,
+        ]));
+        const received = retained.filter(name => !changedMissing.includes(name)).map(name => ({
+            username: name, fullName: 'Synthetic profile', biography: '',
+            followersCount: 1, followsCount: 1, postsCount: 0,
+            private: false, verified: false, latestPosts: [],
+        }));
+        const runId = 'SyntheticRetainedRun';
+        vi.mocked(supabaseAdmin.rpc).mockReturnValueOnce(Promise.resolve({ data: {
+            runId, collectedMembership: membership(retained.filter(name => !missing.includes(name))),
+            missingMembership: membership(missing),
+        }, error: null }) as never);
+        const datasetGet = vi.fn().mockResolvedValue({
+            items: received, total: received.length, offset: 0, count: received.length, limit: 14,
+        });
+        const client = {
+            run: vi.fn(() => ({ get: vi.fn(async () => ({ id: runId, status: 'ABORTED', defaultDatasetId: 'fixture' })) })),
+            dataset: vi.fn(() => ({ listItems: datasetGet })),
+            actor: vi.fn(),
+        };
+        const getClient = vi.spyOn(apifyRelationship, 'getApifyClient').mockReturnValue(
+            client as unknown as ReturnType<typeof apifyRelationship.getApifyClient>,
+        );
+        try {
+            const profileStore = inMemoryProfileStore(null);
+            const providers = providerStore();
+            const execute = createAnalysisV2ProfileFetchExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', followersDeclaredCount: 411, followingDeclaredCount: 216,
+                    detailedMutualLimit: 600, paidVertexIncidentRecovery: true,
+                    paidStandardRetainedAbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+                })),
+                profileCheckpointStore: profileStore.store,
+                providerRunStore: providers.value,
+                evidenceStore: relationshipEvidence(usernames),
+                env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+            });
+            const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+            await expect(execute(stageContext('profile_fetch', state({
+                planId: 'standard', relationships: relationshipManifest(topology),
+            }), 4))).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+            expect(client.run).toHaveBeenCalledExactlyOnceWith(runId);
+            expect(datasetGet).toHaveBeenCalledOnce();
+            expect(client.actor).not.toHaveBeenCalled();
+            expect(profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        } finally {
+            getClient.mockRestore();
         }
     });
 

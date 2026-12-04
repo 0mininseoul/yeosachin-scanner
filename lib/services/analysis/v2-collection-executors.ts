@@ -1545,13 +1545,15 @@ async function loadRetainedAbortedProfile(input: {
         p_operation: input.operationKey,
         p_provider_hash: input.providerInputHash,
     });
-    if (error || typeof receipt !== 'string' || !/^[A-Za-z0-9]{8,64}$/.test(receipt)) {
+    if (error || typeof receipt?.runId !== 'string' || !/^[A-Za-z0-9]{8,64}$/.test(receipt.runId)
+        || typeof receipt.collectedMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.collectedMembership)
+        || typeof receipt.missingMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.missingMembership)) {
         throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
     }
     const client = getApifyClient(input.env, 'secondary');
     try {
-        const run = await client.run(receipt).get();
-        if (run?.id !== receipt || run.status !== 'ABORTED' || !run.defaultDatasetId) {
+        const run = await client.run(receipt.runId).get();
+        if (!run || run.id !== receipt.runId || run.status !== 'ABORTED' || !run.defaultDatasetId) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
         }
         const { items } = await waitForSettledApifyProfileDataset(
@@ -1560,9 +1562,14 @@ async function loadRetainedAbortedProfile(input: {
             Date.now() + 15_000,
         );
         const profile = parseApifyProfileDataset(items, input.usernames);
+        const membership = (present: boolean) => createAnalysisV2ProviderInputHash(canonicalProviderInput([
+            'paid-retained-profile-membership-v1', input.operationKey,
+            ...input.usernames.filter(name => profile.profilesByUsername.has(name) === present),
+        ]));
         if (
             items.length !== 10 || profile.datasetContaminated || profile.profilesByUsername.size !== 10
             || profile.failuresByUsername.size !== 0 || profile.notFoundUsernames.size !== 0
+            || membership(true) !== receipt.collectedMembership || membership(false) !== receipt.missingMembership
         ) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
         }
