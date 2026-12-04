@@ -1270,17 +1270,22 @@ export function createAnalysisV2RelationshipsExecutor(
                     : 'PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
             }
         }
-        if (request.paidBasic001626PrivateNameDigests) {
+        const privateNameDigests = request.paidBasic010351PrivateNameDigests ?? request.paidBasic001626PrivateNameDigests;
+        if (privateNameDigests) {
             const keyDigest = (start: number, end: number) => sha256(createPrivateNameBatchIdentity(
                 staging.privateMutualRows.slice(start, end).map(row => ({
                     id: analysisV2CandidateId(row.username), username: row.username,
                     ...(row.fullName ? { fullName: row.fullName } : {}),
                 })), AI_STAGE_POLICY_V211_VERSION,
             ).operationKey);
-            if (staging.privateMutualRows.length !== 133 || staging.detailedPublicUsernames.length !== 151
-                || keyDigest(0, 100) !== request.paidBasic001626PrivateNameDigests[0]
-                || keyDigest(100, 133) !== request.paidBasic001626PrivateNameDigests[1]) {
-                throw new Error('PAID_BASIC_001626_PRIVATE_NAME_INPUT_DRIFT');
+            const expectedPrivate = request.paidBasic010351PrivateNameDigests ? 107 : 133;
+            const expectedPublic = request.paidBasic010351PrivateNameDigests ? 130 : 151;
+            if (staging.privateMutualRows.length !== expectedPrivate || staging.detailedPublicUsernames.length !== expectedPublic
+                || keyDigest(0, 100) !== privateNameDigests[0]
+                || keyDigest(100, expectedPrivate) !== privateNameDigests[1]) {
+                throw new Error(request.paidBasic010351PrivateNameDigests
+                    ? 'PAID_BASIC_010351_PRIVATE_NAME_INPUT_DRIFT'
+                    : 'PAID_BASIC_001626_PRIVATE_NAME_INPUT_DRIFT');
             }
         }
         if (request.paidBasic001015PrivateNameKey) {

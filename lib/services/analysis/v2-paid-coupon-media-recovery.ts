@@ -167,6 +167,14 @@ const continuedBasicProfileMedia = z.object({
     legacyBundleRepairs: z.array(digest).max(5).optional(),
 }).strict();
 
+// The verified successor contains a complete protected batch. Keep the existing
+// continuation schema intact for every other order.
+const basic010351ProfileMedia = continuedBasicProfileMedia.extend({
+    scope: z.literal('paid-basic-010351'),
+    virginCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(30),
+    unavailableCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(29),
+}).strict();
+
 export interface RetainedBasicProfileHistory {
     triageOperations: ReadonlyMap<string, string>;
     featureOperations: ReadonlySet<string>;
@@ -198,7 +206,7 @@ export function createRetainedBasicProfileRecovery(
             ));
             if (error) throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_UNAVAILABLE');
             if (data === null) return null;
-            const proof = z.union([continuedBasicProfileMedia, retainedBasicProfileMedia]).parse(data);
+            const proof = z.union([basic010351ProfileMedia, continuedBasicProfileMedia, retainedBasicProfileMedia]).parse(data);
             const { revisions, triage, featureOperations, resolverOperations } = proof;
             const virgin = 'continuation' in proof ? new Set(proof.virginCandidates) : null;
             const unavailable = 'continuation' in proof && proof.unavailableCandidates
