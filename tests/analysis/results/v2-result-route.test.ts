@@ -357,9 +357,12 @@ describe('analysis V2 owner result route', () => {
             detectedMutuals: 424, publicMutuals: 236, privateMutuals: 188,
             genderStats: { male: 120, female: 104, unknown: 12 },
         });
+        expect(originalPage.femaleAccounts[0].fullName).toBe('류하늘');
         expect(examplePage.femaleAccounts[0]).toMatchObject({
             instagramId: originalPage.femaleAccounts[0].instagramId,
-            fullName: originalPage.femaleAccounts[0].fullName,
+            fullName: '윤서아',
+            oneLineOverview: expect.stringContaining('윤서아님'),
+            highRiskNarrative: [expect.stringContaining('윤서아님'), expect.stringContaining('윤서아님')],
             profileImage: '/demo-avatars/demo-v3-female-018.webp',
             riskBand: originalPage.femaleAccounts[0].riskBand,
         });
@@ -375,6 +378,7 @@ describe('analysis V2 owner result route', () => {
         const originalNextPage = await originalNext.json();
         const exampleNextPage = await exampleNext.json();
         expect(exampleNextPage.femaleAccounts[0].instagramId).toBe(originalNextPage.femaleAccounts[0].instagramId);
+        expect(exampleNextPage.femaleAccounts[0].fullName).toBe(originalNextPage.femaleAccounts[0].fullName);
         expect(exampleNextPage.femaleAccounts[0].profileImage).not.toBe(originalNextPage.femaleAccounts[0].profileImage);
         expect(mocks.loadPage).not.toHaveBeenCalled();
         vi.unstubAllEnvs();
