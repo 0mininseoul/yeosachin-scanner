@@ -162,7 +162,7 @@ const continuedBasicProfileMedia = z.object({
     triage: incidentMedia.shape.triage,
     featureOperations: z.array(z.string().regex(/^feature-analysis:[a-f0-9]{64}$/)).max(25),
     resolverOperations: z.array(z.string().regex(/^gender-resolution:[a-f0-9]{64}$/)).max(7),
-    virginCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).min(1).max(28),
+    virginCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).min(1).max(30),
     unavailableCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(28).optional(),
     legacyBundleRepairs: z.array(digest).max(5).optional(),
 }).strict();
