@@ -59,6 +59,7 @@ const count = z.number().int().nonnegative();
 
 const overviewBucketSchema = z.object({
     start: z.string(),
+    signups: count.optional(),
     payers: count,
     basicPayers: count,
     standardPayers: count,
