@@ -46,6 +46,7 @@ const contextSchema = z.object({
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
     paidStandard0416CoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidStandard0416OfficialArchive: z.enum(['blocked', 'ready']).optional(),
+    paidStandard1053CoderXFollowers: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
@@ -128,6 +129,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidStandardCoregentDual?: 'blocked' | 'ready';
     paidStandard0416CoderXFollowing?: 'blocked' | 'ready';
     paidStandard0416OfficialArchive?: 'blocked' | 'ready';
+    paidStandard1053CoderXFollowers?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
@@ -369,6 +371,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 331 || parsed.data.followingDeclaredCount !== 358
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidStandard1053CoderXFollowers
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || !parsed.data.relationshipCoveragePolicy || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.followersDeclaredCount !== 694 || parsed.data.followingDeclaredCount !== 318
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentFollowers
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null

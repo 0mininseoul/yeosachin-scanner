@@ -16,6 +16,7 @@ import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/servic
 import {
     CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD,
     CODERX_PAID_STANDARD_0416_FOLLOWING_MAX_CHARGE_USD,
+    CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD,
     CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
     CODERX_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/coderx';
@@ -651,9 +652,11 @@ export function createAnalysisV2RelationshipsExecutor(
         const standard0416CoderX = request.paidStandard0416CoderXFollowing === 'ready';
         const standard0416Archive = request.paidStandard0416OfficialArchive === 'ready';
         if (request.paidStandard0416CoderXFollowing === 'blocked'
-            || request.paidStandard0416OfficialArchive === 'blocked') {
+            || request.paidStandard0416OfficialArchive === 'blocked'
+            || request.paidStandard1053CoderXFollowers === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
+        const standard1053CoderX = request.paidStandard1053CoderXFollowers === 'ready';
         const coregentDual = !standard0416CoderX
             ? request.paidStandardCoregentDual ?? request.paidBasicCoregentDual : undefined;
         const retainedBasic0251Pair = request.paidBasic0251RetainedPair === true;
@@ -811,7 +814,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
-                            ...((parallelRelationshipRepair || standard0416CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
+                            ...((parallelRelationshipRepair || standard0416CoderX || standard1053CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
                             ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
                         },
                     });
@@ -1308,6 +1311,23 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('SCRAPING_BUDGET_ERROR: following charge exceeded the authorized cap.');
                 }
                 completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
+            } else if (standard1053CoderX) {
+                if (side !== 'followers' || declaredCount !== 694 || !coveragePolicy) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                const input = canonicalProviderInput([
+                    'relationship-paid-standard-1053-coderx-followers-v1', apifyCanonicalInput,
+                ]);
+                const cap = CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD;
+                const independent = await executeApify(input, CODERX_RELATIONSHIP_ACTOR_ID, cap, false, true);
+                if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                if ((independent.run.actualUsageUsd ?? Infinity) > cap) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: followers charge exceeded the authorized cap.');
+                }
+                completed = { ...independent,
+                    rows: validateRelationshipCompleteness(independent.rows, declaredCount, coveragePolicy) };
             } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
                 const recovery1920 = request.paidBasic1920FollowingRecovery === 'ready';
                 if ((!recovery1920 && request.paidBasicCoderXFollowing !== 'ready') || side !== 'following') {
@@ -1369,10 +1389,11 @@ export function createAnalysisV2RelationshipsExecutor(
             return dependencies.evidenceStore.checkpointRelationshipSide(checkpoint);
         };
 
-        // The database authorizes this only when the current request already holds
-        // a verified following checkpoint for the same relationship job and count.
         let parallelFailure: PromiseRejectedResult | undefined;
-        if (standard0416CoderX || standard0416Archive) {
+        if (standard1053CoderX) {
+            // The reservation and freeze both require the original following checkpoint.
+            await awaitSettledBranches([signal => collect('followers', signal)] as const);
+        } else if (standard0416CoderX || standard0416Archive) {
             if (request.planId !== 'standard' || request.followersDeclaredCount !== 428
                 || request.followingDeclaredCount !== 357 || Boolean(coveragePolicy) !== standard0416Archive
                 || standard0416CoderX && standard0416Archive) {

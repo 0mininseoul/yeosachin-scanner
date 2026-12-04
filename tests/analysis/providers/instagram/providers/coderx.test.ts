@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
     CODERX_RELATIONSHIP_ACTOR_ID,
     CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
+    CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD,
     coderXProvider,
     makeCoderXProvider,
 } from '../../../../../lib/services/instagram/providers/coderx';
@@ -158,14 +159,16 @@ describe('CoderX manual provider', () => {
         expect(overCost.call).not.toHaveBeenCalled();
     });
 
-    it.each(['ready', '1920-ready', '0416-ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
-        'authenticates the named paid following run before opening its Dataset (%s)', async scenario => {
-            const declared = scenario === '1920-ready' ? 267 : scenario === '0416-ready' ? 357 : 358;
-            const chargeCap = scenario === '1920-ready' ? 0.3491 : scenario === '0416-ready' ? 0.4661
+    it.each(['ready', '1920-ready', '0416-ready', '1053-ready', '1053-wrong-mode', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
+        'authenticates the named paid relationship run before opening its Dataset (%s)', async scenario => {
+            const followerRecovery = scenario === '1053-ready' || scenario === '1053-wrong-mode';
+            const declared = followerRecovery ? 694 : scenario === '1920-ready' ? 267 : scenario === '0416-ready' ? 357 : 358;
+            const chargeCap = followerRecovery ? CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD
+                : scenario === '1920-ready' ? 0.3491 : scenario === '0416-ready' ? 0.4661
                 : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
-            const ready = scenario === 'ready' || scenario === '1920-ready' || scenario === '0416-ready';
+            const ready = scenario === 'ready' || scenario === '1920-ready' || scenario === '0416-ready' || scenario === '1053-ready';
             const storedInput = { username: scenario === 'wrong-account' ? 'other' : 'target',
-                scrape_type: scenario === 'wrong-mode' ? 'followers' : 'following',
+                scrape_type: scenario === 'wrong-mode' || scenario === '1053-ready' ? 'followers' : 'following',
                 max_items: scenario === 'wrong-limit' ? declared - 1 : declared };
             const rows = [
                 item('alice'),
@@ -176,7 +179,8 @@ describe('CoderX manual provider', () => {
                 rows, scenario === 'missing-input' ? undefined : storedInput,
             );
             const provider = makeCoderXProvider({ client, env: {} });
-            const going = provider.getFollowing!('target', declared, {
+            const collect = followerRecovery ? provider.getFollowers! : provider.getFollowing!;
+            const going = collect('target', declared, {
                 logicalProvider: 'apify', credentialSlot: 'secondary', actorId: CODERX_RELATIONSHIP_ACTOR_ID,
                 requireVerifiedActorInput: true, maxChargeUsd: chargeCap,
                 ...(ready ? {} : { resumeRunId: 'CoderxRun12345678' }),

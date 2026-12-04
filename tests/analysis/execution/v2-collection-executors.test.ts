@@ -2419,6 +2419,55 @@ describe('analysis V2 concrete collection executors', () => {
         },
     );
 
+    it.each(['covered', 'short', 'blocked', 'old_policy'] as const)(
+        'keeps the stored following side and runs only the scoped Standard followers operation (%s)', async scenario => {
+            const eventOrder: string[] = [];
+            const providers = providerStore(eventOrder);
+            const getFollowing = vi.fn();
+            const getFollowers = vi.fn(async (_target: string, declared?: number, options?: ScrapeRequestOptions) => {
+                expect(declared).toBe(694);
+                expect(options).toMatchObject({
+                    provider: 'coderx', fallback: false, expectedResultCount: 694,
+                    relationshipCoveragePolicy: 'allow_missing_10_v1',
+                    providerRun: {
+                        actorId: CODERX_RELATIONSHIP_ACTOR_ID, credentialSlot: 'secondary',
+                        maxChargeUsd: 0.9042, requireVerifiedActorInput: true, serverStartErrorsAreAmbiguous: true,
+                    },
+                });
+                return Array.from({ length: scenario === 'short' ? 683 : 684 }, (_, index) => ({
+                    username: `followers_${index}`, isPrivate: false, isVerified: false,
+                }));
+            });
+            const checkpointRelationshipSide = vi.fn(async input => {
+                eventOrder.push(`saved:${input.side}`);
+                return input;
+            });
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: 694, followingDeclaredCount: 318,
+                    relationshipCoveragePolicy: scenario === 'old_policy' ? undefined : 'allow_missing_10_v1',
+                    paidStandard1053CoderXFollowers: scenario === 'blocked' ? 'blocked' : 'ready',
+                })),
+                getFollowing, getFollowers, providerRunStore: providers.value,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            await expect(execute(stageContext('relationships', state({ planId: 'standard' })))).rejects.toThrow({
+                covered: 'stop after freeze',
+                short: '683 unique of 694',
+                blocked: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+                old_policy: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+            }[scenario]);
+            expect(getFollowing).not.toHaveBeenCalled();
+            expect(getFollowers).toHaveBeenCalledTimes(scenario === 'covered' || scenario === 'short' ? 1 : 0);
+            expect(eventOrder).toEqual(scenario === 'covered'
+                ? ['bind:relationship-followers', 'saved:followers']
+                : scenario === 'short' ? ['bind:relationship-followers'] : []);
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
+        },
+    );
+
     const sequentialRelationshipCases = [
         { followers: 292, following: 285, followersMinimum: 290, followingMinimum: 283,
             followersCap: 0.465, followingCap: 0.45625, followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, nologin: false },
