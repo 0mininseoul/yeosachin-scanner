@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { analysisV2CandidateId } from './v2-candidate-identity';
+import {
+    loadPaidBasicRetainedRelationships,
+    PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS,
+} from './v2-paid-basic-retained-relationships';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
@@ -207,6 +211,7 @@ export interface AnalysisV2CollectionExecutorDependencies {
     targetProfileReuseStore?: AnalysisV2TargetProfileReuseStore;
     getFollowers?: RelationshipGetter;
     getFollowing?: RelationshipGetter;
+    loadPaidBasicRetainedRelationships?: typeof loadPaidBasicRetainedRelationships;
     getProfilesBatchV2?: ProfileBatchFetcher;
     runProfileRepair?: ProfileRepairRunner;
     interactionAdapter?: ApifyInteractionAdapter;
@@ -233,6 +238,7 @@ interface ResolvedDependencies {
     targetProfileReuseStore: AnalysisV2TargetProfileReuseStore;
     getFollowers: RelationshipGetter;
     getFollowing: RelationshipGetter;
+    loadPaidBasicRetainedRelationships: typeof loadPaidBasicRetainedRelationships;
     getProfilesBatchV2: ProfileBatchFetcher;
     runProfileRepair: ProfileRepairRunner;
     interactionAdapter: ApifyInteractionAdapter;
@@ -263,6 +269,8 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
             input.targetProfileReuseStore ?? analysisV2TargetProfileReuseStore,
         getFollowers: input.getFollowers ?? getFollowers,
         getFollowing: input.getFollowing ?? getFollowing,
+        loadPaidBasicRetainedRelationships: input.loadPaidBasicRetainedRelationships
+            ?? loadPaidBasicRetainedRelationships,
         getProfilesBatchV2: input.getProfilesBatchV2 ?? getProfilesBatchV2,
         runProfileRepair: input.runProfileRepair ?? runAnalysisV2ProfileRepair,
         interactionAdapter: input.interactionAdapter ?? apifyInteractionAdapter,
@@ -607,10 +615,12 @@ export function createAnalysisV2RelationshipsExecutor(
         assertFreshRevenueCollectionRuntime(request, dependencies);
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
-        if (request.paidBasicCoregentDual === 'waiting_target') {
+        if (request.paidBasicCoregentDual === 'waiting_target'
+            || request.paidBasicRetainedRelationships === 'waiting_target') {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (request.paidBasicCoregentDual === 'blocked') {
+        if (request.paidBasicCoregentDual === 'blocked'
+            || request.paidBasicRetainedRelationships === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
@@ -1171,7 +1181,30 @@ export function createAnalysisV2RelationshipsExecutor(
 
         // The database authorizes this only when the current request already holds
         // a verified following checkpoint for the same relationship job and count.
-        if (request.paidBasicCoderXFollowing) {
+        if (request.paidBasicRetainedRelationships === 'ready') {
+            const retained = await dependencies.loadPaidBasicRetainedRelationships(
+                request.targetUsername, dependencies.env
+            );
+            for (const side of ['followers', 'following'] as const) {
+                const declaredCount = side === 'followers'
+                    ? request.followersDeclaredCount : request.followingDeclaredCount;
+                const canonical = canonicalApifyRelationshipIdentity({
+                    side, targetUsername: request.targetUsername, declaredCount, planId: request.planId,
+                });
+                const input = canonicalProviderInput(['relationship-paid-retained-basic-v1', canonical]);
+                verifiedSides.push({
+                    ...claim, side, declaredCount,
+                    source: {
+                        status: 'collected',
+                        provider: 'apify',
+                        inputHash: createAnalysisV2ProviderInputHash(input),
+                        providerOperationKey: createAnalysisV2ProviderOperationKey(`relationship-${side}`, input),
+                        providerRunId: PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS[side],
+                    },
+                    rows: relationshipRows(retained[side]),
+                });
+            }
+        } else if (request.paidBasicCoderXFollowing) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
         } else if (request.paidBasicCoregentRetainedFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
@@ -2183,6 +2216,9 @@ export function createAnalysisV2TargetEvidenceExecutor(
         assertFreshRevenueCollectionRuntime(request, dependencies);
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
+        if (request.paidBasicRetainedRelationships === 'blocked') {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
         const targetResume = await durableProfiles({
             dependencies,
             claim,
@@ -2192,6 +2228,11 @@ export function createAnalysisV2TargetEvidenceExecutor(
         const [targetProfile] = durableSuccessfulProfiles(targetResume, [request.targetUsername]);
         if (!targetProfile || targetProfile.isPrivate) {
             throw new Error('ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE');
+        }
+        if (request.paidBasicRetainedRelationships
+            && (targetProfile.postsCount !== 0 || targetProfile.followersCount !== 380
+                || targetProfile.followingCount !== 378 || (targetProfile.latestPosts?.length ?? 0) !== 0)) {
+            throw new Error('ADOPTION_DATASET_UNAVAILABLE');
         }
         const posts = targetProfilePosts(targetProfile);
         const likerPosts = selectRecentInteractionPosts([...posts], TARGET_LIKER_POST_LIMIT);
