@@ -1261,6 +1261,18 @@ export function createAnalysisV2RelationshipsExecutor(
                     : 'PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
             }
         }
+        if (request.paidBasic001015PrivateNameKey) {
+            const names = staging.privateMutualRows.slice(0, 100).map(row => ({
+                id: analysisV2CandidateId(row.username),
+                username: row.username,
+                ...(row.fullName ? { fullName: row.fullName } : {}),
+            }));
+            if (staging.privateMutualRows.length !== 131 || staging.detailedPublicUsernames.length !== 118
+                || createPrivateNameBatchIdentity(names, AI_STAGE_POLICY_V211_VERSION).operationKey
+                    !== request.paidBasic001015PrivateNameKey) {
+                throw new Error('PAID_BASIC_001015_PRIVATE_NAME_INPUT_DRIFT');
+            }
+        }
         if (request.paidStandard235008PrivateNameKeys) {
             const oldPrivateRows = staging.privateMutualRows;
             const key = (start: number, end: number) => createPrivateNameBatchIdentity(
@@ -1547,6 +1559,7 @@ function requiresUnauthorizedFreshProfileRepair(
 }
 
 function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestContext) {
+    if (request.paidBasic001015AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 29, missing: 1 } as const;
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
     if (request.paidBasic003013AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 0, missing: 21 } as const;
@@ -1581,11 +1594,19 @@ async function loadRetainedAbortedProfile(input: {
         || typeof receipt.missingMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.missingMembership)) {
         throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
     }
+    if (receipt.datasetSha !== undefined &&
+        (typeof receipt.datasetSha !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.datasetSha))) {
+        throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
+    }
     const client = getApifyClient(input.env, 'secondary', RETAINED_PROFILE_GET_TIMEOUT_SECS);
     try {
         const run = await client.run(receipt.runId).get();
         if (!run || run.id !== receipt.runId || run.status !== 'ABORTED' || !run.defaultDatasetId) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
+        }
+        if (receipt.datasetSha !== undefined &&
+            createHash('sha256').update(run.defaultDatasetId, 'utf8').digest('hex') !== receipt.datasetSha) {
+            throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
         }
         const { items } = await waitForSettledApifyProfileDataset(
             client, run.defaultDatasetId, input.usernames.length,
@@ -1988,6 +2009,9 @@ async function repairProfileBatch(input: {
     const { dependencies, claim, request, usernames, resume } = input;
     const scopedFinalRepair = request.paidBasicProfileFinalRepair === true;
     const retained = retainedAbortedProfileContract(request);
+    // The retained 29 of 30 meet the existing gate. Even on checkpoint drift,
+    // this paid scope cannot start a repair for the single omitted candidate.
+    if (retained?.missing === 1) return resume;
     if (!isBetaFreePoolRequest(request)
         && collectionProviderForRequest(request, dependencies) === 'selfhosted_auth') {
         return resume;

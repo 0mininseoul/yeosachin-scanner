@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
@@ -4279,6 +4280,77 @@ describe('analysis V2 concrete collection executors', () => {
                 'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
             ),
         }));
+    });
+
+    it.each([true, false])('reads the pinned 29-row Basic batch with no new provider run (dataset: %s)', async matches => {
+        const usernames = Array.from({ length: 118 }, (_, index) => 'candidate' + index);
+        const retained = usernames.slice(30, 60);
+        const collected = retained.slice(0, 29);
+        const missing = retained.slice(29);
+        const operationKey = createAnalysisV2ProviderOperationKey(
+            'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...retained]),
+        );
+        const membership = (members: string[]) => createAnalysisV2ProviderInputHash(canonicalProviderInput([
+            'paid-retained-profile-membership-v1', operationKey, ...members,
+        ]));
+        const runId = 'SyntheticRetainedRun';
+        const pinnedDataset = 'SyntheticPinnedDataset';
+        vi.mocked(supabaseAdmin.rpc).mockReturnValueOnce(Promise.resolve({ data: {
+            runId, collectedMembership: membership(collected), missingMembership: membership(missing),
+            datasetSha: createHash('sha256').update(pinnedDataset).digest('hex'),
+        }, error: null }) as never);
+        const items = collected.map(username => ({
+            username, fullName: 'Synthetic profile', biography: '', followersCount: 1,
+            followsCount: 1, postsCount: 0, private: false, verified: false, latestPosts: [],
+        }));
+        const datasetGet = vi.fn().mockResolvedValue({ items, total: 29, offset: 0, count: 29, limit: 31 });
+        const client = {
+            run: vi.fn(() => ({ get: async () => ({
+                id: runId, status: 'ABORTED', defaultDatasetId: matches ? pinnedDataset : 'ForeignDataset',
+            }) })),
+            dataset: vi.fn(() => ({ listItems: datasetGet })),
+            actor: vi.fn(),
+        };
+        const getClient = vi.spyOn(apifyRelationship, 'getApifyClient').mockReturnValue(
+            client as unknown as ReturnType<typeof apifyRelationship.getApifyClient>,
+        );
+        try {
+            const stores = inMemoryProfileStore(null);
+            const providers = providerStore();
+            const repair = vi.fn();
+            const execute = createAnalysisV2ProfileFetchExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'basic', followersDeclaredCount: 386, followingDeclaredCount: 313,
+                    detailedMutualLimit: 300, paidVertexIncidentRecovery: true,
+                    paidBasic001015AbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+                })),
+                providerRunStore: providers.value,
+                profileCheckpointStore: stores.store,
+                evidenceStore: relationshipEvidence(usernames),
+                runProfileRepair: repair,
+                env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+            });
+            const stateWithBatch = state({ planId: 'basic', relationships:
+                relationshipManifest(createAnalysisV2CollectionTopology('profiles', usernames)) });
+            const context = stageContext('profile_fetch', stateWithBatch, 1);
+            if (matches) {
+                await expect(execute(context)).resolves.toMatchObject({
+                    checkpoint: { manifest: { batch: 1, itemCount: 30 } },
+                });
+                await expect(execute(context)).resolves.toMatchObject({
+                    checkpoint: { manifest: { batch: 1, itemCount: 30 } },
+                });
+            } else {
+                await expect(execute(context)).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+            }
+            expect(datasetGet).toHaveBeenCalledTimes(matches ? 1 : 0);
+            expect(stores.store.checkpointFreshApify).toHaveBeenCalledTimes(matches ? 1 : 0);
+            expect(client.actor).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+            expect(repair).not.toHaveBeenCalled();
+        } finally {
+            getClient.mockRestore();
+        }
     });
 
     it.each([
