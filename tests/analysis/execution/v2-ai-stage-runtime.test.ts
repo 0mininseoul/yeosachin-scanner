@@ -938,7 +938,7 @@ describe('durable V2 AI stage runtime', () => {
         expect(runGenderMicrobatch).not.toHaveBeenCalled();
     });
 
-    it('holds unmatched model identities for an archived Basic candidate before creating an attempt', async () => {
+    it.each([false, true])('holds unmatched model identities before creating an attempt (partial recovery: %s)', async retainedOnly => {
         const createAudit = vi.fn();
         const runFeatures = vi.fn();
         const runGenderResolution = vi.fn();
@@ -951,6 +951,7 @@ describe('durable V2 AI stage runtime', () => {
                 triageOperations: new Map<string, string>(),
                 featureOperations: new Set<string>(),
                 resolverOperations: new Set<string>(),
+                ...(retainedOnly ? { retainedOnly: true as const } : {}),
             },
         };
         const media: GenderTriageInput['media'] = [{
@@ -963,7 +964,8 @@ describe('durable V2 AI stage runtime', () => {
                 routingDecision: 'route_to_feature_analysis', routingReason: 'conserve_female_recall',
                 analyzedSelectionIds: ['profile:retained'],
             }, bio: null, media, captions: [],
-        }, recoveryFence)).rejects.toThrow('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
+        }, recoveryFence)).rejects.toThrow(retainedOnly
+            ? 'ANALYSIS_V2_AI_TERMINAL_UNAVAILABLE' : 'PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
         const resolver = runtime.startGenderResolution({ media }, recoveryFence);
         await resolver.completion;
         expect(resolver.peek()).toEqual({ status: 'terminal_unavailable' });
