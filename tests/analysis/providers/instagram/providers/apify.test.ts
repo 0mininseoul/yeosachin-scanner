@@ -26,6 +26,7 @@ import {
     APIFY_PROFILE_ACTOR_ID,
     APIFY_PROFILE_NO_ITEMS_ERROR,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
+    APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
     apifyProvider,
     coregentFollowingMaximumCharge,
@@ -194,6 +195,43 @@ function mockClient(
     } as unknown as ApifyClientLike;
     return { client, call, waitForFinish, abort, listItems };
 }
+
+it('starts the paid Public Signal following run with one bounded fresh list and rejects continuation on resume', async () => {
+    const rows = Array.from({ length: 355 }, (_, i) => {
+        const row: Record<string, unknown> = relationshipItem(`candidate_${i}`);
+        delete row.type;
+        return { ...row, id: String(i + 1), profile_pic_url: i === 0 ? null : row.profile_pic_url };
+    });
+    const { client, call, waitForFinish, abort, listItems } = mockClient(rows);
+    const runId = 'RunAbcd1234567890';
+    const input = { Account: ['target'], resultsLimit: 358 };
+    const getRecord = vi.fn().mockResolvedValue({ value: input });
+    waitForFinish.mockResolvedValue({ id: runId, status: 'SUCCEEDED', defaultDatasetId: 'Dataset123456789' });
+    vi.mocked(client.run).mockReturnValue({
+        waitForFinish, abort, keyValueStore: () => ({ getRecord }),
+    } as unknown as ReturnType<typeof client.run>);
+    const provider = makeApifyProvider({ client, env: {} });
+    const context = {
+        actorId: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
+        logicalProvider: 'apify' as const,
+        credentialSlot: 'secondary' as const,
+        maxChargeUsd: 0.185,
+        recordUsage: vi.fn(),
+    };
+
+    await expect(provider.getFollowing!('target', 358, {
+        ...context, onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
+    })).resolves.toHaveLength(355);
+    expect(call).toHaveBeenCalledExactlyOnceWith(input, expect.objectContaining({
+        build: '0.2.14', timeout: 240, maxItems: 358, maxTotalChargeUsd: 0.185, restartOnError: false,
+    }));
+
+    getRecord.mockResolvedValue({ value: { ...input, continuationToken: 'synthetic-continuation' } });
+    await expect(provider.getFollowing!('target', 358, { ...context, resumeRunId: runId }))
+        .rejects.toThrow('Apify run INPUT does not match the authorized request');
+    expect(call).toHaveBeenCalledOnce();
+    expect(listItems).toHaveBeenCalledOnce();
+});
 
 describe('Dev live Apify budget', () => {
     it('blocks a Standard Actor start before budget reservation without live collection configuration', async () => {
