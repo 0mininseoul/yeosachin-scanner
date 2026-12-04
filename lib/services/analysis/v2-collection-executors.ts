@@ -12,7 +12,7 @@ import {
     PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS,
 } from './v2-paid-basic-retained-relationships';
 import { loadPaidBasicRetainedToleranceRelationships } from './v2-paid-basic-retained-tolerance';
-import { loadPaidBasic0501CoregentArchive } from './v2-paid-basic-0501-coregent-archive';
+import { loadPaidBasic0501CoregentArchive, loadPaidBasic1332CoregentArchive } from './v2-paid-basic-0501-coregent-archive';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
@@ -235,6 +235,7 @@ export interface AnalysisV2CollectionExecutorDependencies {
     loadPaidStandard1053FollowerUnion?: typeof loadPaidStandard1053FollowerUnion;
     loadPaidBasicRetainedToleranceRelationships?: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive?: typeof loadPaidBasic0501CoregentArchive;
+    loadPaidBasic1332CoregentArchive?: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2?: ProfileBatchFetcher;
     runProfileRepair?: ProfileRepairRunner;
     loadRetainedAbortedProfile?: typeof loadRetainedAbortedProfile;
@@ -268,6 +269,7 @@ interface ResolvedDependencies {
     loadPaidStandard1053FollowerUnion: typeof loadPaidStandard1053FollowerUnion;
     loadPaidBasicRetainedToleranceRelationships: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive: typeof loadPaidBasic0501CoregentArchive;
+    loadPaidBasic1332CoregentArchive: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2: ProfileBatchFetcher;
     runProfileRepair: ProfileRepairRunner;
     loadRetainedAbortedProfile: typeof loadRetainedAbortedProfile;
@@ -309,6 +311,7 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         loadPaidBasicRetainedToleranceRelationships: input.loadPaidBasicRetainedToleranceRelationships
             ?? loadPaidBasicRetainedToleranceRelationships,
         loadPaidBasic0501CoregentArchive: input.loadPaidBasic0501CoregentArchive ?? loadPaidBasic0501CoregentArchive,
+        loadPaidBasic1332CoregentArchive: input.loadPaidBasic1332CoregentArchive ?? loadPaidBasic1332CoregentArchive,
         getProfilesBatchV2: input.getProfilesBatchV2 ?? getProfilesBatchV2,
         runProfileRepair: input.runProfileRepair ?? runAnalysisV2ProfileRepair,
         loadRetainedAbortedProfile: input.loadRetainedAbortedProfile ?? loadRetainedAbortedProfile,
@@ -657,13 +660,17 @@ export function createAnalysisV2RelationshipsExecutor(
         const coverageOptions = coveragePolicy ? { relationshipCoveragePolicy: coveragePolicy } : {};
         const retainedToleranceRepair = request.paidBasicRetainedToleranceRepair === true;
         const basic0501Archive = request.paidBasic0501CoregentArchive === 'ready';
+        const basic1332Archive = request.paidBasic1332CoregentArchive === 'ready';
+        const coregentArchive = basic0501Archive || basic1332Archive;
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const standard0416CoderX = request.paidStandard0416CoderXFollowing === 'ready';
         const standard0416Archive = request.paidStandard0416OfficialArchive === 'ready';
         if (request.paidStandard0416CoderXFollowing === 'blocked'
             || request.paidStandard0416OfficialArchive === 'blocked'
-            || request.paidStandard1053CoderXFollowers === 'blocked' || request.paidStandard1053FollowerUnion === 'blocked'
-            || request.paidBasic0501CoregentArchive === 'blocked') {
+            || request.paidStandard1053CoderXFollowers === 'blocked'
+            || request.paidStandard1053FollowerUnion === 'blocked'
+            || request.paidBasic0501CoregentArchive === 'blocked'
+            || request.paidBasic1332CoregentArchive === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const standard1053CoderX = request.paidStandard1053CoderXFollowers === 'ready';
@@ -681,12 +688,12 @@ export function createAnalysisV2RelationshipsExecutor(
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
             && (nologinRelationshipRepair && !parallelRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
-        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'waiting_target'
+        if (!retainedToleranceRepair && !coregentArchive && (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target'
             || request.paidBasic1920FollowingRecovery === 'waiting_target')) {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'blocked'
+        if (!retainedToleranceRepair && !coregentArchive && (coregentDual === 'blocked'
             || request.paidBasicRetainedRelationships === 'blocked'
             || request.paidBasic1920FollowingRecovery === 'blocked')) {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
@@ -1467,19 +1474,23 @@ export function createAnalysisV2RelationshipsExecutor(
             } else {
                 await awaitSettledBranches([signal => collect('following', signal)] as const);
             }
-        } else if (retainedToleranceRepair || basic0501Archive) {
+        } else if (retainedToleranceRepair || coregentArchive) {
             if (!coveragePolicy || request.planId !== 'basic'
+                || coregentArchive && (retainedToleranceRepair || basic0501Archive && basic1332Archive)
                 || basic0501Archive && (!request.excludedUsername
-                    || request.followersDeclaredCount !== 363 || request.followingDeclaredCount !== 381
-                    || retainedToleranceRepair)) {
+                    || request.followersDeclaredCount !== 363 || request.followingDeclaredCount !== 381)
+                || basic1332Archive && (request.excludedUsername !== null
+                    || request.followersDeclaredCount !== 175 || request.followingDeclaredCount !== 158)) {
                 throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
             }
-            const retained = basic0501Archive
-                ? await dependencies.loadPaidBasic0501CoregentArchive(request.targetUsername, dependencies.env)
+            const retained = coregentArchive
+                ? await (basic0501Archive ? dependencies.loadPaidBasic0501CoregentArchive
+                    : dependencies.loadPaidBasic1332CoregentArchive)(request.targetUsername, dependencies.env)
                 : await dependencies.loadPaidBasicRetainedToleranceRelationships(
                     request.targetUsername, request.followersDeclaredCount, request.followingDeclaredCount, dependencies.env,
                 );
             const variant = basic0501Archive ? 'relationship-paid-basic-0501-coregent-archive-v1'
+                : basic1332Archive ? 'relationship-paid-basic-1332-coregent-archive-v1'
                 : 'relationship-paid-retained-tolerance-v1';
             for (const { side, declaredCount, runSha, rows } of retained) {
                 const input = canonicalProviderInput([variant,
