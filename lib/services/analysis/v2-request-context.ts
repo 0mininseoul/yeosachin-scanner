@@ -44,6 +44,7 @@ const contextSchema = z.object({
     paidBasic0251RetainedPair: z.literal(true).optional(),
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
+    paidStandard0416CoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
@@ -124,6 +125,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic0251RetainedPair?: true;
     paidBasic1850FollowerWaiver?: true;
     paidStandardCoregentDual?: 'blocked' | 'ready';
+    paidStandard0416CoderXFollowing?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
@@ -331,6 +333,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.paidBasic0251RetainedPair
                     && (!parsed.data.paidBasic0251CoregentFollowers
                         || parsed.data.followersDeclaredCount !== 380 || parsed.data.followingDeclaredCount !== 357))
+                || (parsed.data.paidStandard0416CoderXFollowing
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'
+                        || parsed.data.providerExecutionPolicy !== null || parsed.data.relationshipCoveragePolicy
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 428 || parsed.data.followingDeclaredCount !== 357
+                        || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentDual
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'
                         || parsed.data.providerExecutionPolicy !== null
