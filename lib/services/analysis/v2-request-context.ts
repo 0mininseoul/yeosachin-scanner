@@ -38,6 +38,7 @@ const contextSchema = z.object({
     paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
     paidBasicCoregentExhaustedFollowerPair: z.enum(['blocked', 'ready']).optional(),
     paidBasicCoregentDual: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
+    paidBasic1746OfficialFollowers: z.literal(true).optional(),
     paidBasic0251CoregentFollowers: z.literal(true).optional(),
     paidBasic0251RetainedPair: z.literal(true).optional(),
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
@@ -111,6 +112,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
     paidBasicCoregentExhaustedFollowerPair?: 'blocked' | 'ready';
     paidBasicCoregentDual?: 'blocked' | 'waiting_target' | 'ready';
+    paidBasic1746OfficialFollowers?: true;
     paidBasic0251CoregentFollowers?: true;
     paidBasic0251RetainedPair?: true;
     paidBasic1850FollowerWaiver?: true;
@@ -289,6 +291,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.paidBasic0251CoregentFollowers
                     && (!retainedBasicRelationshipPair || parsed.data.paidBasicCoregentDual !== 'ready'
                         || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic1746OfficialFollowers
+                    && (parsed.data.paidBasicCoregentDual !== 'ready'
+                        || !parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.providerExecutionPolicy !== null || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 113 || parsed.data.followingDeclaredCount !== 295
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasic0251RetainedPair
                     && (!parsed.data.paidBasic0251CoregentFollowers

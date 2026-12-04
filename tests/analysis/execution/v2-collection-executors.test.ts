@@ -2361,8 +2361,18 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['complete', 'missing-following', 'following-drift', 'short-followers'] as const)(
-        'reads and checkpoints the settled 02:51 following before the first paid Coregent followers (%s)', async scenario => {
+    const firstPaidFollowerCases = (['0251', '1746'] as const).flatMap(order =>
+        (['complete', 'missing-following', 'following-drift', 'short-followers'] as const)
+            .map(scenario => ({ order, scenario })),
+    );
+    it.each(firstPaidFollowerCases)(
+        'reads and checkpoints settled following before the first paid followers ($order $scenario)', async ({ order, scenario }) => {
+            const official = order === '1746';
+            const followingDeclared = official ? 295 : 357;
+            const followingSaved = official ? 293 : 356;
+            const followingCap = official ? 0.46875 : 0.54625;
+            const followersDeclared = official ? 113 : 380;
+            const minFollowers = official ? 112 : 377;
             const providers = providerStore();
             const { load, bindAdapterCheckpoint } = providers;
             const original = bindAdapterCheckpoint.getMockImplementation()!;
@@ -2370,22 +2380,22 @@ describe('analysis V2 concrete collection executors', () => {
             const target = requestContext().targetUsername;
             const followingInput = canonicalProviderInput([
                 'relationship-coregent-following-v1',
-                canonicalProviderInput(['relationship-v2', 'following', target, '357', 'basic', 'apify-no-cookie']),
+                canonicalProviderInput(['relationship-v2', 'following', target, String(followingDeclared), 'basic', 'apify-no-cookie']),
             ]);
             const followingKey = createAnalysisV2ProviderOperationKey('relationship-following', followingInput);
             const existing = { ...storedRun({
                 requestId, jobKey: 'track:relationships:collect', claimToken,
                 operationKey: followingKey, inputHash: createAnalysisV2ProviderInputHash(followingInput),
                 logicalProvider: 'apify', actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
-                credentialSlot: 'secondary', maxChargeUsd: 0.54625,
-            }), actualUsageUsd: 0.356, runId: existingRunId };
+                credentialSlot: 'secondary', maxChargeUsd: followingCap,
+            }), actualUsageUsd: followingSaved / 1000, runId: existingRunId };
             const priorLoad = load.getMockImplementation()!;
             load.mockImplementation(input => input.operationKey.startsWith('relationship-following:')
                 ? Promise.resolve(scenario === 'missing-following' ? null : existing) : priorLoad(input));
             bindAdapterCheckpoint.mockImplementation(async input => {
                 const result = await original(input);
                 if (!input.operationKey.startsWith('relationship-following:')) return result;
-                expect(input.maxChargeUsd).toBe(0.54625);
+                expect(input.maxChargeUsd).toBe(followingCap);
                 return { ...result, checkpoint: {
                     ...result.checkpoint, resumeRunId: existingRunId,
                 } };
@@ -2395,32 +2405,36 @@ describe('analysis V2 concrete collection executors', () => {
             }));
             const checkpointRelationshipSide = vi.fn(async input => input);
             const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
-                expect(limit).toBe(357);
+                expect(limit).toBe(followingDeclared);
                 expect(options?.providerRun?.resumeRunId).toBe(existingRunId);
-                return makeRows(scenario === 'following-drift' ? 355 : 356);
+                return makeRows(scenario === 'following-drift' ? followingSaved + (official ? 1 : -1) : followingSaved);
             });
             const getFollowers = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
-                expect(limit).toBe(380);
+                expect(limit).toBe(followersDeclared);
                 expect(options?.providerRun).toMatchObject({
-                    actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, maxChargeUsd: 0.575,
+                    actorId: official ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                    maxChargeUsd: official ? 0.226 : 0.575,
                 });
                 expect(checkpointRelationshipSide.mock.calls).toHaveLength(1);
                 expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
                     side: 'following', source: { providerRunId: existingRunId },
                 });
-                return makeRows(scenario === 'short-followers' ? 376 : 377);
+                return makeRows(scenario === 'short-followers' ? minFollowers - 1 : minFollowers);
             });
             const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
             const execute = createAnalysisV2RelationshipsExecutor({
                 requestContextStore: contextStore(requestContext({
-                    paidBasicCoregentDual: 'ready', paidBasic0251CoregentFollowers: true,
-                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 380, followingDeclaredCount: 357,
+                    paidBasicCoregentDual: 'ready',
+                    ...(official ? { paidBasic1746OfficialFollowers: true, paidVertexIncidentRecovery: true }
+                        : { paidBasic0251CoregentFollowers: true }),
+                    orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: followersDeclared, followingDeclaredCount: followingDeclared,
                 })),
                 providerRunStore: providers.value, getFollowers, getFollowing,
                 evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
             });
             await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
-                complete: 'stop after freeze', 'short-followers': '376 unique of 380',
+                complete: 'stop after freeze', 'short-followers': `${minFollowers - 1} unique of ${followersDeclared}`,
                 'missing-following': 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
                 'following-drift': 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
             }[scenario]);
