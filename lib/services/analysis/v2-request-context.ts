@@ -252,14 +252,7 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || parsed.data.excludedUsername === parsed.data.targetUsername
                 || (parsed.data.relationshipCoveragePolicy
                     && (claim.jobKey !== 'track:relationships:collect'
-                        || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
-                        || (!retainedToleranceRepair && (parsed.data.paidVertexIncidentRecovery || parsed.data.paidCouponProfileReplay
-                        || parsed.data.paidBasicFollowerPair || parsed.data.paidBasicCoregentFollowers
-                        || parsed.data.paidBasicCoregentRetainedFollowers || parsed.data.paidBasicCoregentExhaustedFollowerPair
-                        || parsed.data.paidBasicCoregentDual || parsed.data.paidBasicRetainedRelationships
-                        || parsed.data.paidBasicCoderXFollowing || parsed.data.paidBasic1920FollowingRecovery
-                        || parsed.data.paidStandardCoregentDual || parsed.data.paidStandardCoregentFollowers
-                        || parsed.data.paidPlusCoregentFollowers))))
+                        || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))
                 || (retainedToleranceRepair
                     && (!parsed.data.relationshipCoveragePolicy || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'

@@ -86,7 +86,7 @@ describe('analysis V2 collection request context', () => {
         })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
-    it('accepts the paid relationship marker only on the ordinary relationship job', async () => {
+    it('accepts the paid relationship policy on production relationship recovery jobs', async () => {
         const data = {
             requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
             providerExecutionPolicy: null, planId: 'standard', followersDeclaredCount: 100,
@@ -99,7 +99,14 @@ describe('analysis V2 collection request context', () => {
         const recoveryStore = createAnalysisV2CollectionRequestContextStore(
             client({ ...data, paidVertexIncidentRecovery: true }).value
         );
-        await expect(recoveryStore.load(claim)).rejects.toThrow('SNAPSHOT_DRIFT');
+        await expect(recoveryStore.load(claim)).resolves.toMatchObject({
+            paidVertexIncidentRecovery: true,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        });
+        const testContext = createAnalysisV2CollectionRequestContextStore(
+            client({ ...data, accessMode: 'test_entitlement' }).value
+        );
+        await expect(testContext.load(claim)).rejects.toThrow('SNAPSHOT_DRIFT');
     });
 
     it('allows a scoped original paid Basic follower repair only on the relationship job', async () => {
