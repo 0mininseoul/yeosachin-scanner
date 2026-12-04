@@ -65,6 +65,7 @@ import {
 import { PAID_RETAINED_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from '@/lib/services/instagram/providers/apify-profile-details';
 import {
     RelationshipCoverageIncompleteError,
+    uniqueRelationshipRows,
     validateRelationshipCompleteness,
 } from '@/lib/services/instagram/completeness';
 import {
@@ -623,6 +624,7 @@ export function createAnalysisV2RelationshipsExecutor(
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const coregentDual = request.paidStandardCoregentDual ?? request.paidBasicCoregentDual;
+        const retainedBasic0251Pair = request.paidBasic0251RetainedPair === true;
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
             && (request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
@@ -713,6 +715,18 @@ export function createAnalysisV2RelationshipsExecutor(
                     providerInput
                 );
                 const inputHash = createAnalysisV2ProviderInputHash(providerInput);
+                const retainedRun = retainedBasic0251Pair ? await dependencies.providerRunStore.load({
+                    requestId: claim.requestId, jobKey: claim.jobKey, operationKey,
+                }) : null;
+                if (retainedBasic0251Pair && (!isReconciledSucceededRun(retainedRun)
+                    || retainedRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                    || retainedRun.logicalProvider !== 'apify' || retainedRun.credentialSlot !== 'secondary'
+                    || retainedRun.operationKey !== operationKey || retainedRun.inputHash !== inputHash
+                    || retainedRun.maxChargeUsd !== maxChargeUsd
+                    || retainedRun.runStartedAt === null || retainedRun.terminalizedAt === null
+                    || retainedRun.actualUsageUsd !== (side === 'followers' ? 0.376 : 0.356))) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
                 const binding = await bindApifyRun({
                     dependencies,
                     claim,
@@ -726,12 +740,22 @@ export function createAnalysisV2RelationshipsExecutor(
                         ? { requireCurrentProviderRun: true }
                         : {}),
                 });
+                if (retainedBasic0251Pair && (!retainedRun?.runId
+                    || binding.checkpoint.resumeRunId !== retainedRun.runId || binding.checkpoint.startReserved)) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                const checkpoint: ProviderRunCheckpoint = retainedBasic0251Pair ? {
+                    resumeRunId: binding.checkpoint.resumeRunId, logicalProvider: 'apify', actorId,
+                    credentialSlot: 'secondary', maxChargeUsd,
+                    onBeforeRunStart: () => { throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'); },
+                } : binding.checkpoint;
                 let rows: InstagramFollower[];
                 try {
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
-                        ...(supplement ? {} : { expectedResultCount: declaredCount }),
+                        ...(supplement || retainedBasic0251Pair && side === 'followers'
+                            ? {} : { expectedResultCount: declaredCount }),
                         ...(capturePrimaryFollowers
                             ? { onIncompleteFollowerRows: (partial: readonly InstagramFollower[]) => {
                                 primaryFollowerRows = partial;
@@ -739,7 +763,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             : {}),
                         requestId: claim.requestId,
                         providerRun: {
-                            ...binding.checkpoint, startCancellationSignal,
+                            ...checkpoint, startCancellationSignal,
                             ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
                         },
                     });
@@ -1142,7 +1166,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     : Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
                 const independentInput = canonicalProviderInput([officialFollowersFirst
                     ? 'relationship-official-followers-recovery-v1' : `relationship-coregent-${side}-v1`, apifyCanonicalInput]);
-                if (request.paidBasic0251CoregentFollowers && side === 'following') {
+                if (request.paidBasic0251CoregentFollowers && side === 'following' && !retainedBasic0251Pair) {
                     const expected = await dependencies.providerRunStore.load({
                         requestId: claim.requestId,
                         jobKey: claim.jobKey,
@@ -1165,7 +1189,12 @@ export function createAnalysisV2RelationshipsExecutor(
                         ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
                         : 'SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
                 }
-                const rows = validateRelationshipCompleteness(independent.rows, declaredCount);
+                const rows = retainedBasic0251Pair && side === 'followers'
+                    ? uniqueRelationshipRows(independent.rows)
+                    : validateRelationshipCompleteness(independent.rows, declaredCount);
+                if (retainedBasic0251Pair && side === 'followers' && rows.length !== 376) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
                 if (request.paidBasic0251CoregentFollowers && side === 'following' && rows.length !== 356) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
@@ -1196,6 +1225,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 ...claim,
                 side,
                 declaredCount,
+                ...(retainedBasic0251Pair && side === 'followers' ? { paidBasic0251RetainedPair: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,

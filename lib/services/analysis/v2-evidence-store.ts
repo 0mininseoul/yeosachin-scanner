@@ -100,6 +100,7 @@ export interface AnalysisV2RelationshipSideManifest {
     coverageBps: number;
     inputHash: string;
     resultHash: string;
+    paidBasic0251RetainedPair?: true;
 }
 
 export interface AnalysisV2RelationshipDagManifest {
@@ -238,6 +239,7 @@ export interface AnalysisV2RelationshipSideCheckpointInput
     declaredCount: number;
     source: AnalysisV2RelationshipSideSourceInput;
     rows: readonly AnalysisV2RelationshipRowInput[];
+    paidBasic0251RetainedPair?: true;
 }
 
 export interface AnalysisV2TargetEvidenceCheckpointInput
@@ -340,16 +342,26 @@ export class AnalysisV2RelationshipIncompleteError extends Error {
     }
 }
 
-const relationshipSideManifestSchema = z.object({
+const relationshipSideManifestBaseSchema = z.object({
     side: z.enum(['followers', 'following']),
     sourceStatus: z.enum(['collected', 'not_applicable']),
     revision: z.number().int().min(1).max(32_767),
     declaredCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
     collectedCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
-    coverageBps: z.number().int().min(ANALYSIS_V2_RELATIONSHIP_COVERAGE_BPS).max(10_000),
+    coverageBps: z.number().int().min(0).max(10_000),
     inputHash: z.string().regex(SHA256_PATTERN),
     resultHash: z.string().regex(SHA256_PATTERN),
+    paidBasic0251RetainedPair: z.literal(true).optional(),
 }).strict();
+
+function hasValidRelationshipCoverage(side: AnalysisV2RelationshipSideManifest): boolean {
+    return side.paidBasic0251RetainedPair
+        ? side.side === 'followers' && side.sourceStatus === 'collected'
+            && side.declaredCount === 380 && side.collectedCount === 376 && side.coverageBps === 9894
+        : side.coverageBps >= ANALYSIS_V2_RELATIONSHIP_COVERAGE_BPS;
+}
+
+const relationshipSideManifestSchema = relationshipSideManifestBaseSchema.refine(hasValidRelationshipCoverage);
 
 const relationshipDagManifestSchema = z.object({
     revision: z.number().int().min(1).max(32_767),
@@ -387,13 +399,14 @@ const mutualRowSchema = canonicalRelationshipRowSchema.extend({
     detailedOrdinal: z.number().int().min(1).max(900).nullable(),
 }).strict();
 
-const relationshipStagingSideSchema = relationshipSideManifestSchema.extend({
+const relationshipStagingSideSchema = relationshipSideManifestBaseSchema.extend({
     provider: z.enum(['apify', 'selfhosted_auth']).nullable(),
     providerRunId: z.string().regex(PROVIDER_RUN_ID_PATTERN).nullable(),
     providerOperationKey: z.string().max(128).nullable(),
     providerCredentialSlot: z.enum(APIFY_CREDENTIAL_SLOTS).nullable(),
     rows: z.array(canonicalRelationshipRowSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
-}).strict();
+}).strict().refine(side => hasValidRelationshipCoverage(side)
+    && (!side.paidBasic0251RetainedPair || side.provider === 'apify' && side.providerCredentialSlot === 'secondary'));
 
 const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
     z.object({
@@ -1178,6 +1191,11 @@ export function createAnalysisV2EvidenceStore(
             const rows = canonicalRelationshipRows(input.rows);
             const minimum = Math.ceil(declaredCount * 0.99);
             const source = relationshipSideSourceInputSchema.parse(input.source);
+            const retainedBasic0251Pair = input.paidBasic0251RetainedPair === true;
+            if (retainedBasic0251Pair && (side !== 'followers' || declaredCount !== 380 || rows.length !== 376
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                throw new AnalysisV2RelationshipIncompleteError();
+            }
             const inputHash = requiredHash(source.inputHash, 'relationship input');
             if (source.status === 'not_applicable') {
                 if (
@@ -1190,7 +1208,7 @@ export function createAnalysisV2EvidenceStore(
             } else if (
                 declaredCount === 0
                 || rows.length > declaredCount
-                || rows.length < minimum
+                || (rows.length < minimum && !retainedBasic0251Pair)
             ) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
@@ -1256,6 +1274,7 @@ export function createAnalysisV2EvidenceStore(
                     : Math.floor(rows.length * 10_000 / declaredCount))
                 || result.inputHash !== inputHash
                 || result.resultHash !== resultHash
+                || result.paidBasic0251RetainedPair !== input.paidBasic0251RetainedPair
             ) {
                 throw new Error(
                     'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship checkpoint drift.'

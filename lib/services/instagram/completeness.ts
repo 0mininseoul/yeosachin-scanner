@@ -29,10 +29,7 @@ export function minimumCompleteRelationshipCount(expectedCount: number): number 
     return Math.ceil(expectedCount * RELATIONSHIP_MIN_COVERAGE_RATIO);
 }
 
-export function validateRelationshipCompleteness<T extends InstagramFollower>(
-    result: T[],
-    expectedCount: number
-): T[] {
+export function uniqueRelationshipRows<T extends InstagramFollower>(result: T[]): T[] {
     const unique = new Map<string, T>();
     for (const row of result) {
         const username = typeof row?.username === 'string' ? row.username.trim() : '';
@@ -43,7 +40,14 @@ export function validateRelationshipCompleteness<T extends InstagramFollower>(
         if (!unique.has(key)) unique.set(key, row);
     }
 
-    const uniqueResult = [...unique.values()];
+    return [...unique.values()];
+}
+
+export function validateRelationshipCompleteness<T extends InstagramFollower>(
+    result: T[],
+    expectedCount: number
+): T[] {
+    const uniqueResult = uniqueRelationshipRows(result);
     const minimumComplete = minimumCompleteRelationshipCount(expectedCount);
     if (uniqueResult.length < minimumComplete) {
         throw new RelationshipCoverageIncompleteError(uniqueResult.length, expectedCount);

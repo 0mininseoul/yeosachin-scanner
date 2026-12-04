@@ -126,6 +126,14 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
         await expect(load(scope, { ...claim, jobKey: 'track:target-evidence:collect' }))
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        const retained0251 = { ...scope, paidBasic0251CoregentFollowers: true, paidBasic0251RetainedPair: true };
+        if (followers === 380) {
+            await expect(load(retained0251)).resolves.toMatchObject({ paidBasic0251RetainedPair: true });
+        } else {
+            await expect(load(retained0251)).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+        await expect(load({ ...retained0251, paidBasic0251CoregentFollowers: undefined }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
     it.each([[363, 263, true], [358, 331, true], [358, 263, false], [193, 343, false]] as const)(
