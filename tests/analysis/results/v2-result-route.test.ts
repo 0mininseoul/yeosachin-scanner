@@ -3,7 +3,7 @@ import {
     encodeResultCursor,
     type ResultListKind,
 } from '@/lib/domain/analysis/result-pagination';
-import { createDemoFixture } from '@/lib/services/demo-analysis/demo-analysis';
+import { createDemoFixture, DEMO_FIXTURE_VERSION } from '@/lib/services/demo-analysis/demo-analysis';
 
 const mocks = vi.hoisted(() => ({
     createClient: vi.fn(),
@@ -328,6 +328,54 @@ describe('analysis V2 owner result route', () => {
         expect(response.status).toBe(200);
         await expect(response.json()).resolves.toMatchObject({ summary: { targetFullName: 'DB Fixture Target' } });
         expect(mocks.loadFixture).toHaveBeenCalledWith(fixtureVersion);
+        expect(mocks.loadPage).not.toHaveBeenCalled();
+        vi.unstubAllEnvs();
+    });
+
+    it('renders the 424-mutual example only on request and preserves candidate pagination', async () => {
+        vi.stubEnv('DEMO_ANALYSIS_ENABLED', 'true');
+        vi.stubEnv('DEMO_ANALYSIS_OPERATOR_USER_IDS', userId);
+        const loaded = loadedFixture(DEMO_FIXTURE_VERSION);
+        mocks.loadFixture.mockResolvedValue(loaded);
+        mocks.demoFindForOwner.mockResolvedValue({
+            id: requestId, user_id: userId, target_instagram_id: 'junho_dem', fixture_version: DEMO_FIXTURE_VERSION,
+            idempotency_key: 'demo-result-key-example-424', duration_seconds: 300,
+            created_at: '2026-01-01T00:00:00.000Z', started_at: new Date(Date.now() - 301_000).toISOString(),
+        });
+        const endpoint = `https://example.com/api/analysis/v2/result/${requestId}?pageSize=1`;
+        const original = await GET(new Request(endpoint), context());
+        const example = await GET(new Request(`${endpoint}&demoReport=424`), context());
+        expect(original.status).toBe(200);
+        expect(example.status).toBe(200);
+        expect(example.headers.get('x-external-profile-links')).toBe('disabled');
+
+        const originalPage = await original.json();
+        const examplePage = await example.json();
+        expect(originalPage.summary).toMatchObject({ targetFullName: '김도윤', detectedMutuals: 313 });
+        expect(examplePage.summary).toMatchObject({
+            targetInstagramId: 'geonwoo.park_27', targetFullName: '박건우',
+            detectedMutuals: 424, publicMutuals: 236, privateMutuals: 188,
+            genderStats: { male: 120, female: 104, unknown: 12 },
+        });
+        expect(examplePage.femaleAccounts[0]).toMatchObject({
+            instagramId: originalPage.femaleAccounts[0].instagramId,
+            fullName: originalPage.femaleAccounts[0].fullName,
+            profileImage: '/demo-avatars/demo-v3-female-018.webp',
+            riskBand: originalPage.femaleAccounts[0].riskBand,
+        });
+        expect(examplePage.femaleAccounts[0].highRiskNarrative[1]).toContain('박건우님');
+        expect(examplePage.privateAccounts[0].instagramId).toBe(originalPage.privateAccounts[0].instagramId);
+        expect(examplePage.privateAccounts[0].profileImage).not.toBe(originalPage.privateAccounts[0].profileImage);
+        expect(examplePage.femaleNextCursor).toBe(originalPage.femaleNextCursor);
+        expect(examplePage.privateNextCursor).toBe(originalPage.privateNextCursor);
+
+        const pageTwo = `${endpoint}&femaleCursor=${examplePage.femaleNextCursor}`;
+        const originalNext = await GET(new Request(pageTwo), context());
+        const exampleNext = await GET(new Request(`${pageTwo}&demoReport=424`), context());
+        const originalNextPage = await originalNext.json();
+        const exampleNextPage = await exampleNext.json();
+        expect(exampleNextPage.femaleAccounts[0].instagramId).toBe(originalNextPage.femaleAccounts[0].instagramId);
+        expect(exampleNextPage.femaleAccounts[0].profileImage).not.toBe(originalNextPage.femaleAccounts[0].profileImage);
         expect(mocks.loadPage).not.toHaveBeenCalled();
         vi.unstubAllEnvs();
     });

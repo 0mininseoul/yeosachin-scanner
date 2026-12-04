@@ -13,6 +13,8 @@ import {
 import { analysisV2ResultStore } from '@/lib/services/analysis/v2-result-store';
 import { createClient } from '@/lib/supabase/server';
 import {
+    DEMO_FIXTURE_VERSION,
+    demoReport424Fixture,
     demoResponseHeaders,
     demoResultCookieName,
     demoResultPageFromFixture,
@@ -139,7 +141,10 @@ async function handleGET(
             }
             const fixture = await loadDemoFixtureForVersion(demo.fixture_version);
             if (!fixture) return demoJson({ error: 'Demo fixture is unavailable.' }, 503);
-            return demoJson(analysisResultPageV1Schema.parse(demoResultPageFromFixture(fixture.fixture, {
+            const report = demo.fixture_version === DEMO_FIXTURE_VERSION && url.searchParams.get('demoReport') === '424'
+                ? demoReport424Fixture(fixture.fixture)
+                : fixture.fixture;
+            return demoJson(analysisResultPageV1Schema.parse(demoResultPageFromFixture(report, {
                 requestId: demo.id,
                 femaleCursor,
                 privateCursor,
