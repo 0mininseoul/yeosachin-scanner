@@ -1270,7 +1270,8 @@ export function createAnalysisV2RelationshipsExecutor(
                     : 'PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
             }
         }
-        const privateNameDigests = request.paidBasic010351PrivateNameDigests ?? request.paidBasic001626PrivateNameDigests;
+        const privateNameDigests = request.paidStandard005408PrivateNameDigests
+            ?? request.paidBasic010351PrivateNameDigests ?? request.paidBasic001626PrivateNameDigests;
         if (privateNameDigests) {
             const keyDigest = (start: number, end: number) => sha256(createPrivateNameBatchIdentity(
                 staging.privateMutualRows.slice(start, end).map(row => ({
@@ -1278,14 +1279,15 @@ export function createAnalysisV2RelationshipsExecutor(
                     ...(row.fullName ? { fullName: row.fullName } : {}),
                 })), AI_STAGE_POLICY_V211_VERSION,
             ).operationKey);
-            const expectedPrivate = request.paidBasic010351PrivateNameDigests ? 107 : 133;
-            const expectedPublic = request.paidBasic010351PrivateNameDigests ? 130 : 151;
+            const [expectedPublic, expectedPrivate, driftCode] = request.paidStandard005408PrivateNameDigests
+                ? [184, 163, 'PAID_STANDARD_005408_PRIVATE_NAME_INPUT_DRIFT'] as const
+                : request.paidBasic010351PrivateNameDigests
+                    ? [130, 107, 'PAID_BASIC_010351_PRIVATE_NAME_INPUT_DRIFT'] as const
+                    : [151, 133, 'PAID_BASIC_001626_PRIVATE_NAME_INPUT_DRIFT'] as const;
             if (staging.privateMutualRows.length !== expectedPrivate || staging.detailedPublicUsernames.length !== expectedPublic
                 || keyDigest(0, 100) !== privateNameDigests[0]
                 || keyDigest(100, expectedPrivate) !== privateNameDigests[1]) {
-                throw new Error(request.paidBasic010351PrivateNameDigests
-                    ? 'PAID_BASIC_010351_PRIVATE_NAME_INPUT_DRIFT'
-                    : 'PAID_BASIC_001626_PRIVATE_NAME_INPUT_DRIFT');
+                throw new Error(driftCode);
             }
         }
         if (request.paidBasic001015PrivateNameKey) {

@@ -50,3 +50,27 @@ describe('retained Basic profile continuation', () => {
         await expect(recovery().load(finalBatch)).rejects.toMatchObject({ name: 'ZodError' });
     });
 });
+
+describe('retained Standard profile continuation', () => {
+    const protectedCandidates = ['c', 'd', 'e', 'f'].map(value => 'candidate:' + value.repeat(40));
+    const payload = {
+        ...emptyFirstCalls, scope: 'paid-standard-005408',
+        unavailableCandidates: protectedCandidates,
+    } as const;
+    const protectedBatch = { ...finalBatch, jobKey: 'track:profile-ai:batch:6' };
+
+    it('keeps all four Standard candidates unavailable without introducing model calls', async () => {
+        rpc.mockResolvedValueOnce({ data: payload, error: null });
+        await expect(recovery().load(protectedBatch)).resolves.toMatchObject({
+            virginCandidates: new Set(),
+            unavailableCandidates: new Set(protectedCandidates),
+            history: { retainedOnly: true, featureOperations: new Set(), resolverOperations: new Set() },
+        });
+    });
+
+    it('rejects a protected Standard payload in any new first-call batch', async () => {
+        rpc.mockResolvedValueOnce({ data: payload, error: null });
+        await expect(recovery().load({ ...protectedBatch, jobKey: 'track:profile-ai:batch:5' }))
+            .rejects.toThrow('PAID_STANDARD_005408_PROFILE_BATCH_DRIFT');
+    });
+});

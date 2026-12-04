@@ -3998,6 +3998,8 @@ describe('V2 AI and scoring executors', () => {
         { checked: 54, unknown: 46, official: 0, blocked: true },
         { checked: 71, unknown: 59, official: 0, blocked: true },
         { checked: 72, unknown: 58, official: 0, blocked: false },
+        { checked: 101, unknown: 83, official: 0, blocked: true },
+        { checked: 102, unknown: 82, official: 0, blocked: false },
         { checked: 10, unknown: 9, official: 1, blocked: false },
         { checked: 7, unknown: 0, official: 50, blocked: false },
         { checked: 0, unknown: 0, official: 0, blocked: false },
