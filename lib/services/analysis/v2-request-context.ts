@@ -209,6 +209,9 @@ export function createAnalysisV2CollectionRequestContextStore(
                 throw new Error(ANALYSIS_V2_COLLECTION_CONTEXT_FAILURE_CODES.invalidResult);
             }
             const plan = getAnalysisPlan(parsed.data.planId);
+            const retainedBasicRelationshipPair = parsed.data.accessMode === 'production'
+                && parsed.data.providerExecutionPolicy === null
+                && parsed.data.followersDeclaredCount === 380 && parsed.data.followingDeclaredCount === 357;
             if (
                 (parsed.data.providerExecutionPolicy?.mode === 'test_operation_split'
                     && parsed.data.accessMode !== 'test_entitlement')
@@ -265,11 +268,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.followersDeclaredCount !== 380 || parsed.data.followingDeclaredCount !== 378
                         || !['track:relationships:collect', 'track:target-evidence:collect'].includes(claim.jobKey)))
                 || (parsed.data.paidBasicCoregentDual
-                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'basic'
+                    && (parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
-                        || !(parsed.data.followersDeclaredCount === 113 && parsed.data.followingDeclaredCount === 295
+                        || !(retainedBasicRelationshipPair || parsed.data.paidVertexIncidentRecovery
+                            && (parsed.data.followersDeclaredCount === 113 && parsed.data.followingDeclaredCount === 295
                             || parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159
-                            || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50)
+                            || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50))
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentDual
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'

@@ -2230,14 +2230,18 @@ describe('analysis V2 concrete collection executors', () => {
             .map(scenario => ({ plan: 'basic' as const, scenario, historicalAdmission: true as const })),
         ...(['covered', 'short_followers', 'short_following', 'waiting_target', 'unsettled', 'over_cap'] as const)
             .map(scenario => ({ plan: 'basic' as const, scenario, officialFollowersFirst: true as const })),
+        ...(['covered', 'short_followers', 'short_following', 'blocked', 'unsettled', 'over_cap'] as const)
+            .map(scenario => ({ plan: 'basic' as const, scenario, retainedTarget: true as const })),
     ])(
         'keeps both scoped fallback sides uncommitted until coverage and costs pass ($plan / $scenario)', async testCase => {
             const { plan, scenario } = testCase;
             const standard = plan === 'standard';
             const historicalAdmission = 'historicalAdmission' in testCase;
-            const officialFollowersFirst = 'officialFollowersFirst' in testCase;
-            const [followers, following, minimumFollowers, minimumFollowing, followersCap, followingCap] = officialFollowersFirst
-                ? [50, 50, 50, 50, 0.1, 0.1625]
+            const retainedTarget = 'retainedTarget' in testCase;
+            const officialFollowersFirst = 'officialFollowersFirst' in testCase || retainedTarget;
+            const [followers, following, minimumFollowers, minimumFollowing, followersCap, followingCap] = retainedTarget
+                ? [380, 357, 377, 354, 0.76, 0.54625]
+                : officialFollowersFirst ? [50, 50, 50, 50, 0.1, 0.1625]
                 : historicalAdmission ? [137, 159, 136, 158, 0.27125, 0.29875]
                     : standard ? [428, 357, 424, 354, 0.635, 0.54625] : [113, 295, 112, 293, 0.24125, 0.46875];
             const providers = providerStore();
@@ -2271,7 +2275,7 @@ describe('analysis V2 concrete collection executors', () => {
                 requestContextStore: contextStore(requestContext({
                     planId: plan, detailedMutualLimit: standard ? 600 : 300,
                     ...(standard ? { paidStandardCoregentDual: scenario === 'blocked' ? 'blocked' : 'ready' }
-                        : { paidVertexIncidentRecovery: true, paidBasicCoregentDual: scenario === 'blocked'
+                        : { paidVertexIncidentRecovery: retainedTarget ? undefined : true, paidBasicCoregentDual: scenario === 'blocked'
                             || scenario === 'waiting_target' ? scenario : 'ready' }),
                     orderScopedCredentialSlot: 'secondary', followersDeclaredCount: followers, followingDeclaredCount: following,
                 })),
