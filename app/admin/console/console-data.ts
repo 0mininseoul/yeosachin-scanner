@@ -1,7 +1,7 @@
 'use client';
 
 import { z } from 'zod';
-import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema } from '@/lib/contracts/admin-order-timeline';
+import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
 import { paidAnalysisQueueEstimateSchema } from '@/lib/contracts/paid-analysis-queue';
 import {
@@ -181,6 +181,7 @@ export const adminOrdersSchema = z.object({
         }).nullable(),
         timeline: adminOrderTimelineSchema.optional(),
         extendedTimeline: adminExtendedOrderTimelineSchema.optional(),
+        precisionReviewHistory: adminPrecisionReviewHistorySchema.optional(),
         precisionReviewTimeUnknown: z.boolean().optional(),
         timelineRequestId: z.string().uuid().nullish(),
         retainedOrder: z.boolean().optional(),

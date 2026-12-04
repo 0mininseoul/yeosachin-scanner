@@ -1,27 +1,17 @@
 'use client';
 
-import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
-
 import { useEffect, use, useRef, useCallback, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import Link from 'next/link';
-import { Archive, ChevronRight } from 'lucide-react';
-import { ProgressFaces } from '@/components/progress-faces';
+import { AnalysisProgressFailureScreen, AnalysisProgressScreen } from '@/components/analysis-progress-screen';
 import { useAnalysisProgress } from '@/hooks/useAnalysisProgress';
-import { TopBar, Eyebrow, CaseCard, PrimaryButton } from '@/components/case-ui';
+import { CaseCard, PrimaryButton } from '@/components/case-ui';
 import { isDevUiPresentation } from '@/lib/constants/dev-ui';
 import {
-    ANALYSIS_PROGRESS_STEPS,
     ANALYSIS_STEP_RECOVERY_DELAY_MS,
     decideAnalysisStepFailure,
     shouldClientDriveAnalysis,
 } from '@/lib/services/analysis/progress-retry';
-import {
-    analysisDurationProgressCopy,
-    analysisV2EventCopy,
-    analysisV2MutualReviewProgressCopy,
-} from '@/lib/services/analysis/owner-view-presentation';
-import { preferredProgressNarration } from '@/lib/services/analysis/v2-progress-client-state';
+import { analysisDurationProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
 import {
     availablePendingTargetStorage,
     clearPendingAnalysisTargetForTerminalState,
@@ -31,12 +21,6 @@ import {
 interface PageProps {
     params: Promise<{ requestId: string }>;
 }
-
-const V2_TRACK_PRESENTATION = [
-    { key: 'relationshipAi', label: '맞팔·AI 판독' },
-    { key: 'interactions', label: '위험 단서 수집' },
-    { key: 'finalization', label: '위험도·총평 정리' },
-] as const;
 
 function ActivePaidDuration({ requestId }: { requestId: string }) {
     const [maxMinutes, setMaxMinutes] = useState<number | null>(null);
@@ -334,178 +318,16 @@ export default function ProgressPage({ params }: PageProps) {
     }
 
     if (data.status === 'failed') {
-        if (data.paidFailureOrder) {
-            return (
-                <div className="flex min-h-dvh flex-col items-center justify-center px-5">
-                    <PaidAnalysisFailure className="w-full max-w-[400px]" />
-                </div>
-            );
-        }
-        return (
-            <div className="flex min-h-dvh flex-col items-center justify-center px-5">
-                <CaseCard bracket="var(--color-blood)" className="w-full max-w-[400px] p-8 text-center">
-                    <Eyebrow className="justify-center">판독 중단</Eyebrow>
-                    <h1 className="mt-4 text-[22px] font-extrabold tracking-tight text-fg">판독에 실패했습니다</h1>
-                    <p data-amp-mask className="mt-3 text-[14px] leading-relaxed text-fg-dim">
-                        {data.errorMessage || '판독 중 오류가 발생했습니다.'}
-                    </p>
-                    <div className="mt-7">
-                        <PrimaryButton onClick={() => router.push('/analyze')}>새 분석 시작하기</PrimaryButton>
-                    </div>
-                </CaseCard>
-            </div>
-        );
+        return <AnalysisProgressFailureScreen data={data} onStartAgain={() => router.push('/analyze')} />;
     }
 
-    const mutualReviewProgress = analysisV2MutualReviewProgressCopy(data.events, data.mutualReview);
-    const narration = preferredProgressNarration(data.progressStep, data.events);
-    const activity = narration
-        ? narration === data.progressStep ? narration : analysisV2EventCopy(narration)
-        : '판독을 준비하고 있습니다.';
-    const profilePrefix = data.activeProfile ? `@${data.activeProfile.maskedUsername} · ` : '';
-    // Profile changes have their own visible label and do not change the stage announcement.
-    const currentActivity = profilePrefix && activity.startsWith(profilePrefix)
-        ? activity.slice(profilePrefix.length)
-        : activity;
-
-    const synthetic = isDevUiPresentation() && !devLive;
-    const activeAnalysis = !synthetic && data.status === 'processing' && !data.publicationLagReset && (!data.demo || devLive);
-
-    return (
-        <div className="min-h-dvh">
-            <TopBar
-                right={
-                    <button
-                        onClick={handleLogout}
-                        className="text-[14px] font-medium text-fg-dim transition-colors hover:text-fg"
-                    >
-                        로그아웃
-                    </button>
-                }
-            />
-
-            <main className="mx-auto flex max-w-[460px] flex-col px-5 pb-8 pt-4">
-                {errorKind === 'transient' && (
-                    <div className="mb-5 border border-line-2 bg-panel px-4 py-3">
-                        <p role="status" className="text-[14px] leading-relaxed text-fg">
-                            {error} 마지막으로 확인한 진행 상황을 표시하고 있어요.
-                        </p>
-                        <div className="mt-3">{retryButton}</div>
-                    </div>
-                )}
-
-                <header className="mb-5 text-center">
-                    <h1 className="text-balance break-keep text-[22px] font-extrabold leading-snug tracking-tight text-fg min-[380px]:text-[24px]"
-                        aria-live={activeAnalysis ? undefined : 'polite'} aria-atomic={activeAnalysis ? undefined : true}>
-                        {activeAnalysis ? '꼼꼼하게 정밀 분석 중이에요.' : currentActivity}
-                    </h1>
-                    <p className="mt-1.5 text-balance break-keep text-[14px] leading-relaxed text-fg-dim">
-                        {activeAnalysis && data.pipelineVersion === 'v2'
-                            ? <ActivePaidDuration key={requestId} requestId={requestId} />
-                            : analysisDurationProgressCopy(synthetic)}
-                    </p>
-                    {activeAnalysis && <p role="status" aria-atomic="true" className="sr-only">{currentActivity}</p>}
-                </header>
-
-                <div
-                    className="relative h-[184px] w-[184px] self-center"
-                    role="progressbar"
-                    aria-label="전체 진행률"
-                    aria-valuenow={Math.round(data.progress)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                >
-                    <div
-                        aria-hidden="true"
-                        className="anim-radar absolute inset-0 rounded-full motion-reduce:animate-none"
-                        style={{ background: 'conic-gradient(from 0deg, transparent 0deg, rgba(228,19,42,0.30) 46deg, transparent 64deg)' }}
-                    />
-                    <div
-                        aria-hidden="true"
-                        className="absolute inset-0 rounded-full transition-[background] duration-500"
-                        style={{
-                            background: `conic-gradient(var(--color-blood) 0 ${data.progress}%, var(--color-line) ${data.progress}% 100%)`,
-                            WebkitMask: 'radial-gradient(circle, transparent 0 80px, #000 80px)',
-                            mask: 'radial-gradient(circle, transparent 0 80px, #000 80px)',
-                        }}
-                    />
-                    <div aria-hidden="true" className="absolute inset-[24px] rounded-full border border-line" />
-                    <div aria-hidden="true" className="absolute inset-[48px] rounded-full border border-line/70" />
-                    <div aria-hidden="true" className="absolute inset-0 flex flex-col items-center justify-center">
-                        <span className="mb-2 text-[14px] font-semibold text-fg-dim">전체 진행률</span>
-                        <span className="num flex items-baseline text-fg">
-                            <span className="text-[52px] font-bold leading-none tracking-[-0.03em]">{Math.round(data.progress)}</span>
-                            <span className="ml-0.5 text-[22px] font-semibold leading-none text-fg-dim">%</span>
-                        </span>
-                    </div>
-                </div>
-
-                {data.pipelineVersion === 'v2' && (
-                    <div data-amp-block>
-                        <ProgressFaces
-                            allowLocalAssets={synthetic}
-                            key={requestId}
-                            active={data.activeProfile}
-                            candidateMedia={data.candidateMedia}
-                            publicationLagReset={data.publicationLagReset}
-                        />
-                    </div>
-                )}
-                {(data.activeProfile || mutualReviewProgress) && (
-                    <p data-amp-mask className="mt-3 break-all text-center text-[14px] leading-relaxed text-fg-dim">
-                        {data.activeProfile && `@${data.activeProfile.maskedUsername}`}
-                        {mutualReviewProgress && (
-                            <span className="num block break-keep">{mutualReviewProgress}</span>
-                        )}
-                    </p>
-                )}
-
-                <ul aria-label="판독 작업 상태" className="mt-4 w-full">
-                    {data.pipelineVersion === 'v2' && data.tracks
-                        ? V2_TRACK_PRESENTATION.map(({ key, label }, index) => {
-                            const track = data.tracks![key];
-                            const isComplete = track.state === 'completed';
-                            const isRunning = track.state === 'running';
-                            return (
-                                <li key={key} className={`flex min-h-12 items-center gap-3 py-3 ${index === V2_TRACK_PRESENTATION.length - 1 ? '' : 'border-b border-line'}`}>
-                                    <span aria-hidden="true" className={`w-0.5 self-stretch ${isComplete ? 'bg-blood' : isRunning ? 'bg-blood-2' : 'bg-line-2'}`} />
-                                    <span className={`text-[15px] ${isComplete || isRunning ? 'font-semibold text-fg' : 'text-fg-dim'}`}>{label}</span>
-                                    <span className={`ml-auto whitespace-nowrap text-[14px] font-bold ${isComplete ? 'text-jade' : isRunning ? 'text-blood-2' : 'text-fg-dim'}`}>
-                                        {isComplete ? '완료' : isRunning ? '진행 중' : '대기'}
-                                    </span>
-                                </li>
-                            );
-                        })
-                        : ANALYSIS_PROGRESS_STEPS.map((step, index) => {
-                            const isComplete = data.progress >= step.threshold;
-                            const isCurrent = data.progress >= (ANALYSIS_PROGRESS_STEPS[index - 1]?.threshold || 0) && data.progress < step.threshold;
-                            return (
-                                <li key={step.label} className={`flex min-h-12 items-center gap-3 py-3 ${index === ANALYSIS_PROGRESS_STEPS.length - 1 ? '' : 'border-b border-line'}`}>
-                                    <span aria-hidden="true" className={`w-0.5 self-stretch ${isComplete ? 'bg-blood' : isCurrent ? 'bg-blood-2' : 'bg-line-2'}`} />
-                                    <span className={`text-[15px] ${isComplete || isCurrent ? 'font-semibold text-fg' : 'text-fg-dim'}`}>{step.label}</span>
-                                    <span className={`ml-auto whitespace-nowrap text-[14px] font-bold ${isComplete ? 'text-jade' : isCurrent ? 'text-blood-2' : 'text-fg-dim'}`}>
-                                        {isComplete ? '완료' : isCurrent ? '진행 중' : '대기'}
-                                    </span>
-                                </li>
-                            );
-                        })}
-                </ul>
-
-                {data.backgroundProcessing ? (
-                    <div className="mt-2 border-t border-line pt-4">
-                        <p className="text-center text-[14px] leading-relaxed text-fg-dim">화면을 나가도 분석은 계속돼요.</p>
-                        <Link href="/mypage" className="mt-3 flex min-h-12 items-center justify-center gap-3 border border-blood px-4 py-3 text-[16px] font-bold text-blood-2 transition-colors hover:bg-blood/10">
-                            <Archive aria-hidden="true" className="h-5 w-5" />
-                            보관함으로 이동
-                            <ChevronRight aria-hidden="true" className="h-5 w-5" />
-                        </Link>
-                    </div>
-                ) : (
-                    <p className="mt-5 border border-blood/45 bg-blood/[0.09] px-4 py-3 text-center text-[14px] font-bold leading-relaxed text-blood-2">
-                        판독이 끝날 때까지 이 페이지를 닫지 마세요
-                    </p>
-                )}
-            </main>
-        </div>
-    );
+    return <AnalysisProgressScreen
+        data={data}
+        synthetic={isDevUiPresentation() && !devLive}
+        devLive={devLive}
+        onLogout={handleLogout}
+        paidDuration={<ActivePaidDuration key={requestId} requestId={requestId} />}
+        refreshError={errorKind === 'transient' ? error : null}
+        retryButton={retryButton}
+    />;
 }

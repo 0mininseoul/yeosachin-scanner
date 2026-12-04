@@ -284,7 +284,7 @@ export async function captureAndBindLandingLeadJourney(
         landingCaptureToken?: string | null;
         anonymousDeviceId?: string | null;
         authUserId?: string | null;
-        /** Bounded first-touch label (one of nine fixed values); reporting only. */
+        /** Bounded first-touch label for reporting. */
         attributionLabel?: string | null;
         secret?: string;
         env?: Record<string, string | undefined>;

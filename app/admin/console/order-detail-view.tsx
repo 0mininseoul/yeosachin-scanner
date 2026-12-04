@@ -324,7 +324,14 @@ const timelineClock = new Intl.DateTimeFormat('ko-KR', {
 });
 
 export function OrderTimeline({ order }: { order: AdminOrderRow }) {
-    const timeline = order.extendedTimeline ?? order.timeline;
+    const currentTimeline = order.extendedTimeline ?? order.timeline ?? [];
+    const recordedTimes = new Set(currentTimeline.filter(event => event.kind === 'precision_review').map(event => event.at));
+    const historicalReviews = (order.precisionReviewHistory ?? [])
+        .filter(at => !recordedTimes.has(at))
+        .map(at => ({ kind: 'precision_review' as const, at }));
+    const timeline = historicalReviews.length
+        ? [...historicalReviews, ...currentTimeline].sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+        : currentTimeline;
     const { timelineRequestId } = order;
     if (!timeline?.length) return null;
     let expectedEvent: keyof typeof TIMELINE_LABEL | undefined;

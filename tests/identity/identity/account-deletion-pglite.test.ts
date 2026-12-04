@@ -40,6 +40,10 @@ const precisionReviewHistoryMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261204220500_preserve_admin_order_precision_review.sql',
     import.meta.url,
 ), 'utf8');
+const appendPrecisionReviewHistoryMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261205031000_append_admin_order_precision_review_history.sql',
+    import.meta.url,
+), 'utf8');
 const bliteMigrationName = readdirSync(new URL('../../../supabase/migrations/', import.meta.url))
     .find(name => name.endsWith('_precheckout_blite_single_collection.sql'));
 if (!bliteMigrationName) throw new Error('PRECHECKOUT_BLITE_MIGRATION_MISSING');
@@ -228,6 +232,7 @@ await db.exec(timelineMigration);
 await db.exec(finalFailureMigration);
 await db.exec(timelineStatusMigration);
 await db.exec(precisionReviewHistoryMigration);
+await db.exec(appendPrecisionReviewHistoryMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -520,11 +525,20 @@ describe('account deletion migration', () => {
         }
         await db.query(`DELETE FROM public.paid_coupon_pilot_recovery_holds WHERE order_id=$1`, [orderId]);
         await db.query(`INSERT INTO public.analysis_pipeline_jobs VALUES ($1,'retryable')`, [requestId]);
+        for (let replay = 0; replay < 2; replay += 1) {
+            await db.query(`UPDATE public.earlybird_fulfillments SET manual_review_at='2026-08-10 00:19:31Z' WHERE order_id=$1`, [orderId]);
+        }
         await db.query(`UPDATE public.earlybird_fulfillments
             SET status='completed', request_id=NULL, manual_review_at=NULL, completed_at='2026-08-10 01:20Z'
             WHERE order_id=$1`, [orderId]);
         await db.query(`UPDATE public.earlybird_orders SET status='completed', result_request_id=NULL WHERE id=$1`, [orderId]);
-        expect((await times()).precision_review).toBe('2026-08-10T00:18:31.000Z');
+        expect((await times()).precision_review).toBe('2026-08-10T00:19:31.000Z');
+        const history = await db.query<{ times: string[] }>(
+            `SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->'precisionReviewHistory' AS times`, [orderId],
+        );
+        expect(history.rows[0].times.map(at => new Date(at).toISOString())).toEqual([
+            '2026-08-10T00:18:31.000Z', '2026-08-10T00:19:31.000Z',
+        ]);
 
         // Simulate a completed legacy recovery with proof of review but no saved review time.
         await db.query(`DELETE FROM public.admin_order_precision_reviews WHERE order_id=$1`, [orderId]);
