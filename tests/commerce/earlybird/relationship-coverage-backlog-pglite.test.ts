@@ -29,6 +29,10 @@ CREATE TABLE public.analysis_requests (
     pipeline_version text, plan_access_mode_snapshot text, selected_plan_id_snapshot text,
     target_instagram_id text, status text, relationship_coverage_policy text
 );
+CREATE TABLE public.analysis_preflights (
+    id uuid PRIMARY KEY, user_id uuid, consumed_request_id uuid, admission_selected_plan_id text,
+    status text, pii_scrubbed_at timestamptz, target_instagram_id text
+);
 CREATE TABLE public.earlybird_webhook_events (
     order_id uuid, payment_id text, product_id text, amount_krw integer,
     event_type text, disposition text, refunded_at timestamptz, refund_amount_krw integer
@@ -79,7 +83,7 @@ it('pins current and later paid recoveries while keeping protected requests and 
             INSERT INTO public.users VALUES ('${key(1, 1)}', 'active'), ('${key(1, 2)}', 'retired');
             INSERT INTO auth.users VALUES ('${key(1, 1)}', NULL), ('${key(1, 2)}', now());
         `);
-        for (let index = 1; index <= 8; index += 1) {
+        for (let index = 1; index <= 9; index += 1) {
             const owner = key(1, index === 4 ? 2 : 1);
             const request = key(2, index);
             const order = key(3, index);
@@ -88,8 +92,8 @@ it('pins current and later paid recoveries while keeping protected requests and 
                 INSERT INTO public.earlybird_orders VALUES (
                     '${order}', '${owner}', '${preflight}', 'standard', 'example',
                     now()-interval '3 days', now(), 'pay${index}',
-                    '${index >= 7 ? 'paid' : 'analysis_in_progress'}',
-                    ${index >= 7 ? 'NULL' : `'${request}'`},
+                    '${index === 7 || index === 8 ? 'paid' : 'analysis_in_progress'}',
+                    ${index === 7 || index === 8 ? 'NULL' : `'${request}'`},
                     false, 6900, 6900, 'product', 'product'
                 );
                 INSERT INTO public.earlybird_webhook_events VALUES
@@ -99,9 +103,20 @@ it('pins current and later paid recoveries while keeping protected requests and 
             await db.exec(`
                 INSERT INTO public.analysis_requests VALUES (
                     '${request}', '${owner}', '${preflight}', 'earlybird:${order}',
-                    'v2', 'production', 'standard', 'example', '${index === 5 ? 'processing' : 'failed'}', NULL
+                    'v2', 'production', 'standard', '${index === 9 ? 'wrong.example' : 'example'}',
+                    '${index === 5 ? 'processing' : 'failed'}', NULL
                 );
             `);
+            if (index === 1 || index === 8 || index === 9) {
+                await db.exec(`
+                    INSERT INTO public.analysis_preflights VALUES
+                        ('${preflight}', '${owner}', '${request}', 'standard', 'consumed', now(),
+                         'retained.' || substr(replace('${preflight}', '-', ''), 1, 20));
+                    UPDATE public.analysis_requests
+                    SET target_instagram_id = 'retained.' || substr(replace(id::text, '-', ''), 1, 20)
+                    WHERE id = '${request}' AND ${index !== 9};
+                `);
+            }
             if (index === 8) continue;
             await db.exec(`
                 INSERT INTO public.earlybird_fulfillments VALUES (
@@ -129,7 +144,7 @@ it('pins current and later paid recoveries while keeping protected requests and 
             JOIN public.earlybird_fulfillments fulfillment ON fulfillment.order_id = paid.id
             ORDER BY paid.id
         `);
-        expect(promoted.rows).toEqual(Array.from({ length: 6 }, (_, index) => ({
+        expect(promoted.rows).toEqual(Array.from({ length: 7 }, (_, index) => ({
             policy: index === 0 || index === 5 ? 'allow_missing_10_v1' : null,
             side_policy: index === 0 ? 'allow_missing_10_v1' : null,
             input_hash: 'input-unchanged', result_hash: 'result-unchanged', order_status: 'analysis_in_progress',
@@ -149,12 +164,12 @@ it('pins current and later paid recoveries while keeping protected requests and 
             INSERT INTO public.analysis_requests VALUES
                 ('${key(2, 7)}', '${key(1, 1)}', '${key(4, 7)}', 'earlybird:${key(3, 7)}',
                  'v2', 'production', 'standard', 'example', 'pending', NULL),
-                ('${key(2, 9)}', '${key(1, 1)}', '${key(4, 8)}', 'earlybird:${key(3, 8)}.r1',
+                ('${key(2, 12)}', '${key(1, 1)}', '${key(4, 8)}', 'earlybird:${key(3, 8)}.r1',
                  'v2', 'production', 'standard', 'example', 'pending', NULL);
         `);
         expect((await db.query(`
             SELECT relationship_coverage_policy AS policy FROM public.analysis_requests
-            WHERE id IN ('${key(2, 7)}', '${key(2, 9)}') ORDER BY id
+            WHERE id IN ('${key(2, 7)}', '${key(2, 12)}') ORDER BY id
         `)).rows).toEqual([{ policy: 'allow_missing_10_v1' }, { policy: 'allow_missing_10_v1' }]);
     } finally {
         await db.close();

@@ -26,8 +26,21 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
           AND fulfillment.lease_expires_at IS NULL
           AND fulfillment.completed_at IS NULL
           AND (request.pipeline_version, request.plan_access_mode_snapshot) = ('v2', 'production')
-          AND (request.selected_plan_id_snapshot, lower(request.target_instagram_id))
-              = (paid.plan_id, lower(paid.target_instagram_id))
+          AND request.selected_plan_id_snapshot = paid.plan_id
+          AND request.preflight_id = paid.preflight_id
+          AND (
+              lower(request.target_instagram_id) = lower(paid.target_instagram_id)
+              OR (request.status = 'failed'
+                  AND request.target_instagram_id = 'retained.' || substr(replace(request.id::text, '-', ''), 1, 20)
+                  AND EXISTS (
+                      SELECT FROM public.analysis_preflights preflight
+                      WHERE (preflight.id,preflight.user_id,preflight.consumed_request_id,preflight.admission_selected_plan_id)
+                            = (request.preflight_id,paid.user_id,request.id,paid.plan_id)
+                        AND preflight.status = 'consumed' AND preflight.pii_scrubbed_at IS NOT NULL
+                        AND preflight.target_instagram_id = 'retained.' || substr(replace(preflight.id::text, '-', ''), 1, 20)
+                  )
+              )
+          )
           AND request.status IN ('failed', 'pending')
           AND split_part(request.idempotency_key, '.', 1) = 'earlybird:' || paid.id::text
           AND request.idempotency_key ~ '^earlybird:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}([.]r[0-9]+)?$'
@@ -131,7 +144,21 @@ BEGIN
                  WHERE previous.user_id = paid.user_id
                    AND previous.idempotency_key = 'earlybird:' || paid.id::text
                    AND previous.status = 'failed'
-                   AND lower(previous.target_instagram_id) = lower(paid.target_instagram_id)
+                   AND previous.selected_plan_id_snapshot = paid.plan_id
+                   AND previous.preflight_id = paid.preflight_id
+                   AND lower(NEW.target_instagram_id) = lower(paid.target_instagram_id)
+                   AND (
+                       lower(previous.target_instagram_id) = lower(paid.target_instagram_id)
+                       OR (previous.target_instagram_id = 'retained.' || substr(replace(previous.id::text, '-', ''), 1, 20)
+                           AND EXISTS (
+                               SELECT FROM public.analysis_preflights preflight
+                               WHERE (preflight.id,preflight.user_id,preflight.consumed_request_id,preflight.admission_selected_plan_id)
+                                     = (previous.preflight_id,paid.user_id,previous.id,paid.plan_id)
+                                 AND preflight.status = 'consumed' AND preflight.pii_scrubbed_at IS NOT NULL
+                                 AND preflight.target_instagram_id = 'retained.' || substr(replace(preflight.id::text, '-', ''), 1, 20)
+                           )
+                       )
+                   )
              ))$new$),
         ('public.analysis_v2_relationship_side_json(public.analysis_v2_relationship_sides)',
          $old$ || CASE WHEN public.analysis_v2_basic_0251_coverage_exception($old$,
