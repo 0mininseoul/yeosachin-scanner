@@ -40,7 +40,12 @@ import {
     APIFY_PROVIDER_QUOTA_ERROR_CODE,
     isApifyProviderLifecycleError,
 } from './providers/apify-relationship';
-import { CODERX_RELATIONSHIP_ACTOR_ID, coderXProvider } from './providers/coderx';
+import {
+    CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD,
+    CODERX_RELATIONSHIP_ACTOR_ID,
+    coderXProvider,
+} from './providers/coderx';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 import { flashApiProvider } from './providers/flashapi';
 import { rapidApiProvider } from './providers/rapidapi';
 import { selfHostedProvider } from './providers/selfhosted';
@@ -686,16 +691,22 @@ async function route<T>(
 function selectedProvider(
     capability: Capability,
     configured: ProviderName,
-    options?: ScrapeRequestOptions
+    options?: ScrapeRequestOptions,
+    relationshipLimit?: number
 ): ProviderName {
     // Durable run IDs in analysis_provider_runs are explicitly Apify-owned. A retry
     // must wait/read that Actor even if the original operation reached Apify only as
     // a fallback from the self-hosted provider.
     const resumeProvider = options?.providerRun?.logicalProvider;
     if (options?.providerRun?.requireVerifiedActorInput) {
-        if (capability !== 'following' || resumeProvider !== 'apify' || options.provider !== 'coderx'
-            || options.fallback !== false || options.providerRun.actorId !== CODERX_RELATIONSHIP_ACTOR_ID) {
-            throw new Error('SCRAPING_CONFIG_ERROR: CoderX paid following recovery identity does not match.');
+        const scopedFollowers = capability === 'followers' && relationshipLimit === 694
+            && options.expectedResultCount === 694 && options.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+            && options.providerRun.credentialSlot === 'secondary'
+            && options.providerRun.maxChargeUsd === CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD;
+        if ((!scopedFollowers && capability !== 'following') || resumeProvider !== 'apify'
+            || options.provider !== 'coderx' || options.fallback !== false
+            || options.providerRun.actorId !== CODERX_RELATIONSHIP_ACTOR_ID) {
+            throw new Error('SCRAPING_CONFIG_ERROR: CoderX paid relationship recovery identity does not match.');
         }
         return 'coderx';
     }
@@ -748,7 +759,7 @@ export async function getFollowers(
     const c = config();
     return route(
         'followers',
-        selectedProvider('followers', c.followers, options),
+        selectedProvider('followers', c.followers, options, limit),
         (p, context) => {
             const pending = p.getFollowers?.(username, providerLimit, context);
             return pending?.then((result) => {
