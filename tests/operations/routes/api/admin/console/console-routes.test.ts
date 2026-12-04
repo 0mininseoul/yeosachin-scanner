@@ -308,8 +308,8 @@ describe('operator console routes', () => {
         };
         const analyzerOverview = {
             ...overview,
-            daily: overview.daily.map(row => ({ ...row, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1, apifyConservativeCostUsd: 0.6, apifyKnownCostUsd: 0.4 })),
-            weekly: overview.weekly.map(row => ({ ...row, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2, apifyConservativeCostUsd: 0.7 })),
+            daily: overview.daily.map(row => ({ ...row, signups: 4, payers: 2, standardPayers: 2, standardOnlyPayers: 1, plusPayers: 1, apifyConservativeCostUsd: 0.6, apifyKnownCostUsd: 0.4 })),
+            weekly: overview.weekly.map(row => ({ ...row, signups: 21, payers: 3, standardPayers: 3, standardOnlyPayers: 1, plusPayers: 2, apifyConservativeCostUsd: 0.7 })),
         };
         Object.entries({
             VERCEL_ENV: 'production',
@@ -342,7 +342,7 @@ describe('operator console routes', () => {
         expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
         expect(body.analysisWait).toEqual({ orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 });
         expect(body.customerQueue).toEqual({ waiting: true, queuePosition: 2, peopleAhead: 4 });
-        expect(body.today).toMatchObject({ start: '2026-11-19', preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
+        expect(body.today).toMatchObject({ start: '2026-11-19', signups: 4, preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });
         expect(body.daily[0]?.preflightRequests).toBe(0);
         expect(body.revenue).toEqual({ since: '2026-11-19', totalKrw: 14900 });
         expect(body.today.revenueKrw).toBe(14900);
@@ -351,7 +351,7 @@ describe('operator console routes', () => {
         expect(body.today.apifyConservativeCostUsd).toBe(0.6);
         expect(body.today.apifyKnownCostUsd).toBe(0.4);
         expect(body.weekly.at(-1)?.apifyConservativeCostUsd).toBe(0.7);
-        expect(body.weekly.at(-1)).toMatchObject({ preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
+        expect(body.weekly.at(-1)).toMatchObject({ signups: 21, preflightRequests: 24, plusPayers: 2, standardOnlyPayers: 1, standardPayers: 3 });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_trend', { p_now: body.generatedAt });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analysis_wait', { p_now: body.generatedAt });
         expect(mocks.rpc).toHaveBeenCalledWith('load_admin_analyzer_revenue_trend', { p_now: body.generatedAt });

@@ -69,6 +69,8 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const span = period === 'daily' ? '최근 14일' : '최근 8주';
     const visitors = buckets.map(bucket => bucket.visitors);
     const visitorTotal = sum(visitors);
+    const signups = buckets.map(bucket => bucket.signups ?? null);
+    const signupTotal = sum(signups);
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
     const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
@@ -79,6 +81,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     });
     return <Card
         title="추이"
+        className={cherry ? undefined : 'ac-overview-trends'}
         description={`${span} · ${period === 'daily' ? '일간' : '주간 (월요일 시작)'} · KST · 마지막 지점은 진행 중인 기간`}
         actions={<Segmented label="차트 기간 단위" value={period} onChange={setPeriod} options={[{ value: 'daily', label: '일간' }, { value: 'weekly', label: '주간' }]} />}
     >
@@ -94,14 +97,14 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 note={overview.visitorSource === 'unavailable' ? '방문 데이터를 조회할 수 없어 미상으로 표시합니다.' : `${cherry ? '체리' : '판독기'} 페이지 방문·활동 기준 · ${period === 'daily' ? '일' : '주'} 안에서 중복 제거`}
             />
             {!cherry && <TrendChart
-                title="사전 분석 요청 건수"
-                total={preflightTotal === null ? '미상' : `${formatCount(preflightTotal)}건`}
+                title="가입자"
+                total={signupTotal === null ? '미상' : `${formatCount(signupTotal)}명`}
                 totalNote={`${span} 합계`}
                 labels={labels.axis}
                 tooltipLabels={labels.tooltip}
-                series={[{ name: '사전 분석 요청', color: '#7c4dcc', fill: 'rgba(124,77,204,0.2)', values: preflightRequests }]}
-                format={value => `${formatCount(value)}건`}
-                note={preflightTotal === null ? '사전 분석 요청 건수를 불러오지 못했습니다.' : '사전 분석 기록이 확인되는 대상 입력 · 입력일 기준'}
+                series={[{ name: '가입자', color: '#a43a78', fill: 'rgba(164,58,120,0.18)', values: signups }]}
+                format={value => `${formatCount(value)}명`}
+                note={signupTotal === null ? '가입자 데이터를 불러오지 못했습니다.' : '가입일 기준 · 탈퇴 계정 포함'}
             />}
             <TrendChart
                 title="결제자"
@@ -124,6 +127,16 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
                 pointTotal={cherry ? undefined : { label: '전체 결제자', values: buckets.map(b => b.payers) }}
                 note={cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거' : '실결제일 기준 · 결제 후 환불·취소 포함 · 전체 결제자는 일·주 안에서 중복 제거'}
             />
+            {!cherry && <TrendChart
+                title="사전 분석 요청 건수"
+                total={preflightTotal === null ? '미상' : `${formatCount(preflightTotal)}건`}
+                totalNote={`${span} 합계`}
+                labels={labels.axis}
+                tooltipLabels={labels.tooltip}
+                series={[{ name: '사전 분석 요청', color: '#7c4dcc', fill: 'rgba(124,77,204,0.2)', values: preflightRequests }]}
+                format={value => `${formatCount(value)}건`}
+                note={preflightTotal === null ? '사전 분석 요청 건수를 불러오지 못했습니다.' : '사전 분석 기록이 확인되는 대상 입력 · 입력일 기준'}
+            />}
             {!cherry && <TrendChart
                 title="매출"
                 total={formatKrw(overview.revenue?.totalKrw)}

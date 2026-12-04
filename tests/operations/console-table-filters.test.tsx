@@ -3,7 +3,8 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
-import type { AdminOrderRow } from '@/app/admin/console/console-data';
+import { overviewSchema, type AdminOrderRow } from '@/app/admin/console/console-data';
+import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 import { UsersView } from '@/app/admin/console/users-view';
@@ -116,6 +117,38 @@ it('applies the withdrawn-account filter to pages and ID search and clears it fr
         expect(fetch).toHaveBeenLastCalledWith('/api/admin/users', expect.objectContaining({
             method: 'POST', body: JSON.stringify({ userId: activeId }),
         }));
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('places signups between visitors and payers and uses the chosen trend interval', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const day = {
+        start: '2026-12-04', signups: 17, visitors: 20, payers: 5, basicPayers: 2, standardPayers: 3,
+        knownCostUsd: 1, conservativeCostUsd: 2, preflightCostUsd: 0.5, analysisCostUsd: 0.3, aiCostUsd: 0.2,
+        unsettledCalls: 0, preflightRequests: 10, revenueKrw: 12000,
+    };
+    const overview = overviewSchema.parse({
+        generatedAt: '2026-12-04T01:00:00Z', conversionSince: '2026-11-19T00:00:00+09:00',
+        activeUsersNow: null, signups: { total: 81, today: 17, last7Days: 57 },
+        conversion: { payers: 5, visitors: 20, ratePercent: 25 },
+        today: day, daily: [day], weekly: [{ ...day, start: '2026-11-30', signups: 57 }],
+        visitorSource: 'amplitude',
+    });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<OverviewTrends overview={overview} overviewError={null} />));
+        expect([...container.querySelectorAll('.ac-chart-t')].map(title => title.textContent)).toEqual([
+            '순방문자', '가입자', '결제자', '사전 분석 요청 건수', '매출', '지출된 원가',
+        ]);
+        const signupCard = () => container.querySelectorAll('figure.ac-chart')[1];
+        expect(signupCard().textContent).toContain('17명');
+        expect(signupCard().textContent).toContain('탈퇴 계정 포함');
+        const weekly = [...container.querySelectorAll('button')].find(button => button.textContent === '주간')!;
+        await act(async () => weekly.click());
+        expect(signupCard().textContent).toContain('57명');
     } finally {
         await act(async () => root.unmount());
     }

@@ -11,6 +11,11 @@ const refundMigration = readFileSync(new URL(
     import.meta.url,
 ), 'utf8');
 
+const overviewSignupMigration = readFileSync(new URL(
+    '../../supabase/migrations/20261204172800_add_admin_overview_signup_trend.sql',
+    import.meta.url,
+), 'utf8');
+
 it('counts confirmed payments after refund or cancellation once per user', async () => {
     const db = new PGlite();
     try {
@@ -87,6 +92,66 @@ it('counts confirmed payments after refund or cancellation once per user', async
             "SELECT public.load_admin_user_stats('2026-12-03 12:00+09', 30) AS stats",
         );
         expect(after[0]?.stats).toEqual({ ...rows[0]?.stats, refundedOrCancelledUsers: 5 });
+    } finally {
+        await db.close();
+    }
+});
+
+it('buckets analyzer signups including withdrawals by KST day and Monday-start week', async () => {
+    const db = new PGlite();
+    try {
+        await db.exec(`
+            CREATE TABLE users (id INT PRIMARY KEY, lifecycle TEXT, created_at TIMESTAMPTZ);
+            CREATE TABLE cherry_members (user_id INT, signed_up_via_cherry BOOLEAN);
+            CREATE TABLE analysis_preflights (user_id INT);
+            CREATE TABLE analysis_requests (user_id INT);
+            CREATE TABLE earlybird_orders (
+                user_id INT, plan_id TEXT, paid_at TIMESTAMPTZ, payment_id TEXT, status TEXT,
+                actual_amount_krw INT, expected_amount_krw INT, preflight_id INT
+            );
+            CREATE FUNCTION admin_console_is_real_order(INT, INT, INT) RETURNS BOOLEAN LANGUAGE sql AS 'SELECT TRUE';
+            CREATE TABLE analysis_preflight_provider_runs (
+                reserved_at TIMESTAMPTZ, status TEXT, usage_reconciled_at TIMESTAMPTZ,
+                actual_usage_usd NUMERIC, max_charge_usd NUMERIC
+            );
+            CREATE TABLE analysis_v2_provider_runs (
+                reserved_at TIMESTAMPTZ, manual_resolution_kind TEXT, usage_reconciled_at TIMESTAMPTZ,
+                actual_usage_usd NUMERIC, max_charge_usd NUMERIC
+            );
+            CREATE TABLE analysis_v2_ai_attempts (
+                created_at TIMESTAMPTZ, status TEXT, metered_estimated_cost_usd NUMERIC, estimated_cost_usd NUMERIC
+            );
+            INSERT INTO users VALUES
+                (1, 'retired', '2026-12-03 14:59Z'),
+                (2, 'active', '2026-12-03 15:00Z'),
+                (3, 'retired', '2026-12-04 01:00+09'),
+                (4, 'active', '2026-12-04 01:00+09'),
+                (5, 'active', '2026-12-04 18:00+09'),
+                (6, 'active', '2026-11-29 23:59+09'),
+                (7, 'active', '2026-11-30 00:00+09');
+            INSERT INTO cherry_members VALUES (3, TRUE), (4, TRUE);
+            INSERT INTO analysis_preflights VALUES (3);
+            INSERT INTO earlybird_orders VALUES (1,'basic','2026-12-03 23:59+09','known-payment','refunded',3900,3900,NULL);
+            INSERT INTO analysis_v2_provider_runs VALUES ('2026-12-04 10:00+09','manual','2026-12-04 10:10+09',0.1,0.2);
+        `);
+        await db.exec(overviewSignupMigration);
+        type Bucket = { start: string; signups: number; payers: number; analysisCostUsd: number; apifyKnownCostUsd: number };
+        const { rows } = await db.query<{ overview: { signups: { today: number; last7Days: number }; daily: Bucket[]; weekly: Bucket[] } }>(
+            "SELECT public.load_admin_console_overview('2026-12-04 12:00+09', '2026-11-19 00:00+09') AS overview",
+        );
+        const { daily, weekly, signups } = rows[0].overview;
+        expect(signups).toMatchObject({ today: 2, last7Days: 5 });
+        expect(daily).toHaveLength(14);
+        expect(weekly).toHaveLength(8);
+        expect(daily.slice(-3)).toMatchObject([
+            { start: '2026-12-02', signups: 0 },
+            { start: '2026-12-03', signups: 1, payers: 1 },
+            { start: '2026-12-04', signups: 2, analysisCostUsd: 0.1, apifyKnownCostUsd: 0 },
+        ]);
+        expect(weekly.slice(-2)).toMatchObject([
+            { start: '2026-11-23', signups: 1 },
+            { start: '2026-11-30', signups: 4 },
+        ]);
     } finally {
         await db.close();
     }
