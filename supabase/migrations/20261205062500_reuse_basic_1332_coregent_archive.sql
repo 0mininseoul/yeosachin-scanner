@@ -181,8 +181,8 @@ BEGIN
                ) key$new$),
         (checkpoint_call,
          $old$p_provider_run_id IS DISTINCT FROM 'd1a946bd756bd4b4fc7dc1fc890159d2a564d701795ca8a5cbced4aa8f986d6e'$old$,
-         $new$p_provider_run_id IS DISTINCT FROM CASE WHEN public.earlybird_basic_1332_coregent_archive_required(p_request_id)
-                    THEN '14963381d7e69929dbc3524ec6a94c769caea2d75b7d6b5b9ebdafa63fd7b38a' ELSE 'd1a946bd756bd4b4fc7dc1fc890159d2a564d701795ca8a5cbced4aa8f986d6e' END$new$),
+         $new$p_provider_run_id IS DISTINCT FROM (CASE WHEN public.earlybird_basic_1332_coregent_archive_required(p_request_id)
+                    THEN '14963381d7e69929dbc3524ec6a94c769caea2d75b7d6b5b9ebdafa63fd7b38a' ELSE 'd1a946bd756bd4b4fc7dc1fc890159d2a564d701795ca8a5cbced4aa8f986d6e' END)$new$),
         (freeze_call,
          $old$'d1a946bd756bd4b4fc7dc1fc890159d2a564d701795ca8a5cbced4aa8f986d6e','allow_missing_10_v1')$old$,
          $new$CASE WHEN public.earlybird_basic_1332_coregent_archive_required(p_request_id)
