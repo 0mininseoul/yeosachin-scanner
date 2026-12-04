@@ -632,7 +632,7 @@ export function createAnalysisV2RelationshipsExecutor(
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
-            && (request.paidBasic0251CoregentFollowers
+            && (request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
         if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target') {
@@ -1185,7 +1185,8 @@ export function createAnalysisV2RelationshipsExecutor(
                 completed = { ...saved, rows };
             } else if (coregentDual) {
                 const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
-                    && (request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
+                    && (request.paidBasic1746OfficialFollowers
+                        || request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
                         || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357)
                     && side === 'followers' && !request.paidBasic0251CoregentFollowers;
                 const chargeCap = officialFollowersFirst
@@ -1193,14 +1194,16 @@ export function createAnalysisV2RelationshipsExecutor(
                     : Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
                 const independentInput = canonicalProviderInput([officialFollowersFirst
                     ? 'relationship-official-followers-recovery-v1' : `relationship-coregent-${side}-v1`, apifyCanonicalInput]);
-                if (request.paidBasic0251CoregentFollowers && side === 'following' && !retainedBasic0251Pair) {
+                if (side === 'following' && (request.paidBasic1746OfficialFollowers
+                    || request.paidBasic0251CoregentFollowers && !retainedBasic0251Pair)) {
                     const expected = await dependencies.providerRunStore.load({
                         requestId: claim.requestId,
                         jobKey: claim.jobKey,
                         operationKey: createAnalysisV2ProviderOperationKey(operation, independentInput),
                     });
                     if (!isReconciledSucceededRun(expected) || expected.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
-                        || expected.credentialSlot !== 'secondary' || expected.actualUsageUsd !== 0.356) {
+                        || expected.credentialSlot !== 'secondary'
+                        || expected.actualUsageUsd !== (request.paidBasic1746OfficialFollowers ? 0.293 : 0.356)) {
                         throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                     }
                 }
@@ -1223,6 +1226,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 if (request.paidBasic0251CoregentFollowers && side === 'following' && rows.length !== 356) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                if (request.paidBasic1746OfficialFollowers && side === 'following' && rows.length !== 293) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 completed = { ...independent, rows };
