@@ -109,7 +109,14 @@ const incidentMedia = z.object({
         operationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/),
         artifactKeys: z.array(digest).min(1).max(11),
     }).strict()).max(120),
+    profileResolverKeys: z.array(z.object({
+        candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
+        operationKey: z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
+        hasResult: z.boolean(),
+    }).strict()).max(30).optional(),
 }).strict();
+
+export type RetainedProfileResolverKey = NonNullable<z.infer<typeof incidentMedia>['profileResolverKeys']>[number];
 
 function retainedTriageMappings(
     revisions: z.infer<typeof manifest>, triage: z.infer<typeof incidentMedia>['triage'],
@@ -191,6 +198,7 @@ export interface PaidVertexIncidentProfileMediaRecovery {
         reader: RecoveryMediaReader;
         acceptedOperations: ReadonlyMap<string, string>;
         acceptedAccountsByCandidate: ReadonlyMap<string, string>;
+        profileResolverKeys?: ReadonlyMap<string, RetainedProfileResolverKey>;
     }>;
 }
 
@@ -204,12 +212,17 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 { p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken },
             ));
             if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
-            const { sourceRequestId, revisions, triage } = incidentMedia.parse(data);
+            const { sourceRequestId, revisions, triage, profileResolverKeys } = incidentMedia.parse(data);
             const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
+            const resolverKeys = profileResolverKeys && new Map(profileResolverKeys.map(entry => [entry.candidateId, entry]));
+            if (resolverKeys && resolverKeys.size !== profileResolverKeys!.length) {
+                throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
+            }
             return {
                 reader: createRecoveryReader(sourceArchive, sourceRequestId, revisions, true),
                 acceptedOperations,
                 acceptedAccountsByCandidate,
+                profileResolverKeys: resolverKeys,
             };
         },
     };

@@ -98,6 +98,7 @@ export interface AnalysisV2AiJobFence {
     followupOutputHeadroom?: boolean;
     incidentTriageOperations?: ReadonlyMap<string, string>;
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
+    retainedProfileResolver?: { operationKey: string; hasResult: boolean };
     paidVertexIncidentRecovery?: true;
     narrativeMaxOutputTokens?: number;
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
@@ -773,8 +774,12 @@ export function createDurableAnalysisV2AiStageRuntime(
             assertGenderResolutionPolicyVersion(fence);
             const policyVersion = assertAiStagePolicyVersion(fence);
             const identity = createGenderResolutionResultIdentity(input, policyVersion, fence.followupOutputHeadroom);
-            if (fence.retainedBasicProfileHistory
-                && !fence.retainedBasicProfileHistory.resolverOperations.has(identity.operationKey)) {
+            const retainedResolver = fence.retainedProfileResolver;
+            if (retainedResolver && retainedResolver.operationKey !== identity.operationKey) {
+                throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
+            }
+            if (retainedResolver?.hasResult === false || (fence.retainedBasicProfileHistory
+                && !fence.retainedBasicProfileHistory.resolverOperations.has(identity.operationKey))) {
                 return {
                     operationKey: identity.operationKey,
                     completion: Promise.resolve(),
@@ -806,6 +811,11 @@ export function createDurableAnalysisV2AiStageRuntime(
                         }
                     }
                     auditStarted = true;
+                    if (retainedResolver) {
+                        const saved = await audit.prepare();
+                        if (!saved.result) throw new Error('PAID_STANDARD_0109_RESOLVER_RESULT_UNAVAILABLE');
+                        if (state.status !== 'pending') return;
+                    }
                     const run = () => runGenderResolution(input, audit, {
                         abortSignal: controller.signal,
                         aiStagePolicyVersion: policyVersion,
@@ -826,7 +836,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                         ? { requestId: fence.requestId, jobKey: fence.jobKey, claimToken: fence.claimToken,
                             aiStagePolicyVersion: policyVersion, operationKey: identity.operationKey, handlerDeadlineAtMs: fence.handlerDeadlineAtMs }
                         : undefined;
-                    const result = fence.admittedStandardResolver
+                    const result = fence.admittedStandardResolver && !retainedResolver
                         ? await withStandardResolverAdmission(controller.signal, run, cached) : await run();
                     if (state.status !== 'pending') return;
                     state = {
@@ -845,6 +855,11 @@ export function createDurableAnalysisV2AiStageRuntime(
                     };
                 } catch (error) {
                     if (state.status !== 'pending') return;
+                    if (retainedResolver) {
+                        state = { status: 'blocking_error', error: error instanceof Error ? error
+                            : new Error('PAID_STANDARD_0109_RESOLVER_RESULT_UNAVAILABLE') };
+                        return;
+                    }
                     if (fence.admittedStandardResolver && (
                         error instanceof AnalysisV2AiCapacityPendingError
                         || (error instanceof VertexDispatchAuthorizationError && error.reason === 'db_contention')
