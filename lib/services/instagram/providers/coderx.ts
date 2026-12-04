@@ -18,6 +18,7 @@ export const CODERX_RELATIONSHIP_ACTOR_ID =
 export const CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD = 0.4674;
 export const CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD = 0.3491;
 export const CODERX_PAID_STANDARD_0416_FOLLOWING_MAX_CHARGE_USD = 0.4661;
+export const CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD = 0.9042;
 const CODERX_PAID_FOLLOWING_RECOVERY_BUILD = '0.0.64';
 
 const relationshipInput = z.object({
@@ -198,10 +199,12 @@ export function makeCoderXProvider(deps: CoderXProviderDeps = {}): ScraperProvid
         context?: ProviderCallContext
     ) {
         const verifyInput = context?.requireVerifiedActorInput === true;
-        const verifiedCharge = limit === 358 ? CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD
+        const verifiedCharge = kind === 'followers'
+            ? limit === 694 ? CODERX_PAID_STANDARD_1053_FOLLOWERS_MAX_CHARGE_USD : null
+            : limit === 358 ? CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD
             : limit === 267 ? CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD
             : limit === 357 ? CODERX_PAID_STANDARD_0416_FOLLOWING_MAX_CHARGE_USD : null;
-        if (verifyInput && (kind !== 'following' || verifiedCharge === null || context?.maxChargeUsd !== verifiedCharge
+        if (verifyInput && (verifiedCharge === null || context?.maxChargeUsd !== verifiedCharge
             || context.credentialSlot !== 'secondary'
             || context.logicalProvider !== 'apify'
             || !(context.resumeRunId || context.onBeforeRunStart && context.onRunStarted))) {

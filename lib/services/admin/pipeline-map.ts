@@ -218,6 +218,8 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '별도 지정된 Basic 복구 한 건은 기존 팔로잉과 대상 자료를 먼저 복원하고, 기존 팔로워 목록 두 개가 기준에 못 미치면 Coregent를 한 번 실행합니다.',
             '양쪽 목록이 부족했던 지정 Basic·Standard 복구는 저장된 대상 자료를 활용합니다. 방향별로 기존에 시도하지 않은 공식 Apify 또는 Coregent를 한 번 실행합니다. 지정 Basic 복구는 팔로잉의 99% 충족과 비용 정산을 저장한 뒤 팔로워 수집을 시작합니다. 전체 관계를 확정하려면 양쪽 모두 99%를 충족하고 비용이 정산되어야 합니다.',
             '별도 지정된 Standard 복구는 정산된 Coregent 팔로워를 먼저 검증해 저장하고, 팔로잉에 CoderX를 한 번 실행합니다. 새 팔로잉 목록만으로 99%를 확인합니다.',
+            '공식 Apify 저장본을 채택하는 지정 Standard 복구는 정산된 Coregent 팔로워와 공식 Apify 팔로잉을 신규 누락 기준으로 확인합니다. 새 수집은 실행하지 않습니다.',
+            '별도 지정된 Standard 복구 한 건은 팔로잉 315명을 재사용합니다. CoderX 팔로워 수집을 한 번 실행하고 해당 목록에 신규 누락 허용 기준을 적용합니다.',
             '공식 Apify를 아직 시도하지 않은 지정 Basic 복구는 해당 팔로워 수집을 먼저 한 번 사용하고, 기존 두 업체가 모두 부족했던 팔로잉에는 Coregent를 한 번 사용합니다.',
             '두 지정 Basic 주문은 기존 대상 자료를 사용합니다. NoLogin이 빈 결과로 종료된 검증 회차에서는 Public Signal Labs 팔로잉과 미시도 공식 Apify 또는 Coregent 팔로워 수집을 각각 한 번 병렬로 실행합니다. 기준을 충족하고 정산한 방향은 저장하고, 양쪽이 99%를 충족했을 때 관계를 확정합니다.',
             '지정 Basic 복구는 정산이 끝난 Coregent 팔로잉을 먼저 검증해 저장합니다. 앞선 팔로워 자료 두 곳이 기준에 못 미쳤으면 Coregent 팔로워를 한 번 실행하고 99% 기준을 확인합니다.',
@@ -232,7 +234,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '표시 이름의 제어문자는 저장 전에 공백으로 바꿉니다. 수집이 불완전하면 첫 실행의 정산을 확인합니다. 일반 운영의 팔로워 보완이 켜진 경우, NoLogin 수집을 한 번 추가해 시작 시점이 가까운 두 목록을 계정 ID로 대조하고 주문에 저장된 수집 기준을 적용합니다. 팔로잉은 기존 수집기와 공식 Apify가 모두 수집 기준 미달이고 두 실행의 정산이 확인되면, 설정에 따라 Coregent를 한 번 시도합니다. 신규 기준을 적용한 유료 주문은 방향별 기준 인원의 10%를 내림한 인원과 10명 중 작은 수까지 누락을 허용합니다. 이전 주문은 저장된 수집 기준을 사용합니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
+        failure: '표시 이름의 제어문자는 저장 전에 공백으로 바꿉니다. 수집이 불완전하면 첫 실행의 정산을 확인합니다. 일반 운영의 팔로워 보완이 켜진 경우, NoLogin 수집을 한 번 추가해 시작 시점이 가까운 두 목록을 계정 ID로 대조하고 주문에 저장된 수집 기준을 적용합니다. 팔로잉은 기존 수집기와 공식 Apify가 모두 수집 기준 미달이고 두 실행의 정산이 확인되면, 설정에 따라 Coregent를 한 번 시도합니다. 신규 기준을 적용한 유료 주문은 방향별 기준 인원의 10%를 내림한 인원과 10명 중 작은 수까지 누락을 허용합니다. 아직 결과가 공개되지 않은 유료 주문의 복구에도 같은 기준을 적용합니다. 결과가 공개된 주문은 공개 시의 기준을 사용합니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-evidence-store.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {
