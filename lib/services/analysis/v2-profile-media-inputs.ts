@@ -15,7 +15,7 @@ const failureSchema = z.object({
     reason: z.enum(ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS),
     disposition: z.enum(['transient', 'permanent']),
 }).strict();
-const mediaInputSchema = z.object({
+export const profileMediaInputSchema = z.object({
     ordinal: z.number().int().min(0).max(ANALYSIS_V2_PROFILE_BATCH_LIMIT - 1),
     stage: z.enum(['triage', 'feature_remainder']),
     selectedCount: z.number().int().min(0).max(MAX_FEATURE_MEDIA),
@@ -29,7 +29,7 @@ const mediaInputSchema = z.object({
         && (row.stage !== 'triage' || (row.operationKey === null && row.selectedCount <= MAX_TRIAGE_MEDIA));
 });
 const loadedSchema = z.object({
-    inputs: z.array(mediaInputSchema).max(2 * ANALYSIS_V2_PROFILE_BATCH_LIMIT),
+    inputs: z.array(profileMediaInputSchema).max(2 * ANALYSIS_V2_PROFILE_BATCH_LIMIT),
     hasGenderHistory: z.boolean(),
     hasUnownedFeatureHistory: z.boolean(),
 }).strict();
@@ -53,7 +53,7 @@ export interface ProfileReadySnapshot {
     readonly fence: Readonly<ProfileGenderPlanFence>;
     readonly byKey: ReadonlyMap<string, ReadyOperation>;
 }
-export type ProfileMediaInput = z.infer<typeof mediaInputSchema>;
+export type ProfileMediaInput = z.infer<typeof profileMediaInputSchema>;
 export interface ProfileMediaInputStore {
     load(fence: ProfileGenderPlanFence, includeReady?: boolean): Promise<z.infer<typeof loadedSchema> & {
         readySnapshot?: ProfileReadySnapshot;
@@ -124,7 +124,7 @@ export function profileMediaReceipt(
     const failures = normalized.coverage.failures.map(({ selectionId, reason, disposition }) => ({
         index: selected.findIndex(item => item.selectionId === selectionId), reason, disposition,
     }));
-    const parsed = mediaInputSchema.safeParse({
+    const parsed = profileMediaInputSchema.safeParse({
         ordinal, stage, selectedCount: selected.length, failures, archiveSha256, operationKey,
     });
     if (!parsed.success) drift();

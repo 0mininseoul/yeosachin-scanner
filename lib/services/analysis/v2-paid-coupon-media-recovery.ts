@@ -12,11 +12,15 @@ import {
     analysisV2SourceMediaArchiveObjectName,
     type AnalysisV2SourceMediaArchiveStore,
 } from './v2-source-media-archive';
+import { profileMediaInputSchema, restoreProfileMedia } from './v2-profile-media-inputs';
 
 type RecoveryMediaStage = 'triage' | 'feature_remainder';
 type RecoveryMediaReader = (
     candidateId: string, stage: RecoveryMediaStage, selected: readonly SelectedAnalysisMedia[],
 ) => Promise<ReadonlyMap<string, Buffer>>;
+type OriginalProfileMediaReader = (
+    candidateId: string, stage: RecoveryMediaStage, selected: readonly SelectedAnalysisMedia[],
+) => Promise<Awaited<ReturnType<typeof restoreProfileMedia>> | null>;
 
 export interface PaidCouponProfileMediaRecovery {
     load(input: { requestId: string; jobKey: string; claimToken: string }): Promise<RecoveryMediaReader | null>;
@@ -114,6 +118,10 @@ const incidentMedia = z.object({
         operationKey: z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
         hasResult: z.boolean(),
     }).strict()).max(30).optional(),
+    originalMediaInputs: z.array(z.object({
+        candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
+        input: profileMediaInputSchema,
+    }).strict()).max(60).optional(),
 }).strict();
 
 export type RetainedProfileResolverKey = NonNullable<z.infer<typeof incidentMedia>['profileResolverKeys']>[number];
@@ -199,7 +207,39 @@ export interface PaidVertexIncidentProfileMediaRecovery {
         acceptedOperations: ReadonlyMap<string, string>;
         acceptedAccountsByCandidate: ReadonlyMap<string, string>;
         profileResolverKeys?: ReadonlyMap<string, RetainedProfileResolverKey>;
+        restoreOriginalInput?: OriginalProfileMediaReader;
     }>;
+}
+
+function originalProfileMediaReader(
+    sourceArchive: AnalysisV2SourceMediaArchiveStore, sourceRequestId: string,
+    inputs: NonNullable<z.infer<typeof incidentMedia>['originalMediaInputs']>,
+    revisions: z.infer<typeof manifest>, acceptedAccounts: ReadonlyMap<string, string>,
+): OriginalProfileMediaReader {
+    const bySlot = new Map(inputs.map(row => [`${row.candidateId}:${row.input.stage}`, row.input]));
+    if (bySlot.size !== inputs.length || [...acceptedAccounts.keys()].some(candidateId => !bySlot.has(`${candidateId}:triage`))) {
+        throw new Error('PAID_STANDARD_0109_MEDIA_INPUT_PROOF_UNAVAILABLE');
+    }
+    return async (candidateId, stage, selected) => {
+        const saved = bySlot.get(`${candidateId}:${stage}`);
+        if (!saved) {
+            if (revisions.some(revision => revision.candidateId === candidateId && revision.stage === stage)) {
+                throw new Error('PAID_STANDARD_0109_MEDIA_INPUT_PROOF_UNAVAILABLE');
+            }
+            return null;
+        }
+        if (saved.archiveSha256 !== null) {
+            const failed = new Set(saved.failures.map(slot => slot.index));
+            const keys = selected.filter((_, index) => !failed.has(index))
+                .map(image => analysisV2MediaArtifactKey(image.selectionId));
+            if (!revisions.some(revision => revision.candidateId === candidateId && revision.stage === stage
+                && revision.contentSha256 === saved.archiveSha256 && revision.artifactKeys.length === keys.length
+                && revision.artifactKeys.every((key, index) => key === keys[index]))) {
+                throw new Error('PAID_STANDARD_0109_MEDIA_INPUT_SELECTION_DRIFT');
+            }
+        }
+        return restoreProfileMedia(saved, selected, candidateId, sourceRequestId, sourceArchive);
+    };
 }
 
 export function createPaidVertexIncidentProfileMediaRecovery(
@@ -212,7 +252,7 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 { p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken },
             ));
             if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
-            const { sourceRequestId, revisions, triage, profileResolverKeys } = incidentMedia.parse(data);
+            const { sourceRequestId, revisions, triage, profileResolverKeys, originalMediaInputs } = incidentMedia.parse(data);
             const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
             const resolverKeys = profileResolverKeys && new Map(profileResolverKeys.map(entry => [entry.candidateId, entry]));
             if (resolverKeys && resolverKeys.size !== profileResolverKeys!.length) {
@@ -223,6 +263,9 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 acceptedOperations,
                 acceptedAccountsByCandidate,
                 profileResolverKeys: resolverKeys,
+                restoreOriginalInput: originalMediaInputs && originalProfileMediaReader(
+                    sourceArchive, sourceRequestId, originalMediaInputs, revisions, acceptedAccountsByCandidate,
+                ),
             };
         },
     };

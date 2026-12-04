@@ -2454,6 +2454,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 candidateOrdinal: number,
                 stage: 'triage' | 'feature_remainder',
             ) {
+                const original = await incidentRecovery?.restoreOriginalInput?.(candidateId, stage, selected);
+                if (original) return original;
                 const archivedMedia = retainedBasic?.acceptedAccountsByCandidate.has(candidateId) ? retainedBasic.reader : null;
                 const savedBytes = archivedMedia
                     ? await archivedMedia(candidateId, stage, selected)
