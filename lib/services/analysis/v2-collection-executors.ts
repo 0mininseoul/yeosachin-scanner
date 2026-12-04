@@ -87,6 +87,7 @@ import {
     canonicalizeAnalysisV2TargetEvidenceRows,
     createAnalysisV2RelationshipNotApplicableInputHash,
     type AnalysisV2EvidenceStore,
+    type AnalysisV2RelationshipSideCheckpointInput,
     type AnalysisV2RelationshipRowInput,
     type AnalysisV2TargetEvidenceSourceInput,
     type AnalysisV2TargetEvidenceRowInput,
@@ -606,6 +607,13 @@ export function createAnalysisV2RelationshipsExecutor(
         assertFreshRevenueCollectionRuntime(request, dependencies);
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
+        if (request.paidBasicCoregentDual === 'waiting_target') {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        if (request.paidBasicCoregentDual === 'blocked') {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
 
         const collect = async (
             side: 'followers' | 'following',
@@ -1103,7 +1111,20 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (request.paidBasicCoderXFollowing) {
+            if (request.paidBasicCoregentDual) {
+                const chargeCap = Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
+                const independent = await executeApify(
+                    canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]),
+                    APIFY_COREGENT_FOLLOWING_ACTOR_ID, chargeCap, false, true,
+                );
+                if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                if ((independent.run.actualUsageUsd ?? Infinity) > chargeCap) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
+                }
+                completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
+            } else if (request.paidBasicCoderXFollowing) {
                 if (request.paidBasicCoderXFollowing !== 'ready' || side !== 'following') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
@@ -1125,7 +1146,7 @@ export function createAnalysisV2RelationshipsExecutor(
             } else {
                 completed = await executeApifyWithReplacement();
             }
-            return dependencies.evidenceStore.checkpointRelationshipSide({
+            const checkpoint: AnalysisV2RelationshipSideCheckpointInput = {
                 ...claim,
                 side,
                 declaredCount,
@@ -1140,7 +1161,12 @@ export function createAnalysisV2RelationshipsExecutor(
                         : {}),
                 },
                 rows: relationshipRows(completed.rows),
-            });
+            };
+            if (request.paidBasicCoregentDual) {
+                verifiedSides.push(checkpoint);
+                return;
+            }
+            return dependencies.evidenceStore.checkpointRelationshipSide(checkpoint);
         };
 
         // The database authorizes this only when the current request already holds
@@ -1158,6 +1184,11 @@ export function createAnalysisV2RelationshipsExecutor(
                     || request.paidPlusCoregentFollowers
                     ? Promise.resolve() : collect('following', signal),
             ] as const);
+        }
+        // The scoped replay must validate and reconcile both independent lists
+        // before committing either side. Ordinary orders still checkpoint each side immediately.
+        for (const side of verifiedSides) {
+            await dependencies.evidenceStore.checkpointRelationshipSide(side);
         }
         const manifest = await dependencies.evidenceStore.freezeRelationships({
             ...claim,

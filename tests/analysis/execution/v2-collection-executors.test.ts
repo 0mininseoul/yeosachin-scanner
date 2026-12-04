@@ -2219,6 +2219,65 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each(['covered', 'short_followers', 'short_following', 'waiting_target', 'blocked', 'unsettled', 'over_cap'] as const)(
+        'keeps both scoped Coregent sides uncommitted until their coverage and costs pass (%s)', async scenario => {
+            const providers = providerStore();
+            const load = providers.load.getMockImplementation()!;
+            providers.load.mockImplementation(async identity => {
+                const stored = await load(identity);
+                if (!stored || !identity.operationKey.startsWith('relationship-following:')) return stored;
+                if (scenario === 'unsettled') return { ...stored, actualUsageUsd: null, usageReconciledAt: null };
+                return scenario === 'over_cap' ? { ...stored, actualUsageUsd: 0.46876 } : stored;
+            });
+
+            const collect = (side: 'followers' | 'following', limit: number, cap: number, qualifying: number) => vi.fn(
+                async (_target: string, declared?: number, options?: ScrapeRequestOptions) => {
+                    expect(declared).toBe(limit);
+                    expect(options).toMatchObject({
+                        provider: 'apify', fallback: false, expectedResultCount: limit,
+                        providerRun: { actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, credentialSlot: 'secondary',
+                            logicalProvider: 'apify', maxChargeUsd: cap },
+                    });
+                    return Array.from({ length: qualifying - (scenario === `short_${side}` ? 1 : 0) },
+                        (_, index) => ({ username: `${side}_${index}`, providerUserId: String(index + 1),
+                            isPrivate: false, isVerified: false }));
+                },
+            );
+            const getFollowers = collect('followers', 113, 0.24125, 112);
+            const getFollowing = collect('following', 295, 0.46875, 293);
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after both checkpoints'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidVertexIncidentRecovery: true,
+                    paidBasicCoregentDual: scenario === 'blocked' || scenario === 'waiting_target' ? scenario : 'ready',
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 113, followingDeclaredCount: 295,
+                })),
+                providerRunStore: providers.value, getFollowers, getFollowing,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            const noProvider = scenario === 'blocked' || scenario === 'waiting_target';
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+                covered: 'stop after both checkpoints',
+                short_followers: '111 unique of 113',
+                short_following: '292 unique of 295',
+                blocked: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+                waiting_target: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
+                unsettled: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
+                over_cap: 'SCRAPING_BUDGET_ERROR',
+            }[scenario]);
+            expect(getFollowers).toHaveBeenCalledTimes(noProvider ? 0 : 1);
+            expect(getFollowing).toHaveBeenCalledTimes(noProvider ? 0 : 1);
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(noProvider ? 0 : 2);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'covered' ? 2 : 0);
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
+            if (scenario === 'covered') {
+                expect(checkpointRelationshipSide.mock.calls.map(([input]) => input.side).sort())
+                    .toEqual(['followers', 'following']);
+            }
+        }
+    );
+
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({
             username: `account_${index}`,
