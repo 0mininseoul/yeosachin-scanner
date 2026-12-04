@@ -125,6 +125,13 @@ it.each([
             await db.query('UPDATE public.earlybird_orders SET preflight_id=$1', [TOKEN]);
         }
         expect((await capture('d'.repeat(60))).rows).toEqual([{ disposition: 'duplicate_event' }]);
+        await db.exec(readFileSync(
+            'supabase/migrations/20261205002000_retain_unfulfilled_paid_result_email_recipients.sql', 'utf8',
+        ));
+        expect((await db.query('SELECT NOT isfinite(expires_at) AS retained FROM public.paid_result_email_recipients')).rows)
+            .toEqual([{ retained: true }]);
+        expect((await db.query('SELECT public.purge_paid_result_email_recipients_v1() AS removed')).rows)
+            .toEqual([{ removed: 0 }]);
         expect((await available(OWNER)).rows).toEqual([{ ok: true }]);
         expect((await available(TOKEN)).rows).toEqual([{ ok: false }]);
         await db.exec("UPDATE public.earlybird_orders SET status='completed'");
@@ -145,6 +152,21 @@ it.each([
         expect((await available(OWNER)).rows).toEqual([{ ok: false }]);
         expect((await db.query<{ count: number }>('SELECT count(*)::int AS count FROM public.paid_result_email_recipients')).rows)
             .toEqual([{ count: 0 }]);
+
+        // A new capture gets the same event-based lifetime. A send that needs
+        // review retains its address, while cancelling the order removes it.
+        await db.exec(`INSERT INTO public.paid_result_email_recipients(order_id,sealed_recipient)
+            VALUES ('${ORDER}','${firstSealed}'); UPDATE public.paid_result_email_outbox SET status='review',sent_at=NULL`);
+        expect((await db.query('SELECT NOT isfinite(expires_at) AS retained FROM public.paid_result_email_recipients')).rows)
+            .toEqual([{ retained: true }]);
+        expect((await db.query('SELECT public.purge_paid_result_email_recipients_v1() AS removed')).rows)
+            .toEqual([{ removed: 0 }]);
+        await db.exec("UPDATE public.paid_result_email_outbox SET status='ineligible'");
+        expect((await db.query('SELECT public.purge_paid_result_email_recipients_v1() AS removed')).rows)
+            .toEqual([{ removed: 0 }]);
+        await db.exec("UPDATE public.earlybird_orders SET status='cancelled'");
+        expect((await db.query('SELECT public.purge_paid_result_email_recipients_v1() AS removed')).rows)
+            .toEqual([{ removed: 1 }]);
     } finally {
         await db.close();
     }
