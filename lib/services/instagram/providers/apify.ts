@@ -1209,6 +1209,7 @@ function publicSignalFollowingDefinition(
         ...primary,
         actorId: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
         actorBuild: '0.2.14',
+        serverStartErrorsAreAmbiguous: true,
         minimumLimit: 1,
         timeoutSecs: 240,
         estimatedCostPerResultUsd: 0.0005,

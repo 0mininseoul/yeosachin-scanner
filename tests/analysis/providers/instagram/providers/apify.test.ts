@@ -233,6 +233,31 @@ it('starts the paid Public Signal following run with one bounded fresh list and 
     expect(listItems).toHaveBeenCalledOnce();
 });
 
+it('preserves a Public Signal start as uncertain when Apify returns a server error', async () => {
+    const { client, call, waitForFinish } = mockClient([]);
+    call.mockRejectedValueOnce(rejectedStartError(503, 'server-error'));
+    const provider = makeApifyProvider({ client, env: {} });
+    const onRunStartAmbiguous = vi.fn();
+    const onRunStartRejected = vi.fn();
+
+    await expect(provider.getFollowing!('target', 358, {
+        actorId: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
+        logicalProvider: 'apify',
+        credentialSlot: 'secondary',
+        maxChargeUsd: 0.185,
+        recordUsage: vi.fn(),
+        onBeforeRunStart: vi.fn(),
+        onRunStarted: vi.fn(),
+        onRunStartAmbiguous,
+        onRunStartRejected,
+    })).rejects.toThrow('SCRAPING_AMBIGUOUS_START_ERROR');
+
+    expect(call).toHaveBeenCalledOnce();
+    expect(onRunStartAmbiguous).toHaveBeenCalledOnce();
+    expect(onRunStartRejected).not.toHaveBeenCalled();
+    expect(waitForFinish).not.toHaveBeenCalled();
+});
+
 describe('Dev live Apify budget', () => {
     it('blocks a Standard Actor start before budget reservation without live collection configuration', async () => {
         vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
