@@ -1,3 +1,4 @@
+import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import { VertexAiBudgetCapacityPendingError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { paidStandardExpandedCapacityEnabled, type PaidStandardCapacityJob } from './paid-standard-capacity';
 import { devStandardExpandedCapacityEnabled } from '@/lib/services/ai/standard-resolver-admission';
@@ -2314,18 +2315,23 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     : []));
             }
             const jobFence = aiJobFence(context);
-            const retainedBasic = context.state.planId === 'basic' && context.job.batch === 0
-                && context.claim.generation >= 2 ? await dependencies.retainedBasicProfileRecovery?.load({
+            const retainedBasic = context.state.planId === 'basic'
+                && (context.job.batch === 0 || context.continuedBasicProfileRecovery) && context.claim.generation >= 2
+                ? await dependencies.retainedBasicProfileRecovery?.load({
                     ...jobFence, jobInputHash: context.claim.inputHash,
                 }) : null;
-            const incidentRecovery = context.paidVertexIncidentRecovery
+            const virginContinuations = retainedBasic?.virginCandidates;
+            if (Boolean(context.continuedBasicProfileRecovery) !== Boolean(virginContinuations)) {
+                throw new Error('PAID_BASIC_2047_PROFILE_HISTORY_DRIFT');
+            }
+            const incidentRecovery = context.paidVertexIncidentRecovery && !virginContinuations
                 ? await dependencies.paidVertexIncidentMediaRecovery?.load(jobFence) : null;
-            if (context.paidVertexIncidentRecovery && !incidentRecovery) {
+            if (context.paidVertexIncidentRecovery && !incidentRecovery && !virginContinuations) {
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
             const archivedAccounts = retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
             const retainedResolverKeys = incidentRecovery?.profileResolverKeys;
-            if (archivedAccounts?.size || retainedResolverKeys?.size) {
+            if (archivedAccounts?.size || retainedResolverKeys?.size || virginContinuations) {
                 const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile && !item.profile.isPrivate)
                     .map(item => analysisV2CandidateId(item.username)));
                 if (archivedAccounts && [...archivedAccounts.keys()].some(id => !candidateIds.has(id))) {
@@ -2333,6 +2339,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
                 if (retainedResolverKeys && [...retainedResolverKeys.keys()].some(id => !candidateIds.has(id))) {
                     throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
+                }
+                if (virginContinuations && (
+                    candidateIds.size !== virginContinuations.size + (archivedAccounts?.size ?? 0)
+                    || [...virginContinuations].some(id => !candidateIds.has(id))
+                )) {
+                    throw new Error('PAID_BASIC_2047_CANDIDATE_SCOPE_DRIFT');
                 }
             }
             function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
@@ -2462,6 +2474,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 const savedBytes = archivedMedia
                     ? await archivedMedia(candidateId, stage, selected)
                     : await recoveryMedia?.(candidateId, stage, selected);
+                if (archivedMedia && virginContinuations) {
+                    return normalizeAnalysisV2MediaSelections(
+                        selected, async item => {
+                            const bytes = savedBytes?.get(item.selectionId);
+                            if (!bytes) throw new AnalysisImagePreparationError('source_missing', 'permanent');
+                            return bytes;
+                        }, aiFence.aiStagePolicyVersion,
+                    );
+                }
                 if (archivedMedia && savedBytes?.size !== selected.length) {
                     throw new Error('PAID_BASIC_1145_PROFILE_MEDIA_SELECTION_DRIFT');
                 }
@@ -2649,9 +2670,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
                     const acceptedAccount = archivedAccounts?.get(candidateId);
-                    if (acceptedAccount
-                        && prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion).accountId !== acceptedAccount) {
-                        throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                    if (acceptedAccount || virginContinuations) {
+                        const accountId = prepareGenderTriagePlanAccount(input, inputQualityPolicyVersion).accountId;
+                        if (acceptedAccount ? accountId !== acceptedAccount
+                            : retainedBasic?.history.triageOperations.has(accountId)) {
+                            throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                        }
                     }
                     if (!plannedGender) {
                         return analyzePreparedProfile(evidence, triageNormalized, () => (

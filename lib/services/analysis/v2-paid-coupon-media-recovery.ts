@@ -156,10 +156,20 @@ const retainedBasicProfileMedia = z.object({
     resolverOperations: z.array(z.string().regex(/^gender-resolution:[a-f0-9]{64}$/)).length(2),
 }).strict();
 
+const continuedBasicProfileMedia = z.object({
+    continuation: z.literal(true),
+    revisions: manifest,
+    triage: incidentMedia.shape.triage,
+    featureOperations: z.array(z.string().regex(/^feature-analysis:[a-f0-9]{64}$/)).max(17),
+    resolverOperations: z.array(z.string().regex(/^gender-resolution:[a-f0-9]{64}$/)).max(3),
+    virginCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).min(1).max(28),
+}).strict();
+
 export interface RetainedBasicProfileHistory {
     triageOperations: ReadonlyMap<string, string>;
     featureOperations: ReadonlySet<string>;
     resolverOperations: ReadonlySet<string>;
+    retainedOnly?: true;
 }
 
 export interface RetainedBasicProfileRecovery {
@@ -167,6 +177,7 @@ export interface RetainedBasicProfileRecovery {
         reader: RecoveryMediaReader;
         history: RetainedBasicProfileHistory;
         acceptedAccountsByCandidate: ReadonlyMap<string, string>;
+        virginCandidates?: ReadonlySet<string>;
     } | null>;
 }
 
@@ -183,10 +194,14 @@ export function createRetainedBasicProfileRecovery(
             ));
             if (error) throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_UNAVAILABLE');
             if (data === null) return null;
-            const { revisions, triage, featureOperations, resolverOperations } = retainedBasicProfileMedia.parse(data);
+            const proof = z.union([continuedBasicProfileMedia, retainedBasicProfileMedia]).parse(data);
+            const { revisions, triage, featureOperations, resolverOperations } = proof;
+            const virgin = 'continuation' in proof ? new Set(proof.virginCandidates) : null;
             const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
             const candidateStages = new Set(revisions.map(row => `${row.candidateId}:${row.stage}`));
             if (candidateStages.size !== revisions.length
+                || ('continuation' in proof && (virgin?.size !== proof.virginCandidates.length
+                    || proof.virginCandidates.some(candidateId => acceptedAccountsByCandidate.has(candidateId))))
                 || revisions.some(row => !acceptedAccountsByCandidate.has(row.candidateId))
                 || new Set(featureOperations).size !== featureOperations.length
                 || new Set(resolverOperations).size !== resolverOperations.length) {
@@ -198,8 +213,10 @@ export function createRetainedBasicProfileRecovery(
                     triageOperations: acceptedOperations,
                     featureOperations: new Set(featureOperations),
                     resolverOperations: new Set(resolverOperations),
+                    ...(virgin ? { retainedOnly: true } : {}),
                 },
                 acceptedAccountsByCandidate,
+                ...(virgin ? { virginCandidates: virgin } : {}),
             };
         },
     };

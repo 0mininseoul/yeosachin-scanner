@@ -970,6 +970,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion);
             if (fence.retainedBasicProfileHistory
                 && !fence.retainedBasicProfileHistory.featureOperations.has(identity.operationKey)) {
+                if (fence.retainedBasicProfileHistory.retainedOnly) throw new AnalysisV2AiFeatureUnavailableError();
                 throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_DRIFT');
             }
             const execute = async (
