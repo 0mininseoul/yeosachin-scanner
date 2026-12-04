@@ -38,6 +38,7 @@ const contextSchema = z.object({
     paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
     paidBasicCoregentExhaustedFollowerPair: z.enum(['blocked', 'ready']).optional(),
     paidBasicCoregentDual: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
+    paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
     paidPlusCoregentFollowers: z.literal(true).optional(),
@@ -74,6 +75,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
     paidBasicCoregentExhaustedFollowerPair?: 'blocked' | 'ready';
     paidBasicCoregentDual?: 'blocked' | 'waiting_target' | 'ready';
+    paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidStandardCoregentFollowers?: true;
     paidPlusCoregentFollowers?: true;
@@ -204,6 +206,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 193 || parsed.data.followingDeclaredCount !== 343
                         || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasicRetainedRelationships
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'basic' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 380 || parsed.data.followingDeclaredCount !== 378
+                        || !['track:relationships:collect', 'track:target-evidence:collect'].includes(claim.jobKey)))
                 || (parsed.data.paidBasicCoregentDual
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'

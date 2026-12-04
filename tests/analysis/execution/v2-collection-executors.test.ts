@@ -2278,6 +2278,52 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each(['ready', 'blocked', 'waiting_target', 'missing_archive'] as const)(
+        'uses only verified stored relationship evidence on the scoped Basic recovery (%s)', async scenario => {
+            const providers = providerStore();
+            const getFollowers = vi.fn();
+            const getFollowing = vi.fn();
+            const loadPaidBasicRetainedRelationships = vi.fn(async () => {
+                if (scenario === 'missing_archive') throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                const makeRows = (count: number) => Array.from({ length: count }, (_, index) => ({
+                    username: `fixture_${index}`, isPrivate: false, isVerified: false,
+                }));
+                return { followers: makeRows(377), following: makeRows(375) };
+            });
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after both checkpoints'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidVertexIncidentRecovery: true,
+                    paidBasicRetainedRelationships: scenario === 'missing_archive' ? 'ready' : scenario,
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 380, followingDeclaredCount: 378,
+                })),
+                providerRunStore: providers.value, getFollowers, getFollowing, loadPaidBasicRetainedRelationships,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+                ready: 'stop after both checkpoints',
+                blocked: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+                waiting_target: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
+                missing_archive: 'ADOPTION_DATASET_UNAVAILABLE',
+            }[scenario]);
+            expect(getFollowers).not.toHaveBeenCalled();
+            expect(getFollowing).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+            expect(loadPaidBasicRetainedRelationships).toHaveBeenCalledTimes(
+                scenario === 'ready' || scenario === 'missing_archive' ? 1 : 0
+            );
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'ready' ? 2 : 0);
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'ready' ? 1 : 0);
+            if (scenario === 'ready') {
+                expect(checkpointRelationshipSide.mock.calls.map(([side]) => [
+                    side.side, side.declaredCount, side.rows.length, side.source.provider,
+                ])).toEqual([['followers', 380, 377, 'apify'], ['following', 378, 375, 'apify']]);
+            }
+        }
+    );
+
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({
             username: `account_${index}`,
