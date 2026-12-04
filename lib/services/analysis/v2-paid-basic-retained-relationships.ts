@@ -15,6 +15,10 @@ import { selectApifyApiToken } from '@/lib/services/instagram/providers/apify-re
 
 const TARGET_HASH = '17a9cca5511b0a1debff8cd004b9eb81807cb7fd0d02bb36bcef4059a6319c96';
 const PROVIDER_ID = /^[a-zA-Z0-9]{8,64}$/;
+const MEMBERSHIP = {
+    followers: '6f2ccb83ae24c4c5c738865a147257ad878715009cb0c6d89df0eea1c8e9f52f',
+    following: 'a4344555e82c3eb35d359afc1477f2bc980d0fa2ef4794d1cf0748d01c8258e4',
+} as const;
 const CORE = {
     actor: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     run: 'a1958724c74d19dc111a0434ac43210b835c9730b5331d7cf022997bdb016593',
@@ -160,7 +164,11 @@ export async function loadPaidBasicRetainedRelationships(
         const following = validateRelationshipCompleteness(
             parseApifyCoregentFollowingDataset(core, target, 'following', 378), 378
         );
-        if (followers.length !== 377 || following.length !== 375) return unavailable();
+        const membership = (rows: readonly InstagramFollower[]) =>
+            sha256(rows.map(row => row.username.toLowerCase()).sort().join('\n'));
+        if (followers.length !== 377 || following.length !== 375
+            || membership(followers) !== MEMBERSHIP.followers
+            || membership(following) !== MEMBERSHIP.following) return unavailable();
         return { followers, following };
     } catch {
         // Provider errors can contain signed URLs or personal data.

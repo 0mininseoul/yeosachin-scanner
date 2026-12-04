@@ -151,14 +151,16 @@ $$;
 -- Primary build 0.0.98 + NoLogin build 1.0.24 followers: 377/380, $0.2431 + $0.29595.
 -- The follower receipt is SHA-256 of the primary and NoLogin run digests joined by LF.
 CREATE FUNCTION public.earlybird_basic_retained_relationship_bindings(p_request uuid)
-RETURNS TABLE(side text,declared integer,collected integer,receipt text,operation_key text,input_hash text)
+RETURNS TABLE(side text,declared integer,collected integer,receipt text,membership text,operation_key text,input_hash text)
 LANGUAGE sql STABLE SET search_path='' AS $$
     SELECT source.*,binding.operation_key,binding.input_hash
     FROM public.earlybird_orders o
     CROSS JOIN (VALUES
-        ('followers',380,377,'953250770f29b909aecde8732fd64ff714e3a1e26f69a90e32ad62454714ce0f'),
-        ('following',378,375,'a1958724c74d19dc111a0434ac43210b835c9730b5331d7cf022997bdb016593')
-    ) source(side,declared,collected,receipt)
+        ('followers',380,377,'953250770f29b909aecde8732fd64ff714e3a1e26f69a90e32ad62454714ce0f',
+         '6f2ccb83ae24c4c5c738865a147257ad878715009cb0c6d89df0eea1c8e9f52f'),
+        ('following',378,375,'a1958724c74d19dc111a0434ac43210b835c9730b5331d7cf022997bdb016593',
+         'a4344555e82c3eb35d359afc1477f2bc980d0fa2ef4794d1cf0748d01c8258e4')
+    ) source(side,declared,collected,receipt,membership)
     CROSS JOIN LATERAL public.earlybird_following_recovery_provider_key(
         o.target_instagram_id,source.side,source.declared,'basic','relationship-paid-retained-basic-v1') binding
     WHERE o.id=public.earlybird_basic_retained_relationship_order(p_request);
@@ -243,6 +245,11 @@ $old$,
                SELECT FROM public.earlybird_basic_retained_relationship_bindings(p_request_id) source
                WHERE (source.side,source.declared,source.collected,source.receipt,source.operation_key,source.input_hash)
                  =(p_side,p_declared_count,v_collected_count,p_provider_run_id,p_provider_operation_key,p_input_hash)
+                 AND source.membership=(
+                     SELECT encode(sha256(convert_to(string_agg(evidence.value->>'username',chr(10)
+                         ORDER BY (evidence.value->>'username') COLLATE pg_catalog."C"),'UTF8')),'hex')
+                     FROM jsonb_array_elements(p_rows) evidence(value)
+                 )
            )
         THEN RAISE EXCEPTION 'PAID_BASIC_RETAINED_RELATIONSHIP_EVIDENCE_INVALID'; END IF;
         v_provider_credential_slot := 'secondary';
