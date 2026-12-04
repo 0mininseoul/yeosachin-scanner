@@ -175,6 +175,19 @@ const basic010351ProfileMedia = continuedBasicProfileMedia.extend({
     unavailableCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(29),
 }).strict();
 
+// This exact recovery has one retained candidate without enough media in its
+// final batch. Keep the legacy continuation's nonempty first-call requirement.
+const basic142023UnavailableBatch = continuedBasicProfileMedia.extend({
+    scope: z.literal('paid-basic-142023'),
+    revisions: manifest.length(0),
+    triage: incidentMedia.shape.triage.length(0),
+    featureOperations: z.tuple([]),
+    resolverOperations: z.tuple([]),
+    virginCandidates: z.tuple([]),
+    unavailableCandidates: z.tuple([z.string().regex(/^candidate:[a-f0-9]{40}$/)]),
+    legacyBundleRepairs: z.tuple([]),
+}).strict();
+
 export interface RetainedBasicProfileHistory {
     triageOperations: ReadonlyMap<string, string>;
     featureOperations: ReadonlySet<string>;
@@ -206,7 +219,12 @@ export function createRetainedBasicProfileRecovery(
             ));
             if (error) throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_UNAVAILABLE');
             if (data === null) return null;
-            const proof = z.union([basic010351ProfileMedia, continuedBasicProfileMedia, retainedBasicProfileMedia]).parse(data);
+            const proof = z.union([
+                basic010351ProfileMedia, continuedBasicProfileMedia, basic142023UnavailableBatch, retainedBasicProfileMedia,
+            ]).parse(data);
+            if ('scope' in proof && proof.scope === 'paid-basic-142023' && jobKey !== 'track:profile-ai:batch:4') {
+                throw new Error('PAID_BASIC_142023_PROFILE_BATCH_DRIFT');
+            }
             const { revisions, triage, featureOperations, resolverOperations } = proof;
             const virgin = 'continuation' in proof ? new Set(proof.virginCandidates) : null;
             const unavailable = 'continuation' in proof && proof.unavailableCandidates
