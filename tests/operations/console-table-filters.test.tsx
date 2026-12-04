@@ -328,25 +328,38 @@ it('keeps the bookmarked order search current and offers the exact audit when no
     }
 });
 
-it('shows the recorded completion time and timeline on an exact paid order without a bundle', async () => {
+it('shows recorded waiting, precision review, and completion on exact paid order details', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const orderId = '30000000-0000-4000-8000-000000000046';
     const completedAt = '2026-12-03T08:12:43Z';
+    const preflightAt = '2026-12-03T07:45:00Z';
+    const createdAt = '2026-12-03T07:50:00Z';
+    const paidAt = '2026-12-03T08:00:00Z';
+    const waitingAt = '2026-12-03T08:00:05Z';
+    const reviewAt = '2026-12-03T08:10:26Z';
     const order: AdminOrderRow = {
         orderId, requestId: null, orderStatus: 'completed', targetInstagramId: 'timeline.example',
-        excludedInstagramId: null, planId: 'basic', paidAt: '2026-12-03T08:00:00Z', paidAmountKrw: 14900,
+        excludedInstagramId: null, planId: 'basic', paidAt, paidAmountKrw: 14900,
         preflightId: null, preflightScreenArchived: false, userName: null, gender: null, birthyear: null,
         timelineRequestId: '30000000-0000-4000-8000-000000000047',
         attributionLabel: null, deviceLabel: null, bundle: null, costSnapshot: null,
-        timeline: [
-            { kind: 'payment_completed', at: '2026-12-03T08:00:00Z' },
+        extendedTimeline: [
+            { kind: 'preflight_created', at: preflightAt },
+            { kind: 'order_created', at: createdAt },
+            { kind: 'payment_completed', at: paidAt },
+            { kind: 'analysis_waiting', at: waitingAt },
             { kind: 'analysis_completed', at: completedAt },
             { kind: 'order_completed', at: '2026-12-03T08:13:00Z' },
         ],
     };
+    let underReview = false;
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
         const url = new URL(String(input), 'https://example.test');
-        return Response.json({ rows: url.searchParams.get('orderId') === orderId ? [order] : [], nextCursor: null });
+        const detail = underReview ? {
+            ...order, orderStatus: 'analysis_in_progress', precisionReviewRequired: true,
+            extendedTimeline: [...order.extendedTimeline!.slice(0, 4), { kind: 'precision_review', at: reviewAt }],
+        } : order;
+        return Response.json({ rows: url.searchParams.get('orderId') === orderId ? [detail] : [], nextCursor: null });
     }));
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -356,9 +369,19 @@ it('shows the recorded completion time and timeline on an exact paid order witho
         expect(container.textContent).toContain('타임라인 분석 요청 30000000-0000-4000-8000-000000000047');
         const timeline = container.querySelector('ol.ac-order-timeline')!;
         expect([...timeline.querySelectorAll('time')].map(time => time.getAttribute('datetime')))
-            .toEqual(['2026-12-03T08:00:00Z', completedAt, '2026-12-03T08:13:00Z']);
-        expect(timeline.children[1].textContent).toContain('분석 완료');
-        expect(timeline.children[1].textContent).toContain('17:12:43');
+            .toEqual([preflightAt, createdAt, paidAt, waitingAt, completedAt, '2026-12-03T08:13:00Z']);
+        expect(timeline.children[0].textContent).toContain('연결된 사전점검 생성');
+        expect(timeline.children[1].textContent).toContain('결제 주문 생성');
+        expect(timeline.children[3].textContent).toContain('분석 대기');
+        expect(timeline.children[4].textContent).toContain('분석 완료');
+        expect(timeline.children[4].textContent).toContain('17:12:43');
+
+        underReview = true;
+        await act(async () => root.render(<AdminConsole key="precision-review" initialRequestId="" initialOrderId={orderId} />));
+        const review = container.querySelector('ol.ac-order-timeline li:last-child')!;
+        expect(review.textContent).toContain('정밀 분석 필요');
+        expect(review.textContent).toContain('17:10:26');
+        expect(review.querySelector('time')?.getAttribute('datetime')).toBe(reviewAt);
     } finally {
         await act(async () => root.unmount());
     }

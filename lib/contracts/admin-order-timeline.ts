@@ -1,9 +1,13 @@
 import { z } from 'zod';
 
-export const adminOrderTimelineSchema = z.array(z.object({
-    kind: z.enum([
-        'order_created', 'payment_completed', 'analysis_requested', 'analysis_completed',
-        'order_completed', 'cancellation_requested', 'partial_refund', 'refund_completed',
-    ]),
-    at: z.string().datetime({ offset: true }),
-})).max(25);
+const timelineKinds = [
+    'order_created', 'payment_completed', 'analysis_requested', 'analysis_completed',
+    'order_completed', 'cancellation_requested', 'partial_refund', 'refund_completed',
+] as const;
+const at = z.string().datetime({ offset: true });
+
+export const adminOrderTimelineSchema = z.array(z.object({ kind: z.enum(timelineKinds), at })).max(25);
+export const adminExtendedOrderTimelineSchema = z.array(z.object({
+    kind: z.enum([...timelineKinds, 'preflight_created', 'analysis_waiting', 'precision_review']),
+    at,
+})).max(28);

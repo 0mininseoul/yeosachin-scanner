@@ -28,6 +28,14 @@ const timelineMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261204050030_add_admin_order_timeline.sql',
     import.meta.url,
 ), 'utf8');
+const finalFailureMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261130112800_read_paid_analysis_final_failures.sql',
+    import.meta.url,
+), 'utf8');
+const timelineStatusMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261204172200_add_admin_order_status_timeline_events.sql',
+    import.meta.url,
+), 'utf8');
 const bliteMigrationName = readdirSync(new URL('../../../supabase/migrations/', import.meta.url))
     .find(name => name.endsWith('_precheckout_blite_single_collection.sql'));
 if (!bliteMigrationName) throw new Error('PRECHECKOUT_BLITE_MIGRATION_MISSING');
@@ -65,7 +73,8 @@ CREATE TABLE public.account_classification_audit (
 CREATE TABLE public.analysis_requests (
  id uuid primary key, user_id uuid not null references public.users(id), target_instagram_id text not null,
  share_enabled boolean default false, share_token text, step_data jsonb default '{}', gender_stats jsonb default '{}',
- error_message text, progress_step text, status text, created_at timestamptz, completed_at timestamptz
+ error_message text, progress_step text, status text, created_at timestamptz, completed_at timestamptz,
+ pipeline_version text, current_step text
 );
 CREATE TABLE public.analysis_results (id uuid primary key, request_id uuid not null references public.analysis_requests(id), suspect_instagram_id text);
 CREATE TABLE public.private_accounts (id uuid primary key, request_id uuid not null references public.analysis_requests(id), instagram_id text);
@@ -141,7 +150,8 @@ CREATE TABLE public.earlybird_orders (
  buyer_match_policy text, groble_buyer_email text, groble_buyer_phone_number text,
  groble_buyer_display_name text, disclosure_text text not null, result_request_id uuid, status text not null,
  paid_at timestamptz, actual_amount_krw int, expected_amount_krw int, preflight_id uuid, payment_id text,
- updated_at timestamptz default now(), created_at timestamptz, expected_groble_product_id text, actual_groble_product_id text
+ updated_at timestamptz default now(), created_at timestamptz, expected_groble_product_id text, actual_groble_product_id text,
+ disclosure_version text, seller_reference_confirmed_at timestamptz
 );
 CREATE TABLE public.earlybird_waitlist (id uuid primary key, user_id uuid references public.users(id));
 CREATE TABLE public.result_feedback (
@@ -150,12 +160,15 @@ CREATE TABLE public.result_feedback (
 );
 CREATE TABLE public.earlybird_fulfillments (
  order_id uuid PRIMARY KEY REFERENCES public.earlybird_orders(id), request_id uuid UNIQUE REFERENCES public.analysis_requests(id),
- status text, completed_at timestamptz
+ status text, completed_at timestamptz, created_at timestamptz, manual_review_at timestamptz, last_error_code text
 );
 CREATE TABLE public.earlybird_webhook_events (
  order_id uuid, payment_id text, event_type text, disposition text, occurred_at timestamptz, refunded_at timestamptz,
- event_id text PRIMARY KEY, product_id text, amount_krw integer, refund_amount_krw integer, partial_refund boolean
+ event_id text PRIMARY KEY, product_id text, amount_krw integer, refund_amount_krw integer, partial_refund boolean, processed_at timestamptz
 );
+CREATE TABLE public.analysis_v2_failure_receipts (request_id uuid PRIMARY KEY);
+CREATE TABLE public.analysis_pipeline_jobs (request_id uuid, status text);
+CREATE TABLE public.paid_coupon_pilot_recovery_holds (order_id uuid PRIMARY KEY, expires_at timestamptz);
 CREATE TABLE public.analysis_order_audit_bundles (
  request_id uuid, order_id uuid, version integer, cost_known_usd numeric, cost_conservative_usd numeric, cost_status text
 );
@@ -204,6 +217,8 @@ await db.exec(adminWithdrawalLookupMigration);
 await db.exec(retainedRecordsMigration);
 await db.exec(withdrawnFilterMigration);
 await db.exec(timelineMigration);
+await db.exec(finalFailureMigration);
+await db.exec(timelineStatusMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -438,6 +453,64 @@ describe('account deletion migration', () => {
         await db.query(`UPDATE public.earlybird_orders SET status='paid',result_request_id=NULL WHERE id=$1`, [orderId]);
         expect((await readTimeline(orderId, null)).map(event => event.kind)).toEqual(['order_created', 'payment_completed']);
         expect((await readTimeline(null, previous)).map(event => event.kind)).toContain('analysis_completed');
+    });
+
+    it('shows recorded waiting and final manual-review times separately from the linked preflight and order creation', async () => {
+        const accountId = '3d809496-1cb8-4e4f-a081-8efc14a7a670';
+        const orderId = '3d809496-1cb8-4e4f-a081-8efc14a7a671';
+        const requestId = '3d809496-1cb8-4e4f-a081-8efc14a7a672';
+        const preflightId = '3d809496-1cb8-4e4f-a081-8efc14a7a673';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
+            VALUES ($1,'timeline-status@example.test','kakao','production','external','active')`, [accountId]);
+        await db.query(`INSERT INTO public.analysis_preflights(id,user_id,target_instagram_id,status,created_at)
+            VALUES ($1,$2,'example','pending','2026-08-09 23:50Z')`, [preflightId, accountId]);
+        await db.query(`INSERT INTO public.earlybird_orders(
+            id,user_id,target_instagram_id,target_followers_count,target_following_count,exclusion_decision,
+            disclosure_text,disclosure_version,status,preflight_id,created_at,paid_at,actual_amount_krw,
+            expected_amount_krw,payment_id,expected_groble_product_id,actual_groble_product_id,seller_reference_confirmed_at
+        ) VALUES ($1,$2,'example',10,11,'skip','accepted','earlybird-auto-email-v4','paid',$3,
+            '2026-08-09 23:55Z','2026-08-10 00:00Z',14900,14900,'timeline-status-pay','basic','basic','2026-08-09 23:57Z')`,
+        [orderId, accountId, preflightId]);
+        await db.query(`INSERT INTO public.earlybird_webhook_events(
+            order_id,payment_id,event_type,disposition,event_id,product_id,amount_krw,processed_at
+        ) VALUES ($1,'timeline-status-pay','payment.completed','accepted','timeline-status-event','basic',14900,'2026-08-10 00:00:10Z')`,
+        [orderId]);
+        const times = async () => {
+            const result = await db.query<{ timeline: { kind: string; at: string }[] }>(
+                `SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->'extendedTimeline' AS timeline`, [orderId],
+            );
+            return Object.fromEntries(result.rows[0].timeline.map(event => [event.kind, new Date(event.at).toISOString()]));
+        };
+        expect(await times()).toEqual({
+            preflight_created: '2026-08-09T23:50:00.000Z',
+            order_created: '2026-08-09T23:55:00.000Z',
+            payment_completed: '2026-08-10T00:00:00.000Z',
+            analysis_waiting: '2026-08-10T00:00:10.000Z',
+        });
+        const legacy = await db.query<{ timeline: { kind: string }[] }>(
+            `SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->'timeline' AS timeline`, [orderId],
+        );
+        expect(legacy.rows[0].timeline.map(event => event.kind)).toEqual(['order_created', 'payment_completed']);
+
+        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status,created_at,pipeline_version,current_step)
+            VALUES ($1,$2,'example','failed','2026-08-10 00:02Z','v2','failed')`, [requestId, accountId]);
+        await db.query(`UPDATE public.earlybird_orders SET status='analysis_in_progress',result_request_id=$2 WHERE id=$1`, [orderId, requestId]);
+        await db.query(`INSERT INTO public.earlybird_fulfillments(order_id,request_id,status,created_at,manual_review_at,last_error_code)
+            VALUES ($1,$2,'manual_review','2026-08-10 00:00:08Z','2026-08-10 00:18:31Z','ANALYSIS_FAILED')`, [orderId, requestId]);
+        await db.query(`INSERT INTO public.analysis_v2_failure_receipts VALUES ($1)`, [requestId]);
+
+        await db.exec('SET ROLE service_role');
+        try {
+            expect(await times()).toMatchObject({
+                analysis_waiting: '2026-08-10T00:00:08.000Z',
+                analysis_requested: '2026-08-10T00:02:00.000Z',
+                precision_review: '2026-08-10T00:18:31.000Z',
+            });
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+        await db.query(`INSERT INTO public.analysis_pipeline_jobs VALUES ($1,'retryable')`, [requestId]);
+        expect((await times()).precision_review).toBeUndefined();
     });
 
     it('filters withdrawn accounts before paging and preserves exact account search', async () => {

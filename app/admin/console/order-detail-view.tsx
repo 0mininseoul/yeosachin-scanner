@@ -303,10 +303,13 @@ function OrderCostCards({ requestId, fallback, showConservative = false }: {
     </>;
 }
 
-const TIMELINE_LABEL: Record<NonNullable<AdminOrderRow['timeline']>[number]['kind'], string> = {
-    order_created: '주문 생성',
+const TIMELINE_LABEL: Record<NonNullable<AdminOrderRow['extendedTimeline']>[number]['kind'], string> = {
+    preflight_created: '연결된 사전점검 생성',
+    order_created: '결제 주문 생성',
     payment_completed: '결제 완료',
+    analysis_waiting: '분석 대기',
     analysis_requested: '분석 요청 생성',
+    precision_review: '정밀 분석 필요',
     analysis_completed: '분석 완료',
     order_completed: '주문 완료',
     cancellation_requested: '취소 요청 웹훅',
@@ -321,9 +324,14 @@ const timelineClock = new Intl.DateTimeFormat('ko-KR', {
 });
 
 export function OrderTimeline({ order }: { order: AdminOrderRow }) {
-    const { timeline, timelineRequestId } = order;
+    const timeline = order.extendedTimeline ?? order.timeline;
+    const { timelineRequestId } = order;
     if (!timeline?.length) return null;
-    const missingCompletion = order.orderStatus === 'completed' && !timeline.some(event => event.kind === 'analysis_completed');
+    let expectedEvent: keyof typeof TIMELINE_LABEL | undefined;
+    if (order.precisionReviewRequired) expectedEvent = 'precision_review';
+    if (order.orderStatus === 'paid' && !order.recoveryWaiting) expectedEvent = 'analysis_waiting';
+    if (order.orderStatus === 'completed') expectedEvent = 'analysis_completed';
+    const missingTime = expectedEvent && !timeline.some(event => event.kind === expectedEvent);
     const differentRequest = !order.retainedOrder && timelineRequestId !== undefined && timelineRequestId !== order.requestId;
     return <Card title="주문 타임라인" description="한국시간" actions={differentRequest
         ? <span className="ac-order-timeline-request ac-meta">{timelineRequestId
@@ -332,13 +340,13 @@ export function OrderTimeline({ order }: { order: AdminOrderRow }) {
         : undefined}>
         <ol className="ac-order-timeline" role="list">
             {timeline.map(({ kind, at }, index) => <li key={`${kind}:${at}:${index}`}>
-                {kind === 'analysis_completed'
-                    ? <Chip tone="ok">{TIMELINE_LABEL[kind]}</Chip>
+                {kind === 'analysis_completed' || kind === 'precision_review'
+                    ? <Chip tone={kind === 'analysis_completed' ? 'ok' : 'warn'}>{TIMELINE_LABEL[kind]}</Chip>
                     : <span>{TIMELINE_LABEL[kind]}</span>}
                 <time dateTime={at}>{timelineClock.format(new Date(at))}</time>
             </li>)}
         </ol>
-        {missingCompletion ? <p className="ac-empty">분석 완료 시각 기록 없음</p> : null}
+        {missingTime && expectedEvent ? <p className="ac-empty">{TIMELINE_LABEL[expectedEvent]} 시각 기록 없음</p> : null}
     </Card>;
 }
 
