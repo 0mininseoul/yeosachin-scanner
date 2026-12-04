@@ -625,6 +625,12 @@ export function createAnalysisV2RelationshipsExecutor(
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const coregentDual = request.paidStandardCoregentDual ?? request.paidBasicCoregentDual;
         const retainedBasic0251Pair = request.paidBasic0251RetainedPair === true;
+        const retainedBasic1850Followers = request.paidBasic1850FollowerWaiver === true;
+        const retainedRelationship = retainedBasic0251Pair || retainedBasic1850Followers;
+        if (retainedBasic1850Followers && (request.paidBasicCoregentExhaustedFollowerPair !== 'ready'
+            || request.followersDeclaredCount !== 193 || request.followingDeclaredCount !== 343)) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
             && (request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
@@ -715,16 +721,20 @@ export function createAnalysisV2RelationshipsExecutor(
                     providerInput
                 );
                 const inputHash = createAnalysisV2ProviderInputHash(providerInput);
-                const retainedRun = retainedBasic0251Pair ? await dependencies.providerRunStore.load({
+                const retainedRun = retainedRelationship ? await dependencies.providerRunStore.load({
                     requestId: claim.requestId, jobKey: claim.jobKey, operationKey,
                 }) : null;
-                if (retainedBasic0251Pair && (!isReconciledSucceededRun(retainedRun)
-                    || retainedRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
-                    || retainedRun.logicalProvider !== 'apify' || retainedRun.credentialSlot !== 'secondary'
-                    || retainedRun.operationKey !== operationKey || retainedRun.inputHash !== inputHash
-                    || retainedRun.maxChargeUsd !== maxChargeUsd
-                    || retainedRun.runStartedAt === null || retainedRun.terminalizedAt === null
-                    || retainedRun.actualUsageUsd !== (side === 'followers' ? 0.376 : 0.356))) {
+                const retainedActorId = retainedBasic1850Followers
+                    ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID;
+                const retainedUsageUsd = retainedBasic1850Followers ? 0.2674 : side === 'followers' ? 0.376 : 0.356;
+                const matchesRetainedRun = (run: StoredAnalysisV2ProviderRun | null) =>
+                    isReconciledSucceededRun(run) && run.actorId === retainedActorId && run.actorId === actorId
+                    && run.logicalProvider === 'apify' && run.credentialSlot === 'secondary'
+                    && run.operationKey === operationKey && run.inputHash === inputHash
+                    && run.maxChargeUsd === maxChargeUsd
+                    && run.runStartedAt !== null && run.terminalizedAt !== null
+                    && run.actualUsageUsd === retainedUsageUsd;
+                if (retainedRelationship && !matchesRetainedRun(retainedRun)) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 const binding = await bindApifyRun({
@@ -740,11 +750,11 @@ export function createAnalysisV2RelationshipsExecutor(
                         ? { requireCurrentProviderRun: true }
                         : {}),
                 });
-                if (retainedBasic0251Pair && (!retainedRun?.runId
+                if (retainedRelationship && (!retainedRun?.runId
                     || binding.checkpoint.resumeRunId !== retainedRun.runId || binding.checkpoint.startReserved)) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
-                const checkpoint: ProviderRunCheckpoint = retainedBasic0251Pair ? {
+                const checkpoint: ProviderRunCheckpoint = retainedRelationship ? {
                     resumeRunId: binding.checkpoint.resumeRunId, logicalProvider: 'apify', actorId,
                     credentialSlot: 'secondary', maxChargeUsd,
                     onBeforeRunStart: () => { throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'); },
@@ -754,7 +764,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
-                        ...(supplement || retainedBasic0251Pair && side === 'followers'
+                        ...(supplement || retainedRelationship && side === 'followers'
                             ? {} : { expectedResultCount: declaredCount }),
                         ...(capturePrimaryFollowers
                             ? { onIncompleteFollowerRows: (partial: readonly InstagramFollower[]) => {
@@ -789,6 +799,10 @@ export function createAnalysisV2RelationshipsExecutor(
                         operationKey,
                     }
                 );
+                if (retainedRelationship && (!('status' in run) || !matchesRetainedRun(run)
+                    || run.runId !== retainedRun?.runId)) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
                 return { provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined };
             };
             const executeCoregentFollowing = () => executeApify(
@@ -1156,7 +1170,20 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (coregentDual) {
+            if (retainedBasic1850Followers) {
+                if (side !== 'followers') {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                const saved = await executeApify(
+                    canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]),
+                    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, 0.386, false, true,
+                );
+                const rows = uniqueRelationshipRows(saved.rows);
+                if (rows.length !== 191) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                completed = { ...saved, rows };
+            } else if (coregentDual) {
                 const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
                     && (request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
                         || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357)
@@ -1226,6 +1253,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 side,
                 declaredCount,
                 ...(retainedBasic0251Pair && side === 'followers' ? { paidBasic0251RetainedPair: true as const } : {}),
+                ...(retainedBasic1850Followers ? { paidBasic1850FollowerWaiver: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,

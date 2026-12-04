@@ -40,6 +40,7 @@ const contextSchema = z.object({
     paidBasicCoregentDual: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasic0251CoregentFollowers: z.literal(true).optional(),
     paidBasic0251RetainedPair: z.literal(true).optional(),
+    paidBasic1850FollowerWaiver: z.literal(true).optional(),
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
@@ -111,6 +112,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicCoregentDual?: 'blocked' | 'waiting_target' | 'ready';
     paidBasic0251CoregentFollowers?: true;
     paidBasic0251RetainedPair?: true;
+    paidBasic1850FollowerWaiver?: true;
     paidStandardCoregentDual?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
@@ -266,6 +268,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 193 || parsed.data.followingDeclaredCount !== 343
                         || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic1850FollowerWaiver
+                    && parsed.data.paidBasicCoregentExhaustedFollowerPair !== 'ready')
                 || (parsed.data.paidBasicRetainedRelationships
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'basic' || parsed.data.providerExecutionPolicy !== null

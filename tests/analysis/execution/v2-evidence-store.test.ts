@@ -332,62 +332,80 @@ describe('analysis V2 evidence store', () => {
         expect(rpc).not.toHaveBeenCalled();
     });
 
-    it('requires the exact scoped follower count locally and in the database response', async () => {
-        const { rpc, client } = rpcClient();
-        const store = createAnalysisV2EvidenceStore(client);
-        const rows = relationshipRows(376);
-        const base = {
-            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
-            side: 'followers' as const, declaredCount: 380, rows,
-            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
-                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
-        };
-        const permitted = { ...base, paidBasic0251RetainedPair: true as const };
-        await expect(store.checkpointRelationshipSide(base)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
-        await expect(store.checkpointRelationshipSide({ ...permitted, rows: relationshipRows(375) }))
-            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
-        expect(rpc).not.toHaveBeenCalled();
-        const response = sideResponse('followers', rows, 380);
-        rpc.mockResolvedValueOnce({ data: response, error: null });
-        await expect(store.checkpointRelationshipSide(permitted)).rejects.toThrow('invalid relationship side checkpoint response');
-        rpc.mockResolvedValueOnce({ data: { ...response, paidBasic0251RetainedPair: true }, error: null });
-        await expect(store.checkpointRelationshipSide(permitted)).resolves.toMatchObject({
-            collectedCount: 376, coverageBps: 9894, paidBasic0251RetainedPair: true,
-        });
-        expect(rpc).toHaveBeenLastCalledWith(ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
-            expect.objectContaining({ p_declared_count: 380, p_claim_token: claimToken }));
-    });
+    const approvedFollowerShortfalls = [
+        { marker: 'paidBasic0251RetainedPair', declared: 380, collected: 376, coverageBps: 9894,
+            followingDeclared: 357, followingCollected: 356 },
+        { marker: 'paidBasic1850FollowerWaiver', declared: 193, collected: 191, coverageBps: 9896,
+            followingDeclared: 343, followingCollected: 341 },
+    ] as const;
 
-    it('loads the authorized 9894 bps snapshot for downstream jobs without relaxing ordinary snapshots', async () => {
-        const { rpc, client } = rpcClient();
-        const store = createAnalysisV2EvidenceStore(client);
-        const stagedSide = (side: 'followers' | 'following', count: number, declared: number) => {
-            const rows = relationshipRows(count).map(row => ({ ...row, username: `${side}_${row.username}`,
-                fullName: null, profilePicUrl: null }));
-            return { ...sideResponse(side, rows, declared), rows, provider: 'apify', providerCredentialSlot: 'secondary',
-                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey(side) };
-        };
-        const followers = stagedSide('followers', 376, 380);
-        const following = stagedSide('following', 356, 357);
-        const digest = (value: string) => createHash('sha256').update(value).digest('hex');
-        const exclusionDecisionHash = digest('analysis-v2-girlfriend-exclusion-v1\nskip');
-        const resultHash = digest(['analysis-v2-relationship-freeze-v2', followers.resultHash, following.resultHash,
-            exclusionDecisionHash, 300, ''].join('\n'));
-        const snapshot = {
-            requestId, jobKey: relationshipJobKey, excludedUsername: null, detailedMutualLimit: 300,
-            followers, following, mutualRows: [], detailedPublicUsernames: [], privateMutualUsernames: [], privateMutualRows: [],
-            manifest: { revision: 1, resultHash, exclusionDecisionHash, followersResultHash: followers.resultHash,
-                followingResultHash: following.resultHash, mutualCount: 0, publicCount: 0, privateCount: 0,
-                detailedPublicCount: 0, unscreenedPublicCount: 0 },
-        };
-        const key = { requestId, jobKey: relationshipJobKey };
-        rpc.mockResolvedValueOnce({ data: snapshot, error: null });
-        await expect(store.loadRelationshipStaging(key)).rejects.toThrow('invalid relationship staging load response');
-        rpc.mockResolvedValueOnce({ data: { ...snapshot, followers: { ...followers, paidBasic0251RetainedPair: true } }, error: null });
-        await expect(store.loadRelationshipStaging(key)).resolves.toMatchObject({
-            followers: { collectedCount: 376, coverageBps: 9894 }, following: { collectedCount: 356 },
-        });
-    });
+    it.each(approvedFollowerShortfalls)(
+        'requires the exact scoped follower count locally and in the database response ($marker)',
+        async ({ marker, declared, collected, coverageBps }) => {
+            const { rpc, client } = rpcClient();
+            const store = createAnalysisV2EvidenceStore(client);
+            const rows = relationshipRows(collected);
+            const base = {
+                requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+                side: 'followers' as const, declaredCount: declared, rows,
+                source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                    providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+            };
+            const permitted = { ...base, [marker]: true as const };
+            await expect(store.checkpointRelationshipSide(base)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+            await expect(store.checkpointRelationshipSide({ ...permitted, rows: relationshipRows(collected - 1) }))
+                .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+            expect(rpc).not.toHaveBeenCalled();
+            const response = sideResponse('followers', rows, declared);
+            rpc.mockResolvedValueOnce({ data: response, error: null });
+            await expect(store.checkpointRelationshipSide(permitted)).rejects.toThrow('invalid relationship side checkpoint response');
+            rpc.mockResolvedValueOnce({ data: { ...response, [marker]: true }, error: null });
+            await expect(store.checkpointRelationshipSide(permitted)).resolves.toMatchObject({
+                collectedCount: collected, coverageBps, [marker]: true,
+            });
+            expect(rpc).toHaveBeenLastCalledWith(ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
+                expect.objectContaining({ p_declared_count: declared, p_claim_token: claimToken }));
+        },
+    );
+
+    it.each(approvedFollowerShortfalls)(
+        'loads the authorized snapshot for downstream jobs without relaxing ordinary snapshots ($marker)',
+        async ({ marker, declared, collected, coverageBps, followingDeclared, followingCollected }) => {
+            const { rpc, client } = rpcClient();
+            const store = createAnalysisV2EvidenceStore(client);
+            const stagedSide = (side: 'followers' | 'following', count: number, declared: number) => {
+                const rows = relationshipRows(count).map(row => ({ ...row, username: `${side}_${row.username}`,
+                    fullName: null, profilePicUrl: null }));
+                return { ...sideResponse(side, rows, declared), rows, provider: 'apify', providerCredentialSlot: 'secondary',
+                    providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey(side) };
+            };
+            const followers = stagedSide('followers', collected, declared);
+            const following = stagedSide('following', followingCollected, followingDeclared);
+            const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+            const exclusionDecisionHash = digest('analysis-v2-girlfriend-exclusion-v1\nskip');
+            const resultHash = digest(['analysis-v2-relationship-freeze-v2', followers.resultHash, following.resultHash,
+                exclusionDecisionHash, 300, ''].join('\n'));
+            const snapshot = {
+                requestId, jobKey: relationshipJobKey, excludedUsername: null, detailedMutualLimit: 300,
+                followers, following, mutualRows: [], detailedPublicUsernames: [], privateMutualUsernames: [], privateMutualRows: [],
+                manifest: { revision: 1, resultHash, exclusionDecisionHash, followersResultHash: followers.resultHash,
+                    followingResultHash: following.resultHash, mutualCount: 0, publicCount: 0, privateCount: 0,
+                    detailedPublicCount: 0, unscreenedPublicCount: 0 },
+            };
+            const key = { requestId, jobKey: relationshipJobKey };
+            rpc.mockResolvedValueOnce({ data: snapshot, error: null });
+            await expect(store.loadRelationshipStaging(key)).rejects.toThrow('invalid relationship staging load response');
+            rpc.mockResolvedValueOnce({
+                data: { ...snapshot, followers: { ...followers, [marker]: true, providerCredentialSlot: 'primary' } },
+                error: null,
+            });
+            await expect(store.loadRelationshipStaging(key)).rejects.toThrow('invalid relationship staging load response');
+            rpc.mockResolvedValueOnce({ data: { ...snapshot, followers: { ...followers, [marker]: true } }, error: null });
+            await expect(store.loadRelationshipStaging(key)).resolves.toMatchObject({
+                followers: { collectedCount: collected, coverageBps }, following: { collectedCount: followingCollected },
+            });
+        },
+    );
 
     it('commits a supplemented follower side through the two-receipt RPC', async () => {
         const rows = relationshipRows(2);
