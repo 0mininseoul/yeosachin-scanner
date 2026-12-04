@@ -4221,6 +4221,41 @@ describe('V2 staged AI services', () => {
         expect(prompt).not.toContain('confidence를 낮게 유지');
     });
 
+    it('honors an audited single-call fence for a v2.11 gender microbatch', async () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const input = { media: media().slice(0, 2) };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const accounts = [{ accountId, input }];
+        const resultIdentity = createGenderTriageMicrobatchResultIdentity(accounts, policy);
+        const storedResponse = { accounts: [{ accountId, status: 'uncertain' }] };
+        mocks.analyzeWithGemini.mockResolvedValueOnce(storedResponse);
+        const batchAudit: StagedAiAuditContext = {
+            requestId,
+            operationKey: resultIdentity.operationKey,
+            resultIdentity,
+            prepare: vi.fn()
+                .mockResolvedValueOnce({
+                    result: null, source: null, startingAttempt: 1, singleProviderCall: true,
+                })
+                .mockResolvedValueOnce({
+                    result: storedResponse, source: 'request', startingAttempt: 1,
+                }),
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        };
+        const initial = await genderTriageMicrobatch(accounts, batchAudit, { aiStagePolicyVersion: policy });
+        const replay = await genderTriageMicrobatch(accounts, batchAudit, { aiStagePolicyVersion: policy });
+
+        expect(replay).toEqual(initial);
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledOnce();
+        expect(mocks.analyzeWithGemini.mock.calls[0]![2]).toMatchObject({
+            stage: 'genderTriage',
+            startingAttempt: 1,
+            maxAttempts: 1,
+            disableSdkRetries: true,
+        });
+    });
+
     it('directs v2.11 microbatch triage to use names when the profile image is absent', async () => {
         const input = {
             media: media().slice(1, 3),
