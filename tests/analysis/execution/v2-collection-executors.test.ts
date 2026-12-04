@@ -2373,6 +2373,52 @@ describe('analysis V2 concrete collection executors', () => {
         },
     );
 
+    it.each(['ready', 'blocked', 'archive_drift'] as const)(
+        'uses both stored Standard sides without a new provider operation (%s)', async scenario => {
+            const rows = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => ({
+                username: `${prefix}_${index}`, isPrivate: false, isVerified: false,
+            }));
+            const policy = 'allow_missing_10_v1' as const;
+            const providers = providerStore();
+            const getFollowers = vi.fn();
+            const getFollowing = vi.fn();
+            const loadPaidStandard0416RetainedFollowers = vi.fn(async () => rows('followers', 426));
+            const loadPaidStandard0416RetainedFollowing = vi.fn(async () => {
+                if (scenario === 'archive_drift') throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                return rows('following', 353);
+            });
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: 428, followingDeclaredCount: 357, relationshipCoveragePolicy: policy,
+                    paidStandard0416OfficialArchive: scenario === 'blocked' ? 'blocked' : 'ready',
+                })),
+                getFollowers, getFollowing, loadPaidStandard0416RetainedFollowers, loadPaidStandard0416RetainedFollowing,
+                providerRunStore: providers.value,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            await expect(execute(stageContext('relationships', state({ planId: 'standard' })))).rejects.toThrow({
+                ready: 'stop after freeze',
+                archive_drift: 'ADOPTION_DATASET_UNAVAILABLE',
+                blocked: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+            }[scenario]);
+            expect(getFollowers).not.toHaveBeenCalled();
+            expect(getFollowing).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+            if (scenario === 'ready') {
+                expect(checkpointRelationshipSide.mock.calls.map(([input]) => [
+                    input.side, input.rows.length, input.relationshipCoveragePolicy,
+                ])).toEqual([['followers', 426, policy], ['following', 353, policy]]);
+                expect(freezeRelationships).toHaveBeenCalledOnce();
+            } else {
+                expect(checkpointRelationshipSide).not.toHaveBeenCalled();
+                expect(freezeRelationships).not.toHaveBeenCalled();
+            }
+        },
+    );
+
     const sequentialRelationshipCases = [
         { followers: 292, following: 285, followersMinimum: 290, followingMinimum: 283,
             followersCap: 0.465, followingCap: 0.45625, followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, nologin: false },
