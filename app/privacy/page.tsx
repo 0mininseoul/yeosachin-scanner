@@ -32,7 +32,7 @@ export const metadata: Metadata = {
  * ⚠️ 법률 문서: 표현/항목 변경은 사업자(사용자) 확인 후 진행할 것.
  */
 
-const UPDATED = '2026년 12월 3일';
+const UPDATED = '2026년 12월 5일';
 
 function H({ children, id }: { children: React.ReactNode; id?: string }) {
     return <h2 id={id} className="mt-9 text-[15px] font-bold text-fg">{children}</h2>;
@@ -105,7 +105,7 @@ export default function PrivacyPage() {
                                 <tr>
                                     <Td>유료 결제</Td>
                                     <Td>결제 내역, 구매·이용 기록, 그로블 구매자 주문자명·전화번호(결제 매칭 중 일시 처리), 결제 이메일 주소, 결과 안내 메일 열람·링크 클릭 기록</Td>
-                                    <Td>서명을 검증한 그로블 결제 이벤트 수신 시</Td>
+                                    <Td>서명을 검증한 그로블 결제 이벤트 수신 시 또는 결과 제공에 필요한 경우 일치하는 원결제 내역을 확인할 때</Td>
                                 </tr>
                                 <tr>
                                     <Td>자동 수집</Td>
@@ -123,8 +123,8 @@ export default function PrivacyPage() {
                     </p>
                     <p className="mt-2 text-[12px] text-fg-mute">
                         그로블 구매자 주문자명과 전화번호는 서명된 결제 웹훅을 처리할 때 결제 매칭과 분쟁·환불 지원을 위해 일시적으로 사용합니다.
-                        자동 결과 안내 메일을 보내는 주문은 결제 이메일 주소를 발송을 위해 암호화해 별도로 보관하며, 발송이 접수되면 삭제합니다. 미발송 주소는 접수 후 48시간 동안만 발송에 사용할 수 있고
-                        기한이 지나면 정기 삭제합니다. 구매자 연락처는 고객용 API, Amplitude 및 Axiom에 전송하지 않습니다.
+                        자동 결과 안내 메일을 보내는 주문은 결제 이메일 주소를 암호화해 별도로 보관합니다. 판독이 지연되거나 결과 메일 발송 확인이 필요한 경우에도 결과 제공을 위해 보관합니다.
+                        메일 발송이 접수되거나 주문이 취소·환불되거나 회원이 탈퇴하면 삭제합니다. 구매자 연락처는 고객용 API, Amplitude 및 Axiom에 전송하지 않습니다.
                         서비스 로그인 이메일과 결제 이메일이 달라도 주문을 연결할 수 있습니다. 카드 등 결제수단 정보와 결제 웹훅 원문은 보관하지 않습니다.
                     </p>
                     <p className="mt-2 text-[12px] text-fg-mute">
