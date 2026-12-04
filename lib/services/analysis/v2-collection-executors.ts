@@ -1130,16 +1130,25 @@ export function createAnalysisV2RelationshipsExecutor(
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
             if (coregentDual) {
-                const chargeCap = Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
+                const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
+                    && request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
+                    && side === 'followers';
+                const chargeCap = officialFollowersFirst
+                    ? declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD
+                    : Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
                 const independent = await executeApify(
-                    canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]),
-                    APIFY_COREGENT_FOLLOWING_ACTOR_ID, chargeCap, false, true,
+                    canonicalProviderInput([officialFollowersFirst ? 'relationship-official-followers-recovery-v1'
+                        : `relationship-coregent-${side}-v1`, apifyCanonicalInput]),
+                    officialFollowersFirst ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                    chargeCap, false, true,
                 );
                 if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
                 if ((independent.run.actualUsageUsd ?? Infinity) > chargeCap) {
-                    throw new Error('SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
+                    throw new Error(officialFollowersFirst
+                        ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
+                        : 'SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
                 }
                 completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
             } else if (request.paidBasicCoderXFollowing) {
