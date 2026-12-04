@@ -123,7 +123,7 @@ describe('analysis V2 collection request context', () => {
         }
     );
 
-    it.each([[426, 431, true], [539, 499, true], [539, 431, false]] as const)(
+    it.each([[426, 431, true], [539, 499, true], [534, 527, true], [539, 431, false], [534, 499, false]] as const)(
         'checks the paid Standard reverse likes snapshot (%s / %s)', async (followers, following, allowed) => {
             const fake = client({
                 requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
