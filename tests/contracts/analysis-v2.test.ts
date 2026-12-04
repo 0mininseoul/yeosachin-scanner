@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 import {
     analysisResultPageV1Schema,
     analysisResultSummaryV1Schema,
@@ -123,6 +124,34 @@ describe('analysis V2 public contracts', () => {
         }));
 
         expect(analysisResultSummaryV1Schema.safeParse(databaseRoundTrip).success).toBe(true);
+    });
+
+    it('accepts the new coverage rule only when both stored directions use it', () => {
+        const followers = {
+            declared: 50, collected: 45, coverageRatio: 0.9, meetsCoverageGate: true, exactCountMatch: false,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const following = {
+            declared: 160, collected: 150, coverageRatio: 150 / 160, meetsCoverageGate: true, exactCountMatch: false,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const summary = {
+            targetInstagramId: 'target', targetProfileImage: null, planId: 'basic',
+            followers, following, detectedMutuals: 3, publicMutuals: 2, privateMutuals: 1,
+            screenedMutuals: 2, genderStats: { male: 1, female: 1, unknown: 0 },
+            notScreenedMutuals: 0, exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.5',
+        };
+
+        expect(analysisResultSummaryV1Schema.parse(summary)).toMatchObject({
+            publicMutuals: 2, genderStats: { male: 1, female: 1, unknown: 0 },
+        });
+        for (const bad of [
+            { ...summary, following: { ...following, relationshipCoveragePolicy: undefined } },
+            { ...summary, followers: { ...followers, collected: 44, coverageRatio: 0.88 } },
+            { ...summary, following: { ...following, collected: 149, coverageRatio: 149 / 160 } },
+        ]) {
+            expect(analysisResultSummaryV1Schema.safeParse(bad).success).toBe(false);
+        }
     });
 
     it.each([[380, 376, 357, 356], [193, 191, 343, 341]] as const)(

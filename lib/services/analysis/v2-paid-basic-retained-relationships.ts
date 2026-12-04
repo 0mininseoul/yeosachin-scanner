@@ -57,7 +57,7 @@ export const PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS = {
     following: CORE.run,
 } as const;
 
-type ReadClient = Pick<ApifyClient, 'actor' | 'run' | 'dataset' | 'keyValueStore'>;
+export type RetainedRelationshipReadClient = Pick<ApifyClient, 'actor' | 'run' | 'dataset' | 'keyValueStore'>;
 type Receipt = typeof CORE;
 
 function object(value: unknown): Record<string, unknown> {
@@ -98,15 +98,21 @@ function matchesSettledCharge(actual: number | undefined, expected: number): boo
         && Math.abs(actual - expected) <= 1e-10;
 }
 
-async function historicalOutput(client: ReadClient, evidence: Receipt, target: string) {
+export async function readRetainedApifyRelationshipDataset(
+    client: RetainedRelationshipReadClient,
+    evidence: Receipt,
+    startPrecisionMs: number,
+    matchesInput: (stored: unknown) => boolean,
+    options: { historySearchLimit?: number; requireDatasetRunBinding?: boolean } = {},
+) {
     const start = Date.parse(evidence.start);
-    const deadline = evidence === CORE ? start + 1_000 : start + 1;
+    const deadline = start + startPrecisionMs;
     const runs = client.actor(evidence.actor).runs();
-    for (let offset = 0; offset < 600; offset += 100) {
+    for (let offset = 0; offset < (options.historySearchLimit ?? 600); offset += 100) {
         const { items } = await runs.list({ desc: true, offset, limit: 100 });
         const listed = items.find(item => PROVIDER_ID.test(item.id) && sha256(item.id) === evidence.run);
         if (!listed) {
-            if (items.length < 100 || items.some(item => item.startedAt.getTime() < start)) break;
+            if (items.length < 100 || items.some(item => (item.startedAt?.getTime() ?? Infinity) < start)) break;
             continue;
         }
 
@@ -120,12 +126,13 @@ async function historicalOutput(client: ReadClient, evidence: Receipt, target: s
             || !PROVIDER_ID.test(run.defaultDatasetId) || sha256(run.defaultDatasetId) !== evidence.dataset
             || !PROVIDER_ID.test(run.defaultKeyValueStoreId)) return unavailable();
         const input = await client.keyValueStore(run.defaultKeyValueStoreId).getRecord('INPUT');
-        if (!matchingInput(input?.value, evidence, target)) return unavailable();
+        if (!matchesInput(input?.value)) return unavailable();
 
         const dataset = client.dataset(run.defaultDatasetId);
         const metadata = await dataset.get();
         if (!metadata || metadata.id !== run.defaultDatasetId || metadata.itemCount !== evidence.rows
-            || (metadata.actRunId != null && metadata.actRunId !== run.id)) return unavailable();
+            || ((options.requireDatasetRunBinding || metadata.actRunId != null)
+                && metadata.actRunId !== run.id)) return unavailable();
         const page = await dataset.listItems({ offset: 0, limit: evidence.rows + 1 });
         if (page.offset !== 0 || page.total !== evidence.rows || page.count !== evidence.rows
             || page.items.length !== evidence.rows) return unavailable();
@@ -134,10 +141,17 @@ async function historicalOutput(client: ReadClient, evidence: Receipt, target: s
     return unavailable();
 }
 
+async function historicalOutput(client: RetainedRelationshipReadClient, evidence: Receipt, target: string) {
+    return readRetainedApifyRelationshipDataset(
+        client, evidence, evidence === CORE ? 1_000 : 1,
+        input => matchingInput(input, evidence, target),
+    );
+}
+
 export async function loadPaidBasicRetainedRelationships(
     target: string,
     env: Record<string, string | undefined>,
-    createClient: () => ReadClient = () => new ApifyClient({
+    createClient: () => RetainedRelationshipReadClient = () => new ApifyClient({
         token: selectApifyApiToken(env, 'secondary'), maxRetries: 0, timeoutSecs: 12,
     })
 ): Promise<{ followers: InstagramFollower[]; following: InstagramFollower[] }> {

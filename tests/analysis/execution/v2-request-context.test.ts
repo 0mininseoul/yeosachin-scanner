@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
@@ -83,6 +84,22 @@ describe('analysis V2 collection request context', () => {
             claimToken,
             jobInputHash,
         })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
+    it('accepts the paid relationship marker only on the ordinary relationship job', async () => {
+        const data = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'standard', followersDeclaredCount: 100,
+            followingDeclaredCount: 0, detailedMutualLimit: 600, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' };
+        const store = createAnalysisV2CollectionRequestContextStore(client(data).value);
+        await expect(store.load(claim)).resolves.toMatchObject({ relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY });
+        await expect(store.load({ ...claim, jobKey: 'track:target-evidence:collect' })).rejects.toThrow('SNAPSHOT_DRIFT');
+        const recoveryStore = createAnalysisV2CollectionRequestContextStore(
+            client({ ...data, paidVertexIncidentRecovery: true }).value
+        );
+        await expect(recoveryStore.load(claim)).rejects.toThrow('SNAPSHOT_DRIFT');
     });
 
     it('allows a scoped original paid Basic follower repair only on the relationship job', async () => {

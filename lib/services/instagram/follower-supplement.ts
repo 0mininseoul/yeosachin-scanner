@@ -1,4 +1,5 @@
 import type { InstagramFollower } from '@/lib/types/instagram';
+import { relationshipCoveragePasses, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
 import { RelationshipCoverageIncompleteError } from './completeness';
 
 export const FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS = 6 * 60_000;
@@ -22,7 +23,8 @@ export function assertConsistentFollowerIdentities(rows: readonly InstagramFollo
 export function mergeFollowerSnapshots(
     primary: readonly InstagramFollower[],
     supplement: readonly InstagramFollower[],
-    expected: number
+    expected: number,
+    policy?: RelationshipCoveragePolicy
 ): InstagramFollower[] {
     assertConsistentFollowerIdentities([...primary, ...supplement]);
     const byId = new Map<string, InstagramFollower>();
@@ -46,8 +48,8 @@ export function mergeFollowerSnapshots(
     if (!smallerSource || overlap * 10 < smallerSource * 9 || byId.size > expected) {
         throw new Error('SCRAPING_INCOMPLETE_ERROR: follower snapshots cannot be attributed to the same list.');
     }
-    if (byId.size * 100 < expected * 99) {
-        throw new RelationshipCoverageIncompleteError(byId.size, expected);
+    if (!relationshipCoveragePasses(byId.size, expected, policy)) {
+        throw new RelationshipCoverageIncompleteError(byId.size, expected, policy);
     }
     return [...byId.values()];
 }

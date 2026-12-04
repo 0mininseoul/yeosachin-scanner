@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
@@ -330,6 +331,31 @@ describe('analysis V2 evidence store', () => {
             rows: relationshipRows(1_201),
         })).rejects.toThrow();
         expect(rpc).not.toHaveBeenCalled();
+    });
+
+    it('requires the database policy marker before accepting a marked side below 99 percent', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(90);
+        const input = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers' as const, declaredCount: 100, rows,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+        };
+        await expect(store.checkpointRelationshipSide({ ...input, rows: rows.slice(1) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        expect(rpc).not.toHaveBeenCalled();
+        const response = sideResponse('followers', rows, 100);
+        rpc.mockResolvedValueOnce({ data: response, error: null });
+        await expect(store.checkpointRelationshipSide(input)).rejects.toThrow('invalid relationship side checkpoint response');
+        rpc.mockResolvedValueOnce({
+            data: { ...response, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
+            collectedCount: 90, coverageBps: 9000, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        });
     });
 
     const approvedFollowerShortfalls = [

@@ -1,4 +1,8 @@
 import { EARLYBIRD_PLAN_CATALOG, EARLYBIRD_PRICING_VERSION } from '../earlybird/catalog';
+import {
+    requiredRelationshipCount,
+    type RelationshipCoveragePolicy,
+} from '@/lib/analysis/relationship-coverage-policy';
 
 export const PLAN_IDS = ['basic', 'standard', 'plus'] as const;
 
@@ -383,19 +387,23 @@ export function buildPlanSelectionCards(
     }));
 }
 
-export function minimumCompleteRelationshipCount(detected: number): number {
+export function minimumCompleteRelationshipCount(
+    detected: number,
+    policy?: RelationshipCoveragePolicy,
+): number {
     assertCount(detected, 'detected');
-    return Math.ceil(detected * RELATIONSHIP_MIN_COVERAGE_RATIO);
+    return requiredRelationshipCount(detected, policy);
 }
 
 export function assessRelationshipCoverage(
     detected: number,
-    collected: number
+    collected: number,
+    policy?: RelationshipCoveragePolicy,
 ): RelationshipCoverageAssessment {
     assertCount(detected, 'detected');
     assertCount(collected, 'collected');
 
-    const minimumRequired = minimumCompleteRelationshipCount(detected);
+    const minimumRequired = minimumCompleteRelationshipCount(detected, policy);
     return Object.freeze({
         detected,
         collected,

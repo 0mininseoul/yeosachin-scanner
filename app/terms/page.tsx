@@ -99,7 +99,7 @@ export default function TermsPage() {
                         </li>
                         <li>
                             <strong className="font-semibold text-fg">[{RELATIONSHIP_COVERAGE_EFFECTIVE} 시행]</strong>{' '}
-                            분석 시 팔로워와 팔로잉은 각 목록의 수집 기준 인원 대비 최대 1%가 누락될 수 있습니다.
+                            분석 시 팔로워와 팔로잉은 목록별 수집 기준 인원이 100명 이하인 경우 최대 10%, 100명을 초과하는 경우 최대 10명이 누락될 수 있습니다. 소수점 이하는 내림합니다.
                             수집 기준 인원은 인스타그램에서 확인한 인원과 이용 플랜의 수집 한도 중 작은 값입니다.
                         </li>
                     </ol>

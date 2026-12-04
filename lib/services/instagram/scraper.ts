@@ -426,7 +426,8 @@ async function runAttempt<T>(
                 ? {
                     expected_result_count: options.expectedResultCount,
                     minimum_complete_count: minimumCompleteRelationshipCount(
-                        options.expectedResultCount
+                        options.expectedResultCount,
+                        options.relationshipCoveragePolicy
                     ),
                     coverage_ratio: options.expectedResultCount === 0
                         ? 1
@@ -753,7 +754,9 @@ export async function getFollowers(
             return pending?.then((result) => {
                 if (options?.expectedResultCount === undefined) return result;
                 try {
-                    return validateRelationshipCompleteness(result, options.expectedResultCount);
+                    return validateRelationshipCompleteness(
+                        result, options.expectedResultCount, options.relationshipCoveragePolicy
+                    );
                 } catch (error) {
                     if (error instanceof RelationshipCoverageIncompleteError) {
                         options.onIncompleteFollowerRows?.(result);
@@ -782,7 +785,9 @@ export async function getFollowing(
             const pending = p.getFollowing?.(username, providerLimit, context);
             return pending?.then((result) => options?.expectedResultCount === undefined
                 ? result
-                : validateRelationshipCompleteness(result, options.expectedResultCount));
+                : validateRelationshipCompleteness(
+                    result, options.expectedResultCount, options.relationshipCoveragePolicy
+                ));
         },
         options?.fallback ?? c.fallback,
         options

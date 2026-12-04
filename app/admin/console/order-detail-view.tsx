@@ -69,6 +69,33 @@ function stageTone(spec: StageSpec): Tone {
 
 const STAGE_LABEL: Record<Tone, string> = { ok: '완전', warn: '불완전', block: '미수집', none: '미상' };
 
+function RelationshipCoverageDetails({ followers, following }: Pick<OrderAuditSummary, 'followers' | 'following'>) {
+    const rows = [
+        { label: '팔로워', ...followers },
+        { label: '팔로잉', ...following },
+    ].map(row => ({
+        ...row,
+        missing: row.declared === null || row.collected === null
+            ? null
+            : Math.max(0, row.declared - row.collected),
+    }));
+    const hasMissing = rows.some(row => row.missing !== null && row.missing > 0);
+    return <Card title="관계 수집 현황" description={hasMissing ? '미수집 항목 · 맞팔 여부 미확인' : undefined}>
+        <div className="ac-table-box">
+            <table className="ac-table">
+                <caption className="ac-sr">팔로워·팔로잉 관계 수집 현황</caption>
+                <thead><tr><th scope="col">관계</th><th scope="col">선언</th><th scope="col">수집</th><th scope="col">미수집</th></tr></thead>
+                <tbody>{rows.map(row => <tr key={row.label}>
+                    <th scope="row">{row.label}</th>
+                    <td className="ac-num">{formatCount(row.declared)}</td>
+                    <td className="ac-num">{formatCount(row.collected)}</td>
+                    <td className="ac-num">{formatCount(row.missing)}</td>
+                </tr>)}</tbody>
+            </table>
+        </div>
+    </Card>;
+}
+
 function ledgerValue(value: unknown): string {
     if (typeof value === 'number' && Number.isFinite(value)) return value.toFixed(1);
     if (typeof value === 'string' && value.length <= 120) return value;
@@ -481,6 +508,8 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
             {summary.retention.purgeFenceReason ? <span className="ac-meta">펜스 이유: {summary.retention.purgeFenceReason}</span> : null}
             <span className="ac-meta ac-push ac-tabular">source_set {shortId(summary.sourceSetHash)}</span>
         </div>
+
+        <RelationshipCoverageDetails followers={summary.followers} following={summary.following} />
 
         <Card
             title="증거 파이프라인"

@@ -1,4 +1,5 @@
 import type { InstagramProfile, InstagramFollower } from '@/lib/types/instagram';
+import type { RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
 import type {
     ProfileFetchOutcome,
     ProfileFetchSource,
@@ -164,6 +165,7 @@ export interface ScrapeRequestOptions {
     provider?: ProviderName;
     fallback?: boolean;
     expectedResultCount?: number;
+    relationshipCoveragePolicy?: RelationshipCoveragePolicy;
     /** Internal paid-follower evidence handoff before the shared coverage check. */
     onIncompleteFollowerRows?(rows: readonly InstagramFollower[]): void;
     requestId?: string;

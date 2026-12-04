@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RELATIONSHIP_COVERAGE_POLICY, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
 import {
     getAnalysisPlan,
     PLAN_ACCESS_MODES,
@@ -44,6 +45,7 @@ const contextSchema = z.object({
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
+    paidBasicRetainedToleranceRepair: z.literal(true).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasic1700FollowingRepair: z.literal(true).optional(),
@@ -88,6 +90,7 @@ const contextSchema = z.object({
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
+    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
     detailedMutualLimit: z.union([z.literal(300), z.literal(600), z.literal(900)]),
 }).strict();
 
@@ -122,6 +125,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic1850FollowerWaiver?: true;
     paidStandardCoregentDual?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
+    paidBasicRetainedToleranceRepair?: true;
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidBasic1700FollowingRepair?: true;
@@ -151,6 +155,7 @@ export interface AnalysisV2CollectionRequestContext {
     planId: PlanId;
     followersDeclaredCount: number;
     followingDeclaredCount: number;
+    relationshipCoveragePolicy?: RelationshipCoveragePolicy;
     detailedMutualLimit: 300 | 600 | 900;
 }
 
@@ -227,6 +232,7 @@ export function createAnalysisV2CollectionRequestContextStore(
                 throw new Error(ANALYSIS_V2_COLLECTION_CONTEXT_FAILURE_CODES.invalidResult);
             }
             const plan = getAnalysisPlan(parsed.data.planId);
+            const retainedToleranceRepair = parsed.data.paidBasicRetainedToleranceRepair === true;
             const retainedBasicRelationshipPair = parsed.data.accessMode === 'production'
                 && parsed.data.providerExecutionPolicy === null
                 && (parsed.data.followersDeclaredCount === 380 && parsed.data.followingDeclaredCount === 357
@@ -240,6 +246,22 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || parsed.data.followersDeclaredCount > plan.relationshipCapacity.followers
                 || parsed.data.followingDeclaredCount > plan.relationshipCapacity.following
                 || parsed.data.excludedUsername === parsed.data.targetUsername
+                || (parsed.data.relationshipCoveragePolicy
+                    && (claim.jobKey !== 'track:relationships:collect'
+                        || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || (!retainedToleranceRepair && (parsed.data.paidVertexIncidentRecovery || parsed.data.paidCouponProfileReplay
+                        || parsed.data.paidBasicFollowerPair || parsed.data.paidBasicCoregentFollowers
+                        || parsed.data.paidBasicCoregentRetainedFollowers || parsed.data.paidBasicCoregentExhaustedFollowerPair
+                        || parsed.data.paidBasicCoregentDual || parsed.data.paidBasicRetainedRelationships
+                        || parsed.data.paidBasicCoderXFollowing || parsed.data.paidBasic1920FollowingRecovery
+                        || parsed.data.paidStandardCoregentDual || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.paidPlusCoregentFollowers))))
+                || (retainedToleranceRepair
+                    && (!parsed.data.relationshipCoveragePolicy || parsed.data.planId !== 'basic'
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.paidBasic1850FollowerWaiver || parsed.data.paidBasic0251RetainedPair
+                        || !(parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159
+                            || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50)))
                 || (parsed.data.paidCouponScoreRecovery && !parsed.data.paidCouponProfileReplay)
                 || (parsed.data.paidVertexIncidentRecovery
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))

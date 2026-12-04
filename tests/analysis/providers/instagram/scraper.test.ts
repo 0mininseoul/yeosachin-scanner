@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/observability/server', () => ({
     operationalLogger: { emit: vi.fn() },
@@ -450,6 +451,25 @@ describe('폴백', () => {
         await expect(getFollowing('x', 100, { expectedResultCount: 100 }))
             .rejects.toThrow('INCOMPLETE');
         expect(following).toHaveBeenCalledOnce();
+    });
+
+    it('applies the order policy on each side without reducing the requested count', async () => {
+        const providerRows = Array.from({ length: 90 }, (_, index) => ({ username: `u${index}` }));
+        const relationships = vi.fn().mockResolvedValue(providerRows);
+        const onTelemetry = vi.fn();
+        __setProvidersForTest(
+            { SCRAPER_FOLLOWERS: 'apify', SCRAPER_FOLLOWING: 'apify', SCRAPER_FALLBACK: 'false' },
+            { apify: providerWith({ name: 'apify', getFollowers: relationships, getFollowing: relationships }) }
+        );
+        const options = { expectedResultCount: 100, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY, onTelemetry };
+
+        await expect(getFollowers('target', 100, options)).resolves.toHaveLength(90);
+        await expect(getFollowing('target', 100, options)).resolves.toHaveLength(90);
+        expect(relationships.mock.calls.map(([, requested]) => requested)).toEqual([100, 100]);
+        expect(onTelemetry).toHaveBeenCalledTimes(2);
+        expect(onTelemetry).toHaveBeenCalledWith(expect.objectContaining({
+            expected_result_count: 100, minimum_complete_count: 90, coverage_ratio: 0.9,
+        }));
     });
 
     it('선언 count로 provider limit을 낮추고 0이면 유료 네트워크 호출을 생략한다', async () => {
