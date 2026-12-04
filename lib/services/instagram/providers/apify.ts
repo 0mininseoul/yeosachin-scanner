@@ -946,6 +946,14 @@ export function parseApifyRelationshipDataset(
     return rows;
 }
 
+/** Bound archival input identifies a following-only run whose old rows lacked a type field. */
+export function parseApifyPublicSignalFollowingArchive(
+    items: Array<Record<string, unknown>>, target: string, actorLimit: number,
+) {
+    return parseApifyRelationshipDataset(items.map(item => ({ ...item, type: item.type ?? 'following' })),
+        target, 'following', actorLimit, true, publicSignalRelationshipItemSchema);
+}
+
 const officialFollowingRowSchema = z.object({
     sourceUsername: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
     type: z.string(),

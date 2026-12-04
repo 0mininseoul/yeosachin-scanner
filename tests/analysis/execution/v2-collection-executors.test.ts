@@ -2628,6 +2628,47 @@ describe('analysis V2 concrete collection executors', () => {
         },
     );
 
+    it.each(['ready', 'blocked', 'wrong_count'] as const)(
+        'checks only the reused Basic following side against normal coverage (%s)', async scenario => {
+            const events: string[] = [];
+            const providers = providerStore(events);
+            const getFollowing = vi.fn();
+            const getFollowers = vi.fn();
+            const loadPaidBasic170053FollowingArchives = vi.fn(async () =>
+                Array.from({ length: 348 }, (_, index) => ({ username: `following_${index}`, isPrivate: false, isVerified: false })));
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: 331, followingDeclaredCount: scenario === 'wrong_count' ? 359 : 358,
+                    relationshipCoveragePolicy: 'allow_missing_10_v1',
+                    paidBasic170053FollowingArchives: scenario === 'blocked' ? 'blocked' : 'ready',
+                })),
+                getFollowing, getFollowers, loadPaidBasic170053FollowingArchives, providerRunStore: providers.value,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
+                scenario === 'ready' ? 'stop after freeze' : 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+            );
+            expect(getFollowing).not.toHaveBeenCalled();
+            expect(getFollowers).not.toHaveBeenCalled();
+            expect(events).toEqual([]);
+            expect(loadPaidBasic170053FollowingArchives).toHaveBeenCalledTimes(scenario === 'ready' ? 1 : 0);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'ready' ? 1 : 0);
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'ready' ? 1 : 0);
+            if (scenario === 'ready') {
+                const saved = checkpointRelationshipSide.mock.calls[0]?.[0];
+                expect(saved).toMatchObject({
+                    side: 'following', declaredCount: 358, relationshipCoveragePolicy: 'allow_missing_10_v1',
+                    source: { provider: 'apify', providerRunId: 'd1ba1c4b5d268ab566ca0f9c7487eed939b0061bf527e78149dedcbc82f04b55' },
+                });
+                expect(saved.rows).toHaveLength(348);
+            }
+        },
+    );
+
     const sequentialRelationshipCases = [
         { followers: 292, following: 285, followersMinimum: 290, followingMinimum: 283,
             followersCap: 0.465, followingCap: 0.45625, followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, nologin: false },
