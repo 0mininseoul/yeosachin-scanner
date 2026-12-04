@@ -485,7 +485,6 @@ describe('account deletion migration', () => {
             preflight_created: '2026-08-09T23:50:00.000Z',
             order_created: '2026-08-09T23:55:00.000Z',
             payment_completed: '2026-08-10T00:00:00.000Z',
-            analysis_waiting: '2026-08-10T00:00:10.000Z',
         });
         const legacy = await db.query<{ timeline: { kind: string }[] }>(
             `SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->'timeline' AS timeline`, [orderId],

@@ -328,8 +328,8 @@ export function OrderTimeline({ order }: { order: AdminOrderRow }) {
     const { timelineRequestId } = order;
     if (!timeline?.length) return null;
     let expectedEvent: keyof typeof TIMELINE_LABEL | undefined;
-    if (order.precisionReviewRequired) expectedEvent = 'precision_review';
-    if (order.orderStatus === 'paid' && !order.recoveryWaiting) expectedEvent = 'analysis_waiting';
+    if (order.extendedTimeline && order.precisionReviewRequired) expectedEvent = 'precision_review';
+    if (order.extendedTimeline && order.orderStatus === 'paid' && !order.recoveryWaiting) expectedEvent = 'analysis_waiting';
     if (order.orderStatus === 'completed') expectedEvent = 'analysis_completed';
     const missingTime = expectedEvent && !timeline.some(event => event.kind === expectedEvent);
     const differentRequest = !order.retainedOrder && timelineRequestId !== undefined && timelineRequestId !== order.requestId;

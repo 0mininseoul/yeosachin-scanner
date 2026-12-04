@@ -155,15 +155,7 @@ BEGIN
                     ('preflight_created', preflight.created_at, 1),
                     ('order_created', orders.created_at, 2),
                     ('payment_completed', orders.paid_at, 3),
-                    ('analysis_waiting', COALESCE(fulfillment.created_at, (
-                        SELECT pg_catalog.min(accepted.processed_at)
-                        FROM public.earlybird_webhook_events AS accepted
-                        WHERE accepted.order_id = orders.id AND accepted.payment_id = orders.payment_id
-                          AND accepted.event_type = 'payment.completed' AND accepted.disposition = 'accepted'
-                          AND accepted.product_id = orders.expected_groble_product_id
-                          AND accepted.product_id = orders.actual_groble_product_id
-                          AND accepted.amount_krw = orders.actual_amount_krw
-                    )), 4),
+                    ('analysis_waiting', fulfillment.created_at, 4),
                     ('analysis_requested', analysis.created_at, 5),
                     ('precision_review', CASE WHEN orders.status = 'analysis_in_progress'
                           AND orders.actual_amount_krw > 0
