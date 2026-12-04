@@ -158,11 +158,12 @@ describe('CoderX manual provider', () => {
         expect(overCost.call).not.toHaveBeenCalled();
     });
 
-    it.each(['ready', '1920-ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
+    it.each(['ready', '1920-ready', '0416-ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
         'authenticates the named paid following run before opening its Dataset (%s)', async scenario => {
-            const declared = scenario === '1920-ready' ? 267 : 358;
-            const chargeCap = scenario === '1920-ready' ? 0.3491 : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
-            const ready = scenario === 'ready' || scenario === '1920-ready';
+            const declared = scenario === '1920-ready' ? 267 : scenario === '0416-ready' ? 357 : 358;
+            const chargeCap = scenario === '1920-ready' ? 0.3491 : scenario === '0416-ready' ? 0.4661
+                : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
+            const ready = scenario === 'ready' || scenario === '1920-ready' || scenario === '0416-ready';
             const storedInput = { username: scenario === 'wrong-account' ? 'other' : 'target',
                 scrape_type: scenario === 'wrong-mode' ? 'followers' : 'following',
                 max_items: scenario === 'wrong-limit' ? declared - 1 : declared };
