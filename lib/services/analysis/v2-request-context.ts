@@ -47,6 +47,11 @@ const contextSchema = z.object({
     paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     paidBasic003013PrivateNameKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     paidBasic003013AbortedProfile: z.literal(true).optional(),
+    paidBasic001626PrivateNameDigests: z.tuple([
+        z.string().regex(/^[a-f0-9]{64}$/),
+        z.string().regex(/^[a-f0-9]{64}$/),
+    ]).optional(),
+    paidBasic001626AbortedProfile: z.literal(true).optional(),
     paidBasic001015PrivateNameKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     paidBasic001015AbortedProfile: z.literal(true).optional(),
     paidStandard000454AbortedProfile: z.literal(true).optional(),
@@ -103,6 +108,8 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicPrivateNameRecoveryKey?: string;
     paidBasic003013PrivateNameKey?: string;
     paidBasic003013AbortedProfile?: true;
+    paidBasic001626PrivateNameDigests?: readonly [string, string];
+    paidBasic001626AbortedProfile?: true;
     paidBasic001015PrivateNameKey?: string;
     paidBasic001015AbortedProfile?: true;
     paidStandard000454AbortedProfile?: true;
@@ -290,6 +297,13 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.followersDeclaredCount !== 386 || parsed.data.followingDeclaredCount !== 313
                         || (parsed.data.paidBasic001015PrivateNameKey && claim.jobKey !== 'track:relationships:collect')
                         || (parsed.data.paidBasic001015AbortedProfile && claim.jobKey !== 'track:profiles:batch:1')))
+                || ((parsed.data.paidBasic001626PrivateNameDigests || parsed.data.paidBasic001626AbortedProfile)
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.followersDeclaredCount !== 297 || parsed.data.followingDeclaredCount !== 316
+                        || (parsed.data.paidBasic001626PrivateNameDigests && claim.jobKey !== 'track:relationships:collect')
+                        || (parsed.data.paidBasic001626AbortedProfile && claim.jobKey !== 'track:profiles:batch:0')))
                 || ((parsed.data.paidBasic003013PrivateNameKey || parsed.data.paidBasic003013AbortedProfile)
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'

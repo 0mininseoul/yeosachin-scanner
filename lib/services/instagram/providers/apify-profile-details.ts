@@ -123,7 +123,7 @@ interface RunReplacementProfileDetailsInput {
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
     actorBuild?: ReplacementProfileBuild;
-    retainedProfileRepairCount?: 3 | 21 | 26 | 30;
+    retainedProfileRepairCount?: 3 | 21 | 24 | 26 | 30;
     context?: ProviderCallContext;
 }
 

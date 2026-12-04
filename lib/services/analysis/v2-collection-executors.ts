@@ -1270,6 +1270,19 @@ export function createAnalysisV2RelationshipsExecutor(
                     : 'PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
             }
         }
+        if (request.paidBasic001626PrivateNameDigests) {
+            const keyDigest = (start: number, end: number) => sha256(createPrivateNameBatchIdentity(
+                staging.privateMutualRows.slice(start, end).map(row => ({
+                    id: analysisV2CandidateId(row.username), username: row.username,
+                    ...(row.fullName ? { fullName: row.fullName } : {}),
+                })), AI_STAGE_POLICY_V211_VERSION,
+            ).operationKey);
+            if (staging.privateMutualRows.length !== 133 || staging.detailedPublicUsernames.length !== 151
+                || keyDigest(0, 100) !== request.paidBasic001626PrivateNameDigests[0]
+                || keyDigest(100, 133) !== request.paidBasic001626PrivateNameDigests[1]) {
+                throw new Error('PAID_BASIC_001626_PRIVATE_NAME_INPUT_DRIFT');
+            }
+        }
         if (request.paidBasic001015PrivateNameKey) {
             const names = staging.privateMutualRows.slice(0, 100).map(row => ({
                 id: analysisV2CandidateId(row.username),
@@ -1579,6 +1592,7 @@ function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestCont
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
     if (request.paidBasic003013AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 0, missing: 21 } as const;
+    if (request.paidBasic001626AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 6, missing: 24 } as const;
     if (request.paidStandard235047RearmedProfile === 'empty_source') {
         return { jobKey: 'track:profiles:batch:3', collected: 0, missing: 30 } as const;
     }

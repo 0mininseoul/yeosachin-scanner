@@ -4398,14 +4398,23 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
-    it('seals the exact empty Basic batch and uses the replacement Actor only once', async () => {
-        const missing = Array.from({ length: 21 }, (_, index) => 'omitted' + index);
-        const usernames = [...Array.from({ length: 30 }, (_, index) => 'candidate' + index), ...missing];
+    it.each([
+        { batch: 1, retainedCount: 0, missingCount: 21, minimumNew: 19, cap: 0.0567, frozen: [154, 134] },
+        { batch: 0, retainedCount: 6, missingCount: 24, minimumNew: 21, cap: 0.0648, frozen: [297, 316] },
+    ])('seals a paid Basic batch keeping $retainedCount prior rows and repairs it once', async scenario => {
+        const { batch, retainedCount, missingCount, minimumNew, cap, frozen } = scenario;
+        const missing = Array.from({ length: missingCount }, (_, index) => 'omitted' + index);
+        const collected = Array.from({ length: retainedCount }, (_, index) => 'retained' + index);
+        const activeBatch = [...collected, ...missing];
+        const usernames = batch === 0 ? activeBatch
+            : [...Array.from({ length: 30 }, (_, index) => 'candidate' + index), ...activeBatch];
         const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
-        const readOriginal = vi.fn(async () => missing.map(name => incompleteFailure(name)));
+        const readOriginal = vi.fn(async () => [
+            ...collected.map(name => success(name, 'apify')), ...missing.map(name => incompleteFailure(name)),
+        ]);
         const repair = vi.fn(async () => missing.map((name, index) =>
-            index < 19 ? success(name, 'apify') : incompleteFailure(name)));
+            index < minimumNew ? success(name, 'apify') : incompleteFailure(name)));
         const startOriginalActor = vi.fn();
         const nativeWriter = vi.mocked(profileStore.store.checkpointFreshApify).getMockImplementation()!;
         vi.mocked(profileStore.store.checkpointFreshApify).mockImplementation(async input => {
@@ -4419,9 +4428,10 @@ describe('analysis V2 concrete collection executors', () => {
         });
         const execute = createAnalysisV2ProfileFetchExecutor({
             requestContextStore: contextStore(requestContext({
-                planId: 'basic', followersDeclaredCount: 154, followingDeclaredCount: 134,
+                planId: 'basic', followersDeclaredCount: frozen[0], followingDeclaredCount: frozen[1],
                 detailedMutualLimit: 300, paidVertexIncidentRecovery: true,
-                paidBasic003013AbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+                ...(batch === 0 ? { paidBasic001626AbortedProfile: true } : { paidBasic003013AbortedProfile: true }),
+                orderScopedCredentialSlot: 'secondary',
             })),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
@@ -4434,24 +4444,24 @@ describe('analysis V2 concrete collection executors', () => {
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
         const context = stageContext('profile_fetch', state({
             planId: 'basic', relationships: relationshipManifest(topology),
-        }), 1);
+        }), batch);
         for (let delivery = 0; delivery < 2; delivery++) {
             await expect(execute(context)).resolves.toMatchObject({
-                checkpoint: { manifest: { batch: 1, itemCount: 21 } },
+                checkpoint: { manifest: { batch, itemCount: activeBatch.length } },
             });
         }
         expect(startOriginalActor).not.toHaveBeenCalled();
         expect(readOriginal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            usernames: missing, collectedCount: 0, operationKey: createAnalysisV2ProviderOperationKey(
-                'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...missing]),
+            usernames: activeBatch, collectedCount: retainedCount, operationKey: createAnalysisV2ProviderOperationKey(
+                'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...activeBatch]),
             ),
         }));
         expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             usernames: missing, credentialSlot: 'secondary',
-            actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: 21,
+            actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: missingCount,
         }));
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0567,
+            actorId: 'apify/instagram-scraper', maxChargeUsd: cap,
             operationKey: createAnalysisV2ProviderOperationKey(
                 'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
             ),
