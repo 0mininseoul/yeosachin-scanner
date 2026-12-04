@@ -158,11 +158,14 @@ describe('CoderX manual provider', () => {
         expect(overCost.call).not.toHaveBeenCalled();
     });
 
-    it.each(['ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
+    it.each(['ready', '1920-ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
         'authenticates the named paid following run before opening its Dataset (%s)', async scenario => {
+            const declared = scenario === '1920-ready' ? 267 : 358;
+            const chargeCap = scenario === '1920-ready' ? 0.3491 : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
+            const ready = scenario === 'ready' || scenario === '1920-ready';
             const storedInput = { username: scenario === 'wrong-account' ? 'other' : 'target',
                 scrape_type: scenario === 'wrong-mode' ? 'followers' : 'following',
-                max_items: scenario === 'wrong-limit' ? 357 : 358 };
+                max_items: scenario === 'wrong-limit' ? declared - 1 : declared };
             const rows = [
                 item('alice'),
                 { ...item('bob'), id: scenario === 'identifier-conflict' ? '123' : '234',
@@ -172,19 +175,19 @@ describe('CoderX manual provider', () => {
                 rows, scenario === 'missing-input' ? undefined : storedInput,
             );
             const provider = makeCoderXProvider({ client, env: {} });
-            const going = provider.getFollowing!('target', 358, {
+            const going = provider.getFollowing!('target', declared, {
                 logicalProvider: 'apify', credentialSlot: 'secondary', actorId: CODERX_RELATIONSHIP_ACTOR_ID,
-                requireVerifiedActorInput: true, maxChargeUsd: CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
-                ...(scenario === 'ready' ? {} : { resumeRunId: 'CoderxRun12345678' }),
+                requireVerifiedActorInput: true, maxChargeUsd: chargeCap,
+                ...(ready ? {} : { resumeRunId: 'CoderxRun12345678' }),
                 recordUsage: vi.fn(), onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
             });
-            if (scenario === 'ready') {
+            if (ready) {
                 await expect(going).resolves.toEqual([
                     expect.objectContaining({ username: 'alice', providerUserId: '123' }),
                     expect.objectContaining({ username: 'bob', providerUserId: '234' }),
                 ]);
                 expect(call).toHaveBeenCalledWith(storedInput, expect.objectContaining({
-                    build: '0.0.64', memory: 1024, maxTotalChargeUsd: 0.4674,
+                    build: '0.0.64', memory: 1024, maxTotalChargeUsd: chargeCap,
                 }));
                 expect(client.dataset).toHaveBeenCalledOnce();
                 expect(client.dataset).toHaveBeenCalledWith('CoderxDataset12345678');

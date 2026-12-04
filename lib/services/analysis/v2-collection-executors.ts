@@ -9,6 +9,7 @@ import {
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
+    CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD,
     CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
     CODERX_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/coderx';
@@ -635,11 +636,13 @@ export function createAnalysisV2RelationshipsExecutor(
             && (request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
         if (coregentDual === 'waiting_target'
-            || request.paidBasicRetainedRelationships === 'waiting_target') {
+            || request.paidBasicRetainedRelationships === 'waiting_target'
+            || request.paidBasic1920FollowingRecovery === 'waiting_target') {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
         if (coregentDual === 'blocked'
-            || request.paidBasicRetainedRelationships === 'blocked') {
+            || request.paidBasicRetainedRelationships === 'blocked'
+            || request.paidBasic1920FollowingRecovery === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
@@ -1232,17 +1235,19 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 completed = { ...independent, rows };
-            } else if (request.paidBasicCoderXFollowing) {
-                if (request.paidBasicCoderXFollowing !== 'ready' || side !== 'following') {
+            } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
+                const recovery1920 = request.paidBasic1920FollowingRecovery === 'ready';
+                if ((!recovery1920 && request.paidBasicCoderXFollowing !== 'ready') || side !== 'following') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 const repair = request.paidBasic1700FollowingRepair === true;
-                const variant = repair ? 'relationship-paid-nologin-following-v1' : 'relationship-paid-coderx-following-v1';
+                const variant = repair ? 'relationship-paid-nologin-following-v1'
+                    : recovery1920 ? 'relationship-paid-coderx-following-1920-v1' : 'relationship-paid-coderx-following-v1';
                 const actor = repair ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : CODERX_RELATIONSHIP_ACTOR_ID;
                 const cap = repair
                     ? Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
                         + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5))
-                    : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
+                    : recovery1920 ? CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
                 const independent = await executeApify(
                     canonicalProviderInput([variant, apifyCanonicalInput]), actor, cap, false, true,
                 );
@@ -1310,7 +1315,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     rows: relationshipRows(retained[side]),
                 });
             }
-        } else if (request.paidBasicCoderXFollowing) {
+        } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
         } else if (request.paidBasicCoregentRetainedFollowers || followingBeforeFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
