@@ -6,6 +6,7 @@ const migrations = new URL('../../supabase/migrations/', import.meta.url);
 const db = new PGlite();
 
 const schema = `
+SET TIME ZONE 'UTC';
 CREATE ROLE anon NOLOGIN;
 CREATE ROLE authenticated NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
@@ -70,6 +71,7 @@ beforeAll(async () => {
     for (const file of [
         '20261203013000_add_admin_order_status_and_date_filters.sql',
         '20261204201000_sort_admin_orders_by_completion.sql',
+        '20261204204500_use_recorded_order_completion_for_admin_sort.sql',
     ]) {
         await db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     }
@@ -114,4 +116,31 @@ it('sorts completion evidence before pagination, including refunded and retained
     `);
     expect(orderNumbers(rows[0].data.rows)).toEqual([1, 2]);
     expect(rows[0].allowed).toBe(false);
+});
+
+it('moves a recovered order to the top only when its fulfillment actually completes', async () => {
+    await db.exec('BEGIN');
+    try {
+        await db.exec(`
+            UPDATE earlybird_orders SET status='analysis_in_progress'
+            WHERE id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+            INSERT INTO analysis_requests (id,user_id,status,completed_at)
+            SELECT request_id,account_id,'completed','2026-12-04T12:25:00Z' FROM order_sort_fixture WHERE n=1;
+            INSERT INTO earlybird_fulfillments (order_id,request_id,status)
+            SELECT order_id,request_id,'analysis_in_progress' FROM order_sort_fixture WHERE n=1;
+        `);
+        expect(orderNumbers(await sorted())).toEqual([6, 5]);
+
+        await db.exec(`
+            UPDATE earlybird_fulfillments SET status='completed', completed_at='2026-12-04T13:15:00.123456Z'
+            WHERE order_id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+            UPDATE earlybird_orders SET status='completed'
+            WHERE id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+        `);
+        const first = await sorted();
+        expect(orderNumbers(first)).toEqual([1, 6]);
+        expect(first[0].completedAt).toBe('2026-12-04T13:15:00.123456+00:00');
+    } finally {
+        await db.exec('ROLLBACK');
+    }
 });
