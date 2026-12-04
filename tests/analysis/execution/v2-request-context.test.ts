@@ -108,18 +108,19 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
-    it('accepts the retained paid Basic pair only on its production relationship claim', async () => {
+    it.each([[380, 357], [292, 285]] as const)(
+        'accepts a retained paid Basic pair only on its production relationship claim (%s/%s)', async (followers, following) => {
         const scope = {
             requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
             providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
-            paidBasicCoregentDual: 'ready', followersDeclaredCount: 380, followingDeclaredCount: 357,
+            paidBasicCoregentDual: 'ready', followersDeclaredCount: followers, followingDeclaredCount: following,
             detailedMutualLimit: 300,
         };
         const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' } as const;
         const load = (data: unknown, input: AnalysisV2CollectionJobClaim = claim) =>
             createAnalysisV2CollectionRequestContextStore(client(data).value).load(input);
         await expect(load(scope)).resolves.toMatchObject({ paidBasicCoregentDual: 'ready' });
-        await expect(load({ ...scope, followingDeclaredCount: 358 }))
+        await expect(load({ ...scope, followingDeclaredCount: following + 1 }))
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
         await expect(load({ ...scope, orderScopedCredentialSlot: 'primary' }))
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');

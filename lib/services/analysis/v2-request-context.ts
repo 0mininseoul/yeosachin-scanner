@@ -211,7 +211,8 @@ export function createAnalysisV2CollectionRequestContextStore(
             const plan = getAnalysisPlan(parsed.data.planId);
             const retainedBasicRelationshipPair = parsed.data.accessMode === 'production'
                 && parsed.data.providerExecutionPolicy === null
-                && parsed.data.followersDeclaredCount === 380 && parsed.data.followingDeclaredCount === 357;
+                && (parsed.data.followersDeclaredCount === 380 && parsed.data.followingDeclaredCount === 357
+                    || parsed.data.followersDeclaredCount === 292 && parsed.data.followingDeclaredCount === 285);
             if (
                 (parsed.data.providerExecutionPolicy?.mode === 'test_operation_split'
                     && parsed.data.accessMode !== 'test_entitlement')

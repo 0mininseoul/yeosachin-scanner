@@ -623,6 +623,8 @@ export function createAnalysisV2RelationshipsExecutor(
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const coregentDual = request.paidStandardCoregentDual ?? request.paidBasicCoregentDual;
+        const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
+            && request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285;
         if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target') {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
@@ -1190,7 +1192,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 },
                 rows: relationshipRows(completed.rows),
             };
-            if (coregentDual) {
+            if (coregentDual && !(followingBeforeFollowers && side === 'following')) {
                 verifiedSides.push(checkpoint);
                 return;
             }
@@ -1224,7 +1226,7 @@ export function createAnalysisV2RelationshipsExecutor(
             }
         } else if (request.paidBasicCoderXFollowing) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
-        } else if (request.paidBasicCoregentRetainedFollowers) {
+        } else if (request.paidBasicCoregentRetainedFollowers || followingBeforeFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
             await awaitSettledBranches([signal => collect('followers', signal)] as const);
         } else {
@@ -1236,8 +1238,8 @@ export function createAnalysisV2RelationshipsExecutor(
                     ? Promise.resolve() : collect('following', signal),
             ] as const);
         }
-        // The scoped replay must validate and reconcile both independent lists
-        // before committing either side. Ordinary orders still checkpoint each side immediately.
+        // Scoped pair recovery buffers both sides except when the verified first
+        // side must already be persisted to authorize the second provider call.
         for (const side of verifiedSides) {
             await dependencies.evidenceStore.checkpointRelationshipSide(side);
         }
