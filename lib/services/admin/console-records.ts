@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema } from '@/lib/contracts/admin-order-timeline';
-import type { AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
+import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
 } from '@/lib/contracts/admin-user-order-history';
@@ -169,6 +169,7 @@ const adminOrderRowSchema = z.object({
     targetInstagramId: z.string().max(30),
     excludedInstagramId: z.string().max(30).nullable(),
     paidAt: timestamp,
+    completedAt: timestamp.nullable().optional(),
     paidAmountKrw: z.number().int().nonnegative().nullable(),
     userName: z.string().max(255).nullable(),
     gender: z.string().max(20).nullable(),
@@ -204,6 +205,7 @@ const adminOrderRowSchema = z.object({
 export type AdminOrderRow = Omit<z.infer<typeof adminOrderRowSchema>, 'cursorPaidAt' | 'cursorId'>;
 
 const orderCursorSchema = z.object({ p: timestamp, i: z.string().uuid() }).strict();
+const completionOrderCursorSchema = orderCursorSchema.extend({ c: timestamp.nullable() });
 
 export function encodeOrderCursor(paidAt: string, id: string): string {
     return Buffer.from(JSON.stringify({ p: paidAt, i: id })).toString('base64url');
@@ -218,44 +220,62 @@ export function decodeOrderCursor(value: string): { paidAt: string; id: string }
     }
 }
 
+function decodeCompletionOrderCursor(value: string) {
+    try {
+        const cursor = completionOrderCursorSchema.parse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')));
+        return { paidAt: cursor.p, id: cursor.i, completedAt: cursor.c };
+    } catch {
+        throw new AdminConsoleCursorInvalidError();
+    }
+}
+
 export async function loadAdminOrders(
     client: RpcClient,
-    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; from?: string; to?: string; orderId?: string; requestId?: string },
+    query: { cursor?: string; pageSize: number; status?: AdminOrderStatusFilter; sort?: AdminOrderSort; from?: string; to?: string; orderId?: string; requestId?: string },
 ): Promise<{ rows: AdminOrderRow[]; nextCursor: string | null }> {
-    const cursor = query.cursor ? decodeOrderCursor(query.cursor) : null;
+    const sortByCompletion = query.sort === 'completedAt';
+    const completionCursor = sortByCompletion && query.cursor ? decodeCompletionOrderCursor(query.cursor) : null;
+    const cursor = sortByCompletion ? completionCursor : query.cursor ? decodeOrderCursor(query.cursor) : null;
     const params = {
         p_cursor_paid_at: cursor?.paidAt ?? null,
         p_cursor_id: cursor?.id ?? null,
         p_page_size: query.pageSize + 1,
     };
     const detail = Boolean(query.orderId || query.requestId);
+    const filters = {
+        p_status: query.status ?? null,
+        p_from: query.from ?? null,
+        p_to: query.to ?? null,
+        p_order_id: query.orderId ?? null,
+        p_request_id: query.requestId ?? null,
+    };
     const { data, error } = detail
         ? await client.rpc('load_admin_order_detail_with_retained_link', {
             p_order_id: query.orderId ?? null,
             p_request_id: query.requestId ?? null,
             p_page_size: params.p_page_size,
         })
-        : query.status || query.from || query.to
-        ? await client.rpc('load_admin_orders_filtered', {
-            ...params,
-            p_status: query.status ?? null,
-            p_from: query.from ?? null,
-            p_to: query.to ?? null,
-            p_order_id: query.orderId ?? null,
-            p_request_id: query.requestId ?? null,
+        : sortByCompletion
+        ? await client.rpc('load_admin_orders_sorted', {
+            ...params, ...filters, p_sort: 'completedAt', p_cursor_completed_at: completionCursor?.completedAt ?? null,
         })
+        : query.status || query.from || query.to
+        ? await client.rpc('load_admin_orders_filtered', { ...params, ...filters })
         : await client.rpc('load_admin_orders', params);
     if (error) throw new Error('ADMIN_ORDERS_UNAVAILABLE');
     const rows = z.object({ rows: z.array(adminOrderRowSchema).max(51) }).parse(data).rows;
     const page = rows.slice(0, query.pageSize);
-    const last = page[page.length - 1];
+    const last = rows.length > query.pageSize ? page.at(-1) : undefined;
+    const nextCursor = last && sortByCompletion
+        ? Buffer.from(JSON.stringify({ p: last.cursorPaidAt, i: last.cursorId, c: last.completedAt ?? null })).toString('base64url')
+        : last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null;
     return {
         rows: page.map(row => {
             const { cursorPaidAt, cursorId, userId, ...rest } = row;
             void cursorPaidAt; void cursorId;
             return { ...rest, ...(detail ? { userId } : {}), gender: displayGender(rest.gender) };
         }),
-        nextCursor: rows.length > query.pageSize && last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null,
+        nextCursor,
     };
 }
 

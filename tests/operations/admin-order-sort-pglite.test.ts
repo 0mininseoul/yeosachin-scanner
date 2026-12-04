@@ -1,0 +1,110 @@
+import { readFileSync } from 'node:fs';
+import { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+const migrations = new URL('../../supabase/migrations/', import.meta.url);
+const db = new PGlite();
+
+const schema = `
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE service_role NOLOGIN;
+CREATE TABLE users (id uuid PRIMARY KEY, name text, gender text, birthyear text, signup_attribution_label text);
+CREATE TABLE earlybird_orders (
+    id uuid PRIMARY KEY, user_id uuid, result_request_id uuid, status text, actual_amount_krw integer NOT NULL DEFAULT 4900,
+    expected_amount_krw integer, preflight_id uuid, payment_id text, disclosure_text text, plan_id text DEFAULT 'basic',
+    target_instagram_id text DEFAULT 'example', excluded_instagram_id text, paid_at timestamptz NOT NULL, client_device_label text
+);
+CREATE TABLE earlybird_fulfillments (order_id uuid PRIMARY KEY, request_id uuid, status text, completed_at timestamptz);
+CREATE TABLE analysis_requests (
+    id uuid PRIMARY KEY, user_id uuid, status text, completed_at timestamptz, idempotency_key text, pipeline_version text, error_message text
+);
+CREATE TABLE analysis_v2_failure_receipts (request_id uuid, error_code text);
+CREATE TABLE admin_retained_order_request_links (order_id uuid NOT NULL, request_id uuid NOT NULL);
+CREATE TABLE analysis_order_audit_bundles (
+    order_id uuid, request_id uuid, version integer, completeness_status text, gap_codes text[],
+    followers_collected integer, followers_declared integer, following_collected integer, following_declared integer,
+    cost_status text, cost_known_usd numeric, cost_conservative_usd numeric, assembled_at timestamptz
+);
+CREATE TABLE analysis_order_audit_assembly_queue (request_id uuid, purge_fenced_at timestamptz, status text);
+CREATE TABLE analysis_v2_cost_rollup_snapshots (
+    request_id uuid, usage_unknown boolean, total_known_cost_usd numeric,
+    total_conservative_cost_usd numeric, directly_attributable_cost_complete boolean
+);
+CREATE TABLE admin_preflight_screen_archive (preflight_id uuid);
+CREATE FUNCTION admin_console_is_real_order(integer, integer, uuid) RETURNS boolean LANGUAGE sql AS
+    $$ SELECT $1 > 0 $$;
+CREATE FUNCTION load_earlybird_final_analysis_failures(uuid[], uuid, uuid) RETURNS SETOF uuid LANGUAGE sql AS
+    $$ SELECT NULL::uuid WHERE false $$;
+CREATE FUNCTION analysis_result_publication_authorized(uuid) RETURNS boolean LANGUAGE sql AS
+    $$ SELECT false $$;
+CREATE TABLE order_sort_fixture (order_id uuid, request_id uuid, account_id uuid, n integer);
+INSERT INTO order_sort_fixture
+SELECT ('00000000-0000-4000-8000-00000000000' || n)::uuid,
+       ('10000000-0000-4000-8000-00000000000' || n)::uuid,
+       '20000000-0000-4000-8000-000000000001'::uuid, n
+FROM generate_series(1, 6) AS n;
+INSERT INTO earlybird_orders (id, user_id, result_request_id, status, paid_at, disclosure_text)
+SELECT order_id, account_id, CASE WHEN n NOT IN (4, 6) THEN request_id END,
+       CASE WHEN n=2 THEN 'refunded' WHEN n IN (1, 4) THEN 'paid' ELSE 'completed' END,
+       '2026-12-04T09:00:00Z'::timestamptz - n * interval '1 minute',
+       CASE WHEN n=6 THEN 'retained_order_ledger' END
+FROM order_sort_fixture;
+INSERT INTO analysis_requests (id, user_id, status, completed_at)
+SELECT request_id, account_id, 'completed',
+       CASE WHEN n IN (2,3) THEN '2026-12-04T10:00:00.123456Z'::timestamptz
+            ELSE '2026-12-04T12:00:00Z'::timestamptz END
+FROM order_sort_fixture WHERE n IN (2,3,6);
+INSERT INTO earlybird_fulfillments (order_id,status,completed_at)
+SELECT order_id,'completed','2026-12-04T11:00:00Z' FROM order_sort_fixture WHERE n=5;
+INSERT INTO admin_retained_order_request_links
+SELECT order_id,request_id FROM order_sort_fixture WHERE n=6;
+`;
+
+beforeAll(async () => {
+    await db.exec(schema);
+    for (const file of [
+        '20261203013000_add_admin_order_status_and_date_filters.sql',
+        '20261204201000_sort_admin_orders_by_completion.sql',
+    ]) {
+        await db.exec(readFileSync(new URL(file, migrations), 'utf8'));
+    }
+});
+
+afterAll(() => db.close());
+
+type Row = { orderId: string; cursorPaidAt: string; completedAt: string | null };
+
+async function sorted(cursor?: Row, status?: string, from?: string) {
+    const { rows } = await db.query<{ data: { rows: Row[] } }>(
+        "SELECT public.load_admin_orders_sorted($1,$2,2,$3,$4,NULL,NULL,NULL,'completedAt',$5) AS data",
+        [cursor?.cursorPaidAt ?? null, cursor?.orderId ?? null, status ?? null, from ?? null, cursor?.completedAt ?? null],
+    );
+    return rows[0].data.rows;
+}
+
+const orderNumbers = (rows: Row[]) => rows.map(row => Number(row.orderId.at(-1)));
+
+it('sorts completion evidence before pagination, including refunded and retained orders, and continues through nulls', async () => {
+    const first = await sorted();
+    expect(orderNumbers(first)).toEqual([6, 5]);
+    const second = await sorted(first[1]);
+    expect(orderNumbers(second)).toEqual([2, 3]);
+    expect(second[0].completedAt).toBe(second[1].completedAt);
+    const third = await sorted(second[1]);
+    expect(orderNumbers(third)).toEqual([1, 4]);
+    expect(third.every(row => row.completedAt === null)).toBe(true);
+    expect(orderNumbers(await sorted(third[0]))).toEqual([4]);
+    expect(await sorted(third[1])).toEqual([]);
+    expect(orderNumbers(await sorted(undefined, 'completed', '2026-12-04T08:56:30Z'))).toEqual([3]);
+
+    const { rows } = await db.query<{ data: { rows: Row[] }; allowed: boolean }>(`
+        SELECT public.load_admin_orders(NULL,NULL,2) AS data, pg_catalog.has_function_privilege(
+            'authenticated',
+            'public.load_admin_orders_sorted(timestamptz,uuid,integer,text,timestamptz,timestamptz,uuid,uuid,text,timestamptz)',
+            'EXECUTE'
+        ) AS allowed
+    `);
+    expect(orderNumbers(rows[0].data.rows)).toEqual([1, 2]);
+    expect(rows[0].allowed).toBe(false);
+});

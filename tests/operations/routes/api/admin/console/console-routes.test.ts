@@ -409,6 +409,34 @@ describe('operator console routes', () => {
         expect((await getOrders(new Request('https://example.test/api/admin/orders?status=bogus'))).status).toBe(400);
     });
 
+    it('passes the completion sort and its own cursor without losing subsecond precision', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const completedAt = '2026-12-04T12:00:00.123456Z';
+        const first = { ...orderRow(id), completedAt };
+        const params = new URLSearchParams({ sort: 'completedAt', pageSize: '1', status: 'completed' });
+        mocks.rpc.mockResolvedValueOnce({
+            data: { rows: [first, { ...orderRow('30000000-0000-4000-8000-000000000002'), completedAt: null }] },
+            error: null,
+        });
+        const response = await getOrders(new Request(`https://example.test/api/admin/orders?${params}`));
+        expect(response.status).toBe(200);
+        const result = adminOrdersSchema.parse(await response.json());
+        expect(result.rows[0].completedAt).toBe(completedAt);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_orders_sorted', expect.objectContaining({
+            p_sort: 'completedAt', p_status: 'completed', p_cursor_completed_at: null, p_page_size: 2,
+        }));
+        expect(result.nextCursor).toBeTruthy();
+
+        params.set('cursor', result.nextCursor!);
+        mocks.rpc.mockResolvedValue({ data: { rows: [] }, error: null });
+        expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(200);
+        expect(mocks.rpc).toHaveBeenLastCalledWith('load_admin_orders_sorted', expect.objectContaining({
+            p_cursor_completed_at: completedAt, p_cursor_paid_at: first.cursorPaidAt, p_cursor_id: id,
+        }));
+        params.set('sort', 'paidAt');
+        expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
+    });
+
     it('labels a queued recovery even with unknown cost and leaves ordinary queue labels alone', async () => {
         const recovery = {
             ...orderRow('30000000-0000-4000-8000-000000000001'),

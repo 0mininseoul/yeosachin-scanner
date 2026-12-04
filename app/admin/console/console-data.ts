@@ -161,6 +161,7 @@ export const adminOrdersSchema = z.object({
         targetInstagramId: z.string(),
         excludedInstagramId: z.string().nullable(),
         paidAt: z.string(),
+        completedAt: z.string().nullable().optional(),
         paidAmountKrw: z.number().int().nullable(),
         userName: z.string().nullable(),
         gender: z.string().nullable(),

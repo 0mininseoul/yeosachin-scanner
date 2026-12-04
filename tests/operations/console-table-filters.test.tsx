@@ -10,7 +10,7 @@ import { PreflightView } from '@/app/admin/console/preflight-view';
 import { UsersView } from '@/app/admin/console/users-view';
 
 function Orders() {
-    const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '' });
+    const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '', sort: 'paidAt' });
     const [query, setQuery] = useState('');
     const filteredOrders = useFilteredOrders(filters, 0, orderSearchRequestId(query));
     return <OrdersView
@@ -25,6 +25,48 @@ function changeInput(input: HTMLInputElement, value: string) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+it('opens completion sorting from the first page and keeps it when fetching more', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const row: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000001', requestId: null, orderStatus: 'completed',
+        targetInstagramId: 'completed.example', excludedInstagramId: null, planId: 'basic',
+        paidAt: '2026-12-03T08:00:00Z', completedAt: '2026-12-03T09:00:00Z', paidAmountKrw: 4900,
+        preflightId: null, preflightScreenArchived: false, userName: null, gender: null, birthyear: null,
+        attributionLabel: null, deviceLabel: null, bundle: null, costSnapshot: null,
+    };
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.searchParams.has('cursor')) return Response.json({
+            rows: [{ ...row, orderId: '30000000-0000-4000-8000-000000000002', targetInstagramId: 'waiting.example', completedAt: null }],
+            nextCursor: null,
+        });
+        return Response.json({ rows: [row], nextCursor: 'next-completion' });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const button = (label: string) => [...container.querySelectorAll('button')].find(element => element.textContent === label)!;
+    try {
+        await act(async () => root.render(<Orders />));
+        expect(button('결제 시각').getAttribute('aria-pressed')).toBe('true');
+        await act(async () => button('완료 시각').click());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt', expect.anything());
+        expect(container.querySelector('th')?.textContent).toBe('대상 · 완료 시각');
+        expect(container.querySelector('tbody')?.textContent).toContain('@completed.example');
+
+        await act(async () => button('더 불러오기').click());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt&cursor=next-completion', expect.anything());
+        expect(container.querySelector('tbody')?.textContent).toContain('완료 기록 없음');
+
+        await act(async () => button('결제 시각').click());
+        expect(container.querySelector('th')?.textContent).toBe('대상 · 결제 시각');
+        expect(container.querySelector('tbody')?.textContent).not.toContain('@completed.example');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
 
 it.each([
     { View: Orders, status: 'paid', label: '주문 상태', existing: '요금제', basis: '결제', key: 'status' },
