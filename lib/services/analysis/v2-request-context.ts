@@ -45,6 +45,8 @@ const contextSchema = z.object({
     paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
     paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
+    paidBasic003013PrivateNameKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
+    paidBasic003013AbortedProfile: z.literal(true).optional(),
     paidStandardRetainedPrivateNameKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     paidStandardRetainedAbortedProfile: z.literal(true).optional(),
     paidStandard235008AbortedProfile: z.literal(true).optional(),
@@ -90,6 +92,8 @@ export interface AnalysisV2CollectionRequestContext {
     paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
     paidBasicPrivateNameRecoveryKey?: string;
+    paidBasic003013PrivateNameKey?: string;
+    paidBasic003013AbortedProfile?: true;
     paidStandardRetainedPrivateNameKey?: string;
     paidStandardRetainedAbortedProfile?: true;
     paidStandard235008AbortedProfile?: true;
@@ -263,6 +267,13 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || claim.jobKey !== 'track:relationships:collect'))
+                || ((parsed.data.paidBasic003013PrivateNameKey || parsed.data.paidBasic003013AbortedProfile)
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.followersDeclaredCount !== 154 || parsed.data.followingDeclaredCount !== 134
+                        || (parsed.data.paidBasic003013PrivateNameKey && claim.jobKey !== 'track:relationships:collect')
+                        || (parsed.data.paidBasic003013AbortedProfile && claim.jobKey !== 'track:profiles:batch:1')))
                 || ((parsed.data.paidStandardRetainedPrivateNameKey || parsed.data.paidStandardRetainedAbortedProfile)
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'

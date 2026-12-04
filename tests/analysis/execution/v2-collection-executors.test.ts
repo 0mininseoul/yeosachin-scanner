@@ -4221,6 +4221,66 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
+    it('seals the exact empty Basic batch and uses the replacement Actor only once', async () => {
+        const missing = Array.from({ length: 21 }, (_, index) => 'omitted' + index);
+        const usernames = [...Array.from({ length: 30 }, (_, index) => 'candidate' + index), ...missing];
+        const profileStore = inMemoryProfileStore(null);
+        const providers = providerStore();
+        const readOriginal = vi.fn(async () => missing.map(name => incompleteFailure(name)));
+        const repair = vi.fn(async () => missing.map((name, index) =>
+            index < 19 ? success(name, 'apify') : incompleteFailure(name)));
+        const startOriginalActor = vi.fn();
+        const nativeWriter = vi.mocked(profileStore.store.checkpointFreshApify).getMockImplementation()!;
+        vi.mocked(profileStore.store.checkpointFreshApify).mockImplementation(async input => {
+            await nativeWriter(input);
+            return profileStore.store.checkpointFallback({
+                ...input,
+                results: missing.map(name => ({
+                    outcome: { ...incompleteFailure(name).outcome, requestCount: 0 },
+                })),
+            });
+        });
+        const execute = createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(requestContext({
+                planId: 'basic', followersDeclaredCount: 154, followingDeclaredCount: 134,
+                detailedMutualLimit: 300, paidVertexIncidentRecovery: true,
+                paidBasic003013AbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+            })),
+            profileCheckpointStore: profileStore.store,
+            providerRunStore: providers.value,
+            evidenceStore: relationshipEvidence(usernames),
+            getProfilesBatchV2: startOriginalActor,
+            loadRetainedAbortedProfile: readOriginal,
+            runProfileRepair: repair,
+            env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+        });
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const context = stageContext('profile_fetch', state({
+            planId: 'basic', relationships: relationshipManifest(topology),
+        }), 1);
+        for (let delivery = 0; delivery < 2; delivery++) {
+            await expect(execute(context)).resolves.toMatchObject({
+                checkpoint: { manifest: { batch: 1, itemCount: 21 } },
+            });
+        }
+        expect(startOriginalActor).not.toHaveBeenCalled();
+        expect(readOriginal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usernames: missing, collectedCount: 0, operationKey: createAnalysisV2ProviderOperationKey(
+                'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...missing]),
+            ),
+        }));
+        expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usernames: missing, credentialSlot: 'secondary',
+            actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: 21,
+        }));
+        expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0567,
+            operationKey: createAnalysisV2ProviderOperationKey(
+                'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
+            ),
+        }));
+    });
+
     it.each([
         { failure: 'same-count member swap', side: 'membership', code: {}, expected: 'PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT' },
         { failure: 'metadata timeout', side: 'metadata', code: { code: 'ECONNABORTED' }, expected: 'SCRAPING_DATASET_TRANSIENT_ERROR' },
