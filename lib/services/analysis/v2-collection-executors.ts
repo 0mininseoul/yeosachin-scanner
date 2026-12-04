@@ -366,7 +366,8 @@ function collectionProviderForRequest(
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
-        || request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers
+        || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
+        || request.paidPlusCoregentFollowers
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
@@ -776,11 +777,22 @@ export function createAnalysisV2RelationshipsExecutor(
                 };
             };
             const executeApifyWithReplacement = async () => {
-                if (side === 'followers' && (request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers)) {
-                    for (const [providerInput, actorId] of [
-                        [apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID],
-                        [relationshipIncompleteReplacementIdentity(apifyCanonicalInput), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
-                    ] as const) {
+                if (side === 'followers' && (request.paidBasicCoregentExhaustedFollowerPair
+                    || request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers)) {
+                    if (request.paidBasicCoregentExhaustedFollowerPair === 'blocked') {
+                        throw new Error('ADOPTION_DATASET_UNAVAILABLE');
+                    }
+                    const retainedRuns = request.paidBasicCoregentExhaustedFollowerPair
+                        ? [
+                            [canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
+                            [canonicalProviderInput(['relationship-paid-follower-pair-primary-v1', apifyCanonicalInput]), APIFY_RELATIONSHIP_ACTOR_ID],
+                            [canonicalProviderInput(['relationship-paid-follower-pair-supplement-v1', apifyCanonicalInput]), APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID],
+                        ] as const
+                        : [
+                            [apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID],
+                            [relationshipIncompleteReplacementIdentity(apifyCanonicalInput), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
+                        ] as const;
+                    for (const [providerInput, actorId] of retainedRuns) {
                         const prior = await dependencies.providerRunStore.load({
                             requestId: claim.requestId, jobKey: claim.jobKey,
                             operationKey: createAnalysisV2ProviderOperationKey(operation, providerInput),
@@ -1117,7 +1129,8 @@ export function createAnalysisV2RelationshipsExecutor(
             await awaitSettledBranches([
                 signal => collect('followers', signal),
                 signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers
-                    || request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers
+                    || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
+                    || request.paidPlusCoregentFollowers
                     ? Promise.resolve() : collect('following', signal),
             ] as const);
         }

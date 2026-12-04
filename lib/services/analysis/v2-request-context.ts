@@ -35,6 +35,7 @@ const contextSchema = z.object({
     paidBasicFollowerPair: z.literal(true).optional(),
     paidBasicCoregentFollowers: z.literal(true).optional(),
     paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
+    paidBasicCoregentExhaustedFollowerPair: z.enum(['blocked', 'ready']).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
     paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
@@ -67,6 +68,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicFollowerPair?: true;
     paidBasicCoregentFollowers?: true;
     paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
+    paidBasicCoregentExhaustedFollowerPair?: 'blocked' | 'ready';
     paidStandardCoregentFollowers?: true;
     paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
@@ -184,6 +186,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 313 || parsed.data.followingDeclaredCount !== 297
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasicCoregentExhaustedFollowerPair
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 193 || parsed.data.followingDeclaredCount !== 343
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentFollowers
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
