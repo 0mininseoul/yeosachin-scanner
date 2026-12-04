@@ -23,6 +23,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView, OrderTimeline } from './order-detail-view';
+import { OrderLiveProgress } from './order-live-progress';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
@@ -414,6 +415,8 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             onRetry={() => setDetailAttempt(value => value + 1)}
         />;
         else body = <div className="ac-stack">
+            {currentOrder && !currentOrder.retainedOrder && ['paid', 'analysis_in_progress'].includes(currentOrder.orderStatus)
+                ? <OrderLiveProgress key={currentOrder.orderId} orderId={currentOrder.orderId} /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
             <OrderDetailView
                 key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}
