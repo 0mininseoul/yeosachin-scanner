@@ -2314,7 +2314,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     ? [{ kind: 'female', candidateLocator: analysisV2CandidateId(item.username), sourceUrl: item.profile.profilePicUrl ?? null }]
                     : []));
             }
-            const jobFence = aiJobFence(context);
+            const verifyPaidOrder = dependencies.isAutomaticPaidOrder;
+            let paidOrder: Promise<boolean> | undefined;
+            const isAutomaticPaidOrder = verifyPaidOrder
+                ? () => paidOrder ??= verifyPaidOrder(context.claim.requestId)
+                : undefined;
+            const jobFence = { ...aiJobFence(context), isAutomaticPaidOrder };
             const standardArchiveSuccessor = context.state.planId === 'standard'
                 && context.paidStandard005408Successor === true;
             const firstScopedSuccessor = (context.paidBasic010351Successor === true || standardArchiveSuccessor)
@@ -2419,7 +2424,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 && !strictRevenueResolverDeferred && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
                 // A lookup failure only disables this optional wait. The publication
                 // quality gate performs its own required lookup when the result is below the floor.
-                && await dependencies.isAutomaticPaidOrder?.(context.claim.requestId).catch(() => false) === true;
+                && await isAutomaticPaidOrder?.().catch(() => false) === true;
             const drainStartedOptionalResolver = hasSchedulerDeadline
                 && (context.state.planId === 'plus' || drainStartedPaidBasicResolver);
             const optionalResolverDrainDeadline = () => drainStartedPaidBasicResolver

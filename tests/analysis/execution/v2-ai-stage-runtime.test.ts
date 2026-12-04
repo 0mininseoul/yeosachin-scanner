@@ -831,11 +831,17 @@ describe('durable V2 AI stage runtime', () => {
     });
 
     it.each([
-        [true, 403, AnalysisV2AiTerminalUnavailableError],
-        [true, 400, GeminiGenerationRequestRejectedError],
-        [undefined, 403, GeminiGenerationRequestRejectedError],
-    ] as const)('keeps confirmed feature refusal scoped to the recovery (%s, %s)', async (flag, status, expectedError) => {
+        [true, false, 403, AnalysisV2AiTerminalUnavailableError],
+        [true, false, 400, GeminiGenerationRequestRejectedError],
+        [undefined, false, 403, GeminiGenerationRequestRejectedError],
+        [undefined, true, 403, AnalysisV2AiTerminalUnavailableError],
+        [undefined, true, 429, GeminiGenerationRequestRejectedError],
+    ] as const)('isolates only authorized HTTP 403 feature refusals (%s, %s, %s)', async (
+        flag, confirmedPaidRefusal, status, expectedError,
+    ) => {
         const runFeatures = vi.fn().mockRejectedValue(new GeminiGenerationRequestRejectedError(status));
+        const baseAudit = cachedAuditFactory({}).createAudit;
+        const canIsolatePaidFeatureForbidden = vi.fn().mockResolvedValue(confirmedPaidRefusal);
         const validInput = {
             triage: {
                 assessment: {
@@ -853,7 +859,7 @@ describe('durable V2 AI stage runtime', () => {
         } as const;
         const runtime = createDurableAnalysisV2AiStageRuntime({
             runFeatures,
-            createAudit: cachedAuditFactory({}).createAudit,
+            createAudit: options => ({ ...baseAudit(options), canIsolatePaidFeatureForbidden }),
         });
         await expect(runtime.features({
             ...validInput,
@@ -870,6 +876,7 @@ describe('durable V2 AI stage runtime', () => {
             paidVertexIncidentRecovery: flag,
         })).rejects.toBeInstanceOf(expectedError);
         expect(runFeatures).toHaveBeenCalledOnce();
+        expect(canIsolatePaidFeatureForbidden).toHaveBeenCalledTimes(status === 403 && !flag ? 1 : 0);
     });
 
     it.each([

@@ -1050,6 +1050,76 @@ describe('analysis V2 Gemini audit adapter', () => {
     });
 
     it.each([
+        { paid: true, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: true },
+        { paid: false, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: false },
+        { paid: null, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: false },
+        { paid: true, finishReason: null, unavailable: false },
+    ])('only replays the exact durable feature refusal for an automatic paid order', async ({
+        paid, finishReason, unavailable,
+    }) => {
+        const feature = identity({ stage: 'featureAnalysis', cacheScope: 'request' });
+        const reserve = vi.fn();
+        const terminalize = vi.fn();
+        const isAutomaticPaidOrder = vi.fn();
+        if (paid === null) isAutomaticPaidOrder.mockRejectedValue(new Error('purchase lookup unavailable'));
+        else isAutomaticPaidOrder.mockResolvedValue(paid);
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: feature, resultSchema, isAutomaticPaidOrder,
+            attemptStore: {
+                reserve, terminalize,
+                loadOperation: vi.fn().mockResolvedValue([reservation({
+                    stage: feature.stage, operationKey: feature.operationKey, status: 'rejected',
+                    usageMetadataStatus: 'missing', usageComplete: false, finishReason,
+                    terminalizedAt: '2026-07-14T03:00:01.000Z',
+                })]),
+            },
+            resultStore: { loadRequest: vi.fn().mockResolvedValue(null) } as unknown as AnalysisV2AiResultStore,
+        });
+        if (unavailable) {
+            await expect(adapter.prepare()).rejects.toMatchObject({ httpStatus: 403 });
+        } else {
+            await expect(adapter.prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        }
+        await expect(adapter.canIsolatePaidFeatureForbidden?.()).resolves.toBe(unavailable);
+        expect(isAutomaticPaidOrder).toHaveBeenCalledTimes(finishReason ? 1 : 0);
+        expect(reserve).not.toHaveBeenCalled();
+        expect(terminalize).not.toHaveBeenCalled();
+    });
+
+    it('only makes first-delivery feature refusal available after telemetry was durably stored', async () => {
+        const feature = identity({ stage: 'featureAnalysis', cacheScope: 'request' });
+        const reserve = vi.fn().mockResolvedValue(reservation({
+            stage: feature.stage, operationKey: feature.operationKey,
+        }));
+        const terminalize = vi.fn().mockRejectedValueOnce(new Error('persistence unavailable'));
+        const isAutomaticPaidOrder = vi.fn().mockResolvedValue(true);
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: feature, resultSchema, isAutomaticPaidOrder,
+            attemptStore: { reserve, terminalize, loadOperation: vi.fn().mockResolvedValue([]) },
+            resultStore: { loadRequest: vi.fn().mockResolvedValue(null) } as unknown as AnalysisV2AiResultStore,
+        });
+        await adapter.prepare();
+        await adapter.onBeforeAttempt(startTelemetry({ stage: 'featureAnalysis' }));
+        const refusal = attemptTelemetry({
+            stage: 'featureAnalysis', disposition: 'rejected',
+            finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, usageMetadataStatus: 'missing',
+            usageComplete: false, tokenUsage: null, estimatedCostUsd: null,
+        });
+        await expect(adapter.onAttemptTelemetry(refusal)).rejects.toThrow('persistence unavailable');
+        await expect(adapter.canIsolatePaidFeatureForbidden?.()).resolves.toBe(false);
+        expect(isAutomaticPaidOrder).not.toHaveBeenCalled();
+
+        await adapter.onAttemptTelemetry(refusal);
+        await expect(adapter.canIsolatePaidFeatureForbidden?.()).resolves.toBe(true);
+        expect(terminalize).toHaveBeenLastCalledWith(expect.objectContaining({
+            operationKey: feature.operationKey, reservationToken, status: 'rejected',
+            usageMetadataStatus: 'missing', finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+        }));
+        expect(reserve).toHaveBeenCalledOnce();
+        expect(isAutomaticPaidOrder).toHaveBeenCalledOnce();
+    });
+
+    it.each([
         { authorized: true, schedulerRecoveryOnly: false, canStart: true },
         { authorized: false, schedulerRecoveryOnly: false, canStart: false },
         { authorized: true, schedulerRecoveryOnly: true, canStart: false },
