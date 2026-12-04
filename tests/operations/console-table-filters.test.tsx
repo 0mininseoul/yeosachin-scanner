@@ -53,11 +53,18 @@ it('opens completion sorting from the first page and keeps it when fetching more
         await act(async () => button('완료 시각').click());
         expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt', expect.anything());
         expect(container.querySelector('th')?.textContent).toBe('대상 · 완료 시각');
-        expect(container.querySelector('tbody')?.textContent).toContain('@completed.example');
+        const completedCell = container.querySelector('tbody tr td')!;
+        expect(completedCell.textContent).toContain('@completed.example');
+        expect([...completedCell.querySelectorAll('time')].map(time => time.dateTime)).toEqual([row.completedAt, row.paidAt]);
+        expect(completedCell.textContent).toContain('완료 시각 ');
+        expect(completedCell.textContent).toContain('결제 시각 ');
 
         await act(async () => button('더 불러오기').click());
         expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt&cursor=next-completion', expect.anything());
-        expect(container.querySelector('tbody')?.textContent).toContain('완료 기록 없음');
+        const waitingCell = container.querySelector('tbody tr:nth-child(2) td')!;
+        expect(waitingCell.textContent).toContain('완료 기록 없음');
+        expect(waitingCell.textContent).toContain('결제 시각 ');
+        expect(waitingCell.querySelector('time')?.dateTime).toBe(row.paidAt);
 
         await act(async () => button('결제 시각').click());
         expect(container.querySelector('th')?.textContent).toBe('대상 · 결제 시각');
