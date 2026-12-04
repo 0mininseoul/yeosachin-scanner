@@ -4,6 +4,7 @@ import {
 } from './v2-paid-standard-0416-retained-followers';
 import { createHash } from 'node:crypto';
 import { loadPaidStandard1053FollowerUnion, STANDARD_1053_FOLLOWER_UNION_RECEIPT } from './v2-paid-standard-1053-follower-union';
+import { loadPaidPlus1037FollowerUnion, PLUS_1037_FOLLOWER_UNION_RECEIPT } from './v2-paid-plus-1037-follower-union';
 import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { analysisV2CandidateId } from './v2-candidate-identity';
@@ -233,6 +234,7 @@ export interface AnalysisV2CollectionExecutorDependencies {
     loadPaidStandard0416RetainedFollowers?: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing?: typeof loadPaidStandard0416RetainedFollowing;
     loadPaidStandard1053FollowerUnion?: typeof loadPaidStandard1053FollowerUnion;
+    loadPaidPlus1037FollowerUnion?: typeof loadPaidPlus1037FollowerUnion;
     loadPaidBasicRetainedToleranceRelationships?: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive?: typeof loadPaidBasic0501CoregentArchive;
     loadPaidBasic1332CoregentArchive?: typeof loadPaidBasic1332CoregentArchive;
@@ -267,6 +269,7 @@ interface ResolvedDependencies {
     loadPaidStandard0416RetainedFollowers: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing: typeof loadPaidStandard0416RetainedFollowing;
     loadPaidStandard1053FollowerUnion: typeof loadPaidStandard1053FollowerUnion;
+    loadPaidPlus1037FollowerUnion: typeof loadPaidPlus1037FollowerUnion;
     loadPaidBasicRetainedToleranceRelationships: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive: typeof loadPaidBasic0501CoregentArchive;
     loadPaidBasic1332CoregentArchive: typeof loadPaidBasic1332CoregentArchive;
@@ -308,6 +311,7 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         loadPaidStandard0416RetainedFollowing: input.loadPaidStandard0416RetainedFollowing
             ?? loadPaidStandard0416RetainedFollowing,
         loadPaidStandard1053FollowerUnion: input.loadPaidStandard1053FollowerUnion ?? loadPaidStandard1053FollowerUnion,
+        loadPaidPlus1037FollowerUnion: input.loadPaidPlus1037FollowerUnion ?? loadPaidPlus1037FollowerUnion,
         loadPaidBasicRetainedToleranceRelationships: input.loadPaidBasicRetainedToleranceRelationships
             ?? loadPaidBasicRetainedToleranceRelationships,
         loadPaidBasic0501CoregentArchive: input.loadPaidBasic0501CoregentArchive ?? loadPaidBasic0501CoregentArchive,
@@ -669,6 +673,7 @@ export function createAnalysisV2RelationshipsExecutor(
             || request.paidStandard0416OfficialArchive === 'blocked'
             || request.paidStandard1053CoderXFollowers === 'blocked'
             || request.paidStandard1053FollowerUnion === 'blocked'
+            || request.paidPlus1037FollowerUnion === 'blocked'
             || request.paidBasic0501CoregentArchive === 'blocked'
             || request.paidBasic1332CoregentArchive === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
@@ -1407,23 +1412,31 @@ export function createAnalysisV2RelationshipsExecutor(
         };
 
         let parallelFailure: PromiseRejectedResult | undefined;
-        if (request.paidStandard1053FollowerUnion === 'ready') {
-            if (standard1053CoderX || request.planId !== 'standard' || !coveragePolicy
-                || request.followersDeclaredCount !== 694 || request.followingDeclaredCount !== 318) {
+        if (request.paidStandard1053FollowerUnion === 'ready' || request.paidPlus1037FollowerUnion === 'ready') {
+            const plus = request.paidPlus1037FollowerUnion === 'ready';
+            const declaredCount = plus ? 1080 : 694;
+            const planId = plus ? 'plus' : 'standard';
+            if (!coveragePolicy || request.planId !== planId || request.followersDeclaredCount !== declaredCount
+                || request.followingDeclaredCount !== (plus ? 340 : 318)
+                || (plus ? request.paidStandard1053FollowerUnion || request.paidPlusCoregentFollowers
+                    || request.excludedUsername !== null : standard1053CoderX)) {
                 throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
             }
-            const followers = await dependencies.loadPaidStandard1053FollowerUnion(request.targetUsername, dependencies.env);
-            const retainedInput = canonicalProviderInput(['relationship-paid-standard-1053-follower-union-v1',
-                canonicalApifyRelationshipIdentity({
-                    side: 'followers', targetUsername: request.targetUsername, declaredCount: 694, planId: 'standard',
-                })]);
+            const loadUnion = plus ? dependencies.loadPaidPlus1037FollowerUnion : dependencies.loadPaidStandard1053FollowerUnion;
+            const followers = await loadUnion(request.targetUsername, dependencies.env);
+            const variant = plus ? 'relationship-paid-plus-1037-follower-union-v1'
+                : 'relationship-paid-standard-1053-follower-union-v1';
+            const retainedInput = canonicalProviderInput([variant, canonicalApifyRelationshipIdentity({
+                side: 'followers', targetUsername: request.targetUsername, declaredCount, planId,
+            })]);
             await dependencies.evidenceStore.checkpointRelationshipSide({
-                ...claim, side: 'followers', declaredCount: 694, ...coverageOptions, paidStandard1053FollowerUnion: true,
+                ...claim, side: 'followers', declaredCount, ...coverageOptions,
+                ...(plus ? { paidPlus1037FollowerUnion: true } : { paidStandard1053FollowerUnion: true }),
                 source: {
                     status: 'collected', provider: 'apify',
                     inputHash: createAnalysisV2ProviderInputHash(retainedInput),
                     providerOperationKey: createAnalysisV2ProviderOperationKey('relationship-followers', retainedInput),
-                    providerRunId: STANDARD_1053_FOLLOWER_UNION_RECEIPT,
+                    providerRunId: plus ? PLUS_1037_FOLLOWER_UNION_RECEIPT : STANDARD_1053_FOLLOWER_UNION_RECEIPT,
                 },
                 rows: relationshipRows(followers),
             });
