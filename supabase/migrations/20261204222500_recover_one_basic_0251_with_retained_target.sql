@@ -113,42 +113,49 @@ DO $migration$
 DECLARE
     patch record;
     body text;
+    previous_signature text;
     reserve constant text:='public.reserve_analysis_v2_provider_run(uuid,text,uuid,text,text,text,text,text,numeric,uuid)';
     freeze_call constant text:='public.freeze_analysis_v2_relationships(uuid,text,uuid,text,integer)';
 BEGIN
     FOR patch IN SELECT * FROM (VALUES
-        ('public.earlybird_basic_coregent_dual_order(uuid)',
+        (1,'public.earlybird_basic_coregent_dual_order(uuid)',
          $old$    SELECT o.id FROM public.earlybird_orders o$old$,
          $new$    SELECT coalesce(public.earlybird_basic_0251_relationship_order(p_request),(SELECT o.id FROM public.earlybird_orders o$new$),
-        ('public.earlybird_basic_coregent_dual_order(uuid)',
+        (2,'public.earlybird_basic_coregent_dual_order(uuid)',
          $old$=('basic',3900,50,50)));$old$,
          $new$=('basic',3900,50,50)))));$new$),
-        ('public.earlybird_basic_coregent_dual_state(uuid)',
+        (3,'public.earlybird_basic_coregent_dual_state(uuid)',
          $old$    SELECT CASE
         WHEN o.paid_at>=timestamptz '2026-12-02 23:06:03+09'$old$,
          $new$    SELECT CASE WHEN public.earlybird_basic_0251_relationship_order(p_request) IS NOT NULL
         THEN coalesce(public.earlybird_basic_0251_relationship_state(p_request),'blocked')
         ELSE (SELECT CASE WHEN o.paid_at>=timestamptz '2026-12-02 23:06:03+09'$new$),
-        ('public.earlybird_basic_coregent_dual_state(uuid)',
+        (4,'public.earlybird_basic_coregent_dual_state(uuid)',
          $old$    WHERE o.id=public.earlybird_basic_coregent_dual_order(p_request);$old$,
          $new$    WHERE o.id=public.earlybird_basic_coregent_dual_order(p_request)) END;$new$),
-        ('public.earlybird_basic_coregent_dual_bindings(uuid)',
+        (5,'public.earlybird_basic_coregent_dual_bindings(uuid)',
          $old$('followers',50,50,0.1,50),('following',50,50,0.1625,50))$old$,
          $new$('followers',50,50,0.1,50),('following',50,50,0.1625,50),
                  ('followers',380,377,0.76000,380),('following',357,354,0.54625,380))$new$),
-        ('public.earlybird_basic_coregent_dual_bindings(uuid)',
+        (6,'public.earlybird_basic_coregent_dual_bindings(uuid)',
          $old$CASE WHEN spec.checkout_followers=50 AND spec.side='followers'$old$,
          $new$CASE WHEN spec.checkout_followers IN (50,380) AND spec.side='followers'$new$),
-        (reserve,$old$CASE WHEN binding.declared=50 AND binding.side='followers'$old$,
+        (7,reserve,$old$CASE WHEN binding.declared=50 AND binding.side='followers'$old$,
                  $new$CASE WHEN binding.declared IN (50,380) AND binding.side='followers'$new$),
-        (freeze_call,$old$CASE WHEN binding.declared=50 AND binding.side='followers'$old$,
+        (8,freeze_call,$old$CASE WHEN binding.declared=50 AND binding.side='followers'$old$,
                      $new$CASE WHEN binding.declared IN (50,380) AND binding.side='followers'$new$)
-    ) AS patches(signature,before_text,after_text) LOOP
-        body:=pg_get_functiondef(patch.signature::regprocedure);
+    ) AS patches(position,signature,before_text,after_text) ORDER BY position LOOP
+        -- A function may need both its opening and closing expressions changed.
+        IF patch.signature IS DISTINCT FROM previous_signature THEN
+            IF previous_signature IS NOT NULL THEN EXECUTE body; END IF;
+            body:=pg_get_functiondef(patch.signature::regprocedure);
+            previous_signature:=patch.signature;
+        END IF;
         IF cardinality(string_to_array(body,patch.before_text))<>2
         THEN RAISE EXCEPTION 'PAID_BASIC_0251_RELATIONSHIP_ROUTINE_DRIFT %',patch.signature; END IF;
-        EXECUTE replace(body,patch.before_text,patch.after_text);
+        body:=replace(body,patch.before_text,patch.after_text);
     END LOOP;
+    EXECUTE body;
 END;
 $migration$;
 
