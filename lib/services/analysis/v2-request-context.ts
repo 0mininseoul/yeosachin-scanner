@@ -38,6 +38,7 @@ const contextSchema = z.object({
     paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
     paidBasicCoregentExhaustedFollowerPair: z.enum(['blocked', 'ready']).optional(),
     paidBasicCoregentDual: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
+    paidBasic0251CoregentFollowers: z.literal(true).optional(),
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
@@ -107,6 +108,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
     paidBasicCoregentExhaustedFollowerPair?: 'blocked' | 'ready';
     paidBasicCoregentDual?: 'blocked' | 'waiting_target' | 'ready';
+    paidBasic0251CoregentFollowers?: true;
     paidStandardCoregentDual?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
@@ -275,6 +277,10 @@ export function createAnalysisV2CollectionRequestContextStore(
                             && (parsed.data.followersDeclaredCount === 113 && parsed.data.followingDeclaredCount === 295
                             || parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159
                             || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50))
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic0251CoregentFollowers
+                    && (!retainedBasicRelationshipPair || parsed.data.paidBasicCoregentDual !== 'ready'
+                        || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentDual
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'

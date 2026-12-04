@@ -2355,6 +2355,78 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each(['complete', 'missing-following', 'following-drift', 'short-followers'] as const)(
+        'reads and checkpoints the settled 02:51 following before the first paid Coregent followers (%s)', async scenario => {
+            const providers = providerStore();
+            const { load, bindAdapterCheckpoint } = providers;
+            const original = bindAdapterCheckpoint.getMockImplementation()!;
+            const existingRunId = 'Fixture0251Following';
+            const target = requestContext().targetUsername;
+            const followingInput = canonicalProviderInput([
+                'relationship-coregent-following-v1',
+                canonicalProviderInput(['relationship-v2', 'following', target, '357', 'basic', 'apify-no-cookie']),
+            ]);
+            const followingKey = createAnalysisV2ProviderOperationKey('relationship-following', followingInput);
+            const existing = { ...storedRun({
+                requestId, jobKey: 'track:relationships:collect', claimToken,
+                operationKey: followingKey, inputHash: createAnalysisV2ProviderInputHash(followingInput),
+                logicalProvider: 'apify', actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                credentialSlot: 'secondary', maxChargeUsd: 0.54625,
+            }), actualUsageUsd: 0.356, runId: existingRunId };
+            const priorLoad = load.getMockImplementation()!;
+            load.mockImplementation(input => input.operationKey.startsWith('relationship-following:')
+                ? Promise.resolve(scenario === 'missing-following' ? null : existing) : priorLoad(input));
+            bindAdapterCheckpoint.mockImplementation(async input => {
+                const result = await original(input);
+                if (!input.operationKey.startsWith('relationship-following:')) return result;
+                expect(input.maxChargeUsd).toBe(0.54625);
+                return { ...result, checkpoint: {
+                    ...result.checkpoint, resumeRunId: existingRunId,
+                } };
+            });
+            const makeRows = (n: number) => Array.from({ length: n }, (_, index) => ({
+                username: `profile_${index}`, isPrivate: false, isVerified: false,
+            }));
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(357);
+                expect(options?.providerRun?.resumeRunId).toBe(existingRunId);
+                return makeRows(scenario === 'following-drift' ? 355 : 356);
+            });
+            const getFollowers = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(380);
+                expect(options?.providerRun).toMatchObject({
+                    actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, maxChargeUsd: 0.575,
+                });
+                expect(checkpointRelationshipSide.mock.calls).toHaveLength(1);
+                expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
+                    side: 'following', source: { providerRunId: existingRunId },
+                });
+                return makeRows(scenario === 'short-followers' ? 376 : 377);
+            });
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidBasicCoregentDual: 'ready', paidBasic0251CoregentFollowers: true,
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 380, followingDeclaredCount: 357,
+                })),
+                providerRunStore: providers.value, getFollowers, getFollowing,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+                complete: 'stop after freeze', 'short-followers': '376 unique of 380',
+                'missing-following': 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+                'following-drift': 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
+            }[scenario]);
+            const startsFollowerStage = scenario === 'complete' || scenario === 'short-followers';
+            expect(getFollowers).toHaveBeenCalledTimes(startsFollowerStage ? 1 : 0);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(
+                scenario === 'complete' ? 2 : scenario === 'short-followers' ? 1 : 0,
+            );
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'complete' ? 1 : 0);
+        },
+    );
+
     it.each(['ready', 'blocked', 'waiting_target', 'missing_archive'] as const)(
         'uses only verified stored relationship evidence on the scoped Basic recovery (%s)', async scenario => {
             const providers = providerStore();

@@ -624,7 +624,8 @@ export function createAnalysisV2RelationshipsExecutor(
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const coregentDual = request.paidStandardCoregentDual ?? request.paidBasicCoregentDual;
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
-            && request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285;
+            && (request.paidBasic0251CoregentFollowers
+                || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
         if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target') {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
@@ -1135,13 +1136,24 @@ export function createAnalysisV2RelationshipsExecutor(
                 const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
                     && (request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
                         || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357)
-                    && side === 'followers';
+                    && side === 'followers' && !request.paidBasic0251CoregentFollowers;
                 const chargeCap = officialFollowersFirst
                     ? declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD
                     : Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
-                const independent = await executeApify(
-                    canonicalProviderInput([officialFollowersFirst ? 'relationship-official-followers-recovery-v1'
-                        : `relationship-coregent-${side}-v1`, apifyCanonicalInput]),
+                const independentInput = canonicalProviderInput([officialFollowersFirst
+                    ? 'relationship-official-followers-recovery-v1' : `relationship-coregent-${side}-v1`, apifyCanonicalInput]);
+                if (request.paidBasic0251CoregentFollowers && side === 'following') {
+                    const expected = await dependencies.providerRunStore.load({
+                        requestId: claim.requestId,
+                        jobKey: claim.jobKey,
+                        operationKey: createAnalysisV2ProviderOperationKey(operation, independentInput),
+                    });
+                    if (!isReconciledSucceededRun(expected) || expected.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                        || expected.credentialSlot !== 'secondary' || expected.actualUsageUsd !== 0.356) {
+                        throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                    }
+                }
+                const independent = await executeApify(independentInput,
                     officialFollowersFirst ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID,
                     chargeCap, false, true,
                 );
@@ -1153,7 +1165,11 @@ export function createAnalysisV2RelationshipsExecutor(
                         ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
                         : 'SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
                 }
-                completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
+                const rows = validateRelationshipCompleteness(independent.rows, declaredCount);
+                if (request.paidBasic0251CoregentFollowers && side === 'following' && rows.length !== 356) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                completed = { ...independent, rows };
             } else if (request.paidBasicCoderXFollowing) {
                 if (request.paidBasicCoderXFollowing !== 'ready' || side !== 'following') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
