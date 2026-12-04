@@ -1563,6 +1563,9 @@ function requiresUnauthorizedFreshProfileRepair(
 
 function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestContext) {
     if (request.paidStandard000454AbortedProfile) return { jobKey: 'track:profiles:batch:2', collected: 29, missing: 1 } as const;
+    if (request.paidStandard235008RearmedProfile === 'partial_source') {
+        return { jobKey: 'track:profiles:batch:3', collected: 29, missing: 1 } as const;
+    }
     if (request.paidBasic001015AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 29, missing: 1 } as const;
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
@@ -1587,10 +1590,14 @@ async function loadRetainedAbortedProfile(input: {
     operationKey: string;
     providerInputHash: string;
     env: Record<string, string | undefined>;
-    rearmedProfile?: AnalysisV2CollectionRequestContext['paidStandard235047RearmedProfile'];
+    rearmedProfile?: AnalysisV2CollectionRequestContext['paidStandard235047RearmedProfile']
+        | AnalysisV2CollectionRequestContext['paidStandard235008RearmedProfile'];
 }): Promise<readonly ProfileAttemptResult[]> {
-    const rpc = input.rearmedProfile
-        ? 'load_earlybird_standard_235047_rearmed_profile' : 'load_earlybird_standard_235047_aborted_profile';
+    const partialSource = input.rearmedProfile === 'partial_source';
+    const residualRepair = input.rearmedProfile === 'residual_repair';
+    const rpc = partialSource || residualRepair ? 'load_earlybird_standard_235008_rearmed_profile'
+        : input.rearmedProfile ? 'load_earlybird_standard_235047_rearmed_profile'
+            : 'load_earlybird_standard_235047_aborted_profile';
     const { data: receipt, error } = await supabaseAdmin.rpc(rpc, {
         p_request: input.claim.requestId,
         p_job: input.claim.jobKey,
@@ -1614,11 +1621,12 @@ async function loadRetainedAbortedProfile(input: {
     try {
         const run = await client.run(receipt.runId).get();
         const settledRepair = input.rearmedProfile === 'settled_repair';
-        const expectedStatus = settledRepair ? 'SUCCEEDED' : 'ABORTED';
+        const expectedStatus = residualRepair ? 'TIMED-OUT' : settledRepair ? 'SUCCEEDED' : 'ABORTED';
         if (!run || run.id !== receipt.runId || run.status !== expectedStatus || !run.defaultDatasetId
             || (input.rearmedProfile && sha256(run.defaultDatasetId) !== receipt.datasetSha256)
-            || (settledRepair && (run.buildNumber !== PAID_RETAINED_PROFILE_RECOVERY_BUILD
-                || run.generalAccess !== 'RESTRICTED' || run.usageTotalUsd !== 0.0057))) {
+            || ((settledRepair || residualRepair) && (run.buildNumber !== PAID_RETAINED_PROFILE_RECOVERY_BUILD
+                || run.generalAccess !== 'RESTRICTED' || run.usageTotalUsd !== (residualRepair ? 0.0095 : 0.0057)))
+            || (partialSource && run.usageTotalUsd !== 0.058)) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
         }
         if (receipt.datasetSha !== undefined &&
@@ -1701,8 +1709,8 @@ async function durableFreshApifyProfiles(input: {
         }
         const results = await dependencies.loadRetainedAbortedProfile({
             claim, usernames, collectedCount: retained.collected, operationKey, providerInputHash, env: dependencies.env,
-            ...(request.paidStandard235047RearmedProfile
-                ? { rearmedProfile: request.paidStandard235047RearmedProfile } : {}),
+            rearmedProfile: request.paidStandard235008RearmedProfile === 'partial_source'
+                ? 'partial_source' : request.paidStandard235047RearmedProfile,
         });
         return dependencies.profileCheckpointStore.checkpointFreshApify({
             ...identity, requestedUsernames: usernames, results: checkpointAttemptResults(results),
@@ -2084,21 +2092,41 @@ async function repairProfileBatch(input: {
     const identity = profileIdentity(claim);
     const actorBuild = request.paidBasicProfileBuildRecovery || retained
         ? PAID_RETAINED_PROFILE_RECOVERY_BUILD : undefined;
-    const canonicalInput = profileRepairIdentity(repairUsernames, actorBuild);
+    const settledRepair = request.paidStandard235047RearmedProfile === 'settled_repair';
+    const residualRepair = request.paidStandard235008RearmedProfile === 'residual_repair';
+    let retainedResults: readonly ProfileAttemptResult[] = [];
+    if (settledRepair || residualRepair) {
+        const previousInput = profileRepairIdentity(repairUsernames, actorBuild);
+        const outcomes = await dependencies.loadRetainedAbortedProfile({
+            claim, usernames: repairUsernames, collectedCount: residualRepair ? 5 : repairUsernames.length,
+            operationKey: createAnalysisV2ProviderOperationKey('profile-repair', previousInput),
+            providerInputHash: createAnalysisV2ProviderInputHash(previousInput), env: dependencies.env,
+            rearmedProfile: residualRepair ? 'residual_repair' : 'settled_repair',
+        });
+        if (settledRepair) {
+            return dependencies.profileCheckpointStore.checkpointRepair({
+                ...identity,
+                results: checkpointAttemptResults(outcomes).map(row => ({
+                    ...row, outcome: { ...row.outcome, requestCount: 0 },
+                })),
+            });
+        }
+        if (outcomes.length !== 26 || outcomes.some(({ outcome }, index) =>
+            outcome.requestedUsername !== repairUsernames[index]
+            || (outcome.status !== 'success' && !(outcome.status === 'failed' && outcome.failureCategory === 'incomplete')))) {
+            throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+        }
+        retainedResults = outcomes.filter(row => 'profile' in row)
+            .map(row => ({
+                ...row, outcome: { ...row.outcome, requestCount: 0 },
+            }));
+        if (retainedResults.length !== 5) throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+    }
+    const retainedNames = new Set(retainedResults.map(({ outcome }) => outcome.requestedUsername));
+    const repairTargets = repairUsernames.filter(name => !retainedNames.has(name));
+    const canonicalInput = profileRepairIdentity(repairTargets, actorBuild);
     const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
     const providerInputHash = createAnalysisV2ProviderInputHash(canonicalInput);
-    if (request.paidStandard235047RearmedProfile === 'settled_repair') {
-        const outcomes = await dependencies.loadRetainedAbortedProfile({
-            claim, usernames: repairUsernames, collectedCount: repairUsernames.length,
-            operationKey, providerInputHash, env: dependencies.env, rearmedProfile: 'settled_repair',
-        });
-        return dependencies.profileCheckpointStore.checkpointRepair({
-            ...identity,
-            results: checkpointAttemptResults(outcomes).map(row => ({
-                ...row, outcome: { ...row.outcome, requestCount: 0 },
-            })),
-        });
-    }
     const mutableProviderRun: ProviderRunCheckpoint = {};
     const binding = await bindApifyRun({
         dependencies,
@@ -2110,7 +2138,7 @@ async function repairProfileBatch(input: {
         operationKey,
         inputHash: providerInputHash,
         actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
-        maxChargeUsd: profileRepairMaximumCharge(repairUsernames.length),
+        maxChargeUsd: profileRepairMaximumCharge(repairTargets.length),
         requireCurrentProviderRun: scopedFinalRepair || retained !== null,
     });
     Object.assign(mutableProviderRun, binding.checkpoint);
@@ -2123,12 +2151,12 @@ async function repairProfileBatch(input: {
     let outcomes: Awaited<ReturnType<typeof dependencies.runProfileRepair>>;
     try {
         outcomes = await dependencies.runProfileRepair({
-            usernames: repairUsernames,
+            usernames: repairTargets,
             credentialSlot,
             providerRunCheckpoint: mutableProviderRun,
             env: dependencies.env,
             ...(actorBuild ? { actorBuild } : {}),
-            ...(retained ? { retainedProfileRepairCount: retained.missing } : {}),
+            ...(retained ? { retainedProfileRepairCount: residualRepair ? 21 : retained.missing } : {}),
         });
     } catch (error) {
         if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
@@ -2136,6 +2164,15 @@ async function repairProfileBatch(input: {
     }
     if (scopedFinalRepair || retained) {
         await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
+    }
+    if (residualRepair) {
+        const byUsername = new Map([...retainedResults, ...outcomes].map(row => [row.outcome.requestedUsername, row]));
+        if (outcomes.length !== 21 || byUsername.size !== 26 || repairUsernames.some(name => !byUsername.has(name))) {
+            throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+        }
+        return dependencies.profileCheckpointStore.checkpointRepair({
+            ...identity, results: checkpointAttemptResults(repairUsernames.map(name => byUsername.get(name)!)),
+        });
     }
     return dependencies.profileCheckpointStore.checkpointRepair({
         ...identity,
