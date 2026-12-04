@@ -381,7 +381,9 @@ describe('analysis V2 per-order cost attribution migration', () => {
                 'EXPLAIN (FORMAT JSON) SELECT * FROM public.analysis_v2_cost_rollups WHERE request_id = $1',
                 [REQUEST_ID],
             );
-            expect(JSON.stringify(plan.rows)).toMatch(/"Index Cond":"[^"]*run_id = \(request\.id\)::text/);
+            const planJson = JSON.stringify(plan.rows);
+            expect(planJson).toMatch(/"Index Cond":"[^"]*run_id = \(request\.id\)::text/);
+            expect(planJson).toMatch(/"Index Cond":"[^"]*request_id = request\.id/);
         } finally {
             await db.exec('RESET enable_seqscan');
         }
