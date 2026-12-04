@@ -1230,15 +1230,21 @@ export function createAnalysisV2RelationshipsExecutor(
                 if (request.paidBasicCoderXFollowing !== 'ready' || side !== 'following') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
+                const repair = request.paidBasic1700FollowingRepair === true;
+                const variant = repair ? 'relationship-paid-nologin-following-v1' : 'relationship-paid-coderx-following-v1';
+                const actor = repair ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : CODERX_RELATIONSHIP_ACTOR_ID;
+                const cap = repair
+                    ? Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                        + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5))
+                    : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
                 const independent = await executeApify(
-                    canonicalProviderInput(['relationship-paid-coderx-following-v1', apifyCanonicalInput]),
-                    CODERX_RELATIONSHIP_ACTOR_ID, CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD, false, true,
+                    canonicalProviderInput([variant, apifyCanonicalInput]), actor, cap, false, true,
                 );
                 if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
-                if ((independent.run.actualUsageUsd ?? Infinity) > CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD) {
-                    throw new Error('SCRAPING_BUDGET_ERROR: CoderX charge exceeded the authorized cap.');
+                if ((independent.run.actualUsageUsd ?? Infinity) > cap) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: following charge exceeded the authorized cap.');
                 }
                 completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
             } else if (selectedProvider === 'selfhosted_auth') {
