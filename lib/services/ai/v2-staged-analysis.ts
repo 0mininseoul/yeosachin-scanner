@@ -2620,6 +2620,7 @@ export async function genderTriageMicrobatch(
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
                 ...stagedTelemetryOptions(audit, costRoute),
+                ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),

@@ -435,6 +435,8 @@ export interface CreateAnalysisV2AiAuditAdapterOptions<T> {
     /** A bounded scheduler recovery expired; force the stage's deterministic safe fallback. */
     schedulerTerminalUnavailable?: boolean;
     paidVertexIncidentRecovery?: true;
+    /** Do not authorize a fresh retry after the first wire attempt for this recovery. */
+    singleProviderCall?: true;
     /**
      * Persist the immutable attempt/audit rows but never read or write a
      * result checkpoint. Strict first-pass routing uses this because its
@@ -1424,8 +1426,9 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     throw new GeminiGenerationRequestRejectedError(403);
                 }
                 if (
-                    attempts.length === 4
-                    && attempts.every(attempt => attempt.status === 'rate_limited')
+                    (attempts.length === 4
+                        && attempts.every(attempt => attempt.status === 'rate_limited'))
+                    || (options.singleProviderCall && last?.status === 'rate_limited')
                 ) {
                     terminal = true;
                     throw new AnalysisV2AiResultRateLimitExhaustedError();
@@ -1467,6 +1470,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     result: null,
                     source: null,
                     startingAttempt: expectedAttempt,
+                    ...(options.singleProviderCall ? { singleProviderCall: true as const } : {}),
                 };
             })();
             return preparation;

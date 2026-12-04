@@ -1363,6 +1363,35 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(reserve).not.toHaveBeenCalled();
     });
 
+    it('does not authorize a second attempt after rate limiting a one-call recovery', async () => {
+        const reserve = vi.fn();
+        const attemptStore = {
+            reserve,
+            terminalize: vi.fn(),
+            loadOperation: vi.fn().mockResolvedValue([reservation({
+                status: 'rate_limited',
+                usageMetadataStatus: 'missing',
+                usageComplete: false,
+                latencyMs: 800,
+                estimatedCostUsd: null,
+                finishReason: null,
+                terminalizedAt: '2026-07-14T03:00:01.000Z',
+            })]),
+        };
+        const resultStore = {
+            terminalizeSuccess: vi.fn(),
+            loadRequest: vi.fn().mockResolvedValue(null),
+            checkpointGlobalHit: vi.fn().mockResolvedValue(null),
+        } as unknown as AnalysisV2AiResultStore;
+        const options = { requestId, jobKey, claimToken, resultIdentity: identity(), resultSchema, attemptStore, resultStore };
+        const recovery = createAnalysisV2AiAuditAdapter({ ...options, singleProviderCall: true });
+        await expect(recovery.prepare()).rejects.toMatchObject({ name: 'AnalysisV2AiResultRateLimitExhaustedError' });
+
+        const ordinary = createAnalysisV2AiAuditAdapter(options);
+        await expect(ordinary.prepare()).resolves.toMatchObject({ startingAttempt: 2 });
+        expect(reserve).not.toHaveBeenCalled();
+    });
+
     it('keeps mixed, noncontiguous, and metadata-drift attempt histories replay-blocked', async () => {
         const makeAttempt = (
             attempt: number,

@@ -999,6 +999,28 @@ describe('durable V2 AI stage runtime', () => {
         expect(runGenderResolution).not.toHaveBeenCalled();
     });
 
+    it('leaves protected Standard resolver keys unavailable without opening an audit', async () => {
+        const media: GenderTriageInput['media'] = [{
+            selectionId: 'profile:fixture', kind: 'profile', normalizedJpegBase64: '/9j/2Q==',
+        }];
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const operationKey = createGenderResolutionResultIdentity({ media }, policy).operationKey;
+        const createAudit = vi.fn();
+        const runGenderResolution = vi.fn();
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runGenderResolution });
+        const resolver = runtime.startGenderResolution({ media }, {
+            ...fence,
+            aiStagePolicyVersion: policy,
+            retainedStandard0956UnavailableResolvers: [operationKey, 'gender-resolution:' + 'a'.repeat(64)],
+        });
+
+        await resolver.completion;
+        expect(resolver.operationKey).toBe(operationKey);
+        expect(resolver.peek()).toEqual({ status: 'terminal_unavailable' });
+        expect(createAudit).not.toHaveBeenCalled();
+        expect(runGenderResolution).not.toHaveBeenCalled();
+    });
+
     it('uses the exact checkpoint body without reserving a new Standard resolver call', async () => {
         const media: GenderTriageInput['media'] = [{
             selectionId: 'profile:fixture',
