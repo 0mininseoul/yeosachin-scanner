@@ -4209,7 +4209,13 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
-    it('rejects a ten-row retained Dataset if a collected and omitted candidate trade places', async () => {
+    it.each([
+        { failure: 'same-count member swap', side: 'membership', code: {}, expected: 'PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT' },
+        { failure: 'metadata timeout', side: 'metadata', code: { code: 'ECONNABORTED' }, expected: 'SCRAPING_DATASET_TRANSIENT_ERROR' },
+        { failure: 'dataset unavailable', side: 'dataset', code: { statusCode: 503 }, expected: 'SCRAPING_DATASET_TRANSIENT_ERROR' },
+        { failure: 'dataset forbidden', side: 'dataset', code: { statusCode: 403 }, expected: 'PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE' },
+        { failure: 'metadata missing', side: 'metadata', code: { statusCode: 404 }, expected: 'PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE' },
+    ])('fences a retained Dataset on $failure', async ({ side, code, expected }) => {
         const retained = Array.from({ length: 13 }, (_, index) => 'retained' + index);
         const usernames = [...Array.from({ length: 120 }, (_, index) => 'candidate' + index), ...retained];
         const missing = [retained[1], retained[6], retained[11]];
@@ -4233,8 +4239,12 @@ describe('analysis V2 concrete collection executors', () => {
         const datasetGet = vi.fn().mockResolvedValue({
             items: received, total: received.length, offset: 0, count: received.length, limit: 14,
         });
+        const metadataGet = vi.fn(async () => ({ id: runId, status: 'ABORTED', defaultDatasetId: 'fixture' }));
+        const providerError = Object.assign(new Error('private provider diagnostic'), code);
+        if (side === 'metadata') metadataGet.mockRejectedValueOnce(providerError);
+        if (side === 'dataset') datasetGet.mockRejectedValueOnce(providerError);
         const client = {
-            run: vi.fn(() => ({ get: vi.fn(async () => ({ id: runId, status: 'ABORTED', defaultDatasetId: 'fixture' })) })),
+            run: vi.fn(() => ({ get: metadataGet })),
             dataset: vi.fn(() => ({ listItems: datasetGet })),
             actor: vi.fn(),
         };
@@ -4258,9 +4268,10 @@ describe('analysis V2 concrete collection executors', () => {
             const topology = createAnalysisV2CollectionTopology('profiles', usernames);
             await expect(execute(stageContext('profile_fetch', state({
                 planId: 'standard', relationships: relationshipManifest(topology),
-            }), 4))).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+            }), 4))).rejects.toThrow(expected);
+            expect(getClient).toHaveBeenCalledExactlyOnceWith(expect.any(Object), 'secondary', 5);
             expect(client.run).toHaveBeenCalledExactlyOnceWith(runId);
-            expect(datasetGet).toHaveBeenCalledOnce();
+            expect(datasetGet).toHaveBeenCalledTimes(side === 'metadata' ? 0 : 1);
             expect(client.actor).not.toHaveBeenCalled();
             expect(profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
             expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();

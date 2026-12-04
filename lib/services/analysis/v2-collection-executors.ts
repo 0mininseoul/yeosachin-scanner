@@ -1530,6 +1530,13 @@ function requiresUnauthorizedFreshProfileRepair(
         && deriveRepairUsernames(resume).length > 0;
 }
 
+const RETAINED_PROFILE_GET_TIMEOUT_SECS = 5;
+const RETAINED_PROFILE_TRANSIENT_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+const RETAINED_PROFILE_TRANSIENT_NETWORK = new Set([
+    'EAI_AGAIN', 'ECONNABORTED', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE',
+    'ERR_NETWORK', 'ESOCKETTIMEDOUT', 'ETIMEDOUT',
+]);
+
 async function loadRetainedAbortedProfile(input: {
     claim: AnalysisV2CollectionJobClaim;
     usernames: readonly string[];
@@ -1550,7 +1557,7 @@ async function loadRetainedAbortedProfile(input: {
         || typeof receipt.missingMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.missingMembership)) {
         throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
     }
-    const client = getApifyClient(input.env, 'secondary');
+    const client = getApifyClient(input.env, 'secondary', RETAINED_PROFILE_GET_TIMEOUT_SECS);
     try {
         const run = await client.run(receipt.runId).get();
         if (!run || run.id !== receipt.runId || run.status !== 'ABORTED' || !run.defaultDatasetId) {
@@ -1558,7 +1565,7 @@ async function loadRetainedAbortedProfile(input: {
         }
         const { items } = await waitForSettledApifyProfileDataset(
             client, run.defaultDatasetId, 13,
-            { datasetReadRetries: 0, datasetRetryBaseDelayMs: 0, strictEnvelope: true },
+            { datasetReadRetries: 0, datasetRetryBaseDelayMs: 0, strictEnvelope: true, propagateReadError: true },
             Date.now() + 15_000,
         );
         const profile = parseApifyProfileDataset(items, input.usernames);
@@ -1579,6 +1586,17 @@ async function loadRetainedAbortedProfile(input: {
             throw cause;
         }
         // Provider errors may contain an external URL or candidate details.
+        if (typeof cause === 'object' && cause !== null) {
+            const { statusCode, code } = cause as { statusCode?: unknown; code?: unknown };
+            const retryableHttp = typeof statusCode === 'number' && RETAINED_PROFILE_TRANSIENT_HTTP.has(statusCode);
+            const retryableNetwork = statusCode === undefined
+                && typeof code === 'string' && RETAINED_PROFILE_TRANSIENT_NETWORK.has(code);
+            const deadline = cause instanceof Error
+                && cause.message === 'SCRAPING_INCOMPLETE_ERROR: Apify profile dataset deadline was exhausted.';
+            if (retryableHttp || retryableNetwork || deadline) {
+                throw new Error('SCRAPING_DATASET_TRANSIENT_ERROR: Retained profile provider read could not complete.');
+            }
+        }
         throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
     }
 }

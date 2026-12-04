@@ -361,11 +361,15 @@ export function selectApifyApiToken(
 
 export function getApifyClient(
     env: Record<string, string | undefined> = process.env,
-    credentialSlot?: ApifyCredentialSlot
+    credentialSlot?: ApifyCredentialSlot,
+    timeoutSecs?: number
 ): ApifyClient {
     // Starting an Actor is not idempotent. The client must not retry the POST after an
     // ambiguous transport failure because that can create and charge a second run.
-    return new ApifyClient({ token: selectApifyApiToken(env, credentialSlot), maxRetries: 0 });
+    return new ApifyClient({
+        token: selectApifyApiToken(env, credentialSlot), maxRetries: 0,
+        ...(timeoutSecs === undefined ? {} : { timeoutSecs }),
+    });
 }
 
 export async function startOrResumeApifyActor(

@@ -99,6 +99,8 @@ export interface ApifyProfileDatasetReadSettings {
     datasetReadRetries: number;
     datasetRetryBaseDelayMs: number;
     strictEnvelope?: boolean;
+    /** Let a read-only caller distinguish permanent HTTP errors from transport failures. */
+    propagateReadError?: true;
 }
 
 export async function waitForSettledApifyProfileDataset(
@@ -122,7 +124,8 @@ export async function waitForSettledApifyProfileDataset(
                 }),
                 deadlineAtMs
             );
-        } catch {
+        } catch (error) {
+            if (settings.propagateReadError) throw error;
             lastPage = undefined;
         }
         if (
