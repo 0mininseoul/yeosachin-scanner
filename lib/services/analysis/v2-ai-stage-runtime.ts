@@ -100,6 +100,7 @@ export interface AnalysisV2AiJobFence {
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
     paidVertexIncidentRecovery?: true;
+    isAutomaticPaidOrder?: () => Promise<boolean>;
     publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     narrativeMaxOutputTokens?: number;
@@ -304,6 +305,7 @@ function adapter<T>(
         schedulerRecoveryOnly: fence.schedulerRecoveryOnly,
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
         paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
+        isAutomaticPaidOrder: fence.isAutomaticPaidOrder,
         ...(fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage'
             ? { singleProviderCall: true as const } : {}),
         budgetGuard: fence.budgetGuard,
@@ -991,9 +993,9 @@ export function createDurableAnalysisV2AiStageRuntime(
                 } : audit;
                 const result = await runFeatures(input, featureAudit, {
                     aiStagePolicyVersion: policyVersion,
-                }).catch(error => {
-                    if (activeFence.paidVertexIncidentRecovery
-                        && error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403) {
+                }).catch(async error => {
+                    if (error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403
+                        && (activeFence.paidVertexIncidentRecovery || await audit.canIsolatePaidFeatureForbidden?.())) {
                         throw new AnalysisV2AiFeatureUnavailableError();
                     }
                     throw error;

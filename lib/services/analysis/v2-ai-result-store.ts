@@ -408,6 +408,8 @@ export interface AnalysisV2AiAuditAdapter<T> {
         parsedResult?: unknown,
         repairedNarrative?: unknown
     ): Promise<void>;
+    /** Only a persisted provider refusal can isolate the affected paid feature. */
+    canIsolatePaidFeatureForbidden?(): Promise<boolean>;
     /** Keep only the exact already-reserved resolver attempt alive during a local batch grace trial. */
     holdActiveResolverAttempt?(includeStartedSetup?: boolean): boolean;
     finishCurrentOrFirstResolverAttempt?(): void;
@@ -435,6 +437,7 @@ export interface CreateAnalysisV2AiAuditAdapterOptions<T> {
     /** A bounded scheduler recovery expired; force the stage's deterministic safe fallback. */
     schedulerTerminalUnavailable?: boolean;
     paidVertexIncidentRecovery?: true;
+    isAutomaticPaidOrder?: () => Promise<boolean>;
     /** Do not authorize a fresh retry after the first wire attempt for this recovery. */
     singleProviderCall?: true;
     /**
@@ -1250,6 +1253,13 @@ export function createAnalysisV2AiAuditAdapter<T>(
     let startedAnyAttempt = false;
     let expectedAttempt: number | null = null;
     let terminal = false;
+    let durableFeatureForbidden = false;
+    let paidOrder: Promise<boolean> | undefined;
+    const isAutomaticPaidFeature = () => (
+        resultIdentity.stage === 'featureAnalysis' && options.isAutomaticPaidOrder
+            ? paidOrder ??= options.isAutomaticPaidOrder()
+            : Promise.resolve(false)
+    );
     const emittedTerminalAttempts = new Set<number>();
 
     const emitTerminalAttempt = (telemetry: GeminiAttemptTelemetry): void => {
@@ -1311,6 +1321,10 @@ export function createAnalysisV2AiAuditAdapter<T>(
         budgetGuard: options.budgetGuard,
         budgetOrderId: options.budgetOrderId,
         resultSchema: options.resultSchema,
+
+        async canIsolatePaidFeatureForbidden() {
+            return durableFeatureForbidden && await isAutomaticPaidFeature();
+        },
 
         async prepare() {
             if (preparation) return preparation;
@@ -1421,8 +1435,10 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     && last.usageMetadataStatus === 'missing'
                     && last.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON
                     && (allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)
-                        || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis'))) {
+                        || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis')
+                        || await isAutomaticPaidFeature())) {
                     terminal = true;
+                    durableFeatureForbidden = resultIdentity.stage === 'featureAnalysis';
                     throw new GeminiGenerationRequestRejectedError(403);
                 }
                 if (
@@ -1714,6 +1730,11 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     estimatedCostUsd: telemetry.estimatedCostUsd,
                     finishReason: telemetry.finishReason,
                 });
+                if (resultIdentity.stage === 'featureAnalysis' && telemetry.disposition === 'rejected'
+                    && telemetry.usageMetadataStatus === 'missing'
+                    && telemetry.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON) {
+                    durableFeatureForbidden = true;
+                }
                 emitTerminalAttempt(telemetry);
                 await leaseStore.release(lease);
                 if (telemetry.disposition === 'rate_limited' && telemetry.attempt < 4) {
