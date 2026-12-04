@@ -188,8 +188,16 @@ async function readSettledRetainedRepair(
         if (observed?.generalAccess && observed.generalAccess !== 'RESTRICTED') {
             throw retainedRepairReadError('SCRAPING_ACCESS_ERROR', 'RUN_ACCESS_DRIFT');
         }
-        if (typeof observed?.usageTotalUsd === 'number' && observed.usageTotalUsd > input.maxTotalChargeUsd + Number.EPSILON) {
-            throw retainedRepairReadError('SCRAPING_BUDGET_ERROR', 'RUN_COST_OVER_CAP');
+        // Terminal run metadata may omit preliminary usage. The existing
+        // provider ledger reconciles it separately against the approved cap.
+        const cost = observed?.usageTotalUsd;
+        if (cost !== undefined && cost !== null) {
+            if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) {
+                throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'RUN_COST_INVALID');
+            }
+            if (cost > input.maxTotalChargeUsd + Number.EPSILON) {
+                throw retainedRepairReadError('SCRAPING_BUDGET_ERROR', 'RUN_COST_OVER_CAP');
+            }
         }
         if (observed?.defaultDatasetId) {
             if (!APIFY_RESOURCE_ID.test(observed.defaultDatasetId)) {
@@ -202,7 +210,6 @@ async function readSettledRetainedRepair(
         }
 
         schemaFailure = true;
-        const cost = observed?.usageTotalUsd;
         if (!observed?.id) { pendingReason = 'RUN_ID_MISSING'; continue; }
         if (observed.status !== 'SUCCEEDED') {
             if (['FAILED', 'ABORTED', 'TIMED-OUT'].includes(observed.status)) {
@@ -214,10 +221,6 @@ async function readSettledRetainedRepair(
         }
         if (!observed.buildNumber) { pendingReason = 'RUN_BUILD_MISSING'; continue; }
         if (!observed.generalAccess) { pendingReason = 'RUN_ACCESS_MISSING'; continue; }
-        if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) {
-            pendingReason = 'RUN_COST_UNSETTLED';
-            continue;
-        }
         if (!observed.defaultDatasetId || !datasetId) { pendingReason = 'DATASET_ID_MISSING'; continue; }
         if (!datasetReported) {
             await input.context?.onProviderDatasetResolved?.(datasetId);
