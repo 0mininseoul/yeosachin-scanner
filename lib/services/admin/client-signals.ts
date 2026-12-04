@@ -63,7 +63,7 @@ function cookieValue(cookieHeader: string | null | undefined, name: string): str
 
 /**
  * Reads the bounded first-touch label the proxy stores for every production
- * visitor. Returns one of the nine fixed labels or null.
+ * visitor. Returns a fixed label or null.
  */
 export function attributionLabelFromCookieHeader(cookieHeader: string | null | undefined): string | null {
     return readKakaoSignupAttribution(cookieValue(cookieHeader, KAKAO_ATTRIBUTION_COOKIE)).label;

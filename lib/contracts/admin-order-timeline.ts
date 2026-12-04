@@ -11,3 +11,5 @@ export const adminExtendedOrderTimelineSchema = z.array(z.object({
     kind: z.enum([...timelineKinds, 'preflight_created', 'analysis_waiting', 'precision_review']),
     at,
 })).max(28);
+
+export const adminPrecisionReviewHistorySchema = z.array(at);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema } from '@/lib/contracts/admin-order-timeline';
+import { SIGNUP_ATTRIBUTION_LABELS } from '@/lib/services/identity/kakao-signup-attribution';
+import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
@@ -14,10 +15,7 @@ type RpcClient = {
 
 const instagramId = z.string().regex(/^[a-z0-9._]{1,30}$/);
 const timestamp = z.string().datetime({ offset: true });
-const attributionLabel = z.enum([
-    '직접 방문', 'UTM: 카카오', 'UTM: 구글', 'UTM: 인스타그램', 'UTM: 기타',
-    '외부 참조: 카카오', '외부 참조: 구글', '외부 참조: 인스타그램', '외부 참조: 기타',
-]);
+const attributionLabel = z.enum(SIGNUP_ATTRIBUTION_LABELS);
 export const leadMappingStatusSchema = z.enum([
     'legacy_unlinked', 'anonymous_device', 'authenticated_user', 'unlinked_after_deletion',
 ]);
@@ -189,6 +187,7 @@ const adminOrderRowSchema = z.object({
     }).nullable(),
     timeline: adminOrderTimelineSchema.optional(),
     extendedTimeline: adminExtendedOrderTimelineSchema.optional(),
+    precisionReviewHistory: adminPrecisionReviewHistorySchema.optional(),
     precisionReviewTimeUnknown: z.boolean().optional(),
     timelineRequestId: z.string().uuid().nullish(),
     retainedOrder: z.boolean().optional(),

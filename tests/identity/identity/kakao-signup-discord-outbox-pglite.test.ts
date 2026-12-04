@@ -34,6 +34,14 @@ const cherryRouting = readFileSync(new URL(
     '../../../supabase/migrations/20261130110000_route_cherry_signup_discord.sql',
     import.meta.url,
 ), 'utf8');
+const preflightConsole = readFileSync(new URL(
+    '../../../supabase/migrations/20261202063100_distinguish_admin_preflight_restrictions.sql',
+    import.meta.url,
+), 'utf8');
+const naverAttribution = readFileSync(new URL(
+    '../../../supabase/migrations/20261205031500_add_naver_signup_and_preflight_attribution.sql',
+    import.meta.url,
+), 'utf8');
 const KAKAO_ID = '123e4567-e89b-42d3-a456-426614174000';
 let db: PGlite;
 
@@ -61,6 +69,16 @@ beforeAll(async () => {
     await db.exec(hardenedAttributionOrigin);
     await db.exec(corpOrigin);
     await db.exec(cherryRouting);
+    await db.exec(preflightConsole);
+    await db.exec(`
+        CREATE TABLE public.users (
+            signup_attribution_label TEXT CONSTRAINT users_signup_attribution_label_check CHECK (signup_attribution_label IS NULL)
+        );
+        CREATE TABLE public.landing_leads (
+            attribution_label TEXT CONSTRAINT landing_leads_attribution_label_check CHECK (attribution_label IS NULL)
+        );
+    `);
+    await db.exec(naverAttribution);
 }, 30_000);
 
 afterAll(async () => db.close());
@@ -90,6 +108,27 @@ describe('Kakao signup Discord durable outbox', () => {
         await db.exec('RESET ROLE');
         expect(afterStage.rows).toEqual([{ cherry_signup: false }]);
     }, 30_000);
+
+    it('accepts bounded Naver labels at the landing, signup and notification storage boundaries', async () => {
+        const userId = 'c23e4567-e89b-42d3-a456-426614174000';
+        await db.query(`INSERT INTO auth.users (id, raw_app_meta_data) VALUES ($1, '{"provider":"kakao"}')`, [userId]);
+        await db.query('INSERT INTO public.users VALUES ($1)', ['UTM: 네이버']);
+        await db.query('INSERT INTO public.landing_leads VALUES ($1)', ['외부 참조: 네이버']);
+        await expect(db.query('INSERT INTO public.landing_leads VALUES ($1)', ['https://search.naver.com/'])).rejects.toMatchObject({ code: '23514' });
+        await db.exec('SET ROLE service_role');
+        try {
+            await db.query(
+                'SELECT public.set_kakao_signup_discord_outbox_profile($1,NULL,NULL,NULL,clock_timestamp(),$2,$3)',
+                [userId, '외부 참조: 네이버', 'https://search.naver.com/'],
+            );
+            const { rows } = await db.query(
+                'SELECT attribution_label FROM public.claim_kakao_signup_discord_outbox_v2($1,1)', [userId],
+            );
+            expect(rows).toEqual([{ attribution_label: '외부 참조: 네이버' }]);
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+    });
 
     it('keeps the original Cherry destination on a subsequent staging attempt', async () => {
         const userId = '923e4567-e89b-42d3-a456-426614174000';

@@ -3,6 +3,7 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
+import { CustomerProgress } from '@/app/admin0min/orders/[orderId]/progress/customer-progress';
 import { OrderLiveProgress } from '@/app/admin/console/order-live-progress';
 import { overviewSchema, type AdminOrderRow } from '@/app/admin/console/console-data';
 import { OverviewTrends } from '@/app/admin/console/overview-metrics';
@@ -27,33 +28,52 @@ function changeInput(input: HTMLInputElement, value: string) {
     input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
-it('refreshes an open order progress view and stops after order completion', async () => {
+it('opens the customer progress screen and stops its read-only polling after order completion', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
     const fetch = vi.fn<typeof globalThis.fetch>()
         .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
             init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
         }))
-        .mockResolvedValueOnce(Response.json({ status: 'queued', progressBp: null, message: '분석 요청 대기', tracks: null }))
-        .mockResolvedValueOnce(Response.json({ status: 'processing', progressBp: 4200, message: '서버에서 판독 중', tracks: null }))
-        .mockResolvedValueOnce(Response.json({ status: 'completed', progressBp: 10_000, message: '주문이 완료됐습니다.', tracks: null }));
+        .mockResolvedValueOnce(Response.json({ kind: 'waiting', message: '분석 요청 대기' }))
+        .mockResolvedValueOnce(Response.json({
+            kind: 'progress', expectedAnalysisMaxMinutes: 30,
+            progress: {
+                schemaVersion: 1,
+                snapshot: {
+                    schemaVersion: 1, requestId: '30000000-0000-4000-8000-000000000022', revision: 1, status: 'processing',
+                    progressBp: 4200, backgroundProcessing: true,
+                    tracks: Object.fromEntries(['relationshipAi', 'interactions', 'finalization'].map(track => [
+                        track, { state: 'running', stageCode: 'PROFILE_SCREENING', done: 42, total: 100, progressBp: 4200 },
+                    ])),
+                    activeProfile: null, candidateMedia: [], etaRange: null, lastEventSeq: 0,
+                },
+                events: [],
+            },
+        }))
+        .mockResolvedValueOnce(Response.json({ kind: 'completed', message: '분석이 완료됐습니다.' }));
     vi.stubGlobal('fetch', fetch);
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
-        await act(async () => root.render(<OrderLiveProgress orderId="30000000-0000-4000-8000-000000000011" />));
+        const orderId = '30000000-0000-4000-8000-000000000011';
+        await act(async () => root.render(<OrderLiveProgress orderId={orderId} />));
         expect(fetch).not.toHaveBeenCalled();
-        await act(async () => container.querySelector('button')!.click());
-        expect(container.textContent).toContain('진행 상태를 불러오는 중');
+        expect(container.querySelector('a')?.getAttribute('href')).toBe(`/admin0min/orders/${orderId}/progress`);
+        await act(async () => root.render(<CustomerProgress orderId={orderId} />));
+        expect(container.textContent).toContain('진행 상황을 불러오고 있습니다');
         await act(async () => vi.advanceTimersByTimeAsync(10_000));
         expect(container.textContent).toContain('서버 응답이 지연되고 있습니다');
-        await act(async () => vi.advanceTimersByTimeAsync(8_000));
+        await act(async () => vi.advanceTimersByTimeAsync(5_000));
         expect(container.textContent).toContain('분석 요청 대기');
-        await act(async () => vi.advanceTimersByTimeAsync(8_000));
-        expect(container.textContent).toContain('42% · 서버에서 판독 중');
-        await act(async () => vi.advanceTimersByTimeAsync(8_000));
-        expect(container.textContent).toContain('100% · 주문이 완료됐습니다.');
+        await act(async () => vi.advanceTimersByTimeAsync(5_000));
+        expect(container.textContent).toContain('꼼꼼하게 정밀 분석 중이에요.');
+        expect(container.textContent).toContain('맞팔·AI 판독');
+        expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('42');
+        expect(container.querySelector('a[href="/mypage"]')).toBeNull();
+        await act(async () => vi.advanceTimersByTimeAsync(5_000));
+        expect(container.textContent).toContain('분석이 완료됐습니다.');
         await act(async () => vi.advanceTimersByTimeAsync(24_000));
         expect(fetch).toHaveBeenCalledTimes(4);
     } finally {
@@ -531,11 +551,16 @@ it('shows recorded waiting, precision review, and completion on exact paid order
     };
     let underReview = false;
     let legacyReview = false;
+    let completedHistory = false;
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
         const url = new URL(String(input), 'https://example.test');
         const detail = underReview ? {
             ...order, orderStatus: 'analysis_in_progress', precisionReviewRequired: true,
             extendedTimeline: [...order.extendedTimeline!.slice(0, 4), { kind: 'precision_review', at: reviewAt }],
+        } : completedHistory ? {
+            ...order,
+            precisionReviewHistory: [waitingAt, reviewAt],
+            extendedTimeline: [...order.extendedTimeline!, { kind: 'precision_review', at: reviewAt }],
         } : { ...order, precisionReviewTimeUnknown: legacyReview };
         return Response.json({ rows: url.searchParams.get('orderId') === orderId ? [detail] : [], nextCursor: null });
     }));
@@ -562,6 +587,13 @@ it('shows recorded waiting, precision review, and completion on exact paid order
         expect(review.querySelector('time')?.getAttribute('datetime')).toBe(reviewAt);
 
         underReview = false;
+        completedHistory = true;
+        await act(async () => root.render(<AdminConsole key="completed-history" initialRequestId="" initialOrderId={orderId} />));
+        const recorded = [...container.querySelectorAll('ol.ac-order-timeline li')]
+            .filter(item => item.textContent?.includes('정밀 분석 필요'));
+        expect(recorded.map(item => item.querySelector('time')?.dateTime)).toEqual([waitingAt, reviewAt]);
+
+        completedHistory = false;
         legacyReview = true;
         await act(async () => root.render(<AdminConsole key="legacy-precision-review" initialRequestId="" initialOrderId={orderId} />));
         expect(container.textContent).toContain('정밀 분석 필요 판정 시각 기록 없음');

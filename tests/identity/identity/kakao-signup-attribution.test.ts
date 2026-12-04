@@ -22,3 +22,12 @@ describe('Kakao signup attribution', () => {
         expect(classifyKakaoSignupAttribution('?utm_source=person@example.test', 'not a url')).toBe('직접 방문');
     });
 });
+
+
+it('identifies Naver by tagged source and real referral hosts', () => {
+    expect(classifyKakaoSignupAttribution('?utm_source=NAVER', 'https://example.test')).toBe('UTM: 네이버');
+    expect(classifyKakaoSignupAttribution('', 'https://m.search.naver.com/search.naver')).toBe('외부 참조: 네이버');
+    expect(classifyKakaoSignupAttribution('', 'https://naver.me/link')).toBe('외부 참조: 네이버');
+    expect(classifyKakaoSignupAttribution('', 'https://naver.com.example.test')).toBe('외부 참조: 기타');
+    expect(readKakaoSignupAttribution('외부 참조: 기타|https://blog.naver.com/').label).toBe('외부 참조: 네이버');
+});

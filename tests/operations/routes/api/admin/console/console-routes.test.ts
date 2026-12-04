@@ -141,6 +141,43 @@ describe('operator console routes', () => {
         expect(mocks.loadProgress).toHaveBeenCalledTimes(1);
     });
 
+    it('returns the owner-screen projection for the linked paid request to an operator only', async () => {
+        const orderId = '30000000-0000-4000-8000-000000000011';
+        const ownerId = '30000000-0000-4000-8000-000000000012';
+        const successorId = '30000000-0000-4000-8000-000000000013';
+        const request = new Request(`https://example.test/api/admin/orders/${orderId}/progress?view=customer&currentRequest=${requestId}&afterSeq=50`);
+        const get = () => getOrderProgress(request, { params: Promise.resolve({ orderId }) });
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await get()).status).toBe(403);
+        expect(mocks.loadProgress).not.toHaveBeenCalled();
+
+        const order = {
+            user_id: ownerId, result_request_id: successorId, status: 'analysis_in_progress', paid_at: '2026-12-04T07:00:00Z',
+            disclosure_text: 'accepted', actual_amount_krw: 4900, expected_amount_krw: 4900, preflight_id: null,
+        };
+        mocks.maybeSingle.mockResolvedValueOnce({ data: order, error: null });
+        mocks.rpc
+            .mockResolvedValueOnce({ data: true, error: null })
+            .mockResolvedValueOnce({ data: { waiting: false, startedAt: '2026-12-04T07:00:15Z', expectedMaxMinutes: 30 }, error: null });
+        const track = { state: 'running', progressBp: 0, stageCode: 'PROFILE_SCREENING', done: 0, total: 20 };
+        const snapshot = {
+            schemaVersion: 1, requestId: successorId, revision: 1, status: 'processing', progressBp: 0, backgroundProcessing: true,
+            tracks: { relationshipAi: track, interactions: track, finalization: track },
+            activeProfile: null, candidateMedia: [{ maskedUsername: 'pr***', imageUrl: null, feedImageUrls: [] }],
+            etaRange: null, lastEventSeq: 0,
+        };
+        mocks.loadProgress.mockResolvedValueOnce({ snapshot, events: [] });
+        const response = await get();
+        expect(response.status).toBe(200);
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual({
+            kind: 'progress', progress: { schemaVersion: 1, snapshot, events: [] }, expectedAnalysisMaxMinutes: 30,
+        });
+        expect(mocks.loadProgress).toHaveBeenLastCalledWith({
+            requestId: successorId, userId: ownerId, afterSequence: 0, eventLimit: 200, includeCandidateMedia: true,
+        });
+    });
+
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {
         mocks.getUser.mockResolvedValueOnce({ data: { user: null }, error: null });
         expect((await getOverview(new Request('https://example.test/api/admin/overview'))).status).toBe(401);

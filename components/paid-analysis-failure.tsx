@@ -3,8 +3,10 @@ import { CaseCard, Eyebrow, ghostCls, primaryCls } from '@/components/case-ui';
 
 export function PaidAnalysisFailure({
     className = '',
+    readOnly = false,
 }: {
     className?: string;
+    readOnly?: boolean;
 }) {
     return (
         <CaseCard className={`p-7 text-center ${className}`} bracket="var(--color-blood)">
@@ -18,8 +20,10 @@ export function PaidAnalysisFailure({
                 1영업일 이내에 분석 결과를 이메일로 보내드릴게요.
             </p>
             <div className="mt-6 grid gap-2">
-                <Link href="/" className={primaryCls}>확인했어요</Link>
-                <a href="mailto:contact@ascentum.co.kr" className={ghostCls}>고객센터 문의</a>
+                {readOnly ? <span aria-disabled="true" className={primaryCls}>확인했어요</span>
+                    : <Link href="/" className={primaryCls}>확인했어요</Link>}
+                {readOnly ? <span aria-disabled="true" className={ghostCls}>고객센터 문의</span>
+                    : <a href="mailto:contact@ascentum.co.kr" className={ghostCls}>고객센터 문의</a>}
             </div>
         </CaseCard>
     );

@@ -3,6 +3,7 @@ import type { AdminOrderProgress } from '@/lib/contracts/admin-order-progress';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 import { analysisV2ProgressCopy } from '@/lib/services/analysis/owner-view-presentation';
 import { analysisV2ProgressStore } from '@/lib/services/analysis/v2-progress-store';
+import { loadOwnerProgressScreen, loadPaidFailureOrder } from '@/lib/services/analysis/owner-progress-read';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,42 @@ function progressJson(status: AdminOrderProgress['status'], message: string, pro
     return privateJson({ status, message, progressBp, tracks: null } satisfies AdminOrderProgress);
 }
 
-export async function GET(_request: Request, context: { params: Promise<{ orderId: string }> }) {
+async function customerScreen(request: Request, ownerId: string, requestId: string) {
+    const url = new URL(request.url);
+    const sameRequest = url.searchParams.get('currentRequest') === requestId;
+    const cursor = (key: string, fallback: number) => {
+        const value = Number(url.searchParams.get(key) ?? fallback);
+        return sameRequest && Number.isSafeInteger(value) && value >= 0 ? value : fallback;
+    };
+    const reviewStamp = cursor('reviewAfterDone', -1);
+    const progress = await loadOwnerProgressScreen({
+        requestId, userId: ownerId, afterSequence: cursor('afterSeq', 0), eventLimit: 200,
+        reviewStamp, allowFailedRequest: true,
+    });
+    if (!progress) return privateJson({ kind: 'waiting', message: '서버의 진행 기록을 기다리고 있습니다.' });
+    if (progress.snapshot.status === 'completed') {
+        return privateJson({ kind: 'completed', message: '분석이 완료됐습니다.' });
+    }
+    let expectedAnalysisMaxMinutes: number | null = null;
+    if (progress.snapshot.status === 'processing') {
+        // The same order-linked duration estimate displayed to the customer.
+        const { data } = await supabaseAdmin.rpc('load_paid_analysis_capacity_by_request_v1', {
+            p_request_id: requestId,
+            p_user_id: ownerId,
+        });
+        const timing = z.object({
+            waiting: z.boolean(), startedAt: z.string().datetime({ offset: true }).nullable(),
+            expectedMaxMinutes: z.number().int().positive().nullable(),
+        }).safeParse(data);
+        if (timing.success && !timing.data.waiting && timing.data.startedAt) {
+            expectedAnalysisMaxMinutes = timing.data.expectedMaxMinutes;
+        }
+    }
+    const paidFailureOrder = progress.snapshot.status === 'failed' ? await loadPaidFailureOrder(ownerId, requestId) : undefined;
+    return privateJson({ kind: 'progress', progress: { ...progress, ...(paidFailureOrder ? { paidFailureOrder } : {}) }, expectedAnalysisMaxMinutes });
+}
+
+export async function GET(request: Request, context: { params: Promise<{ orderId: string }> }) {
     const operator = await requireConsoleOperator();
     if (!operator.ok) return operator.response;
 
@@ -36,6 +72,16 @@ export async function GET(_request: Request, context: { params: Promise<{ orderI
         });
         if (orderCheckError) throw orderCheckError;
         if (isRealOrder !== true) return privateJson({ error: 'Order not found' }, 404);
+
+        if (new URL(request.url).searchParams.get('view') === 'customer') {
+            if (order.status === 'completed') return privateJson({ kind: 'completed', message: '분석이 완료됐습니다.' });
+            if (order.status !== 'paid' && order.status !== 'analysis_in_progress') {
+                return privateJson({ kind: 'closed', message: '이 주문의 분석 진행 조회가 종료됐습니다.' });
+            }
+            return order.result_request_id
+                ? await customerScreen(request, order.user_id, order.result_request_id)
+                : privateJson({ kind: 'waiting', message: '분석 요청 생성을 기다리고 있습니다.' });
+        }
 
         if (order.status === 'completed') return progressJson('completed', '주문이 완료됐습니다.', 10_000);
         if (order.status !== 'paid' && order.status !== 'analysis_in_progress') {
