@@ -783,10 +783,10 @@ export function createAnalysisV2RelationshipsExecutor(
                         throw new Error('ADOPTION_DATASET_UNAVAILABLE');
                     }
                     const retainedRuns = request.paidBasicCoregentExhaustedFollowerPair
+                        // SQL pins the already-measured short supplement receipt for this order.
                         ? [
                             [canonicalProviderInput(['relationship-official-followers-recovery-v1', apifyCanonicalInput]), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
                             [canonicalProviderInput(['relationship-paid-follower-pair-primary-v1', apifyCanonicalInput]), APIFY_RELATIONSHIP_ACTOR_ID],
-                            [canonicalProviderInput(['relationship-paid-follower-pair-supplement-v1', apifyCanonicalInput]), APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID],
                         ] as const
                         : [
                             [apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID],
