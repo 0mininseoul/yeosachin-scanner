@@ -39,7 +39,7 @@ it('opens completion sorting from the first page and keeps it when fetching more
         const url = new URL(String(input), 'https://example.test');
         if (url.searchParams.has('cursor')) return Response.json({
             rows: [{ ...row, orderId: '30000000-0000-4000-8000-000000000002', targetInstagramId: 'waiting.example', completedAt: null }],
-            nextCursor: null,
+            nextCursor: 'third-completion',
         });
         return Response.json({ rows: [row], nextCursor: 'next-completion' });
     });
@@ -62,6 +62,12 @@ it('opens completion sorting from the first page and keeps it when fetching more
         await act(async () => button('결제 시각').click());
         expect(container.querySelector('th')?.textContent).toBe('대상 · 결제 시각');
         expect(container.querySelector('tbody')?.textContent).not.toContain('@completed.example');
+
+        fetch.mockResolvedValueOnce(Response.json({ error: 'Order service unavailable' }, { status: 503 }));
+        await act(async () => button('완료 시각').click());
+        await act(async () => button('다시 시도').click());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt', expect.anything());
+        expect(container.querySelector('tbody')?.textContent).not.toContain('@waiting.example');
     } finally {
         await act(async () => root.unmount());
         container.remove();

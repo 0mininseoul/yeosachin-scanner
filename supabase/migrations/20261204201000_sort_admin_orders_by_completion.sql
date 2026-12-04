@@ -36,8 +36,7 @@ BEGIN
         SELECT orders.*,
             COALESCE(completion_analysis.completed_at,
                 CASE WHEN completion_fulfillment.status = 'completed'
-                    AND (orders.result_request_id IS NULL OR completion_fulfillment.request_id IS NULL
-                        OR completion_fulfillment.request_id = orders.result_request_id)
+                    AND (completion_request.id IS NULL OR completion_fulfillment.request_id = completion_request.id)
                     THEN completion_fulfillment.completed_at END) AS completed_at,
             CASE WHEN orders.status = 'paid' AND orders.result_request_id IS NULL THEN EXISTS (
                 SELECT 1
@@ -80,11 +79,12 @@ BEGIN
             ORDER BY bundle.version DESC
             LIMIT 1
         ) AS legacy ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT COALESCE(retained.request_id, orders.result_request_id, legacy.request_id) AS id
+        ) AS completion_request
         LEFT JOIN public.analysis_requests AS completion_analysis
             ON p_sort = 'completedAt' AND completion_analysis.user_id = orders.user_id
-           AND completion_analysis.id = COALESCE(
-               retained.request_id, orders.result_request_id, completion_fulfillment.request_id, legacy.request_id
-           )
+           AND completion_analysis.id = COALESCE(completion_request.id, completion_fulfillment.request_id)
            AND completion_analysis.status = 'completed'
         WHERE orders.paid_at IS NOT NULL
           AND public.admin_console_is_real_order(orders.actual_amount_krw, orders.expected_amount_krw, orders.preflight_id)

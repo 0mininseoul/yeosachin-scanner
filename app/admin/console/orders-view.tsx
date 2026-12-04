@@ -48,7 +48,7 @@ export function orderSearchRequestId(query: string): string | undefined {
 
 export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: number, requestId?: string) {
     const [filteredPage, setFilteredPage] = useState<{ key: string; rows: AdminOrderRow[]; nextCursor: string | null }>();
-    const [filteredError, setFilteredError] = useState<{ key: string; message: string }>();
+    const [filteredError, setFilteredError] = useState<{ key: string; message: string; cursor: string | null }>();
     const activeFetch = useRef<AbortController | null>(null);
     const [filterLoading, setFilterLoading] = useState(false);
     const { status, from, to, sort } = orderFilters;
@@ -81,7 +81,7 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
                 nextCursor: result.nextCursor,
             }));
         } catch (caught) {
-            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught) });
+            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught), cursor });
         } finally {
             if (activeFetch.current === controller) {
                 activeFetch.current = null;
@@ -99,8 +99,9 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
     }, [loadFiltered]);
 
     const activePage = filteredPage?.key === filterKey ? filteredPage : undefined;
-    return { serverFiltered, invalidRange, activePage, filteredError: filteredError?.key === filterKey ? filteredError.message : null,
-        filterLoading, loadFiltered };
+    const activeError = filteredError?.key === filterKey ? filteredError : undefined;
+    return { serverFiltered, invalidRange, activePage, filteredError: activeError?.message ?? null,
+        filterLoading, loadFiltered, retryFiltered: () => void loadFiltered(activeError?.cursor ?? null) };
 }
 
 export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onOpen, onOpenAudit, orderFilters, onOrderFiltersChange, filteredOrders, query, onQueryChange, hidden, scrollRef }: {
@@ -125,7 +126,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
     const needle = query.trim().replace(/^@+/, '').toLowerCase();
     const requestId = orderSearchRequestId(query);
     const { status, from, to, sort } = orderFilters;
-    const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered } = filteredOrders;
+    const { serverFiltered, invalidRange, activePage, filteredError, filterLoading, loadFiltered, retryFiltered } = filteredOrders;
     const listedRows = serverFiltered ? invalidRange ? [] : activePage?.rows ?? [] : rows;
     const listError = invalidRange ? '종료일은 시작일보다 빠를 수 없습니다.'
         : serverFiltered ? filteredError : error;
@@ -197,7 +198,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
             </>}
         />}
         error={listError}
-        onRetry={invalidRange ? undefined : serverFiltered ? () => void loadFiltered(activePage?.nextCursor ?? null) : onRetry}
+        onRetry={invalidRange ? undefined : serverFiltered ? retryFiltered : onRetry}
         loading={listLoading}
         loadedLabel={`${listedRows.length}건 불러옴`}
         hasNext={!listError && more}

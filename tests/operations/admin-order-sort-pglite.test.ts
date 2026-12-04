@@ -43,12 +43,12 @@ INSERT INTO order_sort_fixture
 SELECT ('00000000-0000-4000-8000-00000000000' || n)::uuid,
        ('10000000-0000-4000-8000-00000000000' || n)::uuid,
        '20000000-0000-4000-8000-000000000001'::uuid, n
-FROM generate_series(1, 6) AS n;
+FROM generate_series(1, 7) AS n;
 INSERT INTO earlybird_orders (id, user_id, result_request_id, status, paid_at, disclosure_text)
-SELECT order_id, account_id, CASE WHEN n NOT IN (4, 6) THEN request_id END,
+SELECT order_id, account_id, CASE WHEN n NOT IN (4, 5, 6, 7) THEN request_id END,
        CASE WHEN n=2 THEN 'refunded' WHEN n IN (1, 4) THEN 'paid' ELSE 'completed' END,
        '2026-12-04T09:00:00Z'::timestamptz - n * interval '1 minute',
-       CASE WHEN n=6 THEN 'retained_order_ledger' END
+       CASE WHEN n IN (6,7) THEN 'retained_order_ledger' END
 FROM order_sort_fixture;
 INSERT INTO analysis_requests (id, user_id, status, completed_at)
 SELECT request_id, account_id, 'completed',
@@ -58,7 +58,11 @@ FROM order_sort_fixture WHERE n IN (2,3,6);
 INSERT INTO earlybird_fulfillments (order_id,status,completed_at)
 SELECT order_id,'completed','2026-12-04T11:00:00Z' FROM order_sort_fixture WHERE n=5;
 INSERT INTO admin_retained_order_request_links
-SELECT order_id,request_id FROM order_sort_fixture WHERE n=6;
+SELECT order_id,request_id FROM order_sort_fixture WHERE n IN (6,7);
+INSERT INTO earlybird_fulfillments (order_id,request_id,status,completed_at)
+SELECT orders.order_id, earlier.request_id,'completed','2026-12-04T12:30:00Z'
+FROM order_sort_fixture AS orders CROSS JOIN order_sort_fixture AS earlier
+WHERE orders.n=7 AND earlier.n=1;
 `;
 
 beforeAll(async () => {
@@ -94,8 +98,11 @@ it('sorts completion evidence before pagination, including refunded and retained
     const third = await sorted(second[1]);
     expect(orderNumbers(third)).toEqual([1, 4]);
     expect(third.every(row => row.completedAt === null)).toBe(true);
-    expect(orderNumbers(await sorted(third[0]))).toEqual([4]);
-    expect(await sorted(third[1])).toEqual([]);
+    expect(orderNumbers(await sorted(third[0]))).toEqual([4, 7]);
+    const fourth = await sorted(third[1]);
+    expect(orderNumbers(fourth)).toEqual([7]);
+    expect(fourth[0].completedAt).toBeNull();
+    expect(await sorted(fourth[0])).toEqual([]);
     expect(orderNumbers(await sorted(undefined, 'completed', '2026-12-04T08:56:30Z'))).toEqual([3]);
 
     const { rows } = await db.query<{ data: { rows: Row[] }; allowed: boolean }>(`
