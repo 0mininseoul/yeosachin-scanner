@@ -350,6 +350,7 @@ async function runAttempt<T>(
         credentialSlot: options?.providerRun?.credentialSlot,
         maxChargeUsd: options?.providerRun?.maxChargeUsd,
         requireVerifiedActorInput: options?.providerRun?.requireVerifiedActorInput,
+        serverStartErrorsAreAmbiguous: options?.providerRun?.serverStartErrorsAreAmbiguous,
         startReserved: options?.providerRun?.startReserved,
         invocationWaitLimitSecs: options?.providerRun?.invocationWaitLimitSecs,
         invocationDeadlineAtMs: options?.providerRun?.invocationDeadlineAtMs

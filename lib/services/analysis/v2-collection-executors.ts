@@ -60,6 +60,7 @@ import {
     APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
     APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
     APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD,
+    publicSignalFollowingChargeCap,
     APIFY_RELATIONSHIP_ACTOR_ID,
     buildApifyProfileAttemptResults,
     parseApifyProfileDataset,
@@ -635,8 +636,9 @@ export function createAnalysisV2RelationshipsExecutor(
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const nologinRelationshipRepair = request.paidBasicNologinRelationshipRepair === true;
+        const parallelRelationshipRepair = request.paidBasicParallelRelationshipRepair === true;
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
-            && (nologinRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
+            && (nologinRelationshipRepair && !parallelRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
         if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target'
@@ -780,6 +782,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
+                            ...(parallelRelationshipRepair ? { serverStartErrorsAreAmbiguous: true as const } : {}),
                             ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
                         },
                     });
@@ -1191,6 +1194,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 completed = { ...saved, rows };
             } else if (coregentDual) {
                 const nologinFollowing = nologinRelationshipRepair && side === 'following';
+                const publicSignalFollowing = parallelRelationshipRepair && side === 'following';
                 const officialFollowers = request.paidBasicCoregentDual === 'ready'
                     && side === 'followers'
                     && (nologinRelationshipRepair ? declaredCount === 137
@@ -1198,7 +1202,11 @@ export function createAnalysisV2RelationshipsExecutor(
                             && (request.paidBasic1746OfficialFollowers
                                 || request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
                                 || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357));
-                const route = nologinFollowing ? {
+                const route = publicSignalFollowing ? {
+                    actor: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
+                    chargeCap: publicSignalFollowingChargeCap(declaredCount),
+                    variant: 'relationship-paid-public-signal-following-v1',
+                } : nologinFollowing ? {
                     actor: APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
                     chargeCap: Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
                         + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5)),
@@ -1231,7 +1239,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
                 if ((independent.run.actualUsageUsd ?? Infinity) > route.chargeCap) {
-                    throw new Error(nologinFollowing
+                    throw new Error(publicSignalFollowing
+                        ? 'SCRAPING_BUDGET_ERROR: Public Signal charge exceeded the approved cap.'
+                        : nologinFollowing
                         ? 'SCRAPING_BUDGET_ERROR: NoLogin charge exceeded the approved cap.'
                         : officialFollowers
                             ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
@@ -1311,6 +1321,7 @@ export function createAnalysisV2RelationshipsExecutor(
 
         // The database authorizes this only when the current request already holds
         // a verified following checkpoint for the same relationship job and count.
+        let parallelFailure: PromiseRejectedResult | undefined;
         if (request.paidBasicRetainedRelationships === 'ready') {
             const retained = await dependencies.loadPaidBasicRetainedRelationships(
                 request.targetUsername, dependencies.env
@@ -1336,6 +1347,14 @@ export function createAnalysisV2RelationshipsExecutor(
             }
         } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
+        } else if (parallelRelationshipRepair) {
+            // Let both authorized receipts settle. Keep a complete side if its peer is incomplete.
+            const signal = new AbortController().signal;
+            const results = await Promise.allSettled([collect('followers', signal), collect('following', signal)]);
+            const unfinishedReceipt = (error: unknown) => error instanceof Error
+                && /^(?:SCRAPING_RUN_PENDING_ERROR|SCRAPING_DATASET_TRANSIENT_ERROR|ANALYSIS_V2_PROVIDER_(?:ADMISSION_(?:CAPACITY_PENDING|PERSISTENCE_ERROR|RELEASE_REQUIRED|RENEW_REQUIRED|RESOLUTION_PENDING)|RUN_(?:ALREADY_RESERVED|PERSISTENCE_ERROR|RECONCILIATION_NOT_READY)))(?::|$)/.test(error.message);
+            const failures = results.filter(result => result.status === 'rejected');
+            parallelFailure = failures.find(result => unfinishedReceipt(result.reason)) ?? failures[0];
         } else if (request.paidBasicCoregentRetainedFollowers || followingBeforeFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
             await awaitSettledBranches([signal => collect('followers', signal)] as const);
@@ -1353,6 +1372,7 @@ export function createAnalysisV2RelationshipsExecutor(
         for (const side of verifiedSides) {
             await dependencies.evidenceStore.checkpointRelationshipSide(side);
         }
+        if (parallelFailure) throw parallelFailure.reason;
         const manifest = await dependencies.evidenceStore.freezeRelationships({
             ...claim,
             detailedMutualLimit: request.detailedMutualLimit,

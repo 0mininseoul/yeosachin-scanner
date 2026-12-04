@@ -850,7 +850,8 @@ export async function runApifyRelationshipActor(
                         ?? Number(estimatedOperationCostUsd.toFixed(12)),
                     actorBuild: definition.actorBuild,
                     memoryMbytes: definition.memoryMbytes,
-                    serverStartErrorsAreAmbiguous: definition.serverStartErrorsAreAmbiguous,
+                    serverStartErrorsAreAmbiguous: definition.serverStartErrorsAreAmbiguous
+                        || context?.serverStartErrorsAreAmbiguous,
                     ...(verifyStoredInput ? {
                         verifyStoredInput: (value: unknown) => verifyStoredInput(value, actorInput),
                     } : {}),
