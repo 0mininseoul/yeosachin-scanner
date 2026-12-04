@@ -177,17 +177,17 @@ describe('replacement Apify profile details adapter', () => {
         };
         await expect(runReplacementProfileDetails(input)).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         await expect(runReplacementProfileDetails({
-            ...input, retainedStandardRepair: true, maxTotalChargeUsd: 0.0082,
+            ...input, retainedProfileRepairCount: 3, maxTotalChargeUsd: 0.0082,
         })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         await expect(runReplacementProfileDetails({
-            ...input, retainedStandardRepair: true, credentialSlot: 'primary',
+            ...input, retainedProfileRepairCount: 3, credentialSlot: 'primary',
         })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         await expect(runReplacementProfileDetails({
-            ...input, retainedStandardRepair: true, actorBuild: '0.0.692',
+            ...input, retainedProfileRepairCount: 3, actorBuild: '0.0.692',
         })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         expect(start).not.toHaveBeenCalled();
 
-        const results = await runReplacementProfileDetails({ ...input, retainedStandardRepair: true });
+        const results = await runReplacementProfileDetails({ ...input, retainedProfileRepairCount: 3 });
         expect(results.map(result => result.outcome.status)).toEqual(['success', 'success', 'success']);
         expect(start).toHaveBeenCalledExactlyOnceWith(
             buildReplacementProfileInput(usernames),
