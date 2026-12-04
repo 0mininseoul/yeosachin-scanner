@@ -29,6 +29,7 @@ export const PAID_BASIC_PROFILE_RECOVERY_BUILD = PAID_RETAINED_PROFILE_RECOVERY_
 export type ReplacementProfileBuild = typeof REPLACEMENT_PROFILE_ACTOR.build | typeof PAID_BASIC_PROFILE_RECOVERY_BUILD;
 
 const REPLACEMENT_PROFILE_TIMEOUT_SECS = 60;
+const RETAINED_PROFILE_BATCH_TIMEOUT_SECS = 420;
 const REPLACEMENT_PROFILE_MAX_ITEMS = 30;
 export const REPLACEMENT_PROFILE_MAX_CHARGE_USD = 0.09;
 const REPLACEMENT_PROFILE_DATASET_READ_RETRIES = 2;
@@ -122,7 +123,7 @@ interface RunReplacementProfileDetailsInput {
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
     actorBuild?: ReplacementProfileBuild;
-    retainedProfileRepairCount?: 3 | 21 | 26;
+    retainedProfileRepairCount?: 3 | 21 | 26 | 30;
     context?: ProviderCallContext;
 }
 
@@ -278,7 +279,11 @@ export async function runReplacementProfileDetails(
     assertDurableIdentity(input);
     assertDeadlineNotExhausted(input.context?.invocationDeadlineAtMs);
 
+    const largeRetainedBatch = (input.retainedProfileRepairCount ?? 0) >= 21;
     const originalContext = input.context;
+    if (largeRetainedBatch && !originalContext?.resumeRunId && !originalContext?.onRunStarted) {
+        throw new Error('SCRAPING_CONFIG_ERROR: large retained profile repair requires a run checkpoint.');
+    }
     let retainedRunId = input.retainedProfileRepairCount ? originalContext?.resumeRunId?.trim() : undefined;
     const context = input.retainedProfileRepairCount && !retainedRunId && originalContext?.onRunStarted
         ? {
@@ -299,8 +304,8 @@ export async function runReplacementProfileDetails(
             credentialSlot: input.credentialSlot,
             actorBuild,
             requireExplicitRestrictedAccess: true,
-            timeoutSecs: REPLACEMENT_PROFILE_TIMEOUT_SECS,
-            invocationWaitLimitSecs: REPLACEMENT_PROFILE_TIMEOUT_SECS,
+            timeoutSecs: largeRetainedBatch ? RETAINED_PROFILE_BATCH_TIMEOUT_SECS : REPLACEMENT_PROFILE_TIMEOUT_SECS,
+            invocationWaitLimitSecs: largeRetainedBatch ? undefined : REPLACEMENT_PROFILE_TIMEOUT_SECS,
             maxItems: usernames.length,
             maxTotalChargeUsd: input.maxTotalChargeUsd,
         },

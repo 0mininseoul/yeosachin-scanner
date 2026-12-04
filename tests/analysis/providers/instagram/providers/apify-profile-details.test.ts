@@ -8,6 +8,7 @@ import {
     buildReplacementProfileInput,
     runReplacementProfileDetails,
 } from '../../../../../lib/services/instagram/providers/apify-profile-details';
+import { runAnalysisV2ProfileRepair } from '../../../../../lib/services/analysis/v2-profile-repair';
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import type { ProviderCallContext } from '../../../../../lib/services/instagram/providers/types';
 
@@ -171,7 +172,7 @@ describe('replacement Apify profile details adapter', () => {
 
     it('admits the retained Standard build only for its three profiles and fixed cap', async () => {
         const usernames = ['alice', 'bob', 'claire'];
-        const { client, start } = mockClient({
+        const { client, start, waitForFinish } = mockClient({
             items: usernames.map(name => profileItem(name)),
             run: { buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD, usageTotalUsd: 0.0081 },
         });
@@ -195,8 +196,83 @@ describe('replacement Apify profile details adapter', () => {
         expect(results.map(result => result.outcome.status)).toEqual(['success', 'success', 'success']);
         expect(start).toHaveBeenCalledExactlyOnceWith(
             buildReplacementProfileInput(usernames),
-            expect.objectContaining({ build: '0.0.888', maxItems: 3, maxTotalChargeUsd: 0.0081, restartOnError: false }),
+            expect.objectContaining({
+                build: '0.0.888', timeout: 60, maxItems: 3, maxTotalChargeUsd: 0.0081, restartOnError: false,
+            }),
         );
+        expect(waitForFinish).toHaveBeenCalledExactlyOnceWith({ waitSecs: 60 });
+    });
+
+    it.each([
+        { retainedCount: 21, maxChargeUsd: 0.0567 },
+        { retainedCount: 26, maxChargeUsd: 0.0702 },
+        { retainedCount: 30, maxChargeUsd: 0.081 },
+    ] as const)('allows 420s for $retainedCount retained profiles while waiting at most 240s per delivery', async ({
+        retainedCount, maxChargeUsd,
+    }) => {
+        const usernames = Array.from({ length: retainedCount }, (_, index) => `profile${index}`);
+        const scope = {
+            actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+            retainedProfileRepairCount: retainedCount,
+            credentialSlot: 'secondary' as const,
+        };
+        const completedRun = {
+            id: 'ReplacementRun1234', status: 'SUCCEEDED', buildNumber: scope.actorBuild,
+            generalAccess: 'RESTRICTED', defaultDatasetId: 'ReplacementDataset1234',
+            usageTotalUsd: maxChargeUsd,
+        };
+        const { client, start, waitForFinish } = mockClient({
+            items: usernames.map(name => profileItem(name)), run: completedRun,
+        });
+        waitForFinish.mockResolvedValueOnce({ ...completedRun, status: 'RUNNING' });
+        const onRunStarted = vi.fn<(runId: string) => Promise<void>>().mockResolvedValue(undefined);
+        const onInvocationFinished = vi.fn(async () => undefined);
+        const receipt = { credentialSlot: 'secondary' as const, maxChargeUsd, onRunStarted, onInvocationFinished };
+        const input = { client, usernames, ...scope, env: {} };
+        await expect(runAnalysisV2ProfileRepair({ ...input, providerRunCheckpoint: {} }))
+            .rejects.toThrow('large retained profile repair requires a run checkpoint');
+        expect(start).not.toHaveBeenCalled();
+
+        await expect(runAnalysisV2ProfileRepair({ ...input, providerRunCheckpoint: receipt }))
+            .rejects.toThrow('SCRAPING_RUN_PENDING_ERROR');
+        expect(onInvocationFinished).toHaveBeenCalledOnce();
+        expect(onRunStarted).toHaveBeenCalledExactlyOnceWith(completedRun.id);
+        expect(start).toHaveBeenCalledExactlyOnceWith(buildReplacementProfileInput(usernames), {
+            build: PAID_RETAINED_PROFILE_RECOVERY_BUILD, timeout: 420, maxItems: retainedCount,
+            maxTotalChargeUsd: maxChargeUsd, restartOnError: false,
+        });
+
+        const resumed = await runAnalysisV2ProfileRepair({
+            ...input, providerRunCheckpoint: { ...receipt, resumeRunId: completedRun.id },
+        });
+        expect(resumed.map(row => row.outcome.status)).toEqual(Array(retainedCount).fill('success'));
+        expect(start).toHaveBeenCalledOnce();
+        expect(onRunStarted).toHaveBeenCalledOnce();
+        expect(onInvocationFinished).toHaveBeenCalledTimes(2);
+        expect(waitForFinish.mock.calls).toEqual([[{ waitSecs: 240 }], [{ waitSecs: 240 }]]);
+        expect(client.run).toHaveBeenCalledWith(completedRun.id);
+    });
+
+    it('never starts a replacement Actor for an already timed-out retained receipt', async () => {
+        const runId = 'ReplacementRun1234';
+        const { client, start, listItems } = mockClient({ run: {
+            id: runId, status: 'TIMED-OUT', buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+            defaultDatasetId: 'ReplacementDataset1234',
+        } });
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(runReplacementProfileDetails({
+                client, usernames: Array.from({ length: 26 }, (_, index) => `profile${index}`),
+                credentialSlot: 'secondary', maxTotalChargeUsd: 0.0702,
+                actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: 26,
+                context: context({ resumeRunId: runId, credentialSlot: 'secondary', maxChargeUsd: 0.0702 }),
+            })).rejects.toThrow('RUN_TERMINAL_STATUS_DRIFT');
+            expect(client.actor).not.toHaveBeenCalled();
+            expect(start).not.toHaveBeenCalled();
+            expect(listItems).not.toHaveBeenCalled();
+        } finally {
+            warning.mockRestore();
+        }
     });
 
     const retainedUsernames = ['alice', 'bob', 'claire'];

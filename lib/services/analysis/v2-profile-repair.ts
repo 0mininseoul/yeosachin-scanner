@@ -57,7 +57,7 @@ export interface RunAnalysisV2ProfileRepairInput {
     providerRunCheckpoint: ProviderRunCheckpoint;
     env: Record<string, string | undefined>;
     actorBuild?: ReplacementProfileBuild;
-    retainedProfileRepairCount?: 3 | 21 | 26;
+    retainedProfileRepairCount?: 3 | 21 | 26 | 30;
     /** Injectable for tests; production resolves it from the credential slot. */
     client?: ApifyClientLike;
 }
@@ -81,14 +81,18 @@ export async function runAnalysisV2ProfileRepair(
         ...input.providerRunCheckpoint,
         recordUsage: () => undefined,
     };
-    return runReplacementProfileDetails({
-        client,
-        retainedReadClient,
-        usernames: input.usernames,
-        credentialSlot: input.credentialSlot,
-        maxTotalChargeUsd,
-        actorBuild: input.actorBuild,
-        retainedProfileRepairCount: input.retainedProfileRepairCount,
-        context,
-    });
+    try {
+        return await runReplacementProfileDetails({
+            client,
+            retainedReadClient,
+            usernames: input.usernames,
+            credentialSlot: input.credentialSlot,
+            maxTotalChargeUsd,
+            actorBuild: input.actorBuild,
+            retainedProfileRepairCount: input.retainedProfileRepairCount,
+            context,
+        });
+    } finally {
+        await context.onInvocationFinished?.();
+    }
 }
