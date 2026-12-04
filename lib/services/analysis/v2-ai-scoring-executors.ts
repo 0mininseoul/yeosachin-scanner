@@ -2814,13 +2814,17 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         : triageAssessment.inferredGender === 'female' && triageAssessment.confidence === 'high'
                             && triageAssessment.ownerConsistency === 'same_person' ? 'already_verified' : 'eligible';
                     const resolverEligible = genderResolutionEnabled && admission === 'eligible';
-                    const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred;
+                    const freshResolverCandidates = incidentRecovery?.freshProfileResolverCandidates;
+                    const resolverHasReplayEvidence = !freshResolverCandidates
+                        || freshResolverCandidates.has(candidateId) || retainedResolverKeys?.has(candidateId);
+                    const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred && resolverHasReplayEvidence;
                     if (retainedResolverKeys?.has(candidateId) && !shouldStartResolver) {
                         throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
                     }
                     audit.skipReason = !genderResolutionEnabled ? 'disabled'
                         : admission !== 'eligible' ? admission
-                        : strictRevenueResolverDeferred ? 'deferred_to_final_pass' : null;
+                        : strictRevenueResolverDeferred ? 'deferred_to_final_pass'
+                        : !resolverHasReplayEvidence ? 'feature_response_unavailable' : null;
                     if (
                         v29Admission !== null
                         && v29Admission !== 'eligible'

@@ -118,6 +118,7 @@ const incidentMedia = z.object({
         operationKey: z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
         hasResult: z.boolean(),
     }).strict()).max(30).optional(),
+    freshProfileResolverCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(30).optional(),
     originalMediaInputs: z.array(z.object({
         candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
         input: profileMediaInputSchema,
@@ -207,6 +208,7 @@ export interface PaidVertexIncidentProfileMediaRecovery {
         acceptedOperations: ReadonlyMap<string, string>;
         acceptedAccountsByCandidate: ReadonlyMap<string, string>;
         profileResolverKeys?: ReadonlyMap<string, RetainedProfileResolverKey>;
+        freshProfileResolverCandidates?: ReadonlySet<string>;
         restoreOriginalInput?: OriginalProfileMediaReader;
     }>;
 }
@@ -252,7 +254,8 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 { p_request_id: requestId, p_job_key: jobKey, p_claim_token: claimToken },
             ));
             if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
-            const { sourceRequestId, revisions, triage, profileResolverKeys, originalMediaInputs } = incidentMedia.parse(data);
+            const { sourceRequestId, revisions, triage, profileResolverKeys, originalMediaInputs,
+                freshProfileResolverCandidates } = incidentMedia.parse(data);
             const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
             const resolverKeys = profileResolverKeys && new Map(profileResolverKeys.map(entry => [entry.candidateId, entry]));
             if (resolverKeys && resolverKeys.size !== profileResolverKeys!.length) {
@@ -263,6 +266,7 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 acceptedOperations,
                 acceptedAccountsByCandidate,
                 profileResolverKeys: resolverKeys,
+                freshProfileResolverCandidates: freshProfileResolverCandidates && new Set(freshProfileResolverCandidates),
                 restoreOriginalInput: originalMediaInputs && originalProfileMediaReader(
                     sourceArchive, sourceRequestId, originalMediaInputs, revisions, acceptedAccountsByCandidate,
                 ),
