@@ -69,6 +69,48 @@ const scopes: readonly RetainedScope[] = [
             },
         ],
     },
+    {
+        followersDeclaredCount: 83,
+        followingDeclaredCount: 136,
+        targetSha: '154bb5c8a4555f2c4c5fe50db252e818499910e98b449d766ef4938b9976a3f0',
+        sources: [
+            {
+                side: 'followers', declaredCount: 83, rows: 82,
+                start: '2026-12-03T12:01:42.828Z', actualUsd: 0.0533,
+                runSha: 'a640fba53cdaf52fd20d63344499be59e98e655e7e82a96d0433993a5de04ab0',
+                datasetSha: 'bf93abf2ba3cd9510980e74c75f407dea38b12f1c419c3ffbae913b2ccd69f9b',
+                membershipSha: '4490b49944f56c553d46b6c79121e9a8d5d8d56a810b4332fa11ea526d546270',
+            },
+            {
+                side: 'following', declaredCount: 136, rows: 132,
+                start: '2026-12-03T12:01:42.879Z', actualUsd: 0.0858,
+                runSha: 'eb8c96d8feee5599587ae507d2697d56a7f625acac50332c7714b14e49be9f4f',
+                datasetSha: 'a7ac6dbbfb7664520202e37b7f837d1df128ecff0a4a3bbae6f04d295c08dd19',
+                membershipSha: 'abd02b54c6b1bcc72fa7754073bb7fda52ffd3322b975c7a4494a74dda3fb9b0',
+            },
+        ],
+    },
+    {
+        followersDeclaredCount: 263,
+        followingDeclaredCount: 375,
+        targetSha: '1e234ad8f14c4e5741f1c7f07176141d07e98f2c92292c8bb3fda779bd6bb263',
+        sources: [
+            {
+                side: 'followers', declaredCount: 263, rows: 258,
+                start: '2026-12-03T13:54:20.985Z', actualUsd: 0.1677,
+                runSha: '0514fea20a2cacd84af8b416bed9e4a863ca4694426ebbc04af1680094ef3a21',
+                datasetSha: '7dc7d79c2a5164490139c159ed826a8a42c4f0e5536b6d33c62a55d88de85a30',
+                membershipSha: 'f3e89e63b7af82b5cbbb7441ac712c205dd1e48281eaf348afb5fcd739334a25',
+            },
+            {
+                side: 'following', declaredCount: 375, rows: 368,
+                start: '2026-12-03T13:54:21.089Z', actualUsd: 0.2392,
+                runSha: '4e03947d29c499cbcd7521213d106d8193d5b19acbee5f3e0d5b0d4d284bd3ac',
+                datasetSha: '869bcec3efc63228d96e099075d65bb40273142ab387ae299875c1961601d4b2',
+                membershipSha: '58eba43e30275810120e8dbaaa9a054cff6083632d75e0e11c28cf726c792115',
+            },
+        ],
+    },
 ];
 
 function sha256(value: string): string {

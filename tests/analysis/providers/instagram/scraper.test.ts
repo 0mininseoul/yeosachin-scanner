@@ -217,6 +217,44 @@ describe('라우팅', () => {
         expect(apify).not.toHaveBeenCalled();
     });
 
+    it('routes verified Standard recovery followers only within the exact Apify ledger scope', async () => {
+        const rows = Array.from({ length: 684 }, (_, index) => ({
+            username: `candidate_${index}`, isPrivate: false, isVerified: false,
+        }));
+        const apify = vi.fn();
+        const coderx = vi.fn().mockResolvedValue(rows);
+        __setProvidersForTest(
+            { SCRAPER_FOLLOWERS: 'apify', SCRAPER_FALLBACK: 'true' },
+            {
+                apify: providerWith({ name: 'apify', getFollowers: apify }),
+                coderx: providerWith({ name: 'coderx', getFollowers: coderx }),
+            },
+        );
+        const request = {
+            provider: 'coderx', fallback: false, expectedResultCount: 694,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            providerRun: {
+                logicalProvider: 'apify', actorId: CODERX_RELATIONSHIP_ACTOR_ID,
+                credentialSlot: 'secondary', requireVerifiedActorInput: true, maxChargeUsd: 0.9042,
+            },
+        } as const;
+
+        await expect(getFollowers('target', 694, request)).resolves.toHaveLength(684);
+        expect(coderx).toHaveBeenCalledWith('target', 694, expect.objectContaining(request.providerRun));
+        await expect(getFollowers('target', 695, request)).rejects.toThrow('recovery identity');
+        await expect(getFollowers('target', 694, { ...request, expectedResultCount: 693 })).rejects.toThrow('recovery identity');
+        await expect(getFollowers('target', 694, { ...request, relationshipCoveragePolicy: undefined })).rejects.toThrow('recovery identity');
+        await expect(getFollowers('target', 694, { ...request, fallback: true })).rejects.toThrow('recovery identity');
+        await expect(getFollowers('target', 694, { ...request, providerRun: {
+            ...request.providerRun, maxChargeUsd: 0.9043,
+        } })).rejects.toThrow('recovery identity');
+        await expect(getFollowers('target', 694, { ...request, providerRun: {
+            ...request.providerRun, credentialSlot: 'primary',
+        } })).rejects.toThrow('recovery identity');
+        expect(coderx).toHaveBeenCalledOnce();
+        expect(apify).not.toHaveBeenCalled();
+    });
+
     it('stored CoderX run ID는 Scraping Solutions parser로 보내지 않는다', async () => {
         const apify = vi.fn().mockResolvedValue([]);
         const coderx = vi.fn().mockResolvedValue([]);

@@ -11,6 +11,7 @@ import {
     PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS,
 } from './v2-paid-basic-retained-relationships';
 import { loadPaidBasicRetainedToleranceRelationships } from './v2-paid-basic-retained-tolerance';
+import { loadPaidBasic0501CoregentArchive } from './v2-paid-basic-0501-coregent-archive';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
@@ -231,6 +232,7 @@ export interface AnalysisV2CollectionExecutorDependencies {
     loadPaidStandard0416RetainedFollowers?: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing?: typeof loadPaidStandard0416RetainedFollowing;
     loadPaidBasicRetainedToleranceRelationships?: typeof loadPaidBasicRetainedToleranceRelationships;
+    loadPaidBasic0501CoregentArchive?: typeof loadPaidBasic0501CoregentArchive;
     getProfilesBatchV2?: ProfileBatchFetcher;
     runProfileRepair?: ProfileRepairRunner;
     loadRetainedAbortedProfile?: typeof loadRetainedAbortedProfile;
@@ -262,6 +264,7 @@ interface ResolvedDependencies {
     loadPaidStandard0416RetainedFollowers: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing: typeof loadPaidStandard0416RetainedFollowing;
     loadPaidBasicRetainedToleranceRelationships: typeof loadPaidBasicRetainedToleranceRelationships;
+    loadPaidBasic0501CoregentArchive: typeof loadPaidBasic0501CoregentArchive;
     getProfilesBatchV2: ProfileBatchFetcher;
     runProfileRepair: ProfileRepairRunner;
     loadRetainedAbortedProfile: typeof loadRetainedAbortedProfile;
@@ -301,6 +304,7 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
             ?? loadPaidStandard0416RetainedFollowing,
         loadPaidBasicRetainedToleranceRelationships: input.loadPaidBasicRetainedToleranceRelationships
             ?? loadPaidBasicRetainedToleranceRelationships,
+        loadPaidBasic0501CoregentArchive: input.loadPaidBasic0501CoregentArchive ?? loadPaidBasic0501CoregentArchive,
         getProfilesBatchV2: input.getProfilesBatchV2 ?? getProfilesBatchV2,
         runProfileRepair: input.runProfileRepair ?? runAnalysisV2ProfileRepair,
         loadRetainedAbortedProfile: input.loadRetainedAbortedProfile ?? loadRetainedAbortedProfile,
@@ -648,12 +652,14 @@ export function createAnalysisV2RelationshipsExecutor(
         const coveragePolicy = request.relationshipCoveragePolicy;
         const coverageOptions = coveragePolicy ? { relationshipCoveragePolicy: coveragePolicy } : {};
         const retainedToleranceRepair = request.paidBasicRetainedToleranceRepair === true;
+        const basic0501Archive = request.paidBasic0501CoregentArchive === 'ready';
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const standard0416CoderX = request.paidStandard0416CoderXFollowing === 'ready';
         const standard0416Archive = request.paidStandard0416OfficialArchive === 'ready';
         if (request.paidStandard0416CoderXFollowing === 'blocked'
             || request.paidStandard0416OfficialArchive === 'blocked'
-            || request.paidStandard1053CoderXFollowers === 'blocked') {
+            || request.paidStandard1053CoderXFollowers === 'blocked'
+            || request.paidBasic0501CoregentArchive === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const standard1053CoderX = request.paidStandard1053CoderXFollowers === 'ready';
@@ -671,12 +677,12 @@ export function createAnalysisV2RelationshipsExecutor(
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
             && (nologinRelationshipRepair && !parallelRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
-        if (!retainedToleranceRepair && (coregentDual === 'waiting_target'
+        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target'
             || request.paidBasic1920FollowingRecovery === 'waiting_target')) {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (!retainedToleranceRepair && (coregentDual === 'blocked'
+        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'blocked'
             || request.paidBasicRetainedRelationships === 'blocked'
             || request.paidBasic1920FollowingRecovery === 'blocked')) {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
@@ -1437,15 +1443,22 @@ export function createAnalysisV2RelationshipsExecutor(
             } else {
                 await awaitSettledBranches([signal => collect('following', signal)] as const);
             }
-        } else if (retainedToleranceRepair) {
-            if (!coveragePolicy || request.planId !== 'basic') {
+        } else if (retainedToleranceRepair || basic0501Archive) {
+            if (!coveragePolicy || request.planId !== 'basic'
+                || basic0501Archive && (!request.excludedUsername
+                    || request.followersDeclaredCount !== 363 || request.followingDeclaredCount !== 381
+                    || retainedToleranceRepair)) {
                 throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
             }
-            const retained = await dependencies.loadPaidBasicRetainedToleranceRelationships(
-                request.targetUsername, request.followersDeclaredCount, request.followingDeclaredCount, dependencies.env,
-            );
+            const retained = basic0501Archive
+                ? await dependencies.loadPaidBasic0501CoregentArchive(request.targetUsername, dependencies.env)
+                : await dependencies.loadPaidBasicRetainedToleranceRelationships(
+                    request.targetUsername, request.followersDeclaredCount, request.followingDeclaredCount, dependencies.env,
+                );
+            const variant = basic0501Archive ? 'relationship-paid-basic-0501-coregent-archive-v1'
+                : 'relationship-paid-retained-tolerance-v1';
             for (const { side, declaredCount, runSha, rows } of retained) {
-                const input = canonicalProviderInput(['relationship-paid-retained-tolerance-v1',
+                const input = canonicalProviderInput([variant,
                     canonicalApifyRelationshipIdentity({
                         side, targetUsername: request.targetUsername, declaredCount, planId: request.planId,
                     })]);
