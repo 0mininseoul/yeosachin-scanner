@@ -16,7 +16,7 @@ import type {
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import { CODERX_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/coderx';
-import { PAID_BASIC_PROFILE_RECOVERY_BUILD } from '@/lib/services/instagram/providers/apify-profile-details';
+import { PAID_BASIC_PROFILE_RECOVERY_BUILD, PAID_RETAINED_PROFILE_RECOVERY_BUILD } from '@/lib/services/instagram/providers/apify-profile-details';
 import { profileRepairIdentity } from '@/lib/services/analysis/v2-profile-repair';
 import { createAnalysisV2ProviderInputHash, createAnalysisV2ProviderOperationKey } from '@/lib/services/analysis/v2-provider-run-store';
 import { canonicalProviderInput } from '@/lib/services/analysis/v2-provider-identity';
@@ -4122,6 +4122,90 @@ describe('analysis V2 concrete collection executors', () => {
         }));
         expect(profileStore.store.checkpointRepair).toHaveBeenCalledOnce();
         expect(profileStore.store.checkpointFallback).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { explicitOmissions: true, repaired: 3, succeeds: true },
+        { explicitOmissions: true, repaired: 2, succeeds: true },
+        { explicitOmissions: true, repaired: 1, succeeds: false },
+        { explicitOmissions: false, repaired: 3, succeeds: false },
+    ])('repairs only the retained Standard omissions ($explicitOmissions, $repaired usable)', async ({
+        explicitOmissions, repaired, succeeds,
+    }) => {
+        const retained = Array.from({ length: 13 }, (_, index) => 'retained' + index);
+        const missing = [retained[1], retained[6], retained[11]];
+        const usernames = [...Array.from({ length: 120 }, (_, index) => 'candidate' + index), ...retained];
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const profileStore = inMemoryProfileStore(null);
+        const providers = providerStore();
+        const startOriginalActor = vi.fn();
+        const oldResults = retained.map(name => missing.includes(name)
+            ? incompleteFailure(name) : success(name, 'apify'));
+        const readOriginal = vi.fn(async () => oldResults);
+        const repair = vi.fn(async () => missing.map((name, index) => index < repaired
+            ? success(name, 'apify') : incompleteFailure(name)));
+        const nativeWriter = vi.mocked(profileStore.store.checkpointFreshApify).getMockImplementation()!;
+        vi.mocked(profileStore.store.checkpointFreshApify).mockImplementation(async input => {
+            await nativeWriter(input);
+            return profileStore.store.checkpointFallback({
+                ...input,
+                results: missing.map(name => ({ outcome: {
+                    ...incompleteFailure(name).outcome,
+                    requestCount: explicitOmissions ? 0 : 1,
+                } })),
+            });
+        });
+        const execute = createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(requestContext({
+                planId: 'standard', followersDeclaredCount: 411, followingDeclaredCount: 216,
+                detailedMutualLimit: 600, paidVertexIncidentRecovery: true,
+                paidStandardRetainedAbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+            })),
+            profileCheckpointStore: profileStore.store,
+            providerRunStore: providers.value,
+            evidenceStore: relationshipEvidence(usernames),
+            getProfilesBatchV2: startOriginalActor,
+            loadRetainedAbortedProfile: readOriginal,
+            runProfileRepair: repair,
+            env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+        });
+        const context = stageContext('profile_fetch', state({
+            planId: 'standard', relationships: relationshipManifest(topology),
+        }), 4);
+        for (let delivery = 0; delivery < 2; delivery++) {
+            if (succeeds) {
+                await expect(execute(context)).resolves.toMatchObject({
+                    checkpoint: { manifest: { batch: 4, itemCount: 13 } },
+                });
+            } else {
+                await expect(execute(context)).rejects.toThrow(explicitOmissions
+                    ? 'ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE'
+                    : 'PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+            }
+        }
+        expect(readOriginal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            usernames: retained, operationKey: createAnalysisV2ProviderOperationKey(
+                'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...retained]),
+            ),
+        }));
+        expect(startOriginalActor).not.toHaveBeenCalled();
+        expect(profileStore.store.checkpointFreshApify).toHaveBeenCalledOnce();
+        if (explicitOmissions) {
+            expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                usernames: missing, credentialSlot: 'secondary',
+                actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedStandardRepair: true,
+            }));
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0081,
+                operationKey: createAnalysisV2ProviderOperationKey(
+                    'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
+                ),
+            }));
+            expect(profileStore.current()?.primaryResults).toEqual(oldResults);
+        } else {
+            expect(repair).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        }
     });
 
     it('fails an incomplete ordinary Apify batch closed without fallback or repair spend', async () => {

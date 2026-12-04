@@ -4,6 +4,7 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
 import {
     REPLACEMENT_PROFILE_ACTOR,
+    PAID_RETAINED_PROFILE_RECOVERY_BUILD,
     buildReplacementProfileInput,
     runReplacementProfileDetails,
 } from '../../../../../lib/services/instagram/providers/apify-profile-details';
@@ -162,6 +163,36 @@ describe('replacement Apify profile details adapter', () => {
         });
         expect(callContext.recordUsage).toHaveBeenNthCalledWith(3, { result_count: 2 });
         expect(results.map(result => result.outcome.status)).toEqual(['success', 'success']);
+    });
+
+    it('admits the retained Standard build only for its three profiles and fixed cap', async () => {
+        const usernames = ['alice', 'bob', 'claire'];
+        const { client, start } = mockClient({
+            items: usernames.map(name => profileItem(name)),
+            run: { buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD, usageTotalUsd: 0.0081 },
+        });
+        const input = {
+            client, usernames, credentialSlot: 'secondary' as const, maxTotalChargeUsd: 0.0081,
+            actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+        };
+        await expect(runReplacementProfileDetails(input)).rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        await expect(runReplacementProfileDetails({
+            ...input, retainedStandardRepair: true, maxTotalChargeUsd: 0.0082,
+        })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        await expect(runReplacementProfileDetails({
+            ...input, retainedStandardRepair: true, credentialSlot: 'primary',
+        })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        await expect(runReplacementProfileDetails({
+            ...input, retainedStandardRepair: true, actorBuild: '0.0.692',
+        })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        expect(start).not.toHaveBeenCalled();
+
+        const results = await runReplacementProfileDetails({ ...input, retainedStandardRepair: true });
+        expect(results.map(result => result.outcome.status)).toEqual(['success', 'success', 'success']);
+        expect(start).toHaveBeenCalledExactlyOnceWith(
+            buildReplacementProfileInput(usernames),
+            expect.objectContaining({ build: '0.0.888', maxItems: 3, maxTotalChargeUsd: 0.0081, restartOnError: false }),
+        );
     });
 
     it('rejects a terminal run when explicit resource restriction cannot be verified', async () => {
