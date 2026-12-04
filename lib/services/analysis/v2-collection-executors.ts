@@ -1243,15 +1243,17 @@ export function createAnalysisV2RelationshipsExecutor(
             throw new Error('ANALYSIS_V2_RELATIONSHIP_STAGING_MISSING');
         }
         const retainedPrivateNameKey = request.paidBasicPrivateNameRecoveryKey
-            ?? request.paidStandardRetainedPrivateNameKey;
+            ?? request.paidStandardRetainedPrivateNameKey ?? request.paidBasic003013PrivateNameKey;
         if (retainedPrivateNameKey) {
             const oldInput = staging.privateMutualRows.map(row => ({
                 id: analysisV2CandidateId(row.username),
                 username: row.username,
                 ...(row.fullName ? { fullName: row.fullName } : {}),
             }));
-            const expectedPublicCount = request.paidStandardRetainedPrivateNameKey ? 133 : 31;
-            if (oldInput.length !== 42 || staging.detailedPublicUsernames.length !== expectedPublicCount
+            const expectedPrivateCount = request.paidBasic003013PrivateNameKey ? 50 : 42;
+            const expectedPublicCount = request.paidStandardRetainedPrivateNameKey ? 133
+                : request.paidBasic003013PrivateNameKey ? 51 : 31;
+            if (oldInput.length !== expectedPrivateCount || staging.detailedPublicUsernames.length !== expectedPublicCount
                 || createPrivateNameBatchIdentity(oldInput, AI_STAGE_POLICY_V211_VERSION).operationKey
                     !== retainedPrivateNameKey) {
                 throw new Error(request.paidStandardRetainedPrivateNameKey
@@ -1547,6 +1549,7 @@ function requiresUnauthorizedFreshProfileRepair(
 function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestContext) {
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
+    if (request.paidBasic003013AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 0, missing: 21 } as const;
     return null;
 }
 

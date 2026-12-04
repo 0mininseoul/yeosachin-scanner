@@ -57,7 +57,7 @@ export interface RunAnalysisV2ProfileRepairInput {
     providerRunCheckpoint: ProviderRunCheckpoint;
     env: Record<string, string | undefined>;
     actorBuild?: ReplacementProfileBuild;
-    retainedProfileRepairCount?: 3 | 26;
+    retainedProfileRepairCount?: 3 | 21 | 26;
     /** Injectable for tests; production resolves it from the credential slot. */
     client?: ApifyClientLike;
 }
