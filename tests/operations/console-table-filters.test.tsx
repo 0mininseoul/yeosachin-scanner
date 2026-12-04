@@ -493,12 +493,13 @@ it('shows recorded waiting, precision review, and completion on exact paid order
         ],
     };
     let underReview = false;
+    let legacyReview = false;
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
         const url = new URL(String(input), 'https://example.test');
         const detail = underReview ? {
             ...order, orderStatus: 'analysis_in_progress', precisionReviewRequired: true,
             extendedTimeline: [...order.extendedTimeline!.slice(0, 4), { kind: 'precision_review', at: reviewAt }],
-        } : order;
+        } : { ...order, precisionReviewTimeUnknown: legacyReview };
         return Response.json({ rows: url.searchParams.get('orderId') === orderId ? [detail] : [], nextCursor: null });
     }));
     const container = document.createElement('div');
@@ -522,6 +523,12 @@ it('shows recorded waiting, precision review, and completion on exact paid order
         expect(review.textContent).toContain('정밀 분석 필요');
         expect(review.textContent).toContain('17:10:26');
         expect(review.querySelector('time')?.getAttribute('datetime')).toBe(reviewAt);
+
+        underReview = false;
+        legacyReview = true;
+        await act(async () => root.render(<AdminConsole key="legacy-precision-review" initialRequestId="" initialOrderId={orderId} />));
+        expect(container.textContent).toContain('정밀 분석 필요 판정 시각 기록 없음');
+        expect(container.querySelector('ol.ac-order-timeline')?.textContent).not.toContain('정밀 분석 필요');
     } finally {
         await act(async () => root.unmount());
     }

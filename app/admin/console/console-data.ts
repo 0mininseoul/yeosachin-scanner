@@ -181,6 +181,7 @@ export const adminOrdersSchema = z.object({
         }).nullable(),
         timeline: adminOrderTimelineSchema.optional(),
         extendedTimeline: adminExtendedOrderTimelineSchema.optional(),
+        precisionReviewTimeUnknown: z.boolean().optional(),
         timelineRequestId: z.string().uuid().nullish(),
         retainedOrder: z.boolean().optional(),
         costSnapshot: z.object({

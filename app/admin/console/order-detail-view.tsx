@@ -331,7 +331,9 @@ export function OrderTimeline({ order }: { order: AdminOrderRow }) {
     if (order.extendedTimeline && order.precisionReviewRequired) expectedEvent = 'precision_review';
     if (order.extendedTimeline && order.orderStatus === 'paid' && !order.recoveryWaiting) expectedEvent = 'analysis_waiting';
     if (order.orderStatus === 'completed') expectedEvent = 'analysis_completed';
-    const missingTime = expectedEvent && !timeline.some(event => event.kind === expectedEvent);
+    const missingReviewTime = order.precisionReviewTimeUnknown;
+    const missingTime = expectedEvent && !timeline.some(event => event.kind === expectedEvent)
+        && !(missingReviewTime && expectedEvent === 'precision_review');
     const differentRequest = !order.retainedOrder && timelineRequestId !== undefined && timelineRequestId !== order.requestId;
     return <Card title="주문 타임라인" description="한국시간" actions={differentRequest
         ? <span className="ac-order-timeline-request ac-meta">{timelineRequestId
@@ -346,6 +348,7 @@ export function OrderTimeline({ order }: { order: AdminOrderRow }) {
                 <time dateTime={at}>{timelineClock.format(new Date(at))}</time>
             </li>)}
         </ol>
+        {missingReviewTime ? <p className="ac-empty"><Chip tone="warn">정밀 분석 필요</Chip> 판정 시각 기록 없음</p> : null}
         {missingTime && expectedEvent ? <p className="ac-empty">{TIMELINE_LABEL[expectedEvent]} 시각 기록 없음</p> : null}
     </Card>;
 }
