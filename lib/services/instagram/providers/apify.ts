@@ -64,6 +64,19 @@ export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-s
 const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';
 export const APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID = 'publicsignallabs/instagram-following';
 export const APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD = 0.185;
+const publicSignalFollowingCaps: Readonly<Partial<Record<number, number>>> = {
+    50: 0.03,
+    159: 0.085,
+    358: APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD,
+};
+
+export function publicSignalFollowingChargeCap(limit: number): number {
+    const cap = publicSignalFollowingCaps[limit];
+    if (cap === undefined) {
+        throw new Error('SCRAPING_CONFIG_ERROR: Public Signal following count is outside the paid recovery fence.');
+    }
+    return cap;
+}
 export const APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD = 0.0013;
 export const APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD = 0.003;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -1754,8 +1767,8 @@ export function makeApifyProvider(
         if (context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
             definition = officialRelationshipDefinition(primary);
         } else if (context?.actorId === APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID) {
-            if (kind !== 'following' || limit !== 358 || context.credentialSlot !== 'secondary'
-                || context.maxChargeUsd !== APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD
+            if (kind !== 'following' || context.credentialSlot !== 'secondary'
+                || context.maxChargeUsd !== publicSignalFollowingChargeCap(limit)
                 || !context.resumeRunId && !(context.onBeforeRunStart && context.onRunStarted)) {
                 throw new Error('SCRAPING_CONFIG_ERROR: Public Signal following requires the paid recovery fence.');
             }

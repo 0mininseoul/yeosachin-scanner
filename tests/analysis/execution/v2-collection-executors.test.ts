@@ -26,6 +26,7 @@ import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+    APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
     APIFY_RELATIONSHIP_ACTOR_ID,
 } from '@/lib/services/instagram/providers/apify';
 import {
@@ -2386,6 +2387,62 @@ describe('analysis V2 concrete collection executors', () => {
             short_followers: ['following', 'stored_following', 'followers'],
         }[scenario]);
         expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
+    });
+
+    it.each([
+        { followers: 137, following: 159, followersMinimum: 136, followingMinimum: 158,
+            followersActor: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, followersCap: 0.274, followingCap: 0.085 },
+        { followers: 50, following: 50, followersMinimum: 50, followingMinimum: 50,
+            followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, followersCap: 0.1625, followingCap: 0.03 },
+    ].flatMap(scope => (['covered', 'short_following', 'pending_following'] as const)
+        .map(scenario => ({ ...scope, scenario }))))
+    ('collects the recovery sides concurrently and prioritizes an unsettled run ($followers, $scenario)', async scope => {
+        const providers = providerStore();
+        const expectedRows = (side: string, size: number) => Array.from({ length: size }, (_, index) => ({
+            username: `${side}_${index}`, providerUserId: String(index + 1), isPrivate: false, isVerified: false,
+        }));
+        let releaseFollowers!: () => void;
+        const followingEntered = new Promise<void>(resolve => { releaseFollowers = resolve; });
+        const getFollowers = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+            expect(limit).toBe(scope.followers);
+            expect(options?.providerRun).toMatchObject({
+                actorId: scope.followersActor, maxChargeUsd: scope.followersCap, credentialSlot: 'secondary',
+            });
+            await followingEntered;
+            expect(options?.providerRun?.startCancellationSignal?.aborted).toBe(false);
+            return expectedRows('followers', scope.followersMinimum - Number(scope.scenario === 'pending_following'));
+        });
+        const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+            expect(limit).toBe(scope.following);
+            expect(options?.providerRun).toMatchObject({
+                actorId: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID, maxChargeUsd: scope.followingCap, credentialSlot: 'secondary',
+            });
+            releaseFollowers();
+            if (scope.scenario === 'pending_following') throw new Error('SCRAPING_RUN_PENDING_ERROR: fixture');
+            return expectedRows('following', scope.followingMinimum - Number(scope.scenario === 'short_following'));
+        });
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const freezeRelationships = vi.fn(async () => { throw new Error('complete pair checkpointed'); });
+        const execute = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                paidBasicCoregentDual: 'ready', paidBasicNologinRelationshipRepair: true,
+                paidBasicParallelRelationshipRepair: true, orderScopedCredentialSlot: 'secondary',
+                followersDeclaredCount: scope.followers, followingDeclaredCount: scope.following,
+            })),
+            providerRunStore: providers.value, getFollowers, getFollowing,
+            evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+            covered: 'complete pair checkpointed',
+            short_following: `${scope.followingMinimum - 1} unique of ${scope.following}`,
+            pending_following: 'SCRAPING_RUN_PENDING_ERROR',
+        }[scope.scenario]);
+        expect(getFollowers).toHaveBeenCalledOnce();
+        expect(getFollowing).toHaveBeenCalledOnce();
+        expect(checkpointRelationshipSide.mock.calls.map(([input]) => input.side).sort())
+            .toEqual({ covered: ['followers', 'following'], short_following: ['followers'], pending_following: [] }[scope.scenario]);
+        expect(freezeRelationships).toHaveBeenCalledTimes(scope.scenario === 'covered' ? 1 : 0);
     });
 
     const firstPaidFollowerCases = (['0251', '1746'] as const).flatMap(order =>

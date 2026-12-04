@@ -49,6 +49,7 @@ const contextSchema = z.object({
     paidBasic1700FollowingRepair: z.literal(true).optional(),
     paidBasic1700PublicSignalFollowing: z.literal(true).optional(),
     paidBasicNologinRelationshipRepair: z.literal(true).optional(),
+    paidBasicParallelRelationshipRepair: z.literal(true).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
     paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
@@ -126,6 +127,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic1700FollowingRepair?: true;
     paidBasic1700PublicSignalFollowing?: true;
     paidBasicNologinRelationshipRepair?: true;
+    paidBasicParallelRelationshipRepair?: true;
     paidStandardCoregentFollowers?: true;
     paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
@@ -321,6 +323,10 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasic1700FollowingRepair && parsed.data.paidBasicCoderXFollowing !== 'ready')
                 || (parsed.data.paidBasic1700PublicSignalFollowing && !parsed.data.paidBasic1700FollowingRepair)
+                || (parsed.data.paidBasicParallelRelationshipRepair
+                    && (!parsed.data.paidBasicNologinRelationshipRepair || parsed.data.planId !== 'basic'
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasicNologinRelationshipRepair
                     && (parsed.data.paidBasicCoregentDual !== 'ready'
                         || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
