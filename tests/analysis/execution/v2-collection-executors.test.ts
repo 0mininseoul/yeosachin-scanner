@@ -15,6 +15,7 @@ import type {
     ApifyPostLiker,
 } from '@/lib/services/instagram/providers/apify-interactions';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
+import { CODERX_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/coderx';
 import { PAID_BASIC_PROFILE_RECOVERY_BUILD } from '@/lib/services/instagram/providers/apify-profile-details';
 import { profileRepairIdentity } from '@/lib/services/analysis/v2-profile-repair';
 import { createAnalysisV2ProviderInputHash, createAnalysisV2ProviderOperationKey } from '@/lib/services/analysis/v2-provider-run-store';
@@ -2163,6 +2164,58 @@ describe('analysis V2 concrete collection executors', () => {
                 .map(([, actorId]) => actorId));
             expect(getFollowing).not.toHaveBeenCalled();
             expect(checkpointRelationshipSide).toHaveBeenCalledTimes(covered || savedComplete ? 1 : 0);
+        }
+    );
+
+    it.each(['covered', 'short', 'blocked', 'unsettled'] as const)(
+        'collects one independent paid CoderX following list with the native Apify checkpoint (%s)', async scenario => {
+            const providers = providerStore();
+            if (scenario === 'unsettled') {
+                const prior = providers.load.getMockImplementation()!;
+                providers.load.mockImplementation(async input => {
+                    const stored = await prior(input);
+                    return stored ? { ...stored, actualUsageUsd: null, usageReconciledAt: null } : null;
+                });
+            }
+            const getFollowers = vi.fn();
+            const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(358);
+                expect(options).toMatchObject({
+                    provider: 'coderx', fallback: false, expectedResultCount: 358,
+                    providerRun: { actorId: CODERX_RELATIONSHIP_ACTOR_ID, credentialSlot: 'secondary',
+                        logicalProvider: 'apify', maxChargeUsd: 0.4674, requireVerifiedActorInput: true },
+                });
+                return Array.from({ length: scenario === 'short' ? 354 : 355 }, (_, index) => ({
+                    username: `following_${index}`, providerUserId: String(index + 1),
+                    isPrivate: false, isVerified: false,
+                }));
+            });
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidBasicCoderXFollowing: scenario === 'blocked' ? 'blocked' : 'ready',
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 331, followingDeclaredCount: 358,
+                })),
+                providerRunStore: providers.value, getFollowers, getFollowing,
+                evidenceStore: {
+                    checkpointRelationshipSide,
+                    freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+                } as unknown as AnalysisV2EvidenceStore,
+            });
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
+                scenario === 'blocked' ? 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
+                    : scenario === 'unsettled' ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
+                        : scenario === 'short' ? '354 unique of 358' : 'stop after checkpoint',
+            );
+            expect(getFollowers).not.toHaveBeenCalled();
+            expect(getFollowing).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
+            if (scenario === 'covered') {
+                expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
+                    side: 'following', declaredCount: 358, source: { provider: 'apify', status: 'collected' },
+                });
+            }
         }
     );
 

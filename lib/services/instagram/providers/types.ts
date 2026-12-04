@@ -202,6 +202,8 @@ export interface ProviderRunCheckpoint
     actorId?: string;
     credentialSlot?: ApifyCredentialSlot;
     maxChargeUsd?: number;
+    /** Required only by the named CoderX paid recovery, before its Dataset is consumed. */
+    requireVerifiedActorInput?: true;
     startReserved?: boolean;
     /** Per-invocation wait budget; it is not part of the durable billing identity. */
     invocationWaitLimitSecs?: number;
@@ -263,6 +265,7 @@ export interface ProviderCallContext
     actorId?: string;
     credentialSlot?: ApifyCredentialSlot;
     maxChargeUsd?: number;
+    requireVerifiedActorInput?: true;
     startReserved?: boolean;
     invocationWaitLimitSecs?: number;
     invocationDeadlineAtMs?: number;

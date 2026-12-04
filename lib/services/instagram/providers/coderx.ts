@@ -15,6 +15,14 @@ import {
 
 export const CODERX_RELATIONSHIP_ACTOR_ID =
     'coderx/instagram-followers-following-scraper-no-cookies-login';
+export const CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD = 0.4674;
+const CODERX_PAID_FOLLOWING_RECOVERY_BUILD = '0.0.64';
+
+const relationshipInput = z.object({
+    username: z.string().regex(INSTAGRAM_USERNAME_PATTERN),
+    scrape_type: z.enum(['followers', 'following']),
+    max_items: z.number().int().positive(),
+}).strict();
 
 interface CoderXProviderDeps {
     client?: ApifyClientLike;
@@ -49,9 +57,12 @@ export function parseCoderXRelationshipDataset(
     items: Array<Record<string, unknown>>,
     _username: string,
     _kind: ApifyRelationshipKind,
-    actorLimit: number
+    actorLimit: number,
+    verifyIdentity = false,
 ) {
     const results: InstagramFollower[] = [];
+    const idsByUsername = new Map<string, string>();
+    const usernamesById = new Map<string, string>();
     let cursorSeen = false;
     let cursorTotal: number | undefined;
 
@@ -72,11 +83,22 @@ export function parseCoderXRelationshipDataset(
                 `SCRAPING_SCHEMA_ERROR: CoderX 결과 ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
             );
         }
-        if (idString(parsed.data.pk) !== idString(parsed.data.id)) {
+        const providerUserId = idString(parsed.data.pk);
+        if (providerUserId !== idString(parsed.data.id)) {
             throw new Error('SCRAPING_SCHEMA_ERROR: CoderX 결과의 pk와 id가 다릅니다.');
+        }
+        if (verifyIdentity) {
+            const username = parsed.data.username.toLowerCase();
+            if ((idsByUsername.has(username) && idsByUsername.get(username) !== providerUserId)
+                || (usernamesById.has(providerUserId) && usernamesById.get(providerUserId) !== username)) {
+                throw new Error('SCRAPING_SCHEMA_ERROR: CoderX relationship account identities conflict.');
+            }
+            idsByUsername.set(username, providerUserId);
+            usernamesById.set(providerUserId, username);
         }
         results.push({
             username: parsed.data.username,
+            ...(verifyIdentity ? { providerUserId } : {}),
             fullName: parsed.data.full_name || undefined,
             profilePicUrl: parsed.data.profile_pic_url,
             isPrivate: parsed.data.is_private,
@@ -93,11 +115,25 @@ export function parseCoderXRelationshipDataset(
     return results;
 }
 
-function definition(env: Record<string, string | undefined>): ApifyRelationshipActorDefinition {
+function definition(
+    env: Record<string, string | undefined>, verifyInput: boolean,
+): ApifyRelationshipActorDefinition {
     return {
-        logicalProvider: 'coderx',
+        // This paid recovery runs on the existing shared Apify admission and cost ledger.
+        logicalProvider: verifyInput ? 'apify' : 'coderx',
         credentialSlot: selectApifyCredentialSlot(env),
         actorId: CODERX_RELATIONSHIP_ACTOR_ID,
+        ...(verifyInput ? {
+            actorBuild: CODERX_PAID_FOLLOWING_RECOVERY_BUILD,
+            memoryMbytes: 1_024,
+            verifyStoredInput(value: unknown, submitted: unknown) {
+                const actual = relationshipInput.safeParse(value);
+                const expected = relationshipInput.parse(submitted);
+                return actual.success && actual.data.username === expected.username
+                    && actual.data.scrape_type === expected.scrape_type
+                    && actual.data.max_items === expected.max_items;
+            },
+        } : {}),
         actorConcurrency: integerSetting(env, 'APIFY_ACTOR_CONCURRENCY', 1, 1, 10),
         minimumLimit: 1,
         maximumLimit: integerSetting(
@@ -143,7 +179,8 @@ function definition(env: Record<string, string | undefined>): ApifyRelationshipA
             scrape_type: kind,
             max_items: maxItems,
         }),
-        parseDataset: parseCoderXRelationshipDataset,
+        parseDataset: (items, username, kind, limit) =>
+            parseCoderXRelationshipDataset(items, username, kind, limit, verifyInput),
     };
 }
 
@@ -158,9 +195,17 @@ export function makeCoderXProvider(deps: CoderXProviderDeps = {}): ScraperProvid
         kind: ApifyRelationshipKind,
         context?: ProviderCallContext
     ) {
+        const verifyInput = context?.requireVerifiedActorInput === true;
+        if (verifyInput && (kind !== 'following' || limit !== 358
+            || context?.maxChargeUsd !== CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD
+            || context.credentialSlot !== 'secondary'
+            || context.logicalProvider !== 'apify'
+            || !(context.resumeRunId || context.onBeforeRunStart && context.onRunStarted))) {
+            throw new Error('SCRAPING_RUN_CHECKPOINT_ERROR: wrong CoderX recovery scope.');
+        }
         return runApifyRelationshipActor(
             client(context?.credentialSlot),
-            definition(env),
+            definition(env, verifyInput),
             username,
             kind,
             limit,

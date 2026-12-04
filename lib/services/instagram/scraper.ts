@@ -40,7 +40,7 @@ import {
     APIFY_PROVIDER_QUOTA_ERROR_CODE,
     isApifyProviderLifecycleError,
 } from './providers/apify-relationship';
-import { coderXProvider } from './providers/coderx';
+import { CODERX_RELATIONSHIP_ACTOR_ID, coderXProvider } from './providers/coderx';
 import { flashApiProvider } from './providers/flashapi';
 import { rapidApiProvider } from './providers/rapidapi';
 import { selfHostedProvider } from './providers/selfhosted';
@@ -349,6 +349,7 @@ async function runAttempt<T>(
         actorId: options?.providerRun?.actorId,
         credentialSlot: options?.providerRun?.credentialSlot,
         maxChargeUsd: options?.providerRun?.maxChargeUsd,
+        requireVerifiedActorInput: options?.providerRun?.requireVerifiedActorInput,
         startReserved: options?.providerRun?.startReserved,
         invocationWaitLimitSecs: options?.providerRun?.invocationWaitLimitSecs,
         invocationDeadlineAtMs: options?.providerRun?.invocationDeadlineAtMs
@@ -689,6 +690,13 @@ function selectedProvider(
     // must wait/read that Actor even if the original operation reached Apify only as
     // a fallback from the self-hosted provider.
     const resumeProvider = options?.providerRun?.logicalProvider;
+    if (options?.providerRun?.requireVerifiedActorInput) {
+        if (capability !== 'following' || resumeProvider !== 'apify' || options.provider !== 'coderx'
+            || options.fallback !== false || options.providerRun.actorId !== CODERX_RELATIONSHIP_ACTOR_ID) {
+            throw new Error('SCRAPING_CONFIG_ERROR: CoderX paid following recovery identity does not match.');
+        }
+        return 'coderx';
+    }
     if (resumeProvider) {
         if (!isProviderAllowed(capability, resumeProvider)) {
             throw new Error(
