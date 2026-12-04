@@ -72,6 +72,7 @@ import {
     analysisV2AiPolicyStore,
     type AnalysisV2AiPolicyStore,
     type RetainedStandard1053Profile,
+    type RetainedPlus1037ProfileBatch,
 } from './v2-ai-policy-store';
 import { prepareAnalysisV2ProviderRunsForTerminalFailure } from './v2-provider-lifecycle';
 import { analysisV2ProviderRunStore } from './v2-provider-run-store';
@@ -182,6 +183,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
+    retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
@@ -703,6 +705,7 @@ export async function executeAnalysisV2DagJob(
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
+            retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
         };
     };
     dependencies.onPhase?.('policy_load');
@@ -777,6 +780,7 @@ export async function executeAnalysisV2DagJob(
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
         retainedStandard1053Profiles: aiPolicy?.retainedStandard1053Profiles,
+        retainedPlus1037ProfileBatches: aiPolicy?.retainedPlus1037ProfileBatches,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,

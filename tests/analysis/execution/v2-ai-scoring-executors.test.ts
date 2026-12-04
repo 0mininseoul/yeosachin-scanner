@@ -20,7 +20,7 @@ import type {
     GenderTriageResult,
     PartnerSafetyResult,
 } from '@/lib/services/ai/v2-staged-analysis';
-import { createFeatureAnalysisResultIdentity, featureAnalysisInputSchema } from '@/lib/services/ai/v2-staged-analysis';
+import { createFeatureAnalysisResultIdentity, featureAnalysisInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import {
     AI_STAGE_POLICY_LATEST_VERSION,
@@ -54,7 +54,7 @@ import {
 } from '../../../lib/services/analysis/v2-ai-stage-runtime';
 import type { AnalysisV2MediaArtifactStore } from '../../../lib/services/analysis/v2-media-artifact-store';
 import type { ProfileMediaInput, ProfileMediaInputStore } from '../../../lib/services/analysis/v2-profile-media-inputs';
-import type { ProfileGenderGroup } from '../../../lib/services/analysis/v2-profile-gender-plan';
+import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from '../../../lib/services/analysis/v2-profile-gender-plan';
 import {
     analysisV2SourceMediaArchiveId, createAnalysisV2SourceMediaArchiveStore,
     type AnalysisV2SourceMediaArchiveStore,
@@ -6003,6 +6003,102 @@ describe('v2.11 profile AI redelivery', () => {
         expect(runFeatures).not.toHaveBeenCalled();
         expect(mem.outcomes.filter(row => row.status === 'verified_female')).toHaveLength(14);
         expect(mem.outcomes.filter(row => row.status === 'analysis_unavailable')).toHaveLength(16);
+    });
+
+    it('retains prior Plus results and runs only the 24 originally unstarted name accounts', async () => {
+        const profiles = Array.from({ length: 30 }, (_, index) => profile(`plus.replay.${index}`));
+        const mem = memory();
+        const durable = new Map<string, unknown>();
+        const receipts = mediaInputFixture(() => true);
+        const { archive } = retainedProfileArchive();
+        const pin = vi.fn<PinProfileGenderPlan>(
+            async (_fence, groups) => ({ kind: 'pinned', groups: [...groups] }),
+        );
+        const runGenderMicrobatch = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderMicrobatch']>>(
+            async members => members.map(({ accountId, input }) => ({
+                accountId, candidateId: input.displayNameOnly!.candidateId, source: 'checkpoint' as const,
+                result: { ...triage([]), evidenceBasis: 'display_name_only' as const,
+                    v29AccountContext: 'uncertain' as const,
+                    assessment: { inferredGender: 'male' as const, confidence: 'medium' as const,
+                        ownerConsistency: 'not_visible' as const, evidenceSelectionIds: [] } },
+            })),
+        );
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async input => feature(input.media.map(row => row.selectionId)),
+        );
+        const runGenderResolution = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderResolution']>>(
+            async input => ({
+                assessment: { inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: input.media.slice(0, 2).map(row => row.selectionId) },
+                analyzedSelectionIds: input.media.map(row => row.selectionId),
+            }),
+        );
+        const createRuntime = () => createDurableAnalysisV2AiStageRuntime({
+            pinProfileGenderPlan: pin,
+            createSchedulerOperationStore: options => ({
+                async claim({ key }) {
+                    return durable.has(key)
+                        ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                        : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                },
+                async commitReady({ key, value }) { durable.set(key, value); },
+            }),
+            runGenderMicrobatch,
+            runFeatures,
+            runGenderResolution,
+        });
+        let seed = true;
+        const deps = dependencies(mem, {
+            profileMediaInputs: receipts.store, sourceMediaArchive: archive,
+            profileBatches: { async loadExactBatch() {
+                return { requestedUsernames: profiles.map(row => row.username), results: profiles.map((row, index) =>
+                    seed && index >= 5 ? { username: row.username, status: 'unavailable' as const }
+                        : { username: row.username, status: 'success' as const, profile: row }) };
+            } },
+        });
+        const base = state({ planId: 'plus' });
+        const job = context('profile_ai', {
+            jobKey: 'track:profile-ai:batch:5', batch: 5, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            state: state({ planId: 'plus', relationships: { ...base.relationships!,
+                profileBatches: [{ batch: 5, itemCount: 30, inputHash: digest('plus-replay-topology') }],
+            }, profileFetchBatches: [{
+                batch: 5, itemCount: 30, producerInputHash: digest('plus-replay-producer'),
+                revision: 1, resultHash: digest('plus-replay-fetch-result'),
+            }] }),
+        });
+        const run = (generation: number, retainedPlus1037ProfileBatches?: typeof job.retainedPlus1037ProfileBatches) =>
+            createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
+                ...job, retainedPlus1037ProfileBatches, publicDisplayNameTriage: true, schedulerCapability: 'scheduler-v1',
+                handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
+            });
+        await run(1);
+        const account = (row: AnalysisV2CheckpointProfile) => prepareGenderTriagePlanAccount({
+            media: [], displayNameOnly: { candidateId: analysisV2CandidateId(row.username), fullName: row.fullName! },
+        }, AI_STAGE_POLICY_V211_VERSION);
+        const retained = profiles.slice(0, 5).map((row, index) => {
+            const { accountId } = account(row);
+            const old = [...durable.entries()].find(([key, value]) => key.startsWith('gender-triage:')
+                && (value as { results: { accountId: string }[] }).results.some(result => result.accountId === accountId));
+            expect(old).toBeDefined();
+            return { accountId, candidateId: analysisV2CandidateId(row.username), triageOperationKey: old![0],
+                featureOperationKey: receipts.rows.get(`${index}:feature_remainder`)!.operationKey! };
+        });
+        const virginGroups = (await planProfileGender(profiles.slice(5, 29).map(account), {
+            ...job.claim, displayNameTriage: true,
+        }, pin)).map(group => ({ ...group, displayNameOnly: true as const }));
+        seed = false;
+        pin.mockClear();
+        runGenderMicrobatch.mockClear();
+        runFeatures.mockClear();
+        const replay = [{ batch: 5 as const, profiles: retained, resolverOperations: [], virginGroups }];
+        await expect(run(3, replay)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        await expect(run(4, replay)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect(pin).not.toHaveBeenCalled();
+        expect(runGenderMicrobatch.mock.calls.flatMap(([members]) => members.map(member => member.accountId)).sort())
+            .toEqual(virginGroups.flatMap(group => group.accountIds).sort());
+        expect(runFeatures).toHaveBeenCalledTimes(24);
+        expect(mem.outcomes.filter(row => row.status === 'verified_female')).toHaveLength(29);
+        expect(mem.outcomes.find(row => row.instagramId === profiles[29]!.username)?.status).toBe('analysis_unavailable');
     });
 
     it.each(['basic', 'plus'] as const)(
