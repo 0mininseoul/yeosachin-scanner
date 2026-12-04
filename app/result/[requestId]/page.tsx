@@ -189,6 +189,7 @@ export default function ResultPage({ params }: PageProps) {
     const searchParams = useSearchParams();
     const devLive = devPresentation && searchParams.get('devAnalysis') === 'live';
     const requestedPipeline = devPresentation ? 'v2' : searchParams.get('pipeline');
+    const demoReport = searchParams.get('demoReport') === '424';
 
     useEffect(() => {
         const abortController = new AbortController();
@@ -197,9 +198,12 @@ export default function ResultPage({ params }: PageProps) {
             try {
                 setError(null);
                 let isV2Request = requestedPipeline === 'v2';
+                const query = new URLSearchParams({ pageSize: String(OWNER_RESULT_PAGE_SIZE) });
+                if (devLive) query.set('devAnalysis', 'live');
+                if (demoReport) query.set('demoReport', '424');
                 let response = await fetch(
                     requestedPipeline === 'v2'
-                        ? `/api/analysis/v2/result/${requestId}?pageSize=50${devLive ? '&devAnalysis=live' : ''}`
+                        ? `/api/analysis/v2/result/${requestId}?${query}`
                         : `/api/analysis/result/${requestId}`,
                     { cache: 'no-store', signal: abortController.signal }
                 );
@@ -214,7 +218,7 @@ export default function ResultPage({ params }: PageProps) {
                     && result.resultUrl.startsWith('/api/analysis/v2/result/')
                 ) {
                     isV2Request = true;
-                    response = await fetch(`${result.resultUrl}?pageSize=50`, {
+                    response = await fetch(`${result.resultUrl}?${query}`, {
                         cache: 'no-store',
                         signal: abortController.signal,
                     });
@@ -291,7 +295,7 @@ export default function ResultPage({ params }: PageProps) {
 
         void fetchResult();
         return () => abortController.abort();
-    }, [devLive, devPresentation, requestId, requestedPipeline, resultRetry, router]);
+    }, [demoReport, devLive, devPresentation, requestId, requestedPipeline, resultRetry, router]);
 
     const goToResultPage = async (
         kind: ResultAccountKind,
@@ -317,6 +321,7 @@ export default function ResultPage({ params }: PageProps) {
             const cursorName = kind === 'public' ? 'femaleCursor' : 'privateCursor';
             const query = new URLSearchParams({ pageSize: String(OWNER_RESULT_PAGE_SIZE) });
             if (devLive) query.set('devAnalysis', 'live');
+            if (demoReport) query.set('demoReport', '424');
             if (cursor) query.set(cursorName, cursor);
             const response = await fetch(
                 `/api/analysis/v2/result/${requestId}?${query.toString()}`,
@@ -568,7 +573,7 @@ export default function ResultPage({ params }: PageProps) {
                         {/* The handle already names the account, so it carries
                             the link rather than a separate button competing with
                             the headline beside it. */}
-                        {targetHeader.instagramUrl && targetHeader.username ? (
+                        {externalProfileLinks && targetHeader.instagramUrl && targetHeader.username ? (
                             <a
                                 href={targetHeader.instagramUrl}
                                 target="_blank"
@@ -581,8 +586,9 @@ export default function ResultPage({ params }: PageProps) {
                                 </span>
                             </a>
                         ) : (
-                            <p className="num mt-1 truncate text-[12px] text-fg-dim">
-                                @{summary.targetInstagramId}
+                            <p className="mt-1 inline-flex max-w-full items-center gap-1.5 text-fg-dim">
+                                <InstagramGlyph className="h-3.5 w-3.5 shrink-0" />
+                                <span className="num truncate text-[12px]">@{summary.targetInstagramId}</span>
                             </p>
                         )}
                     </div>

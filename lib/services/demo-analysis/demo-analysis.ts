@@ -1110,6 +1110,46 @@ export function createDemoFixture(
     };
 }
 
+/** Screenshot variant of the operator demo. Keep its original candidate roster and rankings. */
+export function demoReport424Fixture(fixture: DemoFixture): DemoFixture {
+    const targetFullName = '박건우';
+    const targetInstagramId = 'geonwoo.park_27';
+    const genderStats = { male: 120, female: 104, unknown: 12 };
+    const publicMutuals = genderStats.male + genderStats.female + genderStats.unknown;
+    const detectedMutuals = 424;
+    const privateMutuals = detectedMutuals - publicMutuals;
+    const originalTargetName = fixture.summary.targetFullName;
+    const updateTargetName = (text: string) =>
+        originalTargetName ? text.replaceAll(originalTargetName, targetFullName) : text;
+
+    return {
+        ...fixture,
+        summary: {
+            ...fixture.summary,
+            targetFullName,
+            targetInstagramId,
+            detectedMutuals,
+            publicMutuals,
+            privateMutuals,
+            screenedMutuals: publicMutuals,
+            notScreenedMutuals: 0,
+            genderStats,
+        },
+        publicAccounts: fixture.publicAccounts.map((account, index, accounts) => ({
+            ...account,
+            profileImage: accounts[(index + 17) % accounts.length].profileImage,
+            oneLineOverview: updateTargetName(account.oneLineOverview),
+            highRiskNarrative: account.highRiskNarrative
+                ? [updateTargetName(account.highRiskNarrative[0]), updateTargetName(account.highRiskNarrative[1])]
+                : null,
+        })),
+        privateAccounts: fixture.privateAccounts.map((account, index, accounts) => ({
+            ...account,
+            profileImage: accounts[(index + 31) % accounts.length].profileImage,
+        })),
+    };
+}
+
 export function demoResultPage(input: {
     requestId: string;
     fixtureVersion?: DemoFixtureVersion;
