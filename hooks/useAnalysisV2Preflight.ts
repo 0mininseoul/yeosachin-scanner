@@ -11,6 +11,7 @@ import {
     type PreflightStatusV1,
 } from '@/lib/contracts/analysis-v2';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE } from '@/lib/domain/analysis/free-preflight-limit';
 import {
     getAnalysisStartIdempotency,
     type AnalysisStartIdempotency,
@@ -109,9 +110,10 @@ export function shouldOfferAnonymousPreflightLogin(
 ): boolean {
     if (flow !== 'standard') return false;
     if (status < 400) return false;
-    if (status === 429) return true;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
-    return ANONYMOUS_LOGIN_FALLBACK_CODES.has(String(Reflect.get(payload, 'code')));
+    const code = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? Reflect.get(payload, 'code') : null;
+    if (code === FREE_PREFLIGHT_DAILY_LIMIT_CODE) return false;
+    return status === 429 || ANONYMOUS_LOGIN_FALLBACK_CODES.has(String(code));
 }
 
 export function isBetaAdmissionPending(

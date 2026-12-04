@@ -1480,6 +1480,34 @@ describe('preflight persistence adapter', () => {
         expect(preflightPolicyVersions(accessMode)).toStrictEqual(expected);
     });
 
+    it.each(['PGRST202', 'P0001'])('only falls back before the signed daily create RPC exists (%s)', async code => {
+        const quotaDeviceHash = 'b'.repeat(64);
+        const setHeader = vi.fn().mockResolvedValue({
+            data: [{ preflight_id: preflightId, expires_at: expiresAt, created: true, preflight_status: 'pending' }],
+            error: null,
+        });
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({ data: null, error: { code, message: 'PREFLIGHT_FREE_DAILY_CAP' } })
+            .mockReturnValueOnce({ setHeader });
+        const store = createSupabasePreflightStore({ rpc, from: vi.fn() as never });
+        const result = store.createOrReplay({
+            userId, email: 'owner@example.com', authProvider: 'google', targetInstagramId: 'target.name',
+            targetInputHash: 'a'.repeat(64), idempotencyKey: 'preflight-key-000000000000',
+            accessMode: 'production', quotaDeviceHash,
+        });
+        expect(rpc).toHaveBeenNthCalledWith(1, 'create_daily_budgeted_analysis_v2_preflight',
+            expect.objectContaining({ p_device_hash: quotaDeviceHash }));
+        if (code === 'PGRST202') {
+            await expect(result).resolves.toMatchObject({ preflightId });
+            expect(rpc.mock.calls[1][0]).toBe('create_or_replay_analysis_v2_preflight_with_target_hash');
+            expect(rpc.mock.calls[1][1]).not.toHaveProperty('p_device_hash');
+            expect(setHeader).toHaveBeenCalledExactlyOnceWith('x-preflight-quota-device', quotaDeviceHash);
+        } else {
+            await expect(result).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+            expect(rpc).toHaveBeenCalledOnce();
+        }
+    });
+
     it('keeps RPC names centralized and sends authenticated identity to create/replay', async () => {
         vi.stubEnv('ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT', 'test_entitlement');
         vi.stubEnv('ANALYSIS_V2_AI_SCHEDULER_ROLLOUT', 'off');

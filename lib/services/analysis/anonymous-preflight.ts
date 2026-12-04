@@ -16,6 +16,7 @@ import {
     readAnonymousPreflightClaim,
 } from './anonymous-preflight-claim';
 import type { PreflightRateLimitSource } from './preflight-failure-ledger';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { PLAN_PRICING_VERSION } from '@/lib/domain/analysis/plan-catalog';
 import {
     captureAndBindLandingLeadJourney,
@@ -29,7 +30,8 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
 export const ANONYMOUS_PREFLIGHT_DATABASE_NAMES = Object.freeze({
-    createRpc: 'create_budgeted_anonymous_analysis_v2_preflight',
+    createRpc: 'create_daily_budgeted_anonymous_analysis_v2_preflight',
+    legacyCreateRpc: 'create_budgeted_anonymous_analysis_v2_preflight',
     readRpc: 'read_anonymous_analysis_v2_preflight_public',
     claimRpc: 'claim_anonymous_analysis_v2_preflight',
     claimWithLandingRpc: 'claim_anonymous_analysis_v2_preflight_with_landing',
@@ -86,7 +88,7 @@ export class AnonymousPreflightIdempotencyConflictError extends Error {
 }
 
 export class AnonymousPreflightRateLimitedError extends Error {
-    constructor(readonly reason: Exclude<PreflightRateLimitSource, 'signed_in_owner'>) {
+    constructor(readonly reason: Extract<PreflightRateLimitSource, `anonymous_${string}`>) {
         super('ANONYMOUS_PREFLIGHT_RATE_LIMITED');
         this.name = 'AnonymousPreflightRateLimitedError';
     }
@@ -117,6 +119,8 @@ function rpcRow(data: unknown, label: string): Record<string, unknown> | null {
 
 function rpcError(error: RpcError, operation: string): never {
     switch (error.message) {
+        case FREE_PREFLIGHT_DAILY_LIMIT_CODE:
+            throw new FreePreflightDailyLimitError();
         case 'ANONYMOUS_PREFLIGHT_BUDGET_DAILY_CAP':
             throw new AnonymousPreflightRateLimitedError('anonymous_daily_cap');
         case 'ANONYMOUS_PREFLIGHT_BUDGET_ACTOR_TARGETS':
@@ -237,7 +241,7 @@ export async function createAnonymousAnalysisV2Preflight(
     const targetInputHash = requireHash(input.targetInputHash, 'TARGET_HASH');
     const idempotencyKey = requireIdempotency(input.idempotencyKey);
     const client = options.client ?? supabaseAdmin;
-    const { data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.createRpc, {
+    const params = {
         p_target_instagram_id: input.targetInstagramId,
         p_target_input_hash: targetInputHash,
         p_idempotency_key: idempotencyKey,
@@ -252,7 +256,13 @@ export async function createAnonymousAnalysisV2Preflight(
         p_pricing_version: PLAN_PRICING_VERSION,
         p_pricing_snapshot: pricingSnapshot(),
         p_policy_versions_snapshot: preflightPolicyVersions('production'),
-    });
+    };
+    let { data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.createRpc, params);
+    // Deploy the web route before the migration. PostgREST returns PGRST202
+    // before executing any RPC, so this compatibility call cannot double-charge.
+    if (error?.code === 'PGRST202') {
+        ({ data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.legacyCreateRpc, params));
+    }
     if (error) rpcError(error, 'create');
     const row = rpcRow(data, 'create');
     if (!row) throw new Error('ANONYMOUS_PREFLIGHT_PERSISTENCE_ERROR:create');

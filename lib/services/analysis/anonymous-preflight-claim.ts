@@ -37,11 +37,14 @@ export interface AnonymousPreflightClaim {
     expiresAt: string;
 }
 
-function secretFromEnv(
-    env: Record<string, string | undefined> = process.env,
-): string {
+function configuredClaimSecret(env: Record<string, string | undefined>): string | null {
     const secret = env.ANONYMOUS_PREFLIGHT_CLAIM_SECRET?.trim() ?? '';
-    if (secret.length < MIN_SECRET_LENGTH) {
+    return secret.length >= MIN_SECRET_LENGTH ? secret : null;
+}
+
+function secretFromEnv(env: Record<string, string | undefined> = process.env): string {
+    const secret = configuredClaimSecret(env);
+    if (!secret) {
         throw new Error('ANONYMOUS_PREFLIGHT_CLAIM_CONFIG_ERROR');
     }
     return secret;
@@ -153,6 +156,14 @@ export function hashAnonymousRateLimitValue(
     return createHmac('sha256', anonymousRateLimitSecret(env))
         .update(`anonymous-preflight-rate:${kind}:v1:${bounded}`, 'utf8')
         .digest('hex');
+}
+
+export function signedInPreflightQuotaDeviceHash(
+    deviceId: string,
+    env: Record<string, string | undefined> = process.env,
+): string | null {
+    // Without anonymous claims, authenticated users still have an account quota.
+    return configuredClaimSecret(env) ? hashAnonymousRateLimitValue(deviceId, 'device', env) : null;
 }
 
 export function requestClientIp(request: Request): string {

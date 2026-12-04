@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { beginDevStandardArchivePreflight, currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { archivedBliteOutcomeSchema, type ArchivedBliteOutcome } from '@/lib/services/precheckout/blite-contract';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { projectDevStandardArchivePreflightTarget } from './v2-standard-archive-projection';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
@@ -170,6 +171,7 @@ export const PREFLIGHT_DATABASE_NAMES = Object.freeze({
     createOrReplayRpc: 'create_or_replay_analysis_v2_preflight',
     createOrReplayWithTargetHashRpc:
         'create_or_replay_analysis_v2_preflight_with_target_hash',
+    createDailyBudgetedRpc: 'create_daily_budgeted_analysis_v2_preflight',
     createOrReplayBetaRpc: 'create_or_replay_analysis_v2_betatest_preflight',
     markBetaPrepareDispatchedRpc: 'mark_analysis_beta_preflight_prepare_dispatched',
     markBetaPrepareRetryExhaustedRpc:
@@ -250,13 +252,14 @@ export interface CreatePreflightInput {
     targetInputHash: string;
     idempotencyKey: string;
     accessMode: PlanAccessMode;
+    quotaDeviceHash?: string | null;
 }
 
 /** Beta entry has an explicit persistence contract and does not use the
  * production hash-bound create/replay RPC. */
 export type CreateBetaPreflightInput = Omit<
     CreatePreflightInput,
-    'accessMode' | 'targetInputHash'
+    'accessMode' | 'targetInputHash' | 'quotaDeviceHash'
 >;
 
 export interface CreatedPreflight {
@@ -688,7 +691,9 @@ interface OwnerQuery {
 }
 
 export interface PreflightSupabaseClient {
-    rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult>;
+    rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult> & {
+        setHeader?(name: string, value: string): PromiseLike<RpcResult>;
+    };
     from(table: string): OwnerQuery;
 }
 
@@ -850,6 +855,9 @@ function safeRpcCode(error: RpcError): string {
 }
 
 function throwRpcError(error: RpcError, operation: string): never {
+    if (error.message === FREE_PREFLIGHT_DAILY_LIMIT_CODE) {
+        throw new FreePreflightDailyLimitError();
+    }
     if (
         error.message === 'ANALYSIS_BETA_ACCESS_UNAVAILABLE'
         || error.message?.startsWith('ANALYSIS_BETA_ACCESS_UNAVAILABLE ') === true
@@ -1040,23 +1048,36 @@ export function createSupabasePreflightStore(
 ): SupabasePreflightStore {
     return {
         async createOrReplay(input) {
-            const { data, error } = await client.rpc(
-                PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc,
-                {
-                    p_user_id: input.userId,
-                    p_email: input.email,
-                    p_auth_provider: input.authProvider,
-                    p_target_instagram_id: input.targetInstagramId,
-                    p_target_input_hash: input.targetInputHash,
-                    p_idempotency_key: input.idempotencyKey,
-                    p_access_mode: input.accessMode,
-                    p_launch_status_snapshot: launchStatusSnapshot(),
-                    p_plan_catalog_snapshot: planCatalogSnapshot(),
-                    p_pricing_version: PLAN_PRICING_VERSION,
-                    p_pricing_snapshot: pricingSnapshot(),
-                    p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
-                }
-            );
+            const params = {
+                p_user_id: input.userId,
+                p_email: input.email,
+                p_auth_provider: input.authProvider,
+                p_target_instagram_id: input.targetInstagramId,
+                p_target_input_hash: input.targetInputHash,
+                p_idempotency_key: input.idempotencyKey,
+                p_access_mode: input.accessMode,
+                p_launch_status_snapshot: launchStatusSnapshot(),
+                p_plan_catalog_snapshot: planCatalogSnapshot(),
+                p_pricing_version: PLAN_PRICING_VERSION,
+                p_pricing_snapshot: pricingSnapshot(),
+                p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
+            };
+            const legacyCreate = () => {
+                const request = client.rpc(PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc, params);
+                if (!input.quotaDeviceHash) return request;
+                if (!request.setHeader) throw new Error('PREFLIGHT_PERSISTENCE_ERROR: missing quota header support.');
+                return request.setHeader('x-preflight-quota-device', input.quotaDeviceHash);
+            };
+            let { data, error } = await (input.quotaDeviceHash === undefined
+                ? legacyCreate()
+                : client.rpc(PREFLIGHT_DATABASE_NAMES.createDailyBudgetedRpc, {
+                    ...params, p_device_hash: input.quotaDeviceHash,
+                }));
+            // Before the migration, the new RPC is absent. Only a missing RPC
+            // proves it did not run, so all other failures propagate unchanged.
+            if (input.quotaDeviceHash !== undefined && error?.code === 'PGRST202') {
+                ({ data, error } = await legacyCreate());
+            }
             if (error) throwRpcError(error, 'create');
             const row = rpcRow(data, 'create');
             if (!row || typeof row.created !== 'boolean') {

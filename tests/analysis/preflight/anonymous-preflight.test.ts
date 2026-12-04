@@ -51,7 +51,7 @@ describe('anonymous preflight service', () => {
         expect(result.preflightId).toBe(preflightId);
         expect(result.claimToken).toBe(claim.token);
         expect(rpc).toHaveBeenCalledWith(
-            'create_budgeted_anonymous_analysis_v2_preflight',
+            'create_daily_budgeted_anonymous_analysis_v2_preflight',
             expect.objectContaining({
                 p_ip_hash: budget.ipHash,
                 p_device_hash: budget.deviceHash,
@@ -62,6 +62,28 @@ describe('anonymous preflight service', () => {
                 p_target_input_hash: 'a'.repeat(64),
             }),
         );
+    });
+
+    it.each(['PGRST202', 'P0001'])('only uses the legacy create before the new RPC exists (%s)', async code => {
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({ data: null, error: { code, message: 'PREFLIGHT_FREE_DAILY_CAP' } })
+            .mockResolvedValueOnce({
+                data: [{ preflight_id: preflightId, expires_at: '2026-08-05T00:30:00.000Z', created: true, preflight_status: 'pending' }],
+                error: null,
+            });
+        const result = createAnonymousAnalysisV2Preflight({
+            targetInstagramId: 'target_user', targetInputHash: 'a'.repeat(64), ...budget,
+            idempotencyKey: 'anonymous-preflight-001', anonymousDeviceId: 'device-123',
+            claimToken: createAnonymousPreflightClaim({ env }).token, env,
+        }, { client: { rpc } });
+
+        if (code === 'PGRST202') {
+            await expect(result).resolves.toMatchObject({ preflightId });
+            expect(rpc.mock.calls[1]).toEqual(['create_budgeted_anonymous_analysis_v2_preflight', rpc.mock.calls[0][1]]);
+        } else {
+            await expect(result).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+            expect(rpc).toHaveBeenCalledOnce();
+        }
     });
 
     it('repairs a missed landing capture at the preflight boundary without forwarding raw identity material', async () => {
