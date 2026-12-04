@@ -3994,8 +3994,9 @@ describe('V2 AI and scoring executors', () => {
 
     it.each([
         { checked: 7, unknown: 50, official: 0, blocked: true },
-        { checked: 2, unknown: 8, official: 0, blocked: false },
-        { checked: 1, unknown: 9, official: 0, blocked: true },
+        { checked: 55, unknown: 45, official: 0, blocked: false },
+        { checked: 54, unknown: 46, official: 0, blocked: true },
+        { checked: 10, unknown: 9, official: 1, blocked: false },
         { checked: 7, unknown: 0, official: 50, blocked: false },
         { checked: 0, unknown: 0, official: 0, blocked: false },
         { checked: 7, unknown: 50, official: 0, paid: false, blocked: false },
@@ -5535,6 +5536,41 @@ describe('V2 retained result image finalization', () => {
 
         expect(loadProfileAiOutcomes).not.toHaveBeenCalled();
         expect(deps.resultStore.finalize).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { verified: 11, official: 0, passed: true, loadOutcomes: false },
+        { verified: 10, official: 1, passed: true, loadOutcomes: true },
+        { verified: 10, official: 0, passed: false, loadOutcomes: true },
+    ])('checks the 45% paid threshold again when resuming an existing finalizer ($verified verified, $official official)', async ({ verified, official, passed, loadOutcomes }) => {
+        const memoryState = memory();
+        const outcomes = Array.from({ length: 20 }, (_, index) => verifiedOutcome(`resumed.${index}`));
+        memoryState.outcomes = outcomes.slice(verified, verified + official).map(outcome => ({
+            ...outcome,
+            status: 'unresolved',
+            officialScreeningStatus: 'corroborated_official',
+        }));
+        const deps = dependencies(memoryState, { isAutomaticPaidOrder: vi.fn(async () => true) });
+        const readOutcomes = vi.spyOn(deps.stageStore, 'loadProfileAiOutcomes');
+        vi.mocked(deps.resultStore.loadStageSnapshot).mockResolvedValue({
+            requestId: REQUEST_ID,
+            profileClassifications: outcomes.map(({ candidateId }, index) => ({
+                candidateId,
+                classification: index < verified ? 'verified_female' : 'unresolved',
+                profileImageUrl: null,
+            })),
+            finalScores: [], privateNames: [],
+        });
+        const initial = state();
+        const run = createAnalysisV2AiScoringExecutorRegistry(deps).finalize!(context('finalize', {
+            jobKey: 'coordinator:finalize',
+            state: { ...initial, relationships: { ...initial.relationships!, detailedSelectedPublicCount: 20 } },
+        }));
+
+        if (passed) await expect(run).resolves.toMatchObject({ checkpoint: null });
+        else await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+        expect(readOutcomes).toHaveBeenCalledTimes(Number(loadOutcomes));
+        expect(deps.resultStore.finalize).toHaveBeenCalledTimes(Number(passed));
     });
 
     it('requires sealed archive coverage before publishing a Dev capture result', async () => {

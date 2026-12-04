@@ -175,7 +175,25 @@ const MAX_PARTNER_SAFETY_CONCURRENCY = 3;
 const MAX_NARRATIVE_CONCURRENCY = 3;
 const REVERSE_LIKE_LIMIT = 100;
 export const PAID_BASIC_STARTED_RESOLVER_WAIT_MS = 25_000;
-export const PAID_MINIMUM_GENDER_COVERAGE_PERCENT = 20;
+export const PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT = 45;
+
+function paidUnresolvedGenderExceedsMaximum(selected: number, determined: number): boolean {
+    return (selected - determined) * 100 > selected * PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT;
+}
+
+function rejectIncompletePaidGenderCoverage(selected: number, determined: number): never {
+    console.warn(JSON.stringify({
+        event: 'analysis_v2_paid_gender_coverage_incomplete',
+        selected,
+        determined,
+    }));
+    throw new Error('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+}
+
+function isConfirmedNonpersonal(outcome: AnalysisV2ProfileAiOutcome): boolean {
+    return outcome.v29FeatureAdmission === 'nonpersonal_or_official'
+        || outcome.officialScreeningStatus === 'corroborated_official';
+}
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
     schedulerCapability: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>[
@@ -3341,18 +3359,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     selected.has(outcome.instagramId) && (
                         outcome.status === 'verified_female'
                         || outcome.status === 'verified_non_female'
-                        || outcome.v29FeatureAdmission === 'nonpersonal_or_official'
-                        || outcome.officialScreeningStatus === 'corroborated_official'
+                        || isConfirmedNonpersonal(outcome)
                     )
                 )).length;
-                if (determined * 100 < selected.size * PAID_MINIMUM_GENDER_COVERAGE_PERCENT
+                if (paidUnresolvedGenderExceedsMaximum(selected.size, determined)
                     && await dependencies.isAutomaticPaidOrder(context.claim.requestId)) {
-                    console.warn(JSON.stringify({
-                        event: 'analysis_v2_paid_gender_coverage_incomplete',
-                        selected: selected.size,
-                        determined,
-                    }));
-                    throw new Error('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+                    rejectIncompletePaidGenderCoverage(selected.size, determined);
                 }
             }
             const excluded = relationship.excludedUsername;
@@ -4120,19 +4132,39 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const target = await dependencies.targetProfiles.loadTargetProfile(
                 checkpointClaim(context)
             );
+            const isAutomaticPaidOrder = hasStrictRevenueRelationshipSelection(context)
+                ? undefined : dependencies.isAutomaticPaidOrder;
+            const stage = dependencies.resultImages || isAutomaticPaidOrder
+                ? await dependencies.resultStore.loadStageSnapshot({ requestId: context.claim.requestId })
+                : null;
+            if ((dependencies.resultImages || isAutomaticPaidOrder) && !stage) {
+                throw new Error('ANALYSIS_V2_RESULT_IMAGE_SOURCE_NOT_READY');
+            }
+            if (isAutomaticPaidOrder && stage) {
+                const selected = context.state.relationships?.detailedSelectedPublicCount
+                    ?? stage.profileClassifications.length;
+                const determined = new Set(stage.profileClassifications.flatMap(row => (
+                    row.classification === 'verified_female' || row.classification === 'verified_non_female'
+                        ? [row.candidateId] : []
+                )));
+                if (paidUnresolvedGenderExceedsMaximum(selected, determined.size)
+                    && await isAutomaticPaidOrder(context.claim.requestId)) {
+                    const selectedIds = new Set(stage.profileClassifications.map(row => row.candidateId));
+                    const outcomes = await dependencies.stageStore.loadProfileAiOutcomes(checkpointClaim(context));
+                    for (const outcome of outcomes) {
+                        if (selectedIds.has(outcome.candidateId) && isConfirmedNonpersonal(outcome)) {
+                            determined.add(outcome.candidateId);
+                        }
+                    }
+                    if (paidUnresolvedGenderExceedsMaximum(selected, determined.size)) {
+                        rejectIncompletePaidGenderCoverage(selected, determined.size);
+                    }
+                }
+            }
             let resultImageManifest:
                 | { orderedManifestHash: string; expectedRows: number }
                 | undefined;
-            if (dependencies.resultImages) {
-                const stage = await dependencies.resultStore
-                    .loadStageSnapshot({
-                        requestId: context.claim.requestId,
-                    });
-                if (!stage) {
-                    throw new Error(
-                        'ANALYSIS_V2_RESULT_IMAGE_SOURCE_NOT_READY'
-                    );
-                }
+            if (dependencies.resultImages && stage) {
                 const sources = buildAnalysisV2ResultImageSources({
                     targetProfileImageUrl: target.profilePicUrl ?? null,
                     stage,
