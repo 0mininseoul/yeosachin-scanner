@@ -223,7 +223,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.paidBasicCoregentDual
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
-                        || parsed.data.followersDeclaredCount !== 113 || parsed.data.followingDeclaredCount !== 295
+                        || !(parsed.data.followersDeclaredCount === 113 && parsed.data.followingDeclaredCount === 295
+                            || parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159)
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentDual
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'

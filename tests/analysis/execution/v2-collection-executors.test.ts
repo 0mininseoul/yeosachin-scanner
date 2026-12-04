@@ -2225,12 +2225,16 @@ describe('analysis V2 concrete collection executors', () => {
             .map(scenario => ({ plan: 'basic' as const, scenario })),
         ...(['covered', 'short_followers', 'short_following', 'blocked', 'unsettled', 'over_cap'] as const)
             .map(scenario => ({ plan: 'standard' as const, scenario })),
+        ...(['covered', 'short_followers', 'short_following', 'waiting_target', 'blocked', 'unsettled', 'over_cap'] as const)
+            .map(scenario => ({ plan: 'basic' as const, scenario, historicalAdmission: true as const })),
     ])(
-        'keeps both scoped Coregent sides uncommitted until coverage and costs pass ($plan / $scenario)', async ({ plan, scenario }) => {
+        'keeps both scoped Coregent sides uncommitted until coverage and costs pass ($plan / $scenario)', async testCase => {
+            const { plan, scenario } = testCase;
             const standard = plan === 'standard';
-            const [followers, following] = standard ? [428, 357] : [113, 295];
-            const [minimumFollowers, minimumFollowing] = standard ? [424, 354] : [112, 293];
-            const [followersCap, followingCap] = standard ? [0.635, 0.54625] : [0.24125, 0.46875];
+            const historicalAdmission = 'historicalAdmission' in testCase;
+            const [followers, following, minimumFollowers, minimumFollowing, followersCap, followingCap] = historicalAdmission
+                ? [137, 159, 136, 158, 0.27125, 0.29875]
+                : standard ? [428, 357, 424, 354, 0.635, 0.54625] : [113, 295, 112, 293, 0.24125, 0.46875];
             const providers = providerStore();
             const load = providers.load.getMockImplementation()!;
             providers.load.mockImplementation(async identity => {
