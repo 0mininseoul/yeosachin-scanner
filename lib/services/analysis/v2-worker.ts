@@ -174,6 +174,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     schedulerCapability?: AiSchedulerCapability;
     followupOutputHeadroom?: boolean;
     paidVertexIncidentRecovery?: true;
+    continuedBasicProfileRecovery?: true;
     publicDisplayNameTriage?: true;
     publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -691,6 +692,7 @@ export async function executeAnalysisV2DagJob(
             schedulerCapability,
             followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
             paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
+            continuedBasicProfileRecovery: runtimePolicy?.continuedBasicProfileRecovery,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
@@ -761,6 +763,7 @@ export async function executeAnalysisV2DagJob(
         schedulerCapability: aiPolicy?.schedulerCapability ?? 'legacy',
         followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
         paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
+        continuedBasicProfileRecovery: aiPolicy?.continuedBasicProfileRecovery,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,

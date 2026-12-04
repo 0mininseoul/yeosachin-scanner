@@ -27,6 +27,7 @@ export interface AnalysisV2AiPolicyStore {
         snapshot: Record<string, string>;
         followupOutputHeadroom: boolean;
         paidVertexIncidentRecovery?: true;
+        continuedBasicProfileRecovery?: true;
         publicDisplayNameTriage?: true;
         publicDisplayNameAdvisory?: true;
         retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -37,6 +38,7 @@ const runtimePolicySchema = z.object({
     snapshot: z.record(z.string(), aiPolicyVersionSchema),
     followupOutputHeadroom: z.boolean(),
     paidVertexIncidentRecovery: z.literal(true).optional(),
+    continuedBasicProfileRecovery: z.literal(true).optional(),
     publicDisplayNameTriage: z.literal(true).optional(),
     publicDisplayNameAdvisory: z.literal(true).optional(),
     retainedStandard0956UnavailableResolvers: z.array(

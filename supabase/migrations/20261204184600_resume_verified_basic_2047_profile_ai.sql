@@ -124,6 +124,11 @@ DECLARE
     definition text;
 BEGIN
     FOR patch IN SELECT * FROM (VALUES
+        ('public.load_analysis_v2_ai_runtime_policy_v1(uuid)',
+         $old$    FROM public.analysis_requests r$old$,
+         $new$      || CASE WHEN EXISTS (SELECT FROM public.paid_basic_profile_2047_recoveries s
+            WHERE s.request_id=p_request_id) THEN '{"continuedBasicProfileRecovery":true}'::jsonb ELSE '{}'::jsonb END
+    FROM public.analysis_requests r$new$),
         ('public.load_paid_basic_profile_1145_recovery(uuid,text,uuid,text)',
          $old$    IF NOT FOUND THEN RETURN NULL; END IF;$old$,
          $new$    IF NOT FOUND THEN RETURN public.load_paid_basic_profile_2047_recovery(
