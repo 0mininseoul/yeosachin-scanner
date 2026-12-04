@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
     CODERX_RELATIONSHIP_ACTOR_ID,
+    CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
     coderXProvider,
     makeCoderXProvider,
 } from '../../../../../lib/services/instagram/providers/coderx';
@@ -18,12 +19,14 @@ function item(username: string) {
     };
 }
 
-function mockClient(items: Array<Record<string, unknown>>) {
+function mockClient(items: Array<Record<string, unknown>>, storedInput?: unknown) {
     const call = vi.fn().mockResolvedValue({ id: 'CoderxRun12345678' });
     const waitForFinish = vi.fn().mockResolvedValue({
+        id: 'CoderxRun12345678',
         status: 'SUCCEEDED',
-        defaultDatasetId: 'dataset',
+        defaultDatasetId: 'CoderxDataset12345678',
     });
+    const getRecord = vi.fn(async () => storedInput === undefined ? undefined : { value: storedInput });
     const listItems = vi.fn(async ({ offset = 0, limit = items.length }: { offset?: number; limit?: number } = {}) => ({
         items: items.slice(offset, offset + limit),
         total: items.length,
@@ -33,10 +36,10 @@ function mockClient(items: Array<Record<string, unknown>>) {
     }));
     const client = {
         actor: vi.fn(() => ({ start: call })),
-        run: vi.fn(() => ({ waitForFinish, abort: vi.fn() })),
+        run: vi.fn(() => ({ waitForFinish, abort: vi.fn(), keyValueStore: () => ({ getRecord }) })),
         dataset: vi.fn(() => ({ listItems })),
     } as unknown as ApifyClientLike;
-    return { client, call, listItems };
+    return { client, call, listItems, getRecord };
 }
 
 describe('CoderX manual provider', () => {
@@ -154,4 +157,43 @@ describe('CoderX manual provider', () => {
         }).getFollowers!('target', 1_000)).rejects.toThrow('BUDGET');
         expect(overCost.call).not.toHaveBeenCalled();
     });
+
+    it.each(['ready', 'wrong-account', 'wrong-mode', 'wrong-limit', 'missing-input', 'identifier-conflict'] as const)(
+        'authenticates the named paid following run before opening its Dataset (%s)', async scenario => {
+            const storedInput = { username: scenario === 'wrong-account' ? 'other' : 'target',
+                scrape_type: scenario === 'wrong-mode' ? 'followers' : 'following',
+                max_items: scenario === 'wrong-limit' ? 357 : 358 };
+            const rows = [
+                item('alice'),
+                { ...item('bob'), id: scenario === 'identifier-conflict' ? '123' : '234',
+                    pk: scenario === 'identifier-conflict' ? '123' : '234' },
+            ];
+            const { client, call, listItems, getRecord } = mockClient(
+                rows, scenario === 'missing-input' ? undefined : storedInput,
+            );
+            const provider = makeCoderXProvider({ client, env: {} });
+            const going = provider.getFollowing!('target', 358, {
+                logicalProvider: 'apify', credentialSlot: 'secondary', actorId: CODERX_RELATIONSHIP_ACTOR_ID,
+                requireVerifiedActorInput: true, maxChargeUsd: CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
+                ...(scenario === 'ready' ? {} : { resumeRunId: 'CoderxRun12345678' }),
+                recordUsage: vi.fn(), onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
+            });
+            if (scenario === 'ready') {
+                await expect(going).resolves.toEqual([
+                    expect.objectContaining({ username: 'alice', providerUserId: '123' }),
+                    expect.objectContaining({ username: 'bob', providerUserId: '234' }),
+                ]);
+                expect(call).toHaveBeenCalledWith(storedInput, expect.objectContaining({
+                    build: '0.0.64', memory: 1024, maxTotalChargeUsd: 0.4674,
+                }));
+                expect(client.dataset).toHaveBeenCalledOnce();
+                expect(client.dataset).toHaveBeenCalledWith('CoderxDataset12345678');
+            } else {
+                await expect(going).rejects.toThrow(scenario === 'identifier-conflict' ? 'identities conflict' : 'INPUT does not match');
+                expect(call).not.toHaveBeenCalled();
+                if (scenario !== 'identifier-conflict') expect(listItems).not.toHaveBeenCalled();
+            }
+            expect(getRecord).toHaveBeenCalledWith('INPUT');
+        }
+    );
 });

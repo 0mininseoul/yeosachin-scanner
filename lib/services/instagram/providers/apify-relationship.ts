@@ -143,6 +143,7 @@ export interface ApifyActorRunOptions {
     executionMaxTotalChargeUsd?: number;
     invocationWaitLimitSecs?: number;
     onSuccessfulDataset?: (datasetId: string) => void;
+    verifyStoredInput?(value: unknown): boolean;
 }
 
 export interface ApifyRelationshipActorDefinition {
@@ -162,6 +163,7 @@ export interface ApifyRelationshipActorDefinition {
     minimumUniqueRatio: number;
     timeoutSecs: number;
     buildInput(username: string, kind: ApifyRelationshipKind, actorLimit: number): unknown;
+    verifyStoredInput?(value: unknown, submitted: unknown): boolean;
     parseDataset(
         items: Array<Record<string, unknown>>,
         username: string,
@@ -667,6 +669,23 @@ export async function startOrResumeApifyActor(
     if (freeTierQuotaReached) {
         throw new Error(APIFY_PROVIDER_QUOTA_ERROR_CODE);
     }
+    if (terminalStatus === 'succeeded' && options.verifyStoredInput) {
+        if (run.id !== runId || !APIFY_RUN_ID_PATTERN.test(run.defaultDatasetId ?? '')) {
+            throw new Error('SCRAPING_RUN_CHECKPOINT_ERROR: returned Apify run does not match.');
+        }
+        let storedInput;
+        try {
+            storedInput = await withinInvocationDeadline(
+                client.run(runId).keyValueStore().getRecord('INPUT'),
+                context?.invocationDeadlineAtMs,
+            );
+        } catch {
+            throw resumableDatasetError(context, 'Apify run INPUT could not be read.');
+        }
+        if (!storedInput || !options.verifyStoredInput(storedInput.value)) {
+            throw new Error('SCRAPING_SCHEMA_ERROR: Apify run INPUT does not match the authorized request.');
+        }
+    }
     if (!terminalStatus && RESUMABLE_APIFY_RUN_STATUSES.has(run.status) && durablyCheckpointed) {
         throw new Error(
             `SCRAPING_RUN_PENDING_ERROR: Apify run status=${run.status}; retry the checkpointed run.`
@@ -811,12 +830,14 @@ export async function runApifyRelationshipActor(
     return runWithApifyActorSlot(definition.actorConcurrency, async () => {
         throwIfApifyQueuedStartCancelled(context);
         context?.recordUsage({ request_count: 1 });
+        const actorInput = definition.buildInput(account, kind, actorLimit);
+        const verifyStoredInput = definition.verifyStoredInput;
         let run;
         try {
             run = await startOrResumeApifyActor(
                 client,
                 definition.actorId,
-                definition.buildInput(account, kind, actorLimit),
+                actorInput,
                 {
                     logicalProvider: definition.logicalProvider,
                     credentialSlot: definition.credentialSlot,
@@ -826,6 +847,9 @@ export async function runApifyRelationshipActor(
                         ?? Number(estimatedOperationCostUsd.toFixed(12)),
                     actorBuild: definition.actorBuild,
                     memoryMbytes: definition.memoryMbytes,
+                    ...(verifyStoredInput ? {
+                        verifyStoredInput: (value: unknown) => verifyStoredInput(value, actorInput),
+                    } : {}),
                 },
                 context
             );
@@ -837,6 +861,8 @@ export async function runApifyRelationshipActor(
                     || error.message === APIFY_PROVIDER_START_REJECTED_ERROR_CODE
                     || error.message.startsWith('SCRAPING_RUN_CHECKPOINT_ERROR:')
                     || error.message.startsWith('SCRAPING_RUN_PENDING_ERROR:')
+                    || (verifyStoredInput && (error.message.startsWith('SCRAPING_DATASET_TRANSIENT_ERROR:')
+                        || error.message.startsWith('SCRAPING_SCHEMA_ERROR:')))
                     || error.message === APIFY_PROVIDER_QUOTA_ERROR_CODE
                     || error.message.startsWith('ANALYSIS_PERSISTENCE_ERROR:')
                     || isApifyProviderLifecycleError(error)

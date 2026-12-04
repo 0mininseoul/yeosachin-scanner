@@ -5,6 +5,10 @@ import { analysisV2CandidateId } from './v2-candidate-identity';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
+    CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD,
+    CODERX_RELATIONSHIP_ACTOR_ID,
+} from '@/lib/services/instagram/providers/coderx';
+import {
     projectDevStandardArchiveProfile,
     projectDevStandardArchiveProfileResult,
     projectDevStandardArchiveRelationship,
@@ -674,6 +678,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 requireCurrentProviderRun = false
             ) => {
                 const supplement = actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID;
+                const useCoderX = actorId === CODERX_RELATIONSHIP_ACTOR_ID;
                 const operationKey = createAnalysisV2ProviderOperationKey(
                     operation,
                     providerInput
@@ -695,7 +700,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 let rows: InstagramFollower[];
                 try {
                     rows = await getter(request.targetUsername, declaredCount, {
-                        provider: 'apify',
+                        provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
                         ...(supplement ? {} : { expectedResultCount: declaredCount }),
                         ...(capturePrimaryFollowers
@@ -704,7 +709,10 @@ export function createAnalysisV2RelationshipsExecutor(
                             } }
                             : {}),
                         requestId: claim.requestId,
-                        providerRun: { ...binding.checkpoint, startCancellationSignal },
+                        providerRun: {
+                            ...binding.checkpoint, startCancellationSignal,
+                            ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
+                        },
                     });
                 } catch (error) {
                     if (binding.evidenceRun) {
@@ -1095,7 +1103,22 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (selectedProvider === 'selfhosted_auth') {
+            if (request.paidBasicCoderXFollowing) {
+                if (request.paidBasicCoderXFollowing !== 'ready' || side !== 'following') {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                const independent = await executeApify(
+                    canonicalProviderInput(['relationship-paid-coderx-following-v1', apifyCanonicalInput]),
+                    CODERX_RELATIONSHIP_ACTOR_ID, CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD, false, true,
+                );
+                if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                if ((independent.run.actualUsageUsd ?? Infinity) > CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: CoderX charge exceeded the authorized cap.');
+                }
+                completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount) };
+            } else if (selectedProvider === 'selfhosted_auth') {
                 // The named route is whole-request scoped. An authenticated-worker failure or
                 // a retained Apify row can never switch this operation to another provider.
                 completed = await executeSelfHostedAuth();
@@ -1122,7 +1145,9 @@ export function createAnalysisV2RelationshipsExecutor(
 
         // The database authorizes this only when the current request already holds
         // a verified following checkpoint for the same relationship job and count.
-        if (request.paidBasicCoregentRetainedFollowers) {
+        if (request.paidBasicCoderXFollowing) {
+            await awaitSettledBranches([signal => collect('following', signal)] as const);
+        } else if (request.paidBasicCoregentRetainedFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
             await awaitSettledBranches([signal => collect('followers', signal)] as const);
         } else {

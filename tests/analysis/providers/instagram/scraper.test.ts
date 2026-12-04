@@ -7,6 +7,7 @@ vi.mock('@/lib/observability/server', () => ({
 
 import type { ScraperProvider, ScraperTelemetryEvent } from '../../../../lib/services/instagram/providers/types';
 import type { InstagramProfile } from '@/lib/types/instagram';
+import { CODERX_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/coderx';
 import {
     getInstagramProfile,
     getFollowers,
@@ -189,6 +190,30 @@ describe('라우팅', () => {
             onCostRunStarted,
             onCostRunFinished,
         }));
+    });
+
+    it('routes the scoped CoderX Actor through the shared Apify ledger without enabling fallback', async () => {
+        const apify = vi.fn().mockResolvedValue([]);
+        const coderx = vi.fn().mockResolvedValue([]);
+        __setProvidersForTest(
+            { SCRAPER_FOLLOWING: 'apify', SCRAPER_FALLBACK: 'true' },
+            {
+                apify: providerWith({ name: 'apify', getFollowing: apify }),
+                coderx: providerWith({ name: 'coderx', getFollowing: coderx }),
+            },
+        );
+        const request = {
+            provider: 'coderx', fallback: false,
+            providerRun: {
+                logicalProvider: 'apify', actorId: CODERX_RELATIONSHIP_ACTOR_ID,
+                credentialSlot: 'secondary', requireVerifiedActorInput: true,
+            },
+        } as const;
+        await getFollowing('target', 358, request);
+        expect(coderx).toHaveBeenCalledWith('target', 358, expect.objectContaining(request.providerRun));
+        await expect(getFollowing('target', 358, { ...request, fallback: true })).rejects.toThrow('recovery identity');
+        expect(coderx).toHaveBeenCalledOnce();
+        expect(apify).not.toHaveBeenCalled();
     });
 
     it('stored CoderX run ID는 Scraping Solutions parser로 보내지 않는다', async () => {
