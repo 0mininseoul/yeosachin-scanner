@@ -123,6 +123,24 @@ describe('analysis V2 collection request context', () => {
         }
     );
 
+    it.each([[426, 431, true], [539, 499, true], [539, 431, false]] as const)(
+        'checks the paid Standard reverse likes snapshot (%s / %s)', async (followers, following, allowed) => {
+            const fake = client({
+                requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+                providerExecutionPolicy: null, planId: 'standard', orderScopedCredentialSlot: 'secondary',
+                paidVertexIncidentRecovery: true, paidStandardProfileReverseLikes: true, detailedMutualLimit: 600,
+                followersDeclaredCount: followers, followingDeclaredCount: following,
+            });
+            const store = createAnalysisV2CollectionRequestContextStore(fake.value);
+            const claim = { requestId, claimToken, jobInputHash };
+            const context = store.load({ ...claim, jobKey: 'track:reverse-likes:collect' });
+            if (allowed) await expect(context).resolves.toMatchObject({ paidStandardProfileReverseLikes: true });
+            else await expect(context).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+            await expect(store.load({ ...claim, jobKey: 'track:target-evidence:collect' }))
+                .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+    );
+
     it('emits only a structural code when the context RPC payload is invalid', async () => {
         const invalid = client({ requestId });
 
