@@ -24,6 +24,22 @@ CREATE INDEX analysis_preflight_signed_daily_device_idx
 CREATE INDEX analysis_preflight_signed_daily_day_idx
     ON public.analysis_preflight_signed_daily_attempts(quota_day);
 
+-- Backfill retained admissions with a target capture claimed by the same
+-- account. Ordinary signed-in web admissions create this evidence. A paid
+-- rebind does not, and a claimed anonymous preflight keeps its original selector.
+INSERT INTO public.analysis_preflight_signed_daily_attempts(preflight_id,user_id,quota_day)
+SELECT p.id,p.user_id,(p.created_at AT TIME ZONE 'Asia/Seoul')::date
+FROM public.analysis_preflights p
+WHERE p.provider_selector = 'selfhosted_auth'
+  AND p.access_mode = 'production'
+  AND p.analysis_entry_channel = 'standard'
+  AND p.created_at >= (pg_catalog.date_trunc('day',pg_catalog.clock_timestamp() AT TIME ZONE 'Asia/Seoul')
+                        AT TIME ZONE 'Asia/Seoul')
+  AND EXISTS (
+      SELECT 1 FROM public.landing_leads l
+      WHERE l.source_preflight_id = p.id AND l.input_context = 'target' AND l.auth_user_id = p.user_id
+  );
+
 CREATE FUNCTION public.check_free_preflight_daily_quota(
     p_device_hash varchar,
     p_user_id uuid,
@@ -34,21 +50,20 @@ DECLARE
     v_day date;
     v_admitted_at timestamptz;
     v_start timestamptz;
-    v_anonymous bigint;
-    v_signed bigint;
+    v_browser_usage bigint;
+    v_owner_usage bigint;
 BEGIN
     IF (p_device_hash IS NULL AND p_user_id IS NULL)
        OR (p_device_hash IS NOT NULL AND p_device_hash !~ '^[0-9a-f]{64}$') THEN
         RAISE EXCEPTION 'PREFLIGHT_FREE_DAILY_INVALID_DEVICE';
     END IF;
 
-    -- Both producers acquire this lock before counting the browser. The signed
-    -- create RPC also holds the owner lock, serializing that account across devices.
-    IF p_device_hash IS NOT NULL THEN
-        PERFORM pg_catalog.pg_advisory_xact_lock(
-            pg_catalog.hashtextextended('free-preflight-browser:' || p_device_hash, 0)
-        );
-    END IF;
+    -- The final metering check is shared across browser and owner scopes. The
+    -- underlying create transactions get their own locks before this short
+    -- critical section, and neither starts provider work inside it.
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtextextended('free-preflight-daily-accounting', 0)
+    );
     IF p_user_id IS NULL AND p_current_preflight_id IS NOT NULL THEN
         -- The anonymous reservation already recorded its admission time. Use that
         -- timestamp for the quota too, including when lock contention spans midnight.
@@ -61,34 +76,46 @@ BEGIN
     v_day := (v_admitted_at AT TIME ZONE 'Asia/Seoul')::date;
     v_start := v_day::timestamp AT TIME ZONE 'Asia/Seoul';
 
-    SELECT count(*)
-      INTO v_anonymous
-      FROM public.analysis_anonymous_preflight_attempts a
-     WHERE a.occurred_at >= v_start
-       AND a.occurred_at < v_start + INTERVAL '24 hours'
-       AND (p_current_preflight_id IS NULL OR a.preflight_id IS DISTINCT FROM p_current_preflight_id)
-       AND (
-           a.device_hash = p_device_hash OR a.device_hash IN (
-               SELECT seen.device_hash FROM public.analysis_preflight_signed_daily_attempts seen
-               WHERE seen.user_id = p_user_id AND seen.quota_day = v_day AND seen.device_hash IS NOT NULL
-           )
-       );
+    SELECT
+        (SELECT count(*) FROM public.analysis_anonymous_preflight_attempts a
+         WHERE a.device_hash = p_device_hash AND a.occurred_at >= v_start
+           AND a.occurred_at < v_start + INTERVAL '24 hours'
+           AND (p_current_preflight_id IS NULL OR a.preflight_id IS DISTINCT FROM p_current_preflight_id))
+        + (SELECT count(*) FROM public.analysis_preflight_signed_daily_attempts s
+           WHERE s.device_hash = p_device_hash AND s.quota_day = v_day)
+      INTO v_browser_usage;
 
-    SELECT count(*)
-      INTO v_signed
-      FROM public.analysis_preflight_signed_daily_attempts a
-     WHERE a.quota_day = v_day
-       AND (a.device_hash = p_device_hash OR a.user_id = p_user_id);
+    -- Signed admissions bind the browser to the account for this Seoul day.
+    -- Check those same account totals on anonymous admissions from a linked
+    -- browser so that simultaneous requests or logging out cannot reset them.
+    SELECT coalesce(max(
+        (SELECT count(*) FROM public.analysis_preflight_signed_daily_attempts s
+         WHERE s.user_id = owners.user_id AND s.quota_day = v_day)
+        + (SELECT count(*) FROM public.analysis_anonymous_preflight_attempts a
+           WHERE a.occurred_at >= v_start AND a.occurred_at < v_start + INTERVAL '24 hours'
+             AND (p_current_preflight_id IS NULL OR a.preflight_id IS DISTINCT FROM p_current_preflight_id)
+             AND (a.device_hash = p_device_hash OR a.device_hash IN (
+                 SELECT seen.device_hash FROM public.analysis_preflight_signed_daily_attempts seen
+                 WHERE seen.user_id = owners.user_id AND seen.quota_day = v_day AND seen.device_hash IS NOT NULL
+             )))
+    ),0)
+      INTO v_owner_usage
+      FROM (
+          SELECT p_user_id AS user_id WHERE p_user_id IS NOT NULL
+          UNION
+          SELECT linked.user_id FROM public.analysis_preflight_signed_daily_attempts linked
+          WHERE p_user_id IS NULL AND linked.device_hash = p_device_hash AND linked.quota_day = v_day
+      ) owners;
 
-    IF v_anonymous + v_signed >= 10 THEN
+    IF greatest(v_browser_usage,v_owner_usage) >= 10 THEN
         RAISE EXCEPTION 'PREFLIGHT_FREE_DAILY_CAP';
     END IF;
 
-    -- Prior days never affect a new quota. Sweep the short-lived ledger in
-    -- bounded batches without blocking other active admissions.
+    -- Retain yesterday for requests that recorded their admission just before
+    -- midnight and are still waiting for the accounting lock.
     DELETE FROM public.analysis_preflight_signed_daily_attempts a WHERE a.preflight_id IN (
         SELECT stale.preflight_id FROM public.analysis_preflight_signed_daily_attempts stale
-        WHERE stale.quota_day < v_day
+        WHERE stale.quota_day < v_day - 1
         ORDER BY stale.quota_day,stale.preflight_id
         LIMIT 250 FOR UPDATE SKIP LOCKED
     );
@@ -99,6 +126,13 @@ $$;
 
 REVOKE ALL ON FUNCTION public.check_free_preflight_daily_quota(varchar,uuid,uuid)
     FROM PUBLIC, anon, authenticated, service_role;
+
+ALTER FUNCTION public.create_budgeted_anonymous_analysis_v2_preflight(
+    text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
+) RENAME TO create_unmetered_anonymous_preflight_20261205;
+REVOKE ALL ON FUNCTION public.create_unmetered_anonymous_preflight_20261205(
+    text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
+) FROM PUBLIC, anon, authenticated, service_role;
 
 CREATE FUNCTION public.create_daily_budgeted_anonymous_analysis_v2_preflight(
     p_target_instagram_id text, p_target_input_hash varchar, p_idempotency_key varchar,
@@ -112,7 +146,7 @@ DECLARE
     v_row record;
 BEGIN
     BEGIN
-        SELECT * INTO STRICT v_row FROM public.create_budgeted_anonymous_analysis_v2_preflight(
+        SELECT * INTO STRICT v_row FROM public.create_unmetered_anonymous_preflight_20261205(
             p_target_instagram_id,p_target_input_hash,p_idempotency_key,p_claim_token_hash,p_claim_expires_at,
             p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
             p_policy_versions_snapshot,p_ip_hash,p_device_hash,p_daily_limit,p_anonymous_principal_hash
@@ -137,6 +171,35 @@ REVOKE ALL ON FUNCTION public.create_daily_budgeted_anonymous_analysis_v2_prefli
     text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
 ) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.create_daily_budgeted_anonymous_analysis_v2_preflight(
+    text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
+) TO service_role;
+
+CREATE FUNCTION public.create_budgeted_anonymous_analysis_v2_preflight(
+    p_target_instagram_id text, p_target_input_hash varchar, p_idempotency_key varchar,
+    p_claim_token_hash varchar, p_claim_expires_at timestamptz, p_launch_status_snapshot jsonb,
+    p_plan_catalog_snapshot jsonb, p_pricing_version varchar, p_pricing_snapshot jsonb,
+    p_policy_versions_snapshot jsonb, p_ip_hash varchar, p_device_hash varchar,
+    p_daily_limit integer, p_anonymous_principal_hash varchar
+) RETURNS TABLE(preflight_id uuid, expires_at timestamptz, created boolean, preflight_status text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM public.create_daily_budgeted_anonymous_analysis_v2_preflight(
+        p_target_instagram_id,p_target_input_hash,p_idempotency_key,p_claim_token_hash,p_claim_expires_at,
+        p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
+        p_policy_versions_snapshot,p_ip_hash,p_device_hash,p_daily_limit,p_anonymous_principal_hash
+    );
+EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM = 'PREFLIGHT_FREE_DAILY_CAP' THEN
+        RAISE EXCEPTION 'ANONYMOUS_PREFLIGHT_BUDGET_DAILY_CAP';
+    END IF;
+    RAISE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_budgeted_anonymous_analysis_v2_preflight(
+    text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
+) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_budgeted_anonymous_analysis_v2_preflight(
     text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
 ) TO service_role;
 
