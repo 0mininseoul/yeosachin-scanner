@@ -224,6 +224,7 @@ describe("preflight-login-fallback", () => {
         });
 
         it('ignores unrelated errors and malformed payloads', () => {
+            expect(shouldOfferAnonymousPreflightLogin({ code: 'PREFLIGHT_FREE_DAILY_CAP' }, 429)).toBe(false);
             expect(shouldOfferAnonymousPreflightLogin({ code: 'TARGET_NOT_FOUND' }, 404)).toBe(false);
             expect(shouldOfferAnonymousPreflightLogin(null, 503)).toBe(false);
             expect(shouldOfferAnonymousPreflightLogin({ code: 'PREFLIGHT_RATE_LIMITED' }, 200)).toBe(false);

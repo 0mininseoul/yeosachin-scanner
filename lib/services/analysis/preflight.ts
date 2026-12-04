@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { beginDevStandardArchivePreflight, currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { archivedBliteOutcomeSchema, type ArchivedBliteOutcome } from '@/lib/services/precheckout/blite-contract';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { projectDevStandardArchivePreflightTarget } from './v2-standard-archive-projection';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
@@ -170,6 +171,7 @@ export const PREFLIGHT_DATABASE_NAMES = Object.freeze({
     createOrReplayRpc: 'create_or_replay_analysis_v2_preflight',
     createOrReplayWithTargetHashRpc:
         'create_or_replay_analysis_v2_preflight_with_target_hash',
+    createDailyBudgetedRpc: 'create_daily_budgeted_analysis_v2_preflight',
     createOrReplayBetaRpc: 'create_or_replay_analysis_v2_betatest_preflight',
     markBetaPrepareDispatchedRpc: 'mark_analysis_beta_preflight_prepare_dispatched',
     markBetaPrepareRetryExhaustedRpc:
@@ -250,6 +252,7 @@ export interface CreatePreflightInput {
     targetInputHash: string;
     idempotencyKey: string;
     accessMode: PlanAccessMode;
+    quotaDeviceHash?: string;
 }
 
 /** Beta entry has an explicit persistence contract and does not use the
@@ -850,6 +853,9 @@ function safeRpcCode(error: RpcError): string {
 }
 
 function throwRpcError(error: RpcError, operation: string): never {
+    if (error.message === FREE_PREFLIGHT_DAILY_LIMIT_CODE) {
+        throw new FreePreflightDailyLimitError();
+    }
     if (
         error.message === 'ANALYSIS_BETA_ACCESS_UNAVAILABLE'
         || error.message?.startsWith('ANALYSIS_BETA_ACCESS_UNAVAILABLE ') === true
@@ -1041,7 +1047,9 @@ export function createSupabasePreflightStore(
     return {
         async createOrReplay(input) {
             const { data, error } = await client.rpc(
-                PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc,
+                input.quotaDeviceHash === undefined
+                    ? PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc
+                    : PREFLIGHT_DATABASE_NAMES.createDailyBudgetedRpc,
                 {
                     p_user_id: input.userId,
                     p_email: input.email,
@@ -1055,6 +1063,7 @@ export function createSupabasePreflightStore(
                     p_pricing_version: PLAN_PRICING_VERSION,
                     p_pricing_snapshot: pricingSnapshot(),
                     p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
+                    ...(input.quotaDeviceHash === undefined ? {} : { p_device_hash: input.quotaDeviceHash }),
                 }
             );
             if (error) throwRpcError(error, 'create');

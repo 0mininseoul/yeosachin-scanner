@@ -16,6 +16,7 @@ import {
     readAnonymousPreflightClaim,
 } from './anonymous-preflight-claim';
 import type { PreflightRateLimitSource } from './preflight-failure-ledger';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { PLAN_PRICING_VERSION } from '@/lib/domain/analysis/plan-catalog';
 import {
     captureAndBindLandingLeadJourney,
@@ -29,7 +30,7 @@ const HASH_PATTERN = /^[0-9a-f]{64}$/;
 const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
 export const ANONYMOUS_PREFLIGHT_DATABASE_NAMES = Object.freeze({
-    createRpc: 'create_budgeted_anonymous_analysis_v2_preflight',
+    createRpc: 'create_daily_budgeted_anonymous_analysis_v2_preflight',
     readRpc: 'read_anonymous_analysis_v2_preflight_public',
     claimRpc: 'claim_anonymous_analysis_v2_preflight',
     claimWithLandingRpc: 'claim_anonymous_analysis_v2_preflight_with_landing',
@@ -86,7 +87,7 @@ export class AnonymousPreflightIdempotencyConflictError extends Error {
 }
 
 export class AnonymousPreflightRateLimitedError extends Error {
-    constructor(readonly reason: Exclude<PreflightRateLimitSource, 'signed_in_owner'>) {
+    constructor(readonly reason: Extract<PreflightRateLimitSource, `anonymous_${string}`>) {
         super('ANONYMOUS_PREFLIGHT_RATE_LIMITED');
         this.name = 'AnonymousPreflightRateLimitedError';
     }
@@ -117,6 +118,8 @@ function rpcRow(data: unknown, label: string): Record<string, unknown> | null {
 
 function rpcError(error: RpcError, operation: string): never {
     switch (error.message) {
+        case FREE_PREFLIGHT_DAILY_LIMIT_CODE:
+            throw new FreePreflightDailyLimitError();
         case 'ANONYMOUS_PREFLIGHT_BUDGET_DAILY_CAP':
             throw new AnonymousPreflightRateLimitedError('anonymous_daily_cap');
         case 'ANONYMOUS_PREFLIGHT_BUDGET_ACTOR_TARGETS':

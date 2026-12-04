@@ -84,6 +84,7 @@ import {
     requestClientIp,
 } from '@/lib/services/analysis/anonymous-preflight-claim';
 import { preflightTargetInputHash } from '@/lib/services/analysis/preflight-identity';
+import { FREE_PREFLIGHT_DAILY_LIMIT, FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { captureAndBindLandingLeadJourney, landingJourneyIdFromCaptureToken } from '@/lib/services/landing/landing-lead-journey';
 import { attributionLabelFromCookieHeader } from '@/lib/services/admin/client-signals';
 import {
@@ -94,6 +95,7 @@ import {
 
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 const STABLE_DEVICE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const FREE_DAILY_LIMIT_MESSAGE = `오늘 무료 사전 점검 ${FREE_PREFLIGHT_DAILY_LIMIT}건을 모두 사용했어요. 내일 00:00(한국시간)부터 다시 이용할 수 있어요.`;
 
 function errorResponse(status: number, code: string, message: string): NextResponse {
     return NextResponse.json({
@@ -123,7 +125,7 @@ function authProvider(
 function preflightErrorCode(code: string): string {
     if (code === 'UNAUTHORIZED') return 'UNAUTHORIZED';
     if (code === 'ACCOUNT_ADMISSION_DENIED') return 'UNAUTHORIZED';
-    if (code === 'PREFLIGHT_RATE_LIMITED') return 'RATE_LIMITED';
+    if (code === 'PREFLIGHT_RATE_LIMITED' || code === FREE_PREFLIGHT_DAILY_LIMIT_CODE) return 'RATE_LIMITED';
     if (code === 'NOT_FOUND') return 'NOT_FOUND';
     if (code === 'QUEUE_UNAVAILABLE' || code === 'V2_PIPELINE_UNAVAILABLE') {
         return 'JOB_DISPATCH_NOT_READY';
@@ -357,6 +359,9 @@ async function handleAnonymousPOST(
     } catch (error) {
         if (error instanceof AnonymousPreflightLandingCaptureError) {
             preflightId = error.preflightId;
+        }
+        if (error instanceof FreePreflightDailyLimitError) {
+            return failed(429, FREE_PREFLIGHT_DAILY_LIMIT_CODE, FREE_DAILY_LIMIT_MESSAGE, 'free_daily_cap');
         }
         if (error instanceof AnonymousPreflightRateLimitedError) {
             return failed(
@@ -601,6 +606,9 @@ async function handlePOST(
             ),
             idempotencyKey,
             accessMode,
+            ...(!devLive && accessMode === 'production'
+                ? { quotaDeviceHash: hashAnonymousRateLimitValue(landingDeviceId, 'device') }
+                : {}),
         });
         preflightId = created.preflightId;
         if (created.status === 'expired') throw new PreflightExpiredError();
@@ -777,6 +785,9 @@ async function handlePOST(
                 'IDEMPOTENCY_CONFLICT',
                 '같은 Idempotency-Key가 다른 요청에 사용되었습니다.'
             );
+        }
+        if (error instanceof FreePreflightDailyLimitError) {
+            return failed(429, FREE_PREFLIGHT_DAILY_LIMIT_CODE, FREE_DAILY_LIMIT_MESSAGE, 'free_daily_cap');
         }
         if (error instanceof PreflightRateLimitedError) {
             return failed(

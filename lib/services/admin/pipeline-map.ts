@@ -28,6 +28,7 @@ import { PAID_BASIC_STARTED_RESOLVER_WAIT_MS, PAID_MAXIMUM_UNRESOLVED_GENDER_PER
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
 import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
+import { FREE_PREFLIGHT_DAILY_LIMIT } from '@/lib/domain/analysis/free-preflight-limit';
 
 /**
  * Operator-console map of the analysis pipeline, from the target-account input
@@ -113,7 +114,8 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
     preflight: {
         col: 1, row: 0, kind: 'collect', title: 'Preflight 사전 점검', subtitle: '대상 프로필 · 필요 플랜',
         does: [
-            '익명 요청은 같은 키로 재전송하면 기존 점검을 이어갑니다. 새 점검에는 일일 예산과 기기·대상별 10분 한도를 적용합니다.',
+            '무료 사전 점검은 한국시간 자정마다 횟수를 초기화합니다. 같은 브라우저에서 로그인하면 비로그인 접수도 합산합니다. 기존 요청을 다시 보거나 재전송할 때는 차감하지 않습니다.',
+            '익명 접수에는 서비스 공용 일일 예산과 기기·대상별 10분 한도도 적용합니다.',
             '일반 익명 사전 점검은 유효한 프로필 캐시를 재사용합니다. 새로 수집할 때는 잔액·동시 실행·분당 호출 한도에 여유가 있는 Apify 무료 계정 중 가장 오래 쉬었던 계정을 선택합니다.',
             '비공개·없는 계정·형식 오류를 판정하고 팔로워·팔로잉 수로 필요한 플랜을 계산합니다. 일반 사전 점검은 대상과 필수 프로필 정보가 확인되면 게시물 총수나 미리보기 게시물 일부가 빠져도 플랜을 안내합니다. 게시물 총수가 없는 응답은 캐시에서 제외하고, B-lite용 게시물은 개별 검증합니다. 일부 게시물이 잘못된 경우 검증된 게시물은 계속 사용하고, 사용할 게시물이 없으면 확인된 공개 프로필 정보를 표시합니다.',
             '승인된 Dev Standard 재생은 봉인된 대상 프로필과 사전 판독 결과를 사용합니다.',
@@ -122,6 +124,7 @@ const BEFORE_PAYMENT: Record<string, NodeSpec> = {
         services: 'Apify 무료 계정 풀',
         numbers: [
             { label: 'API', value: 'POST /api/analysis/preflight' },
+            { label: '무료 사전 점검 일일 한도', value: `${n(FREE_PREFLIGHT_DAILY_LIMIT)}건` },
             { label: '수집 계정', value: `${n(APIFY_FREE_CREDENTIAL_SLOTS.length)}개` },
         ],
         failure: '외부 호출 전 대기 시간이 부족하면 신규 예약을 취소하고 다시 시도합니다. 운영 사전점검 큐의 최소 재시도 간격은 8초입니다. Cloud Tasks가 프로젝트 결제 비활성화로 일반 운영 접수를 거절하면 작업 예약과 결과 조회를 유지합니다. 복구 경로는 유효한 예약을 다시 큐에 넣습니다. 원본이 이미 정리된 일반 v2 사전 점검 작업은 워커가 재시도 없이 종료합니다. 수집 대기 자체는 실패 원장에 기록하지 않습니다. 수집기가 대상에 대해 no_items만 반환하면 추가 호출 없이 공급자 실패로 기록합니다. 차단된 요청은 사유를 콘솔에 표시합니다.',

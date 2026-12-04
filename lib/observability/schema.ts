@@ -414,6 +414,7 @@ const REGISTERED_QUEUE_NAMES = new Set<string>(OPERATIONAL_QUEUE_NAMES);
 const REGISTERED_WEBHOOK_EVENT_TYPES = new Set<string>(OPERATIONAL_WEBHOOK_EVENT_TYPES);
 const REGISTERED_FAILURE_REASONS = new Set<string>([
     'anonymous_daily_cap',
+    'free_daily_cap',
     'anonymous_actor_targets',
     'anonymous_repeat_cap',
     'signed_in_owner',

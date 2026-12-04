@@ -1,8 +1,9 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import type { AnalyticsErrorCode } from '@/lib/services/analytics-funnel';
+import { FREE_PREFLIGHT_DAILY_LIMIT_CODE } from '@/lib/domain/analysis/free-preflight-limit';
 
 export type PreflightFailureStage = 'request' | 'profile' | 'exclusion';
-export type PreflightRateLimitSource = 'anonymous_daily_cap' | 'anonymous_actor_targets' | 'anonymous_repeat_cap' | 'signed_in_owner';
+export type PreflightRateLimitSource = 'anonymous_daily_cap' | 'anonymous_actor_targets' | 'anonymous_repeat_cap' | 'signed_in_owner' | 'free_daily_cap';
 export type PreflightFailureReason = Extract<AnalyticsErrorCode,
     | 'HANDLE_FORMAT_INVALID'
     | 'TARGET_NOT_FOUND'
@@ -68,7 +69,7 @@ export function preflightFailureReason(value: unknown): PreflightFailureReason {
     if (candidate === 'EXCLUSION_REQUIRED' || candidate === 'INVALID_EXCLUSION') {
         return 'EXCLUSION_RULE_VIOLATION';
     }
-    if (candidate === 'PREFLIGHT_RATE_LIMITED') return 'RATE_LIMITED';
+    if (candidate === 'PREFLIGHT_RATE_LIMITED' || candidate === FREE_PREFLIGHT_DAILY_LIMIT_CODE) return 'RATE_LIMITED';
     if (candidate === 'ACCOUNT_ADMISSION_DENIED') return 'UNAUTHORIZED';
     if (
         candidate === 'QUEUE_UNAVAILABLE'

@@ -9,6 +9,8 @@ const otherDevice = 'c'.repeat(64);
 const target = 'd'.repeat(64);
 const claim = 'e'.repeat(64);
 const principal = 'f'.repeat(64);
+const owner = '00000000-0000-4000-8000-000000000001';
+const dailyQuotaMigration = '20261205030000_cap_free_preflight_to_ten_per_seoul_day.sql';
 let db: PGlite;
 
 beforeAll(async () => {
@@ -19,6 +21,8 @@ beforeAll(async () => {
         CREATE FUNCTION extensions.gen_random_uuid() RETURNS uuid LANGUAGE sql AS
             $$ SELECT pg_catalog.gen_random_uuid() $$;
         CREATE TABLE analysis_preflight_failures(error_code text NOT NULL);
+        CREATE TABLE users(id uuid PRIMARY KEY);
+        INSERT INTO users VALUES ('${owner}');
         CREATE TABLE analysis_anonymous_preflight_attempts(
             ip_hash varchar, device_hash varchar, target_input_hash varchar, preflight_id uuid,
             occurred_at timestamptz DEFAULT clock_timestamp()
@@ -26,12 +30,27 @@ beforeAll(async () => {
         CREATE TABLE landing_leads(source_preflight_id uuid, input_context text, anonymous_principal_hash varchar);
         CREATE TABLE analysis_preflights(
             id uuid PRIMARY KEY, user_id uuid, idempotency_key varchar, target_instagram_id text,
-            status text, exclusion_decision text, access_mode text, launch_status_snapshot jsonb,
+            status text, exclusion_decision text, access_mode text, analysis_entry_channel text DEFAULT 'standard', launch_status_snapshot jsonb,
             plan_catalog_snapshot jsonb, pricing_version varchar, pricing_snapshot jsonb,
             policy_versions_snapshot jsonb, created_at timestamptz, expires_at timestamptz,
             claim_token_hash varchar, claim_expires_at timestamptz, target_input_hash varchar,
             provider_selector text, lease_token uuid, lease_expires_at timestamptz, updated_at timestamptz
         );
+        CREATE FUNCTION create_or_replay_analysis_v2_preflight_with_target_hash(
+            uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text
+        ) RETURNS TABLE(preflight_id uuid, created boolean, preflight_status text, expires_at timestamptz)
+        LANGUAGE plpgsql AS $stub$
+        DECLARE existing uuid;
+        BEGIN
+            PERFORM 1 FROM public.users WHERE users.id=$1 FOR UPDATE;
+            SELECT p.id INTO existing FROM public.analysis_preflights p WHERE p.user_id=$1 AND p.idempotency_key=$5;
+            IF FOUND THEN RETURN QUERY SELECT existing,false,'pending'::text,now()+interval '30 minutes'; RETURN; END IF;
+            existing := gen_random_uuid();
+            INSERT INTO public.analysis_preflights(id,user_id,idempotency_key,target_instagram_id,created_at,access_mode,provider_selector)
+                VALUES(existing,$1,$5,$4,clock_timestamp(),$6,'selfhosted_auth');
+            RETURN QUERY SELECT existing,true,'pending'::text,now()+interval '30 minutes';
+        END
+        $stub$;
         CREATE UNIQUE INDEX anon_active_key ON analysis_preflights(idempotency_key)
             WHERE user_id IS NULL AND status IN ('pending','processing','ready','blocked');
     `);
@@ -40,17 +59,19 @@ beforeAll(async () => {
     }
     await db.exec(sql('20260806075731_anchor_anonymous_preflight_created_at.sql'));
     await db.exec(sql('20261202090000_charge_anonymous_preflight_work_once.sql'));
+    await db.exec(sql(dailyQuotaMigration));
 });
 beforeEach(async () => {
     await db.exec('TRUNCATE analysis_preflights,analysis_anonymous_preflight_attempts,landing_leads');
+    await db.exec('TRUNCATE analysis_preflight_signed_daily_attempts');
 });
 afterAll(async () => { await db?.close(); });
 
 async function admit(key: string, options: {
-    hash?: string; fromDevice?: string; newClaim?: string; daily?: number; callerPrincipal?: string;
+    hash?: string; fromDevice?: string; newClaim?: string; daily?: number; callerPrincipal?: string; metered?: boolean;
 } = {}) {
     const result = await db.query<{ preflight_id: string; created: boolean }>(`
-        SELECT * FROM create_budgeted_anonymous_analysis_v2_preflight(
+        SELECT * FROM ${options.metered ? 'create_daily_budgeted_anonymous_analysis_v2_preflight' : 'create_budgeted_anonymous_analysis_v2_preflight'}(
             'test.target',$1,$2,$3,now()+interval '5 minutes','{}','{}','p1','{}','{}',$4,$5,$6,$7
         )
     `, [options.hash ?? target, key, options.newClaim ?? claim, ip, options.fromDevice ?? device,
@@ -129,5 +150,45 @@ describe('anonymous fresh-work quota', () => {
             expect((await db.query("SELECT has_function_privilege($1, 'reserve_anonymous_preflight_work_budget(varchar,varchar,varchar,integer,uuid)', 'EXECUTE') AS can_exec", [role])).rows)
                 .toEqual([{ can_exec: false }]);
         }
+    });
+});
+
+async function signed(key: string, fromDevice = device) {
+    return (await db.query<{ created: boolean }>(`
+        SELECT * FROM create_daily_budgeted_analysis_v2_preflight(
+            $1,'owner@example.test','google','test.target',$2,'production','{}','{}','p1','{}','{}',$3,$4
+        )
+    `, [owner, key, target, fromDevice])).rows[0];
+}
+
+describe('shared Seoul-day free preflight quota', () => {
+    async function history(n: number, base = "clock_timestamp()") {
+        await db.query(`INSERT INTO analysis_anonymous_preflight_attempts(ip_hash,device_hash,target_input_hash,occurred_at)
+            SELECT $1,$2,$3,${base} FROM generate_series(1,$4)`, [ip,device,target,n]);
+    }
+
+    it('allows the tenth request after login, keeps replays free, and blocks an eleventh before or after logout', async () => {
+        await history(8);
+        await admit('anonymous-key-00001', { metered: true });
+        expect(await signed('signed-key-00000001')).toMatchObject({ created: true });
+        expect(await signed('signed-key-00000001')).toMatchObject({ created: false });
+        expect(await admit('anonymous-key-00001', { metered: true })).toMatchObject({ created: false });
+        await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+        await expect(admit('anonymous-key-00002', { metered: true })).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+        expect((await db.query('SELECT count(*)::int AS n FROM analysis_preflights')).rows).toEqual([{ n: 2 }]);
+    });
+
+    it('resets at midnight in Seoul even when the database session uses UTC', async () => {
+        await db.exec("SET TIME ZONE 'UTC'");
+        const seoulMidnight = "(date_trunc('day', clock_timestamp() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')";
+        await history(10, seoulMidnight + " - interval '1 second'");
+        expect(await signed('signed-key-00000001')).toMatchObject({ created: true });
+        await history(9);
+        await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+    });
+
+    it('keeps the signed-in account limit when the owner uses a second browser', async () => {
+        for (let i = 0; i < 10; i++) expect(await signed('signed-key-' + String(i).padStart(8,'0'))).toMatchObject({ created: true });
+        await expect(signed('signed-key-another-browser', otherDevice)).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
     });
 });

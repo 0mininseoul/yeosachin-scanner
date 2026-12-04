@@ -151,6 +151,8 @@ import {
 import { PreflightTaskEnqueueError } from '../../../lib/services/analysis/preflight-tasks';
 import { createAnalysisTestAdmission } from '../../../lib/services/analysis/test-entitlement';
 import type { InstagramProfile } from '@/lib/types/instagram';
+import { FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
+import { hashAnonymousRateLimitValue } from '@/lib/services/analysis/anonymous-preflight-claim';
 import { createDemoFixture, demoReadyPreflight, LEGACY_DEMO_FIXTURE_VERSION } from '@/lib/services/demo-analysis/demo-analysis';
 import { AccountPrincipalAdmissionError } from '@/lib/services/identity/account-principal-store';
 
@@ -227,6 +229,7 @@ function loadedFixture(version: string) {
 describe('preflight owner routes', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', 'anonymous-preflight-test-secret-with-at-least-32-bytes');
         vi.stubEnv(
             'ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET',
             Buffer.alloc(32, 7).toString('base64url'),
@@ -446,6 +449,7 @@ describe('preflight owner routes', () => {
     });
 
     it('falls back to the bounded anonymous path for creation while keeping owner reads protected', async () => {
+        vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', '');
         mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
         expect((await createPreflight(postRequest())).status).toBe(503);
         expect((await getPreflight(new Request('https://example.com'), context())).status)
@@ -1075,12 +1079,37 @@ describe('preflight owner routes', () => {
         mocks.admissionAvailable.mockReturnValue(true);
         mocks.trustedAccessMode.mockReturnValue('production');
 
-        const response = await createPreflight(postRequest());
+        const request = postRequest();
+        const response = await createPreflight(request);
 
         expect(response.status).toBe(202);
         expect(mocks.store.createOrReplay).toHaveBeenCalledWith(
-            expect.objectContaining({ accessMode: 'production' })
+            expect.objectContaining({
+                accessMode: 'production',
+                quotaDeviceHash: hashAnonymousRateLimitValue(request.headers.get('x-anonymous-device-id')!, 'device'),
+            })
         );
+    });
+
+    it.each(['anonymous', 'signed-in'])('reports the midnight reset for a %s daily denial', async mode => {
+        if (mode === 'anonymous') {
+            mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });
+            mocks.anonymousCreate.mockRejectedValueOnce(new FreePreflightDailyLimitError());
+        } else {
+            mocks.trustedAccessMode.mockReturnValue('production');
+            mocks.store.createOrReplay.mockRejectedValueOnce(new FreePreflightDailyLimitError());
+        }
+
+        const response = await createPreflight(postRequest());
+        expect(response.status).toBe(429);
+        await expect(response.json()).resolves.toMatchObject({
+            code: 'PREFLIGHT_FREE_DAILY_CAP', error: expect.stringContaining('00:00(한국시간)'),
+        });
+        expect(mocks.enqueue).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({
+            event: 'preflight.blocked',
+            fields: expect.objectContaining({ error_code: 'RATE_LIMITED', failure_reason: 'free_daily_cap' }),
+        }));
     });
 
     it.each(['anonymous_daily_cap', 'anonymous_actor_targets', 'anonymous_repeat_cap'] as const)(

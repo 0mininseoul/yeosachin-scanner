@@ -51,7 +51,7 @@ describe('anonymous preflight service', () => {
         expect(result.preflightId).toBe(preflightId);
         expect(result.claimToken).toBe(claim.token);
         expect(rpc).toHaveBeenCalledWith(
-            'create_budgeted_anonymous_analysis_v2_preflight',
+            'create_daily_budgeted_anonymous_analysis_v2_preflight',
             expect.objectContaining({
                 p_ip_hash: budget.ipHash,
                 p_device_hash: budget.deviceHash,
