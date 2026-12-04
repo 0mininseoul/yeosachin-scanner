@@ -6,6 +6,7 @@ import {
 } from './apify';
 import {
     startOrResumeApifyActor,
+    withinInvocationDeadline,
     type ApifyClientLike,
 } from './apify-relationship';
 import { profileAttemptLatency } from './profile-attempt';
@@ -116,12 +117,145 @@ function isFatalDatasetError(error: unknown): error is Error {
 
 interface RunReplacementProfileDetailsInput {
     client: ApifyClientLike;
+    retainedReadClient?: Pick<ApifyClientLike, 'run' | 'dataset'>;
     usernames: readonly string[];
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
     actorBuild?: ReplacementProfileBuild;
     retainedProfileRepairCount?: 3 | 26;
     context?: ProviderCallContext;
+}
+
+const RETAINED_REPAIR_READ_BUDGET_MS = 12_000;
+const RETAINED_REPAIR_READ_DELAYS_MS = [0, 500, 1_500, 3_000] as const;
+const APIFY_RESOURCE_ID = /^[A-Za-z0-9]{8,64}$/;
+
+type ReplacementRun = Awaited<ReturnType<typeof startOrResumeApifyActor>>;
+type ReplacementDatasetPage = Awaited<ReturnType<ReturnType<ApifyClientLike['dataset']>['listItems']>>;
+
+function retainedRepairReadError(code: string, reason: string) {
+    console.warn(JSON.stringify({ event: 'analysis_v2_retained_repair_read', outcome: 'rejected', reason }));
+    return new Error(`${code}: retained profile read failed (${reason}).`);
+}
+
+function assertRetainedRepairReadAccess(cause: unknown, reason: string) {
+    const status = typeof cause === 'object' && cause !== null ? (cause as { statusCode?: unknown }).statusCode : null;
+    if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        throw retainedRepairReadError('SCRAPING_ERROR', reason);
+    }
+}
+
+/** Verify only the receipt already bound to this job. No Actor invocation or data mutation occurs here. */
+async function readSettledRetainedRepair(
+    input: RunReplacementProfileDetailsInput,
+    initial: ReplacementRun,
+    runId: string,
+    count: number,
+): Promise<ReplacementDatasetPage> {
+    if (!APIFY_RESOURCE_ID.test(runId)) {
+        throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'RUN_ID_INVALID');
+    }
+    const client = input.retainedReadClient ?? input.client;
+    const deadline = Math.min(input.context?.invocationDeadlineAtMs ?? Infinity, Date.now() + RETAINED_REPAIR_READ_BUDGET_MS);
+    let datasetId: string | undefined;
+    let datasetReported = false;
+    let pendingReason = 'READ_DEADLINE';
+    let schemaFailure = false;
+    let observations = 0;
+
+    for (const [attempt, delay] of RETAINED_REPAIR_READ_DELAYS_MS.entries()) {
+        if (Date.now() + delay >= deadline) break;
+        if (delay) await new Promise<void>(resolve => setTimeout(resolve, delay));
+        observations++;
+
+        let observed: ReplacementRun | undefined = initial;
+        if (attempt > 0) {
+            try {
+                observed = await withinInvocationDeadline(client.run(runId).get(), deadline);
+            } catch (cause) {
+                assertRetainedRepairReadAccess(cause, 'RUN_GET_REJECTED');
+                pendingReason = 'RUN_GET_EXHAUSTED';
+                schemaFailure = false;
+                continue;
+            }
+        }
+        if (observed?.id && observed.id !== runId) {
+            throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'RUN_ID_DRIFT');
+        }
+        if (observed?.buildNumber && observed.buildNumber !== input.actorBuild) {
+            throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'RUN_BUILD_DRIFT');
+        }
+        if (observed?.generalAccess && observed.generalAccess !== 'RESTRICTED') {
+            throw retainedRepairReadError('SCRAPING_ACCESS_ERROR', 'RUN_ACCESS_DRIFT');
+        }
+        // Terminal run metadata may omit preliminary usage. The existing
+        // provider ledger reconciles it separately against the approved cap.
+        const cost = observed?.usageTotalUsd;
+        if (cost !== undefined && cost !== null) {
+            if (typeof cost !== 'number' || !Number.isFinite(cost) || cost < 0) {
+                throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'RUN_COST_INVALID');
+            }
+            if (cost > input.maxTotalChargeUsd + Number.EPSILON) {
+                throw retainedRepairReadError('SCRAPING_BUDGET_ERROR', 'RUN_COST_OVER_CAP');
+            }
+        }
+        if (observed?.defaultDatasetId) {
+            if (!APIFY_RESOURCE_ID.test(observed.defaultDatasetId)) {
+                throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'DATASET_ID_INVALID');
+            }
+            if (datasetId && observed.defaultDatasetId !== datasetId) {
+                throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'DATASET_ID_DRIFT');
+            }
+            datasetId = observed.defaultDatasetId;
+        }
+
+        schemaFailure = true;
+        if (!observed?.id) { pendingReason = 'RUN_ID_MISSING'; continue; }
+        if (observed.status !== 'SUCCEEDED') {
+            if (['FAILED', 'ABORTED', 'TIMED-OUT'].includes(observed.status)) {
+                throw retainedRepairReadError('SCRAPING_ERROR', 'RUN_TERMINAL_STATUS_DRIFT');
+            }
+            pendingReason = 'RUN_STATUS_UNSETTLED';
+            schemaFailure = false;
+            continue;
+        }
+        if (!observed.buildNumber) { pendingReason = 'RUN_BUILD_MISSING'; continue; }
+        if (!observed.generalAccess) { pendingReason = 'RUN_ACCESS_MISSING'; continue; }
+        if (!observed.defaultDatasetId || !datasetId) { pendingReason = 'DATASET_ID_MISSING'; continue; }
+        if (!datasetReported) {
+            await input.context?.onProviderDatasetResolved?.(datasetId);
+            datasetReported = true;
+        }
+
+        let page: ReplacementDatasetPage;
+        try {
+            page = await withinInvocationDeadline(client.dataset(datasetId).listItems({ limit: count + 1 }), deadline);
+        } catch (cause) {
+            assertRetainedRepairReadAccess(cause, 'DATASET_GET_REJECTED');
+            pendingReason = 'DATASET_GET_EXHAUSTED';
+            schemaFailure = false;
+            continue;
+        }
+        if (!Array.isArray(page?.items)) { pendingReason = 'DATASET_ITEMS_INVALID'; continue; }
+        if (!Number.isInteger(page.total) || page.total < 0 || page.total > count) {
+            pendingReason = 'DATASET_TOTAL_INVALID';
+            continue;
+        }
+        if (page.offset !== 0) { pendingReason = 'DATASET_OFFSET_INVALID'; continue; }
+        if (page.count !== page.items.length) { pendingReason = 'DATASET_COUNT_MISMATCH'; continue; }
+        if (page.total !== page.items.length) { pendingReason = 'DATASET_TOTAL_MISMATCH'; continue; }
+        if (page.total === 0) { pendingReason = 'DATASET_EMPTY'; continue; }
+        if (attempt > 0) {
+            console.warn(JSON.stringify({
+                event: 'analysis_v2_retained_repair_read', outcome: 'read_recovered', reason: pendingReason, rechecks: attempt,
+            }));
+        }
+        return page;
+    }
+    const exhaustedSchemaChecks = schemaFailure && observations === RETAINED_REPAIR_READ_DELAYS_MS.length;
+    throw retainedRepairReadError(
+        exhaustedSchemaChecks ? 'SCRAPING_SCHEMA_ERROR' : 'SCRAPING_RUN_PENDING_ERROR', pendingReason,
+    );
 }
 
 /** Runs or resumes exactly one pinned public-profile details Actor. External cleanup is owned by
@@ -144,6 +278,17 @@ export async function runReplacementProfileDetails(
     assertDurableIdentity(input);
     assertDeadlineNotExhausted(input.context?.invocationDeadlineAtMs);
 
+    const originalContext = input.context;
+    let retainedRunId = input.retainedProfileRepairCount ? originalContext?.resumeRunId?.trim() : undefined;
+    const context = input.retainedProfileRepairCount && !retainedRunId && originalContext?.onRunStarted
+        ? {
+            ...originalContext,
+            onRunStarted: async (runId: string) => {
+                await originalContext.onRunStarted!(runId);
+                retainedRunId = runId;
+            },
+        }
+        : originalContext;
     input.context?.recordUsage({ request_count: 1 });
     const run = await startOrResumeApifyActor(
         input.client,
@@ -159,9 +304,40 @@ export async function runReplacementProfileDetails(
             maxItems: usernames.length,
             maxTotalChargeUsd: input.maxTotalChargeUsd,
         },
-        input.context
+        context
     );
 
+    const page = retainedRunId
+        ? await readSettledRetainedRepair(input, run, retainedRunId, usernames.length)
+        : await readReplacementProfileDataset(input, run, actorBuild, usernames.length);
+    const estimatedCostUsd = Number((
+        page.items.length * REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd
+    ).toFixed(12));
+    input.context?.recordUsage({
+        raw_result_count: page.items.length,
+        estimated_cost_usd: estimatedCostUsd,
+    });
+    const parsed = parseApifyProfileDataset(page.items, usernames);
+    if (retainedRunId && parsed.datasetContaminated) {
+        throw retainedRepairReadError('SCRAPING_SCHEMA_ERROR', 'DATASET_ATTRIBUTION_DRIFT');
+    }
+    const results = buildApifyProfileAttemptResults(
+        usernames,
+        parsed,
+        profileAttemptLatency(startedAt)
+    );
+    input.context?.recordUsage({
+        result_count: results.filter(result => result.outcome.status === 'success').length,
+    });
+    return results;
+}
+
+async function readReplacementProfileDataset(
+    input: RunReplacementProfileDetailsInput,
+    run: ReplacementRun,
+    actorBuild: ReplacementProfileBuild,
+    count: number,
+): Promise<ReplacementDatasetPage> {
     if (run.status !== 'SUCCEEDED') {
         throw new Error(
             `SCRAPING_ERROR: replacement profile Actor status=${run.status}`
@@ -198,12 +374,12 @@ export async function runReplacementProfileDetails(
     }
     await input.context?.onProviderDatasetResolved?.(run.defaultDatasetId);
 
-    let page: Awaited<ReturnType<ReturnType<ApifyClientLike['dataset']>['listItems']>>;
+    let page: ReplacementDatasetPage;
     try {
         page = await waitForSettledApifyProfileDataset(
             input.client,
             run.defaultDatasetId,
-            usernames.length,
+            count,
             {
                 datasetReadRetries: REPLACEMENT_PROFILE_DATASET_READ_RETRIES,
                 datasetRetryBaseDelayMs:
@@ -231,27 +407,11 @@ export async function runReplacementProfileDetails(
         !Array.isArray(page.items)
         || !Number.isInteger(page.total)
         || page.total < 0
-        || page.total > usernames.length
+        || page.total > count
         || page.items.length !== page.total
     ) {
         throw new Error('SCRAPING_SCHEMA_ERROR: replacement profile dataset did not settle.');
     }
 
-    const estimatedCostUsd = Number((
-        page.items.length * REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd
-    ).toFixed(12));
-    input.context?.recordUsage({
-        raw_result_count: page.items.length,
-        estimated_cost_usd: estimatedCostUsd,
-    });
-    const parsed = parseApifyProfileDataset(page.items, usernames);
-    const results = buildApifyProfileAttemptResults(
-        usernames,
-        parsed,
-        profileAttemptLatency(startedAt)
-    );
-    input.context?.recordUsage({
-        result_count: results.filter(result => result.outcome.status === 'success').length,
-    });
-    return results;
+    return page;
 }

@@ -30,6 +30,7 @@ function mockClient(input: {
     items?: Array<Record<string, unknown>>;
     run?: Record<string, unknown>;
     updatedRun?: Record<string, unknown>;
+    getRun?: ReturnType<typeof vi.fn>;
     listItems?: ReturnType<typeof vi.fn>;
     rejectRestrictionUpdate?: 'keyValueStore' | 'dataset' | 'requestQueue';
 } = {}) {
@@ -73,9 +74,11 @@ function mockClient(input: {
         count: items.length,
         limit: items.length + 1,
     });
+    const getRun = input.getRun ?? vi.fn();
     const client = {
         actor: vi.fn(() => ({ start })),
         run: vi.fn(() => ({
+            get: getRun,
             waitForFinish,
             update,
             abort,
@@ -88,6 +91,7 @@ function mockClient(input: {
     return {
         client,
         start,
+        getRun,
         waitForFinish,
         update,
         updateKeyValueStore,
@@ -193,6 +197,220 @@ describe('replacement Apify profile details adapter', () => {
             buildReplacementProfileInput(usernames),
             expect.objectContaining({ build: '0.0.888', maxItems: 3, maxTotalChargeUsd: 0.0081, restartOnError: false }),
         );
+    });
+
+    const retainedUsernames = ['alice', 'bob', 'claire'];
+    const retainedRun = {
+        id: 'ReplacementRun1234', status: 'SUCCEEDED', buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+        generalAccess: 'RESTRICTED', defaultDatasetId: 'ReplacementDataset1234', usageTotalUsd: 0.0057,
+    };
+    const retainedOptions = {
+        usernames: retainedUsernames, credentialSlot: 'secondary' as const, maxTotalChargeUsd: 0.0081,
+        actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: 3 as const,
+    };
+
+    it('rechecks unsettled metadata and envelope after one durable start by GET only', async () => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const items = retainedUsernames.map(name => profileItem(name));
+            const getRun = vi.fn().mockResolvedValue(retainedRun);
+            const listItems = vi.fn()
+                .mockResolvedValueOnce({ items, total: 3, offset: 0, count: 2 })
+                .mockResolvedValueOnce({ items, total: 3, offset: 0, count: 3 });
+            const { client, start, waitForFinish } = mockClient({
+                run: { ...retainedRun, buildNumber: undefined }, getRun, listItems,
+            });
+            const persistRun = vi.fn(async () => {});
+            const observeDataset = vi.fn(async () => {});
+            const promise = runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({ onRunStarted: persistRun, onProviderDatasetResolved: observeDataset }),
+            });
+            const checked = expect(promise).resolves.toMatchObject(retainedUsernames.map(() => ({
+                outcome: { status: 'success' },
+            })));
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(start).toHaveBeenCalledOnce();
+            expect(waitForFinish).toHaveBeenCalledOnce();
+            expect(persistRun).toHaveBeenCalledExactlyOnceWith(retainedRun.id);
+            expect(observeDataset).toHaveBeenCalledExactlyOnceWith(retainedRun.defaultDatasetId);
+            expect(getRun).toHaveBeenCalledTimes(2);
+            expect(listItems).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('DATASET_COUNT_MISMATCH'));
+            expect(warn.mock.calls[0][0]).not.toContain(retainedRun.id);
+            expect(warn.mock.calls[0][0]).not.toContain(retainedRun.defaultDatasetId);
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('fails closed on a persistent malformed envelope while resuming the same receipt', async () => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const items = retainedUsernames.map(name => profileItem(name));
+            const getRun = vi.fn().mockResolvedValue(retainedRun);
+            const listItems = vi.fn().mockResolvedValue({ items, total: 3, offset: 0, count: 2 });
+            const { client, start } = mockClient({ run: retainedRun, getRun, listItems });
+            const promise = runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({
+                    resumeRunId: retainedRun.id, credentialSlot: 'secondary', maxChargeUsd: 0.0081,
+                }),
+            });
+            const checked = expect(promise).rejects.toThrow(
+                'SCRAPING_SCHEMA_ERROR: retained profile read failed (DATASET_COUNT_MISMATCH).',
+            );
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(start).not.toHaveBeenCalled();
+            expect(getRun).toHaveBeenCalledTimes(3);
+            expect(listItems).toHaveBeenCalledTimes(4);
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('defers the same receipt when the current invocation cannot fit its next GET', async () => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const { client, start, getRun, listItems } = mockClient({
+                run: { ...retainedRun, buildNumber: undefined },
+            });
+            const promise = runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({
+                    resumeRunId: retainedRun.id, credentialSlot: 'secondary', maxChargeUsd: 0.0081,
+                    invocationDeadlineAtMs: Date.now() + 100,
+                }),
+            });
+            const checked = expect(promise).rejects.toThrow(
+                'SCRAPING_RUN_PENDING_ERROR: retained profile read failed (RUN_BUILD_MISSING).',
+            );
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(start).not.toHaveBeenCalled();
+            expect(getRun).not.toHaveBeenCalled();
+            expect(listItems).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([undefined, null])('reads the same resumed dataset while preliminary usage stays %s', async usageTotalUsd => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const items = retainedUsernames.map(name => profileItem(name));
+            const pendingUsageRun = { ...retainedRun, usageTotalUsd };
+            const getRun = vi.fn().mockResolvedValue(pendingUsageRun);
+            const listItems = vi.fn()
+                .mockResolvedValueOnce({ items, total: 3, offset: 0, count: 2 })
+                .mockResolvedValueOnce({ items, total: 3, offset: 0, count: 3 });
+            const { client, start } = mockClient({ run: pendingUsageRun, getRun, listItems });
+            const finishCost = vi.fn(async () => {});
+            const promise = runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({
+                    resumeRunId: retainedRun.id, credentialSlot: 'secondary', maxChargeUsd: 0.0081,
+                    onCostRunFinished: finishCost,
+                }),
+            });
+            const checked = expect(promise).resolves.toMatchObject(retainedUsernames.map(() => ({
+                outcome: { status: 'success' },
+            })));
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(start).not.toHaveBeenCalled();
+            expect(getRun).toHaveBeenCalledOnce();
+            expect(client.dataset).toHaveBeenNthCalledWith(1, retainedRun.defaultDatasetId);
+            expect(client.dataset).toHaveBeenNthCalledWith(2, retainedRun.defaultDatasetId);
+            expect(listItems).toHaveBeenCalledTimes(2);
+            expect(finishCost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                runId: retainedRun.id, status: 'succeeded', usageTotalUsd: null, maxChargeUsd: 0.0081,
+            }));
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        { drift: { id: 'DifferentRun1234' }, reason: 'RUN_ID_DRIFT' },
+        { drift: { defaultDatasetId: 'DifferentDataset1234' }, reason: 'DATASET_ID_DRIFT' },
+    ])('fails closed if a resumed metadata GET returns $reason', async ({ drift, reason }) => {
+        vi.useFakeTimers();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const items = retainedUsernames.map(name => profileItem(name));
+            const listItems = vi.fn().mockResolvedValue({ items, total: 3, offset: 0, count: 2 });
+            const getRun = vi.fn().mockResolvedValue({ ...retainedRun, ...drift });
+            const { client, start } = mockClient({ run: retainedRun, getRun, listItems });
+            const promise = runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({
+                    resumeRunId: retainedRun.id, credentialSlot: 'secondary', maxChargeUsd: 0.0081,
+                }),
+            });
+            const checked = expect(promise).rejects.toThrow(reason);
+            await vi.runAllTimersAsync();
+            await checked;
+            expect(start).not.toHaveBeenCalled();
+            expect(getRun).toHaveBeenCalledOnce();
+            expect(client.dataset).toHaveBeenCalledExactlyOnceWith(retainedRun.defaultDatasetId);
+        } finally {
+            warn.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it.each([
+        { metadata: { buildNumber: '0.0.692' }, reason: 'RUN_BUILD_DRIFT' },
+        { metadata: { usageTotalUsd: 0.009 }, reason: 'RUN_COST_OVER_CAP' },
+        { metadata: { usageTotalUsd: '0.0057' }, reason: 'RUN_COST_INVALID' },
+        { metadata: { usageTotalUsd: -0.001 }, reason: 'RUN_COST_INVALID' },
+        { metadata: { usageTotalUsd: Number.POSITIVE_INFINITY }, reason: 'RUN_COST_INVALID' },
+        { metadata: { id: 'DifferentRun1234' }, reason: 'RUN_ID_DRIFT' },
+    ])('rejects immutable repair metadata on $reason without GET retries', async ({ metadata, reason }) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const { client, start, getRun, listItems } = mockClient({ run: { ...retainedRun, ...metadata } });
+            await expect(runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({ onRunStarted: vi.fn(async () => {}) }),
+            })).rejects.toThrow(reason);
+            expect(start).toHaveBeenCalledOnce();
+            expect(getRun).not.toHaveBeenCalled();
+            expect(listItems).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('rejects a structurally valid Dataset containing a profile outside the pinned input', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const items = ['alice', 'bob', 'unrelated'].map(name => profileItem(name));
+            const listItems = vi.fn().mockResolvedValue({ items, total: 3, offset: 0, count: 3 });
+            const { client, start, getRun } = mockClient({ run: retainedRun, listItems });
+            await expect(runReplacementProfileDetails({
+                ...retainedOptions, client,
+                context: context({
+                    resumeRunId: retainedRun.id, credentialSlot: 'secondary', maxChargeUsd: 0.0081,
+                }),
+            })).rejects.toThrow('DATASET_ATTRIBUTION_DRIFT');
+            expect(start).not.toHaveBeenCalled();
+            expect(getRun).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     it('rejects a terminal run when explicit resource restriction cannot be verified', async () => {

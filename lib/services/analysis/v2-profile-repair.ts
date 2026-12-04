@@ -74,12 +74,16 @@ export async function runAnalysisV2ProfileRepair(
 ): Promise<ProfileAttemptResult[]> {
     const maxTotalChargeUsd = profileRepairMaximumCharge(input.usernames.length);
     const client = input.client ?? getApifyClient(input.env, input.credentialSlot);
+    const retainedReadClient = input.retainedProfileRepairCount
+        ? input.client ?? getApifyClient(input.env, input.credentialSlot, 5)
+        : undefined;
     const context: ProviderCallContext = {
         ...input.providerRunCheckpoint,
         recordUsage: () => undefined,
     };
     return runReplacementProfileDetails({
         client,
+        retainedReadClient,
         usernames: input.usernames,
         credentialSlot: input.credentialSlot,
         maxTotalChargeUsd,
