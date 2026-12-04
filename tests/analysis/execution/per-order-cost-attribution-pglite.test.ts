@@ -11,6 +11,14 @@ const migration = readFileSync(
     'utf8',
 );
 
+const scopedVertexRollupMigration = readFileSync(
+    new URL(
+        '../../../supabase/migrations/20261205053000_scope_vertex_cost_rollup_to_request.sql',
+        import.meta.url,
+    ),
+    'utf8',
+);
+
 const REQUEST_ID = '80000000-0000-4000-8000-000000000001';
 const LEGACY_REQUEST_ID = '80000000-0000-4000-8000-000000000002';
 const SELFHOSTED_ZERO_REQUEST_ID = '80000000-0000-4000-8000-000000000003';
@@ -140,6 +148,8 @@ CREATE TABLE public.vertex_ai_budget_reservations (
     actual_cost_usd NUMERIC,
     usage_unknown BOOLEAN NOT NULL
 );
+CREATE INDEX test_vertex_budget_request ON public.vertex_ai_budget_reservations (run_id, state);
+CREATE INDEX test_ai_attempt_request ON public.analysis_v2_ai_attempts (request_id, operation_key, attempt);
 
 -- The migration must install against the already-created predecessor schema, not silently run
 -- against an arbitrary empty database.
@@ -171,6 +181,11 @@ describe('analysis V2 per-order cost attribution migration', () => {
             [LEGACY_REQUEST_ID, OPERATION_KEY, MODEL_NAME, MODEL_LOCATION],
         );
         await db.exec(migration);
+        const { rows: [originalView] } = await db.query<{ definition: string }>(
+            "SELECT pg_get_viewdef('public.analysis_v2_cost_rollups'::regclass) AS definition",
+        );
+        await db.exec(`CREATE TEMP VIEW original_cost_rollups AS ${originalView.definition}`);
+        await db.exec(scopedVertexRollupMigration);
     });
 
     afterAll(async () => {
@@ -351,6 +366,27 @@ describe('analysis V2 per-order cost attribution migration', () => {
             conservative_fallback_usd: '0.007655000000',
             total_conservative_cost_usd: '0.025100000000',
         });
+        const scopedRollups = await db.query(
+            'SELECT to_jsonb(rollup) AS rollup FROM public.analysis_v2_cost_rollups AS rollup ORDER BY request_id',
+        );
+        const originalRollups = await db.query(
+            'SELECT to_jsonb(rollup) AS rollup FROM original_cost_rollups AS rollup ORDER BY request_id',
+        );
+        expect(scopedRollups.rows).toEqual(originalRollups.rows);
+
+        // Favor the production indexes even with the small fixture.
+        await db.exec('SET enable_seqscan = off');
+        try {
+            const plan = await db.query(
+                'EXPLAIN (FORMAT JSON) SELECT * FROM public.analysis_v2_cost_rollups WHERE request_id = $1',
+                [REQUEST_ID],
+            );
+            const planJson = JSON.stringify(plan.rows);
+            expect(planJson).toMatch(/"Index Cond":"[^"]*run_id = \(request\.id\)::text/);
+            expect(planJson).toMatch(/"Index Cond":"[^"]*request_id = request\.id/);
+        } finally {
+            await db.exec('RESET enable_seqscan');
+        }
 
         await db.query(`
             UPDATE public.vertex_ai_budget_reservations
