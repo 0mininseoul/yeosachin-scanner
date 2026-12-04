@@ -175,6 +175,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     followupOutputHeadroom?: boolean;
     paidVertexIncidentRecovery?: true;
     continuedBasicProfileRecovery?: true;
+    paidBasic010351Successor?: true;
     publicDisplayNameTriage?: true;
     publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -693,6 +694,7 @@ export async function executeAnalysisV2DagJob(
             followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
             paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
             continuedBasicProfileRecovery: runtimePolicy?.continuedBasicProfileRecovery,
+            paidBasic010351Successor: runtimePolicy?.paidBasic010351Successor,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
@@ -764,6 +766,7 @@ export async function executeAnalysisV2DagJob(
         followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
         paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
         continuedBasicProfileRecovery: aiPolicy?.continuedBasicProfileRecovery,
+        paidBasic010351Successor: aiPolicy?.paidBasic010351Successor,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
