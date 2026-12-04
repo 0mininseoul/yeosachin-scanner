@@ -4309,6 +4309,90 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
+    it.each([true, false])('recovers only 21 residual names from the timed-out Standard batch (original members: %s)', async exactMembers => {
+        const usernames = Array.from({ length: 30 }, (_, index) => 'candidate' + index);
+        const missing = usernames.slice(4);
+        const recorded = missing.filter((_, index) => [1, 4, 8, 15, 25].includes(index));
+        const residual = missing.filter(name => !recorded.includes(name));
+        const parsedNames = exactMembers ? recorded : [residual[0], ...recorded.slice(1)];
+        const profileStore = inMemoryProfileStore({
+            ...completedFallbackResume(usernames, missing.map(name => ({
+                outcome: { ...incompleteFailure(name).outcome, requestCount: 0 },
+            }))),
+            jobKey: 'track:profiles:batch:0',
+            primaryResults: usernames.map(name => missing.includes(name) ? incompleteFailure(name) : success(name, 'apify')),
+        });
+        const originalInput = profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+        const originalOperation = createAnalysisV2ProviderOperationKey('profile-repair', originalInput);
+        const newInput = profileRepairIdentity(residual, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+        const newOperation = createAnalysisV2ProviderOperationKey('profile-repair', newInput);
+        const membership = (names: string[]) => createAnalysisV2ProviderInputHash(canonicalProviderInput([
+            'paid-retained-profile-membership-v1', originalOperation, ...names,
+        ]));
+        const runId = 'SyntheticTimedOutRun';
+        const datasetId = 'SyntheticPartialDataset';
+        vi.mocked(supabaseAdmin.rpc).mockReturnValueOnce(Promise.resolve({ data: {
+            runId, collectedMembership: membership(recorded), missingMembership: membership(residual),
+            datasetSha256: createHash('sha256').update(datasetId).digest('hex'),
+        }, error: null }) as never);
+        const items = parsedNames.map(username => ({
+            username, fullName: 'Synthetic profile', biography: '', followersCount: 1,
+            followsCount: 1, postsCount: 0, private: false, verified: false, latestPosts: [],
+        }));
+        const client = {
+            run: vi.fn(() => ({ get: async () => ({ id: runId, status: 'TIMED-OUT', defaultDatasetId: datasetId,
+                generalAccess: 'RESTRICTED', buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD, usageTotalUsd: 0.0095 }) })),
+            dataset: vi.fn(() => ({ listItems: async () => ({ items, total: 5, count: 5, offset: 0 }) })),
+            actor: vi.fn(),
+        };
+        const getClient = vi.spyOn(apifyRelationship, 'getApifyClient').mockReturnValue(
+            client as unknown as ReturnType<typeof apifyRelationship.getApifyClient>,
+        );
+        const providers = providerStore();
+        const repair = vi.fn(async () => residual.map(name => success(name, 'apify')));
+        const startOriginalActor = vi.fn();
+        try {
+            const execute = createAnalysisV2ProfileFetchExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', followersDeclaredCount: 694, followingDeclaredCount: 600,
+                    detailedMutualLimit: 600, paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
+                    paidStandard235008AbortedProfile: true, paidStandard235008RearmedProfile: 'residual_repair',
+                })),
+                profileCheckpointStore: profileStore.store, providerRunStore: providers.value,
+                evidenceStore: relationshipEvidence(usernames), getProfilesBatchV2: startOriginalActor, runProfileRepair: repair,
+                env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+            });
+            const context = stageContext('profile_fetch', state({
+                planId: 'standard', relationships: relationshipManifest(createAnalysisV2CollectionTopology('profiles', usernames)),
+            }), 0);
+            if (exactMembers) {
+                for (let delivery = 0; delivery < 2; delivery++) {
+                    await expect(execute(context)).resolves.toMatchObject({ checkpoint: { manifest: { batch: 0, itemCount: 30 } } });
+                }
+                expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    usernames: residual, retainedProfileRepairCount: 21, actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+                }));
+                expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    operationKey: newOperation, inputHash: createAnalysisV2ProviderInputHash(newInput), maxChargeUsd: 0.0567,
+                }));
+                expect(profileStore.store.checkpointRepair).toHaveBeenCalledOnce();
+                expect(profileStore.current()?.repairResults.map(row => [row.outcome.requestedUsername, row.outcome.requestCount])).toEqual(
+                    missing.map(name => [name, recorded.includes(name) ? 0 : 1]),
+                );
+            } else {
+                await expect(execute(context)).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+                expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+                expect(repair).not.toHaveBeenCalled();
+                expect(profileStore.store.checkpointRepair).not.toHaveBeenCalled();
+            }
+            expect(client.run).toHaveBeenCalledExactlyOnceWith(runId);
+            expect(client.actor).not.toHaveBeenCalled();
+            expect(startOriginalActor).not.toHaveBeenCalled();
+        } finally {
+            getClient.mockRestore();
+        }
+    });
+
     it('seals the exact empty Basic batch and uses the replacement Actor only once', async () => {
         const missing = Array.from({ length: 21 }, (_, index) => 'omitted' + index);
         const usernames = [...Array.from({ length: 30 }, (_, index) => 'candidate' + index), ...missing];
