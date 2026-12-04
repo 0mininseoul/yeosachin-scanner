@@ -54,7 +54,7 @@ function buildPaths(series: readonly TrendSeries[]) {
     return { layers, top, max, length, x, y };
 }
 
-export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note, pointTotal, actions }: {
+export function TrendChart({ title, total, totalNote, labels, tooltipLabels, series, format, note, pointTotal, actions, reorder }: {
     title: string;
     total: string;
     totalNote: string;
@@ -65,6 +65,7 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
     note: string;
     pointTotal?: { label: string; values: readonly number[] };
     actions?: ReactNode;
+    reorder?: { id: string; state?: 'moving' | 'target'; handle: ReactNode };
 }) {
     const [hover, setHover] = useState<number | null>(null);
     const titleId = useId();
@@ -76,11 +77,12 @@ export function TrendChart({ title, total, totalNote, labels, tooltipLabels, ser
     const activeTotal = active === null ? null : pointTotals[active] ?? null;
     const shift = active === null ? '-50%' : active <= 1 ? '0%' : active >= length - 2 ? '-100%' : '-50%';
 
-    return <figure className="ac-chart" aria-labelledby={titleId}>
+    return <figure className="ac-chart" aria-labelledby={titleId}
+        data-overview-chart={reorder?.id} data-overview-chart-state={reorder?.state}>
         <figcaption>
             <div className="ac-chart-heading">
                 <div id={titleId} className="ac-chart-t">{title}</div>
-                {actions}
+                {actions || reorder ? <div className="ac-chart-heading-actions">{actions}{reorder?.handle}</div> : null}
             </div>
             <div className="ac-chart-v">{total}<small>{totalNote}</small></div>
         </figcaption>
