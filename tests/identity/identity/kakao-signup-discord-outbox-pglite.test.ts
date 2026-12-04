@@ -72,9 +72,22 @@ beforeAll(async () => {
     await db.exec(preflightConsole);
     await db.exec(`
         CREATE TABLE public.users (
+            id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+            name text,
             signup_attribution_label TEXT CONSTRAINT users_signup_attribution_label_check CHECK (signup_attribution_label IS NULL)
         );
+        CREATE TABLE public.analysis_preflights (
+            id uuid PRIMARY KEY, status text, ready_at timestamptz, pii_scrubbed_at timestamptz
+        );
+        CREATE TABLE public.admin_preflight_screen_archive (preflight_id uuid PRIMARY KEY);
         CREATE TABLE public.landing_leads (
+            id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+            journey_id uuid, instagram_id text, mapping_status text, auth_user_id uuid,
+            input_context text, created_at timestamptz DEFAULT clock_timestamp(),
+            source_preflight_id uuid, preflight_status text, preflight_stage text,
+            preflight_error_code text, preflight_outcome_at timestamptz,
+            preflight_followers_count integer, preflight_following_count integer,
+            preflight_is_private boolean, preflight_required_plan_id text,
             attribution_label TEXT CONSTRAINT landing_leads_attribution_label_check CHECK (attribution_label IS NULL)
         );
     `);
@@ -112,9 +125,9 @@ describe('Kakao signup Discord durable outbox', () => {
     it('accepts bounded Naver labels at the landing, signup and notification storage boundaries', async () => {
         const userId = 'c23e4567-e89b-42d3-a456-426614174000';
         await db.query(`INSERT INTO auth.users (id, raw_app_meta_data) VALUES ($1, '{"provider":"kakao"}')`, [userId]);
-        await db.query('INSERT INTO public.users VALUES ($1)', ['UTM: 네이버']);
-        await db.query('INSERT INTO public.landing_leads VALUES ($1)', ['외부 참조: 네이버']);
-        await expect(db.query('INSERT INTO public.landing_leads VALUES ($1)', ['https://search.naver.com/'])).rejects.toMatchObject({ code: '23514' });
+        await db.query('INSERT INTO public.users (signup_attribution_label) VALUES ($1)', ['UTM: 네이버']);
+        await db.query('INSERT INTO public.landing_leads (attribution_label) VALUES ($1)', ['외부 참조: 네이버']);
+        await expect(db.query('INSERT INTO public.landing_leads (attribution_label) VALUES ($1)', ['https://search.naver.com/'])).rejects.toMatchObject({ code: '23514' });
         await db.exec('SET ROLE service_role');
         try {
             await db.query(
@@ -128,6 +141,28 @@ describe('Kakao signup Discord durable outbox', () => {
         } finally {
             await db.exec('RESET ROLE');
         }
+    });
+
+    it('shows the Naver referral on a preflight and preserves signup attribution on direct return', async () => {
+        const userId = 'd23e4567-e89b-42d3-a456-426614174000';
+        await db.query(
+            'INSERT INTO public.users (id, signup_attribution_label) VALUES ($1,$2)', [userId, 'UTM: 구글'],
+        );
+        await db.query(`
+            INSERT INTO public.landing_leads (instagram_id, auth_user_id, input_context, attribution_label)
+            VALUES ('naver.referral',$1,'target','외부 참조: 네이버'),
+                   ('direct.return',$1,'target','직접 방문'),
+                   ('direct.anonymous',NULL,'target','직접 방문')
+        `, [userId]);
+        const { rows } = await db.query<{ name: string; attribution: string }>(`
+            SELECT entry->>'targetInstagramId' AS name, entry->>'attributionLabel' AS attribution
+            FROM jsonb_array_elements(public.load_admin_lead_inputs()->'rows') AS entry
+        `);
+        expect(Object.fromEntries(rows.map(row => [row.name, row.attribution]))).toEqual({
+            'naver.referral': '외부 참조: 네이버',
+            'direct.return': 'UTM: 구글',
+            'direct.anonymous': '직접 방문',
+        });
     });
 
     it('keeps the original Cherry destination on a subsequent staging attempt', async () => {

@@ -45,7 +45,10 @@ BEGIN
     IF pg_catalog.length(preflight_definition) - pg_catalog.length(pg_catalog.replace(preflight_definition, preflight_anchor, '')) <> pg_catalog.length(preflight_anchor) THEN
         RAISE EXCEPTION 'PREFLIGHT_ATTRIBUTION_DEFINITION_DRIFT';
     END IF;
-    EXECUTE pg_catalog.replace(preflight_definition, preflight_anchor, 'COALESCE(page.attribution_label, account.signup_attribution_label)');
+    -- A direct return visit has no external reference to supersede signup attribution.
+    EXECUTE pg_catalog.replace(preflight_definition, preflight_anchor, $replacement$
+        COALESCE(NULLIF(page.attribution_label, '직접 방문'), account.signup_attribution_label, page.attribution_label)
+    $replacement$);
     EXECUTE pg_catalog.replace(definition, label_anchor, 'public.admin_console_attribution_label_valid(p_attribution_label)');
 END;
 $migration$;
