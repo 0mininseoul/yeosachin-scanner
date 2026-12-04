@@ -122,7 +122,7 @@ it('applies the withdrawn-account filter to pages and ID search and clears it fr
     }
 });
 
-it('places signups between visitors and payers and uses the chosen trend interval', async () => {
+it('keeps the default trend order, reorders cards, and remembers each product layout', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const day = {
         start: '2026-12-04', signups: 17, visitors: 20, payers: 5, basicPayers: 2, standardPayers: 3,
@@ -137,10 +137,22 @@ it('places signups between visitors and payers and uses the chosen trend interva
         visitorSource: 'amplitude',
     });
     const container = document.createElement('div');
+    document.body.append(container);
     const root = createRoot(container);
+    const analyzerKey = 'admin-overview-chart-order:analyzer';
+    const cherryKey = 'admin-overview-chart-order:cherry';
+    window.localStorage.removeItem(analyzerKey);
+    window.localStorage.removeItem(cherryKey);
+    const hitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    const chartTitles = () => [...container.querySelectorAll('.ac-chart-t')].map(title => title.textContent);
+    const pointer = (button: HTMLButtonElement, name: string, clientX: number) => {
+        const event = new MouseEvent(name, { clientX, clientY: 140, bubbles: true, button: 0 });
+        Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+        button.dispatchEvent(event);
+    };
     try {
         await act(async () => root.render(<OverviewTrends overview={overview} overviewError={null} />));
-        expect([...container.querySelectorAll('.ac-chart-t')].map(title => title.textContent)).toEqual([
+        expect(chartTitles()).toEqual([
             '순방문자', '가입자', '결제자', '사전 분석 요청 건수', '매출', '지출된 원가',
         ]);
         const signupCard = () => container.querySelectorAll('figure.ac-chart')[1];
@@ -149,8 +161,41 @@ it('places signups between visitors and payers and uses the chosen trend interva
         const weekly = [...container.querySelectorAll('button')].find(button => button.textContent === '주간')!;
         await act(async () => weekly.click());
         expect(signupCard().textContent).toContain('57명');
+
+        const revenueHandle = container.querySelector<HTMLButtonElement>('button[aria-label="매출 위치 이동"]')!;
+        const visitorTarget = container.querySelector<HTMLElement>('[data-overview-chart="visitors"]')!;
+        Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => visitorTarget });
+        await act(async () => {
+            pointer(revenueHandle, 'pointerdown', 60);
+            pointer(revenueHandle, 'pointermove', 110);
+        });
+        expect(visitorTarget.dataset.overviewChartState).toBe('target');
+        await act(async () => pointer(revenueHandle, 'pointerup', 110));
+        expect(chartTitles()).toEqual(['매출', '순방문자', '가입자', '결제자', '사전 분석 요청 건수', '지출된 원가']);
+
+        const signupHandle = container.querySelector<HTMLButtonElement>('button[aria-label="가입자 위치 이동"]')!;
+        await act(async () => signupHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+        expect(chartTitles()).toEqual(['매출', '순방문자', '결제자', '가입자', '사전 분석 요청 건수', '지출된 원가']);
+        expect(container.querySelector('[role="status"]')?.textContent).toContain('가입자 차트를 4번째로 이동했습니다.');
+
+        await act(async () => signupHandle.click());
+        const controls = container.querySelector('[aria-label="가입자 차트 위치"]')!;
+        const moveEarlier = [...controls.querySelectorAll('button')].find(button => button.textContent === '앞으로 이동')!;
+        await act(async () => moveEarlier.click());
+        const saved = ['매출', '순방문자', '가입자', '결제자', '사전 분석 요청 건수', '지출된 원가'];
+        expect(chartTitles()).toEqual(saved);
+
+        await act(async () => root.render(<OverviewTrends key="cherry" overview={overview} overviewError={null} cherry />));
+        expect(chartTitles()).toEqual(['순방문자', '결제자', '지출된 원가']);
+        await act(async () => root.render(<OverviewTrends key="reloaded" overview={overview} overviewError={null} />));
+        expect(chartTitles()).toEqual(saved);
     } finally {
         await act(async () => root.unmount());
+        if (hitTest) Object.defineProperty(document, 'elementFromPoint', hitTest);
+        else Reflect.deleteProperty(document, 'elementFromPoint');
+        window.localStorage.removeItem(analyzerKey);
+        window.localStorage.removeItem(cherryKey);
+        container.remove();
     }
 });
 
