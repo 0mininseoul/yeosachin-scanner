@@ -119,7 +119,7 @@ BEGIN
         RAISE EXCEPTION 'PAID_BASIC_170053_ARCHIVE_RESERVATION_FORBIDDEN';
     ELSIF p_job_key IN ('track:relationships:collect','track:target-evidence:collect')
        AND public.earlybird_plus_1037_union_required(p_request_id) THEN$new$),
-        ('public.resolve_earlybird_vertex_incident_provider(uuid,uuid,text,uuid,text,text,text,text,numeric)',
+        ('public.resolve_earlybird_vertex_incident_provider(uuid,uuid,text,uuid,text,text,text,text,text,numeric)',
          $old$AND public.earlybird_plus_1037_union_required(p_request_id) THEN
         RAISE EXCEPTION 'PAID_PLUS_1037_UNION_RESERVATION_FORBIDDEN';$old$,
          $new$AND public.earlybird_basic_170053_archives_required(p_request_id) THEN
