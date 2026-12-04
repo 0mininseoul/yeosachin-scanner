@@ -214,7 +214,7 @@ class SharedActorSemaphore {
 const sharedActorSemaphore = new SharedActorSemaphore();
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-async function withinInvocationDeadline<T>(
+export async function withinInvocationDeadline<T>(
     pending: Promise<T>,
     deadlineAtMs: number | undefined
 ): Promise<T> {
