@@ -2337,7 +2337,16 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if (context.paidVertexIncidentRecovery && !incidentRecovery && !virginContinuations) {
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
-            const archivedAccounts = retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
+            const retained1053 = context.job.batch === 1 && context.retainedStandard1053Profiles
+                ? new Map(context.retainedStandard1053Profiles.map(row => [row.candidateId, row]))
+                : undefined;
+            if (retained1053 && (context.state.planId !== 'standard' || context.claim.generation !== 2
+                || results.length !== 30 || retained1053.size !== 14)) {
+                throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
+            }
+            const archivedAccounts = retained1053
+                ? new Map([...retained1053].map(([candidateId, row]) => [candidateId, row.accountId]))
+                : retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
             const retainedResolverKeys = incidentRecovery?.profileResolverKeys;
             if (archivedAccounts?.size || retainedResolverKeys?.size || virginContinuations) {
                 const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile && !item.profile.isPrivate)
@@ -2357,6 +2366,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
             }
             function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
+                const retained = retained1053?.get(candidateId);
+                if (retained) {
+                    return { ...fence, retainedBasicProfileHistory: {
+                        triageOperations: new Map([[retained.accountId, retained.triageOperationKey]]),
+                        featureOperations: new Set([retained.featureOperationKey]),
+                        resolverOperations: new Set(),
+                        retainedOnly: true,
+                    } };
+                }
                 const retainedResolver = retainedResolverKeys?.get(candidateId);
                 if (retainedResolver) return { ...fence, retainedProfileResolver: retainedResolver };
                 return retainedBasic?.acceptedAccountsByCandidate.has(candidateId)
@@ -2445,14 +2463,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || aiFence.schedulerCapability !== 'scheduler-v1')) {
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
-            const requiresGenderPlan = (context.state.planId === 'standard' || displayNameTriage)
+            const requiresGenderPlan = !retained1053 && (context.state.planId === 'standard' || displayNameTriage)
                 && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
                 && aiFence.schedulerCapability === 'scheduler-v1';
             const plannedGender = requiresGenderPlan ? dependencies.ai.profileGender : undefined;
             if (requiresGenderPlan && !plannedGender) {
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR');
             }
-            const inputStore = plannedGender ? dependencies.profileMediaInputs ?? profileMediaInputStore : null;
+            const inputStore = plannedGender || retained1053 ? dependencies.profileMediaInputs ?? profileMediaInputStore : null;
             const inputFence = { ...aiFence, inputHash: context.claim.inputHash,
                 ...(displayNameTriage ? { displayNameTriage: true as const } : {}) };
             delivery?.enter('readyRead');
@@ -2593,7 +2611,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         };
                     }
                     const profile = item.profile;
-                    if (unavailableContinuations?.has(candidateId)) {
+                    if (unavailableContinuations?.has(candidateId) || (retained1053 && !retained1053.has(candidateId))) {
                         return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
                     }
 
@@ -2617,6 +2635,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 : {}),
                         }
                         : undefined;
+                    if (retained1053 && (!savedTriage || !savedBySlot.has(`${index}:feature_remainder`))) {
+                        throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
+                    }
                     const triageNormalized = savedTriage
                         ? await restoreProfileMedia(savedTriage, triageSelected, candidateId,
                             inputFence.requestId, dependencies.sourceMediaArchive)
@@ -2856,7 +2877,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const resolverHasReplayEvidence = !freshResolverCandidates || retainedResolverKeys?.has(candidateId)
                         || (gender.source === 'checkpoint'
                             && (authorizedTriageOperation === null || authorizedTriageOperation === gender.operationKey));
-                    const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred && resolverHasReplayEvidence;
+                    const shouldStartResolver = !retained1053
+                        && resolverEligible && !strictRevenueResolverDeferred && resolverHasReplayEvidence;
                     if (retainedResolverKeys?.has(candidateId) && !shouldStartResolver) {
                         throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
                     }
@@ -2904,6 +2926,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     };
                     const featureKey = inputStore
                         ? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey : null;
+                    if (retained1053 && featureKey !== retained1053.get(candidateId)?.featureOperationKey) {
+                        throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
+                    }
                     const featureRemainderSha256 = await pinProfileFeatureMedia(featureMedia, featureKey, true);
                     const candidateResolverFence = fenceForCandidate(resolverFence, candidateId);
                     const candidateFeatureFence = fenceForCandidate(scheduledProfileFence, candidateId);

@@ -18,6 +18,14 @@ export interface AnalysisV2AiPolicySupabaseClient {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult>;
 }
 
+const retainedStandard1053Profile = z.object({
+    candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
+    accountId: z.string().regex(/^account:[a-f0-9]{64}$/),
+    triageOperationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/),
+    featureOperationKey: z.string().regex(/^feature-analysis:[a-f0-9]{64}$/),
+}).strict();
+export type RetainedStandard1053Profile = z.infer<typeof retainedStandard1053Profile>;
+
 export interface AnalysisV2AiPolicyStore {
     loadAiStagePolicyVersion(requestId: string): Promise<string | null>;
     loadRiskPolicyVersion(requestId: string): Promise<string | null>;
@@ -33,6 +41,7 @@ export interface AnalysisV2AiPolicyStore {
         publicDisplayNameTriage?: true;
         publicDisplayNameAdvisory?: true;
         retainedStandard0956UnavailableResolvers?: readonly string[];
+        retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
     } | null>;
 }
 
@@ -45,6 +54,10 @@ const runtimePolicySchema = z.object({
     paidStandard005408Successor: z.literal(true).optional(),
     publicDisplayNameTriage: z.literal(true).optional(),
     publicDisplayNameAdvisory: z.literal(true).optional(),
+    retainedStandard1053Profiles: z.array(retainedStandard1053Profile).length(14)
+        .refine(rows => new Set(rows.map(row => row.candidateId)).size === rows.length
+            && new Set(rows.map(row => row.accountId)).size === rows.length
+            && new Set(rows.map(row => row.featureOperationKey)).size === rows.length).optional(),
     retainedStandard0956UnavailableResolvers: z.array(
         z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
     ).length(2).refine(keys => new Set(keys).size === keys.length).optional(),
