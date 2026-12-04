@@ -615,11 +615,12 @@ export function createAnalysisV2RelationshipsExecutor(
         assertFreshRevenueCollectionRuntime(request, dependencies);
         assertScopeMatchesState(request, context.state);
         const collectionProvider = collectionProviderForRequest(request, dependencies);
-        if (request.paidBasicCoregentDual === 'waiting_target'
+        const coregentDual = request.paidStandardCoregentDual ?? request.paidBasicCoregentDual;
+        if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target') {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (request.paidBasicCoregentDual === 'blocked'
+        if (coregentDual === 'blocked'
             || request.paidBasicRetainedRelationships === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
@@ -1121,7 +1122,7 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (request.paidBasicCoregentDual) {
+            if (coregentDual) {
                 const chargeCap = Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
                 const independent = await executeApify(
                     canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]),
@@ -1172,7 +1173,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 },
                 rows: relationshipRows(completed.rows),
             };
-            if (request.paidBasicCoregentDual) {
+            if (coregentDual) {
                 verifiedSides.push(checkpoint);
                 return;
             }

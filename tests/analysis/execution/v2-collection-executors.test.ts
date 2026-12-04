@@ -2219,15 +2219,24 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short_followers', 'short_following', 'waiting_target', 'blocked', 'unsettled', 'over_cap'] as const)(
-        'keeps both scoped Coregent sides uncommitted until their coverage and costs pass (%s)', async scenario => {
+    it.each([
+        ...(['covered', 'short_followers', 'short_following', 'waiting_target', 'blocked', 'unsettled', 'over_cap'] as const)
+            .map(scenario => ({ plan: 'basic' as const, scenario })),
+        ...(['covered', 'short_followers', 'short_following', 'blocked', 'unsettled', 'over_cap'] as const)
+            .map(scenario => ({ plan: 'standard' as const, scenario })),
+    ])(
+        'keeps both scoped Coregent sides uncommitted until coverage and costs pass ($plan / $scenario)', async ({ plan, scenario }) => {
+            const standard = plan === 'standard';
+            const [followers, following] = standard ? [428, 357] : [113, 295];
+            const [minimumFollowers, minimumFollowing] = standard ? [424, 354] : [112, 293];
+            const [followersCap, followingCap] = standard ? [0.635, 0.54625] : [0.24125, 0.46875];
             const providers = providerStore();
             const load = providers.load.getMockImplementation()!;
             providers.load.mockImplementation(async identity => {
                 const stored = await load(identity);
                 if (!stored || !identity.operationKey.startsWith('relationship-following:')) return stored;
                 if (scenario === 'unsettled') return { ...stored, actualUsageUsd: null, usageReconciledAt: null };
-                return scenario === 'over_cap' ? { ...stored, actualUsageUsd: 0.46876 } : stored;
+                return scenario === 'over_cap' ? { ...stored, actualUsageUsd: followingCap + 0.00001 } : stored;
             });
 
             const collect = (side: 'followers' | 'following', limit: number, cap: number, qualifying: number) => vi.fn(
@@ -2243,24 +2252,26 @@ describe('analysis V2 concrete collection executors', () => {
                             isPrivate: false, isVerified: false }));
                 },
             );
-            const getFollowers = collect('followers', 113, 0.24125, 112);
-            const getFollowing = collect('following', 295, 0.46875, 293);
+            const getFollowers = collect('followers', followers, followersCap, minimumFollowers);
+            const getFollowing = collect('following', following, followingCap, minimumFollowing);
             const checkpointRelationshipSide = vi.fn(async input => input);
             const freezeRelationships = vi.fn(async () => { throw new Error('stop after both checkpoints'); });
             const execute = createAnalysisV2RelationshipsExecutor({
                 requestContextStore: contextStore(requestContext({
-                    paidVertexIncidentRecovery: true,
-                    paidBasicCoregentDual: scenario === 'blocked' || scenario === 'waiting_target' ? scenario : 'ready',
-                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 113, followingDeclaredCount: 295,
+                    planId: plan, detailedMutualLimit: standard ? 600 : 300,
+                    ...(standard ? { paidStandardCoregentDual: scenario === 'blocked' ? 'blocked' : 'ready' }
+                        : { paidVertexIncidentRecovery: true, paidBasicCoregentDual: scenario === 'blocked'
+                            || scenario === 'waiting_target' ? scenario : 'ready' }),
+                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: followers, followingDeclaredCount: following,
                 })),
                 providerRunStore: providers.value, getFollowers, getFollowing,
                 evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
             });
             const noProvider = scenario === 'blocked' || scenario === 'waiting_target';
-            await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+            await expect(execute(stageContext('relationships', state({ planId: plan })))).rejects.toThrow({
                 covered: 'stop after both checkpoints',
-                short_followers: '111 unique of 113',
-                short_following: '292 unique of 295',
+                short_followers: `${minimumFollowers - 1} unique of ${followers}`,
+                short_following: `${minimumFollowing - 1} unique of ${following}`,
                 blocked: 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE',
                 waiting_target: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
                 unsettled: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
