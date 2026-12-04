@@ -1353,8 +1353,8 @@ export function createAnalysisV2RelationshipsExecutor(
             const results = await Promise.allSettled([collect('followers', signal), collect('following', signal)]);
             const unfinishedReceipt = (error: unknown) => error instanceof Error
                 && /^(?:SCRAPING_RUN_PENDING_ERROR|SCRAPING_DATASET_TRANSIENT_ERROR|ANALYSIS_V2_PROVIDER_(?:ADMISSION_(?:CAPACITY_PENDING|PERSISTENCE_ERROR|RELEASE_REQUIRED|RENEW_REQUIRED|RESOLUTION_PENDING)|RUN_(?:ALREADY_RESERVED|PERSISTENCE_ERROR|RECONCILIATION_NOT_READY)))(?::|$)/.test(error.message);
-            parallelFailure = results.find(result => result.status === 'rejected' && unfinishedReceipt(result.reason))
-                ?? results.find(result => result.status === 'rejected');
+            const failures = results.filter(result => result.status === 'rejected');
+            parallelFailure = failures.find(result => unfinishedReceipt(result.reason)) ?? failures[0];
         } else if (request.paidBasicCoregentRetainedFollowers || followingBeforeFollowers) {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
             await awaitSettledBranches([signal => collect('followers', signal)] as const);
