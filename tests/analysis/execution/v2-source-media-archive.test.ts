@@ -5,15 +5,57 @@ import {
     createAnalysisV2SourceMediaArchiveStore,
 } from '../../../lib/services/analysis/v2-source-media-archive';
 import {
+    analysisV2MediaArtifactKey,
     createGoogleCloudPrivateMediaObjectClient,
     serializeAnalysisV2MediaBundle,
     type AnalysisV2PrivateRetainedMediaObjectClient,
     type GoogleCloudStorageAuthorizedRequester,
 } from '../../../lib/services/analysis/v2-media-artifact-store';
+import { createPaidVertexIncidentProfileMediaRecovery } from '../../../lib/services/analysis/v2-paid-coupon-media-recovery';
+import type { SelectedAnalysisMedia } from '../../../lib/domain/analysis/media-policy';
+
+const { rpc } = vi.hoisted(() => ({ rpc: vi.fn() }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc } }));
 
 const requestId = '10000000-0000-4000-8000-000000000001';
 const jpeg = Buffer.from([0xff, 0xd8, 0x01, 0xff, 0xd9]);
 const jpeg2 = Buffer.from([0xff, 0xd8, 0x02, 0xff, 0xd9]);
+
+it('restores the original partial Standard input without replacing its failed image slot', async () => {
+    const candidateId = `candidate:${'a'.repeat(40)}`;
+    const contentSha256 = 'b'.repeat(64);
+    const selected: SelectedAnalysisMedia[] = [
+        { selectionId: 'kept-preview', imageUrl: 'https://example.test/kept.jpg', role: 'profile' },
+        { selectionId: 'failed-feed-slot', imageUrl: 'https://example.test/feed.jpg', role: 'post_representative' },
+    ];
+    const artifactKeys = [analysisV2MediaArtifactKey('kept-preview')];
+    const source = {
+        sourceRequestId: requestId,
+        revisions: [{ candidateId, stage: 'triage', contentSha256, artifactKeys }],
+        triage: [{ accountId: `account:${'c'.repeat(64)}`, operationKey: `gender-triage:${'d'.repeat(64)}`, artifactKeys }],
+        originalMediaInputs: [{
+            candidateId, input: { ordinal: 0, stage: 'triage', selectedCount: 2, operationKey: null,
+                archiveSha256: contentSha256, failures: [{ index: 1, reason: 'timeout', disposition: 'transient' }] },
+        }],
+    };
+    const loadBundle = vi.fn().mockResolvedValue([{ selectionId: 'kept-preview', normalizedJpeg: jpeg }]);
+    const recovery = createPaidVertexIncidentProfileMediaRecovery({ loadBundle, persistBundle: vi.fn() });
+    rpc.mockResolvedValue({ data: source, error: null });
+    const fence = { requestId, jobKey: 'track:profile-ai:batch:7', claimToken: requestId };
+    const { restoreOriginalInput } = await recovery.load(fence);
+    const restored = await restoreOriginalInput!(candidateId, 'triage', selected);
+    expect(loadBundle).toHaveBeenCalledWith(expect.objectContaining({
+        contentSha256, expectedSelectionIds: ['kept-preview'],
+    }));
+    expect(restored?.media.map(row => row.selectionId)).toEqual(['kept-preview']);
+    expect(restored?.coverage.failures).toEqual([{ selectionId: 'failed-feed-slot', reason: 'timeout', disposition: 'transient' }]);
+    await expect(restoreOriginalInput!(candidateId, 'triage', [
+        { ...selected[0]!, selectionId: 'changed-preview' }, selected[1]!,
+    ])).rejects.toThrow('PAID_STANDARD_0109_MEDIA_INPUT_SELECTION_DRIFT');
+    expect(loadBundle).toHaveBeenCalledOnce();
+    rpc.mockResolvedValue({ data: { ...source, originalMediaInputs: [] }, error: null });
+    await expect(recovery.load(fence)).rejects.toThrow('PAID_STANDARD_0109_MEDIA_INPUT_PROOF_UNAVAILABLE');
+});
 
 describe('Analysis V2 30-day source-media archive', () => {
     it('derives a deterministic opaque object name without exposing the candidate or stage', () => {
