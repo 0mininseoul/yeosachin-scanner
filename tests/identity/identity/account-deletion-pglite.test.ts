@@ -172,6 +172,7 @@ CREATE TABLE public.earlybird_webhook_events (
 );
 CREATE TABLE public.analysis_v2_failure_receipts (request_id uuid PRIMARY KEY);
 CREATE TABLE public.earlybird_basic_private_name_recoveries (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL);
+CREATE TABLE public.earlybird_standard_narrative_replays (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL, replay_kind text NOT NULL);
 CREATE TABLE public.analysis_pipeline_jobs (request_id uuid, status text);
 CREATE TABLE public.paid_coupon_pilot_recovery_holds (order_id uuid PRIMARY KEY, expires_at timestamptz);
 CREATE TABLE public.analysis_order_audit_bundles (
@@ -501,6 +502,7 @@ describe('account deletion migration', () => {
             VALUES ($1,$2,'example','failed','2026-08-10 00:02Z','v2','failed')`, [requestId, accountId]);
         await db.query(`UPDATE public.earlybird_orders SET status='analysis_in_progress',result_request_id=$2 WHERE id=$1`, [orderId, requestId]);
         await db.query(`INSERT INTO public.analysis_v2_failure_receipts VALUES ($1)`, [requestId]);
+        await db.query(`INSERT INTO public.paid_coupon_pilot_recovery_holds VALUES ($1, now() + interval '1 hour')`, [orderId]);
         await db.query(`INSERT INTO public.earlybird_fulfillments(order_id,request_id,status,created_at,manual_review_at,last_error_code)
             VALUES ($1,$2,'manual_review','2026-08-10 00:00:08Z','2026-08-10 00:18:31Z','ANALYSIS_FAILED')`, [orderId, requestId]);
 
@@ -514,6 +516,7 @@ describe('account deletion migration', () => {
         } finally {
             await db.exec('RESET ROLE');
         }
+        await db.query(`DELETE FROM public.paid_coupon_pilot_recovery_holds WHERE order_id=$1`, [orderId]);
         await db.query(`INSERT INTO public.analysis_pipeline_jobs VALUES ($1,'retryable')`, [requestId]);
         await db.query(`UPDATE public.earlybird_fulfillments
             SET status='completed', request_id=NULL, manual_review_at=NULL, completed_at='2026-08-10 01:20Z'
@@ -529,6 +532,12 @@ describe('account deletion migration', () => {
         );
         expect(rows[0].row.precisionReviewTimeUnknown).toBe(true);
         expect(rows[0].row.extendedTimeline.map(event => event.kind)).not.toContain('precision_review');
+        await db.query(`DELETE FROM public.earlybird_basic_private_name_recoveries WHERE order_id=$1`, [orderId]);
+        await db.query(`INSERT INTO public.earlybird_standard_narrative_replays VALUES ($1,$2,'profile_api_2345')`, [orderId, requestId]);
+        const standard = await db.query<{ unknown: boolean }>(
+            `SELECT (public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->>'precisionReviewTimeUnknown')::boolean AS unknown`, [orderId],
+        );
+        expect(standard.rows[0].unknown).toBe(true);
     });
 
     it('filters withdrawn accounts before paging and preserves exact account search', async () => {
