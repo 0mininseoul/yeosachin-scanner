@@ -2548,9 +2548,13 @@ function uncertainGenderTriageResult(
 function microbatchTriageResult(
     account: ProjectedGenderTriageMicrobatchAccount,
     row: z.infer<typeof genderTriageMicrobatchModelRowSchema>,
+    preserveDisplayNameAdvisory: boolean,
 ): GenderTriageResult {
     if (row.status === 'uncertain') return uncertainGenderTriageResult(account);
-    const assessment = genderResponseSchemaFor(account.projectedMedia).parse(row.assessment);
+    // The response schema has already checked that the name-only estimate carries no visual evidence.
+    const assessment = preserveDisplayNameAdvisory && account.input.displayNameOnly
+        ? row.assessment
+        : genderResponseSchemaFor(account.projectedMedia).parse(row.assessment);
     const originalEvidence = assessment.evidenceSelectionIds.map(selectionId => {
         const original = account.originalSelectionIdByProjectedId.get(selectionId);
         if (!original) throw new Error('ANALYSIS_V2_GENDER_TRIAGE_MICROBATCH_EVIDENCE_DRIFT');
@@ -2581,6 +2585,7 @@ export async function genderTriageMicrobatch(
     options: {
         replayCapability?: ReplayStatelessCapability;
         aiStagePolicyVersion?: AiStagePolicyVersion;
+        preserveDisplayNameAdvisory?: true;
     } = {},
 ): Promise<readonly GenderTriageMicrobatchResult[]> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_V29_VERSION;
@@ -2650,7 +2655,9 @@ export async function genderTriageMicrobatch(
     return projected.map((account, index) => ({
         accountId: account.accountId,
         ...(account.input.displayNameOnly ? { candidateId: account.input.displayNameOnly.candidateId } : {}),
-        result: microbatchTriageResult(account, response.accounts[index]!),
+        result: microbatchTriageResult(
+            account, response.accounts[index]!, options.preserveDisplayNameAdvisory === true,
+        ),
         source: 'checkpoint' as const,
     }));
 }

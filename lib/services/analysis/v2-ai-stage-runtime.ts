@@ -100,6 +100,7 @@ export interface AnalysisV2AiJobFence {
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
     paidVertexIncidentRecovery?: true;
+    publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     narrativeMaxOutputTokens?: number;
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
@@ -585,6 +586,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                     );
                     const results = await runGenderMicrobatch(accounts, audit, {
                         aiStagePolicyVersion: assertAiStagePolicyVersion(activeFence),
+                        preserveDisplayNameAdvisory: activeFence.publicDisplayNameAdvisory,
                     });
                     return {
                         results,
