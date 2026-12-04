@@ -332,7 +332,7 @@ export function genderBreakdownTotal(breakdown: GenderBreakdown): number {
 export const OWNER_GENDER_LABELS = {
     male: '남자',
     female: '여자',
-    unknown: '기타(브랜드·단체 등)',
+    unknown: '기타(브랜드, 비활 등)',
 } as const;
 
 // Converts raw male/female/unknown counts into display slices with integer
