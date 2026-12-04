@@ -353,6 +353,10 @@ BEGIN
     triage_map := public.prepare_earlybird_standard_replay_triage(source.id);
     IF triage_map IS NULL THEN RAISE EXCEPTION 'PAID_STANDARD_2345_TRIAGE_MAP_INVALID'; END IF;
     UPDATE public.earlybird_standard_narrative_replays SET triage_by_job=triage_map || jsonb_build_object('track:profile-ai:batch:2','[]'::jsonb) WHERE order_id=paid.id;
+    IF (SELECT count(*) FROM public.earlybird_standard_profile_2345_fresh_candidates(source.id,'track:profile-ai:batch:1'))<>24
+       OR (SELECT count(*) FROM public.earlybird_standard_profile_2345_fresh_candidates(source.id,'track:profile-ai:batch:2'))<>30
+       OR (SELECT count(*) FROM public.earlybird_standard_profile_2345_fresh_candidates(source.id,'track:profile-ai:batch:3'))<>13
+    THEN RAISE EXCEPTION 'PAID_STANDARD_2345_UNSENT_CANDIDATE_PROOF_DRIFT'; END IF;
     UPDATE public.earlybird_orders SET preflight_id=new_preflight,status='paid',result_request_id=NULL,updated_at=now_at
       WHERE id=paid.id;
     UPDATE public.earlybird_fulfillments SET status='admission_pending',attempt_count=0,
@@ -371,31 +375,113 @@ REVOKE ALL ON FUNCTION public.earlybird_standard_profile_2345_validate_resolver_
 FROM PUBLIC,anon,authenticated,service_role;
 
 
--- For an old batch, only previously unprocessed candidates can receive new
--- optional/feature work. The old terminal triage group still fails closed.
+-- Slot bindings are established by the read-only archive proof. They are
+-- indexed by the original persisted group order, and the complete group and
+-- originally unsubmitted subset each must still match their proof digest.
+CREATE FUNCTION public.earlybird_standard_profile_2345_unsent_slots(p_source uuid,p_job text)
+RETURNS TABLE(slot smallint,operation_key text) LANGUAGE sql STABLE SET search_path = '' AS $$
+    WITH approved AS (
+        SELECT *
+        FROM (VALUES
+          ('track:profile-ai:batch:1','4a2c36dbc4c457305c59b9f946c734749393d4b23f619576379c2b0a48d0f680','cb214ac172475895358f645135ac51b4caa8268323955c4979f3945c12b4f7ac',12,24,
+           '[
+             {"groupPosition": 4, "slots": [6, 1]},
+             {"groupPosition": 5, "slots": [2, 23]},
+             {"groupPosition": 6, "slots": [4, 18]},
+             {"groupPosition": 7, "slots": [7, 12]},
+             {"groupPosition": 8, "slots": [24, 27]},
+             {"groupPosition": 9, "slots": [25, 10]},
+             {"groupPosition": 10, "slots": [13, 3]},
+             {"groupPosition": 11, "slots": [21, 11]},
+             {"groupPosition": 12, "slots": [17, 19]},
+             {"groupPosition": 13, "slots": [5, 15]},
+             {"groupPosition": 14, "slots": [26, 9]},
+             {"groupPosition": 15, "slots": [29, 8]}
+           ]'::jsonb),
+          ('track:profile-ai:batch:3','6cb3b13ace905f834ed8f59f274a28189bacfd88eb018a2e7bcb84535c11036c','7959ba428ea4437d1ef46f057defcc4ea4dc6c48a306083960000c8da4d5b760',7,13,
+           '[
+             {"groupPosition": 9, "slots": [25, 26]},
+             {"groupPosition": 10, "slots": [23, 22]},
+             {"groupPosition": 11, "slots": [16, 15]},
+             {"groupPosition": 12, "slots": [3, 2]},
+             {"groupPosition": 13, "slots": [5, 19]},
+             {"groupPosition": 14, "slots": [1, 21]},
+             {"groupPosition": 15, "slots": [13]}
+           ]'::jsonb)
+        ) trusted(job_key,plan_digest,unsent_digest,operation_count,slot_count,group_slots)
+        WHERE trusted.job_key=p_job
+    ), original AS MATERIALIZED (
+        SELECT member.position,member.value->>'operationKey' AS operation_key,
+               jsonb_array_length(member.value->'accountIds') AS account_count,approved.group_slots,
+               approved.plan_digest,approved.unsent_digest,approved.operation_count,approved.slot_count
+        FROM approved JOIN public.analysis_v2_profile_gender_plans plan
+          ON (plan.request_id,plan.job_key)=(p_source,approved.job_key)
+        CROSS JOIN LATERAL jsonb_array_elements(plan.groups) WITH ORDINALITY member(value,position)
+    ), unsent AS MATERIALIZED (
+        SELECT o.* FROM original o
+        WHERE NOT EXISTS (SELECT FROM public.analysis_v2_scheduler_operations op
+            WHERE op.request_id=p_source AND op.operation_key=o.operation_key)
+          AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts attempt
+            WHERE attempt.request_id=p_source AND attempt.operation_key=o.operation_key)
+          AND NOT EXISTS (SELECT FROM public.vertex_ai_budget_reservations budget
+            WHERE budget.run_id=p_source::text AND budget.operation_key=o.operation_key)
+    ), approved_slots AS MATERIALIZED (
+        SELECT u.operation_key,(candidate.value)::smallint AS slot
+        FROM unsent u
+        CROSS JOIN LATERAL jsonb_array_elements(u.group_slots) binding
+        CROSS JOIN LATERAL jsonb_array_elements_text(binding->'slots') candidate(value)
+        WHERE (binding->>'groupPosition')::bigint=u.position AND jsonb_array_length(binding->'slots')=u.account_count
+    )
+    SELECT s.slot,s.operation_key FROM approved_slots s CROSS JOIN approved
+    WHERE (SELECT count(*) FROM original)=15
+      AND (SELECT encode(extensions.digest(convert_to(
+          string_agg(o.operation_key||'|'||o.account_count,chr(10) ORDER BY o.position),'UTF8'),'sha256'),'hex')
+          FROM original o)=approved.plan_digest
+      AND (SELECT count(*) FROM unsent)=approved.operation_count
+      AND (SELECT encode(extensions.digest(convert_to(
+          string_agg(u.operation_key||'|'||u.account_count,chr(10) ORDER BY u.position),'UTF8'),'sha256'),'hex')
+          FROM unsent u)=approved.unsent_digest
+      AND (SELECT count(*) FROM approved_slots)=approved.slot_count
+      AND (SELECT count(DISTINCT x.slot) FROM approved_slots x)=approved.slot_count
+      AND (SELECT count(DISTINCT x.operation_key) FROM approved_slots x)=approved.operation_count;
+$$;
+
+CREATE FUNCTION public.earlybird_standard_profile_2345_unstarted_batch(p_source uuid,p_job text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path = '' AS $$
+    SELECT p_job='track:profile-ai:batch:2' AND EXISTS (
+        SELECT FROM public.analysis_pipeline_jobs job
+        WHERE (job.request_id,job.job_key,job.status,job.attempt_count)=(p_source,p_job,'cancelled',0)
+    )
+    AND NOT EXISTS (SELECT FROM public.analysis_v2_profile_gender_plans plan WHERE (plan.request_id,plan.job_key)=(p_source,p_job))
+    AND NOT EXISTS (SELECT FROM public.analysis_v2_profile_media_inputs media WHERE (media.request_id,media.job_key)=(p_source,p_job))
+    AND NOT EXISTS (SELECT FROM public.analysis_v2_scheduler_operations op WHERE (op.request_id,op.job_key)=(p_source,p_job))
+    AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts attempt WHERE (attempt.request_id,attempt.job_key)=(p_source,p_job));
+$$;
+
+-- Only checked slots in an entirely unsubmitted group can start new downstream work.
 CREATE FUNCTION public.earlybird_standard_profile_2345_fresh_candidates(p_source uuid,p_job text)
-RETURNS TABLE(candidate_id text,slot smallint) LANGUAGE sql STABLE SET search_path = '' AS $$
+RETURNS TABLE(candidate_id text,slot smallint,operation_key text) LANGUAGE sql STABLE SET search_path = '' AS $$
     WITH scope AS MATERIALIZED (
-        SELECT replay.media_by_job->p_job AS media,replay.triage_by_job->p_job AS triage
+        SELECT replay.media_by_job->p_job AS media
         FROM public.earlybird_standard_narrative_replays replay WHERE replay.source_request_id=p_source
-          AND replay.replay_kind='profile_api_2345' AND p_job IN (
-              'track:profile-ai:batch:1','track:profile-ai:batch:2','track:profile-ai:batch:3')
+          AND replay.replay_kind='profile_api_2345'
     ), candidates AS (
         SELECT c.candidate_id::text AS candidate_id,row_number() OVER(ORDER BY c.mutual_ordinal)-1 AS ordinal
         FROM public.analysis_order_audit_candidates c
         WHERE c.request_id=p_source AND NOT c.is_private
           AND c.version=(SELECT max(b.version) FROM public.analysis_order_audit_bundles b WHERE b.request_id=p_source)
+    ), allowed AS (
+        SELECT s.slot,s.operation_key FROM public.earlybird_standard_profile_2345_unsent_slots(p_source,p_job) s
+        UNION ALL
+        SELECT slot::smallint,NULL::text FROM generate_series(0,29) slot
+        WHERE public.earlybird_standard_profile_2345_unstarted_batch(p_source,p_job)
     )
-    SELECT c.candidate_id,(c.ordinal%30)::smallint
-    FROM scope CROSS JOIN candidates c
+    SELECT c.candidate_id,allowed.slot,allowed.operation_key
+    FROM scope CROSS JOIN allowed JOIN candidates c ON allowed.slot=c.ordinal%30
     WHERE p_job='track:profile-ai:batch:'||(c.ordinal/30)::text
-      AND (p_job='track:profile-ai:batch:2' OR EXISTS (
-        SELECT FROM jsonb_array_elements(scope.media) images
-        WHERE images->>'stage'='triage' AND images->>'candidateId'=c.candidate_id
-          AND NOT EXISTS (
-              SELECT FROM jsonb_array_elements(scope.triage) prior
-              WHERE prior->'artifactKeys'=images->'artifactKeys'
-          )
+      AND (allowed.operation_key IS NULL OR EXISTS (
+         SELECT FROM jsonb_array_elements(scope.media) images
+         WHERE images->>'stage'='triage' AND images->>'candidateId'=c.candidate_id
       ));
 $$;
 
@@ -410,22 +496,21 @@ CREATE FUNCTION public.earlybird_standard_profile_2345_scheduler_allowed(
               CROSS JOIN LATERAL jsonb_array_elements(plan.groups) member
               WHERE (plan.request_id,plan.job_key)=(p_request,p_job) AND member->>'operationKey'=p_operation
           )
-          AND CASE WHEN p_job='track:profile-ai:batch:2' THEN EXISTS (
-              SELECT FROM public.analysis_pipeline_jobs job
-              WHERE (job.request_id,job.job_key,job.status,job.attempt_count)=(p_source,p_job,'cancelled',0)
-                AND NOT EXISTS (SELECT FROM public.analysis_v2_profile_gender_plans plan
-                    WHERE (plan.request_id,plan.job_key)=(p_source,p_job))
-          ) ELSE EXISTS (
-              SELECT FROM public.analysis_v2_profile_gender_plans plan
-              CROSS JOIN LATERAL jsonb_array_elements(plan.groups) member
-              WHERE (plan.request_id,plan.job_key)=(p_source,p_job) AND member->>'operationKey'=p_operation
-          ) END
+          AND (public.earlybird_standard_profile_2345_unstarted_batch(p_source,p_job)
+              OR EXISTS (SELECT FROM public.earlybird_standard_profile_2345_unsent_slots(p_source,p_job) s
+                         WHERE s.operation_key=p_operation))
       )
       WHEN p_stage='featureAnalysis' THEN EXISTS (
           SELECT FROM public.earlybird_standard_profile_2345_fresh_candidates(p_source,p_job) candidate
           JOIN public.analysis_v2_profile_media_inputs media ON (media.request_id,media.job_key,media.ordinal,media.stage)
              =(p_request,p_job,candidate.slot,'feature_remainder')
           WHERE media.input->>'operationKey'=p_operation
+            AND (candidate.operation_key IS NULL OR EXISTS (
+                SELECT FROM public.analysis_v2_scheduler_operations triage
+                WHERE (triage.request_id,triage.job_key,triage.operation_key,triage.stage,triage.status)
+                      =(p_request,p_job,candidate.operation_key,'genderTriage','ready')
+                  AND triage.result_json IS NOT NULL
+            ))
       )
       ELSE false
     END
@@ -448,7 +533,9 @@ CREATE FUNCTION public.earlybird_standard_profile_2345_known_unavailable(
     );
 $$;
 
-REVOKE ALL ON FUNCTION public.earlybird_standard_profile_2345_fresh_candidates(uuid,text),
+REVOKE ALL ON FUNCTION public.earlybird_standard_profile_2345_unsent_slots(uuid,text),
+    public.earlybird_standard_profile_2345_unstarted_batch(uuid,text),
+    public.earlybird_standard_profile_2345_fresh_candidates(uuid,text),
     public.earlybird_standard_profile_2345_scheduler_allowed(uuid,uuid,text,text,text),
     public.earlybird_standard_profile_2345_known_unavailable(uuid,text,text,text)
 FROM PUBLIC,anon,authenticated,service_role;
@@ -495,7 +582,7 @@ BEGIN
        $new$        ) ELSE '{}'::jsonb END || CASE
         WHEN public.earlybird_standard_profile_2345_destination_source(p_request_id)=source_id THEN
             jsonb_build_object('freshProfileResolverCandidates',coalesce((
-                SELECT jsonb_agg(c.candidate_id ORDER BY c.slot)
+                SELECT jsonb_agg(jsonb_build_object('candidateId',c.candidate_id,'operationKey',c.operation_key) ORDER BY c.slot)
                 FROM public.earlybird_standard_profile_2345_fresh_candidates(source_id,p_job_key) c
             ),'[]'::jsonb)) || CASE WHEN p_job_key='track:profile-ai:batch:2' THEN '{}'::jsonb
                 ELSE jsonb_build_object('originalMediaInputs',public.earlybird_standard_profile_0109_media_inputs(source_id,p_job_key)) END

@@ -118,7 +118,10 @@ const incidentMedia = z.object({
         operationKey: z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
         hasResult: z.boolean(),
     }).strict()).max(30).optional(),
-    freshProfileResolverCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(30).optional(),
+    freshProfileResolverCandidates: z.array(z.object({
+        candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
+        operationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/).nullable(),
+    }).strict()).max(30).optional(),
     originalMediaInputs: z.array(z.object({
         candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
         input: profileMediaInputSchema,
@@ -208,7 +211,7 @@ export interface PaidVertexIncidentProfileMediaRecovery {
         acceptedOperations: ReadonlyMap<string, string>;
         acceptedAccountsByCandidate: ReadonlyMap<string, string>;
         profileResolverKeys?: ReadonlyMap<string, RetainedProfileResolverKey>;
-        freshProfileResolverCandidates?: ReadonlySet<string>;
+        freshProfileResolverCandidates?: ReadonlyMap<string, string | null>;
         restoreOriginalInput?: OriginalProfileMediaReader;
     }>;
 }
@@ -261,12 +264,18 @@ export function createPaidVertexIncidentProfileMediaRecovery(
             if (resolverKeys && resolverKeys.size !== profileResolverKeys!.length) {
                 throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
             }
+            const freshResolverCandidates = freshProfileResolverCandidates && new Map(
+                freshProfileResolverCandidates.map(row => [row.candidateId, row.operationKey]),
+            );
+            if (freshProfileResolverCandidates && freshResolverCandidates?.size !== freshProfileResolverCandidates.length) {
+                throw new Error('PAID_STANDARD_2345_UNSENT_CANDIDATE_PROOF_DRIFT');
+            }
             return {
                 reader: createRecoveryReader(sourceArchive, sourceRequestId, revisions, true),
                 acceptedOperations,
                 acceptedAccountsByCandidate,
                 profileResolverKeys: resolverKeys,
-                freshProfileResolverCandidates: freshProfileResolverCandidates && new Set(freshProfileResolverCandidates),
+                freshProfileResolverCandidates: freshResolverCandidates,
                 restoreOriginalInput: originalMediaInputs && originalProfileMediaReader(
                     sourceArchive, sourceRequestId, originalMediaInputs, revisions, acceptedAccountsByCandidate,
                 ),

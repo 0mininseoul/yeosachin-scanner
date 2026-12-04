@@ -2815,8 +2815,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             && triageAssessment.ownerConsistency === 'same_person' ? 'already_verified' : 'eligible';
                     const resolverEligible = genderResolutionEnabled && admission === 'eligible';
                     const freshResolverCandidates = incidentRecovery?.freshProfileResolverCandidates;
-                    const resolverHasReplayEvidence = !freshResolverCandidates
-                        || freshResolverCandidates.has(candidateId) || retainedResolverKeys?.has(candidateId);
+                    const authorizedTriageOperation = freshResolverCandidates?.get(candidateId);
+                    const resolverHasReplayEvidence = !freshResolverCandidates || retainedResolverKeys?.has(candidateId)
+                        || (gender.source === 'checkpoint'
+                            && (authorizedTriageOperation === null || authorizedTriageOperation === gender.operationKey));
                     const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred && resolverHasReplayEvidence;
                     if (retainedResolverKeys?.has(candidateId) && !shouldStartResolver) {
                         throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
