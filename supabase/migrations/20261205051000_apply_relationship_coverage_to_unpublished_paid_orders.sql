@@ -145,7 +145,6 @@ BEGIN
                    AND previous.idempotency_key = 'earlybird:' || paid.id::text
                    AND previous.status = 'failed'
                    AND previous.selected_plan_id_snapshot = paid.plan_id
-                   AND previous.preflight_id = paid.preflight_id
                    AND lower(NEW.target_instagram_id) = lower(paid.target_instagram_id)
                    AND (
                        lower(previous.target_instagram_id) = lower(paid.target_instagram_id)

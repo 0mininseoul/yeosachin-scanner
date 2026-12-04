@@ -117,6 +117,11 @@ it('pins current and later paid recoveries while keeping protected requests and 
                     WHERE id = '${request}' AND ${index !== 9};
                 `);
             }
+            if (index === 8) {
+                await db.exec(`
+                    UPDATE public.earlybird_orders SET preflight_id = '${key(4, 12)}' WHERE id = '${order}';
+                `);
+            }
             if (index === 8) continue;
             await db.exec(`
                 INSERT INTO public.earlybird_fulfillments VALUES (
@@ -164,7 +169,7 @@ it('pins current and later paid recoveries while keeping protected requests and 
             INSERT INTO public.analysis_requests VALUES
                 ('${key(2, 7)}', '${key(1, 1)}', '${key(4, 7)}', 'earlybird:${key(3, 7)}',
                  'v2', 'production', 'standard', 'example', 'pending', NULL),
-                ('${key(2, 12)}', '${key(1, 1)}', '${key(4, 8)}', 'earlybird:${key(3, 8)}.r1',
+                ('${key(2, 12)}', '${key(1, 1)}', '${key(4, 12)}', 'earlybird:${key(3, 8)}.r1',
                  'v2', 'production', 'standard', 'example', 'pending', NULL);
         `);
         expect((await db.query(`
