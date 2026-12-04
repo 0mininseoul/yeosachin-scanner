@@ -366,7 +366,7 @@ function collectionProviderForRequest(
     dependencies: ResolvedDependencies
 ): 'apify' | 'selfhosted_auth' {
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
-        || request.paidStandardCoregentFollowers
+        || request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
@@ -776,7 +776,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 };
             };
             const executeApifyWithReplacement = async () => {
-                if (side === 'followers' && request.paidStandardCoregentFollowers) {
+                if (side === 'followers' && (request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers)) {
                     for (const [providerInput, actorId] of [
                         [apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID],
                         [relationshipIncompleteReplacementIdentity(apifyCanonicalInput), APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID],
@@ -1116,7 +1116,8 @@ export function createAnalysisV2RelationshipsExecutor(
         } else {
             await awaitSettledBranches([
                 signal => collect('followers', signal),
-                signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers || request.paidStandardCoregentFollowers
+                signal => request.paidBasicFollowerPair || request.paidBasicCoregentFollowers
+                    || request.paidStandardCoregentFollowers || request.paidPlusCoregentFollowers
                     ? Promise.resolve() : collect('following', signal),
             ] as const);
         }

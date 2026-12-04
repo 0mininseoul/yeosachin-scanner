@@ -36,6 +36,7 @@ const contextSchema = z.object({
     paidBasicCoregentFollowers: z.literal(true).optional(),
     paidBasicCoregentRetainedFollowers: z.enum(['awaiting_target', 'ready']).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
+    paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
     paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
     planId: z.enum(PLAN_IDS),
@@ -67,6 +68,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasicCoregentFollowers?: true;
     paidBasicCoregentRetainedFollowers?: 'awaiting_target' | 'ready';
     paidStandardCoregentFollowers?: true;
+    paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
     paidBasicPrivateNameRecoveryKey?: string;
     planId: PlanId;
@@ -188,6 +190,11 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || !(parsed.data.followersDeclaredCount === 302 && parsed.data.followingDeclaredCount === 448
                             || parsed.data.followersDeclaredCount === 694 && parsed.data.followingDeclaredCount === 318)
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidPlusCoregentFollowers
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'plus' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 1080 || parsed.data.followingDeclaredCount !== 340
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasicProfileFinalRepair
                     && (!parsed.data.paidBasicProfileShortfall || claim.jobKey !== 'track:profiles:batch:2'))
