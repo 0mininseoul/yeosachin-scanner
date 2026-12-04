@@ -822,9 +822,11 @@ export const analysisResultSummaryV1Schema = z.object({
             || value.followers.declared === 193 && value.followers.collected === 191
             && value.following.declared === 343 && value.following.collected === 341);
     const approvedFollowerUnion = value.followers.coverageWaiver === 'approved_follower_union'
-        && value.planId === 'standard' && value.followers.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
-        && value.followers.declared === 694 && value.followers.collected === 660
-        && value.following.declared === 318 && value.following.collected === 315;
+        && value.followers.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+        && (value.planId === 'standard' && value.followers.declared === 694 && value.followers.collected === 660
+            && value.following.declared === 318 && value.following.collected === 315
+            || value.planId === 'plus' && value.followers.declared === 1080 && value.followers.collected === 1044
+            && value.following.declared === 340 && value.following.collected === 339);
     for (const side of ['followers', 'following'] as const) {
         const approved = side === 'followers' && (approvedFollowerShortfall || approvedFollowerUnion);
         if (value[side].coverageWaiver && !approved) {
