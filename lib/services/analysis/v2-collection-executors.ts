@@ -1273,18 +1273,21 @@ export function createAnalysisV2RelationshipsExecutor(
                 throw new Error('PAID_BASIC_001015_PRIVATE_NAME_INPUT_DRIFT');
             }
         }
-        if (request.paidStandard235008PrivateNameKeys) {
+        const retainedPrivateKeys = request.paidStandard000454PrivateNameKeys ?? request.paidStandard235008PrivateNameKeys;
+        if (retainedPrivateKeys) {
             const oldPrivateRows = staging.privateMutualRows;
+            const expected = request.paidStandard000454PrivateNameKeys
+                ? { privateCount: 106, publicCount: 123, error: 'PAID_STANDARD_000454_PRIVATE_NAME_INPUT_DRIFT' }
+                : { privateCount: 142, publicCount: 250, error: 'PAID_STANDARD_235008_PRIVATE_NAME_INPUT_DRIFT' };
             const key = (start: number, end: number) => createPrivateNameBatchIdentity(
                 oldPrivateRows.slice(start, end).map(row => ({
                     id: analysisV2CandidateId(row.username), username: row.username,
                     ...(row.fullName ? { fullName: row.fullName } : {}),
                 })), AI_STAGE_POLICY_V211_VERSION,
             ).operationKey;
-            if (oldPrivateRows.length !== 142 || staging.detailedPublicUsernames.length !== 250
-                || key(0, 100) !== request.paidStandard235008PrivateNameKeys[0]
-                || key(100, 142) !== request.paidStandard235008PrivateNameKeys[1]) {
-                throw new Error('PAID_STANDARD_235008_PRIVATE_NAME_INPUT_DRIFT');
+            if (oldPrivateRows.length !== expected.privateCount || staging.detailedPublicUsernames.length !== expected.publicCount
+                || key(0, 100) !== retainedPrivateKeys[0] || key(100, expected.privateCount) !== retainedPrivateKeys[1]) {
+                throw new Error(expected.error);
             }
         }
         if (
@@ -1559,6 +1562,7 @@ function requiresUnauthorizedFreshProfileRepair(
 }
 
 function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestContext) {
+    if (request.paidStandard000454AbortedProfile) return { jobKey: 'track:profiles:batch:2', collected: 29, missing: 1 } as const;
     if (request.paidBasic001015AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 29, missing: 1 } as const;
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
