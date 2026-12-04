@@ -100,6 +100,7 @@ export interface AnalysisV2AiJobFence {
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
     paidVertexIncidentRecovery?: true;
+    retainedStandard0956UnavailableResolvers?: readonly string[];
     narrativeMaxOutputTokens?: number;
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
@@ -302,6 +303,8 @@ function adapter<T>(
         schedulerRecoveryOnly: fence.schedulerRecoveryOnly,
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
         paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
+        ...(fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage'
+            ? { singleProviderCall: true as const } : {}),
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,
     });
@@ -778,7 +781,8 @@ export function createDurableAnalysisV2AiStageRuntime(
             if (retainedResolver && retainedResolver.operationKey !== identity.operationKey) {
                 throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
             }
-            if (retainedResolver?.hasResult === false || (fence.retainedBasicProfileHistory
+            if (fence.retainedStandard0956UnavailableResolvers?.includes(identity.operationKey)
+                || retainedResolver?.hasResult === false || (fence.retainedBasicProfileHistory
                 && !fence.retainedBasicProfileHistory.resolverOperations.has(identity.operationKey))) {
                 return {
                     operationKey: identity.operationKey,

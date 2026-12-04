@@ -175,6 +175,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     followupOutputHeadroom?: boolean;
     paidVertexIncidentRecovery?: true;
     publicDisplayNameTriage?: true;
+    retainedStandard0956UnavailableResolvers?: readonly string[];
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
@@ -690,6 +691,7 @@ export async function executeAnalysisV2DagJob(
             followupOutputHeadroom: runtimePolicy?.followupOutputHeadroom,
             paidVertexIncidentRecovery: runtimePolicy?.paidVertexIncidentRecovery,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
+            retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
         };
     };
     dependencies.onPhase?.('policy_load');
@@ -758,6 +760,7 @@ export async function executeAnalysisV2DagJob(
         followupOutputHeadroom: aiPolicy?.followupOutputHeadroom,
         paidVertexIncidentRecovery: aiPolicy?.paidVertexIncidentRecovery,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
+        retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,
