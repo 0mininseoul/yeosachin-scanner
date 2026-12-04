@@ -108,6 +108,7 @@ export interface AnalysisV2RelationshipSideManifest {
     relationshipCoveragePolicy?: RelationshipCoveragePolicy;
     paidBasic0251RetainedPair?: true;
     paidBasic1850FollowerWaiver?: true;
+    paidStandard1053FollowerUnion?: true;
 }
 
 export interface AnalysisV2RelationshipDagManifest {
@@ -249,6 +250,7 @@ export interface AnalysisV2RelationshipSideCheckpointInput
     relationshipCoveragePolicy?: RelationshipCoveragePolicy;
     paidBasic0251RetainedPair?: true;
     paidBasic1850FollowerWaiver?: true;
+    paidStandard1053FollowerUnion?: true;
 }
 
 export interface AnalysisV2TargetEvidenceCheckpointInput
@@ -363,9 +365,16 @@ const relationshipSideManifestBaseSchema = z.object({
     relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
     paidBasic0251RetainedPair: z.literal(true).optional(),
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
+    paidStandard1053FollowerUnion: z.literal(true).optional(),
 }).strict();
 
 function hasValidRelationshipCoverage(side: AnalysisV2RelationshipSideManifest): boolean {
+    if (side.paidStandard1053FollowerUnion) {
+        return side.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+            && !side.paidBasic0251RetainedPair && !side.paidBasic1850FollowerWaiver
+            && side.side === 'followers' && side.sourceStatus === 'collected'
+            && side.declaredCount === 694 && side.collectedCount === 660 && side.coverageBps === 9510;
+    }
     if (side.relationshipCoveragePolicy) {
         return !side.paidBasic0251RetainedPair && !side.paidBasic1850FollowerWaiver
             && relationshipCoveragePasses(side.collectedCount, side.declaredCount, side.relationshipCoveragePolicy)
@@ -429,7 +438,7 @@ const relationshipStagingSideSchema = relationshipSideManifestBaseSchema.extend(
     providerCredentialSlot: z.enum(APIFY_CREDENTIAL_SLOTS).nullable(),
     rows: z.array(canonicalRelationshipRowSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
 }).strict().refine(side => hasValidRelationshipCoverage(side)
-    && (!(side.paidBasic0251RetainedPair || side.paidBasic1850FollowerWaiver)
+    && (!(side.paidBasic0251RetainedPair || side.paidBasic1850FollowerWaiver || side.paidStandard1053FollowerUnion)
         || side.provider === 'apify' && side.providerCredentialSlot === 'secondary'));
 
 const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
@@ -1227,6 +1236,12 @@ export function createAnalysisV2EvidenceStore(
                 || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
+            const approvedUnion = input.paidStandard1053FollowerUnion === true;
+            if (approvedUnion && (retainedShortfall || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY
+                || side !== 'followers' || declaredCount !== 694 || rows.length !== 660
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                throw new AnalysisV2RelationshipIncompleteError();
+            }
             const inputHash = requiredHash(source.inputHash, 'relationship input');
             if (source.status === 'not_applicable') {
                 if (
@@ -1239,7 +1254,7 @@ export function createAnalysisV2EvidenceStore(
             } else if (
                 declaredCount === 0
                 || rows.length > declaredCount
-                || (!retainedShortfall && !relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy))
+                || (!retainedShortfall && !approvedUnion && !relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy))
             ) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
@@ -1308,6 +1323,7 @@ export function createAnalysisV2EvidenceStore(
                 || result.relationshipCoveragePolicy !== coveragePolicy
                 || result.paidBasic0251RetainedPair !== input.paidBasic0251RetainedPair
                 || result.paidBasic1850FollowerWaiver !== input.paidBasic1850FollowerWaiver
+                || result.paidStandard1053FollowerUnion !== input.paidStandard1053FollowerUnion
             ) {
                 throw new Error(
                     'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship checkpoint drift.'
