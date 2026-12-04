@@ -136,10 +136,11 @@ it('buckets analyzer signups including withdrawals by KST day and Monday-start w
         `);
         await db.exec(overviewSignupMigration);
         type Bucket = { start: string; signups: number; payers: number; analysisCostUsd: number; apifyKnownCostUsd: number };
-        const { rows } = await db.query<{ overview: { daily: Bucket[]; weekly: Bucket[] } }>(
+        const { rows } = await db.query<{ overview: { signups: { today: number; last7Days: number }; daily: Bucket[]; weekly: Bucket[] } }>(
             "SELECT public.load_admin_console_overview('2026-12-04 12:00+09', '2026-11-19 00:00+09') AS overview",
         );
-        const { daily, weekly } = rows[0].overview;
+        const { daily, weekly, signups } = rows[0].overview;
+        expect(signups).toMatchObject({ today: 2, last7Days: 5 });
         expect(daily).toHaveLength(14);
         expect(weekly).toHaveLength(8);
         expect(daily.slice(-3)).toMatchObject([

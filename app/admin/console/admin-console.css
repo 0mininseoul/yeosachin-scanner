@@ -203,7 +203,10 @@ td.ac-empty { text-align: center; }
 .ac-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; padding: 16px 18px 18px; }
 .ac-overview-trends { container-type: inline-size; }
 .ac-overview-trends .ac-charts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-@container (max-width: 859px) { .ac-overview-trends .ac-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 859px) {
+    .ac-overview-trends .ac-charts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .ac-overview-trends .ac-chart:nth-child(4) { grid-column-start: 1; }
+}
 @container (max-width: 579px) { .ac-overview-trends .ac-charts { grid-template-columns: minmax(0, 1fr); } }
 .ac-chart { display: flex; flex-direction: column; gap: 10px; min-width: 0; margin: 0; padding: 14px 16px; border: 1px solid var(--ac-line-soft); border-radius: 10px; }
 .ac-chart-t { font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ac-text-2); }

@@ -191,8 +191,8 @@ BEGIN
         'signups', (
             SELECT pg_catalog.jsonb_build_object(
                 'total', pg_catalog.count(*),
-                'today', pg_catalog.count(*) FILTER (WHERE account.signup_day = v_today),
-                'last7Days', pg_catalog.count(*) FILTER (WHERE account.signup_day > v_today - 7)
+                'today', pg_catalog.count(*) FILTER (WHERE account.signup_day = v_today AND account.created_at <= p_now),
+                'last7Days', pg_catalog.count(*) FILTER (WHERE account.signup_day > v_today - 7 AND account.created_at <= p_now)
             )
             FROM signup_accounts AS account
         ),
