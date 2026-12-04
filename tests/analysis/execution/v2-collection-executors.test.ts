@@ -2089,8 +2089,6 @@ describe('analysis V2 concrete collection executors', () => {
                     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, 0.386],
                 [canonicalProviderInput(['relationship-paid-follower-pair-primary-v1', canonical]),
                     APIFY_RELATIONSHIP_ACTOR_ID, 0.16405],
-                [canonicalProviderInput(['relationship-paid-follower-pair-supplement-v1', canonical]),
-                    APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID, 0.2539],
             ] as const : [
                 [canonical, APIFY_RELATIONSHIP_ACTOR_ID, plus ? 0.918 : second ? 0.5899 : 0.2567],
                 [canonicalProviderInput(['relationship-incomplete-replacement-v1', canonical]),
@@ -2145,7 +2143,7 @@ describe('analysis V2 concrete collection executors', () => {
                     }
                     expect(binding?.resumeRunId).toBeTruthy();
                     resumedActors.push(binding!.actorId!);
-                    const unavailableActor = pair ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
+                    const unavailableActor = pair ? APIFY_RELATIONSHIP_ACTOR_ID : APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
                     if (binding?.actorId === unavailableActor && unavailable) {
                         throw new Error('dataset unavailable');
                     }
