@@ -3,6 +3,7 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
+import { OrderLiveProgress } from '@/app/admin/console/order-live-progress';
 import { overviewSchema, type AdminOrderRow } from '@/app/admin/console/console-data';
 import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
@@ -25,6 +26,35 @@ function changeInput(input: HTMLInputElement, value: string) {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+
+it('refreshes an open order progress view and stops after order completion', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.useFakeTimers();
+    const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(Response.json({ status: 'queued', progressBp: null, message: '분석 요청 대기', tracks: null }))
+        .mockResolvedValueOnce(Response.json({ status: 'processing', progressBp: 4200, message: '서버에서 판독 중', tracks: null }))
+        .mockResolvedValueOnce(Response.json({ status: 'completed', progressBp: 10_000, message: '주문이 완료됐습니다.', tracks: null }));
+    vi.stubGlobal('fetch', fetch);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<OrderLiveProgress orderId="30000000-0000-4000-8000-000000000011" />));
+        expect(fetch).not.toHaveBeenCalled();
+        await act(async () => container.querySelector('button')!.click());
+        expect(container.textContent).toContain('분석 요청 대기');
+        await act(async () => vi.advanceTimersByTimeAsync(8_000));
+        expect(container.textContent).toContain('42% · 서버에서 판독 중');
+        await act(async () => vi.advanceTimersByTimeAsync(8_000));
+        expect(container.textContent).toContain('100% · 주문이 완료됐습니다.');
+        await act(async () => vi.advanceTimersByTimeAsync(24_000));
+        expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+        await act(async () => root.unmount());
+        visibility.mockRestore();
+        vi.useRealTimers();
+    }
+});
 
 it('opens completion sorting from the first page and keeps it when fetching more', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

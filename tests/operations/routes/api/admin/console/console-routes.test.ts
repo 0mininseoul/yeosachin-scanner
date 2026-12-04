@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     or: vi.fn(),
     filterIds: vi.fn(),
     filterScreens: vi.fn(),
+    loadProgress: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
@@ -26,6 +27,11 @@ vi.mock('@/lib/services/analysis/score-audit', async () => {
     return { ...actual, getAnalysisAuditOperatorDecision: mocks.decision };
 });
 
+vi.mock('@/lib/services/analysis/v2-progress-store', () => ({
+    analysisV2ProgressStore: { loadForOwner: mocks.loadProgress },
+}));
+
+import { GET as getOrderProgress } from '@/app/api/admin/orders/[orderId]/progress/route';
 import { GET as getOverview } from '../../../../../../app/api/admin/overview/route';
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
@@ -84,6 +90,55 @@ describe('operator console routes', () => {
         mocks.filterIds.mockReturnValue({ in: mocks.filterScreens });
         mocks.filterScreens.mockResolvedValue({ data: [], error: null });
         mocks.eq.mockReturnValue({ maybeSingle: mocks.maybeSingle });
+    });
+
+    it('loads only operator-visible live progress from the paid order’s current request', async () => {
+        const orderId = '30000000-0000-4000-8000-000000000011';
+        const ownerId = '30000000-0000-4000-8000-000000000012';
+        const successorId = '30000000-0000-4000-8000-000000000013';
+        const request = new Request(`https://example.test/api/admin/orders/${orderId}/progress?requestId=${requestId}`);
+        const get = () => getOrderProgress(request, { params: Promise.resolve({ orderId }) });
+
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await get()).status).toBe(403);
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        const order = {
+            user_id: ownerId, result_request_id: null, status: 'paid', paid_at: '2026-12-04T07:00:00Z',
+            disclosure_text: 'accepted', actual_amount_krw: 4900, expected_amount_krw: 4900, preflight_id: null,
+        };
+        mocks.maybeSingle.mockResolvedValueOnce({ data: { ...order, disclosure_text: 'retained_order_ledger' }, error: null });
+        expect((await get()).status).toBe(404);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        mocks.maybeSingle.mockResolvedValueOnce({ data: order, error: null });
+        mocks.rpc.mockResolvedValue({ data: true, error: null });
+        const queued = await get();
+        expect(await queued.json()).toMatchObject({ status: 'queued', progressBp: null });
+        expect(queued.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(mocks.loadProgress).not.toHaveBeenCalled();
+
+        const linked = { ...order, result_request_id: successorId, status: 'analysis_in_progress' };
+        mocks.maybeSingle.mockResolvedValueOnce({ data: linked, error: null });
+        const track = { state: 'running', progressBp: 3500, stageCode: 'PROFILE_SCREENING', done: 7, total: 20 };
+        mocks.loadProgress.mockResolvedValueOnce({
+            snapshot: {
+                status: 'processing', progressBp: 3500,
+                candidateMedia: [{ imageUrl: 'private' }], activeProfile: { maskedUsername: 'pr***' },
+                tracks: { relationshipAi: track, interactions: track, finalization: track },
+            }, events: [],
+        });
+        const body = await (await get()).json();
+        expect(body).toMatchObject({ status: 'processing', progressBp: 3500, message: '맞팔 계정을 판독하고 있습니다.' });
+        expect(body.tracks.relationshipAi).toEqual({ state: 'running', progressBp: 3500 });
+        expect(body).not.toHaveProperty('candidateMedia');
+        expect(body).not.toHaveProperty('activeProfile');
+        expect(mocks.eq).toHaveBeenLastCalledWith('id', orderId);
+        expect(mocks.loadProgress).toHaveBeenLastCalledWith({ requestId: successorId, userId: ownerId, eventLimit: 50 });
+
+        mocks.maybeSingle.mockResolvedValueOnce({ data: { ...linked, status: 'completed' }, error: null });
+        expect(await (await get()).json()).toMatchObject({ status: 'completed', progressBp: 10_000 });
+        expect(mocks.loadProgress).toHaveBeenCalledTimes(1);
     });
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {

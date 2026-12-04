@@ -482,3 +482,9 @@ td.ac-empty { text-align: center; }
 .ac-pipe-detail-b dd { margin: 0; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .ac-pipe-path { display: block; padding: 4px 8px; border-radius: 6px; background: var(--ac-bg); font-size: 11.5px; color: var(--ac-text-2); overflow-wrap: anywhere; }
 .ac-pipe-detail-f { margin: 0; padding: 12px 18px; border-top: 1px solid var(--ac-line-soft); background: #fafbfc; font-size: 12px; line-height: 1.55; color: var(--ac-muted); }
+
+.ac-order-live-progress { display: grid; gap: 12px; padding: 14px 18px; }
+.ac-order-live-progress p { margin: 0; }
+.ac-order-live-progress dl { display: grid; gap: 6px; margin: 0; }
+.ac-order-live-progress dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.ac-order-live-progress dd { margin: 0; font-variant-numeric: tabular-nums; }
