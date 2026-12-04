@@ -218,33 +218,36 @@ GRANT EXECUTE ON FUNCTION public.load_earlybird_standard_235047_aborted_profile(
     TO service_role;
 
 DO $migration$
-DECLARE patch record; definition text;
+DECLARE
+    patch record;
+    current_signature text;
+    definition text;
 BEGIN
     FOR patch IN SELECT * FROM (VALUES
-      ('public.earlybird_basic_private_name_recovery_source_key(uuid,uuid)',
+      (1, 'public.earlybird_basic_private_name_recovery_source_key(uuid,uuid)',
         $old$    SELECT operation.operation_key::text$old$,
         $new$    SELECT COALESCE((SELECT operation.operation_key::text$new$),
-      ('public.earlybird_basic_private_name_recovery_source_key(uuid,uuid)',
+      (2, 'public.earlybird_basic_private_name_recovery_source_key(uuid,uuid)',
         $old$('track:profiles:batch:1','profile-fallback','apify/instagram-profile-scraper','aborted')))=6;$old$,
         $new$('track:profiles:batch:1','profile-fallback','apify/instagram-profile-scraper','aborted')))=6),
               public.earlybird_standard_235047_source_key(p_order,p_source));$new$),
-      ('public.enqueue_earlybird_basic_private_name_recovery(uuid,uuid)',
+      (3, 'public.enqueue_earlybird_basic_private_name_recovery(uuid,uuid)',
         $old$      AND NOT EXISTS (SELECT FROM public.paid_narrative_recoveries x WHERE x.order_id=o.id)$old$,
         $new$      AND NOT EXISTS (SELECT FROM public.paid_narrative_recoveries x WHERE x.order_id=o.id)
       AND (o.plan_id<>'standard' OR NOT EXISTS (
           SELECT FROM public.analysis_requests successor
           WHERE successor.user_id=o.user_id AND successor.idempotency_key LIKE 'earlybird:'||o.id::text||'.r%'
       ))$new$),
-      ('public.earlybird_basic_private_name_allows_profile_charge(uuid,text,uuid,text,text,text,text,text,numeric)',
+      (4, 'public.earlybird_basic_private_name_allows_profile_charge(uuid,text,uuid,text,text,text,text,text,numeric)',
         $old$    SELECT EXISTS ($old$,
         $new$    SELECT CASE WHEN EXISTS (SELECT FROM public.earlybird_standard_235047_scope(p_request))
     THEN public.earlybird_standard_235047_allows_profile_charge(
         p_request,p_job,p_claim,p_key,p_hash,p_provider,p_actor,p_slot,p_usd
     ) ELSE EXISTS ($new$),
-      ('public.earlybird_basic_private_name_allows_profile_charge(uuid,text,uuid,text,text,text,text,text,numeric)',
+      (5, 'public.earlybird_basic_private_name_allows_profile_charge(uuid,text,uuid,text,text,text,text,text,numeric)',
         $old$    );$old$,
         $new$    ) END;$new$),
-      ('public.load_analysis_v2_collection_context_with_policy_v2(uuid,text,uuid,text)',
+      (6, 'public.load_analysis_v2_collection_context_with_policy_v2(uuid,text,uuid,text)',
         $old$            SELECT jsonb_build_object('paidBasicPrivateNameRecoveryKey',
                 public.earlybird_basic_private_name_recovery_source_key(scope.order_id,scope.source_request_id))
             FROM public.earlybird_basic_private_name_recovery_scope(p_request_id) scope$old$,
@@ -254,7 +257,7 @@ BEGIN
                 public.earlybird_basic_private_name_recovery_source_key(scope.order_id,scope.source_request_id))
             FROM public.earlybird_basic_private_name_recovery_scope(p_request_id) scope
             JOIN public.earlybird_orders paid ON paid.id=scope.order_id$new$),
-      ('public.load_analysis_v2_collection_context_with_policy_v2(uuid,text,uuid,text)',
+      (7, 'public.load_analysis_v2_collection_context_with_policy_v2(uuid,text,uuid,text)',
         $old$            JOIN public.earlybird_orders paid ON paid.id=scope.order_id
         ),'{}'::jsonb) ELSE '{}'::jsonb END$old$,
         $new$            JOIN public.earlybird_orders paid ON paid.id=scope.order_id
@@ -262,11 +265,11 @@ BEGIN
         || CASE WHEN p_job_key='track:profiles:batch:4' AND EXISTS (
             SELECT FROM public.earlybird_standard_235047_scope(p_request_id)
         ) THEN '{"paidStandardRetainedAbortedProfile":true}'::jsonb ELSE '{}'::jsonb END$new$),
-      ('public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
+      (8, 'public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
         $old$    v_adopted BOOLEAN := FALSE;$old$,
         $new$    v_adopted BOOLEAN := FALSE;
     v_retained_abort BOOLEAN := FALSE;$new$),
-      ('public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
+      (9, 'public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
         $old$    IF v_provider.request_id IS NULL THEN
         v_provider := public.paid_coupon_profile_replay_load_adoption($old$,
         $new$    IF p_job_key='track:profiles:batch:4' AND EXISTS (
@@ -301,10 +304,10 @@ BEGIN
         v_adopted := TRUE;
     ELSIF v_provider.request_id IS NULL THEN
         v_provider := public.paid_coupon_profile_replay_load_adoption($new$),
-      ('public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
+      (10, 'public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
         $old$       OR v_provider.status IS DISTINCT FROM 'succeeded'$old$,
-        $new$       OR v_provider.status IS DISTINCT FROM CASE WHEN v_retained_abort THEN 'aborted' ELSE 'succeeded' END$new$),
-      ('public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
+        $new$       OR v_provider.status IS DISTINCT FROM (CASE WHEN v_retained_abort THEN 'aborted' ELSE 'succeeded' END)$new$),
+      (11, 'public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
         $old$    ORDER BY outcome.ordinal;
 
     RETURN public.analysis_v2_profile_checkpoint_snapshot(p_request_id, p_job_key);$old$,
@@ -322,17 +325,24 @@ BEGIN
         );
     END IF;
     RETURN public.analysis_v2_profile_checkpoint_snapshot(p_request_id, p_job_key);$new$),
-      ('public.analysis_v2_profile_repair_username_set(uuid,text)',
+      (12, 'public.analysis_v2_profile_repair_username_set(uuid,text)',
         $old$              THEN 'fresh_apify' ELSE 'primary' END$old$,
         $new$              OR (p_job_key='track:profiles:batch:4'
                 AND EXISTS (SELECT FROM public.earlybird_standard_235047_scope(p_request_id)))
               THEN 'fresh_apify' ELSE 'primary' END$new$)
-    ) AS patches(signature,before_text,after_text) LOOP
-        definition:=pg_get_functiondef(patch.signature::regprocedure);
+    ) AS patches(ordinal,signature,before_text,after_text) ORDER BY ordinal LOOP
+        -- Compile the complete routine once. A fragment can intentionally
+        -- open a SQL expression that the next fragment closes.
+        IF current_signature IS DISTINCT FROM patch.signature THEN
+            IF current_signature IS NOT NULL THEN EXECUTE definition; END IF;
+            current_signature:=patch.signature;
+            definition:=pg_get_functiondef(current_signature::regprocedure);
+        END IF;
         IF cardinality(string_to_array(definition,patch.before_text))<>2
         THEN RAISE EXCEPTION 'PAID_STANDARD_235047_ROUTINE_DRIFT %',patch.signature; END IF;
-        EXECUTE replace(definition,patch.before_text,patch.after_text);
+        definition:=replace(definition,patch.before_text,patch.after_text);
     END LOOP;
+    IF current_signature IS NOT NULL THEN EXECUTE definition; END IF;
 END;
 $migration$;
 
