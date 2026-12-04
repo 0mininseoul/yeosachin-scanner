@@ -23,7 +23,8 @@ export const REPLACEMENT_PROFILE_ACTOR = Object.freeze({
     estimatedResultCostUsd: 0.0027,
 });
 
-export const PAID_BASIC_PROFILE_RECOVERY_BUILD = '0.0.888' as const;
+export const PAID_RETAINED_PROFILE_RECOVERY_BUILD = '0.0.888' as const;
+export const PAID_BASIC_PROFILE_RECOVERY_BUILD = PAID_RETAINED_PROFILE_RECOVERY_BUILD;
 export type ReplacementProfileBuild = typeof REPLACEMENT_PROFILE_ACTOR.build | typeof PAID_BASIC_PROFILE_RECOVERY_BUILD;
 
 const REPLACEMENT_PROFILE_TIMEOUT_SECS = 60;
@@ -119,6 +120,7 @@ interface RunReplacementProfileDetailsInput {
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
     actorBuild?: ReplacementProfileBuild;
+    retainedStandardRepair?: true;
     context?: ProviderCallContext;
 }
 
@@ -130,10 +132,13 @@ export async function runReplacementProfileDetails(
     const startedAt = Date.now();
     const usernames = canonicalUsernames(input.usernames);
     const actorBuild = input.actorBuild ?? REPLACEMENT_PROFILE_ACTOR.build;
-    if (actorBuild === PAID_BASIC_PROFILE_RECOVERY_BUILD
-        && (usernames.length !== 1 || input.credentialSlot !== 'secondary'
-            || input.maxTotalChargeUsd !== REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd)) {
-        throw new Error('SCRAPING_CONFIG_ERROR: scoped profile recovery build requires one profile on the secondary slot.');
+    if (input.retainedStandardRepair || actorBuild === PAID_RETAINED_PROFILE_RECOVERY_BUILD) {
+        const expectedCount = input.retainedStandardRepair ? 3 : 1;
+        if (actorBuild !== PAID_RETAINED_PROFILE_RECOVERY_BUILD || usernames.length !== expectedCount
+            || input.credentialSlot !== 'secondary'
+            || input.maxTotalChargeUsd !== expectedCount * REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd) {
+            throw new Error('SCRAPING_CONFIG_ERROR: scoped profile recovery input or credential does not match.');
+        }
     }
     assertCostFence(usernames.length, input.maxTotalChargeUsd);
     assertDurableIdentity(input);

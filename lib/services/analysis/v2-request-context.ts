@@ -45,6 +45,8 @@ const contextSchema = z.object({
     paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
     paidBasicPrivateNameRecoveryKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
+    paidStandardRetainedPrivateNameKey: z.string().regex(/^private-account-name:[a-f0-9]{64}$/).optional(),
+    paidStandardRetainedAbortedProfile: z.literal(true).optional(),
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
@@ -83,6 +85,8 @@ export interface AnalysisV2CollectionRequestContext {
     paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
     paidBasicPrivateNameRecoveryKey?: string;
+    paidStandardRetainedPrivateNameKey?: string;
+    paidStandardRetainedAbortedProfile?: true;
     planId: PlanId;
     followersDeclaredCount: number;
     followingDeclaredCount: number;
@@ -251,6 +255,13 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || claim.jobKey !== 'track:relationships:collect'))
+                || ((parsed.data.paidStandardRetainedPrivateNameKey || parsed.data.paidStandardRetainedAbortedProfile)
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.followersDeclaredCount !== 411 || parsed.data.followingDeclaredCount !== 216
+                        || (parsed.data.paidStandardRetainedPrivateNameKey && claim.jobKey !== 'track:relationships:collect')
+                        || (parsed.data.paidStandardRetainedAbortedProfile && claim.jobKey !== 'track:profiles:batch:4')))
                 || (parsed.data.paidCouponProfileReplay === true
                     && (parsed.data.planId !== 'plus'
                         || parsed.data.accessMode !== 'production'
