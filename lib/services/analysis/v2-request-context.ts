@@ -44,6 +44,7 @@ const contextSchema = z.object({
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
     paidStandardCoregentDual: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
+    paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasic1700FollowingRepair: z.literal(true).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
@@ -118,6 +119,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic1850FollowerWaiver?: true;
     paidStandardCoregentDual?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
+    paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidBasic1700FollowingRepair?: true;
     paidStandardCoregentFollowers?: true;
@@ -306,6 +308,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 428 || parsed.data.followingDeclaredCount !== 357
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic1920FollowingRecovery
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 267 || parsed.data.followingDeclaredCount !== 267
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasic1700FollowingRepair && parsed.data.paidBasicCoderXFollowing !== 'ready')
                 || (parsed.data.paidBasicCoderXFollowing

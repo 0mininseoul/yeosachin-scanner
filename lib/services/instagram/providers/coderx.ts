@@ -16,6 +16,7 @@ import {
 export const CODERX_RELATIONSHIP_ACTOR_ID =
     'coderx/instagram-followers-following-scraper-no-cookies-login';
 export const CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD = 0.4674;
+export const CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD = 0.3491;
 const CODERX_PAID_FOLLOWING_RECOVERY_BUILD = '0.0.64';
 
 const relationshipInput = z.object({
@@ -196,8 +197,9 @@ export function makeCoderXProvider(deps: CoderXProviderDeps = {}): ScraperProvid
         context?: ProviderCallContext
     ) {
         const verifyInput = context?.requireVerifiedActorInput === true;
-        if (verifyInput && (kind !== 'following' || limit !== 358
-            || context?.maxChargeUsd !== CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD
+        const verifiedCharge = limit === 358 ? CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD
+            : limit === 267 ? CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD : null;
+        if (verifyInput && (kind !== 'following' || verifiedCharge === null || context?.maxChargeUsd !== verifiedCharge
             || context.credentialSlot !== 'secondary'
             || context.logicalProvider !== 'apify'
             || !(context.resumeRunId || context.onBeforeRunStart && context.onRunStarted))) {

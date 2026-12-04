@@ -2169,11 +2169,19 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short', 'blocked', 'unsettled', 'nologin-covered', 'nologin-short'] as const)(
+    it.each([
+        'covered', 'short', 'blocked', 'unsettled', 'nologin-covered', 'nologin-short',
+        '1920-covered', '1920-short', '1920-waiting',
+    ] as const)(
         'collects one independent paid CoderX following list with the native Apify checkpoint (%s)', async scenario => {
             const noLogin = scenario.startsWith('nologin-');
-            const short = scenario === 'short' || scenario === 'nologin-short';
-            const covered = scenario === 'covered' || scenario === 'nologin-covered';
+            const recovery1920 = scenario.startsWith('1920-');
+            const declared = recovery1920 ? 267 : 358;
+            const minimum = recovery1920 ? 265 : 355;
+            const waiting = scenario === '1920-waiting';
+            const blocked = scenario === 'blocked';
+            const short = scenario.endsWith('short');
+            const covered = scenario.endsWith('covered');
             const providers = providerStore();
             if (scenario === 'unsettled') {
                 const prior = providers.load.getMockImplementation()!;
@@ -2184,15 +2192,15 @@ describe('analysis V2 concrete collection executors', () => {
             }
             const getFollowers = vi.fn();
             const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
-                expect(limit).toBe(358);
+                expect(limit).toBe(declared);
                 expect(options).toMatchObject({
                     provider: noLogin ? 'apify' : 'coderx', fallback: false,
-                    ...(!noLogin ? { expectedResultCount: 358 } : {}),
+                    ...(!noLogin ? { expectedResultCount: declared } : {}),
                     providerRun: { actorId: noLogin ? 'nologin/instagram-followers-scraper' : CODERX_RELATIONSHIP_ACTOR_ID,
-                        credentialSlot: 'secondary', logicalProvider: 'apify', maxChargeUsd: noLogin ? 0.4684 : 0.4674,
+                        credentialSlot: 'secondary', logicalProvider: 'apify', maxChargeUsd: noLogin ? 0.4684 : recovery1920 ? 0.3491 : 0.4674,
                         ...(!noLogin ? { requireVerifiedActorInput: true } : {}) },
                 });
-                return Array.from({ length: short ? 354 : 355 }, (_, index) => ({
+                return Array.from({ length: short ? minimum - 1 : minimum }, (_, index) => ({
                     username: `following_${index}`, providerUserId: String(index + 1),
                     isPrivate: false, isVerified: false,
                 }));
@@ -2200,9 +2208,12 @@ describe('analysis V2 concrete collection executors', () => {
             const checkpointRelationshipSide = vi.fn(async input => input);
             const execute = createAnalysisV2RelationshipsExecutor({
                 requestContextStore: contextStore(requestContext({
-                    paidBasicCoderXFollowing: scenario === 'blocked' ? 'blocked' : 'ready',
+                    ...(recovery1920
+                        ? { paidBasic1920FollowingRecovery: waiting ? 'waiting_target' as const : 'ready' as const }
+                        : { paidBasicCoderXFollowing: blocked ? 'blocked' as const : 'ready' as const }),
                     ...(noLogin ? { paidBasic1700FollowingRepair: true as const } : {}),
-                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 331, followingDeclaredCount: 358,
+                    orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: recovery1920 ? 267 : 331, followingDeclaredCount: declared,
                 })),
                 providerRunStore: providers.value, getFollowers, getFollowing,
                 evidenceStore: {
@@ -2211,17 +2222,17 @@ describe('analysis V2 concrete collection executors', () => {
                 } as unknown as AnalysisV2EvidenceStore,
             });
             await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
-                scenario === 'blocked' ? 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
-                    : scenario === 'unsettled' ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
-                        : short ? '354 unique of 358' : 'stop after checkpoint',
+                blocked ? 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
+                    : scenario === 'unsettled' || waiting ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
+                        : short ? `${minimum - 1} unique of ${declared}` : 'stop after checkpoint',
             );
             expect(getFollowers).not.toHaveBeenCalled();
-            expect(getFollowing).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
-            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(scenario === 'blocked' ? 0 : 1);
+            expect(getFollowing).toHaveBeenCalledTimes(blocked || waiting ? 0 : 1);
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(blocked || waiting ? 0 : 1);
             expect(checkpointRelationshipSide).toHaveBeenCalledTimes(covered ? 1 : 0);
             if (covered) {
                 expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
-                    side: 'following', declaredCount: 358, source: { provider: 'apify', status: 'collected' },
+                    side: 'following', declaredCount: declared, source: { provider: 'apify', status: 'collected' },
                 });
             }
         }
