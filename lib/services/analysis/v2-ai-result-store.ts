@@ -1257,7 +1257,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
     let paidOrder: Promise<boolean> | undefined;
     const isAutomaticPaidFeature = () => (
         resultIdentity.stage === 'featureAnalysis' && options.isAutomaticPaidOrder
-            ? paidOrder ??= options.isAutomaticPaidOrder()
+            ? paidOrder ??= options.isAutomaticPaidOrder().catch(() => false)
             : Promise.resolve(false)
     );
     const emittedTerminalAttempts = new Set<number>();
