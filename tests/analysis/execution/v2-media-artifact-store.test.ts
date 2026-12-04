@@ -875,6 +875,50 @@ describe('analysis V2 media artifact orchestration', () => {
         expect(registryClient.register).toHaveBeenCalledTimes(2);
     });
 
+    it('rebuilds only a verified expired legacy generation with the same ordered bytes', async () => {
+        const references = new Map<string, AnalysisV2MediaArtifactRef>();
+        const storedBytes = new Map<string, Buffer>();
+        const objectsClient = objects({
+            create: vi.fn(async value => {
+                storedBytes.set(value.objectName, value.bytes);
+                return { created: true, generation: String(storedBytes.size + 1) };
+            }),
+            read: vi.fn(async value => {
+                const bytes = storedBytes.get(value.objectName);
+                if (!bytes) throw new Error('ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).');
+                return bytes;
+            }),
+        });
+        const registryClient = registry({
+            register: vi.fn(async value => {
+                references.set(value.artifactKey, value);
+                return value;
+            }),
+            load: vi.fn(async value => references.get(value.artifactKey) ?? null),
+        });
+        const store = createAnalysisV2MediaArtifactStore({ objects: objectsClient, registry: registryClient });
+        const bundleId = 'candidate:verified-expired-legacy';
+        const base = { requestId, jobKey, claimToken, bundleId };
+        const media = [{ selectionId: 'profile:1', normalizedJpeg: jpeg }];
+        const original = await store.persistBundle({ ...base, media });
+        storedBytes.delete(original.objectName);
+        const expectedError = 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).';
+        await expect(store.persistBundle({ ...base, media })).rejects.toThrow(expectedError);
+        await expect(store.persistBundle({ ...base, media, verifiedExpiredLegacyBundle: 'unregistered' }))
+            .rejects.toThrow(expectedError);
+        await expect(store.persistBundle({ ...base, media: [{ ...media[0]!, normalizedJpeg: jpeg2 }],
+            verifiedExpiredLegacyBundle: original.artifactKey })).rejects.toThrow(expectedError);
+        expect(objectsClient.create).toHaveBeenCalledTimes(1);
+        const repaired = await store.persistBundle({ ...base, media, verifiedExpiredLegacyBundle: original.artifactKey });
+        expect(repaired.artifactKey).not.toBe(original.artifactKey);
+        expect(repaired.contentSha256).toBe(original.contentSha256);
+        expect(references.get(original.artifactKey)).toEqual(original);
+        await expect(store.loadBundle({ ...base, expectedSelectionIds: ['profile:1'] })).resolves.toEqual(media);
+        await expect(store.persistBundle({ ...base, media, verifiedExpiredLegacyBundle: original.artifactKey }))
+            .resolves.toEqual(repaired);
+        expect(objectsClient.create).toHaveBeenCalledTimes(2);
+    });
+
     it('converges concurrent first writes with content drift on the exact winning legacy row', async () => {
         const bundleId = 'candidate:concurrent-content-drift';
         const harness = concurrentFirstWriteHarness(bundleId);

@@ -105,7 +105,7 @@ import type {
     AnalysisV2MediaArtifactStore,
     AnalysisV2NormalizedMediaBundleItem,
 } from './v2-media-artifact-store';
-import { ANALYSIS_V2_MEDIA_BUNDLE_MAX_BYTES } from './v2-media-artifact-store';
+import { analysisV2MediaBundleArtifactKey, ANALYSIS_V2_MEDIA_BUNDLE_MAX_BYTES } from './v2-media-artifact-store';
 import {
     analysisV2SourceMediaArchiveId,
     type AnalysisV2SourceMediaArchiveStore,
@@ -2321,6 +2321,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     ...jobFence, jobInputHash: context.claim.inputHash,
                 }) : null;
             const virginContinuations = retainedBasic?.virginCandidates;
+            const unavailableContinuations = retainedBasic?.unavailableCandidates;
+            const legacyBundleRepairs = retainedBasic?.legacyBundleRepairs;
             if (Boolean(context.continuedBasicProfileRecovery) !== Boolean(virginContinuations)) {
                 throw new Error('PAID_BASIC_2047_PROFILE_HISTORY_DRIFT');
             }
@@ -2342,7 +2344,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
                 if (virginContinuations && (
                     candidateIds.size !== virginContinuations.size + (archivedAccounts?.size ?? 0)
-                    || [...virginContinuations].some(id => !candidateIds.has(id))
+                        + (unavailableContinuations?.size ?? 0)
+                    || [...virginContinuations, ...(unavailableContinuations ?? [])].some(id => !candidateIds.has(id))
                 )) {
                     throw new Error('PAID_BASIC_2047_CANDIDATE_SCOPE_DRIFT');
                 }
@@ -2584,6 +2587,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         };
                     }
                     const profile = item.profile;
+                    if (unavailableContinuations?.has(candidateId)) {
+                        return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
+                    }
 
                     const fullName = displayNameTriage ? profile.fullName?.trim() : null;
                     const displayNameOnly = fullName ? { candidateId, fullName } : undefined;
@@ -3021,6 +3027,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 return { selectionId, normalizedJpeg: bytes };
                             })
                             : [];
+                    const bundleId = analysisV2CandidateBundleId(candidateId);
+                    const legacyBundleKey = legacyBundleRepairs ? analysisV2MediaBundleArtifactKey(bundleId) : undefined;
+                    const verifiedRepair = legacyBundleKey && legacyBundleRepairs?.has(legacyBundleKey)
+                        ? { verifiedExpiredLegacyBundle: legacyBundleKey } : {};
                     let baselineMediaBundlePersisted = false;
                     if (baselineClassification === 'verified_female') {
                         const bundleMedia: AnalysisV2NormalizedMediaBundleItem[] =
@@ -3035,8 +3045,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             requestId: context.claim.requestId,
                             jobKey: context.claim.jobKey,
                             claimToken: context.claim.claimToken,
-                            bundleId: analysisV2CandidateBundleId(candidateId),
+                            bundleId,
                             media: bundleMedia,
+                            ...verifiedRepair,
                         });
                         baselineMediaBundlePersisted = true;
                     }
@@ -3089,8 +3100,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                     requestId: context.claim.requestId,
                                     jobKey: context.claim.jobKey,
                                     claimToken: context.claim.claimToken,
-                                    bundleId: analysisV2CandidateBundleId(candidateId),
+                                    bundleId,
                                     media: deferredBundleMedia,
+                                    ...verifiedRepair,
                                 });
                                 mediaBundlePersisted = true;
                             }

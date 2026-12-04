@@ -119,6 +119,7 @@ export interface AnalysisV2MediaArtifactStore {
     persistBundle(input: AnalysisV2MediaArtifactJobFence & {
         bundleId: string;
         media: readonly AnalysisV2NormalizedMediaBundleItem[];
+        verifiedExpiredLegacyBundle?: string;
     }): Promise<AnalysisV2MediaArtifactRef>;
     loadBundle(input: AnalysisV2MediaArtifactJobFence & {
         bundleId: string;
@@ -1486,7 +1487,11 @@ export function createAnalysisV2MediaArtifactStore(input: {
                     // A legacy v1 row is keyed only by bundle id. Keep that immutable row intact
                     // when retry normalization changes its ordered selection set, then continue
                     // with the selection-scoped key instead of terminalizing the paid job.
-                    if (!isBundleSelectionMismatch(error)) throw error;
+                    const verifiedExpiredGeneration = value.verifiedExpiredLegacyBundle === legacyArtifactKey
+                        && legacy.contentSha256 === sha256(bytes) && legacy.byteSize === bytes.length
+                        && error instanceof Error
+                        && error.message === 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).';
+                    if (!isBundleSelectionMismatch(error) && !verifiedExpiredGeneration) throw error;
                     artifactKey = selectionScopedArtifactKey;
                 }
             }
