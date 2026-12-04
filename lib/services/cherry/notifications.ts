@@ -57,15 +57,16 @@ export function buildCherryMessage(
     const id = `@${target}`;
     switch (kind) {
         case 'new_mutual': {
+            // One fixed shape for every report, so a single Alimtalk template matches it. Uncertain accounts are
+            // marked on the report page instead.
             const count = Number(payload.count ?? context.accounts.length);
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);
-            const unsure = payload.confirmed === 0 ? '\n앞선 목록에서 빠졌던 계정일 수 있어 리포트에 표시했어요.' : '';
             const list = rest > 0 ? [...listed, `외 ${rest}명`].join('\n') : listed.join('\n');
             const link = `${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`;
             return {
                 subject: '체리 새 맞팔 알림',
-                text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}${unsure ? `\n${unsure}` : ''}\n\n리포트 보기\n${link}`,
+                text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}\n\n리포트 보기\n${link}`,
                 variables: { target: id, count: String(count), accounts: list, link },
             };
         }

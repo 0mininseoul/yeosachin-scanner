@@ -21,6 +21,8 @@ describe('cherry notices', () => {
         expect(message.text).toContain('새 맞팔 5명');
         expect(message.variables.accounts).toBe('@a\n@b\n@c\n외 2명');
         expect(message.text).toContain('https://yeosachin.com/cherry/reports/r1');
+        const possible = buildCherryMessage('new_mutual', 'target', { count: 1, confirmed: 0 }, { reportId: 'r2', accounts: ['a'] });
+        expect(possible.text).toBe('[체리] 등록하신 @target 계정에서 새 맞팔 1명을 확인했어요.\n\n@a\n\n리포트 보기\nhttps://yeosachin.com/cherry/reports/r2');
     });
 
     it('sends the mutual report as one page with its date and public and private counts', () => {
