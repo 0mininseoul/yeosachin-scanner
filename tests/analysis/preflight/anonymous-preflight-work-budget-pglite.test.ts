@@ -233,6 +233,21 @@ describe('shared Seoul-day free preflight quota', () => {
         await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
     });
 
+    it('carries the browser hash through the previous signed RPC during schema cache refresh', async () => {
+        await history(9);
+        await db.query("SELECT set_config('request.headers',$1,false)", [JSON.stringify({ 'x-preflight-quota-device': device })]);
+        try {
+            await db.query(`
+                SELECT * FROM create_or_replay_analysis_v2_preflight_with_target_hash(
+                    $1,'owner@example.test','google','test.target','old-signed-request','production','{}','{}','p1','{}','{}',$2
+                )
+            `, [owner, target]);
+            await expect(admit('anonymous-after-old-rpc', { metered: true })).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+        } finally {
+            await db.exec("RESET request.headers");
+        }
+    });
+
     it('keeps the signed-in account limit when the owner uses a second browser', async () => {
         for (let i = 0; i < 10; i++) expect(await signed('signed-key-' + String(i).padStart(8,'0'))).toMatchObject({ created: true });
         await expect(signed('signed-key-another-browser', otherDevice)).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');

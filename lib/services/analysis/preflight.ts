@@ -691,7 +691,9 @@ interface OwnerQuery {
 }
 
 export interface PreflightSupabaseClient {
-    rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult>;
+    rpc(name: string, params: Record<string, unknown>): PromiseLike<RpcResult> & {
+        setHeader?(name: string, value: string): PromiseLike<RpcResult>;
+    };
     from(table: string): OwnerQuery;
 }
 
@@ -1060,7 +1062,12 @@ export function createSupabasePreflightStore(
                 p_pricing_snapshot: pricingSnapshot(),
                 p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
             };
-            const legacyCreate = () => client.rpc(PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc, params);
+            const legacyCreate = () => {
+                const request = client.rpc(PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc, params);
+                if (!input.quotaDeviceHash) return request;
+                if (!request.setHeader) throw new Error('PREFLIGHT_PERSISTENCE_ERROR: missing quota header support.');
+                return request.setHeader('x-preflight-quota-device', input.quotaDeviceHash);
+            };
             let { data, error } = await (input.quotaDeviceHash === undefined
                 ? legacyCreate()
                 : client.rpc(PREFLIGHT_DATABASE_NAMES.createDailyBudgetedRpc, {

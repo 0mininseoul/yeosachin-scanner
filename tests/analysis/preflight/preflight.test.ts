@@ -1482,12 +1482,13 @@ describe('preflight persistence adapter', () => {
 
     it.each(['PGRST202', 'P0001'])('only falls back before the signed daily create RPC exists (%s)', async code => {
         const quotaDeviceHash = 'b'.repeat(64);
+        const setHeader = vi.fn().mockResolvedValue({
+            data: [{ preflight_id: preflightId, expires_at: expiresAt, created: true, preflight_status: 'pending' }],
+            error: null,
+        });
         const rpc = vi.fn()
             .mockResolvedValueOnce({ data: null, error: { code, message: 'PREFLIGHT_FREE_DAILY_CAP' } })
-            .mockResolvedValueOnce({
-                data: [{ preflight_id: preflightId, expires_at: expiresAt, created: true, preflight_status: 'pending' }],
-                error: null,
-            });
+            .mockReturnValueOnce({ setHeader });
         const store = createSupabasePreflightStore({ rpc, from: vi.fn() as never });
         const result = store.createOrReplay({
             userId, email: 'owner@example.com', authProvider: 'google', targetInstagramId: 'target.name',
@@ -1500,6 +1501,7 @@ describe('preflight persistence adapter', () => {
             await expect(result).resolves.toMatchObject({ preflightId });
             expect(rpc.mock.calls[1][0]).toBe('create_or_replay_analysis_v2_preflight_with_target_hash');
             expect(rpc.mock.calls[1][1]).not.toHaveProperty('p_device_hash');
+            expect(setHeader).toHaveBeenCalledExactlyOnceWith('x-preflight-quota-device', quotaDeviceHash);
         } else {
             await expect(result).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
             expect(rpc).toHaveBeenCalledOnce();

@@ -260,14 +260,17 @@ CREATE FUNCTION public.create_or_replay_analysis_v2_preflight_with_target_hash(
     p_policy_versions_snapshot jsonb, p_target_input_hash text
 ) RETURNS TABLE(preflight_id uuid, created boolean, preflight_status text, expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+    v_device_hash varchar := nullif(pg_catalog.current_setting('request.headers',true),'')::jsonb
+        ->> 'x-preflight-quota-device';
 BEGIN
     RETURN QUERY SELECT * FROM public.create_daily_budgeted_analysis_v2_preflight(
         p_user_id,p_email,p_auth_provider,p_target_instagram_id,p_idempotency_key,p_access_mode,
         p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
-        p_policy_versions_snapshot,p_target_input_hash,NULL
+        p_policy_versions_snapshot,p_target_input_hash,v_device_hash
     );
 EXCEPTION WHEN raise_exception THEN
-    IF SQLERRM = 'PREFLIGHT_FREE_DAILY_CAP' THEN
+    IF SQLERRM = 'PREFLIGHT_FREE_DAILY_CAP' AND v_device_hash IS NULL THEN
         RAISE EXCEPTION 'ANALYSIS_V2_PREFLIGHT_RATE_LIMITED';
     END IF;
     RAISE;
