@@ -232,7 +232,17 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 {visible.map(({ row, status: rowStatus, customer }) => {
                     const cost = orderCost(row);
                     return <tr key={row.orderId} className={rowStatus.tone === 'block' ? 'is-block' : rowStatus.tone === 'warn' ? 'is-flag' : undefined}>
-                        <td><button type="button" className="ac-link" onClick={() => onOpen(row, requestId)}>@{row.targetInstagramId}</button><span className="ac-sub">{sortByCompletion ? row.completedAt ? formatDateTime(row.completedAt) : '완료 기록 없음' : formatDateTime(row.paidAt)}{row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}</span></td>
+                        <td>
+                            <button type="button" className="ac-link" onClick={() => onOpen(row, requestId)}>@{row.targetInstagramId}</button>
+                            {sortByCompletion ? <span className="ac-sub">{row.completedAt
+                                ? <>완료 시각 <time dateTime={row.completedAt}>{formatDateTime(row.completedAt)}</time></>
+                                : '완료 기록 없음'}</span> : null}
+                            <span className="ac-sub">
+                                {sortByCompletion ? '결제 시각 ' : null}
+                                <time dateTime={row.paidAt}>{formatDateTime(row.paidAt)}</time>
+                                {row.excludedInstagramId ? ` · 제외 @${row.excludedInstagramId}` : ''}
+                            </span>
+                        </td>
                         <td><CustomerCell customer={customer} orderId={row.orderId} /></td>
                         <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>
                         <td className="ac-num"><b className="ac-strong">{formatKrw(row.paidAmountKrw)}</b><span className="ac-sub">{row.planId}</span></td>
