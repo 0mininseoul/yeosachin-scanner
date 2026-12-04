@@ -84,7 +84,7 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
         JOIN public.earlybird_relationship_evidence_recoveries scope ON scope.order_id=o.id
         JOIN public.analysis_pipeline_jobs j ON (j.request_id,j.job_key)=(o.result_request_id,'track:relationships:collect')
         WHERE o.result_request_id=p_request
-          AND (j.dispatch_generation,j.dispatch_workload_role,j.dispatch_contract_version)=(2,'paid',2)
+          AND j.dispatch_generation>=2 AND (j.dispatch_workload_role,j.dispatch_contract_version)=('paid',2)
           AND CASE public.earlybird_basic_nologin_repair_scope(p_request)
               WHEN 137 THEN public.earlybird_basic_1952_coregent_state(p_request,scope.source_request_id)
               WHEN 50 THEN public.earlybird_basic_2306_coregent_state(p_request,scope.source_request_id) END='ready'
