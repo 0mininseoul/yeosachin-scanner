@@ -205,7 +205,10 @@ const adminOrderRowSchema = z.object({
 export type AdminOrderRow = Omit<z.infer<typeof adminOrderRowSchema>, 'cursorPaidAt' | 'cursorId'>;
 
 const orderCursorSchema = z.object({ p: timestamp, i: z.string().uuid() }).strict();
-const completionOrderCursorSchema = orderCursorSchema.extend({ c: timestamp.nullable() });
+const orderSortVersion = z.number().int().positive().default(1);
+const completionOrderCursorSchema = orderCursorSchema.extend({ c: timestamp.nullable(), v: orderSortVersion });
+
+export class AdminOrderSortCursorStaleError extends Error {}
 
 export function encodeOrderCursor(paidAt: string, id: string): string {
     return Buffer.from(JSON.stringify({ p: paidAt, i: id })).toString('base64url');
@@ -223,7 +226,7 @@ export function decodeOrderCursor(value: string): { paidAt: string; id: string }
 function decodeCompletionOrderCursor(value: string) {
     try {
         const cursor = completionOrderCursorSchema.parse(JSON.parse(Buffer.from(value, 'base64url').toString('utf8')));
-        return { paidAt: cursor.p, id: cursor.i, completedAt: cursor.c };
+        return { paidAt: cursor.p, id: cursor.i, completedAt: cursor.c, version: cursor.v };
     } catch {
         throw new AdminConsoleCursorInvalidError();
     }
@@ -263,11 +266,12 @@ export async function loadAdminOrders(
         ? await client.rpc('load_admin_orders_filtered', { ...params, ...filters })
         : await client.rpc('load_admin_orders', params);
     if (error) throw new Error('ADMIN_ORDERS_UNAVAILABLE');
-    const rows = z.object({ rows: z.array(adminOrderRowSchema).max(51) }).parse(data).rows;
+    const { rows, sortVersion } = z.object({ rows: z.array(adminOrderRowSchema).max(51), sortVersion: orderSortVersion }).parse(data);
+    if (completionCursor && completionCursor.version !== sortVersion) throw new AdminOrderSortCursorStaleError();
     const page = rows.slice(0, query.pageSize);
     const last = rows.length > query.pageSize ? page.at(-1) : undefined;
     const nextCursor = last && sortByCompletion
-        ? Buffer.from(JSON.stringify({ p: last.cursorPaidAt, i: last.cursorId, c: last.completedAt ?? null })).toString('base64url')
+        ? Buffer.from(JSON.stringify({ p: last.cursorPaidAt, i: last.cursorId, c: last.completedAt ?? null, v: sortVersion })).toString('base64url')
         : last ? encodeOrderCursor(last.cursorPaidAt, last.cursorId) : null;
     return {
         rows: page.map(row => {

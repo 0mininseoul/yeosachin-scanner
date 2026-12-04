@@ -44,20 +44,20 @@ INSERT INTO order_sort_fixture
 SELECT ('00000000-0000-4000-8000-00000000000' || n)::uuid,
        ('10000000-0000-4000-8000-00000000000' || n)::uuid,
        '20000000-0000-4000-8000-000000000001'::uuid, n
-FROM generate_series(1, 7) AS n;
+FROM generate_series(1, 8) AS n;
 INSERT INTO earlybird_orders (id, user_id, result_request_id, status, paid_at, disclosure_text)
-SELECT order_id, account_id, CASE WHEN n NOT IN (4, 5, 6, 7) THEN request_id END,
+SELECT order_id, account_id, CASE WHEN n NOT IN (4, 6, 7) THEN request_id END,
        CASE WHEN n=2 THEN 'refunded' WHEN n IN (1, 4) THEN 'paid' ELSE 'completed' END,
        '2026-12-04T09:00:00Z'::timestamptz - n * interval '1 minute',
        CASE WHEN n IN (6,7) THEN 'retained_order_ledger' END
-FROM order_sort_fixture;
+FROM order_sort_fixture WHERE n<8;
 INSERT INTO analysis_requests (id, user_id, status, completed_at)
 SELECT request_id, account_id, 'completed',
        CASE WHEN n IN (2,3) THEN '2026-12-04T10:00:00.123456Z'::timestamptz
             ELSE '2026-12-04T12:00:00Z'::timestamptz END
 FROM order_sort_fixture WHERE n IN (2,3,6);
-INSERT INTO earlybird_fulfillments (order_id,status,completed_at)
-SELECT order_id,'completed','2026-12-04T11:00:00Z' FROM order_sort_fixture WHERE n=5;
+INSERT INTO earlybird_fulfillments (order_id,request_id,status,completed_at)
+SELECT order_id,request_id,'completed','2026-12-04T11:00:00Z' FROM order_sort_fixture WHERE n=5;
 INSERT INTO admin_retained_order_request_links
 SELECT order_id,request_id FROM order_sort_fixture WHERE n IN (6,7);
 INSERT INTO earlybird_fulfillments (order_id,request_id,status,completed_at)
@@ -125,16 +125,18 @@ it('moves a recovered order to the top only when its fulfillment actually comple
             UPDATE earlybird_orders SET status='analysis_in_progress'
             WHERE id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
             INSERT INTO analysis_requests (id,user_id,status,completed_at)
-            SELECT request_id,account_id,'completed','2026-12-04T12:25:00Z' FROM order_sort_fixture WHERE n=1;
+            SELECT request_id,account_id,'completed','2026-12-04T12:25:00Z' FROM order_sort_fixture WHERE n=8;
             INSERT INTO earlybird_fulfillments (order_id,request_id,status)
-            SELECT order_id,request_id,'analysis_in_progress' FROM order_sort_fixture WHERE n=1;
+            SELECT earlier.order_id,recovered.request_id,'analysis_in_progress'
+            FROM order_sort_fixture AS earlier CROSS JOIN order_sort_fixture AS recovered
+            WHERE earlier.n=1 AND recovered.n=8;
         `);
         expect(orderNumbers(await sorted())).toEqual([6, 5]);
 
         await db.exec(`
             UPDATE earlybird_fulfillments SET status='completed', completed_at='2026-12-04T13:15:00.123456Z'
             WHERE order_id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
-            UPDATE earlybird_orders SET status='completed'
+            UPDATE earlybird_orders SET status='completed', result_request_id=(SELECT request_id FROM order_sort_fixture WHERE n=8)
             WHERE id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
         `);
         const first = await sorted();

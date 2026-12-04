@@ -433,6 +433,8 @@ describe('operator console routes', () => {
         expect(mocks.rpc).toHaveBeenLastCalledWith('load_admin_orders_sorted', expect.objectContaining({
             p_cursor_completed_at: completedAt, p_cursor_paid_at: first.cursorPaidAt, p_cursor_id: id,
         }));
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [], sortVersion: 2 }, error: null });
+        expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(409);
         params.set('sort', 'paidAt');
         expect((await getOrders(new Request(`https://example.test/api/admin/orders?${params}`))).status).toBe(400);
     });

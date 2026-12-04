@@ -22,12 +22,16 @@ DECLARE
                     AND orders.status IN ('completed', 'refunded', 'cancelled', 'refund_pending')
                     THEN completion_analysis.completed_at
             END AS completed_at,$completion$;
+    return_anchor TEXT := $return$    RETURN pg_catalog.jsonb_build_object('rows', v_rows);$return$;
+    versioned_return TEXT := $return$    RETURN pg_catalog.jsonb_build_object('rows', v_rows, 'sortVersion', 2);$return$;
 BEGIN
     IF pg_catalog.length(definition) - pg_catalog.length(pg_catalog.replace(definition, anchor, ''))
-        <> pg_catalog.length(anchor) THEN
+        <> pg_catalog.length(anchor)
+        OR pg_catalog.length(definition) - pg_catalog.length(pg_catalog.replace(definition, return_anchor, ''))
+        <> pg_catalog.length(return_anchor) THEN
         RAISE EXCEPTION 'ADMIN_ORDERS_COMPLETION_SORT_DEFINITION_DRIFT';
     END IF;
-    EXECUTE pg_catalog.replace(definition, anchor, completion);
+    EXECUTE pg_catalog.replace(pg_catalog.replace(definition, anchor, completion), return_anchor, versioned_return);
 END;
 $migration$;
 
