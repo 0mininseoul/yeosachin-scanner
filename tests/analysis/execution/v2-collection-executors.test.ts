@@ -4282,9 +4282,16 @@ describe('analysis V2 concrete collection executors', () => {
         }));
     });
 
-    it.each([true, false])('reads the pinned 29-row Basic batch with no new provider run (dataset: %s)', async matches => {
-        const usernames = Array.from({ length: 118 }, (_, index) => 'candidate' + index);
-        const retained = usernames.slice(30, 60);
+    it.each([
+        { plan: 'basic' as const, matches: true },
+        { plan: 'basic' as const, matches: false },
+        { plan: 'standard' as const, matches: true },
+        { plan: 'standard' as const, matches: false },
+    ])('reads the pinned 29-row $plan batch with no new provider run (dataset: $matches)', async ({ plan, matches }) => {
+        const standard = plan === 'standard';
+        const batch = standard ? 2 : 1;
+        const usernames = Array.from({ length: standard ? 123 : 118 }, (_, index) => 'candidate' + index);
+        const retained = usernames.slice(batch * 30, (batch + 1) * 30);
         const collected = retained.slice(0, 29);
         const missing = retained.slice(29);
         const operationKey = createAnalysisV2ProviderOperationKey(
@@ -4320,9 +4327,10 @@ describe('analysis V2 concrete collection executors', () => {
             const repair = vi.fn();
             const execute = createAnalysisV2ProfileFetchExecutor({
                 requestContextStore: contextStore(requestContext({
-                    planId: 'basic', followersDeclaredCount: 386, followingDeclaredCount: 313,
-                    detailedMutualLimit: 300, paidVertexIncidentRecovery: true,
-                    paidBasic001015AbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+                    planId: plan, followersDeclaredCount: standard ? 630 : 386,
+                    followingDeclaredCount: standard ? 255 : 313, detailedMutualLimit: standard ? 600 : 300,
+                    paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
+                    ...(standard ? { paidStandard000454AbortedProfile: true } : { paidBasic001015AbortedProfile: true }),
                 })),
                 providerRunStore: providers.value,
                 profileCheckpointStore: stores.store,
@@ -4330,15 +4338,15 @@ describe('analysis V2 concrete collection executors', () => {
                 runProfileRepair: repair,
                 env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
             });
-            const stateWithBatch = state({ planId: 'basic', relationships:
+            const stateWithBatch = state({ planId: plan, relationships:
                 relationshipManifest(createAnalysisV2CollectionTopology('profiles', usernames)) });
-            const context = stageContext('profile_fetch', stateWithBatch, 1);
+            const context = stageContext('profile_fetch', stateWithBatch, batch);
             if (matches) {
                 await expect(execute(context)).resolves.toMatchObject({
-                    checkpoint: { manifest: { batch: 1, itemCount: 30 } },
+                    checkpoint: { manifest: { batch, itemCount: 30 } },
                 });
                 await expect(execute(context)).resolves.toMatchObject({
-                    checkpoint: { manifest: { batch: 1, itemCount: 30 } },
+                    checkpoint: { manifest: { batch, itemCount: 30 } },
                 });
             } else {
                 await expect(execute(context)).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
