@@ -1259,6 +1259,20 @@ export function createAnalysisV2RelationshipsExecutor(
                     : 'PAID_BASIC_PRIVATE_NAME_RECOVERY_INPUT_DRIFT');
             }
         }
+        if (request.paidStandard235008PrivateNameKeys) {
+            const oldPrivateRows = staging.privateMutualRows;
+            const key = (start: number, end: number) => createPrivateNameBatchIdentity(
+                oldPrivateRows.slice(start, end).map(row => ({
+                    id: analysisV2CandidateId(row.username), username: row.username,
+                    ...(row.fullName ? { fullName: row.fullName } : {}),
+                })), AI_STAGE_POLICY_V211_VERSION,
+            ).operationKey;
+            if (oldPrivateRows.length !== 142 || staging.detailedPublicUsernames.length !== 250
+                || key(0, 100) !== request.paidStandard235008PrivateNameKeys[0]
+                || key(100, 142) !== request.paidStandard235008PrivateNameKeys[1]) {
+                throw new Error('PAID_STANDARD_235008_PRIVATE_NAME_INPUT_DRIFT');
+            }
+        }
         if (
             request.excludedUsername
             && (
@@ -1530,6 +1544,12 @@ function requiresUnauthorizedFreshProfileRepair(
         && deriveRepairUsernames(resume).length > 0;
 }
 
+function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestContext) {
+    if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
+    if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
+    return null;
+}
+
 const RETAINED_PROFILE_GET_TIMEOUT_SECS = 5;
 const RETAINED_PROFILE_TRANSIENT_HTTP = new Set([408, 429, 500, 502, 503, 504]);
 const RETAINED_PROFILE_TRANSIENT_NETWORK = new Set([
@@ -1540,6 +1560,7 @@ const RETAINED_PROFILE_TRANSIENT_NETWORK = new Set([
 async function loadRetainedAbortedProfile(input: {
     claim: AnalysisV2CollectionJobClaim;
     usernames: readonly string[];
+    collectedCount: number;
     operationKey: string;
     providerInputHash: string;
     env: Record<string, string | undefined>;
@@ -1564,7 +1585,7 @@ async function loadRetainedAbortedProfile(input: {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
         }
         const { items } = await waitForSettledApifyProfileDataset(
-            client, run.defaultDatasetId, 13,
+            client, run.defaultDatasetId, input.usernames.length,
             { datasetReadRetries: 0, datasetRetryBaseDelayMs: 0, strictEnvelope: true, propagateReadError: true },
             Date.now() + 15_000,
         );
@@ -1574,7 +1595,8 @@ async function loadRetainedAbortedProfile(input: {
             ...input.usernames.filter(name => profile.profilesByUsername.has(name) === present),
         ]));
         if (
-            items.length !== 10 || profile.datasetContaminated || profile.profilesByUsername.size !== 10
+            items.length !== input.collectedCount || profile.datasetContaminated
+            || profile.profilesByUsername.size !== input.collectedCount
             || profile.failuresByUsername.size !== 0 || profile.notFoundUsernames.size !== 0
             || membership(true) !== receipt.collectedMembership || membership(false) !== receipt.missingMembership
         ) {
@@ -1626,14 +1648,15 @@ async function durableFreshApifyProfiles(input: {
         canonicalInput,
     );
     const providerInputHash = createAnalysisV2ProviderInputHash(canonicalInput);
-    if (request.paidStandardRetainedAbortedProfile) {
-        if (claim.jobKey !== 'track:profiles:batch:4' || usernames.length !== 13) {
+    const retained = retainedAbortedProfileContract(request);
+    if (retained) {
+        if (claim.jobKey !== retained.jobKey || usernames.length !== retained.collected + retained.missing) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
         }
         const saved = await dependencies.profileCheckpointStore.load(identity);
         if (saved) return saved;
         const results = await dependencies.loadRetainedAbortedProfile({
-            claim, usernames, operationKey, providerInputHash, env: dependencies.env,
+            claim, usernames, collectedCount: retained.collected, operationKey, providerInputHash, env: dependencies.env,
         });
         return dependencies.profileCheckpointStore.checkpointFreshApify({
             ...identity, requestedUsernames: usernames, results: checkpointAttemptResults(results),
@@ -1961,7 +1984,7 @@ async function repairProfileBatch(input: {
 }): Promise<AnalysisV2ProfileFetchResume> {
     const { dependencies, claim, request, usernames, resume } = input;
     const scopedFinalRepair = request.paidBasicProfileFinalRepair === true;
-    const retainedStandardRepair = request.paidStandardRetainedAbortedProfile === true;
+    const retained = retainedAbortedProfileContract(request);
     if (!isBetaFreePoolRequest(request)
         && collectionProviderForRequest(request, dependencies) === 'selfhosted_auth') {
         return resume;
@@ -1971,7 +1994,7 @@ async function repairProfileBatch(input: {
     // completeness gate fails closed until an operator retry/recovery policy
     // is introduced. Beta and authorized test requests retain their legacy
     // repair behavior below.
-    if (!scopedFinalRepair && !retainedStandardRepair && !isBetaFreePoolRequest(request)
+    if (!scopedFinalRepair && !retained && !isBetaFreePoolRequest(request)
         && !isAuthorizedTestOperationRequest(request)
         && collectionProviderForRequest(request, dependencies) === 'apify') {
         return resume;
@@ -1994,10 +2017,11 @@ async function repairProfileBatch(input: {
         || !resume.fallbackResults.some(({ outcome }) => outcome.requestedUsername === repairUsernames[0]
             && outcome.status === 'failed' && outcome.failureCategory === 'incomplete')
     )) throw new Error('PAID_BASIC_PROFILE_FINAL_REPAIR_EVIDENCE_DRIFT');
-    if (retainedStandardRepair && (
-        claim.jobKey !== 'track:profiles:batch:4' || usernames.length !== 13 || repairUsernames.length !== 3
-        || resume.primaryResults.filter(({ outcome }) => outcome.status === 'success').length !== 10
-        || resume.fallbackCapturedAt === null || resume.fallbackResults.length !== 3
+    if (retained && (
+        claim.jobKey !== retained.jobKey || usernames.length !== retained.collected + retained.missing
+        || repairUsernames.length !== retained.missing
+        || resume.primaryResults.filter(({ outcome }) => outcome.status === 'success').length !== retained.collected
+        || resume.fallbackCapturedAt === null || resume.fallbackResults.length !== retained.missing
         || resume.fallbackResults.some(({ outcome }, index) => outcome.requestedUsername !== repairUsernames[index]
             || outcome.status !== 'failed' || outcome.failureCategory !== 'incomplete' || outcome.requestCount !== 0)
     )) throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
@@ -2009,7 +2033,7 @@ async function repairProfileBatch(input: {
     }
 
     const identity = profileIdentity(claim);
-    const actorBuild = request.paidBasicProfileBuildRecovery || retainedStandardRepair
+    const actorBuild = request.paidBasicProfileBuildRecovery || retained
         ? PAID_RETAINED_PROFILE_RECOVERY_BUILD : undefined;
     const canonicalInput = profileRepairIdentity(repairUsernames, actorBuild);
     const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
@@ -2025,7 +2049,7 @@ async function repairProfileBatch(input: {
         inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
         actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
         maxChargeUsd: profileRepairMaximumCharge(repairUsernames.length),
-        requireCurrentProviderRun: scopedFinalRepair || retainedStandardRepair,
+        requireCurrentProviderRun: scopedFinalRepair || retained !== null,
     });
     Object.assign(mutableProviderRun, binding.checkpoint);
     const credentialSlot = binding.checkpoint.credentialSlot;
@@ -2042,13 +2066,13 @@ async function repairProfileBatch(input: {
             providerRunCheckpoint: mutableProviderRun,
             env: dependencies.env,
             ...(actorBuild ? { actorBuild } : {}),
-            ...(retainedStandardRepair ? { retainedStandardRepair: true } : {}),
+            ...(retained ? { retainedProfileRepairCount: retained.missing } : {}),
         });
     } catch (error) {
         if (binding.evidenceRun) throw adoptionDatasetUnavailable(error);
         throw error;
     }
-    if (scopedFinalRepair || retainedStandardRepair) {
+    if (scopedFinalRepair || retained) {
         await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
     }
     return dependencies.profileCheckpointStore.checkpointRepair({

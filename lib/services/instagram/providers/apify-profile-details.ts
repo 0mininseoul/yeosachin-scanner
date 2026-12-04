@@ -120,7 +120,7 @@ interface RunReplacementProfileDetailsInput {
     credentialSlot: ApifyCredentialSlot;
     maxTotalChargeUsd: number;
     actorBuild?: ReplacementProfileBuild;
-    retainedStandardRepair?: true;
+    retainedProfileRepairCount?: 3 | 26;
     context?: ProviderCallContext;
 }
 
@@ -132,8 +132,8 @@ export async function runReplacementProfileDetails(
     const startedAt = Date.now();
     const usernames = canonicalUsernames(input.usernames);
     const actorBuild = input.actorBuild ?? REPLACEMENT_PROFILE_ACTOR.build;
-    if (input.retainedStandardRepair || actorBuild === PAID_RETAINED_PROFILE_RECOVERY_BUILD) {
-        const expectedCount = input.retainedStandardRepair ? 3 : 1;
+    if (input.retainedProfileRepairCount || actorBuild === PAID_RETAINED_PROFILE_RECOVERY_BUILD) {
+        const expectedCount = input.retainedProfileRepairCount ?? 1;
         if (actorBuild !== PAID_RETAINED_PROFILE_RECOVERY_BUILD || usernames.length !== expectedCount
             || input.credentialSlot !== 'secondary'
             || input.maxTotalChargeUsd !== expectedCount * REPLACEMENT_PROFILE_ACTOR.estimatedResultCostUsd) {

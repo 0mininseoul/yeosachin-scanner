@@ -4130,16 +4130,23 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it.each([
-        { explicitOmissions: true, repaired: 3, succeeds: true },
-        { explicitOmissions: true, repaired: 2, succeeds: true },
-        { explicitOmissions: true, repaired: 1, succeeds: false },
-        { explicitOmissions: false, repaired: 3, succeeds: false },
-    ])('repairs only the retained Standard omissions ($explicitOmissions, $repaired usable)', async ({
-        explicitOmissions, repaired, succeeds,
+        { missingCount: 3, explicitOmissions: true, repaired: 3, succeeds: true },
+        { missingCount: 3, explicitOmissions: true, repaired: 2, succeeds: true },
+        { missingCount: 3, explicitOmissions: true, repaired: 1, succeeds: false },
+        { missingCount: 3, explicitOmissions: false, repaired: 3, succeeds: false },
+        { missingCount: 26, explicitOmissions: true, repaired: 26, succeeds: true },
+        { missingCount: 26, explicitOmissions: true, repaired: 23, succeeds: true },
+        { missingCount: 26, explicitOmissions: true, repaired: 22, succeeds: false },
+        { missingCount: 26, explicitOmissions: false, repaired: 26, succeeds: false },
+    ])('repairs only the retained Standard omissions ($missingCount omitted, $repaired usable, $explicitOmissions pinned)', async ({
+        missingCount, explicitOmissions, repaired, succeeds,
     }) => {
-        const retained = Array.from({ length: 13 }, (_, index) => 'retained' + index);
-        const missing = [retained[1], retained[6], retained[11]];
-        const usernames = [...Array.from({ length: 120 }, (_, index) => 'candidate' + index), ...retained];
+        const second = missingCount === 26;
+        const batch = second ? 0 : 4;
+        const itemCount = second ? 30 : 13;
+        const retained = Array.from({ length: itemCount }, (_, index) => 'retained' + index);
+        const missing = second ? retained.slice(4) : [retained[1], retained[6], retained[11]];
+        const usernames = [...Array.from({ length: batch * 30 }, (_, index) => 'candidate' + index), ...retained];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
         const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
@@ -4162,9 +4169,10 @@ describe('analysis V2 concrete collection executors', () => {
         });
         const execute = createAnalysisV2ProfileFetchExecutor({
             requestContextStore: contextStore(requestContext({
-                planId: 'standard', followersDeclaredCount: 411, followingDeclaredCount: 216,
-                detailedMutualLimit: 600, paidVertexIncidentRecovery: true,
-                paidStandardRetainedAbortedProfile: true, orderScopedCredentialSlot: 'secondary',
+                planId: 'standard', followersDeclaredCount: second ? 694 : 411,
+                followingDeclaredCount: second ? 600 : 216, detailedMutualLimit: 600,
+                paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
+                ...(second ? { paidStandard235008AbortedProfile: true } : { paidStandardRetainedAbortedProfile: true }),
             })),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
@@ -4176,11 +4184,11 @@ describe('analysis V2 concrete collection executors', () => {
         });
         const context = stageContext('profile_fetch', state({
             planId: 'standard', relationships: relationshipManifest(topology),
-        }), 4);
+        }), batch);
         for (let delivery = 0; delivery < 2; delivery++) {
             if (succeeds) {
                 await expect(execute(context)).resolves.toMatchObject({
-                    checkpoint: { manifest: { batch: 4, itemCount: 13 } },
+                    checkpoint: { manifest: { batch, itemCount } },
                 });
             } else {
                 await expect(execute(context)).rejects.toThrow(explicitOmissions
@@ -4198,10 +4206,10 @@ describe('analysis V2 concrete collection executors', () => {
         if (explicitOmissions) {
             expect(repair).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 usernames: missing, credentialSlot: 'secondary',
-                actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedStandardRepair: true,
+                actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: missingCount,
             }));
             expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                actorId: 'apify/instagram-scraper', maxChargeUsd: 0.0081,
+                actorId: 'apify/instagram-scraper', maxChargeUsd: second ? 0.0702 : 0.0081,
                 operationKey: createAnalysisV2ProviderOperationKey(
                     'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
                 ),
