@@ -1135,14 +1135,25 @@ export function demoReport424Fixture(fixture: DemoFixture): DemoFixture {
             notScreenedMutuals: 0,
             genderStats,
         },
-        publicAccounts: fixture.publicAccounts.map((account, index, accounts) => ({
-            ...account,
-            profileImage: accounts[(index + 17) % accounts.length].profileImage,
-            oneLineOverview: updateTargetName(account.oneLineOverview),
-            highRiskNarrative: account.highRiskNarrative
-                ? [updateTargetName(account.highRiskNarrative[0]), updateTargetName(account.highRiskNarrative[1])]
-                : null,
-        })),
+        publicAccounts: fixture.publicAccounts.map((account, index, accounts) => {
+            const alternateName = account.featuredRank === 1 ? '윤서아' : null;
+            const updateNames = (text: string) => {
+                const withTargetName = updateTargetName(text);
+                return alternateName && account.fullName
+                    ? withTargetName.replaceAll(account.fullName, alternateName)
+                    : withTargetName;
+            };
+
+            return {
+                ...account,
+                fullName: alternateName ?? account.fullName,
+                profileImage: accounts[(index + 17) % accounts.length].profileImage,
+                oneLineOverview: updateNames(account.oneLineOverview),
+                highRiskNarrative: account.highRiskNarrative
+                    ? [updateNames(account.highRiskNarrative[0]), updateNames(account.highRiskNarrative[1])]
+                    : null,
+            };
+        }),
         privateAccounts: fixture.privateAccounts.map((account, index, accounts) => ({
             ...account,
             profileImage: accounts[(index + 31) % accounts.length].profileImage,
