@@ -212,6 +212,8 @@ td.ac-empty { text-align: center; }
 .ac-chart-t { font-size: 13px; font-weight: 600; line-height: 1.4; color: var(--ac-text-2); }
 .ac-chart-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 .ac-chart-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.ac-chart-reorder-control { position: relative; }
+.ac-chart-reorder-buttons { position: absolute; z-index: 6; top: calc(100% + 4px); right: 0; display: grid; gap: 4px; padding: 5px; border: 1px solid var(--ac-line); border-radius: 8px; background: var(--ac-panel); box-shadow: 0 6px 16px #17203622; }
 .ac-chart-handle { display: grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--ac-muted); cursor: grab; touch-action: none; }
 .ac-chart-handle:hover { background: var(--ac-bg); color: var(--ac-text); }
 .ac-chart-handle:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: 1px; }

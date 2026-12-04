@@ -47,12 +47,16 @@ type ActiveDrag = {
     x: number;
     y: number;
     scrollFrame: number | null;
+    scrollContainer: HTMLElement | null;
 };
 
-function scrollStep(y: number) {
+function scrollStep({ y, scrollContainer }: ActiveDrag) {
     const edge = 56;
-    if (y < edge) return -12;
-    if (y >= window.innerHeight - edge) return 12;
+    const bounds = scrollContainer?.getBoundingClientRect();
+    const top = Math.max(0, bounds?.top ?? 0);
+    const bottom = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight);
+    if (y < top + edge) return -12;
+    if (y >= bottom - edge) return 12;
     return 0;
 }
 
@@ -64,8 +68,10 @@ export function OverviewChartGrid({ charts, cherry }: { charts: OverviewCharts; 
     const order = currentOrder ?? chartOrder(savedOrder, defaults);
     const [dragState, setDragState] = useState<{ source: ChartId; target: ChartId | null } | null>(null);
     const [announcement, setAnnouncement] = useState('');
+    const [openControls, setOpenControls] = useState<ChartId | null>(null);
     const grid = useRef<HTMLDivElement>(null);
     const activeDrag = useRef<ActiveDrag | null>(null);
+    const suppressDragClick = useRef(false);
     const instructions = useId();
 
     useEffect(() => () => {
@@ -97,9 +103,12 @@ export function OverviewChartGrid({ charts, cherry }: { charts: OverviewCharts; 
 
     function beginDrag(event: PointerEvent<HTMLButtonElement>, id: ChartId) {
         if (!event.isPrimary || event.button !== 0 || activeDrag.current) return;
+        suppressDragClick.current = false;
+        const main = grid.current?.closest<HTMLElement>('.ac-main');
+        const scrollContainer = main && ['auto', 'scroll'].includes(getComputedStyle(main).overflowY) ? main : null;
         activeDrag.current = {
             id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, started: false,
-            x: event.clientX, y: event.clientY, scrollFrame: null,
+            x: event.clientX, y: event.clientY, scrollFrame: null, scrollContainer,
         };
         event.currentTarget.setPointerCapture?.(event.pointerId);
     }
@@ -110,13 +119,14 @@ export function OverviewChartGrid({ charts, cherry }: { charts: OverviewCharts; 
     }
 
     function scrollWhileDragging(drag: ActiveDrag) {
-        if (drag.scrollFrame !== null || !scrollStep(drag.y)) return;
+        if (drag.scrollFrame !== null || !scrollStep(drag)) return;
         drag.scrollFrame = window.requestAnimationFrame(() => {
             drag.scrollFrame = null;
-            if (activeDrag.current !== drag || !scrollStep(drag.y)) return;
-            const previousScroll = window.scrollY;
-            window.scrollBy(0, scrollStep(drag.y));
-            if (window.scrollY === previousScroll) return;
+            const delta = scrollStep(drag);
+            if (activeDrag.current !== drag || !delta) return;
+            const previousScroll = drag.scrollContainer?.scrollTop ?? window.scrollY;
+            (drag.scrollContainer ?? window).scrollBy({ top: delta, behavior: 'instant' });
+            if ((drag.scrollContainer?.scrollTop ?? window.scrollY) === previousScroll) return;
             updateTarget(drag);
             scrollWhileDragging(drag);
         });
@@ -126,6 +136,7 @@ export function OverviewChartGrid({ charts, cherry }: { charts: OverviewCharts; 
         const drag = activeDrag.current;
         if (!drag || drag.pointerId !== event.pointerId) return;
         if (!drag.started && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+        if (!drag.started) setOpenControls(null);
         drag.started = true;
         drag.x = event.clientX;
         drag.y = event.clientY;
@@ -145,41 +156,68 @@ export function OverviewChartGrid({ charts, cherry }: { charts: OverviewCharts; 
         const drag = activeDrag.current;
         if (!drag || drag.pointerId !== event.pointerId) return;
         const target = drag.started ? chartAt(event.clientX, event.clientY) : null;
+        suppressDragClick.current = drag.started;
         cancelDrag(event.pointerId);
         if (target) moveChart(drag.id, order.indexOf(target));
     }
 
     return <>
-        <p id={instructions} className="ac-sr">손잡이를 다른 차트로 드래그하거나 방향키로 위치를 이동하세요.</p>
+        <p id={instructions} className="ac-sr">손잡이를 드래그하거나 방향키로 이동하세요. 손잡이를 누르면 이동 버튼이 열립니다.</p>
         <div className="ac-charts" ref={grid}>
             {order.map((id, index) => <TrendChart key={id} {...charts[id]}
                 reorder={{
                     id,
                     state: dragState?.source === id ? 'moving' : dragState?.target === id ? 'target' : undefined,
-                    handle: <button type="button" className="ac-chart-handle"
-                        aria-label={`${charts[id].title} 위치 이동`}
-                        aria-describedby={instructions}
-                        title="드래그하여 차트 위치 이동"
-                        onPointerDown={event => beginDrag(event, id)}
-                        onPointerMove={dragOver}
-                        onPointerUp={finishDrag}
-                        onPointerCancel={event => cancelDrag(event.pointerId)}
-                        onLostPointerCapture={event => cancelDrag(event.pointerId)}
-                        onKeyDown={event => {
-                            const offset = keyboardMove[event.key];
-                            if (offset === undefined) return;
-                            event.preventDefault();
-                            moveChart(id, index + offset);
-                            const button = event.currentTarget;
-                            window.requestAnimationFrame(() => button.focus());
-                        }}
-                    >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                            <circle cx="6" cy="4" r="1.2" /><circle cx="10" cy="4" r="1.2" />
-                            <circle cx="6" cy="8" r="1.2" /><circle cx="10" cy="8" r="1.2" />
-                            <circle cx="6" cy="12" r="1.2" /><circle cx="10" cy="12" r="1.2" />
-                        </svg>
-                    </button>,
+                    handle: <div className="ac-chart-reorder-control" onKeyDown={event => {
+                        if (event.key !== 'Escape' || openControls !== id) return;
+                        setOpenControls(null);
+                        event.currentTarget.querySelector<HTMLButtonElement>('.ac-chart-handle')?.focus();
+                    }}>
+                        <button type="button" className="ac-chart-handle"
+                            aria-label={`${charts[id].title} 위치 이동`}
+                            aria-describedby={instructions}
+                            aria-expanded={openControls === id}
+                            title="드래그 또는 위치 이동 버튼 열기"
+                            onClick={event => {
+                                if (event.detail > 0 && suppressDragClick.current) {
+                                    suppressDragClick.current = false;
+                                    return;
+                                }
+                                setOpenControls(open => open === id ? null : id);
+                            }}
+                            onPointerDown={event => beginDrag(event, id)}
+                            onPointerMove={dragOver}
+                            onPointerUp={finishDrag}
+                            onPointerCancel={event => cancelDrag(event.pointerId)}
+                            onLostPointerCapture={event => cancelDrag(event.pointerId)}
+                            onKeyDown={event => {
+                                const offset = keyboardMove[event.key];
+                                if (offset === undefined) return;
+                                event.preventDefault();
+                                moveChart(id, index + offset);
+                                const button = event.currentTarget;
+                                window.requestAnimationFrame(() => button.focus());
+                            }}
+                        >
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                                <circle cx="6" cy="4" r="1.2" /><circle cx="10" cy="4" r="1.2" />
+                                <circle cx="6" cy="8" r="1.2" /><circle cx="10" cy="8" r="1.2" />
+                                <circle cx="6" cy="12" r="1.2" /><circle cx="10" cy="12" r="1.2" />
+                            </svg>
+                        </button>
+                        {openControls === id ? <div className="ac-chart-reorder-buttons" role="group" aria-label={`${charts[id].title} 차트 위치`}>
+                            {[-1, 1].map(offset => <button key={offset} type="button" className="ac-btn ac-btn--sm"
+                                disabled={index + offset < 0 || index + offset >= order.length}
+                                onClick={event => {
+                                    const handle = event.currentTarget.closest('.ac-chart-reorder-control')
+                                        ?.querySelector<HTMLButtonElement>('.ac-chart-handle');
+                                    moveChart(id, index + offset);
+                                    setOpenControls(null);
+                                    window.requestAnimationFrame(() => handle?.focus());
+                                }}
+                            >{offset < 0 ? '앞으로 이동' : '뒤로 이동'}</button>)}
+                        </div> : null}
+                    </div>,
                 }}
             />)}
         </div>

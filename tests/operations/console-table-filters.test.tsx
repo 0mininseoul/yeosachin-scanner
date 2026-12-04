@@ -175,9 +175,15 @@ it('keeps the default trend order, reorders cards, and remembers each product la
 
         const signupHandle = container.querySelector<HTMLButtonElement>('button[aria-label="가입자 위치 이동"]')!;
         await act(async () => signupHandle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
-        const saved = ['매출', '순방문자', '결제자', '가입자', '사전 분석 요청 건수', '지출된 원가'];
-        expect(chartTitles()).toEqual(saved);
+        expect(chartTitles()).toEqual(['매출', '순방문자', '결제자', '가입자', '사전 분석 요청 건수', '지출된 원가']);
         expect(container.querySelector('[role="status"]')?.textContent).toContain('가입자 차트를 4번째로 이동했습니다.');
+
+        await act(async () => signupHandle.click());
+        const controls = container.querySelector('[aria-label="가입자 차트 위치"]')!;
+        const moveEarlier = [...controls.querySelectorAll('button')].find(button => button.textContent === '앞으로 이동')!;
+        await act(async () => moveEarlier.click());
+        const saved = ['매출', '순방문자', '가입자', '결제자', '사전 분석 요청 건수', '지출된 원가'];
+        expect(chartTitles()).toEqual(saved);
 
         await act(async () => root.render(<OverviewTrends key="cherry" overview={overview} overviewError={null} cherry />));
         expect(chartTitles()).toEqual(['순방문자', '결제자', '지출된 원가']);
