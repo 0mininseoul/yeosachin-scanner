@@ -49,6 +49,7 @@ const contextSchema = z.object({
     paidStandard1053CoderXFollowers: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
+    paidBasic0501CoregentArchive: z.enum(['blocked', 'ready']).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasic1700FollowingRepair: z.literal(true).optional(),
@@ -132,6 +133,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidStandard1053CoderXFollowers?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
+    paidBasic0501CoregentArchive?: 'blocked' | 'ready';
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidBasic1700FollowingRepair?: true;
@@ -255,6 +257,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.relationshipCoveragePolicy
                     && (claim.jobKey !== 'track:relationships:collect'
                         || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))
+                || (parsed.data.paidBasic0501CoregentArchive
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
+                        || parsed.data.providerExecutionPolicy !== null || !parsed.data.relationshipCoveragePolicy
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary' || !parsed.data.excludedUsername
+                        || parsed.data.followersDeclaredCount !== 363 || parsed.data.followingDeclaredCount !== 381
+                        || retainedToleranceRepair || claim.jobKey !== 'track:relationships:collect'))
                 || (retainedToleranceRepair
                     && (!parsed.data.relationshipCoveragePolicy || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'

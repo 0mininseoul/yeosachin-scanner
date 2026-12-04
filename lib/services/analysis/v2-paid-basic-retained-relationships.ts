@@ -103,7 +103,7 @@ export async function readRetainedApifyRelationshipDataset(
     evidence: Receipt,
     startPrecisionMs: number,
     matchesInput: (stored: unknown) => boolean,
-    options: { historySearchLimit?: number; requireDatasetRunBinding?: boolean } = {},
+    options: { historySearchLimit?: number; requireDatasetRunBinding?: boolean; expectedChargeCapUsd?: number } = {},
 ) {
     const start = Date.parse(evidence.start);
     const deadline = start + startPrecisionMs;
@@ -123,6 +123,8 @@ export async function readRetainedApifyRelationshipDataset(
             || !(run.finishedAt.getTime() > run.startedAt.getTime()
                 && Date.now() - run.finishedAt.getTime() >= 60_000)
             || !matchesSettledCharge(run.usageTotalUsd, evidence.actualUsd)
+            || (options.expectedChargeCapUsd !== undefined
+                && Number(run.options?.maxTotalChargeUsd ?? object(run).maxTotalChargeUsd) !== options.expectedChargeCapUsd)
             || !PROVIDER_ID.test(run.defaultDatasetId) || sha256(run.defaultDatasetId) !== evidence.dataset
             || !PROVIDER_ID.test(run.defaultKeyValueStoreId)) return unavailable();
         const input = await client.keyValueStore(run.defaultKeyValueStoreId).getRecord('INPUT');
