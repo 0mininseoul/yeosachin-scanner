@@ -252,14 +252,14 @@ export interface CreatePreflightInput {
     targetInputHash: string;
     idempotencyKey: string;
     accessMode: PlanAccessMode;
-    quotaDeviceHash?: string;
+    quotaDeviceHash?: string | null;
 }
 
 /** Beta entry has an explicit persistence contract and does not use the
  * production hash-bound create/replay RPC. */
 export type CreateBetaPreflightInput = Omit<
     CreatePreflightInput,
-    'accessMode' | 'targetInputHash'
+    'accessMode' | 'targetInputHash' | 'quotaDeviceHash'
 >;
 
 export interface CreatedPreflight {

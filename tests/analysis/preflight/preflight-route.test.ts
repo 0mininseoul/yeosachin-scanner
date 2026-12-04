@@ -1091,6 +1091,13 @@ describe('preflight owner routes', () => {
         );
     });
 
+    it('uses the account quota if anonymous claims are unavailable', async () => {
+        vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', '');
+        mocks.trustedAccessMode.mockReturnValue('production');
+        expect((await createPreflight(postRequest())).status).toBe(202);
+        expect(mocks.store.createOrReplay).toHaveBeenCalledWith(expect.objectContaining({ quotaDeviceHash: null }));
+    });
+
     it.each(['anonymous', 'signed-in'])('reports the midnight reset for a %s daily denial', async mode => {
         if (mode === 'anonymous') {
             mocks.getUser.mockResolvedValue({ data: { user: null }, error: null });

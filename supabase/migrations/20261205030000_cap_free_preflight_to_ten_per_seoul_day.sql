@@ -24,20 +24,6 @@ CREATE INDEX analysis_preflight_signed_daily_device_idx
 CREATE INDEX analysis_preflight_signed_daily_day_idx
     ON public.analysis_preflight_signed_daily_attempts(quota_day);
 
--- Count the authenticated requests that are still retained at rollout. The old
--- authenticated path did not store the browser hash, so only the owner is known.
-INSERT INTO public.analysis_preflight_signed_daily_attempts(preflight_id, user_id, quota_day)
-SELECT p.id, p.user_id, (p.created_at AT TIME ZONE 'Asia/Seoul')::date
-FROM public.analysis_preflights p
-JOIN public.users u ON u.id = p.user_id
-WHERE p.provider_selector = 'selfhosted_auth'
-  AND p.access_mode = 'production'
-  AND p.analysis_entry_channel = 'standard'
-  AND p.created_at >= (
-      pg_catalog.date_trunc('day', pg_catalog.clock_timestamp() AT TIME ZONE 'Asia/Seoul')
-      AT TIME ZONE 'Asia/Seoul'
-  );
-
 CREATE FUNCTION public.check_free_preflight_daily_quota(
     p_device_hash varchar,
     p_user_id uuid,
@@ -46,29 +32,47 @@ CREATE FUNCTION public.check_free_preflight_daily_quota(
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
     v_day date;
+    v_admitted_at timestamptz;
     v_start timestamptz;
     v_anonymous bigint;
     v_signed bigint;
 BEGIN
-    IF p_device_hash IS NULL OR p_device_hash !~ '^[0-9a-f]{64}$' THEN
+    IF (p_device_hash IS NULL AND p_user_id IS NULL)
+       OR (p_device_hash IS NOT NULL AND p_device_hash !~ '^[0-9a-f]{64}$') THEN
         RAISE EXCEPTION 'PREFLIGHT_FREE_DAILY_INVALID_DEVICE';
     END IF;
 
     -- Both producers acquire this lock before counting the browser. The signed
     -- create RPC also holds the owner lock, serializing that account across devices.
-    PERFORM pg_catalog.pg_advisory_xact_lock(
-        pg_catalog.hashtextextended('free-preflight-browser:' || p_device_hash, 0)
-    );
-    v_day := (pg_catalog.clock_timestamp() AT TIME ZONE 'Asia/Seoul')::date;
+    IF p_device_hash IS NOT NULL THEN
+        PERFORM pg_catalog.pg_advisory_xact_lock(
+            pg_catalog.hashtextextended('free-preflight-browser:' || p_device_hash, 0)
+        );
+    END IF;
+    IF p_user_id IS NULL AND p_current_preflight_id IS NOT NULL THEN
+        -- The anonymous reservation already recorded its admission time. Use that
+        -- timestamp for the quota too, including when lock contention spans midnight.
+        SELECT a.occurred_at INTO STRICT v_admitted_at
+        FROM public.analysis_anonymous_preflight_attempts a
+        WHERE a.preflight_id = p_current_preflight_id;
+    ELSE
+        v_admitted_at := pg_catalog.clock_timestamp();
+    END IF;
+    v_day := (v_admitted_at AT TIME ZONE 'Asia/Seoul')::date;
     v_start := v_day::timestamp AT TIME ZONE 'Asia/Seoul';
 
     SELECT count(*)
       INTO v_anonymous
       FROM public.analysis_anonymous_preflight_attempts a
-     WHERE a.device_hash = p_device_hash
-       AND a.occurred_at >= v_start
+     WHERE a.occurred_at >= v_start
        AND a.occurred_at < v_start + INTERVAL '24 hours'
-       AND a.preflight_id IS DISTINCT FROM p_current_preflight_id;
+       AND (p_current_preflight_id IS NULL OR a.preflight_id IS DISTINCT FROM p_current_preflight_id)
+       AND (
+           a.device_hash = p_device_hash OR a.device_hash IN (
+               SELECT seen.device_hash FROM public.analysis_preflight_signed_daily_attempts seen
+               WHERE seen.user_id = p_user_id AND seen.quota_day = v_day AND seen.device_hash IS NOT NULL
+           )
+       );
 
     SELECT count(*)
       INTO v_signed
@@ -107,11 +111,21 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
     v_row record;
 BEGIN
-    SELECT * INTO STRICT v_row FROM public.create_budgeted_anonymous_analysis_v2_preflight(
-        p_target_instagram_id,p_target_input_hash,p_idempotency_key,p_claim_token_hash,p_claim_expires_at,
-        p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
-        p_policy_versions_snapshot,p_ip_hash,p_device_hash,p_daily_limit,p_anonymous_principal_hash
-    );
+    BEGIN
+        SELECT * INTO STRICT v_row FROM public.create_budgeted_anonymous_analysis_v2_preflight(
+            p_target_instagram_id,p_target_input_hash,p_idempotency_key,p_claim_token_hash,p_claim_expires_at,
+            p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
+            p_policy_versions_snapshot,p_ip_hash,p_device_hash,p_daily_limit,p_anonymous_principal_hash
+        );
+    EXCEPTION WHEN raise_exception THEN
+        IF SQLERRM IN (
+            'ANONYMOUS_PREFLIGHT_BUDGET_DAILY_CAP', 'ANONYMOUS_PREFLIGHT_BUDGET_ACTOR_TARGETS',
+            'ANONYMOUS_PREFLIGHT_BUDGET_REPEAT_CAP'
+        ) THEN
+            PERFORM public.check_free_preflight_daily_quota(p_device_hash,NULL,NULL);
+        END IF;
+        RAISE;
+    END;
     IF v_row.created THEN
         PERFORM public.check_free_preflight_daily_quota(p_device_hash,NULL,v_row.preflight_id);
     END IF;
@@ -126,6 +140,15 @@ GRANT EXECUTE ON FUNCTION public.create_daily_budgeted_anonymous_analysis_v2_pre
     text,varchar,varchar,varchar,timestamptz,jsonb,jsonb,varchar,jsonb,jsonb,varchar,varchar,integer,varchar
 ) TO service_role;
 
+-- Meter the established signed-in entry during the web cutover too. Paid
+-- recovery has its own writer and never enters either of these create RPCs.
+ALTER FUNCTION public.create_or_replay_analysis_v2_preflight_with_target_hash(
+    uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text
+) RENAME TO create_unmetered_analysis_v2_preflight_20261205;
+REVOKE ALL ON FUNCTION public.create_unmetered_analysis_v2_preflight_20261205(
+    uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text
+) FROM PUBLIC, anon, authenticated, service_role;
+
 CREATE FUNCTION public.create_daily_budgeted_analysis_v2_preflight(
     p_user_id uuid, p_email text, p_auth_provider text, p_target_instagram_id text,
     p_idempotency_key text, p_access_mode text, p_launch_status_snapshot jsonb,
@@ -137,11 +160,18 @@ DECLARE
     v_row record;
     v_day date;
 BEGIN
-    SELECT * INTO STRICT v_row FROM public.create_or_replay_analysis_v2_preflight_with_target_hash(
-        p_user_id,p_email,p_auth_provider,p_target_instagram_id,p_idempotency_key,p_access_mode,
-        p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
-        p_policy_versions_snapshot,p_target_input_hash
-    );
+    BEGIN
+        SELECT * INTO STRICT v_row FROM public.create_unmetered_analysis_v2_preflight_20261205(
+            p_user_id,p_email,p_auth_provider,p_target_instagram_id,p_idempotency_key,p_access_mode,
+            p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
+            p_policy_versions_snapshot,p_target_input_hash
+        );
+    EXCEPTION WHEN raise_exception THEN
+        IF p_access_mode = 'production' AND SQLERRM = 'ANALYSIS_V2_PREFLIGHT_RATE_LIMITED' THEN
+            PERFORM public.check_free_preflight_daily_quota(p_device_hash,p_user_id,NULL);
+        END IF;
+        RAISE;
+    END;
 
     IF v_row.created AND p_access_mode = 'production' THEN
         v_day := public.check_free_preflight_daily_quota(p_device_hash,p_user_id,v_row.preflight_id);
@@ -159,3 +189,32 @@ REVOKE ALL ON FUNCTION public.create_daily_budgeted_analysis_v2_preflight(
 GRANT EXECUTE ON FUNCTION public.create_daily_budgeted_analysis_v2_preflight(
     uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text,varchar
 ) TO service_role;
+
+CREATE FUNCTION public.create_or_replay_analysis_v2_preflight_with_target_hash(
+    p_user_id uuid, p_email text, p_auth_provider text, p_target_instagram_id text,
+    p_idempotency_key text, p_access_mode text, p_launch_status_snapshot jsonb,
+    p_plan_catalog_snapshot jsonb, p_pricing_version text, p_pricing_snapshot jsonb,
+    p_policy_versions_snapshot jsonb, p_target_input_hash text
+) RETURNS TABLE(preflight_id uuid, created boolean, preflight_status text, expires_at timestamptz)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    RETURN QUERY SELECT * FROM public.create_daily_budgeted_analysis_v2_preflight(
+        p_user_id,p_email,p_auth_provider,p_target_instagram_id,p_idempotency_key,p_access_mode,
+        p_launch_status_snapshot,p_plan_catalog_snapshot,p_pricing_version,p_pricing_snapshot,
+        p_policy_versions_snapshot,p_target_input_hash,NULL
+    );
+EXCEPTION WHEN raise_exception THEN
+    IF SQLERRM = 'PREFLIGHT_FREE_DAILY_CAP' THEN
+        RAISE EXCEPTION 'ANALYSIS_V2_PREFLIGHT_RATE_LIMITED';
+    END IF;
+    RAISE;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_or_replay_analysis_v2_preflight_with_target_hash(
+    uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text
+) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.create_or_replay_analysis_v2_preflight_with_target_hash(
+    uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb,text
+) TO service_role;
+NOTIFY pgrst, 'reload schema';

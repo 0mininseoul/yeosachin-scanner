@@ -174,7 +174,9 @@ describe('shared Seoul-day free preflight quota', () => {
         expect(await signed('signed-key-00000001')).toMatchObject({ created: false });
         expect(await admit('anonymous-key-00001', { metered: true })).toMatchObject({ created: false });
         await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+        await expect(signed('signed-key-00000003', otherDevice)).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
         await expect(admit('anonymous-key-00002', { metered: true })).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+        await expect(admit('anonymous-key-00003', { metered: true, daily: 1 })).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
         expect((await db.query('SELECT count(*)::int AS n FROM analysis_preflights')).rows).toEqual([{ n: 2 }]);
     });
 
@@ -184,6 +186,27 @@ describe('shared Seoul-day free preflight quota', () => {
         await history(10, seoulMidnight + " - interval '1 second'");
         expect(await signed('signed-key-00000001')).toMatchObject({ created: true });
         await history(9);
+        await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
+    });
+
+    it('counts old web admissions by owner during the cutover and leaves non-create paid writes outside the meter', async () => {
+        await db.query(`
+            INSERT INTO analysis_preflights(id,user_id,idempotency_key,access_mode,created_at)
+            SELECT gen_random_uuid(),$1,'paid-rebind-' || seq,'production',clock_timestamp()
+            FROM generate_series(1,10) seq
+        `, [owner]);
+        const legacySigned = (key: string) => db.query<{created: boolean}>(`
+            SELECT * FROM create_or_replay_analysis_v2_preflight_with_target_hash(
+                $1,'owner@example.test','google','test.target',$2,'production','{}','{}','p1','{}','{}',$3
+            )
+        `, [owner, key, target]);
+        for (let i = 0; i < 9; i++) {
+            expect((await legacySigned('legacy-signed-' + String(i).padStart(8,'0'))).rows[0]).toMatchObject({ created: true });
+        }
+
+        expect(await signed('signed-key-00000001')).toMatchObject({ created: true });
+        expect((await legacySigned('legacy-signed-00000000')).rows[0]).toMatchObject({ created: false });
+        await expect(legacySigned('legacy-signed-new-key')).rejects.toThrow('ANALYSIS_V2_PREFLIGHT_RATE_LIMITED');
         await expect(signed('signed-key-00000002')).rejects.toThrow('PREFLIGHT_FREE_DAILY_CAP');
     });
 

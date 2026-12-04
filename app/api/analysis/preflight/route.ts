@@ -82,6 +82,7 @@ import {
     createAnonymousPreflightClaim,
     hashAnonymousRateLimitValue,
     requestClientIp,
+    signedInPreflightQuotaDeviceHash,
 } from '@/lib/services/analysis/anonymous-preflight-claim';
 import { preflightTargetInputHash } from '@/lib/services/analysis/preflight-identity';
 import { FREE_PREFLIGHT_DAILY_LIMIT, FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
@@ -607,7 +608,7 @@ async function handlePOST(
             idempotencyKey,
             accessMode,
             ...(!devLive && accessMode === 'production'
-                ? { quotaDeviceHash: hashAnonymousRateLimitValue(landingDeviceId, 'device') }
+                ? { quotaDeviceHash: signedInPreflightQuotaDeviceHash(landingDeviceId) }
                 : {}),
         });
         preflightId = created.preflightId;
