@@ -32,6 +32,19 @@ $$;
 REVOKE ALL ON FUNCTION public.earlybird_standard_profile_0109_media_inputs(uuid,text)
     FROM PUBLIC,anon,authenticated,service_role;
 
+CREATE FUNCTION public.earlybird_standard_profile_0109_destination_has_pins(p_request uuid)
+RETURNS boolean LANGUAGE SQL STABLE SET search_path = '' AS $$
+    SELECT EXISTS (
+        SELECT FROM public.analysis_v2_profile_media_inputs i WHERE i.request_id=p_request
+          AND i.job_key IN ('track:profile-ai:batch:2','track:profile-ai:batch:7')
+    ) OR EXISTS (
+        SELECT FROM public.analysis_v2_profile_gender_plans p WHERE p.request_id=p_request
+          AND p.job_key IN ('track:profile-ai:batch:2','track:profile-ai:batch:7')
+    );
+$$;
+REVOKE ALL ON FUNCTION public.earlybird_standard_profile_0109_destination_has_pins(uuid)
+    FROM PUBLIC,anon,authenticated,service_role;
+
 DO $patch$
 DECLARE
     patch record;
@@ -104,6 +117,7 @@ BEGIN
                AND s.status='ready' AND s.result_json IS NOT NULL) <> 206
            OR EXISTS (SELECT FROM public.analysis_v2_ai_attempts a WHERE a.request_id=paid.result_request_id)
            OR EXISTS (SELECT FROM public.vertex_ai_budget_reservations b WHERE b.run_id=paid.result_request_id::text)
+           OR public.earlybird_standard_profile_0109_destination_has_pins(paid.result_request_id)
            OR public.earlybird_standard_profile_0109_media_inputs(replay.source_request_id,'track:profile-ai:batch:2') IS NULL
            OR public.earlybird_standard_profile_0109_media_inputs(replay.source_request_id,'track:profile-ai:batch:7') IS NULL
        ))$new$),
@@ -114,6 +128,14 @@ BEGIN
       ('public.enqueue_earlybird_standard_profile_rearm(uuid,text)',
        $old$    WHERE order_id = paid.id AND (capacity_acquired_at IS NULL OR capacity_acquired_at = prior_resumed_at);$old$,
        $new$    WHERE order_id = paid.id AND (capacity_acquired_at IS NULL OR capacity_acquired_at = prior_resumed_at OR is_0109);$new$),
+      ('public.resume_queued_earlybird_standard_profile_rearm(uuid)',
+       $old$       OR NOT EXISTS (SELECT FROM public.analysis_v2_failure_receipts f WHERE f = scope.failure)$old$,
+       $new$       OR EXISTS (
+           SELECT FROM public.earlybird_standard_narrative_replays replay
+           WHERE replay.order_id=p_order_id AND replay.replay_kind='profile_schema_0109'
+             AND public.earlybird_standard_profile_0109_destination_has_pins(scope.request_id)
+       )
+       OR NOT EXISTS (SELECT FROM public.analysis_v2_failure_receipts f WHERE f = scope.failure)$new$),
       ('public.resume_queued_earlybird_standard_profile_rearm(uuid)',
        $old$            ELSE j.job_key ~ '^track:profile-ai:batch:[0-8]$' END)
         ORDER BY j.job_key FOR UPDATE NOWAIT LOOP$old$,
