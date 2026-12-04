@@ -160,7 +160,7 @@ function GenderRatioBreakdown({ gr }: { gr: GenderRatio }) {
             </div>
             <details className="mt-2 text-[11px] text-fg-dim">
                 <summary className="cursor-pointer">기타에는 어떤 계정이 들어가나요?</summary>
-                <p className="mt-1">브랜드·단체 계정과 성별을 판별하기 어려운 개인 계정이 함께 포함돼요.</p>
+                <p className="mt-1">확인한 공개 맞팔 중 브랜드·단체 계정이나 성별을 판별하기 어려운 계정이 포함돼요.</p>
             </details>
         </>
     );
