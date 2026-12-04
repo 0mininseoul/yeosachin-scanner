@@ -2199,6 +2199,7 @@ function aiJobFence(
         schedulerCapability: policy.schedulerCapability,
         followupOutputHeadroom: policy.followupOutputHeadroom,
         paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
+        publicDisplayNameAdvisory: context.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: context.retainedStandard0956UnavailableResolvers,
         handlerDeadlineAtMs: context.handlerDeadlineAtMs,
     };

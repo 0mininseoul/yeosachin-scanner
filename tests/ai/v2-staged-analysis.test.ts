@@ -4440,7 +4440,12 @@ describe('V2 staged AI services', () => {
         expect(identity.modelName).toBe('gemini-3.7-flash');
     });
 
-    it('uses the existing triage model and a distinct pinned operation for display-name-only accounts', async () => {
+    it.each([
+        { request: 'existing', preserveDisplayNameAdvisory: undefined, inferredGender: 'unknown', confidence: 'low' },
+        { request: 'new', preserveDisplayNameAdvisory: true as const, inferredGender: 'male', confidence: 'medium' },
+    ])('keeps display-name triage advisory for a $request paid request', async ({
+        preserveDisplayNameAdvisory, inferredGender, confidence,
+    }) => {
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const input = {
             media: [],
@@ -4457,6 +4462,8 @@ describe('V2 staged AI services', () => {
         expect(identity.modelName).toBe(imageIdentity.modelName);
         expect(identity.thinkingLevel).toBe(imageIdentity.thinkingLevel);
         expect(identity.operationKey).not.toBe(imageIdentity.operationKey);
+        expect(identity.operationKey)
+            .toBe('gender-triage:de698fb67f1979433fcd9a1aef4428bfaca4fca4cc4f882cc62445d5382b57b6');
         expect(plannedGenderTriageOperationKey([prepareGenderTriagePlanAccount(input, policy)], policy))
             .toBe(identity.operationKey);
         const sameNameDifferentOwner = {
@@ -4476,9 +4483,11 @@ describe('V2 staged AI services', () => {
             prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
             onBeforeAttempt: vi.fn(),
             onAttemptTelemetry: vi.fn(),
-        }, { aiStagePolicyVersion: policy });
+        }, { aiStagePolicyVersion: policy, preserveDisplayNameAdvisory });
 
-        expect(result[0]?.result).toMatchObject({
+        const triage = result[0]!.result;
+        expect(triage).toMatchObject({
+            assessment: { inferredGender, confidence, ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
             evidenceBasis: 'display_name_only', routingDecision: 'route_to_feature_analysis', analyzedSelectionIds: [],
         });
         const [prompt, images, options] = mocks.analyzeWithGemini.mock.calls[0]!;
@@ -4486,6 +4495,21 @@ describe('V2 staged AI services', () => {
         expect(prompt).not.toMatch(/mediaManifest|hasProfileImage|opaque-fixture|bio/);
         expect(images).toEqual([]);
         expect(options).toMatchObject({ promptVersion: identity.promptVersion, stage: 'genderTriage' });
+
+        const detail = featureInput(triage);
+        const previousFeatureKey = 'feature-analysis:1fe739f2895707407f65a173a13137a6b7314767783d37f23965928eac18e753';
+        const featureKey = createFeatureAnalysisResultIdentity(detail, policy).operationKey;
+        if (!preserveDisplayNameAdvisory) {
+            expect(featureKey).toBe(previousFeatureKey);
+            return;
+        }
+        expect(featureKey).not.toBe(previousFeatureKey);
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse({
+            evidenceSelectionIds: { ...featureResponse().evidenceSelectionIds, gender: [] },
+        }));
+        await expect(featureAnalysis(detail, audit('featureAnalysis', detail, policy), { aiStagePolicyVersion: policy }))
+            .resolves.toMatchObject({ finalGenderDecision: 'unresolved' });
+        expect(mocks.analyzeWithGemini.mock.calls[1]?.[0]).toContain('"inferredGender":"male","confidence":"medium"');
     });
 
     it('rejects mixed inputs and unsupported certainty or evidence in display-name-only triage', () => {

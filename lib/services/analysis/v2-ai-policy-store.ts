@@ -28,6 +28,7 @@ export interface AnalysisV2AiPolicyStore {
         followupOutputHeadroom: boolean;
         paidVertexIncidentRecovery?: true;
         publicDisplayNameTriage?: true;
+        publicDisplayNameAdvisory?: true;
         retainedStandard0956UnavailableResolvers?: readonly string[];
     } | null>;
 }
@@ -37,6 +38,7 @@ const runtimePolicySchema = z.object({
     followupOutputHeadroom: z.boolean(),
     paidVertexIncidentRecovery: z.literal(true).optional(),
     publicDisplayNameTriage: z.literal(true).optional(),
+    publicDisplayNameAdvisory: z.literal(true).optional(),
     retainedStandard0956UnavailableResolvers: z.array(
         z.string().regex(/^gender-resolution:[a-f0-9]{64}$/),
     ).length(2).refine(keys => new Set(keys).size === keys.length).optional(),

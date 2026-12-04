@@ -5986,6 +5986,7 @@ describe('v2.11 profile AI redelivery', () => {
                 });
                 return createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
                     ...job, publicDisplayNameTriage: true, schedulerCapability: 'scheduler-v1',
+                    ...(planId === 'basic' ? { publicDisplayNameAdvisory: true as const } : {}),
                     handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
                 });
             };
@@ -5994,6 +5995,8 @@ describe('v2.11 profile AI redelivery', () => {
             await expect(run(2)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
             expect([...durable.keys()].sort()).toEqual(keys);
             expect(runGenderMicrobatch).toHaveBeenCalledTimes(2);
+            expect(runGenderMicrobatch.mock.calls.map(([, , options]) => options?.preserveDisplayNameAdvisory))
+                .toEqual(planId === 'basic' ? [true, true] : [undefined, undefined]);
             expect(runFeatures).toHaveBeenCalledOnce();
             expect(pinned?.map(group => group.displayNameOnly ?? false)).toEqual([true, false]);
             const triageInputs = runGenderMicrobatch.mock.calls.map(([members]) => members[0]!.input);
