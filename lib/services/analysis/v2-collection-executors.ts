@@ -1567,6 +1567,9 @@ function retainedAbortedProfileContract(request: AnalysisV2CollectionRequestCont
     if (request.paidStandard235008AbortedProfile) return { jobKey: 'track:profiles:batch:0', collected: 4, missing: 26 } as const;
     if (request.paidStandardRetainedAbortedProfile) return { jobKey: 'track:profiles:batch:4', collected: 10, missing: 3 } as const;
     if (request.paidBasic003013AbortedProfile) return { jobKey: 'track:profiles:batch:1', collected: 0, missing: 21 } as const;
+    if (request.paidStandard235047RearmedProfile === 'empty_source') {
+        return { jobKey: 'track:profiles:batch:3', collected: 0, missing: 30 } as const;
+    }
     return null;
 }
 
@@ -1584,8 +1587,11 @@ async function loadRetainedAbortedProfile(input: {
     operationKey: string;
     providerInputHash: string;
     env: Record<string, string | undefined>;
+    rearmedProfile?: AnalysisV2CollectionRequestContext['paidStandard235047RearmedProfile'];
 }): Promise<readonly ProfileAttemptResult[]> {
-    const { data: receipt, error } = await supabaseAdmin.rpc('load_earlybird_standard_235047_aborted_profile', {
+    const rpc = input.rearmedProfile
+        ? 'load_earlybird_standard_235047_rearmed_profile' : 'load_earlybird_standard_235047_aborted_profile';
+    const { data: receipt, error } = await supabaseAdmin.rpc(rpc, {
         p_request: input.claim.requestId,
         p_job: input.claim.jobKey,
         p_claim: input.claim.claimToken,
@@ -1595,7 +1601,9 @@ async function loadRetainedAbortedProfile(input: {
     });
     if (error || typeof receipt?.runId !== 'string' || !/^[A-Za-z0-9]{8,64}$/.test(receipt.runId)
         || typeof receipt.collectedMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.collectedMembership)
-        || typeof receipt.missingMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.missingMembership)) {
+        || typeof receipt.missingMembership !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.missingMembership)
+        || (input.rearmedProfile
+            && (typeof receipt.datasetSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.datasetSha256)))) {
         throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
     }
     if (receipt.datasetSha !== undefined &&
@@ -1605,7 +1613,12 @@ async function loadRetainedAbortedProfile(input: {
     const client = getApifyClient(input.env, 'secondary', RETAINED_PROFILE_GET_TIMEOUT_SECS);
     try {
         const run = await client.run(receipt.runId).get();
-        if (!run || run.id !== receipt.runId || run.status !== 'ABORTED' || !run.defaultDatasetId) {
+        const settledRepair = input.rearmedProfile === 'settled_repair';
+        const expectedStatus = settledRepair ? 'SUCCEEDED' : 'ABORTED';
+        if (!run || run.id !== receipt.runId || run.status !== expectedStatus || !run.defaultDatasetId
+            || (input.rearmedProfile && sha256(run.defaultDatasetId) !== receipt.datasetSha256)
+            || (settledRepair && (run.buildNumber !== PAID_RETAINED_PROFILE_RECOVERY_BUILD
+                || run.generalAccess !== 'RESTRICTED' || run.usageTotalUsd !== 0.0057))) {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
         }
         if (receipt.datasetSha !== undefined &&
@@ -1683,8 +1696,13 @@ async function durableFreshApifyProfiles(input: {
         }
         const saved = await dependencies.profileCheckpointStore.load(identity);
         if (saved) return saved;
+        if (request.paidStandard235047RearmedProfile === 'settled_repair') {
+            throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
+        }
         const results = await dependencies.loadRetainedAbortedProfile({
             claim, usernames, collectedCount: retained.collected, operationKey, providerInputHash, env: dependencies.env,
+            ...(request.paidStandard235047RearmedProfile
+                ? { rearmedProfile: request.paidStandard235047RearmedProfile } : {}),
         });
         return dependencies.profileCheckpointStore.checkpointFreshApify({
             ...identity, requestedUsernames: usernames, results: checkpointAttemptResults(results),
@@ -2068,6 +2086,19 @@ async function repairProfileBatch(input: {
         ? PAID_RETAINED_PROFILE_RECOVERY_BUILD : undefined;
     const canonicalInput = profileRepairIdentity(repairUsernames, actorBuild);
     const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
+    const providerInputHash = createAnalysisV2ProviderInputHash(canonicalInput);
+    if (request.paidStandard235047RearmedProfile === 'settled_repair') {
+        const outcomes = await dependencies.loadRetainedAbortedProfile({
+            claim, usernames: repairUsernames, collectedCount: repairUsernames.length,
+            operationKey, providerInputHash, env: dependencies.env, rearmedProfile: 'settled_repair',
+        });
+        return dependencies.profileCheckpointStore.checkpointRepair({
+            ...identity,
+            results: checkpointAttemptResults(outcomes).map(row => ({
+                ...row, outcome: { ...row.outcome, requestCount: 0 },
+            })),
+        });
+    }
     const mutableProviderRun: ProviderRunCheckpoint = {};
     const binding = await bindApifyRun({
         dependencies,
@@ -2077,7 +2108,7 @@ async function repairProfileBatch(input: {
         // eight-key map gets its own slot and reservation family.
         operation: 'profile-repair',
         operationKey,
-        inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
+        inputHash: providerInputHash,
         actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
         maxChargeUsd: profileRepairMaximumCharge(repairUsernames.length),
         requireCurrentProviderRun: scopedFinalRepair || retained !== null,
