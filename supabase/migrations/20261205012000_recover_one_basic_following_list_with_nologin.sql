@@ -71,7 +71,11 @@ BEGIN
          $new$AND public.earlybird_paid_basic_coderx_following_ready(p_request_id)
               AND (NOT public.earlybird_basic_1700_following_repair_enrolled(p_request_id)
                    OR public.earlybird_basic_1700_following_repair(p_request_id))
-              AND p_job_key='track:relationships:collect'$new$)
+              AND p_job_key='track:relationships:collect'$new$),
+        (reserve,
+         $old$AND j.dispatch_generation>=2 AND j.lease_expires_at>clock_timestamp()$old$,
+         $new$AND (j.dispatch_generation=2 OR public.earlybird_basic_1700_following_repair(p_request_id))
+              AND j.lease_expires_at>clock_timestamp()$new$)
     ) AS patches(signature,old_body,new_body) LOOP
         body:=pg_get_functiondef(p.signature::regprocedure);
         IF cardinality(string_to_array(body,p.old_body))<>2
