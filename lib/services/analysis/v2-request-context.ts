@@ -30,6 +30,7 @@ const contextSchema = z.object({
     paidCouponProfileReplay: z.literal(true).optional(),
     paidCouponScoreRecovery: z.literal(true).optional(),
     paidVertexIncidentRecovery: z.literal(true).optional(),
+    paidStandardProfileReverseLikes: z.literal(true).optional(),
     paidBasicProfileBuildRecovery: z.literal(true).optional(),
     paidBasicProfileShortfall: z.literal(true).optional(),
     paidBasicFollowerPair: z.literal(true).optional(),
@@ -63,6 +64,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidCouponProfileReplay?: true;
     paidCouponScoreRecovery?: true;
     paidVertexIncidentRecovery?: true;
+    paidStandardProfileReverseLikes?: true;
     paidBasicProfileBuildRecovery?: true;
     paidBasicProfileShortfall?: true;
     paidBasicFollowerPair?: true;
@@ -164,6 +166,11 @@ export function createAnalysisV2CollectionRequestContextStore(
                 || (parsed.data.paidCouponScoreRecovery && !parsed.data.paidCouponProfileReplay)
                 || (parsed.data.paidVertexIncidentRecovery
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))
+                || (parsed.data.paidStandardProfileReverseLikes
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.planId !== 'standard'
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.followersDeclaredCount !== 426 || parsed.data.followingDeclaredCount !== 431
+                        || claim.jobKey !== 'track:reverse-likes:collect'))
                 || (parsed.data.paidBasicProfileBuildRecovery && !parsed.data.paidBasicProfileFinalRepair)
                 || (parsed.data.paidBasicProfileShortfall
                     && (!parsed.data.paidVertexIncidentRecovery

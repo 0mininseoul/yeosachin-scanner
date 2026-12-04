@@ -724,7 +724,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             };
             let collected: Awaited<ReturnType<typeof executeApify>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (isStrictFreshRequest || requestContext.paidCouponProfileReplay) {
+            if (isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
                 // Strict revenue work is Apify-only. Do not allow the normal
                 // authenticated-worker selector or its receipt cache to become
                 // a paid-run fallback/adoption path.

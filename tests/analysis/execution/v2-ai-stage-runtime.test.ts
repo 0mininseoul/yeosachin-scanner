@@ -11,6 +11,7 @@ import {
     AI_STAGE_POLICY_VERSION,
 } from '@/lib/services/ai/stage-policy';
 import {
+    createGenderResolutionResultIdentity,
     createGenderTriageMicrobatchAccountId,
     createGenderTriageMicrobatchResultIdentity,
     plannedGenderTriageOperationKey,
@@ -968,6 +969,97 @@ describe('durable V2 AI stage runtime', () => {
         expect(resolver.peek()).toEqual({ status: 'terminal_unavailable' });
         expect(createAudit).not.toHaveBeenCalled();
         expect(runFeatures).not.toHaveBeenCalled();
+        expect(runGenderResolution).not.toHaveBeenCalled();
+    });
+
+    it('never admits a previously charged Standard resolver when its verified replay is missing or drifts', async () => {
+        const media: GenderTriageInput['media'] = [{
+            selectionId: 'profile:fixture',
+            kind: 'profile',
+            normalizedJpegBase64: '/9j/2Q==',
+        }];
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const operationKey = createGenderResolutionResultIdentity({ media }, policy).operationKey;
+        const createAudit = vi.fn();
+        const runGenderResolution = vi.fn();
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runGenderResolution });
+        const recoveryFence = { ...fence, aiStagePolicyVersion: policy };
+        expect(() => runtime.startGenderResolution({ media }, {
+            ...recoveryFence, retainedProfileResolver: {
+                operationKey: 'gender-resolution:' + 'a'.repeat(64), hasResult: false,
+            },
+        })).toThrow('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
+
+        const missing = runtime.startGenderResolution({ media }, {
+            ...recoveryFence, retainedProfileResolver: { operationKey, hasResult: false },
+        });
+        await missing.completion;
+        expect(missing.peek()).toEqual({ status: 'terminal_unavailable' });
+        expect(createAudit).not.toHaveBeenCalled();
+        expect(runGenderResolution).not.toHaveBeenCalled();
+    });
+
+    it('uses the exact checkpoint body without reserving a new Standard resolver call', async () => {
+        const media: GenderTriageInput['media'] = [{
+            selectionId: 'profile:fixture',
+            kind: 'profile',
+            normalizedJpegBase64: '/9j/2Q==',
+        }];
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const operationKey = createGenderResolutionResultIdentity({ media }, policy).operationKey;
+        const onBeforeAttempt = vi.fn();
+        const onAttemptTelemetry = vi.fn();
+        const createAudit = vi.fn(options => ({
+            ...options,
+            requestId: fence.requestId,
+            operationKey,
+            prepare: vi.fn().mockResolvedValue({
+                result: {
+                    inferredGender: 'female', confidence: 'medium', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: ['resolver-media:1'],
+                },
+                source: 'request',
+                startingAttempt: 1,
+            }),
+            onBeforeAttempt,
+            onAttemptTelemetry,
+        }));
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit });
+        const retained = runtime.startGenderResolution({ media }, {
+            ...fence, aiStagePolicyVersion: policy, retainedProfileResolver: { operationKey, hasResult: true },
+        });
+        await retained.completion;
+        expect(retained.peek()).toMatchObject({
+            status: 'ready',
+            value: { operationKey, result: { assessment: {
+                inferredGender: 'female', evidenceSelectionIds: ['profile:fixture'],
+            } } },
+        });
+        expect(onBeforeAttempt).not.toHaveBeenCalled();
+        expect(onAttemptTelemetry).not.toHaveBeenCalled();
+    });
+
+    it('fails closed before generation when a purported retained Standard resolver result cannot be read', async () => {
+        const media: GenderTriageInput['media'] = [{
+            selectionId: 'profile:fixture',
+            kind: 'profile',
+            normalizedJpegBase64: '/9j/2Q==',
+        }];
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const operationKey = createGenderResolutionResultIdentity({ media }, policy).operationKey;
+        const prepare = vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 });
+        const runGenderResolution = vi.fn();
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            createAudit: vi.fn().mockReturnValue({ prepare }), runGenderResolution,
+        });
+        const retained = runtime.startGenderResolution({ media }, {
+            ...fence, aiStagePolicyVersion: policy, retainedProfileResolver: { operationKey, hasResult: true },
+        });
+        await retained.completion;
+        expect(retained.peek()).toMatchObject({
+            status: 'blocking_error', error: { message: 'PAID_STANDARD_0109_RESOLVER_RESULT_UNAVAILABLE' },
+        });
+        expect(prepare).toHaveBeenCalledOnce();
         expect(runGenderResolution).not.toHaveBeenCalled();
     });
 

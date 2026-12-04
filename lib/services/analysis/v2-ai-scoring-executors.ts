@@ -2322,14 +2322,20 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
             const archivedAccounts = retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
-            if (archivedAccounts?.size) {
-                const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile)
+            const retainedResolverKeys = incidentRecovery?.profileResolverKeys;
+            if (archivedAccounts?.size || retainedResolverKeys?.size) {
+                const candidateIds = new Set(results.filter(item => item.status === 'success' && item.profile && !item.profile.isPrivate)
                     .map(item => analysisV2CandidateId(item.username)));
-                if ([...archivedAccounts.keys()].some(id => !candidateIds.has(id))) {
+                if (archivedAccounts && [...archivedAccounts.keys()].some(id => !candidateIds.has(id))) {
                     throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                }
+                if (retainedResolverKeys && [...retainedResolverKeys.keys()].some(id => !candidateIds.has(id))) {
+                    throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
                 }
             }
             function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
+                const retainedResolver = retainedResolverKeys?.get(candidateId);
+                if (retainedResolver) return { ...fence, retainedProfileResolver: retainedResolver };
                 return retainedBasic?.acceptedAccountsByCandidate.has(candidateId)
                     ? { ...fence, retainedBasicProfileHistory: retainedBasic.history }
                     : fence;
@@ -2806,6 +2812,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             && triageAssessment.ownerConsistency === 'same_person' ? 'already_verified' : 'eligible';
                     const resolverEligible = genderResolutionEnabled && admission === 'eligible';
                     const shouldStartResolver = resolverEligible && !strictRevenueResolverDeferred;
+                    if (retainedResolverKeys?.has(candidateId) && !shouldStartResolver) {
+                        throw new Error('PAID_STANDARD_0109_RESOLVER_KEY_DRIFT');
+                    }
                     audit.skipReason = !genderResolutionEnabled ? 'disabled'
                         : admission !== 'eligible' ? admission
                         : strictRevenueResolverDeferred ? 'deferred_to_final_pass' : null;
