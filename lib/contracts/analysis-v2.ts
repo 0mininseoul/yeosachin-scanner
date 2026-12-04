@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 import {
     PLAN_ACCESS_MODES,
     PLAN_IDS,
@@ -750,8 +751,16 @@ const relationshipCoverageSchema = z.object({
     meetsCoverageGate: z.boolean(),
     exactCountMatch: z.boolean(),
     coverageWaiver: z.literal('one_follower_shortfall').optional(),
+    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
 }).strict().superRefine((value, context) => {
-    const expected = assessRelationshipCoverage(value.declared, value.collected);
+    const expected = assessRelationshipCoverage(value.declared, value.collected, value.relationshipCoveragePolicy);
+    if (value.relationshipCoveragePolicy && value.coverageWaiver) {
+        context.addIssue({
+            code: 'custom',
+            message: 'A versioned relationship policy cannot include a legacy coverage waiver.',
+            path: ['coverageWaiver'],
+        });
+    }
     if (Math.abs(value.coverageRatio - expected.coverageRatio)
         > COVERAGE_RATIO_CONSISTENCY_TOLERANCE) {
         context.addIssue({
@@ -799,6 +808,13 @@ export const analysisResultSummaryV1Schema = z.object({
         RISK_POLICY_VERSION,
     ]),
 }).strip().superRefine((value, context) => {
+    if (value.followers.relationshipCoveragePolicy !== value.following.relationshipCoveragePolicy) {
+        context.addIssue({
+            code: 'custom',
+            message: 'Both relationship counts must use the same coverage policy.',
+            path: ['following', 'relationshipCoveragePolicy'],
+        });
+    }
     const approvedFollowerShortfall = value.followers.coverageWaiver === 'one_follower_shortfall'
         && value.planId === 'basic'
         && (value.followers.declared === 380 && value.followers.collected === 376

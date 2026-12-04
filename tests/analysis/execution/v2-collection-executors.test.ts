@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
@@ -2729,6 +2730,50 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
+    it.each([
+        { followers: 137, following: 159, retainedSides: ['following'] as const },
+        { followers: 50, following: 50, retainedSides: ['followers', 'following'] as const },
+    ])('checkpoints only the authorized archive sides without starting paid actors ($followers)', async scope => {
+        const providers = providerStore();
+        const getFollowers = vi.fn();
+        const getFollowing = vi.fn();
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const freezeRelationships = vi.fn(async () => { throw new Error('retained sides checkpointed'); });
+        const sources = scope.retainedSides.map(side => ({
+            side,
+            declaredCount: side === 'followers' ? scope.followers : scope.following,
+            runSha: (side === 'followers' ? 'a' : 'b').repeat(64),
+            rows: [{ username: 'fixture_retained', isPrivate: false, isVerified: false }],
+        }));
+        const loader = vi.fn().mockResolvedValue(sources);
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                paidBasicCoregentDual: 'blocked',
+                paidVertexIncidentRecovery: true,
+                paidBasicRetainedToleranceRepair: true,
+                relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                orderScopedCredentialSlot: 'secondary',
+                followersDeclaredCount: scope.followers,
+                followingDeclaredCount: scope.following,
+            })),
+            providerRunStore: providers.value,
+            getFollowers,
+            getFollowing,
+            loadPaidBasicRetainedToleranceRelationships: loader,
+            evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow('retained sides checkpointed');
+        expect(loader).toHaveBeenCalledWith('target', scope.followers, scope.following, expect.any(Object));
+        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        expect(getFollowers).not.toHaveBeenCalled();
+        expect(getFollowing).not.toHaveBeenCalled();
+        expect(checkpointRelationshipSide.mock.calls.map(([input]) => [
+            input.side, input.source.providerRunId, input.relationshipCoveragePolicy,
+        ])).toEqual(sources.map(source => [source.side, source.runSha, RELATIONSHIP_COVERAGE_POLICY]));
+        expect(freezeRelationships).toHaveBeenCalledOnce();
+    });
+
     it('refuses conflicting, over-counted, and incomplete follower evidence', () => {
         const rows = Array.from({ length: 101 }, (_, index) => ({
             username: `account_${index}`,
@@ -2747,7 +2792,12 @@ describe('analysis V2 concrete collection executors', () => {
         ], 100)).toThrow('follower snapshot identities conflict');
     });
 
-    it('supplements a recent paid follower snapshot once and checkpoints both provider receipts', async () => {
+    it.each([
+        { requiredCount: 99, coveragePolicy: undefined },
+        { requiredCount: 90, coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
+    ])('supplements a recent paid follower snapshot once and checkpoints both provider receipts ($requiredCount)', async ({
+        requiredCount, coveragePolicy,
+    }) => {
         const rows = Array.from({ length: 100 }, (_, index) => ({
             username: `account_${index}`,
             providerUserId: String(index + 1),
@@ -2765,15 +2815,18 @@ describe('analysis V2 concrete collection executors', () => {
         const executor = createAnalysisV2RelationshipsExecutor({
             requestContextStore: contextStore(requestContext({
                 followersDeclaredCount: 100, followingDeclaredCount: 0,
+                relationshipCoveragePolicy: coveragePolicy,
             })),
             providerRunStore: providers.value,
             getFollowers: async (_username, _count, options) => {
+                expect(_count).toBe(100);
                 if (options?.providerRun?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
                     expect(options.expectedResultCount).toBeUndefined();
-                    return rows.slice(80, 99);
+                    return rows.slice(80, requiredCount);
                 }
-                options?.onIncompleteFollowerRows?.(rows.slice(0, 98));
-                throw new RelationshipCoverageIncompleteError(98, 100);
+                expect(options?.relationshipCoveragePolicy).toBe(coveragePolicy);
+                options?.onIncompleteFollowerRows?.(rows.slice(0, requiredCount - 1));
+                throw new RelationshipCoverageIncompleteError(requiredCount - 1, 100, coveragePolicy);
             },
             evidenceStore: {
                 checkpointRelationshipSide,
@@ -2784,13 +2837,16 @@ describe('analysis V2 concrete collection executors', () => {
         await expect(executor(stageContext('relationships', state()))).rejects.toThrow('stop after checkpoint');
         expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
             side: 'followers',
-            rows: expect.arrayContaining([expect.objectContaining({ username: 'account_98' })]),
+            rows: expect.arrayContaining([expect.objectContaining({ username: `account_${requiredCount - 1}` })]),
             source: expect.objectContaining({
                 primaryProviderRun: expect.objectContaining({ operationKey: expect.stringMatching(/^relationship-followers:/) }),
             }),
         }));
         const followerCheckpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers');
-        expect(followerCheckpoint?.[0].rows).toHaveLength(99);
+        expect(followerCheckpoint?.[0].rows).toHaveLength(requiredCount);
+        for (const [checkpoint] of checkpointRelationshipSide.mock.calls) {
+            expect(checkpoint.relationshipCoveragePolicy).toBe(coveragePolicy);
+        }
         expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId)).toEqual([
             APIFY_RELATIONSHIP_ACTOR_ID, APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
         ]);

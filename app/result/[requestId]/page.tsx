@@ -500,7 +500,7 @@ export default function ResultPage({ params }: PageProps) {
     const { summary, femaleAccounts, privateAccounts } = data;
     const gr = summary.genderRatio;
     const genderDistributionHeader = gr
-        ? `맞팔 공개 계정 ${genderBreakdownTotal(gr).toLocaleString()}명`
+        ? `${summary.v2 ? '판독한 공개 맞팔 계정' : '맞팔 공개 계정'} ${genderBreakdownTotal(gr).toLocaleString()}명`
         : null;
     const counts = summary.v2
         ? resultSummaryCounts({
@@ -614,7 +614,7 @@ export default function ResultPage({ params }: PageProps) {
                             high-risk accounts is the best outcome, not the loudest. */}
                         <HighRiskSummary
                             count={highCount}
-                            context={<>맞팔 <span className="num">{counts.mutual.toLocaleString()}</span>명 중 모든 공개 계정들을 판독했습니다.</>}
+                            context={<>확인된 맞팔 <span className="num">{counts.mutual.toLocaleString()}</span>명 중 공개 계정을 판독했어요.</>}
                         />
                         </div>
 

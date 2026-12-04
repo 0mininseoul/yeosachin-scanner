@@ -103,8 +103,9 @@ describe('result page pagination copy contract', () => {
 
     it('labels every gender distribution with the exact displayed public-bucket total', () => {
         expect(resultPage).toContain('genderBreakdownTotal,');
+        expect(resultPage).toContain('const gr = summary.genderRatio;');
         expect(resultPage).toContain(
-            'const genderDistributionHeader = gr\n        ? `맞팔 공개 계정 ${genderBreakdownTotal(gr).toLocaleString()}명`\n        : null;',
+            "`${summary.v2 ? '판독한 공개 맞팔 계정' : '맞팔 공개 계정'} ${genderBreakdownTotal(gr).toLocaleString()}명`",
         );
         expect(compactSummary).toContain('{genderDistributionHeader}');
         expect(legacySummary).toContain('{genderDistributionHeader}');
@@ -212,6 +213,11 @@ describe('result page pagination copy contract', () => {
         expect(legacySummary).toMatch(
             /<HighRiskSummary[\s\S]*?count=\{highCount\}[\s\S]*?context=\{<>\s*맞팔[\s\S]*?summary\.mutualFollows\.toLocaleString\(\)[\s\S]*?공개 계정들을 판독했습니다\.\s*<\/>\}\s*\/>/,
         );
+    });
+
+    it('does not imply every public mutual was screened in the V2 verdict', () => {
+        expect(compactSummary).toContain('확인된 맞팔 <span className="num">{counts.mutual.toLocaleString()}</span>명 중 공개 계정을 판독했어요.');
+        expect(compactSummary).not.toContain('모든 공개 계정');
     });
 
     it('does not paint a clean verdict in the danger accent', () => {
