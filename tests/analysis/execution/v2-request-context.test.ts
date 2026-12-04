@@ -6,6 +6,7 @@ import {
     ANALYSIS_V2_COLLECTION_CONTEXT_DATABASE_NAMES,
     AnalysisV2CollectionContextFenceError,
     createAnalysisV2CollectionRequestContextStore,
+    type AnalysisV2CollectionJobClaim,
     type AnalysisV2CollectionRequestContextSupabaseClient,
 } from '../../../lib/services/analysis/v2-request-context';
 import { getBetaApifyOperationBudgetCatalog } from '../../../lib/services/analysis/beta-apify-credit-runtime';
@@ -104,6 +105,25 @@ describe('analysis V2 collection request context', () => {
         await expect(store.load({ ...claim, jobKey: 'track:relationships:collect' }))
             .resolves.toMatchObject({ paidBasicFollowerPair: true, followersDeclaredCount: 283 });
         await expect(store.load({ ...claim, jobKey: 'track:target-evidence:collect' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
+    it('accepts the retained paid Basic pair only on its production relationship claim', async () => {
+        const scope = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
+            paidBasicCoregentDual: 'ready', followersDeclaredCount: 380, followingDeclaredCount: 357,
+            detailedMutualLimit: 300,
+        };
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' } as const;
+        const load = (data: unknown, input: AnalysisV2CollectionJobClaim = claim) =>
+            createAnalysisV2CollectionRequestContextStore(client(data).value).load(input);
+        await expect(load(scope)).resolves.toMatchObject({ paidBasicCoregentDual: 'ready' });
+        await expect(load({ ...scope, followingDeclaredCount: 358 }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        await expect(load({ ...scope, orderScopedCredentialSlot: 'primary' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        await expect(load(scope, { ...claim, jobKey: 'track:target-evidence:collect' }))
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 

@@ -1131,7 +1131,8 @@ export function createAnalysisV2RelationshipsExecutor(
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
             if (coregentDual) {
                 const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
-                    && request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
+                    && (request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
+                        || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357)
                     && side === 'followers';
                 const chargeCap = officialFollowersFirst
                     ? declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD
