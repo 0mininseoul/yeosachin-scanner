@@ -2349,8 +2349,36 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || results.length !== 30 || retained1053.size !== 14)) {
                 throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
             }
-            const archivedAccounts = retained1053
-                ? new Map([...retained1053].map(([candidateId, row]) => [candidateId, row.accountId]))
+            const plus1037 = context.retainedPlus1037ProfileBatches?.find(batch => batch.batch === context.job.batch);
+            if (plus1037 && (context.state.planId !== 'plus' || !context.publicDisplayNameTriage
+                || context.claim.generation < (plus1037.batch === 5 ? 3 : 2)
+                || results.length !== (plus1037.batch === 6 ? 15 : 30))) {
+                throw new Error('PAID_PLUS_1037_PROFILE_REPLAY_DRIFT');
+            }
+            const scopedProfileReplayDrift = plus1037
+                ? 'PAID_PLUS_1037_PROFILE_REPLAY_DRIFT' : 'PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT';
+            const scopedProfileReplay = plus1037
+                ? new Map(plus1037.profiles.map(row => [row.candidateId, row]))
+                : retained1053;
+            const firstPlusAccounts = new Map<string, string>();
+            if (plus1037?.virginGroups.length) {
+                const expected = new Set(plus1037.virginGroups.flatMap(group => group.accountIds));
+                for (const item of results) {
+                    if (item.status !== 'success' || !item.profile || item.profile.isPrivate) continue;
+                    const fullName = item.profile.fullName?.trim();
+                    if (!fullName) continue;
+                    const candidateId = analysisV2CandidateId(item.username);
+                    const { accountId } = prepareGenderTriagePlanAccount({
+                        media: [], displayNameOnly: { candidateId, fullName },
+                    }, AI_STAGE_POLICY_V211_VERSION);
+                    if (!expected.delete(accountId)) continue;
+                    if (scopedProfileReplay?.has(candidateId)) throw new Error('PAID_PLUS_1037_PROFILE_REPLAY_DRIFT');
+                    firstPlusAccounts.set(candidateId, accountId);
+                }
+                if (expected.size > 0 || firstPlusAccounts.size !== 24) throw new Error('PAID_PLUS_1037_PROFILE_REPLAY_DRIFT');
+            }
+            const archivedAccounts = scopedProfileReplay
+                ? new Map([...scopedProfileReplay].map(([candidateId, row]) => [candidateId, row.accountId]))
                 : retainedBasic?.acceptedAccountsByCandidate ?? incidentRecovery?.acceptedAccountsByCandidate;
             const retainedResolverKeys = incidentRecovery?.profileResolverKeys;
             if (archivedAccounts?.size || retainedResolverKeys?.size || virginContinuations) {
@@ -2371,12 +2399,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
             }
             function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
-                const retained = retained1053?.get(candidateId);
+                const retained = scopedProfileReplay?.get(candidateId);
                 if (retained) {
                     return { ...fence, retainedBasicProfileHistory: {
                         triageOperations: new Map([[retained.accountId, retained.triageOperationKey]]),
                         featureOperations: new Set([retained.featureOperationKey]),
-                        resolverOperations: new Set(),
+                        resolverOperations: new Set(plus1037?.resolverOperations ?? []),
                         retainedOnly: true,
                     } };
                 }
@@ -2468,14 +2496,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || aiFence.schedulerCapability !== 'scheduler-v1')) {
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
-            const requiresGenderPlan = !retained1053 && (context.state.planId === 'standard' || displayNameTriage)
+            const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
+                && (context.state.planId === 'standard' || displayNameTriage)
                 && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
                 && aiFence.schedulerCapability === 'scheduler-v1';
             const plannedGender = requiresGenderPlan ? dependencies.ai.profileGender : undefined;
             if (requiresGenderPlan && !plannedGender) {
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR');
             }
-            const inputStore = plannedGender || retained1053 ? dependencies.profileMediaInputs ?? profileMediaInputStore : null;
+            const inputStore = plannedGender || scopedProfileReplay ? dependencies.profileMediaInputs ?? profileMediaInputStore : null;
             const inputFence = { ...aiFence, inputHash: context.claim.inputHash,
                 ...(displayNameTriage ? { displayNameTriage: true as const } : {}) };
             delivery?.enter('readyRead');
@@ -2616,7 +2645,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         };
                     }
                     const profile = item.profile;
-                    if (unavailableContinuations?.has(candidateId) || (retained1053 && !retained1053.has(candidateId))) {
+                    const retainedProfile = scopedProfileReplay?.get(candidateId);
+                    if (unavailableContinuations?.has(candidateId)
+                        || (scopedProfileReplay && !retainedProfile && !firstPlusAccounts.has(candidateId))) {
                         return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
                     }
 
@@ -2640,8 +2671,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 : {}),
                         }
                         : undefined;
-                    if (retained1053 && (!savedTriage || !savedBySlot.has(`${index}:feature_remainder`))) {
-                        throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
+                    if (retainedProfile && (!savedTriage || !savedBySlot.has(`${index}:feature_remainder`))) {
+                        throw new Error(scopedProfileReplayDrift);
                     }
                     const triageNormalized = savedTriage
                         ? await restoreProfileMedia(savedTriage, triageSelected, candidateId,
@@ -2715,7 +2746,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
                         }
                     }
-                    if (!plannedGender) {
+                    if (!plannedGender || retainedProfile) {
                         return analyzePreparedProfile(evidence, triageNormalized, () => (
                             dependencies.ai.gender(input, fenceForCandidate(aiFence, candidateId))
                         ));
@@ -2929,10 +2960,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         triage: gender.result, bio: profile.bio ?? null, media: normalized.media, captions,
                         ...(profileEvidence ? { accountProfile: profileEvidence } : {}),
                     };
+                    const retainedProfile = scopedProfileReplay?.get(candidateId);
                     const featureKey = inputStore
                         ? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey : null;
-                    if (retained1053 && featureKey !== retained1053.get(candidateId)?.featureOperationKey) {
-                        throw new Error('PAID_STANDARD_1053_PROFILE_REPLAY_DRIFT');
+                    if (retainedProfile && featureKey !== retainedProfile.featureOperationKey) {
+                        throw new Error(scopedProfileReplayDrift);
                     }
                     const featureRemainderSha256 = await pinProfileFeatureMedia(featureMedia, featureKey, true);
                     const candidateResolverFence = fenceForCandidate(resolverFence, candidateId);
@@ -3207,7 +3239,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     if (!saved.hasGenderHistory && newTriageInputs.length) {
                         await inputStore!.pin(inputFence, newTriageInputs);
                     }
-                    const plan = await plannedGender.plan(accounts, inputFence);
+                    const plan = plus1037 ? plus1037.virginGroups : await plannedGender.plan(accounts, inputFence);
+                    if (plus1037 && accounts.length !== firstPlusAccounts.size) {
+                        throw new Error(scopedProfileReplayDrift);
+                    }
                     // Legacy paid jobs predate input receipts. Reproduce their historical keys before
                     // freezing this observed normalization outcome for the next delivery.
                     if (saved.hasGenderHistory && newTriageInputs.length) {

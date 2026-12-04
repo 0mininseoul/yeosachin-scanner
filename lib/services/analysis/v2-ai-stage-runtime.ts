@@ -659,6 +659,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const schema = z.object({
                 results: z.array(z.object({
                     accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
+                    candidateId: z.string().regex(/^candidate:[0-9a-f]{40}$/).optional(),
                     result: genderTriageResultSchema,
                     source: retainedBasicHistory ? z.enum(['checkpoint', 'safe_fallback']) : z.literal('checkpoint'),
                 }).strict()).min(1).max(120),
@@ -678,6 +679,10 @@ export function createDurableAnalysisV2AiStageRuntime(
             }).then(saved => {
                 const result = saved.results.find(row => row.accountId === accountId);
                 if (!result) throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+                if (result.candidateId !== input.displayNameOnly?.candidateId
+                    || (result.result.evidenceBasis === 'display_name_only') !== Boolean(input.displayNameOnly)) {
+                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                }
                 return {
                     result: result.result,
                     operationKey: acceptedOperation,
