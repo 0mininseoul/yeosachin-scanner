@@ -1052,6 +1052,7 @@ describe('analysis V2 Gemini audit adapter', () => {
     it.each([
         { paid: true, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: true },
         { paid: false, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: false },
+        { paid: null, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: false },
         { paid: true, finishReason: null, unavailable: false },
     ])('only replays the exact durable feature refusal for an automatic paid order', async ({
         paid, finishReason, unavailable,
@@ -1059,7 +1060,9 @@ describe('analysis V2 Gemini audit adapter', () => {
         const feature = identity({ stage: 'featureAnalysis', cacheScope: 'request' });
         const reserve = vi.fn();
         const terminalize = vi.fn();
-        const isAutomaticPaidOrder = vi.fn().mockResolvedValue(paid);
+        const isAutomaticPaidOrder = vi.fn();
+        if (paid === null) isAutomaticPaidOrder.mockRejectedValue(new Error('purchase lookup unavailable'));
+        else isAutomaticPaidOrder.mockResolvedValue(paid);
         const adapter = createAnalysisV2AiAuditAdapter({
             requestId, jobKey, claimToken, resultIdentity: feature, resultSchema, isAutomaticPaidOrder,
             attemptStore: {
