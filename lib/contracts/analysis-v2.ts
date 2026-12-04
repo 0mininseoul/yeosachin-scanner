@@ -801,8 +801,10 @@ export const analysisResultSummaryV1Schema = z.object({
 }).strip().superRefine((value, context) => {
     const approvedFollowerShortfall = value.followers.coverageWaiver === 'one_follower_shortfall'
         && value.planId === 'basic'
-        && value.followers.declared === 380 && value.followers.collected === 376
-        && value.following.declared === 357 && value.following.collected === 356;
+        && (value.followers.declared === 380 && value.followers.collected === 376
+            && value.following.declared === 357 && value.following.collected === 356
+            || value.followers.declared === 193 && value.followers.collected === 191
+            && value.following.declared === 343 && value.following.collected === 341);
     for (const side of ['followers', 'following'] as const) {
         const approved = side === 'followers' && approvedFollowerShortfall;
         if (value[side].coverageWaiver && !approved) {

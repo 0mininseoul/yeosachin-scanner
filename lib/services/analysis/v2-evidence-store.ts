@@ -101,6 +101,7 @@ export interface AnalysisV2RelationshipSideManifest {
     inputHash: string;
     resultHash: string;
     paidBasic0251RetainedPair?: true;
+    paidBasic1850FollowerWaiver?: true;
 }
 
 export interface AnalysisV2RelationshipDagManifest {
@@ -240,6 +241,7 @@ export interface AnalysisV2RelationshipSideCheckpointInput
     source: AnalysisV2RelationshipSideSourceInput;
     rows: readonly AnalysisV2RelationshipRowInput[];
     paidBasic0251RetainedPair?: true;
+    paidBasic1850FollowerWaiver?: true;
 }
 
 export interface AnalysisV2TargetEvidenceCheckpointInput
@@ -352,13 +354,18 @@ const relationshipSideManifestBaseSchema = z.object({
     inputHash: z.string().regex(SHA256_PATTERN),
     resultHash: z.string().regex(SHA256_PATTERN),
     paidBasic0251RetainedPair: z.literal(true).optional(),
+    paidBasic1850FollowerWaiver: z.literal(true).optional(),
 }).strict();
 
 function hasValidRelationshipCoverage(side: AnalysisV2RelationshipSideManifest): boolean {
-    return side.paidBasic0251RetainedPair
-        ? side.side === 'followers' && side.sourceStatus === 'collected'
+    if (!side.paidBasic0251RetainedPair && !side.paidBasic1850FollowerWaiver) {
+        return side.coverageBps >= ANALYSIS_V2_RELATIONSHIP_COVERAGE_BPS;
+    }
+    return side.side === 'followers' && side.sourceStatus === 'collected'
+        && (side.paidBasic0251RetainedPair === true && !side.paidBasic1850FollowerWaiver
             && side.declaredCount === 380 && side.collectedCount === 376 && side.coverageBps === 9894
-        : side.coverageBps >= ANALYSIS_V2_RELATIONSHIP_COVERAGE_BPS;
+            || side.paidBasic1850FollowerWaiver === true && !side.paidBasic0251RetainedPair
+            && side.declaredCount === 193 && side.collectedCount === 191 && side.coverageBps === 9896);
 }
 
 const relationshipSideManifestSchema = relationshipSideManifestBaseSchema.refine(hasValidRelationshipCoverage);
@@ -406,7 +413,8 @@ const relationshipStagingSideSchema = relationshipSideManifestBaseSchema.extend(
     providerCredentialSlot: z.enum(APIFY_CREDENTIAL_SLOTS).nullable(),
     rows: z.array(canonicalRelationshipRowSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
 }).strict().refine(side => hasValidRelationshipCoverage(side)
-    && (!side.paidBasic0251RetainedPair || side.provider === 'apify' && side.providerCredentialSlot === 'secondary'));
+    && (!(side.paidBasic0251RetainedPair || side.paidBasic1850FollowerWaiver)
+        || side.provider === 'apify' && side.providerCredentialSlot === 'secondary'));
 
 const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
     z.object({
@@ -1191,8 +1199,12 @@ export function createAnalysisV2EvidenceStore(
             const rows = canonicalRelationshipRows(input.rows);
             const minimum = Math.ceil(declaredCount * 0.99);
             const source = relationshipSideSourceInputSchema.parse(input.source);
-            const retainedBasic0251Pair = input.paidBasic0251RetainedPair === true;
-            if (retainedBasic0251Pair && (side !== 'followers' || declaredCount !== 380 || rows.length !== 376
+            const retainedShortfall = input.paidBasic0251RetainedPair || input.paidBasic1850FollowerWaiver;
+            const exactShortfall = input.paidBasic0251RetainedPair && !input.paidBasic1850FollowerWaiver
+                && declaredCount === 380 && rows.length === 376
+                || input.paidBasic1850FollowerWaiver && !input.paidBasic0251RetainedPair
+                && declaredCount === 193 && rows.length === 191;
+            if (retainedShortfall && (!exactShortfall || side !== 'followers'
                 || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
@@ -1208,7 +1220,7 @@ export function createAnalysisV2EvidenceStore(
             } else if (
                 declaredCount === 0
                 || rows.length > declaredCount
-                || (rows.length < minimum && !retainedBasic0251Pair)
+                || (rows.length < minimum && !retainedShortfall)
             ) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
@@ -1275,6 +1287,7 @@ export function createAnalysisV2EvidenceStore(
                 || result.inputHash !== inputHash
                 || result.resultHash !== resultHash
                 || result.paidBasic0251RetainedPair !== input.paidBasic0251RetainedPair
+                || result.paidBasic1850FollowerWaiver !== input.paidBasic1850FollowerWaiver
             ) {
                 throw new Error(
                     'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship checkpoint drift.'

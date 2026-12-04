@@ -2496,6 +2496,89 @@ describe('analysis V2 concrete collection executors', () => {
         },
     );
 
+    it.each(['exact', 'missing-receipt', 'cost-drift', 'rebind-drift', 'start-reserved', 'post-read-drift', 'wrong-count'] as const)(
+        'only reads the retained official followers for the approved 18:50 Basic order (%s)', async scenario => {
+            const providers = providerStore();
+            const context = requestContext({
+                paidBasic1850FollowerWaiver: true, paidBasicCoregentExhaustedFollowerPair: 'ready',
+                orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 193, followingDeclaredCount: 343,
+            });
+            const input = canonicalProviderInput([
+                'relationship-official-followers-recovery-v1',
+                canonicalProviderInput(['relationship-v2', 'followers', context.targetUsername, '193', 'basic', 'apify-no-cookie']),
+            ]);
+            const operationKey = createAnalysisV2ProviderOperationKey('relationship-followers', input);
+            const receipt = {
+                ...storedRun({
+                    requestId, jobKey: 'track:relationships:collect', claimToken, operationKey,
+                    inputHash: createAnalysisV2ProviderInputHash(input), logicalProvider: 'apify',
+                    actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, credentialSlot: 'secondary', maxChargeUsd: 0.386,
+                }),
+                actualUsageUsd: scenario === 'cost-drift' ? 0.2675 : 0.2674,
+            };
+            let read = false;
+            providers.load.mockImplementation(async query => {
+                if (query.operationKey !== operationKey || scenario === 'missing-receipt') return null;
+                return scenario === 'post-read-drift' && read ? { ...receipt, runId: 'OtherFixtureRun' } : receipt;
+            });
+            const bind = providers.bindAdapterCheckpoint.getMockImplementation()!;
+            providers.bindAdapterCheckpoint.mockImplementation(async identity => {
+                const result = await bind(identity);
+                return {
+                    ...result,
+                    checkpoint: {
+                        ...result.checkpoint,
+                        resumeRunId: scenario === 'rebind-drift' ? 'OtherFixtureRun' : receipt.runId!,
+                        startReserved: scenario === 'start-reserved',
+                    },
+                };
+            });
+            const getFollowers = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(193);
+                expect(options).toMatchObject({ fallback: false, provider: 'apify' });
+                expect(options?.expectedResultCount).toBeUndefined();
+                expect(options?.providerRun).toMatchObject({
+                    resumeRunId: receipt.runId, actorId: receipt.actorId,
+                    credentialSlot: 'secondary', maxChargeUsd: 0.386,
+                });
+                expect(options?.providerRun?.onRunStarted).toBeUndefined();
+                expect(options?.providerRun?.onCostRunFinished).toBeUndefined();
+                expect(() => options?.providerRun?.onBeforeRunStart?.({
+                    logicalProvider: 'apify', actorId: receipt.actorId, credentialSlot: 'secondary', maxChargeUsd: 0.386,
+                })).toThrow('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                read = true;
+                return Array.from({ length: 191 }, (_, index) => ({
+                    username: `member_${scenario === 'wrong-count' && index === 190 ? 0 : index}`,
+                    isPrivate: false, isVerified: false,
+                }));
+            });
+            const getFollowing = vi.fn();
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(context), providerRunStore: providers.value, getFollowers, getFollowing,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
+                scenario === 'exact' ? 'stop after freeze' : 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
+            );
+            const exact = scenario === 'exact';
+            expect(getFollowing).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(
+                scenario === 'missing-receipt' || scenario === 'cost-drift' ? 0 : 1,
+            );
+            expect(getFollowers).toHaveBeenCalledTimes(exact || scenario === 'wrong-count' || scenario === 'post-read-drift' ? 1 : 0);
+            expect(freezeRelationships).toHaveBeenCalledTimes(exact ? 1 : 0);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(exact ? 1 : 0);
+            if (exact) {
+                expect(checkpointRelationshipSide.mock.calls[0]?.[0]).toMatchObject({
+                    side: 'followers', declaredCount: 193, paidBasic1850FollowerWaiver: true,
+                    source: { providerRunId: receipt.runId, providerOperationKey: operationKey },
+                });
+            }
+        },
+    );
+
     it.each(['ready', 'blocked', 'waiting_target', 'missing_archive'] as const)(
         'uses only verified stored relationship evidence on the scoped Basic recovery (%s)', async scenario => {
             const providers = providerStore();

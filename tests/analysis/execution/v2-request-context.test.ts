@@ -136,6 +136,28 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
+    it('accepts the 18:50 follower waiver only with the exact ready production scope', async () => {
+        const scope = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
+            paidBasicCoregentExhaustedFollowerPair: 'ready', paidBasic1850FollowerWaiver: true,
+            followersDeclaredCount: 193, followingDeclaredCount: 343, detailedMutualLimit: 300,
+        };
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' } as const;
+        const load = (data: object, input: AnalysisV2CollectionJobClaim = claim) =>
+            createAnalysisV2CollectionRequestContextStore(client(data).value).load(input);
+        await expect(load(scope)).resolves.toMatchObject({ paidBasic1850FollowerWaiver: true });
+        for (const drift of [
+            { paidBasicCoregentExhaustedFollowerPair: undefined }, { paidBasicCoregentExhaustedFollowerPair: 'blocked' },
+            { followingDeclaredCount: 342 }, { followersDeclaredCount: 192 }, { orderScopedCredentialSlot: 'primary' },
+            { paidBasic0251RetainedPair: true },
+        ]) {
+            await expect(load({ ...scope, ...drift })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+        await expect(load(scope, { ...claim, jobKey: 'track:target-evidence:collect' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
     it.each([[363, 263, true], [358, 331, true], [358, 263, false], [193, 343, false]] as const)(
         'requires an exact Coregent follower recovery admission (%s / %s)', async (followers, following, allowed) => {
             const fake = client({
