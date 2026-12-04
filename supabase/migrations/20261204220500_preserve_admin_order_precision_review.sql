@@ -86,7 +86,14 @@ DECLARE
                             WHERE order_id = orders.id
                             UNION ALL
                             SELECT source_request_id FROM public.earlybird_standard_narrative_replays
-                            WHERE order_id = orders.id AND replay_kind = 'profile_api_2345'
+                            WHERE order_id = orders.id
+                              AND replay_kind IN ('narrative', 'profile_schema_0109', 'profile_api_2345', 'profile_api_0101')
+                            UNION ALL
+                            SELECT source_request_id FROM public.earlybird_basic_profile_shortfall_recoveries
+                            WHERE order_id = orders.id
+                            UNION ALL
+                            SELECT source_request_id FROM public.earlybird_relationship_evidence_recoveries
+                            WHERE order_id = orders.id
                         ) AS recovery
                         JOIN public.analysis_requests AS source
                           ON source.id = recovery.source_request_id AND source.user_id = orders.user_id

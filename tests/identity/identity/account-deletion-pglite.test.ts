@@ -172,6 +172,8 @@ CREATE TABLE public.earlybird_webhook_events (
 );
 CREATE TABLE public.analysis_v2_failure_receipts (request_id uuid PRIMARY KEY);
 CREATE TABLE public.earlybird_basic_private_name_recoveries (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL);
+CREATE TABLE public.earlybird_basic_profile_shortfall_recoveries (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL);
+CREATE TABLE public.earlybird_relationship_evidence_recoveries (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL);
 CREATE TABLE public.earlybird_standard_narrative_replays (order_id uuid PRIMARY KEY, source_request_id uuid NOT NULL, replay_kind text NOT NULL);
 CREATE TABLE public.analysis_pipeline_jobs (request_id uuid, status text);
 CREATE TABLE public.paid_coupon_pilot_recovery_holds (order_id uuid PRIMARY KEY, expires_at timestamptz);
@@ -534,10 +536,13 @@ describe('account deletion migration', () => {
         expect(rows[0].row.extendedTimeline.map(event => event.kind)).not.toContain('precision_review');
         await db.query(`DELETE FROM public.earlybird_basic_private_name_recoveries WHERE order_id=$1`, [orderId]);
         await db.query(`INSERT INTO public.earlybird_standard_narrative_replays VALUES ($1,$2,'profile_api_2345')`, [orderId, requestId]);
-        const standard = await db.query<{ unknown: boolean }>(
-            `SELECT (public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->>'precisionReviewTimeUnknown')::boolean AS unknown`, [orderId],
-        );
-        expect(standard.rows[0].unknown).toBe(true);
+        for (const kind of ['narrative', 'profile_schema_0109', 'profile_api_2345', 'profile_api_0101']) {
+            await db.query(`UPDATE public.earlybird_standard_narrative_replays SET replay_kind=$2 WHERE order_id=$1`, [orderId, kind]);
+            const standard = await db.query<{ unknown: boolean }>(
+                `SELECT (public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows'->0->>'precisionReviewTimeUnknown')::boolean AS unknown`, [orderId],
+            );
+            expect(standard.rows[0].unknown).toBe(true);
+        }
     });
 
     it('filters withdrawn accounts before paging and preserves exact account search', async () => {
