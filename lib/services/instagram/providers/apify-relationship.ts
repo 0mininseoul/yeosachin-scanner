@@ -137,6 +137,7 @@ export interface ApifyActorRunOptions {
     actorBuild?: string;
     memoryMbytes?: number;
     requireExplicitRestrictedAccess?: boolean;
+    serverStartErrorsAreAmbiguous?: boolean;
     timeoutSecs: number;
     maxItems: number;
     maxTotalChargeUsd: number;
@@ -162,6 +163,7 @@ export interface ApifyRelationshipActorDefinition {
     estimatedCostPerResultUsd: number;
     minimumUniqueRatio: number;
     timeoutSecs: number;
+    serverStartErrorsAreAmbiguous?: boolean;
     buildInput(username: string, kind: ApifyRelationshipKind, actorLimit: number): unknown;
     verifyStoredInput?(value: unknown, submitted: unknown): boolean;
     parseDataset(
@@ -523,12 +525,9 @@ export async function startOrResumeApifyActor(
                 context?.invocationDeadlineAtMs
             );
         } catch (error) {
-            if (error instanceof ApifyApiError) {
-                const statusCode = Number.isInteger(error.statusCode)
-                    && error.statusCode >= 400
-                    && error.statusCode <= 599
-                    ? error.statusCode
-                    : 500;
+            const statusCode = error instanceof ApifyApiError && Number.isInteger(error.statusCode)
+                && error.statusCode >= 400 && error.statusCode <= 599 ? error.statusCode : 500;
+            if (error instanceof ApifyApiError && (!options.serverStartErrorsAreAmbiguous || statusCode < 500)) {
                 const errorType = typeof error.type === 'string'
                     && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(error.type)
                     ? error.type.toLowerCase()
@@ -851,6 +850,7 @@ export async function runApifyRelationshipActor(
                         ?? Number(estimatedOperationCostUsd.toFixed(12)),
                     actorBuild: definition.actorBuild,
                     memoryMbytes: definition.memoryMbytes,
+                    serverStartErrorsAreAmbiguous: definition.serverStartErrorsAreAmbiguous,
                     ...(verifyStoredInput ? {
                         verifyStoredInput: (value: unknown) => verifyStoredInput(value, actorInput),
                     } : {}),

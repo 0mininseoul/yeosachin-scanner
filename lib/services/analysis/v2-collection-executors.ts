@@ -58,6 +58,8 @@ import {
     APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+    APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
+    APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD,
     APIFY_RELATIONSHIP_ACTOR_ID,
     buildApifyProfileAttemptResults,
     parseApifyProfileDataset,
@@ -1254,13 +1256,17 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 const repair = request.paidBasic1700FollowingRepair === true;
-                const variant = repair ? 'relationship-paid-nologin-following-v1'
-                    : recovery1920 ? 'relationship-paid-coderx-following-1920-v1' : 'relationship-paid-coderx-following-v1';
-                const actor = repair ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : CODERX_RELATIONSHIP_ACTOR_ID;
-                const cap = repair
-                    ? Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
-                        + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5))
-                    : recovery1920 ? CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
+                const publicSignal = request.paidBasic1700PublicSignalFollowing === true;
+                const variant = publicSignal ? 'relationship-paid-public-signal-following-v1'
+                    : repair ? 'relationship-paid-nologin-following-v1'
+                        : recovery1920 ? 'relationship-paid-coderx-following-1920-v1' : 'relationship-paid-coderx-following-v1';
+                const actor = publicSignal ? APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID
+                    : repair ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : CODERX_RELATIONSHIP_ACTOR_ID;
+                const cap = publicSignal ? APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD
+                    : repair
+                        ? Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                            + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5))
+                        : recovery1920 ? CODERX_PAID_1920_FOLLOWING_MAX_CHARGE_USD : CODERX_PAID_FOLLOWING_RECOVERY_MAX_CHARGE_USD;
                 const independent = await executeApify(
                     canonicalProviderInput([variant, apifyCanonicalInput]), actor, cap, false, true,
                 );

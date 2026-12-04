@@ -62,6 +62,8 @@ export function coregentFollowingMaximumCharge(declaredCount: number): number {
 }
 export const APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID = 'nologin/instagram-followers-scraper';
 const APIFY_FOLLOWER_SUPPLEMENT_BUILD = '1.0.24';
+export const APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID = 'publicsignallabs/instagram-following';
+export const APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD = 0.185;
 export const APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD = 0.0013;
 export const APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD = 0.003;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -259,6 +261,11 @@ const relationshipItemSchema = z.object({
     is_verified: z.boolean(),
     profile_pic_url: z.string().min(1),
 }).passthrough();
+
+const publicSignalRelationshipItemSchema = relationshipItemSchema.extend({
+    full_name: z.string().nullish(),
+    profile_pic_url: z.string().trim().nullish(),
+});
 
 const optionalUrlSchema = z.union([z.string().url(), z.literal('')]).nullable().optional();
 const requiredUrlSchema = z.string().url();
@@ -890,7 +897,8 @@ export function parseApifyRelationshipDataset(
     username: string,
     kind: ApifyRelationshipKind,
     actorLimit: number,
-    includeUserIds = false
+    includeUserIds = false,
+    schema: typeof relationshipItemSchema | typeof publicSignalRelationshipItemSchema = relationshipItemSchema,
 ) {
     const expectedTypes = kind === 'followers'
         ? new Set(['followers'])
@@ -900,7 +908,7 @@ export function parseApifyRelationshipDataset(
     }
 
     const rows = items.map((item, index) => {
-        const parsed = relationshipItemSchema.safeParse(item);
+        const parsed = schema.safeParse(item);
         if (!parsed.success) {
             throw new Error(
                 `SCRAPING_SCHEMA_ERROR: Apify relationship 결과 ${index}번 행이 올바르지 않습니다. ${parsed.error.issues[0]?.message ?? ''}`
@@ -916,7 +924,7 @@ export function parseApifyRelationshipDataset(
             username: parsed.data.username,
             ...(includeUserIds ? { providerUserId: String(parsed.data.id) } : {}),
             fullName: parsed.data.full_name || undefined,
-            profilePicUrl: parsed.data.profile_pic_url,
+            profilePicUrl: parsed.data.profile_pic_url || undefined,
             isPrivate: parsed.data.is_private,
             isVerified: parsed.data.is_verified,
         };
@@ -1191,6 +1199,36 @@ function followerSupplementDefinition(
             accountType: 'any',
         }),
         parseDataset: parseApifyFollowerSupplementDataset,
+    };
+}
+
+function publicSignalFollowingDefinition(
+    primary: ApifyRelationshipActorDefinition
+): ApifyRelationshipActorDefinition {
+    return {
+        ...primary,
+        actorId: APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
+        actorBuild: '0.2.14',
+        serverStartErrorsAreAmbiguous: true,
+        minimumLimit: 1,
+        timeoutSecs: 240,
+        estimatedCostPerResultUsd: 0.0005,
+        buildInput: (username, _kind, resultsLimit) => ({ Account: [username], resultsLimit }),
+        verifyStoredInput: (value, submitted) => {
+            const schema = z.object({
+                Account: z.tuple([z.string()]),
+                resultsLimit: z.number().int(),
+                continuationToken: z.literal('').nullish(),
+            });
+            const stored = schema.safeParse(value);
+            const expected = schema.parse(submitted);
+            return stored.success && stored.data.Account[0] === expected.Account[0]
+                && stored.data.resultsLimit === expected.resultsLimit;
+        },
+        parseDataset: (items, username, kind, limit) => parseApifyRelationshipDataset(
+            items.map(item => ({ type: 'following', ...item })), username, kind, limit, true,
+            publicSignalRelationshipItemSchema
+        ),
     };
 }
 
@@ -1715,6 +1753,13 @@ export function makeApifyProvider(
         let definition = primary;
         if (context?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
             definition = officialRelationshipDefinition(primary);
+        } else if (context?.actorId === APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID) {
+            if (kind !== 'following' || limit !== 358 || context.credentialSlot !== 'secondary'
+                || context.maxChargeUsd !== APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD
+                || !context.resumeRunId && !(context.onBeforeRunStart && context.onRunStarted)) {
+                throw new Error('SCRAPING_CONFIG_ERROR: Public Signal following requires the paid recovery fence.');
+            }
+            definition = publicSignalFollowingDefinition(primary);
         } else if (context?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
             if (kind === 'following' && (context.credentialSlot !== 'secondary'
                 || !context.resumeRunId && !(context.onBeforeRunStart && context.onRunStarted))) {
