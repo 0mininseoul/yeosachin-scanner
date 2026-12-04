@@ -125,6 +125,28 @@ describe('analysis V2 public contracts', () => {
         expect(analysisResultSummaryV1Schema.safeParse(databaseRoundTrip).success).toBe(true);
     });
 
+    it('preserves the actual shortfall in the explicitly approved Basic result', () => {
+        const followers = { declared: 380, collected: 376, coverageRatio: 376 / 380,
+            meetsCoverageGate: false, exactCountMatch: false, coverageWaiver: 'one_follower_shortfall' };
+        const following = { declared: 357, collected: 356, coverageRatio: 356 / 357,
+            meetsCoverageGate: true, exactCountMatch: false };
+        const summary = { targetInstagramId: 'target', targetProfileImage: null, planId: 'basic', followers, following,
+            detectedMutuals: 0, publicMutuals: 0, privateMutuals: 0, screenedMutuals: 0,
+            genderStats: { male: 0, female: 0, unknown: 0 }, notScreenedMutuals: 0,
+            exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.5' };
+        expect(analysisResultSummaryV1Schema.parse(summary).followers).toEqual(followers);
+        for (const invalid of [
+            { ...summary, followers: { ...followers, coverageWaiver: undefined } },
+            { ...summary, followers: { ...followers, coverageRatio: 0.99, meetsCoverageGate: true } },
+            { ...summary, followers: { ...followers, collected: 375, coverageRatio: 375 / 380 } },
+            { ...summary, following: { ...following, collected: 355, coverageRatio: 355 / 357 } },
+            { ...summary, following: { ...following, coverageWaiver: 'one_follower_shortfall' } },
+            { ...summary, planId: 'standard' },
+        ]) {
+            expect(analysisResultSummaryV1Schema.safeParse(invalid).success).toBe(false);
+        }
+    });
+
     it('rejects a materially wrong coverage ratio even when the other coverage fields match', () => {
         expect(analysisResultSummaryV1Schema.safeParse({
             targetInstagramId: 'target',
