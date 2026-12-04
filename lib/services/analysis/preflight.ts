@@ -1046,26 +1046,31 @@ export function createSupabasePreflightStore(
 ): SupabasePreflightStore {
     return {
         async createOrReplay(input) {
-            const { data, error } = await client.rpc(
-                input.quotaDeviceHash === undefined
-                    ? PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc
-                    : PREFLIGHT_DATABASE_NAMES.createDailyBudgetedRpc,
-                {
-                    p_user_id: input.userId,
-                    p_email: input.email,
-                    p_auth_provider: input.authProvider,
-                    p_target_instagram_id: input.targetInstagramId,
-                    p_target_input_hash: input.targetInputHash,
-                    p_idempotency_key: input.idempotencyKey,
-                    p_access_mode: input.accessMode,
-                    p_launch_status_snapshot: launchStatusSnapshot(),
-                    p_plan_catalog_snapshot: planCatalogSnapshot(),
-                    p_pricing_version: PLAN_PRICING_VERSION,
-                    p_pricing_snapshot: pricingSnapshot(),
-                    p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
-                    ...(input.quotaDeviceHash === undefined ? {} : { p_device_hash: input.quotaDeviceHash }),
-                }
-            );
+            const params = {
+                p_user_id: input.userId,
+                p_email: input.email,
+                p_auth_provider: input.authProvider,
+                p_target_instagram_id: input.targetInstagramId,
+                p_target_input_hash: input.targetInputHash,
+                p_idempotency_key: input.idempotencyKey,
+                p_access_mode: input.accessMode,
+                p_launch_status_snapshot: launchStatusSnapshot(),
+                p_plan_catalog_snapshot: planCatalogSnapshot(),
+                p_pricing_version: PLAN_PRICING_VERSION,
+                p_pricing_snapshot: pricingSnapshot(),
+                p_policy_versions_snapshot: preflightPolicyVersions(input.accessMode),
+            };
+            const legacyCreate = () => client.rpc(PREFLIGHT_DATABASE_NAMES.createOrReplayWithTargetHashRpc, params);
+            let { data, error } = await (input.quotaDeviceHash === undefined
+                ? legacyCreate()
+                : client.rpc(PREFLIGHT_DATABASE_NAMES.createDailyBudgetedRpc, {
+                    ...params, p_device_hash: input.quotaDeviceHash,
+                }));
+            // Before the migration, the new RPC is absent. Only a missing RPC
+            // proves it did not run, so all other failures propagate unchanged.
+            if (input.quotaDeviceHash !== undefined && error?.code === 'PGRST202') {
+                ({ data, error } = await legacyCreate());
+            }
             if (error) throwRpcError(error, 'create');
             const row = rpcRow(data, 'create');
             if (!row || typeof row.created !== 'boolean') {

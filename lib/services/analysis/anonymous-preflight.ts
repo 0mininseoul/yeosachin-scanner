@@ -31,6 +31,7 @@ const IDEMPOTENCY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 
 export const ANONYMOUS_PREFLIGHT_DATABASE_NAMES = Object.freeze({
     createRpc: 'create_daily_budgeted_anonymous_analysis_v2_preflight',
+    legacyCreateRpc: 'create_budgeted_anonymous_analysis_v2_preflight',
     readRpc: 'read_anonymous_analysis_v2_preflight_public',
     claimRpc: 'claim_anonymous_analysis_v2_preflight',
     claimWithLandingRpc: 'claim_anonymous_analysis_v2_preflight_with_landing',
@@ -240,7 +241,7 @@ export async function createAnonymousAnalysisV2Preflight(
     const targetInputHash = requireHash(input.targetInputHash, 'TARGET_HASH');
     const idempotencyKey = requireIdempotency(input.idempotencyKey);
     const client = options.client ?? supabaseAdmin;
-    const { data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.createRpc, {
+    const params = {
         p_target_instagram_id: input.targetInstagramId,
         p_target_input_hash: targetInputHash,
         p_idempotency_key: idempotencyKey,
@@ -255,7 +256,13 @@ export async function createAnonymousAnalysisV2Preflight(
         p_pricing_version: PLAN_PRICING_VERSION,
         p_pricing_snapshot: pricingSnapshot(),
         p_policy_versions_snapshot: preflightPolicyVersions('production'),
-    });
+    };
+    let { data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.createRpc, params);
+    // Deploy the web route before the migration. PostgREST returns PGRST202
+    // before executing any RPC, so this compatibility call cannot double-charge.
+    if (error?.code === 'PGRST202') {
+        ({ data, error } = await client.rpc(ANONYMOUS_PREFLIGHT_DATABASE_NAMES.legacyCreateRpc, params));
+    }
     if (error) rpcError(error, 'create');
     const row = rpcRow(data, 'create');
     if (!row) throw new Error('ANONYMOUS_PREFLIGHT_PERSISTENCE_ERROR:create');
