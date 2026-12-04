@@ -268,7 +268,9 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.paidBasic1850FollowerWaiver || parsed.data.paidBasic0251RetainedPair
                         || !(parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159
-                            || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50)))
+                            || parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50
+                            || parsed.data.followersDeclaredCount === 83 && parsed.data.followingDeclaredCount === 136
+                            || parsed.data.followersDeclaredCount === 263 && parsed.data.followingDeclaredCount === 375)))
                 || (parsed.data.paidCouponScoreRecovery && !parsed.data.paidCouponProfileReplay)
                 || (parsed.data.paidVertexIncidentRecovery
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null))
