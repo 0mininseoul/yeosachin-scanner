@@ -31,6 +31,9 @@ it('refreshes an open order progress view and stops after order completion', asy
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers();
     const fetch = vi.fn<typeof globalThis.fetch>()
+        .mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        }))
         .mockResolvedValueOnce(Response.json({ status: 'queued', progressBp: null, message: '분석 요청 대기', tracks: null }))
         .mockResolvedValueOnce(Response.json({ status: 'processing', progressBp: 4200, message: '서버에서 판독 중', tracks: null }))
         .mockResolvedValueOnce(Response.json({ status: 'completed', progressBp: 10_000, message: '주문이 완료됐습니다.', tracks: null }));
@@ -42,13 +45,17 @@ it('refreshes an open order progress view and stops after order completion', asy
         await act(async () => root.render(<OrderLiveProgress orderId="30000000-0000-4000-8000-000000000011" />));
         expect(fetch).not.toHaveBeenCalled();
         await act(async () => container.querySelector('button')!.click());
+        expect(container.textContent).toContain('진행 상태를 불러오는 중');
+        await act(async () => vi.advanceTimersByTimeAsync(10_000));
+        expect(container.textContent).toContain('서버 응답이 지연되고 있습니다');
+        await act(async () => vi.advanceTimersByTimeAsync(8_000));
         expect(container.textContent).toContain('분석 요청 대기');
         await act(async () => vi.advanceTimersByTimeAsync(8_000));
         expect(container.textContent).toContain('42% · 서버에서 판독 중');
         await act(async () => vi.advanceTimersByTimeAsync(8_000));
         expect(container.textContent).toContain('100% · 주문이 완료됐습니다.');
         await act(async () => vi.advanceTimersByTimeAsync(24_000));
-        expect(fetch).toHaveBeenCalledTimes(3);
+        expect(fetch).toHaveBeenCalledTimes(4);
     } finally {
         await act(async () => root.unmount());
         visibility.mockRestore();

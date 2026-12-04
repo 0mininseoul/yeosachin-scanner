@@ -6,6 +6,7 @@ import { ConsoleRequestError, errorMessage, formatDateTime, requestJson } from '
 import { Card, ErrorNotice, Meter } from './console-ui';
 
 const LIVE_INTERVAL_MS = 8_000;
+const LIVE_REQUEST_TIMEOUT_MS = 10_000;
 const TRACKS = [
     { key: 'relationshipAi', label: '맞팔·AI 판독' },
     { key: 'interactions', label: '위험 단서 수집' },
@@ -32,10 +33,14 @@ export function OrderLiveProgress({ orderId }: { orderId: string }) {
                 return;
             }
             let terminal = false;
+            const requestController = new AbortController();
+            const abortRequest = () => requestController.abort();
+            const deadline = setTimeout(abortRequest, LIVE_REQUEST_TIMEOUT_MS);
+            controller.signal.addEventListener('abort', abortRequest, { once: true });
             try {
                 const progress = await requestJson(
                     `/api/admin/orders/${encodeURIComponent(orderId)}/progress`,
-                    adminOrderProgressSchema, { signal: controller.signal },
+                    adminOrderProgressSchema, { signal: requestController.signal },
                 );
                 if (controller.signal.aborted) return;
                 setResult({ progress, checkedAt: new Date().toISOString() });
@@ -43,9 +48,14 @@ export function OrderLiveProgress({ orderId }: { orderId: string }) {
                 terminal = progress.status === 'completed' || progress.status === 'closed';
             } catch (caught) {
                 if (controller.signal.aborted) return;
-                setError(errorMessage(caught, '분석 진행을 불러오지 못했습니다.'));
+                setError(requestController.signal.aborted
+                    ? '서버 응답이 지연되고 있습니다. 다시 확인합니다.'
+                    : errorMessage(caught, '분석 진행을 불러오지 못했습니다.'));
                 terminal = caught instanceof ConsoleRequestError && [401, 403, 404].includes(caught.status);
                 if (terminal) setResult(undefined);
+            } finally {
+                clearTimeout(deadline);
+                controller.signal.removeEventListener('abort', abortRequest);
             }
             if (!terminal) timer = setTimeout(() => void check(), LIVE_INTERVAL_MS);
         }

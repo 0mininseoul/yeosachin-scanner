@@ -58,7 +58,10 @@ export async function GET(_request: Request, context: { params: Promise<{ orderI
         return privateJson({
             status: snapshot.status,
             message: snapshot.status === 'queued' ? '분석 시작을 기다리고 있습니다.' : analysisV2ProgressCopy({
-                status: snapshot.status, tracks: snapshot.tracks, events, activeProfile: null,
+                status: snapshot.status,
+                tracks: snapshot.tracks,
+                events: events.at(-1)?.seq === snapshot.lastEventSeq ? events : [],
+                activeProfile: null,
             }),
             progressBp: snapshot.progressBp,
             tracks: {
