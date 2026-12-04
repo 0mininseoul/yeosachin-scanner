@@ -68,6 +68,13 @@ it('opens completion sorting from the first page and keeps it when fetching more
         await act(async () => button('다시 시도').click());
         expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt', expect.anything());
         expect(container.querySelector('tbody')?.textContent).not.toContain('@waiting.example');
+
+        fetch.mockResolvedValueOnce(Response.json({ error: 'Order sort changed' }, { status: 409 }));
+        await act(async () => button('더 불러오기').click());
+        expect(fetch).toHaveBeenNthCalledWith(fetch.mock.calls.length - 1,
+            '/api/admin/orders?pageSize=25&sort=completedAt&cursor=next-completion', expect.anything());
+        expect(fetch).toHaveBeenLastCalledWith('/api/admin/orders?pageSize=25&sort=completedAt', expect.anything());
+        expect(container.querySelectorAll('tbody tr')).toHaveLength(1);
     } finally {
         await act(async () => root.unmount());
         container.remove();

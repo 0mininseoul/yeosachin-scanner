@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { adminOrderSortSchema, adminOrderStatusFilterSchema } from '@/lib/contracts/admin-order-filters';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { AdminConsoleCursorInvalidError, loadAdminOrders } from '@/lib/services/admin/console-records';
+import { AdminConsoleCursorInvalidError, AdminOrderSortCursorStaleError, loadAdminOrders } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 import { loadEarlybirdFinalAnalysisFailures } from '@/lib/services/earlybird/order-status';
 
@@ -53,6 +53,7 @@ export async function GET(request: Request) {
             )),
         });
     } catch (error) {
+        if (error instanceof AdminOrderSortCursorStaleError) return privateJson({ error: 'Order sort changed' }, 409);
         if (error instanceof AdminConsoleCursorInvalidError) return privateJson({ error: 'Invalid order request' }, 400);
         return privateJson({ error: 'Order service unavailable' }, 503);
     }

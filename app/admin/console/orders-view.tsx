@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject
 import { adminConsolePath, adminOrderCustomerPath, isAdminConsoleId } from '@/lib/contracts/admin-console';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import {
+    ConsoleRequestError,
     PAGE_SIZE,
     adminOrderStatus,
     adminOrdersSchema,
@@ -73,15 +74,20 @@ export function useFilteredOrders(orderFilters: OrderFilters, refreshVersion: nu
         setFilteredError(undefined);
         const search = new URLSearchParams(filterParams);
         if (cursor) search.set('cursor', cursor);
+        const requestPage = () => requestJson(`/api/admin/orders?${search}`, adminOrdersSchema, { signal: controller.signal });
         try {
-            const result = await requestJson(`/api/admin/orders?${search}`, adminOrdersSchema, { signal: controller.signal });
+            const result = await requestPage().catch((caught: unknown) => {
+                if (controller.signal.aborted || !cursor || !(caught instanceof ConsoleRequestError) || caught.status !== 409) throw caught;
+                search.delete('cursor');
+                return requestPage();
+            });
             if (!controller.signal.aborted) setFilteredPage(previous => ({
                 key: filterKey,
-                rows: cursor && previous?.key === filterKey ? [...previous.rows, ...result.rows] : result.rows,
+                rows: search.has('cursor') && previous?.key === filterKey ? [...previous.rows, ...result.rows] : result.rows,
                 nextCursor: result.nextCursor,
             }));
         } catch (caught) {
-            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught), cursor });
+            if (!controller.signal.aborted) setFilteredError({ key: filterKey, message: errorMessage(caught), cursor: search.get('cursor') });
         } finally {
             if (activeFetch.current === controller) {
                 activeFetch.current = null;
