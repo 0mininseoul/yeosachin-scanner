@@ -4139,14 +4139,17 @@ describe('analysis V2 concrete collection executors', () => {
         { missingCount: 26, explicitOmissions: true, repaired: 23, succeeds: true },
         { missingCount: 26, explicitOmissions: true, repaired: 22, succeeds: false },
         { missingCount: 26, explicitOmissions: false, repaired: 26, succeeds: false },
+        { missingCount: 30, explicitOmissions: true, repaired: 27, succeeds: true },
+        { missingCount: 30, explicitOmissions: true, repaired: 26, succeeds: false },
     ])('repairs only the retained Standard omissions ($missingCount omitted, $repaired usable, $explicitOmissions pinned)', async ({
         missingCount, explicitOmissions, repaired, succeeds,
     }) => {
         const second = missingCount === 26;
-        const batch = second ? 0 : 4;
-        const itemCount = second ? 30 : 13;
+        const rearmed = missingCount === 30;
+        const batch = second ? 0 : rearmed ? 3 : 4;
+        const itemCount = second || rearmed ? 30 : 13;
         const retained = Array.from({ length: itemCount }, (_, index) => 'retained' + index);
-        const missing = second ? retained.slice(4) : [retained[1], retained[6], retained[11]];
+        const missing = rearmed ? retained : second ? retained.slice(4) : [retained[1], retained[6], retained[11]];
         const usernames = [...Array.from({ length: batch * 30 }, (_, index) => 'candidate' + index), ...retained];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
         const profileStore = inMemoryProfileStore(null);
@@ -4173,7 +4176,8 @@ describe('analysis V2 concrete collection executors', () => {
                 planId: 'standard', followersDeclaredCount: second ? 694 : 411,
                 followingDeclaredCount: second ? 600 : 216, detailedMutualLimit: 600,
                 paidVertexIncidentRecovery: true, orderScopedCredentialSlot: 'secondary',
-                ...(second ? { paidStandard235008AbortedProfile: true } : { paidStandardRetainedAbortedProfile: true }),
+                ...(rearmed ? { paidStandard235047RearmedProfile: 'empty_source' } : second
+                    ? { paidStandard235008AbortedProfile: true } : { paidStandardRetainedAbortedProfile: true }),
             })),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
@@ -4210,7 +4214,7 @@ describe('analysis V2 concrete collection executors', () => {
                 actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD, retainedProfileRepairCount: missingCount,
             }));
             expect(providers.bindAdapterCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-                actorId: 'apify/instagram-scraper', maxChargeUsd: second ? 0.0702 : 0.0081,
+                actorId: 'apify/instagram-scraper', maxChargeUsd: rearmed ? 0.081 : second ? 0.0702 : 0.0081,
                 operationKey: createAnalysisV2ProviderOperationKey(
                     'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
                 ),
@@ -4219,6 +4223,89 @@ describe('analysis V2 concrete collection executors', () => {
         } else {
             expect(repair).not.toHaveBeenCalled();
             expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        }
+    });
+
+    it.each([true, false])('reads a settled Standard repair without any Actor or reservation (matching receipt: %s)', async matching => {
+        const retained = Array.from({ length: 13 }, (_, index) => 'retained' + index);
+        const missing = [retained[1], retained[6], retained[11]];
+        const usernames = [...Array.from({ length: 120 }, (_, index) => 'candidate' + index), ...retained];
+        const profileStore = inMemoryProfileStore({
+            ...completedFallbackResume(retained, missing.map(name => ({
+                outcome: { ...incompleteFailure(name).outcome, requestCount: 0 },
+            }))),
+            jobKey: 'track:profiles:batch:4',
+            primaryResults: retained.map(name => missing.includes(name)
+                ? incompleteFailure(name) : success(name, 'apify')),
+        });
+        const operationKey = createAnalysisV2ProviderOperationKey(
+            'profile-repair', profileRepairIdentity(missing, PAID_RETAINED_PROFILE_RECOVERY_BUILD),
+        );
+        const membership = (names: string[]) => createAnalysisV2ProviderInputHash(canonicalProviderInput([
+            'paid-retained-profile-membership-v1', operationKey, ...names,
+        ]));
+        const datasetId = 'SyntheticBoundDataset';
+        const runId = 'SyntheticOriginalRepair';
+        vi.mocked(supabaseAdmin.rpc).mockReturnValueOnce(Promise.resolve({ data: {
+            runId,
+            collectedMembership: membership(missing),
+            missingMembership: membership([]),
+            datasetSha256: createHash('sha256').update(matching ? datasetId : 'OtherSyntheticDataset').digest('hex'),
+        }, error: null }) as never);
+        const metadata = vi.fn(async () => ({
+            id: runId, status: 'SUCCEEDED', defaultDatasetId: datasetId,
+            buildNumber: PAID_RETAINED_PROFILE_RECOVERY_BUILD, generalAccess: 'RESTRICTED', usageTotalUsd: 0.0057,
+        }));
+        const datasetGet = vi.fn(async () => ({
+            items: missing.map(name => ({
+                username: name, fullName: 'Synthetic profile', biography: '', followersCount: 1,
+                followsCount: 1, postsCount: 0, private: false, verified: false, latestPosts: [],
+            })),
+            total: 3, offset: 0, count: 3, limit: 4,
+        }));
+        const client = {
+            run: vi.fn(() => ({ get: metadata, update: vi.fn(), waitForFinish: vi.fn() })),
+            dataset: vi.fn(() => ({ listItems: datasetGet, update: vi.fn() })),
+            actor: vi.fn(),
+        };
+        const getClient = vi.spyOn(apifyRelationship, 'getApifyClient').mockReturnValue(
+            client as unknown as ReturnType<typeof apifyRelationship.getApifyClient>,
+        );
+        const providers = providerStore();
+        const runProfileRepair = vi.fn();
+        const getProfilesBatchV2 = vi.fn();
+        try {
+            const execute = createAnalysisV2ProfileFetchExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', followersDeclaredCount: 411, followingDeclaredCount: 216,
+                    detailedMutualLimit: 600, paidVertexIncidentRecovery: true,
+                    paidStandardRetainedAbortedProfile: true, paidStandard235047RearmedProfile: 'settled_repair',
+                    orderScopedCredentialSlot: 'secondary',
+                })),
+                profileCheckpointStore: profileStore.store, providerRunStore: providers.value,
+                evidenceStore: relationshipEvidence(usernames), getProfilesBatchV2, runProfileRepair,
+                env: { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' },
+            });
+            const context = stageContext('profile_fetch', state({
+                planId: 'standard', relationships: relationshipManifest(createAnalysisV2CollectionTopology('profiles', usernames)),
+            }), 4);
+            if (matching) {
+                await expect(execute(context)).resolves.toMatchObject({ checkpoint: { manifest: { batch: 4, itemCount: 13 } } });
+                await expect(execute(context)).resolves.toMatchObject({ checkpoint: { manifest: { batch: 4, itemCount: 13 } } });
+                expect(profileStore.store.checkpointRepair).toHaveBeenCalledOnce();
+                expect(profileStore.current()?.repairResults.map(row => row.outcome.requestCount)).toEqual([0, 0, 0]);
+            } else {
+                await expect(execute(context)).rejects.toThrow('PAID_STANDARD_RETAINED_PROFILE_RECEIPT_UNAVAILABLE');
+                expect(profileStore.store.checkpointRepair).not.toHaveBeenCalled();
+            }
+            expect(client.run).toHaveBeenCalledExactlyOnceWith(runId);
+            expect(datasetGet).toHaveBeenCalledTimes(matching ? 1 : 0);
+            expect(client.actor).not.toHaveBeenCalled();
+            expect(getProfilesBatchV2).not.toHaveBeenCalled();
+            expect(runProfileRepair).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        } finally {
+            getClient.mockRestore();
         }
     });
 
