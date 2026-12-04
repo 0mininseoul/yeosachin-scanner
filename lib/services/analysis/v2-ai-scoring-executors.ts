@@ -2315,10 +2315,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     : []));
             }
             const jobFence = aiJobFence(context);
-            const firstScopedSuccessor = context.paidBasic010351Successor === true
+            const standardArchiveSuccessor = context.state.planId === 'standard'
+                && context.paidStandard005408Successor === true;
+            const firstScopedSuccessor = (context.paidBasic010351Successor === true || standardArchiveSuccessor)
                 && context.paidVertexIncidentRecovery === true
                 && context.continuedBasicProfileRecovery === true;
-            const retainedBasic = context.state.planId === 'basic'
+            const retainedBasic = (context.state.planId === 'basic' || (standardArchiveSuccessor && firstScopedSuccessor))
                 && (context.job.batch === 0 || context.continuedBasicProfileRecovery)
                 && (context.claim.generation >= 2 || firstScopedSuccessor)
                 ? await dependencies.retainedBasicProfileRecovery?.load({

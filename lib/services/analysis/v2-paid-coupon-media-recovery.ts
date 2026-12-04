@@ -175,6 +175,16 @@ const basic010351ProfileMedia = continuedBasicProfileMedia.extend({
     unavailableCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(29),
 }).strict();
 
+// The Standard successor keeps its full public denominator while protecting the old final batch.
+const standard005408ProfileMedia = basic010351ProfileMedia.extend({
+    scope: z.literal('paid-standard-005408'),
+    revisions: manifest.length(0),
+    triage: incidentMedia.shape.triage.length(0),
+    featureOperations: z.tuple([]),
+    resolverOperations: z.tuple([]),
+    unavailableCandidates: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(4),
+}).strict();
+
 // This exact recovery has one retained candidate without enough media in its
 // final batch. Keep the legacy continuation's nonempty first-call requirement.
 const basic142023UnavailableBatch = continuedBasicProfileMedia.extend({
@@ -220,8 +230,18 @@ export function createRetainedBasicProfileRecovery(
             if (error) throw new Error('PAID_BASIC_1145_PROFILE_HISTORY_UNAVAILABLE');
             if (data === null) return null;
             const proof = z.union([
-                basic010351ProfileMedia, continuedBasicProfileMedia, basic142023UnavailableBatch, retainedBasicProfileMedia,
+                standard005408ProfileMedia, basic010351ProfileMedia, continuedBasicProfileMedia,
+                basic142023UnavailableBatch, retainedBasicProfileMedia,
             ]).parse(data);
+            if ('scope' in proof && proof.scope === 'paid-standard-005408') {
+                const batch = /^track:profile-ai:batch:([0-6])$/.exec(jobKey)?.[1];
+                const expectedFirst = [30, 30, 30, 30, 29, 30, 0][Number(batch)];
+                const expectedProtected = batch === '6' ? 4 : 0;
+                if (proof.virginCandidates.length !== expectedFirst
+                    || proof.unavailableCandidates.length !== expectedProtected) {
+                    throw new Error('PAID_STANDARD_005408_PROFILE_BATCH_DRIFT');
+                }
+            }
             if ('scope' in proof && proof.scope === 'paid-basic-142023' && jobKey !== 'track:profile-ai:batch:4') {
                 throw new Error('PAID_BASIC_142023_PROFILE_BATCH_DRIFT');
             }

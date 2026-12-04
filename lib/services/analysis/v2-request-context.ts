@@ -52,6 +52,10 @@ const contextSchema = z.object({
         z.string().regex(/^[a-f0-9]{64}$/),
     ]).optional(),
     paidBasic001626AbortedProfile: z.literal(true).optional(),
+    paidStandard005408PrivateNameDigests: z.tuple([
+        z.string().regex(/^[a-f0-9]{64}$/),
+        z.string().regex(/^[a-f0-9]{64}$/),
+    ]).optional(),
     paidBasic010351PrivateNameDigests: z.tuple([
         z.string().regex(/^[a-f0-9]{64}$/),
         z.string().regex(/^[a-f0-9]{64}$/),
@@ -115,6 +119,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic001626PrivateNameDigests?: readonly [string, string];
     paidBasic001626AbortedProfile?: true;
     paidBasic010351PrivateNameDigests?: readonly [string, string];
+    paidStandard005408PrivateNameDigests?: readonly [string, string];
     paidBasic001015PrivateNameKey?: string;
     paidBasic001015AbortedProfile?: true;
     paidStandard000454AbortedProfile?: true;
@@ -221,7 +226,8 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || !((parsed.data.followersDeclaredCount === 426 && parsed.data.followingDeclaredCount === 431)
                             || (parsed.data.followersDeclaredCount === 539 && parsed.data.followingDeclaredCount === 499)
-                            || (parsed.data.followersDeclaredCount === 534 && parsed.data.followingDeclaredCount === 527))
+                            || (parsed.data.followersDeclaredCount === 534 && parsed.data.followingDeclaredCount === 527)
+                            || (parsed.data.followersDeclaredCount === 420 && parsed.data.followingDeclaredCount === 368))
                         || claim.jobKey !== 'track:reverse-likes:collect'))
                 || (parsed.data.paidBasicProfileBuildRecovery && !parsed.data.paidBasicProfileFinalRepair)
                 || (parsed.data.paidBasicProfileShortfall
@@ -309,6 +315,12 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.followersDeclaredCount !== 297 || parsed.data.followingDeclaredCount !== 316
                         || (parsed.data.paidBasic001626PrivateNameDigests && claim.jobKey !== 'track:relationships:collect')
                         || (parsed.data.paidBasic001626AbortedProfile && claim.jobKey !== 'track:profiles:batch:0')))
+                || (parsed.data.paidStandard005408PrivateNameDigests
+                    && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
+                        || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.followersDeclaredCount !== 420 || parsed.data.followingDeclaredCount !== 368
+                        || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasic010351PrivateNameDigests
                     && (!parsed.data.paidVertexIncidentRecovery || parsed.data.accessMode !== 'production'
                         || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
