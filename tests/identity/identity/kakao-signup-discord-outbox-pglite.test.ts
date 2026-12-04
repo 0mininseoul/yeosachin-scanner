@@ -152,6 +152,7 @@ describe('Kakao signup Discord durable outbox', () => {
             INSERT INTO public.landing_leads (instagram_id, auth_user_id, input_context, attribution_label)
             VALUES ('naver.referral',$1,'target','외부 참조: 네이버'),
                    ('direct.return',$1,'target','직접 방문'),
+                   ('unknown.visit',$1,'target',NULL),
                    ('direct.anonymous',NULL,'target','직접 방문')
         `, [userId]);
         const { rows } = await db.query<{ name: string; attribution: string }>(`
@@ -161,6 +162,7 @@ describe('Kakao signup Discord durable outbox', () => {
         expect(Object.fromEntries(rows.map(row => [row.name, row.attribution]))).toEqual({
             'naver.referral': '외부 참조: 네이버',
             'direct.return': 'UTM: 구글',
+            'unknown.visit': 'UTM: 구글',
             'direct.anonymous': '직접 방문',
         });
     });

@@ -14,7 +14,7 @@ function progressJson(status: AdminOrderProgress['status'], message: string, pro
     return privateJson({ status, message, progressBp, tracks: null } satisfies AdminOrderProgress);
 }
 
-async function customerScreen(request: Request, ownerId: string, requestId: string) {
+async function customerScreen(request: Request, orderId: string, ownerId: string, requestId: string) {
     const url = new URL(request.url);
     const sameRequest = url.searchParams.get('currentRequest') === requestId;
     const cursor = (key: string, fallback: number) => {
@@ -45,7 +45,7 @@ async function customerScreen(request: Request, ownerId: string, requestId: stri
             expectedAnalysisMaxMinutes = timing.data.expectedMaxMinutes;
         }
     }
-    const paidFailureOrder = progress.snapshot.status === 'failed' ? await loadPaidFailureOrder(ownerId, requestId) : undefined;
+    const paidFailureOrder = progress.snapshot.status === 'failed' ? await loadPaidFailureOrder(ownerId, requestId, orderId) : undefined;
     return privateJson({ kind: 'progress', progress: { ...progress, ...(paidFailureOrder ? { paidFailureOrder } : {}) }, expectedAnalysisMaxMinutes });
 }
 
@@ -79,7 +79,7 @@ export async function GET(request: Request, context: { params: Promise<{ orderId
                 return privateJson({ kind: 'closed', message: '이 주문의 분석 진행 조회가 종료됐습니다.' });
             }
             return order.result_request_id
-                ? await customerScreen(request, order.user_id, order.result_request_id)
+                ? await customerScreen(request, orderId.data, order.user_id, order.result_request_id)
                 : privateJson({ kind: 'waiting', message: '분석 요청 생성을 기다리고 있습니다.' });
         }
 

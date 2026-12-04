@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     filterIds: vi.fn(),
     filterScreens: vi.fn(),
     loadProgress: vi.fn(),
+    loadLatestEarlybirdOrder: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
@@ -29,6 +30,11 @@ vi.mock('@/lib/services/analysis/score-audit', async () => {
 
 vi.mock('@/lib/services/analysis/v2-progress-store', () => ({
     analysisV2ProgressStore: { loadForOwner: mocks.loadProgress },
+}));
+
+vi.mock('@/lib/services/earlybird/order-status', async importOriginal => ({
+    ...await importOriginal<typeof import('@/lib/services/earlybird/order-status')>(),
+    loadLatestEarlybirdOrder: mocks.loadLatestEarlybirdOrder,
 }));
 
 import { GET as getOrderProgress } from '@/app/api/admin/orders/[orderId]/progress/route';
@@ -176,6 +182,16 @@ describe('operator console routes', () => {
         expect(mocks.loadProgress).toHaveBeenLastCalledWith({
             requestId: successorId, userId: ownerId, afterSequence: 0, eventLimit: 200, includeCandidateMedia: true,
         });
+
+        mocks.maybeSingle.mockResolvedValueOnce({ data: order, error: null });
+        mocks.loadProgress.mockResolvedValueOnce({
+            snapshot: { ...snapshot, status: 'failed', candidateMedia: [] }, events: [],
+        });
+        mocks.loadLatestEarlybirdOrder.mockResolvedValueOnce({ orderId, acceptedAt: '2026-12-04T07:00:00Z', planId: 'basic' });
+        expect(await (await get()).json()).toMatchObject({
+            kind: 'progress', progress: { paidFailureOrder: { orderId, planId: 'basic', outcome: null } },
+        });
+        expect(mocks.loadLatestEarlybirdOrder).toHaveBeenLastCalledWith(ownerId, undefined, orderId, successorId);
     });
 
     it('rejects a missing session, a non-operator, and an unavailable allowlist before any RPC', async () => {

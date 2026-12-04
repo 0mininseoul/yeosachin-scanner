@@ -113,8 +113,8 @@ export async function loadOwnerProgressScreen({
     return response;
 }
 
-export async function loadPaidFailureOrder(userId: string, requestId: string) {
-    const order = await loadLatestEarlybirdOrder(userId, undefined, undefined, requestId).catch(() => null);
+export async function loadPaidFailureOrder(userId: string, requestId: string, orderId?: string) {
+    const order = await loadLatestEarlybirdOrder(userId, undefined, orderId, requestId).catch(() => null);
     return order?.acceptedAt ? {
         orderId: order.orderId,
         planId: order.planId,
