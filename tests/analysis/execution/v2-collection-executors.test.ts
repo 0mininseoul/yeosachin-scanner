@@ -2321,56 +2321,72 @@ describe('analysis V2 concrete collection executors', () => {
         }
     );
 
-    it.each(['covered', 'short_following', 'unsettled_following', 'uncommitted_following', 'short_followers'] as const)(
-        'starts the scoped followers operation only after following is persisted (%s)', async scenario => {
-            const providers = providerStore();
-            const load = providers.load.getMockImplementation()!;
-            providers.load.mockImplementation(async identity => {
-                const stored = await load(identity);
-                return stored && scenario === 'unsettled_following' && identity.operationKey.startsWith('relationship-following:')
-                    ? { ...stored, actualUsageUsd: null, usageReconciledAt: null }
-                    : stored;
-            });
-            const sequence: string[] = [];
-            const getSide = (side: 'followers' | 'following', expected: number, required: number, maxChargeUsd: number) => vi.fn(
-                async (_target: string, declared?: number, options?: ScrapeRequestOptions) => {
-                    expect(declared).toBe(expected);
-                    expect(options).toMatchObject({ provider: 'apify', fallback: false, expectedResultCount: expected,
-                        providerRun: { actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, credentialSlot: 'secondary', maxChargeUsd } });
-                    sequence.push(side);
-                    return Array.from({ length: required - (scenario === `short_${side}` ? 1 : 0) },
-                        (_, index) => ({ username: `${side}_${index}`, providerUserId: String(index + 1),
-                            isPrivate: false, isVerified: false }));
-                },
-            );
-            const checkpointRelationshipSide = vi.fn(async input => {
-                sequence.push(`stored_${input.side}`);
-                if (input.side === 'following' && scenario === 'uncommitted_following') throw new Error('following was not stored');
-                return input;
-            });
-            const freezeRelationships = vi.fn(async () => { throw new Error('stop after both checkpoints'); });
-            const execute = createAnalysisV2RelationshipsExecutor({
-                requestContextStore: contextStore(requestContext({ paidBasicCoregentDual: 'ready',
-                    orderScopedCredentialSlot: 'secondary', followersDeclaredCount: 292, followingDeclaredCount: 285 })),
-                providerRunStore: providers.value,
-                getFollowing: getSide('following', 285, 283, 0.45625),
-                getFollowers: getSide('followers', 292, 290, 0.465),
-                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
-            });
-            await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
-                covered: 'stop after both checkpoints', short_following: '282 unique of 285',
-                unsettled_following: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
-                uncommitted_following: 'following was not stored', short_followers: '289 unique of 292',
-            }[scenario]);
-            expect(sequence).toEqual({
-                covered: ['following', 'stored_following', 'followers', 'stored_followers'],
-                short_following: ['following'], unsettled_following: ['following'],
-                uncommitted_following: ['following', 'stored_following'],
-                short_followers: ['following', 'stored_following', 'followers'],
-            }[scenario]);
-            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
-        }
-    );
+    const sequentialRelationshipCases = [
+        { followers: 292, following: 285, followersMinimum: 290, followingMinimum: 283,
+            followersCap: 0.465, followingCap: 0.45625, followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, nologin: false },
+        { followers: 137, following: 159, followersMinimum: 136, followingMinimum: 158,
+            followersCap: 0.274, followingCap: 0.2097, followersActor: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, nologin: true },
+        { followers: 50, following: 50, followersMinimum: 50, followingMinimum: 50,
+            followersCap: 0.1625, followingCap: 0.068, followersActor: APIFY_COREGENT_FOLLOWING_ACTOR_ID, nologin: true },
+    ] as const;
+    it.each(sequentialRelationshipCases.flatMap(scope =>
+        (['covered', 'short_following', 'unsettled_following', 'uncommitted_following', 'short_followers'] as const)
+            .map(scenario => ({ ...scope, scenario })),
+    ))('starts the scoped followers operation only after following is persisted ($followers, $scenario)', async ({
+        followers, following, followersMinimum, followingMinimum, followersCap, followingCap, followersActor, nologin, scenario,
+    }) => {
+        const providers = providerStore();
+        const load = providers.load.getMockImplementation()!;
+        providers.load.mockImplementation(async identity => {
+            const stored = await load(identity);
+            return stored && scenario === 'unsettled_following' && identity.operationKey.startsWith('relationship-following:')
+                ? { ...stored, actualUsageUsd: null, usageReconciledAt: null }
+                : stored;
+        });
+        const sequence: string[] = [];
+        const getSide = (side: 'followers' | 'following', expected: number, required: number, maxChargeUsd: number) => vi.fn(
+            async (_target: string, declared?: number, options?: ScrapeRequestOptions) => {
+                expect(declared).toBe(expected);
+                const nologinFollowing = nologin && side === 'following';
+                const actorId = side === 'followers' ? followersActor
+                    : nologinFollowing ? APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID;
+                expect(options).toMatchObject({ provider: 'apify', fallback: false,
+                    providerRun: { actorId, credentialSlot: 'secondary', maxChargeUsd } });
+                expect(options?.expectedResultCount).toBe(nologinFollowing ? undefined : expected);
+                sequence.push(side);
+                return Array.from({ length: required - (scenario === `short_${side}` ? 1 : 0) },
+                    (_, index) => ({ username: `${side}_${index}`, providerUserId: String(index + 1),
+                        isPrivate: false, isVerified: false }));
+            },
+        );
+        const checkpointRelationshipSide = vi.fn(async input => {
+            sequence.push(`stored_${input.side}`);
+            if (input.side === 'following' && scenario === 'uncommitted_following') throw new Error('following was not stored');
+            return input;
+        });
+        const freezeRelationships = vi.fn(async () => { throw new Error('stop after both checkpoints'); });
+        const execute = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({ paidBasicCoregentDual: 'ready',
+                orderScopedCredentialSlot: 'secondary', followersDeclaredCount: followers, followingDeclaredCount: following,
+                ...(nologin ? { paidBasicNologinRelationshipRepair: true } : {}) })),
+            providerRunStore: providers.value,
+            getFollowing: getSide('following', following, followingMinimum, followingCap),
+            getFollowers: getSide('followers', followers, followersMinimum, followersCap),
+            evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+        });
+        await expect(execute(stageContext('relationships', state()))).rejects.toThrow({
+            covered: 'stop after both checkpoints', short_following: `${followingMinimum - 1} unique of ${following}`,
+            unsettled_following: 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY',
+            uncommitted_following: 'following was not stored', short_followers: `${followersMinimum - 1} unique of ${followers}`,
+        }[scenario]);
+        expect(sequence).toEqual({
+            covered: ['following', 'stored_following', 'followers', 'stored_followers'],
+            short_following: ['following'], unsettled_following: ['following'],
+            uncommitted_following: ['following', 'stored_following'],
+            short_followers: ['following', 'stored_following', 'followers'],
+        }[scenario]);
+        expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'covered' ? 1 : 0);
+    });
 
     const firstPaidFollowerCases = (['0251', '1746'] as const).flatMap(order =>
         (['complete', 'missing-following', 'following-drift', 'short-followers'] as const)

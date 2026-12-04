@@ -632,8 +632,9 @@ export function createAnalysisV2RelationshipsExecutor(
             || request.followersDeclaredCount !== 193 || request.followingDeclaredCount !== 343)) {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
+        const nologinRelationshipRepair = request.paidBasicNologinRelationshipRepair === true;
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
-            && (request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
+            && (nologinRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
         if (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target'
@@ -1187,16 +1188,29 @@ export function createAnalysisV2RelationshipsExecutor(
                 }
                 completed = { ...saved, rows };
             } else if (coregentDual) {
-                const officialFollowersFirst = request.paidBasicCoregentDual === 'ready'
-                    && (request.paidBasic1746OfficialFollowers
-                        || request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
-                        || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357)
-                    && side === 'followers' && !request.paidBasic0251CoregentFollowers;
-                const chargeCap = officialFollowersFirst
-                    ? declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD
-                    : Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
-                const independentInput = canonicalProviderInput([officialFollowersFirst
-                    ? 'relationship-official-followers-recovery-v1' : `relationship-coregent-${side}-v1`, apifyCanonicalInput]);
+                const nologinFollowing = nologinRelationshipRepair && side === 'following';
+                const officialFollowers = request.paidBasicCoregentDual === 'ready'
+                    && side === 'followers'
+                    && (nologinRelationshipRepair ? declaredCount === 137
+                        : !request.paidBasic0251CoregentFollowers
+                            && (request.paidBasic1746OfficialFollowers
+                                || request.followersDeclaredCount === 50 && request.followingDeclaredCount === 50
+                                || request.followersDeclaredCount === 380 && request.followingDeclaredCount === 357));
+                const route = nologinFollowing ? {
+                    actor: APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+                    chargeCap: Number((declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
+                        + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD).toFixed(5)),
+                    variant: 'relationship-paid-nologin-following-v1',
+                } : officialFollowers ? {
+                    actor: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+                    chargeCap: declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+                    variant: 'relationship-official-followers-recovery-v1',
+                } : {
+                    actor: APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+                    chargeCap: Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5)),
+                    variant: `relationship-coregent-${side}-v1`,
+                };
+                const independentInput = canonicalProviderInput([route.variant, apifyCanonicalInput]);
                 if (side === 'following' && (request.paidBasic1746OfficialFollowers
                     || request.paidBasic0251CoregentFollowers && !retainedBasic0251Pair)) {
                     const expected = await dependencies.providerRunStore.load({
@@ -1210,17 +1224,16 @@ export function createAnalysisV2RelationshipsExecutor(
                         throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                     }
                 }
-                const independent = await executeApify(independentInput,
-                    officialFollowersFirst ? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID : APIFY_COREGENT_FOLLOWING_ACTOR_ID,
-                    chargeCap, false, true,
-                );
+                const independent = await executeApify(independentInput, route.actor, route.chargeCap, false, true);
                 if (!('status' in independent.run) || !isReconciledSucceededRun(independent.run)) {
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
-                if ((independent.run.actualUsageUsd ?? Infinity) > chargeCap) {
-                    throw new Error(officialFollowersFirst
-                        ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
-                        : 'SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
+                if ((independent.run.actualUsageUsd ?? Infinity) > route.chargeCap) {
+                    throw new Error(nologinFollowing
+                        ? 'SCRAPING_BUDGET_ERROR: NoLogin charge exceeded the approved cap.'
+                        : officialFollowers
+                            ? 'SCRAPING_BUDGET_ERROR: Official Apify charge exceeded the approved cap.'
+                            : 'SCRAPING_BUDGET_ERROR: Coregent charge exceeded the approved cap.');
                 }
                 const rows = retainedBasic0251Pair && side === 'followers'
                     ? uniqueRelationshipRows(independent.rows)

@@ -136,6 +136,28 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
+    it.each([[137, 159], [50, 50]] as const)(
+        'accepts the scoped NoLogin relationship repair only for the exact ready Basic claim (%s/%s)', async (followers, following) => {
+        const scope = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
+            paidVertexIncidentRecovery: true, paidBasicCoregentDual: 'ready', paidBasicNologinRelationshipRepair: true,
+            followersDeclaredCount: followers, followingDeclaredCount: following, detailedMutualLimit: 300,
+        };
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' } as const;
+        const load = (data: object, input: AnalysisV2CollectionJobClaim = claim) =>
+            createAnalysisV2CollectionRequestContextStore(client(data).value).load(input);
+        await expect(load(scope)).resolves.toMatchObject({ paidBasicNologinRelationshipRepair: true });
+        for (const drift of [
+            { paidBasicCoregentDual: 'blocked' }, { followingDeclaredCount: following + 1 },
+            { orderScopedCredentialSlot: 'primary' }, { followersDeclaredCount: 380, followingDeclaredCount: 357 },
+        ]) {
+            await expect(load({ ...scope, ...drift })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+        await expect(load(scope, { ...claim, jobKey: 'track:target-evidence:collect' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
     it('accepts the 18:50 follower waiver only with the exact ready production scope', async () => {
         const scope = {
             requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',

@@ -47,6 +47,7 @@ const contextSchema = z.object({
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasic1700FollowingRepair: z.literal(true).optional(),
+    paidBasicNologinRelationshipRepair: z.literal(true).optional(),
     paidStandardCoregentFollowers: z.literal(true).optional(),
     paidPlusCoregentFollowers: z.literal(true).optional(),
     paidBasicProfileFinalRepair: z.literal(true).optional(),
@@ -122,6 +123,7 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidBasic1700FollowingRepair?: true;
+    paidBasicNologinRelationshipRepair?: true;
     paidStandardCoregentFollowers?: true;
     paidPlusCoregentFollowers?: true;
     paidBasicProfileFinalRepair?: true;
@@ -316,6 +318,11 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.followersDeclaredCount !== 267 || parsed.data.followingDeclaredCount !== 267
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidBasic1700FollowingRepair && parsed.data.paidBasicCoderXFollowing !== 'ready')
+                || (parsed.data.paidBasicNologinRelationshipRepair
+                    && (parsed.data.paidBasicCoregentDual !== 'ready'
+                        || parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || !(parsed.data.followersDeclaredCount === 50 && parsed.data.followingDeclaredCount === 50
+                            || parsed.data.followersDeclaredCount === 137 && parsed.data.followingDeclaredCount === 159)))
                 || (parsed.data.paidBasicCoderXFollowing
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
                         || parsed.data.providerExecutionPolicy !== null
