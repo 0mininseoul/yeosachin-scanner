@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, it } from 'vitest';
+import { analysisV2MediaBundleArtifactKeyV2 } from '@/lib/services/analysis/v2-media-artifact-store';
 
 const migration = readFileSync(new URL('../../../../../supabase/migrations/20261205164000_bind_approved_basic_2047_feature_replays.sql', import.meta.url), 'utf8');
 const originalCapacitySql = readFileSync(new URL('../../../../../supabase/migrations/20261126100000_add_paid_analysis_capacity_queue.sql', import.meta.url), 'utf8');
@@ -246,7 +247,7 @@ it('approves only the signed 16:01 candidate with an exact settled STOP rejectio
         sourceIdentity:{ ...identity(1), model_name:'gemini-3.7-flash',thinking_level:'HIGH',media_resolution:'MEDIUM',max_output_tokens:8192 },
         triageOperationKey:triage(1),triageAccountId:account(1),archiveSha256:sha(31),
     };
-    const goMigration = readFileSync(new URL('../../../../../supabase/migrations/20261205164700_bind_paid_basic_1601_rejected_feature.sql', import.meta.url), 'utf8');
+    const goMigration = readFileSync(new URL('../../../../../supabase/migrations/20261205165200_bind_paid_basic_1601_rejected_feature.sql', import.meta.url), 'utf8');
     try {
         await db.exec(schema);
         await db.exec(`
@@ -273,6 +274,11 @@ it('approves only the signed 16:01 candidate with an exact settled STOP rejectio
         await db.exec(`RESET ROLE; UPDATE analysis_v2_ai_attempts SET finish_reason='MAX_TOKENS' WHERE operation_key='${feature(1)}'; SET ROLE service_role;`);
         await expect(bind(original)).rejects.toThrow('PAID_BASIC_1601_FEATURE_HISTORY_DRIFT');
         await db.exec(`RESET ROLE; UPDATE analysis_v2_ai_attempts SET finish_reason='STOP' WHERE operation_key='${feature(1)}'; SET ROLE service_role;`);
+        await db.exec(`RESET ROLE; INSERT INTO analysis_v2_ai_attempts
+            SELECT request_id,job_key,operation_key,stage,'success','STOP',2,true,model_name,thinking_level,media_resolution,prompt_version,schema_version,max_output_tokens
+            FROM analysis_v2_ai_attempts WHERE operation_key='${feature(1)}'; SET ROLE service_role;`);
+        await expect(bind(original)).rejects.toThrow('PAID_BASIC_1601_FEATURE_HISTORY_DRIFT');
+        await db.exec(`RESET ROLE; DELETE FROM analysis_v2_ai_attempts WHERE attempt=2; SET ROLE service_role;`);
         expect((await bind(original)).rows).toEqual([{accepted:true}]);
         await expect(bind(original)).rejects.toMatchObject({code:'23505'});
         await db.exec('RESET ROLE');
@@ -282,6 +288,234 @@ it('approves only the signed 16:01 candidate with an exact settled STOP rejectio
         expect((await db.query('SELECT status FROM analysis_v2_ai_attempts WHERE operation_key=$1',[feature(1)])).rows)
             .toEqual([{status:'response_rejected'}]);
         expect((await db.query('SELECT count(*)::int AS count FROM analysis_pipeline_jobs')).rows).toEqual([{count:1}]);
+    } finally {
+        await db.close();
+    }
+});
+
+it('settles the one 16:01 alias, verifies its native bundle and applies signed evidence only after returning to manual review', async () => {
+    const db = new PGlite();
+    const go = (file: string) => readFileSync(new URL(`../../../../../supabase/migrations/${file}`, import.meta.url), 'utf8');
+    const jobKey = 'track:approved-feature-recovery:1601';
+    const original = {
+        candidateId:candidate(1), sourceOperationKey:feature(1),
+        sourceIdentity:{ ...identity(1), model_name:'gemini-3.7-flash', thinking_level:'HIGH', media_resolution:'MEDIUM', max_output_tokens:8192 },
+        triageOperationKey:triage(1), triageAccountId:account(1), archiveSha256:sha(31),
+    };
+    const selectedIds=['profile:fixture1','post:fixture1-1:thumbnail','post:fixture1-2:thumbnail','post:fixture1-3:thumbnail'];
+    const originalTriage={ evidenceBasis:'display_name_only' };
+    const features={ oneLineOverview:'저장된 공개 여행 기록과 사진의 구성이 이어져요',appearanceGrade:4,exposureScore:2,
+        partnerExclusionContext:'none',marriageEvidence:'none',partnerEvidence:'none' };
+    const rpc = async <T>(call:string,args:unknown[]) => (await db.query<{value:T}>(`SELECT ${call} AS value`,args)).rows[0].value;
+    try {
+        await db.exec(schema);
+        await db.exec(capacityFunctionSql);
+        await db.exec(holdCapacitySql);
+        await db.exec(dispatchSql);
+        await db.exec(migration);
+        await db.exec(go('20261205165200_bind_paid_basic_1601_rejected_feature.sql'));
+        await db.exec(`
+            CREATE TABLE public.earlybird_vertex_incident_checkpoint_recoveries(order_id uuid);
+            CREATE TABLE public.analysis_v2_mutual_rows(request_id uuid,username text,is_private bool,detailed_ordinal int);
+            CREATE TABLE public.analysis_v2_profile_media_inputs(request_id uuid,job_key text,ordinal int,stage text,input jsonb);
+            CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints(request_id uuid,stage_kind text,batch_key int,payload jsonb,item_count int);
+            CREATE TABLE public.analysis_v2_media_artifacts(request_id uuid,registration_job_key text,artifact_key text,artifact_kind text,
+                content_sha256 text,deleted_at timestamptz,expires_at timestamptz);
+            CREATE TABLE public.analysis_v2_dag_batch_topology(request_id uuid,topology_kind text,item_count int);
+            CREATE TABLE public.analysis_v2_paid_gender_applications(request_id uuid,revision int,bundle_version int,roster_size int,minimum_determined int,determined int);
+            CREATE TABLE public.analysis_order_audit_candidates(request_id uuid,version int,candidate_id text,username text,created_at timestamptz);
+            CREATE TABLE public.analysis_progress_state(request_id uuid,status text,tracks jsonb,background_processing bool,
+                revision int,progress_bp int,active_profile jsonb,eta_range jsonb,snapshot_fingerprint text,updated_at timestamptz);
+            CREATE TABLE public.maintenance_jobs(kind text,target_key_hash text,state text,terminal_at timestamptz,payload jsonb,content_hash text);
+            CREATE TABLE public.analysis_provider_admission_leases(request_id uuid,state text);
+            CREATE TABLE public.analysis_v2_provider_runs(request_id uuid,status text);
+            CREATE TABLE public.analysis_order_audit_assembly_queue(request_id uuid,purged_at timestamptz);
+            ALTER TABLE public.analysis_requests ADD COLUMN current_step text,ADD COLUMN progress_step text;
+            ALTER TABLE public.earlybird_orders ADD COLUMN updated_at timestamptz;
+            ALTER TABLE public.earlybird_fulfillments ADD COLUMN capacity_first_started_at timestamptz,
+                ADD COLUMN capacity_waited bool,ADD COLUMN manual_review_at timestamptz,ADD COLUMN last_error_code text,
+                ADD COLUMN last_error_at timestamptz,ADD COLUMN next_attempt_at timestamptz,ADD COLUMN updated_at timestamptz;
+            ALTER TABLE public.analysis_preflights ADD COLUMN user_id uuid,ADD COLUMN pii_scrubbed_at timestamptz;
+            ALTER TABLE public.analysis_pipeline_jobs ADD COLUMN last_error_code text,ADD COLUMN last_error_at timestamptz;
+            ALTER TABLE public.analysis_v2_failure_receipts ADD COLUMN created_at timestamptz DEFAULT now();
+            ALTER TABLE public.analysis_v2_scheduler_operations ADD COLUMN lease_expires_at timestamptz;
+            ALTER TABLE public.analysis_v2_ai_attempts ADD COLUMN created_at timestamptz DEFAULT '2026-12-05 07:15:51+00';
+            ALTER TABLE public.vertex_ai_budget_reservations ADD COLUMN created_at timestamptz DEFAULT '2026-12-05 07:15:52+00';
+            CREATE FUNCTION public.analysis_v2_calculate_progress_bp(jsonb,text) RETURNS int LANGUAGE sql AS $$SELECT 6300$$;
+            CREATE FUNCTION public.analysis_v2_progress_snapshot_fingerprint(text,bool,jsonb,jsonb,jsonb) RETURNS text LANGUAGE sql AS $$SELECT 'fixture'$$;
+            CREATE FUNCTION public.rearm_analysis_v2_job_dispatch_v2(uuid,text,int,uuid,uuid,text,smallint)
+            RETURNS TABLE(rearmed bool,dispatch_generation int,dispatch_state text) LANGUAGE sql AS $$
+                UPDATE public.analysis_pipeline_jobs SET dispatch_generation=$3+1,dispatch_state='reserved',
+                    dispatch_reservation_token=$5 WHERE (request_id,job_key,dispatch_generation,dispatch_reservation_token)=($1,$2,$3,$4)
+                RETURNING true,dispatch_generation,dispatch_state
+            $$;
+            ALTER TABLE public.analysis_v2_candidate_feature_rows ADD COLUMN classification_source text,
+                ADD COLUMN media_context jsonb,ADD COLUMN gender_operation_key text,ADD COLUMN gender_result_hash text,
+                ADD COLUMN appearance_grade smallint,ADD COLUMN exposure_score smallint,ADD COLUMN is_business_account boolean,
+                ADD COLUMN feature_partner_evidence_strong boolean,ADD COLUMN one_line_overview text;
+            CREATE OR REPLACE FUNCTION public.admin_paid_gender_review_eligible_v1(p_request_id uuid) RETURNS bool LANGUAGE sql STABLE AS $$
+                SELECT (r.status,f.status)=('failed','manual_review') FROM public.analysis_requests r
+                    JOIN public.earlybird_fulfillments f ON f.request_id=r.id WHERE r.id=p_request_id
+            $$;
+            CREATE FUNCTION public.admin_paid_gender_review_candidates_v1(p_request_id uuid,int) RETURNS TABLE(candidate_id text) LANGUAGE sql STABLE AS $$
+                SELECT f.candidate_id FROM public.analysis_v2_candidate_feature_rows f WHERE f.request_id=p_request_id
+            $$;
+            CREATE FUNCTION public.analysis_v2_result_valid_media_context(jsonb) RETURNS bool LANGUAGE sql IMMUTABLE AS $$
+                SELECT jsonb_array_length($1->'selectionIds')=4
+            $$;
+            CREATE FUNCTION public.analysis_v2_ai_scoring_stage_envelope(c public.analysis_v2_ai_scoring_stage_checkpoints)
+            RETURNS jsonb LANGUAGE sql AS $$ SELECT jsonb_build_object('payload',c.payload) $$;
+            UPDATE public.earlybird_fulfillments SET capacity_first_started_at=now();
+            UPDATE public.analysis_preflights SET user_id='${buyerId}',admission_status='ready' WHERE id='${lease}';
+            UPDATE public.analysis_pipeline_jobs SET last_error_code='${error}',dispatch_state='delivered',dispatch_generation=4,
+                dispatch_reservation_token='${lease}',dispatch_workload_role='paid',dispatch_contract_version=2,dispatch_task_name='old-task'
+                WHERE job_key='coordinator:join:primary-evidence';
+            INSERT INTO public.analysis_order_audit_assembly_queue VALUES ('${requestId}',NULL);
+            INSERT INTO public.analysis_progress_state(request_id,status,tracks,revision)
+              VALUES ('${requestId}','failed','{"relationshipAi":{"stageCode":"EVIDENCE_JOINING"},"interactions":{"done":0},"finalization":{"done":0}}',9);
+            UPDATE earlybird_orders SET paid_at='2026-12-05 16:01:10.5+09';
+            UPDATE analysis_requests SET idempotency_key='earlybird:${orderId}';
+            UPDATE analysis_v2_paid_gender_reviews SET bundle_version=2,decisions='{"${candidate(1)}":"female"}';
+            UPDATE analysis_order_audit_bundles SET version=2;
+            UPDATE analysis_v2_ai_attempts SET status='response_rejected',model_name='gemini-3.7-flash',thinking_level='HIGH',media_resolution='MEDIUM',max_output_tokens=8192
+                WHERE operation_key='${feature(1)}';
+            UPDATE analysis_v2_scheduler_operations SET result_json=jsonb_set(result_json,'{results,0,result}','${JSON.stringify(originalTriage)}')
+                WHERE operation_key='${triage(1)}';
+            INSERT INTO public.analysis_v2_mutual_rows SELECT '${requestId}','fixture'||x,false,x FROM generate_series(1,107) x;
+            INSERT INTO public.analysis_v2_profile_media_inputs VALUES
+                ('${requestId}','track:profile-ai:batch:0',0,'triage','{"selectedCount":0,"archiveSha256":null}'),
+                ('${requestId}','track:profile-ai:batch:0',0,'feature_remainder',
+                 '{"selectedCount":4,"failures":[],"archiveSha256":"${original.archiveSha256}","operationKey":"${original.sourceOperationKey}"}');
+            DELETE FROM public.analysis_v2_candidate_feature_rows;
+            INSERT INTO public.analysis_v2_candidate_feature_rows(request_id,candidate_id,instagram_id,batch,terminal_classification)
+            SELECT '${requestId}','candidate:'||lpad(to_hex(i),40,'0'),'fixture'||i,(i-1)/30,
+                CASE WHEN i=1 THEN 'unavailable' WHEN i<=100 THEN 'verified_non_female' ELSE 'unresolved' END
+            FROM generate_series(1,107) i;
+            INSERT INTO public.analysis_v2_dag_batch_topology VALUES ('${requestId}','profile',107);
+            INSERT INTO public.analysis_pipeline_jobs(request_id,job_key,input_hash,status)
+                SELECT '${requestId}','track:profile-ai:batch:'||i,'${sha(7)}','completed' FROM generate_series(0,3) i;
+            INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints
+                SELECT request_id,'profile_ai_batch',batch,jsonb_build_object('outcomes',jsonb_agg(jsonb_build_object(
+                    'candidateId',candidate_id,'instagramId',instagram_id,'status',CASE WHEN terminal_classification='unavailable'
+                        THEN 'analysis_unavailable' ELSE terminal_classification END))),count(*)::int
+                FROM public.analysis_v2_candidate_feature_rows GROUP BY request_id,batch;
+            INSERT INTO public.analysis_order_audit_candidates SELECT request_id,2,candidate_id,instagram_id,now() FROM public.analysis_v2_candidate_feature_rows;
+        `);
+        const reviewFile='20261205150000_apply_saved_paid_gender_review.sql';
+        await db.exec(routine(reviewFile,'apply_analysis_v2_paid_gender_review'));
+        await db.exec(routine('20261205150100_resume_saved_paid_gender_review.sql','resume_saved_paid_gender_review'));
+        await db.exec(go('20261205160700_resume_saved_basic_1515_gender_review.sql'));
+        await db.exec(go('20261205165100_resume_saved_basic_1601_gender_review.sql'));
+        await db.exec(routine(reviewFile,'analysis_v2_paid_gender_review_for_batch'));
+        await db.exec(`CREATE FUNCTION public.load_analysis_v2_profile_ai_stage_batches(p_request_id uuid,text,uuid,text) RETURNS jsonb
+            LANGUAGE sql AS $$ SELECT public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint))
+            FROM public.analysis_v2_ai_scoring_stage_checkpoints checkpoint WHERE batch_key=0 $$;`);
+        // Production's 20:47 patch adds a separate call inside a legacy incident branch.
+        for (const [signature, legacyGuard, priorGuard] of [
+            ['reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)', 'public.assert_paid_basic_profile_2047_model_not_repeated(p_request_id, p_operation_key)',
+                'public.assert_paid_basic_2047_feature_replay_reservation(p_request_id,p_operation_key,p_attempt,p_job_key,p_claim_token)'],
+            ['reserve_vertex_ai_budget(text,text,text,text,integer,text,text,text,bigint,integer,numeric,date,numeric,numeric,numeric)', 'public.assert_paid_basic_profile_2047_model_not_repeated(v_run_id::UUID, v_operation_key)',
+                'public.assert_paid_basic_2047_feature_replay_reservation(v_run_id::UUID,v_operation_key,p_attempt,NULL,NULL,v_order_id)'],
+        ]) {
+            const definition=await rpc<string>('pg_get_functiondef($1::regprocedure)',[signature]);
+            await db.exec(definition.replace('BEGIN',`BEGIN
+    IF false THEN PERFORM ${priorGuard}; END IF;`));
+            expect(definition).toContain(legacyGuard);
+        }
+        await db.exec(`CREATE SCHEMA paid_standard_capacity;
+            CREATE FUNCTION public.paid_standard_capacity_lineage_v1(uuid) RETURNS bool LANGUAGE sql AS $$SELECT true$$;
+            CREATE FUNCTION paid_standard_capacity.lock_approved(uuid,text,uuid) RETURNS bool LANGUAGE sql AS $$SELECT false$$;`);
+        const authorize=await rpc<string>('pg_get_functiondef($1::regprocedure)', ['authorize_analysis_v2_vertex_dispatch_v1(uuid,text,uuid,text)']);
+        await db.exec(authorize.replace(`    RETURN FOUND AND v_expires_at IS NOT NULL
+        AND v_expires_at > pg_catalog.clock_timestamp();`, `    IF NOT FOUND OR v_expires_at IS NULL OR v_expires_at <= pg_catalog.clock_timestamp() THEN
+        RETURN false;
+    END IF;
+    IF p_job_key='track:approved-feature-recovery:2047' THEN
+        RETURN public.paid_basic_2047_feature_replay_open(p_request_id,p_job_key,p_claim_token);
+    END IF;
+    IF public.paid_standard_capacity_lineage_v1(p_request_id) THEN
+        RETURN paid_standard_capacity.lock_approved(p_request_id,p_job_key,p_claim_token);
+    END IF;
+    RETURN true;`));
+        await db.exec(go('20261205165300_run_and_apply_paid_basic_1601_feature.sql'));
+        await db.exec('UPDATE public.paid_analysis_capacity_policy SET max_active=2');
+        const receipts = () => rpc<unknown>('(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.operation_key) FROM analysis_v2_ai_attempts a WHERE a.job_key<>$1)',[jobKey]);
+        await db.exec("SET timezone='Asia/Seoul'");
+        const before=await receipts();
+        await db.exec("SET ROLE service_role");
+        expect(await rpc('bind_paid_basic_1601_feature_replay($1,$2)',[requestId,JSON.stringify(original)])).toBe(true);
+        await db.exec("RESET ROLE; SET timezone='UTC'");
+        await expect(rpc('apply_analysis_v2_paid_gender_review($1,1,2,59)',[requestId])).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
+        await db.query(`INSERT INTO public.earlybird_vertex_incident_checkpoint_recoveries VALUES ($1)`,[orderId]);
+        expect(await rpc('start_paid_basic_1601_feature_replay($1)',[requestId])).toBe('blocked');
+        await db.exec('DELETE FROM public.earlybird_vertex_incident_checkpoint_recoveries');
+        expect(await rpc('start_paid_basic_1601_feature_replay($1)',[requestId])).toBe('started');
+        expect(await rpc('paid_analysis_capacity_available_v1(2)',[])).toBe(1);
+        await db.query("SELECT reserve_analysis_v2_job_dispatch_v2($1,$2,$3,'paid',2::smallint)",[requestId,jobKey,lease]);
+        await db.query("UPDATE public.analysis_pipeline_jobs SET dispatch_state='enqueued' WHERE job_key=$1",[jobKey]);
+        const claimed=await db.query<{input_hash:string;claimed:boolean}>("SELECT input_hash,claimed FROM claim_analysis_v2_job_v2($1,$2,1,$3,$3,120,7,'paid',2::smallint)",[requestId,jobKey,lease]);
+        expect(claimed.rows[0].claimed).toBe(true);
+        const args=[requestId,jobKey,lease,claimed.rows[0].input_hash];
+        expect(await rpc('authorize_analysis_v2_vertex_dispatch_v1($1,$2,$3,$4)',args)).toBe(true);
+        expect(await rpc('authorize_analysis_v2_vertex_dispatch_v1($1,$2,$3,$4)',[...args.slice(0,3),sha(900)])).toBe(false);
+        const load = () => rpc<Record<string,unknown>>('load_paid_basic_1601_feature_replay_input($1,$2,$3,$4)',args);
+        expect(await load()).toMatchObject({action:'generate',candidateId:original.candidateId});
+        const reserve=(op:string,attempt:number)=>rpc("reserve_analysis_v2_ai_attempt($1,$2,$3,$4,$5::smallint,$3,'{}'::jsonb)",[requestId,jobKey,lease,op,attempt]);
+        await expect(reserve(feature(1),1)).rejects.toThrow('NOT_APPROVED');
+        await expect(reserve(feature(11),2)).rejects.toThrow('NOT_APPROVED');
+        const budget=(attempt:number)=>rpc("reserve_vertex_ai_budget('fixture',$1,$2,$3,$4,'default','fixture-model','global',1,1,0.01,current_date,1,1,1)",
+            [requestId,orderId,feature(11),attempt]);
+        await expect(budget(2)).rejects.toThrow('NOT_APPROVED');
+        await db.query(`INSERT INTO analysis_v2_ai_attempts
+            SELECT request_id,job_key,operation_key,stage,'success','STOP',2,true,model_name,thinking_level,media_resolution,prompt_version,schema_version,max_output_tokens
+            FROM analysis_v2_ai_attempts WHERE operation_key=$1`,[feature(1)]);
+        await expect(reserve(feature(11),1)).rejects.toThrow('NOT_APPROVED');
+        await expect(budget(1)).rejects.toThrow('NOT_APPROVED');
+        await db.query('DELETE FROM analysis_v2_ai_attempts WHERE attempt=2');
+        expect(await reserve(feature(11),1)).toBe('');
+        expect(await rpc("reserve_vertex_ai_budget('fixture',$1,$2,$3,1,'default','fixture-model','global',1,1,0.01,current_date,1,1,1)",[requestId,orderId,feature(11)])).toBe('');
+        await expect(rpc('apply_analysis_v2_paid_gender_review($1,1,2,59)',[requestId])).rejects.toThrow('PAID_GENDER_REVIEW_NOT_APPLICABLE');
+        await db.query("INSERT INTO public.vertex_ai_budget_reservations VALUES ($1,$2,1,$3,'reserved',false,NULL)",[requestId,feature(11),orderId]);
+        expect(await load()).toMatchObject({action:'done',checkpoint:null});
+        await expect(rpc("reserve_vertex_ai_budget('fixture',$1,$2,$3,1,'default','fixture-model','global',1,1,0.01,current_date,1,1,1)",[requestId,orderId,feature(11)])).rejects.toThrow('NOT_APPROVED');
+        await db.query("UPDATE public.vertex_ai_budget_reservations SET state='settled',actual_cost_usd=0.01 WHERE operation_key=$1",[feature(11)]);
+        await db.query("INSERT INTO public.analysis_v2_ai_attempts VALUES ($1,$2,$3,'featureAnalysis','success','STOP',1,true,'fixture-model','LOW','LOW','fixture-v1',1,4000)",[requestId,jobKey,feature(11)]);
+        await expect(reserve(feature(11),1)).rejects.toThrow('NOT_APPROVED');
+        await db.query("INSERT INTO public.analysis_v2_ai_result_checkpoints VALUES ($1,$2,$3,'featureAnalysis',$4,$5,$6,$7,'generated',1)",
+            [requestId,jobKey,feature(11),sha(60),JSON.stringify(features),sha(1),sha(11)]);
+        expect(await load()).toMatchObject({action:'restore',checkpoint:features});
+        const bundleId=await rpc<string>("'bundle:'||encode(sha256(convert_to('analysis-v2-candidate-bundle-v1'||chr(10)||$1::text,'UTF8')),'hex')",[original.candidateId]);
+        const bundleArtifactKey=analysisV2MediaBundleArtifactKeyV2(bundleId,selectedIds);
+        const evidence={scope:'paid-basic-1601-feature-replay-v1',candidateId:original.candidateId, sourceOperationKey:feature(1), operationKey:feature(11),
+            resultHash:sha(60),triageOperationKey:triage(1),triageResultHash:sha(62),bundleArtifactKey,
+            triage:originalTriage,feature:{features,analyzedSelectionIds:selectedIds}};
+        const media={bundleId,selectionIds:selectedIds,featureAnalyzedSelectionIds:selectedIds,triageAnalyzedSelectionIds:[],triageEvidenceBasis:'display_name_only'};
+        const seal=()=>rpc('seal_paid_basic_1601_feature_replay($1,$2,$3,$4,$5,$6,false)',[...args,JSON.stringify(evidence),JSON.stringify(media)]);
+        expect(await seal()).toBe(false);
+        await db.query("INSERT INTO public.analysis_v2_media_artifacts VALUES ($1,$2,$3,'media_bundle',$4,NULL,now()+interval '1 hour')",
+            [requestId,jobKey,bundleArtifactKey,original.archiveSha256]);
+        expect(await seal()).toBe(true);
+        expect(await seal()).toBe(true);
+        expect(await load()).toMatchObject({action:'done'});
+        expect(await rpc('finish_paid_basic_1601_feature_replay($1,$2,$3,$4)',args)).toBe(true);
+        expect(await rpc('start_paid_basic_1601_feature_replay($1)',[requestId])).toBe('already_started');
+        expect(await rpc('paid_analysis_capacity_available_v1(2)',[])).toBe(2);
+        await db.query('INSERT INTO public.analysis_order_audit_bundles VALUES ($1,3)',[requestId]);
+        await db.query('INSERT INTO public.analysis_order_audit_candidates SELECT request_id,3,candidate_id,username,now() FROM public.analysis_order_audit_candidates WHERE version=2');
+        const resume=()=>rpc("resume_saved_paid_gender_review($1,1,2,encode(sha256(convert_to('old-task','UTF8')),'hex'))",[requestId]);
+        await db.query("UPDATE public.analysis_order_audit_candidates SET username='changed' WHERE version=3 AND candidate_id=$1",[candidate(2)]);
+        expect(await resume()).toBe('blocked');
+        await db.query("UPDATE public.analysis_order_audit_candidates SET username='fixture2' WHERE version=3 AND candidate_id=$1",[candidate(2)]);
+        expect(await resume()).toBe('resumed');
+        expect(await resume()).toBe('already_resumed');
+        expect(await rpc('(SELECT determined FROM public.analysis_v2_paid_gender_applications WHERE request_id=$1)',[requestId])).toBe(100);
+        expect(await rpc("load_analysis_v2_profile_ai_stage_batches($1,'',$2,'')",[requestId,lease])).toMatchObject({
+            paidGenderReview:{rosterSize:107,minimumDetermined:59,decisions:{[original.candidateId]:'female'},recoveredFeature:evidence},
+        });
+        expect(await rpc<unknown>('(SELECT item FROM analysis_v2_ai_scoring_stage_checkpoints c,jsonb_array_elements(c.payload->\'outcomes\') item WHERE item->>\'candidateId\'=$1)',[original.candidateId]))
+            .toMatchObject({status:'analysis_unavailable'});
+        await db.exec("SET timezone='Asia/Seoul'");
+        expect(await receipts()).toEqual(before);
     } finally {
         await db.close();
     }

@@ -24,7 +24,7 @@ ALTER TABLE public.paid_basic_1601_feature_replay_approval FORCE ROW LEVEL SECUR
 REVOKE ALL ON TABLE public.paid_basic_1601_feature_replay_approval FROM PUBLIC,anon,authenticated,service_role;
 
 CREATE FUNCTION public.bind_paid_basic_1601_feature_replay(p_request_id uuid,p_proof jsonb)
-RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' SET lock_timeout='1s' AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' SET lock_timeout='1s' SET timezone='UTC' AS $$
 DECLARE
     paid public.earlybird_orders%ROWTYPE;
     affected integer;
@@ -102,7 +102,9 @@ BEGIN
       AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints z WHERE (z.request_id,z.operation_key)=(a.request_id,a.operation_key))
       AND NOT EXISTS (SELECT FROM public.analysis_v2_scheduler_operations z WHERE (z.request_id,z.operation_key)=(a.request_id,a.operation_key) AND z.result_json IS NOT NULL)
       AND NOT EXISTS (SELECT FROM public.vertex_ai_budget_reservations z WHERE (z.run_id,z.operation_key)=(a.request_id::text,a.operation_key)
-          AND (z.usage_unknown OR z.state='reserved'))
+          AND (z.attempt<>a.attempt OR z.usage_unknown OR z.state='reserved'))
+      AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts z
+          WHERE (z.request_id,z.operation_key)=(a.request_id,a.operation_key) AND z.attempt<>a.attempt)
       AND ta.usage_complete AND (tb.state,tb.usage_unknown)=('settled',false)
       AND (SELECT count(*) FROM jsonb_array_elements(t.result_json->'results') item
           WHERE (item->>'accountId',item->>'source',item->'result'->>'evidenceBasis')=

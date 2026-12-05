@@ -2767,6 +2767,18 @@ function finalizeFeatureAnalysis(
     });
 }
 
+export function restorePaidBasic1601FeatureReplayResult(
+    input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
+): FeatureAnalysisResult {
+    const projection = projectFeatureAnalysis(input, AI_STAGE_POLICY_V211_VERSION);
+    if (projection.identity.operationKey !== sourceOperationKey
+        || paidBasicFeatureReplayIdentity(projection.identity, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION).operationKey !== recoveryOperationKey) {
+        throw new Error('PAID_BASIC_1601_FEATURE_INPUT_DRIFT');
+    }
+    const schema = featureSchemaForProjection(projection, AI_STAGE_POLICY_V211_VERSION);
+    return finalizeFeatureAnalysis(projection, schema.parse(saved));
+}
+
 export function projectV211FeatureEvaluation(rawInput: FeatureAnalysisInput, thinkingLevel: FeatureEvalThinkingLevel) {
     const projection = projectFeatureAnalysis(
         rawInput, AI_STAGE_POLICY_V211_VERSION, undefined, thinkingLevel,

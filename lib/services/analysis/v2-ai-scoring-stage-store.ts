@@ -8,7 +8,7 @@ import {
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
 import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
 import { analysisV2CanonicalAiResultHash } from './v2-ai-stage-runtime';
-import { analysisV2CandidateBundleId } from './v2-ai-scoring-executors';
+import { analysisV2CandidateBundleId, publicFeatureRow } from './v2-ai-scoring-executors';
 import { analysisV2MediaBundleArtifactKey, analysisV2MediaBundleArtifactKeyV2 } from './v2-media-artifact-store';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import {
@@ -791,6 +791,13 @@ function applyPaidBasic1601FeatureEvidence(
             : screening.exclusionReason ? 'corroborated_official' : 'uncorroborated_official',
         officialExclusionReason: screening.exclusionReason,
     };
+}
+
+export function buildPaidBasic1601FeatureEvidenceRow(outcome: unknown, evidence: unknown) {
+    const effective = applyPaidBasic1601FeatureEvidence(profileOutcomeSchema.parse(outcome), paidBasic1601FeatureEvidenceSchema.parse(evidence));
+    const row = publicFeatureRow({ ...effective, status: 'verified_female' }, true);
+    if (!row.mediaContext || !row.feature) throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    return { mediaContext: row.mediaContext, isBusinessAccount: row.feature.isBusinessAccount };
 }
 
 const rpcEnvelopeSchema = z.object({
