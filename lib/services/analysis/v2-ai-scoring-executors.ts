@@ -259,6 +259,7 @@ export interface AnalysisV2ProfileAiOutcome {
     paidGenderReviewDecision?: 'male' | 'female' | 'unknown';
     paidGenderReviewThreshold?: Readonly<{ rosterSize: number; minimumDetermined: number }>;
     paidRetainedProfileReplay?: true;
+    paidRetainedFirstFollowups?: true;
     profile: AnalysisV2CheckpointProfile | null;
     triage: GenderTriageResult | null;
     feature: FeatureAnalysisResult | null;
@@ -2398,11 +2399,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
             const retainedFeaturesOnly = incidentRecovery?.retainedFeatureOperations;
-            const retainedManualMaleWithoutModel = incidentRecovery?.retainedManualMaleWithoutModel;
-            const retainedRosterSize = (retainedFeaturesOnly?.size ?? 0) + Number(retainedManualMaleWithoutModel !== undefined);
+            const retainedUnavailable = incidentRecovery?.retainedUnavailableCandidates;
             if (retainedFeaturesOnly && (context.state.planId !== 'basic' || context.publicDisplayNameTriage
-                || retainedRosterSize !== results.length
-                || (retainedManualMaleWithoutModel && !results.some(item => analysisV2CandidateId(item.username) === retainedManualMaleWithoutModel)))) {
+                || retainedFeaturesOnly.size + (retainedUnavailable?.size ?? 0) !== results.length
+                || results.some(item => {
+                    const id = analysisV2CandidateId(item.username);
+                    return !retainedFeaturesOnly.has(id) && !retainedUnavailable?.has(id);
+                }))) {
                 throw new Error('PAID_BASIC_1939_MEDIA_SCOPE_DRIFT');
             }
             const retained1053 = context.job.batch === 1 && context.retainedStandard1053Profiles
@@ -2721,7 +2724,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
                     const profile = item.profile;
                     const retainedProfile = scopedProfileReplay?.get(candidateId);
-                    if (candidateId === retainedManualMaleWithoutModel || unavailableContinuations?.has(candidateId)
+                    if (retainedUnavailable?.has(candidateId) || unavailableContinuations?.has(candidateId)
                         || (scopedProfileReplay && !retainedProfile && !firstPlusAccounts.has(candidateId))) {
                         return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
                     }
@@ -3047,7 +3050,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
                     const featureRemainderSha256 = await pinProfileFeatureMedia(featureMedia, featureKey, true);
                     const candidateResolverFence = fenceForCandidate(resolverFence, candidateId);
-                    const candidateFeatureFence = fenceForCandidate(scheduledProfileFence, candidateId);
+                    const retainedFeatureFence = fenceForCandidate(scheduledProfileFence, candidateId);
+                    const correction = incidentRecovery?.retainedFeatureCorrection;
+                    const candidateFeatureFence = correction?.candidateId === candidateId
+                        ? { ...retainedFeatureFence, schedulerRecoveryOnly: false,
+                            retainedFeatureSingleProviderCall: correction.operationKey }
+                        : retainedFeatureFence;
                     let resolverHandle: AnalysisV2GenderResolutionHandle | null = null;
                     let featureReservedThisDelivery = false;
                     const startResolver = (cachedFeature = false) => {
@@ -3883,6 +3891,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 ? await dependencies.stageStore.loadRetainedPartnerArchive?.(checkpointClaim(context))
                 : null;
             const approvedPartnerReplay = retainedPartner?.approvedReplayOperations;
+            const retainedFirstFollowups = outcomes.length > 0
+                && outcomes.every(outcome => outcome.paidRetainedFirstFollowups);
             const retainedByCandidate = new Map(retainedPartner?.entries.map(row => [row.candidateId, row]));
             if (retainedPartner && (retainedByCandidate.size !== 3
                 || (approvedPartnerReplay ? shortlist.length > 5 : shortlist.length !== 10)
@@ -4092,7 +4102,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const analyze = async (prepared: Awaited<ReturnType<typeof prepare>>, recoveryOnly = false) => {
                 const { candidate, input, persistence, mediaCoverage } = prepared;
                 const callFence = recoveryOnly ? { ...fence, schedulerRecoveryOnly: true }
-                    : approvedPartnerReplay ? { ...fence, retainedPartnerSingleProviderCall: true as const } : fence;
+                    : approvedPartnerReplay || retainedFirstFollowups
+                        ? { ...fence, retainedPartnerSingleProviderCall: true as const } : fence;
                 const analyzed = await awaitArchivedAi(dependencies.ai.partnerSafety(input, callFence), persistence);
                 return {
                     candidateId: candidate.candidateId,
@@ -4392,8 +4403,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
             const fence = {
                 ...aiJobFence(context), narrativeMaxOutputTokens: narrativeRelease?.maxOutputTokens,
-                ...((outcomes.length === 37 || (context.paidVertexIncidentRecovery && outcomes.length === 19))
-                    && outcomes.every(outcome => outcome.paidRetainedProfileReplay)
+                ...(((outcomes.length === 37 || (context.paidVertexIncidentRecovery && outcomes.length === 19))
+                    && outcomes.every(outcome => outcome.paidRetainedProfileReplay))
+                    || (outcomes.length > 0 && outcomes.every(outcome => outcome.paidRetainedFirstFollowups))
                     ? { retainedNarrativeSingleProviderCall: true as const } : {}),
             };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')

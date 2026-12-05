@@ -11,6 +11,7 @@ import {
     AI_STAGE_POLICY_VERSION,
 } from '@/lib/services/ai/stage-policy';
 import {
+    createFeatureAnalysisResultIdentity,
     createGenderResolutionResultIdentity,
     createGenderTriageMicrobatchAccountId,
     createGenderTriageMicrobatchResultIdentity,
@@ -877,6 +878,41 @@ describe('durable V2 AI stage runtime', () => {
         })).rejects.toBeInstanceOf(expectedError);
         expect(runFeatures).toHaveBeenCalledOnce();
         expect(canIsolatePaidFeatureForbidden).toHaveBeenCalledTimes(status === 403 && !flag ? 1 : 0);
+    });
+
+    it('permits only the pinned paid feature correction as a single provider call', async () => {
+        const input = {
+            triage: {
+                assessment: {
+                    inferredGender: 'female' as const, confidence: 'high' as const,
+                    ownerConsistency: 'same_person' as const, evidenceSelectionIds: ['profile:fixture'],
+                },
+                routingDecision: 'route_to_feature_analysis' as const,
+                routingReason: 'conserve_female_recall' as const,
+                analyzedSelectionIds: ['profile:fixture'],
+                v29AccountContext: 'personal' as const,
+            },
+            bio: null,
+            media: [{ selectionId: 'profile:fixture', kind: 'profile' as const, normalizedJpegBase64: '/9j/2Q==' }],
+            captions: [],
+        };
+        const operation = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION).operationKey;
+        const correction = { ...fence, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            retainedFeatureSingleProviderCall: operation };
+        const createAudit = vi.fn(cachedAuditFactory({}).createAudit);
+        const runFeatures = vi.fn().mockRejectedValue(new GeminiGenerationRequestRejectedError(400));
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runFeatures });
+
+        await expect(runtime.features(input, correction)).rejects.toThrow('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
+        await expect(runtime.features({ ...input, bio: 'changed' }, {
+            ...correction, paidVertexIncidentRecovery: true,
+        })).rejects.toThrow('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
+        expect(runFeatures).not.toHaveBeenCalled();
+
+        await expect(runtime.features(input, { ...correction, paidVertexIncidentRecovery: true }))
+            .rejects.toBeInstanceOf(GeminiGenerationRequestRejectedError);
+        expect(runFeatures).toHaveBeenCalledOnce();
+        expect(createAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ singleProviderCall: true }));
     });
 
     it.each([
