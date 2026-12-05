@@ -146,7 +146,7 @@ describe('retained same-payment profile evidence', () => {
             END;
             $$;
             CREATE FUNCTION public.reserve_analysis_v2_ai_attempt(p_request_id uuid,p_job_key text,p_claim_token uuid,
-                p_operation_key text,p_attempt smallint,p_reservation_token uuid,p_metadata jsonb) RETURNS bool LANGUAGE plpgsql AS $$
+                p_operation_key text,p_attempt smallint,p_reservation_token uuid,p_metadata jsonb) RETURNS bool LANGUAGE plpgsql SECURITY DEFINER AS $$
             BEGIN
                 PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(p_request_id, p_operation_key);
                 RETURN true;
@@ -154,7 +154,7 @@ describe('retained same-payment profile evidence', () => {
             $$;
             CREATE FUNCTION public.reserve_vertex_ai_budget(text,p_run_id text,p_order_id text,p_operation_key text,
                 p_attempt integer,text,text,text,bigint,p_max_output_tokens integer,numeric,date,numeric,numeric,numeric)
-            RETURNS bool LANGUAGE plpgsql AS $$
+            RETURNS bool LANGUAGE plpgsql SECURITY DEFINER AS $$
             DECLARE v_run_id text:=p_run_id; v_operation_key text:=p_operation_key; v_order_id text:=p_order_id;
             BEGIN
                 v_order_id := COALESCE(v_order_id, v_run_id);
@@ -188,7 +188,21 @@ describe('retained same-payment profile evidence', () => {
                 RETURN result;
             END;
             $$;
+            CREATE FUNCTION public.authorize_paid_standard_vertex_dispatch_v1(p_request_id uuid,p_job_key text,
+                p_claim_token uuid,p_job_input_hash text) RETURNS bool LANGUAGE plpgsql SECURITY DEFINER AS $$
+            BEGIN
+                RETURN p_job_key='track:narratives:batch:0';
+            END;
+            $$;
+            CREATE FUNCTION public.reserve_paid_standard_ai_attempt_v1(p_request_id uuid,text,uuid,text,smallint,uuid,jsonb,text)
+            RETURNS bool LANGUAGE plpgsql SECURITY DEFINER AS $$
+            BEGIN
+                RETURN true;
+            END;
+            $$;
         `);
+        const dispatchContracts = migration('20261123210000_fence_failed_analysis_v2_vertex_dispatch');
+        await db.exec(dispatchContracts.slice(dispatchContracts.indexOf('CREATE FUNCTION'), dispatchContracts.indexOf('DO $migration$')));
         await db.exec(migration('20260731140000_accept_gender_microbatch_candidate_lineage').split('DO $migration$')[0]!);
         const resultContracts = migration('20260713173056_add_analysis_v2_ai_result_checkpoint_cache');
         for (const routine of ['analysis_v2_valid_ai_result_json', 'analysis_v2_valid_ai_result_envelope']) {
@@ -205,15 +219,15 @@ describe('retained same-payment profile evidence', () => {
             .replace('paid_coupon_ai_reuse_matches(', 'analysis_v2_feature_reuse_matches(')
             .replace('p_result_hash TEXT\n)', 'p_result_hash TEXT, p_verified_sources uuid[]\n)')
             .replace('= public.paid_coupon_profile_replay_source(p_request_id)', '= ANY(p_verified_sources)'));
-        await db.exec(migration('20261205161000_verify_paid_basic_1939_retained_profile_source'));
+        await db.exec(migration('20261205165600_verify_paid_basic_1939_retained_profile_source'));
         const scoringContracts = migration('20260713202201_add_analysis_v2_ai_scoring_stage_state');
         const readerStart = scoringContracts.indexOf('CREATE OR REPLACE FUNCTION public.load_analysis_v2_profile_ai_stage_batches(');
         await db.exec(scoringContracts.slice(readerStart, scoringContracts.indexOf('\n$$;', readerStart) + 4).replace(
             'public.analysis_v2_ai_scoring_stage_envelope(checkpoint)',
             'public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint))',
         ));
-        await db.exec(migration('20261205161100_apply_paid_basic_1939_successor_review'));
-        await db.exec(migration('20261205161200_gate_paid_basic_1939_archive_successor'));
+        await db.exec(migration('20261205165700_apply_paid_basic_1939_successor_review'));
+        await db.exec(migration('20261205165800_gate_paid_basic_1939_archive_successor'));
         await db.exec(`
             INSERT INTO public.earlybird_orders VALUES ('${order}','${owner}','2026-12-02 19:39:51+09','basic',3900,3900,
                 'analysis_in_progress',false,now(),'test-payment','test-product','test-product','example.target','none',NULL,
@@ -453,7 +467,9 @@ describe('retained same-payment profile evidence', () => {
 
         // Simulate the normal paid dispatcher granting and attaching a claim.
         await db.exec(`UPDATE public.earlybird_orders SET result_request_id='${successor}',preflight_id='${successorPreflight}',status='analysis_in_progress';
-            UPDATE public.earlybird_fulfillments SET status='analysis_in_progress',request_id='${successor}',capacity_acquired_at=now();`);
+            UPDATE public.earlybird_fulfillments SET status='analysis_in_progress',request_id='${successor}',capacity_acquired_at=now();
+            INSERT INTO public.analysis_pipeline_jobs(request_id,job_key,lease_token,input_hash,lease_expires_at)
+                VALUES ('${successor}','track:narratives:batch:0','${claim}','${inputHash}',now()+interval '10 minutes');`);
         const reserveModel = (key: string) => db.query('SELECT public.assert_earlybird_vertex_incident_model_not_repeated($1,$2)', [successor, key]);
         await expect(reserveModel(keys[0]!)).resolves.toBeDefined();
         await expect(reserveModel(`high-risk-narrative:${'d'.repeat(64)}`)).rejects.toThrow('PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN');
@@ -470,6 +486,40 @@ describe('retained same-payment profile evidence', () => {
         await expect(reserveAttempt(1, 'track:narratives:batch:0', 8192)).rejects.toThrow('PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN');
         await expect(reserveBudget(2)).rejects.toThrow('PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN');
         await expect(reserveBudget(1, successor)).rejects.toThrow('PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN');
+        await db.transaction(async tx => {
+            await tx.exec("SET LOCAL TimeZone='UTC'; SET LOCAL ROLE service_role;");
+            const { rows } = await tx.query(`SELECT
+                public.authorize_analysis_v2_vertex_dispatch_v1($1,'track:narratives:batch:0',$2,$3) AS allowed,
+                public.authorize_analysis_v2_vertex_dispatch_v1($1,'track:narratives:batch:0',$2,repeat('2',64)) AS wrong_claim_input,
+                public.authorize_analysis_v2_vertex_dispatch_v1($1,'track:profile-ai:batch:0',$2,$3) AS wrong_stage,
+                public.authorize_paid_standard_vertex_dispatch_v1($1,'track:narratives:batch:0',$2,$3) AS wrong_capacity,
+                public.authorize_paid_standard_vertex_dispatch_v1($4,'track:narratives:batch:0',$2,$3) AS untouched_standard`,
+            [successor, claim, inputHash, source]);
+            expect(rows).toEqual([{ allowed: true, wrong_claim_input: false, wrong_stage: false, wrong_capacity: false, untouched_standard: true }]);
+            await tx.exec(`DO $$ BEGIN
+                BEGIN
+                    PERFORM public.reserve_analysis_v2_ai_attempt('${successor}','track:narratives:batch:0','${claim}',
+                        'high-risk-narrative:'||repeat('d',64),1::smallint,'${claim}','{"stage":"highRiskNarrative","max_output_tokens":12288}');
+                    RAISE EXCEPTION 'unmatched operation escaped';
+                EXCEPTION WHEN raise_exception THEN
+                    IF SQLERRM<>'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN' THEN RAISE; END IF;
+                END;
+                BEGIN
+                    PERFORM public.reserve_analysis_v2_ai_attempt('${successor}','track:narratives:batch:0','${claim}',
+                        '${keys[0]}',2::smallint,'${claim}','{"stage":"highRiskNarrative","max_output_tokens":12288}');
+                    RAISE EXCEPTION 'second attempt escaped';
+                EXCEPTION WHEN raise_exception THEN
+                    IF SQLERRM<>'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN' THEN RAISE; END IF;
+                END;
+                BEGIN
+                    PERFORM public.reserve_paid_standard_ai_attempt_v1('${successor}','track:narratives:batch:0','${claim}',
+                        '${keys[0]}',1::smallint,'${claim}','{"stage":"highRiskNarrative","max_output_tokens":12288}','${inputHash}');
+                    RAISE EXCEPTION 'alternate capacity escaped';
+                EXCEPTION WHEN raise_exception THEN
+                    IF SQLERRM<>'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN' THEN RAISE; END IF;
+                END;
+            END $$;`);
+        });
         await expect(db.query(`SELECT public.reserve_analysis_v2_provider_run($1,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL)`, [successor]))
             .rejects.toThrow('PAID_BASIC_1939_PROVIDER_RESERVATION_FORBIDDEN');
         const loader = await db.query<{ evidence: { freshProfileResolverCandidates: unknown[]; triage: unknown[] } }>(

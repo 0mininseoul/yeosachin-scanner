@@ -6,7 +6,7 @@ SET LOCAL statement_timeout = '25s';
 -- audit bindings. The operator's classification is a separate projection.
 -- This routine does not authorize a new request, provider run or model call.
 CREATE FUNCTION public.load_paid_basic_1939_retained_profile_source_v1(p_order uuid, p_source uuid)
-RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' AS $$
+RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' SET TimeZone = 'UTC' AS $$
     WITH source AS MATERIALIZED (
         SELECT r.id AS request_id, g.bundle_version, g.revision, g.decisions, g.operator_hash
         FROM public.earlybird_orders o
@@ -130,7 +130,7 @@ $$;
 -- of the attempt or cost rows. This is safe to repeat under the same lineage.
 CREATE FUNCTION public.rehydrate_paid_basic_1939_profile_batch_v1(
     p_order uuid,p_source uuid,p_successor uuid,p_job text,p_claim uuid,p_input_hash text,p_source_digest text
-) RETURNS integer LANGUAGE plpgsql SET search_path='' AS $$
+) RETURNS integer LANGUAGE plpgsql SET search_path='' SET TimeZone = 'UTC' AS $$
 DECLARE
     evidence jsonb;
     batch_number integer;

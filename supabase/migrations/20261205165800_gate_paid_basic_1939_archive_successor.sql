@@ -33,7 +33,7 @@ RETURNS boolean LANGUAGE sql IMMUTABLE STRICT SET search_path='' AS $$
 $$;
 
 CREATE FUNCTION public.paid_basic_1939_provider_digest_v1(p_source uuid)
-RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
+RETURNS text LANGUAGE sql STABLE SET search_path='' SET TimeZone = 'UTC' AS $$
     SELECT encode(sha256(convert_to(jsonb_agg(jsonb_build_array(job_key,operation_key,input_hash,
         actor_id,logical_provider,credential_slot,run_id,max_charge_usd,actual_usage_usd)
         ORDER BY job_key,operation_key)::text,'UTF8')),'hex')
@@ -94,7 +94,7 @@ $$;
 CREATE FUNCTION public.enqueue_paid_basic_1939_archive_successor_v1(
     p_order uuid,p_source uuid,p_source_digest text,p_provider_digest text,p_task_digest text,
     p_media jsonb,p_narrative_operations text[]
-) RETURNS boolean LANGUAGE plpgsql SET search_path='' SET lock_timeout='1s' AS $$
+) RETURNS boolean LANGUAGE plpgsql SET search_path='' SET lock_timeout='1s' SET TimeZone = 'UTC' AS $$
 DECLARE
     evidence jsonb;
     signature text;
@@ -230,6 +230,27 @@ BEGIN
         RAISE EXCEPTION 'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN';
     END IF;
 $new$),
+        ('public.authorize_analysis_v2_vertex_dispatch_v1(uuid,text,uuid,text)',
+         E'BEGIN\n',
+         $new$BEGIN
+    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id) AND (
+       p_job_key IS DISTINCT FROM 'track:narratives:batch:0'
+       OR NOT EXISTS (SELECT FROM public.paid_basic_1939_replay_scope_v1(p_request_id))) THEN
+        RETURN FALSE;
+    END IF;
+$new$),
+        ('public.authorize_paid_standard_vertex_dispatch_v1(uuid,text,uuid,text)',
+         E'BEGIN\n',
+         $new$BEGIN
+    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id) THEN RETURN FALSE; END IF;
+$new$),
+        ('public.reserve_paid_standard_ai_attempt_v1(uuid,text,uuid,text,smallint,uuid,jsonb,text)',
+         E'BEGIN\n',
+         $new$BEGIN
+    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id) THEN
+        RAISE EXCEPTION 'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN';
+    END IF;
+$new$),
         ('public.reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)',
          '    PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(p_request_id, p_operation_key);',
          $new$    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id)
@@ -255,6 +276,9 @@ $new$),
     END IF;
     RETURN public.analysis_v2_reserve_provider_run_internal($new$)
     ) AS patches(signature,prior,replacement) LOOP
+        IF change.signature IN ('public.authorize_paid_standard_vertex_dispatch_v1(uuid,text,uuid,text)',
+            'public.reserve_paid_standard_ai_attempt_v1(uuid,text,uuid,text,smallint,uuid,jsonb,text)')
+           AND to_regprocedure(change.signature) IS NULL THEN CONTINUE; END IF;
         definition:=pg_get_functiondef(change.signature::regprocedure);
         IF cardinality(string_to_array(definition,change.prior))<>2 THEN
             RAISE EXCEPTION 'PAID_BASIC_1939_RECOVERY_ROUTINE_DRIFT %',change.signature;
