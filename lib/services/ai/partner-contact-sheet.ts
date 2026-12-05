@@ -50,12 +50,32 @@ export interface PartnerContactSheet {
     height: number;
 }
 
-function contactSheetSelectionId(selectionIds: readonly string[]): string {
+export function partnerContactSheetSelectionId(selectionIds: readonly string[]): string {
     const digest = createHash('sha256')
         .update('partner-safety-contact-sheet-v1\n', 'utf8')
         .update(selectionIds.join('\n'), 'utf8')
         .digest('hex');
     return `contact-sheet:${digest}`;
+}
+
+export async function restorePartnerSafetyContactSheet(
+    jpeg: Buffer,
+    sourceSelectionIds: readonly string[],
+): Promise<PartnerContactSheet> {
+    const { width, height, format } = await runWithImageDecodeSlot(() => sharp(jpeg).metadata());
+    const normalizedJpegBase64 = jpeg.toString('base64');
+    if (format !== 'jpeg' || !width || !height || sourceSelectionIds.length < 1
+        || sourceSelectionIds.length > MAX_PARTNER_SAFETY_CONTACT_MEDIA
+        || normalizedJpegBase64.length > MAX_CONTACT_SHEET_BASE64_LENGTH) {
+        throw new Error('PAID_BASIC_1939_PARTNER_SHEET_INVALID');
+    }
+    return {
+        selectionId: partnerContactSheetSelectionId(sourceSelectionIds),
+        normalizedJpegBase64,
+        sourceSelectionIds,
+        width,
+        height,
+    };
 }
 
 async function prepareCell(source: PartnerContactSheetSource): Promise<Buffer> {
@@ -129,7 +149,7 @@ export async function createPartnerSafetyContactSheet(
 
     const sourceSelectionIds = Object.freeze(sources.map(source => source.selectionId));
     return Object.freeze({
-        selectionId: contactSheetSelectionId(sourceSelectionIds),
+        selectionId: partnerContactSheetSelectionId(sourceSelectionIds),
         normalizedJpegBase64,
         sourceSelectionIds,
         width,

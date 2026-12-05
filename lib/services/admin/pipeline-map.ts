@@ -384,6 +384,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '추가 성별 판독으로 확정된 후보는 최종 판정값으로 관계 검증에 들어갑니다.',
             '검증 대상의 게시물에서 연인으로 보이는 근거를 확인합니다.',
             '저장 전에 재사용한 프로필 판독의 출처를 작업당 한 번 검증합니다.',
+            '지정 Basic 복구는 기존 후보 이미지와 정산된 관계 검증을 대조해 보존 결과를 사용합니다.',
         ],
         services: 'Gemini',
         numbers: [
