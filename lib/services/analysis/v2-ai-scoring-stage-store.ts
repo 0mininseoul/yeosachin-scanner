@@ -721,6 +721,11 @@ const rpcEnvelopeSchema = z.object({
     resultHash: hashSchema,
     itemCount: z.number().int().min(0).max(1_200),
     payload: z.unknown(),
+    paidGenderReview: z.object({
+        rosterSize: z.number().int().min(1).max(900),
+        minimumDetermined: z.number().int().min(1).max(900),
+        decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
+    }).strict().optional(),
 }).strict();
 
 interface RpcError {
@@ -991,7 +996,25 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                 'profile_ai_batch',
                 rpcEnvelopeSchema.parse(item).batch
             )).sort((left, right) => left.batch! - right.batch!);
-            const outcomes = batches.flatMap(batch => batch.payload.outcomes);
+            const outcomes = batches.flatMap(batch => {
+                const review = batch.paidGenderReview;
+                if (!review) return batch.payload.outcomes;
+                const { rosterSize, minimumDetermined, decisions } = review;
+                return batch.payload.outcomes.map(outcome => {
+                    const threshold = { rosterSize, minimumDetermined };
+                    const decision = Object.hasOwn(decisions, outcome.candidateId)
+                        ? decisions[outcome.candidateId] : undefined;
+                    if (!decision) return { ...outcome, paidGenderReviewThreshold: threshold };
+                    const status = decision === 'female' ? 'verified_female'
+                        : decision === 'male' ? 'verified_non_female' : 'unresolved';
+                    return {
+                        ...outcome,
+                        status,
+                        paidGenderReviewDecision: decision,
+                        paidGenderReviewThreshold: threshold,
+                    } satisfies AnalysisV2ProfileAiOutcome;
+                });
+            });
             uniqueCandidates(outcomes);
             return Object.freeze(outcomes) as readonly AnalysisV2ProfileAiOutcome[];
         },
