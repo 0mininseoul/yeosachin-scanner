@@ -37,7 +37,7 @@ describe('retained same-payment profile evidence', () => {
             CREATE TABLE public.analysis_requests (
                 id uuid PRIMARY KEY, user_id uuid, preflight_id uuid, idempotency_key text, status text, pipeline_version text,
                 plan_access_mode_snapshot text, selected_plan_id_snapshot text, policy_versions_snapshot jsonb,
-                target_instagram_id text, exclusion_decision text, excluded_instagram_id text
+                target_instagram_id text, exclusion_decision_snapshot text, excluded_instagram_id text
             );
             CREATE TABLE public.analysis_preflights (
                 id uuid, user_id uuid, status text, access_mode text, consumed_request_id uuid, policy_versions_snapshot jsonb
@@ -286,7 +286,7 @@ describe('retained same-payment profile evidence', () => {
 
             INSERT INTO public.analysis_requests SELECT '${successor}',user_id,'${successorPreflight}',idempotency_key||'.r1',
                 'processing',pipeline_version,plan_access_mode_snapshot,selected_plan_id_snapshot,policy_versions_snapshot,
-                target_instagram_id,exclusion_decision,excluded_instagram_id
+                target_instagram_id,exclusion_decision_snapshot,excluded_instagram_id
             FROM public.analysis_requests WHERE id='${source}';
             UPDATE public.earlybird_orders SET result_request_id='${successor}',preflight_id='${successorPreflight}';
             INSERT INTO public.earlybird_fulfillments (order_id,request_id,status,capacity_acquired_at)

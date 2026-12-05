@@ -30,7 +30,7 @@ RETURNS jsonb LANGUAGE sql STABLE SET search_path = '' SET TimeZone = 'UTC' AS $
           AND (pf.status,pf.access_mode,pf.consumed_request_id)=('consumed','production',r.id)
           AND pf.policy_versions_snapshot=r.policy_versions_snapshot
           AND public.paid_result_target_matches_v1(r.id,r.target_instagram_id,o.target_instagram_id,o.target_instagram_id)
-          AND (r.exclusion_decision,r.excluded_instagram_id) IS NOT DISTINCT FROM
+          AND (r.exclusion_decision_snapshot,r.excluded_instagram_id) IS NOT DISTINCT FROM
               (o.exclusion_decision,o.excluded_instagram_id)
           AND (b.public_total,b.target_post_count,b.target_comments_collected,b.target_likes_collected)=(37,0,0,0)
           AND g.revision=(SELECT max(x.revision) FROM public.analysis_v2_paid_gender_reviews x WHERE x.request_id=r.id)
@@ -161,7 +161,7 @@ BEGIN
           AND (r.pipeline_version,r.status,r.plan_access_mode_snapshot,r.selected_plan_id_snapshot)=('v2','processing','production','basic')
           AND r.idempotency_key='earlybird:'||paid.id::text||'.r1'
           AND r.policy_versions_snapshot=original.policy_versions_snapshot
-          AND (r.target_instagram_id,r.exclusion_decision,r.excluded_instagram_id) IS NOT DISTINCT FROM
+          AND (r.target_instagram_id,r.exclusion_decision_snapshot,r.excluded_instagram_id) IS NOT DISTINCT FROM
               (paid.target_instagram_id,paid.exclusion_decision,paid.excluded_instagram_id)
     ) THEN RAISE EXCEPTION 'PAID_BASIC_1939_SUCCESSOR_FENCE_INVALID'; END IF;
 
