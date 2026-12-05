@@ -219,11 +219,27 @@ BEGIN
           AND (completed.outcome->>'genderOperationKey',completed.outcome->>'genderResultHash',
             completed.outcome->>'featureOperationKey',completed.outcome->>'featureResultHash')
             IS NOT DISTINCT FROM (f.gender_operation_key::text,f.gender_result_hash::text,f.feature_operation_key::text,f.feature_result_hash::text)
-          AND (person->>'correction'='true' OR f.feature_result_hash IS NOT DISTINCT FROM person->>'featureResultHash')
-          AND (f.feature_operation_key IS NULL OR (
-            (person->>'correction'='true' OR completed.outcome->'feature'=person->'featurePayload'->'result')
-            AND public.analysis_v2_feature_reuse_matches(p_request,completed.job_key,f.feature_operation_key,
-                'featureAnalysis',f.feature_result_hash,ARRAY[]::uuid[])))
+          AND CASE WHEN person->>'correction'='true' THEN EXISTS (
+            SELECT FROM public.analysis_v2_ai_result_checkpoints result
+            JOIN public.analysis_v2_ai_attempts attempt
+              ON (attempt.request_id,attempt.job_key,attempt.operation_key,attempt.stage,
+                  attempt.attempt,attempt.reservation_token)
+               =(result.request_id,result.job_key,result.operation_key,result.stage,
+                  result.attempt,result.reservation_token)
+            JOIN public.vertex_ai_budget_reservations ledger
+              ON (ledger.order_id,ledger.run_id,ledger.operation_key,ledger.attempt,ledger.model_name,ledger.model_location)
+               =(scope.order_id::text,result.request_id::text,result.operation_key,result.attempt,attempt.model_name,attempt.location)
+            WHERE (result.request_id,result.job_key,result.operation_key,result.stage,result.result_hash,result.source,result.attempt)
+                 =(p_request,completed.job_key,f.feature_operation_key,'featureAnalysis',f.feature_result_hash,'generated',1)
+              AND result.result_json=completed.outcome->'feature'->'features'
+              AND (attempt.status,attempt.finish_reason,attempt.usage_complete)=('success','STOP',true)
+              AND (ledger.state,ledger.usage_unknown,ledger.actual_cost_usd)=('settled',false,attempt.metered_estimated_cost_usd)
+          ) ELSE f.feature_result_hash IS NOT DISTINCT FROM person->>'featureResultHash'
+            AND (f.feature_operation_key IS NULL OR (
+                completed.outcome->'feature'=person->'featurePayload'->'result'
+                AND public.analysis_v2_feature_reuse_matches(p_request,completed.job_key,f.feature_operation_key,
+                    'featureAnalysis',f.feature_result_hash,ARRAY[]::uuid[])))
+          END
     )
     SELECT count(*),count(*) FILTER (WHERE gender='female' AND has_media
         AND public.analysis_v2_result_valid_public_copy(features->>'oneLineOverview',180))
