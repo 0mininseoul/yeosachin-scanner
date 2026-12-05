@@ -4392,7 +4392,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
             const fence = {
                 ...aiJobFence(context), narrativeMaxOutputTokens: narrativeRelease?.maxOutputTokens,
-                ...(outcomes.length === 37 && outcomes.every(outcome => outcome.paidRetainedProfileReplay)
+                ...((outcomes.length === 37 || (context.paidVertexIncidentRecovery && outcomes.length === 19))
+                    && outcomes.every(outcome => outcome.paidRetainedProfileReplay)
                     ? { retainedNarrativeSingleProviderCall: true as const } : {}),
             };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')

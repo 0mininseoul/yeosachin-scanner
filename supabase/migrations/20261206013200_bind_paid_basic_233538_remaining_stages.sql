@@ -21,13 +21,16 @@ CREATE FUNCTION public.paid_basic_233538_model_allowed_v1(p_request uuid,p_opera
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
     SELECT p_attempt=1 AND EXISTS (
         SELECT FROM public.paid_basic_233538_replay_scope_v1(p_request) scope
-        WHERE scope.marker->'partnerOperations' ? p_operation
+        WHERE (scope.marker->'partnerOperations' ? p_operation AND EXISTS (
+                  SELECT FROM public.analysis_pipeline_jobs j WHERE (j.request_id,j.job_key,j.status)
+                    =(p_request,'track:partner-safety:batch:0','processing') AND j.lease_expires_at>statement_timestamp()
+               ))
            OR (p_operation~'^high-risk-narrative:[0-9a-f]{64}$'
                AND EXISTS (SELECT FROM public.analysis_pipeline_jobs j WHERE (j.request_id,j.job_key,j.status)
                  =(p_request,'track:narratives:batch:0','processing') AND j.lease_expires_at>statement_timestamp())
                AND (SELECT count(DISTINCT b.operation_key) FROM public.vertex_ai_budget_reservations b
                  WHERE b.run_id=p_request::text AND b.operation_key LIKE 'high-risk-narrative:%'
-                   AND b.operation_key<>p_operation AND b.state<>'cancelled')<2)
+                   AND b.operation_key<>p_operation AND b.state<>'cancelled')<3)
     );
 $$;
 
@@ -122,11 +125,15 @@ $new$),
     ) THEN RAISE EXCEPTION 'PAID_BASIC_233538_MODEL_REPLAY_BLOCKED'; END IF;
     PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(p_request_id, p_operation_key);$new$),
         ('public.reserve_vertex_ai_budget(text,text,text,text,integer,text,text,text,bigint,integer,numeric,date,numeric,numeric,numeric)',
-         '        PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(v_run_id::UUID, v_operation_key);',
-         $new$        IF public.paid_basic_233538_replay_was_registered_v1(v_run_id::uuid)
+         $old$    SELECT reservation.*
+      INTO v_existing$old$,
+         $new$    IF v_run_id~'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN
+        IF public.paid_basic_233538_replay_was_registered_v1(v_run_id::uuid)
            AND NOT public.paid_basic_233538_model_allowed_v1(v_run_id::uuid,v_operation_key,p_attempt)
         THEN RAISE EXCEPTION 'PAID_BASIC_233538_MODEL_REPLAY_BLOCKED'; END IF;
-        PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(v_run_id::UUID, v_operation_key);$new$),
+    END IF;
+    SELECT reservation.*
+      INTO v_existing$new$),
         ('public.reserve_analysis_v2_provider_run(uuid,text,uuid,text,text,text,text,text,numeric,uuid)',
          '    RETURN public.analysis_v2_reserve_provider_run_internal(',
          $new$    IF public.paid_basic_233538_replay_was_registered_v1(p_request_id) AND NOT (
