@@ -70,6 +70,15 @@ export async function preparePaidBasic2047FeatureMaterialization(
             triage: input.triage, feature, bundleArtifactKey: analysisV2MediaBundleArtifactKeyV2(bundleId, feature.analyzedSelectionIds),
         };
         const projection = buildPaidBasic2047FeatureEvidenceRow(row.originalOutcome, evidence);
+        const nativeProfile = z.object({
+            fullName: z.string().nullish(), bio: z.string().nullish(), profilePicUrl: z.string().nullish(),
+        }).parse(row.originalOutcome.profile);
+        if ((nativeProfile.fullName ?? null) !== input.accountProfile?.fullName
+            || (nativeProfile.bio ?? null) !== input.bio || input.bio !== input.accountProfile?.bio
+            || Boolean(nativeProfile.profilePicUrl?.trim()) !== input.accountProfile?.hasProfileImage
+            || analysisV2CanonicalAiResultHash(projection.mediaContext.captions) !== analysisV2CanonicalAiResultHash(input.captions)) {
+            throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_PROFILE_DRIFT');
+        }
         const artifact = await deps.mediaStore.persistBundle({
             requestId: claim.requestId, jobKey: claim.jobKey, claimToken: claim.claimToken, bundleId, media,
         });

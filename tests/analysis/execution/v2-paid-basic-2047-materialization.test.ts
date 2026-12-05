@@ -65,5 +65,7 @@ it('rebuilds seven typed results without a generator and registers only the sele
     await expect(run([...raw.slice(0,6),raw[0]])).rejects.toThrow('MATERIALIZATION_SCOPE');
     await expect(run([{...raw[0],resultHash:digest('drift')},...raw.slice(1)])).rejects.toThrow('MATERIALIZATION_DRIFT');
     await expect(run([{...raw[0],triageOrigin:'safe_fallback'},...raw.slice(1)])).rejects.toThrow('EVIDENCE_DRIFT');
+    const changed = {...raw[0].originalOutcome, profile: {...raw[0].originalOutcome.profile, bio: '다른 시점의 소개'}};
+    await expect(run([{...raw[0], originalOutcome: changed},...raw.slice(1)])).rejects.toThrow('MATERIALIZATION_PROFILE_DRIFT');
     expect(persistBundle).not.toHaveBeenCalled();
 });
