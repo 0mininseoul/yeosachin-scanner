@@ -1226,9 +1226,15 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
             if (error) throwRpcError(error, 'retained partner archive load');
             return data === null ? null : z.object({
                 sourceRequestId: z.string().uuid(),
+                approvedReplayOperations: z.array(z.string().regex(PARTNER_OPERATION_KEY_PATTERN)).length(3).optional(),
+                contactRemainders: z.array(z.object({
+                    candidateId: z.string().regex(CANDIDATE_ID_PATTERN),
+                    archiveSha: hashSchema,
+                    selectionArtifactKeys: z.array(hashSchema).min(1).max(17),
+                }).strict()).length(3).optional(),
                 entries: z.array(z.object({
                     candidateId: z.string().regex(CANDIDATE_ID_PATTERN),
-                    operationKey: z.string().regex(PARTNER_OPERATION_KEY_PATTERN),
+                    operationKey: z.string().regex(PARTNER_OPERATION_KEY_PATTERN).nullable(),
                     resultHash: hashSchema.nullable(),
                     archiveSha: hashSchema,
                     selectionArtifactKey: hashSchema,

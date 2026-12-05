@@ -3385,6 +3385,8 @@ export async function partnerSafetyAnalysis(
                     aiStagePolicyVersion: policyVersion,
                     requestId: audit.requestId,
                     startingAttempt: prepared.startingAttempt,
+                    ...(prepared.singleProviderCall
+                        ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false } : {}),
                 onBeforeAttempt: audit.onBeforeAttempt,
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),

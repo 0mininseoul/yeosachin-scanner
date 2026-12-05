@@ -2326,6 +2326,29 @@ describe('V2 staged AI services', () => {
         });
     });
 
+    it('passes the one-call bound to generation for an approved partner replay', async () => {
+        const input = {
+            feature: verifiedFeatureResult(),
+            contactSheet: contactSheet(),
+        };
+        mocks.analyzeWithGemini.mockRejectedValueOnce(
+            new Error('AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.')
+        );
+        const hooks = audit('partnerSafety', input);
+        const result = await partnerSafetyAnalysis(input, {
+            ...hooks,
+            prepare: vi.fn().mockResolvedValue({
+                result: null, source: null, startingAttempt: 1, singleProviderCall: true,
+            }),
+        });
+        expect(result.source).toBe('safe_fallback');
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String), expect.any(Array), expect.objectContaining({
+                maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false,
+            }),
+        );
+    });
+
     it('falls back to feature-only partner evidence for invalid contact-sheet refs without regenerating', async () => {
         const input = {
             feature: verifiedFeatureResult(),

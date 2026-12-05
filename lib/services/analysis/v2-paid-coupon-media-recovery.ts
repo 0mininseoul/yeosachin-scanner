@@ -129,6 +129,7 @@ const incidentMedia = z.object({
     retainedFeatureOperations: z.record(z.string().regex(/^candidate:[a-f0-9]{40}$/),
         z.string().regex(/^feature-analysis:[a-f0-9]{64}$/).nullable()).optional(),
     retainedSignedFemaleMedia: z.array(z.string().regex(/^candidate:[a-f0-9]{40}$/)).max(30).optional(),
+    retainedManualMaleWithoutModel: z.string().regex(/^candidate:[a-f0-9]{40}$/).optional(),
 }).strict();
 
 export type RetainedProfileResolverKey = NonNullable<z.infer<typeof incidentMedia>['profileResolverKeys']>[number];
@@ -294,6 +295,7 @@ export interface PaidVertexIncidentProfileMediaRecovery {
         restoreOriginalInput?: OriginalProfileMediaReader;
         retainedFeatureOperations?: ReadonlyMap<string, string | null>;
         retainedSignedFemaleMedia?: ReadonlySet<string>;
+        retainedManualMaleWithoutModel?: string;
     }>;
 }
 
@@ -339,7 +341,8 @@ export function createPaidVertexIncidentProfileMediaRecovery(
             ));
             if (error) throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             const { sourceRequestId, revisions, triage, profileResolverKeys, originalMediaInputs,
-                freshProfileResolverCandidates, retainedFeatureOperations, retainedSignedFemaleMedia } = incidentMedia.parse(data);
+                freshProfileResolverCandidates, retainedFeatureOperations, retainedSignedFemaleMedia,
+                retainedManualMaleWithoutModel } = incidentMedia.parse(data);
             const { acceptedOperations, acceptedAccountsByCandidate } = retainedTriageMappings(revisions, triage);
             const resolverKeys = profileResolverKeys && new Map(profileResolverKeys.map(entry => [entry.candidateId, entry]));
             if (resolverKeys && resolverKeys.size !== profileResolverKeys!.length) {
@@ -353,6 +356,10 @@ export function createPaidVertexIncidentProfileMediaRecovery(
             }
             const retainedFeatures = retainedFeatureOperations && new Map(Object.entries(retainedFeatureOperations));
             const signedWomen = retainedSignedFemaleMedia && new Set(retainedSignedFemaleMedia);
+            if (retainedManualMaleWithoutModel && (!retainedFeatures || acceptedAccountsByCandidate.has(retainedManualMaleWithoutModel)
+                || retainedFeatures.has(retainedManualMaleWithoutModel))) {
+                throw new Error('PAID_ARCHIVED_PROFILE_ROSTER_DRIFT');
+            }
             if (Boolean(retainedFeatures) !== Boolean(signedWomen) || (retainedFeatures && (retainedFeatures.size !== acceptedAccountsByCandidate.size
                 || [...retainedFeatures.keys()].some(id => !acceptedAccountsByCandidate.has(id))
                 || freshResolverCandidates?.size !== 0 || resolverKeys !== undefined
@@ -368,6 +375,7 @@ export function createPaidVertexIncidentProfileMediaRecovery(
                 freshProfileResolverCandidates: freshResolverCandidates,
                 retainedFeatureOperations: retainedFeatures,
                 retainedSignedFemaleMedia: signedWomen,
+                retainedManualMaleWithoutModel,
                 restoreOriginalInput: originalMediaInputs && originalProfileMediaReader(
                     sourceArchive, sourceRequestId, originalMediaInputs, revisions, acceptedAccountsByCandidate,
                 ),
