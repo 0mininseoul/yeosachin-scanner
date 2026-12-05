@@ -822,6 +822,7 @@ export interface AnalysisV2ReverseLikeCollector {
         candidates: readonly AnalysisV2ReverseLikeCollectionInput[];
         limitPerPost: 100;
         dispatchGeneration?: number;
+        paidPlus010417FirstReverseLikes?: true;
         archiveShortlistIds?: readonly string[];
         legacyArchiveInputs?: (ids: readonly string[]) => readonly AnalysisV2ReverseLikeCollectionInput[];
     }): Promise<Readonly<{
@@ -2344,6 +2345,18 @@ export function createAnalysisV2AiScoringExecutorRegistry(
     return {
         profile_ai: observeDevStandardProfileDelivery(async (context, delivery) => {
             const topology = topologyBatch(context, 'profile');
+            const plusArchiveRecovery = context.paidPlus010417ArchiveRecovery === true;
+            if (plusArchiveRecovery && (
+                context.state.planId !== 'plus'
+                || context.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || context.schedulerCapability !== 'scheduler-v1'
+                || context.publicDisplayNameTriage || context.publicDisplayNameAdvisory
+                || context.retainedPlus1037ProfileBatches
+                || !Number.isInteger(topology.batch) || topology.batch < 0 || topology.batch > 9
+                || context.job.jobKey !== `track:profile-ai:batch:${topology.batch}`
+                || topology.itemCount !== (topology.batch === 9 ? 20 : 30)
+            )) throw new Error('PAID_PLUS_010417_PROFILE_SCOPE_DRIFT');
+            const protectedPlusArchiveBatch = plusArchiveRecovery && topology.batch < 2;
             const producerJobKey = `${PROFILE_BATCH_JOB_PREFIX}${context.job.batch}`;
             const producer = context.state.profileFetchBatches?.find(item => (
                 item.batch === context.job.batch
@@ -2393,9 +2406,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if (Boolean(context.continuedBasicProfileRecovery) !== Boolean(virginContinuations)) {
                 throw new Error('PAID_BASIC_2047_PROFILE_HISTORY_DRIFT');
             }
-            const incidentRecovery = context.paidVertexIncidentRecovery && !virginContinuations
+            const useIncidentMediaRecovery = context.paidVertexIncidentRecovery && !virginContinuations && !plusArchiveRecovery;
+            const incidentRecovery = useIncidentMediaRecovery
                 ? await dependencies.paidVertexIncidentMediaRecovery?.load(jobFence) : null;
-            if (context.paidVertexIncidentRecovery && !incidentRecovery && !virginContinuations) {
+            if (useIncidentMediaRecovery && !incidentRecovery) {
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
             const retainedFeaturesOnly = incidentRecovery?.retainedFeatureOperations;
@@ -2575,7 +2589,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
             const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
-                && (context.state.planId === 'standard' || displayNameTriage)
+                && (context.state.planId === 'standard' || displayNameTriage
+                    || (plusArchiveRecovery && !protectedPlusArchiveBatch))
                 && aiFence.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
                 && aiFence.schedulerCapability === 'scheduler-v1';
             const plannedGender = requiresGenderPlan ? dependencies.ai.profileGender : undefined;
@@ -2599,7 +2614,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
             }
             const savedBySlot = new Map(saved.inputs.map(row => [`${row.ordinal}:${row.stage}`, row]));
-            const recoveryMedia = incidentRecovery?.reader ?? (context.state.planId === 'plus'
+            const recoveryMedia = incidentRecovery?.reader ?? (context.state.planId === 'plus' && !plusArchiveRecovery
                 ? await dependencies.paidCouponMediaRecovery?.load(aiFence) : null);
             async function normalizeProfileMedia(
                 selected: readonly SelectedAnalysisMedia[],
@@ -2723,6 +2738,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         };
                     }
                     const profile = item.profile;
+                    if (protectedPlusArchiveBatch) {
+                        resolverAudits.set(candidateId, {
+                            ...resolverAudit(profile, [], []), skipReason: 'triage_response_unavailable',
+                        });
+                        return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
+                    }
                     const retainedProfile = scopedProfileReplay?.get(candidateId);
                     if (retainedUnavailable?.has(candidateId) || unavailableContinuations?.has(candidateId)
                         || (scopedProfileReplay && !retainedProfile && !firstPlusAccounts.has(candidateId))) {
@@ -3804,6 +3825,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 candidates: collectionInputs,
                 limitPerPost: REVERSE_LIKE_LIMIT,
                 dispatchGeneration: context.claim.generation,
+                ...(context.paidPlus010417ArchiveRecovery ? { paidPlus010417FirstReverseLikes: true as const } : {}),
                 ...(archive ? { archiveShortlistIds: shortlistIds } : {}),
                 ...(archive?.mode === 'replay' ? { legacyArchiveInputs: inputsFor } : {}),
             });

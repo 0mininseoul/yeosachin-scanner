@@ -564,7 +564,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             const retainedBasic = requestContext.paidVertexIncidentRecovery && requestContext.planId === 'basic'
                 ? await loadBasic1939Receipt(claim)
                 : null;
-            const firstCollection = retainedBasic !== null && 'firstCollection' in retainedBasic;
+            const firstCollection = rawInput.paidPlus010417FirstReverseLikes === true
+                || (retainedBasic !== null && 'firstCollection' in retainedBasic);
             const savedCurrentCollection = retainedBasic !== null && 'savedCurrentCollection' in retainedBasic;
             const executeRetainedBasic = async (receipt: NonNullable<Awaited<ReturnType<typeof loadRetainedBasic1939ReverseReceipt>>>
                 & z.infer<typeof retainedBasic1939ReverseReceipt>) => {
