@@ -28,35 +28,50 @@ interface PaidProgressContext {
     resultEmailNotificationAvailable: boolean;
 }
 
-/** Loads the paid order's verified duration and result-email guidance once the analysis runs. */
-function usePaidProgressContext(requestId: string, enabled: boolean) {
+/**
+ * Loads the paid order's verified duration and result-email guidance while the
+ * analysis is queued or running. `fetchKey` changes when a queued analysis starts,
+ * so the started duration is read again. `resultEmailNotificationAvailable` is
+ * null until the first answer settles, so the screen never swaps one promise for another.
+ */
+function usePaidProgressContext(requestId: string, fetchKey: string | null) {
     const [context, setContext] = useState<PaidProgressContext | null>(null);
     useEffect(() => {
-        if (!enabled) return;
+        if (!fetchKey) return;
         const controller = new AbortController();
         async function load() {
+            let loaded: PaidProgressContext | null = null;
             try {
                 const response = await fetch(`/api/analysis/duration/${encodeURIComponent(requestId)}?source=paid_capacity`, {
                     cache: 'no-store', signal: controller.signal,
                 });
-                if (!response.ok) return;
-                const data: unknown = await response.json();
-                if (controller.signal.aborted || !data || typeof data !== 'object') return;
-                setContext({
-                    requestId,
-                    expectedMaxMinutes: 'expectedAnalysisMaxMinutes' in data && typeof data.expectedAnalysisMaxMinutes === 'number'
-                        ? data.expectedAnalysisMaxMinutes : null,
-                    resultEmailNotificationAvailable: 'resultEmailNotificationAvailable' in data
-                        && data.resultEmailNotificationAvailable === true,
-                });
+                const data: unknown = response.ok ? await response.json() : null;
+                if (data && typeof data === 'object') {
+                    loaded = {
+                        requestId,
+                        expectedMaxMinutes: 'expectedAnalysisMaxMinutes' in data && typeof data.expectedAnalysisMaxMinutes === 'number'
+                            ? data.expectedAnalysisMaxMinutes : null,
+                        resultEmailNotificationAvailable: 'resultEmailNotificationAvailable' in data
+                            && data.resultEmailNotificationAvailable === true,
+                    };
+                }
             } catch {
                 // The verified estimate and email guidance are optional. Progress stays available.
             }
+            if (controller.signal.aborted) return;
+            // A failed read keeps an earlier answer and otherwise settles on the archive guidance.
+            setContext(previous => loaded ?? (previous?.requestId === requestId ? previous : {
+                requestId, expectedMaxMinutes: null, resultEmailNotificationAvailable: false,
+            }));
         }
         void load();
         return () => controller.abort();
-    }, [enabled, requestId]);
-    return context?.requestId === requestId ? context : null;
+    }, [fetchKey, requestId]);
+    const current = context?.requestId === requestId ? context : null;
+    return {
+        expectedMaxMinutes: current?.expectedMaxMinutes ?? null,
+        resultEmailNotificationAvailable: current ? current.resultEmailNotificationAvailable : fetchKey ? null : false,
+    };
 }
 
 export default function ProgressPage({ params }: PageProps) {
@@ -67,7 +82,8 @@ export default function ProgressPage({ params }: PageProps) {
     const synthetic = isDevUiPresentation() && !devLive;
     const paidContext = usePaidProgressContext(
         requestId,
-        !synthetic && data?.pipelineVersion === 'v2' && data.status === 'processing' && (!data.demo || devLive),
+        !synthetic && data?.pipelineVersion === 'v2' && (!data.demo || devLive)
+            && (data.status === 'pending' || data.status === 'processing') ? data.status : null,
     );
     const router = useRouter();
     const awaitingPaidFailureReview = data?.status === 'failed' && data.paidFailureOrder?.outcome === null;
@@ -345,8 +361,8 @@ export default function ProgressPage({ params }: PageProps) {
         synthetic={synthetic}
         devLive={devLive}
         onLogout={handleLogout}
-        paidDuration={analysisDurationProgressCopy(false, paidContext?.expectedMaxMinutes)}
-        resultEmailNotificationAvailable={paidContext?.resultEmailNotificationAvailable === true}
+        paidDuration={analysisDurationProgressCopy(false, paidContext.expectedMaxMinutes)}
+        resultEmailNotificationAvailable={paidContext.resultEmailNotificationAvailable}
         refreshError={errorKind === 'transient' ? error : null}
         retryButton={retryButton}
     />;
