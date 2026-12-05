@@ -13,6 +13,8 @@ import { verifyRetained1939NarrativeKeys } from './prove-retained-1939-narrative
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const opaqueId = z.string().regex(/^[A-Za-z0-9]{8,64}$/);
+type WitnessStep = 'plan' | 'scope' | 'provider_archive' | 'media_archive' | 'key_comparison';
+let step: WitnessStep = 'plan';
 const planSchema = z.object({
     sourceTargetEvidenceHash: digest,
     oldOperationDigests: z.array(digest).length(2),
@@ -89,6 +91,7 @@ async function main() {
         return get(url, { Authorization: `Bearer ${apifyKey}` });
     }
 
+    step = 'scope';
     const order = requireOne(z.array(z.object({ id: z.string().uuid(), result_request_id: z.string().uuid(),
         user_id: z.string().uuid(), payment_id: z.string(), target_instagram_id: z.string(), expected_groble_product_id: z.string(),
     })).parse(await sqlGet('earlybird_orders', new URLSearchParams([
@@ -100,9 +103,11 @@ async function main() {
     const requestId = order.result_request_id;
     const runFilter = `eq.${requestId}`;
     const schedulerKeys = [...new Set(plan.candidates.flatMap(row => [row.triageOperationKey, row.featureOperationKey]))];
-    const [requestRows, checkout, refunds, receipts, scheduler] = await Promise.all([
+    const [requestRows, fulfillment, checkout, refunds, receipts, scheduler] = await Promise.all([
         sqlGet('analysis_requests', new URLSearchParams({ select: 'policy_versions_snapshot', id: runFilter,
             user_id: `eq.${order.user_id}`, idempotency_key: `eq.earlybird:${order.id}`, status: 'eq.failed', pipeline_version: 'eq.v2' })),
+        sqlGet('earlybird_fulfillments', new URLSearchParams({ select: 'status', request_id: runFilter,
+            order_id: `eq.${order.id}`, status: 'eq.manual_review', limit: '2' })),
         sqlGet('earlybird_webhook_events', new URLSearchParams({ select: 'event_type', order_id: `eq.${order.id}`,
             payment_id: `eq.${order.payment_id}`, product_id: `eq.${order.expected_groble_product_id}`, amount_krw: 'eq.3900',
             event_type: 'eq.payment.completed', disposition: 'eq.accepted', limit: '1' })),
@@ -115,18 +120,23 @@ async function main() {
     ]);
     requireOne(z.array(z.object({ policy_versions_snapshot: z.object({ aiStage: z.literal('ai-stage-policy-v2.11'),
         scheduler: z.literal('ai-scheduler-v1') }) })).parse(requestRows));
+    requireOne(z.array(z.object({ status: z.literal('manual_review') })).parse(fulfillment));
     if (z.array(z.unknown()).parse(checkout).length !== 1 || z.array(z.unknown()).parse(refunds).length !== 0) {
         throw new Error('READ_PAYMENT_SCOPE_INVALID');
     }
     const provedScheduler = z.array(z.object({ operation_key: z.string(), stage: z.enum(['genderTriage','featureAnalysis']),
         result_json: z.unknown() })).length(schedulerKeys.length).parse(scheduler);
+    step = 'provider_archive';
     const collected = await Promise.all(receipts.map(async receipt => {
         const run = z.object({ data: z.object({ id: opaqueId, status: z.literal('SUCCEEDED'), actId: opaqueId,
             defaultDatasetId: opaqueId, defaultKeyValueStoreId: opaqueId, usageTotalUsd: z.number(),
-            options: z.object({ maxTotalChargeUsd: z.number() }),
+            maxTotalChargeUsd: z.number().optional(),
+            options: z.object({ maxTotalChargeUsd: z.number().optional() }).optional(),
         }) }).parse((await apifyGet(`actor-runs/${receipt.runId}`)).value).data;
         if (run.id !== receipt.runId || Math.abs(run.usageTotalUsd - receipt.actualUsageUsd) > 0.000001
-            || run.options.maxTotalChargeUsd !== receipt.maxChargeUsd) throw new Error('READ_PROVIDER_RECEIPT_INVALID');
+            || (run.options?.maxTotalChargeUsd ?? run.maxTotalChargeUsd) !== receipt.maxChargeUsd) {
+            throw new Error('READ_PROVIDER_RECEIPT_INVALID');
+        }
         const [{ value: actor }, { value: source }, { value: metadata }] = await Promise.all([
             apifyGet(`acts/${run.actId}`), apifyGet(`key-value-stores/${run.defaultKeyValueStoreId}/records/INPUT`),
             apifyGet(`datasets/${run.defaultDatasetId}`),
@@ -143,6 +153,7 @@ async function main() {
         return { target: receipt.operationKey.startsWith('target-profile:'), profiles: profiles.profilesByUsername };
     }));
 
+    step = 'media_archive';
     const sourceMedia = createConfiguredAnalysisV2SourceMediaArchiveStore();
     const targetProfile = canonicalProfile(requireOne(collected
         .filter(row => row.target).flatMap(row => [...row.profiles.values()].filter(profile => profile.username === order.target_instagram_id))));
@@ -181,6 +192,7 @@ async function main() {
         });
         return { profile, feature: feature.result, images, reverseStatus: candidate.reverseStatus };
     }));
+    step = 'key_comparison';
     const witness = verifyRetained1939NarrativeKeys({ target: targetProfile, candidates,
         sourceTargetEvidenceHash: plan.sourceTargetEvidenceHash, oldOperationDigests: plan.oldOperationDigests });
     console.log(JSON.stringify({ providerNewRuns: 0, modelCalls: 0, databaseWrites: 0, candidates: witness }));
@@ -189,6 +201,6 @@ async function main() {
 try {
     await main();
 } catch {
-    console.error('PAID_BASIC_1939_READ_ONLY_WITNESS_FAILED');
+    console.error(`PAID_BASIC_1939_READ_ONLY_WITNESS_FAILED ${step}`);
     process.exitCode = 1;
 }
