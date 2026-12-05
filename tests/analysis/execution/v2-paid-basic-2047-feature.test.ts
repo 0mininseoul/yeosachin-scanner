@@ -3,11 +3,11 @@ import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
 import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
 import {
     createFeatureAnalysisResultIdentity, createPaidBasic2047FeatureReplayIdentity, prepareGenderTriagePlanAccount,
-    type GenderTriageResult,
+    type FeatureAnalysisResult, type GenderTriageResult,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { analysisV2MediaArtifactKey } from '@/lib/services/analysis/v2-media-artifact-store';
 import { analysisV2CandidateId } from '@/lib/services/analysis/v2-candidate-identity';
-import { PAID_BASIC_2047_FEATURE_RECOVERY_JOB, runPaidBasic2047ApprovedFeatures } from '@/lib/services/analysis/v2-paid-basic-2047-feature-recovery';
+import { paidBasic2047BeforeWireFailures, PAID_BASIC_2047_FEATURE_RECOVERY_JOB, runPaidBasic2047ApprovedFeatures } from '@/lib/services/analysis/v2-paid-basic-2047-feature-recovery';
 import type { AnalysisV2CheckpointProfile } from '@/lib/services/analysis/v2-profile-fetch-store';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
@@ -27,6 +27,15 @@ const archive = {
     persistBundle:vi.fn(),
 };
 const policy = 'ai-stage-policy-v2.11';
+const featureResult: FeatureAnalysisResult = {
+    finalGenderDecision:'verified_female',analyzedSelectionIds:[],
+    features:{
+        gender:'female',genderConfidence:'high',ownerConsistency:'same_person',appearanceGrade:4,exposureScore:2,
+        businessClassification:'personal',businessConfidence:'high',accountContext:'personal',marriageEvidence:'none',
+        partnerEvidence:'none',partnerExclusionContext:'none',oneLineOverview:'여행 사진과 짧은 기록이 같은 방향을 봅니다.',
+        evidenceSelectionIds:{gender:[],appearance:[],exposure:[],business:[],accountContext:[],marriagePartner:[]},
+    },
+};
 
 function candidateFixture(index: number) {
     const username=`fixture${index}`;
@@ -58,16 +67,17 @@ function candidateFixture(index: number) {
             {candidateId,stage:'feature_remainder',artifactKeys:remainder.map(analysisV2MediaArtifactKey),contentSha256:'c'.repeat(64)}],};
 }
 const inputs=Array.from({length:4},(_,i)=>candidateFixture(i));
+const allOperations=new Set(inputs.map(input=>input.recoveryOperationKey));
 
 it('runs each of the exact four identities once and retains successes when one mocked provider call fails', async () => {
-    const runFeature=vi.fn().mockResolvedValue({ features: {} });
+    const runFeature=vi.fn().mockResolvedValue(featureResult);
     runFeature.mockRejectedValueOnce(new Error('provider unavailable'));
     const createAudit=vi.fn();
     const results=await runPaidBasic2047ApprovedFeatures(claim,inputs,1234,{
-        archive,budget:{} as never,runFeature,createAudit,
+        archive,budget:{} as never,runFeature,createAudit,unsentOperations:allOperations,
     });
-    expect(results.filter(result=>result.status==='fulfilled')).toHaveLength(3);
-    expect(results.filter(result=>result.status==='rejected')).toHaveLength(1);
+    expect(results.filter(result=>result.outcome.status==='fulfilled')).toHaveLength(3);
+    expect(results.filter(result=>result.outcome.status==='rejected')).toHaveLength(1);
     expect(runFeature).toHaveBeenCalledTimes(4);
     expect(createAudit.mock.calls.map(([options])=>options.resultIdentity.operationKey)).toEqual(inputs.map(r=>r.recoveryOperationKey));
     expect(createAudit.mock.calls.every(([options])=>options.singleProviderCall && options.budgetOrderId===orderId)).toBe(true);
@@ -77,11 +87,55 @@ it('runs each of the exact four identities once and retains successes when one m
 it('suppresses every provider call if one original identity or approved candidate drifts', async () => {
     const runFeature=vi.fn();
     const createAudit=vi.fn();
-    const dependencies={archive,budget:{} as never,runFeature,createAudit};
+    const dependencies={archive,budget:{} as never,runFeature,createAudit,unsentOperations:allOperations};
     await expect(runPaidBasic2047ApprovedFeatures(claim,[...inputs.slice(0,3),{
         ...inputs[3],sourceOperationKey:inputs[0].sourceOperationKey,
     }],1234,dependencies)).rejects.toThrow('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
     await expect(runPaidBasic2047ApprovedFeatures(claim,[...inputs,inputs[0]],1234,dependencies)).rejects.toThrow();
     expect(runFeature).not.toHaveBeenCalled();
     expect(createAudit).not.toHaveBeenCalled();
+});
+
+
+it('reuses three cached responses and emits the fourth wire request only after a known pre-dispatch failure', async () => {
+    const failedKey=inputs[3].recoveryOperationKey;
+    const cached=new Set<string>();
+    const dispatch=vi.fn();
+    let firstDelivery=true;
+    const runFeature=vi.fn(async (_input, _audit, options)=>{
+        const key=options.paidBasic2047Replay.recoveryOperationKey as string;
+        if (cached.has(key)) return featureResult;
+        if (firstDelivery && key===failedKey) throw new Error('AI_ATTEMPT_AUDIT_PERSISTENCE_ERROR: fixture before wire');
+        dispatch(key);
+        cached.add(key);
+        return featureResult;
+    });
+    const dependencies={archive,budget:{} as never,runFeature,createAudit:vi.fn(),unsentOperations:allOperations};
+    const first=await runPaidBasic2047ApprovedFeatures(claim,inputs,1234,dependencies);
+    const beforeWire=paidBasic2047BeforeWireFailures(first);
+    expect(beforeWire).toEqual([failedKey]);
+    expect(dispatch.mock.calls.flat()).toEqual(inputs.slice(0,3).map(row=>row.recoveryOperationKey));
+    firstDelivery=false;
+    runFeature.mockClear();
+    const second=await runPaidBasic2047ApprovedFeatures({...claim,attemptCount:2},inputs,1234,{
+        ...dependencies, unsentOperations:new Set(beforeWire),
+    });
+    expect(second.every(row=>row.outcome.status==='fulfilled')).toBe(true);
+    expect(runFeature).toHaveBeenCalledOnce();
+    expect(dispatch.mock.calls.flat()).toEqual(inputs.map(row=>row.recoveryOperationKey));
+});
+
+
+it('does not invoke a previously reserved alias on a different candidate’s redelivery', async () => {
+    const budgetOnly=inputs[2].recoveryOperationKey;
+    const authorizedRetry=inputs[3].recoveryOperationKey;
+    const runFeature=vi.fn().mockResolvedValue(featureResult);
+    const createAudit=vi.fn();
+    const results=await runPaidBasic2047ApprovedFeatures({...claim,attemptCount:2},inputs,1234,{
+        archive,budget:{} as never,runFeature,createAudit,unsentOperations:new Set([authorizedRetry]),
+    });
+    expect(results).toHaveLength(1);
+    expect(results[0].operationKey).toBe(authorizedRetry);
+    expect(runFeature).toHaveBeenCalledOnce();
+    expect(createAudit.mock.calls.map(([options])=>options.resultIdentity.operationKey)).not.toContain(budgetOnly);
 });

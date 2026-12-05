@@ -2,16 +2,17 @@ import { z } from 'zod';
 import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
 import { MAX_RECENT_POSTS, selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
+import { isPostgresLockTimeout, isPostgresStatementTimeout, retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
 import {
     createPaidBasic2047FeatureReplayIdentity, featureAnalysis, featureAnalysisModelResponseSchema,
     genderTriageResultSchema, prepareGenderTriagePlanAccount,
     type FeatureAnalysisInput,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
-import { createVertexAiBudgetGuard, type VertexAiBudgetGuard } from '@/lib/services/ai/vertex-ai-cost-policy';
+import { createVertexAiBudgetGuard, VertexAiBudgetCapacityPendingError, type VertexAiBudgetGuard } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { createSupabaseVertexAiBudgetStore, type VertexAiBudgetRpcResponse } from '@/lib/services/ai/vertex-ai-budget-store';
-import { withVertexDispatchAuthorization } from '@/lib/services/ai/vertex-dispatch-window';
+import { VertexDispatchAuthorizationError, withVertexDispatchAuthorization } from '@/lib/services/ai/vertex-dispatch-window';
+import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 import { analysisV2CandidateId } from './v2-candidate-identity';
 import { createAnalysisV2AiAuditAdapter } from './v2-ai-result-store';
 import { analysisV2CheckpointProfileSchema } from './v2-profile-fetch-store';
@@ -102,8 +103,23 @@ async function restoreApprovedFeatureInput(archive: AnalysisV2SourceMediaArchive
 interface ExecutionDependencies {
     archive: AnalysisV2SourceMediaArchiveStore;
     budget: VertexAiBudgetGuard;
+    unsentOperations: ReadonlySet<string>;
     runFeature?: typeof featureAnalysis;
     createAudit?: typeof createAnalysisV2AiAuditAdapter;
+}
+
+export function paidBasic2047BeforeWireFailures(results: readonly {
+    operationKey: string;
+    outcome: PromiseSettledResult<unknown>;
+}[]): string[] {
+    return results.flatMap(({ operationKey, outcome }) => {
+        if (outcome.status !== 'rejected') return [];
+        const error: unknown = outcome.reason;
+        return error instanceof AnalysisV2AiCapacityPendingError || error instanceof VertexAiBudgetCapacityPendingError
+            || (error instanceof VertexDispatchAuthorizationError && error.reason !== 'closed')
+            || (error instanceof Error && /^(AI_ATTEMPT_AUDIT_PERSISTENCE_ERROR|ANALYSIS_V2_AI_ATTEMPT_PERSISTENCE_ERROR|ANALYSIS_V2_AI_RESULT_PERSISTENCE_ERROR|ANALYSIS_V2_AI_DEADLINE_TOO_SHORT)(:|$)/.test(error.message))
+            ? [operationKey] : [];
+    });
 }
 
 export async function runPaidBasic2047ApprovedFeatures(
@@ -116,10 +132,16 @@ export async function runPaidBasic2047ApprovedFeatures(
         || new Set(rows.map(row => row.recoveryOperationKey)).size !== 4) {
         throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
     }
-    const inputs = await Promise.all(rows.map(row => restoreApprovedFeatureInput(dependencies.archive, claim.requestId, row)));
+    const knownOperations = new Set(rows.map(row => row.recoveryOperationKey));
+    if ([...dependencies.unsentOperations].some(operation => !knownOperations.has(operation))) {
+        throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    }
+    const inputs = await Promise.all(rows
+        .filter(row => dependencies.unsentOperations.has(row.recoveryOperationKey))
+        .map(row => restoreApprovedFeatureInput(dependencies.archive, claim.requestId, row)));
     const createAudit = dependencies.createAudit ?? createAnalysisV2AiAuditAdapter;
     const runFeature = dependencies.runFeature ?? featureAnalysis;
-    return Promise.allSettled(inputs.map(({ row, input, identity }) => runFeature(input, createAudit({
+    const settled = await Promise.allSettled(inputs.map(({ row, input, identity }) => runFeature(input, createAudit({
         requestId: claim.requestId, jobKey: claim.jobKey, claimToken: claim.claimToken,
         aiStagePolicyVersion: policy, resultIdentity: identity, resultSchema: featureAnalysisModelResponseSchema,
         handlerDeadlineAtMs: deadline, singleProviderCall: true, budgetOrderId: row.orderId, budgetGuard: dependencies.budget,
@@ -127,6 +149,7 @@ export async function runPaidBasic2047ApprovedFeatures(
         aiStagePolicyVersion: policy,
         paidBasic2047Replay: { sourceOperationKey: row.sourceOperationKey, recoveryOperationKey: row.recoveryOperationKey },
     })));
+    return settled.map((outcome, index) => ({ operationKey: inputs[index].identity.operationKey, outcome }));
 }
 
 export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysisV2Job, handlerDeadlineAtMs: number) {
@@ -136,18 +159,36 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
     };
     const loaded = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('load_paid_basic_2047_feature_replay_inputs', args));
     if (loaded.error || loaded.data === null) throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
+    const inputs = rowsSchema.parse(loaded.data);
+    const listUnsent = async (operations: string[]) => {
+        const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('list_unsent_paid_basic_2047_feature_replays', {
+            ...args, p_operations: operations,
+        }));
+        const checked = z.array(operationKey).max(4).safeParse(data);
+        if (error || !checked.success || checked.data.some(operation => !operations.includes(operation))) {
+            throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
+        }
+        return new Set(checked.data);
+    };
+    const unsentOperations = await listUnsent(inputs.map(row => row.recoveryOperationKey));
     const budget = createVertexAiBudgetGuard({ store: createSupabaseVertexAiBudgetStore({
         rpc: async (name, params) => supabaseAdmin.rpc(name, params) as unknown as Promise<VertexAiBudgetRpcResponse>,
     }) });
-    await withVertexDispatchAuthorization(async () => {
+    const results = await withVertexDispatchAuthorization(async () => {
         const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('authorize_analysis_v2_vertex_dispatch_v1', {
             p_request_id: args.p_request_id, p_job_key: args.p_job_key,
             p_claim_token: args.p_claim_token, p_job_input_hash: args.p_input_hash,
         }), { retryLockTimeout: true });
-        return !error && data === true;
-    }, () => runPaidBasic2047ApprovedFeatures(claim, loaded.data, handlerDeadlineAtMs, {
-        archive: createConfiguredAnalysisV2SourceMediaArchiveStore(), budget,
+        if (isPostgresStatementTimeout(error) || isPostgresLockTimeout(error)) throw new VertexDispatchAuthorizationError('db_contention');
+        if (error || typeof data !== 'boolean') throw new VertexDispatchAuthorizationError('unavailable');
+        return data;
+    }, () => runPaidBasic2047ApprovedFeatures(claim, inputs, handlerDeadlineAtMs, {
+        archive: createConfiguredAnalysisV2SourceMediaArchiveStore(), budget, unsentOperations,
     }));
+    const candidates = paidBasic2047BeforeWireFailures(results);
+    if (candidates.length && (await listUnsent(candidates)).size) {
+        throw new Error('PAID_BASIC_2047_FEATURE_BEFORE_WIRE_RETRY');
+    }
 }
 
 export async function finishPaidBasic2047FeatureRecovery(claim: ClaimedAnalysisV2Job) {

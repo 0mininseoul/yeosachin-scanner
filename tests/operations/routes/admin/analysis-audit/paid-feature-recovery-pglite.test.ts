@@ -182,6 +182,13 @@ it('admits only four exact settled replays, consumes the shared slot, and keeps 
             INSERT INTO public.vertex_ai_budget_reservations VALUES ('${requestId}','${feature(11)}',1,'${orderId}','settled',false,0.01);
             INSERT INTO public.analysis_v2_ai_result_checkpoints VALUES ('${requestId}','${job}','${feature(11)}','featureAnalysis','${sha(50)}','{"oneLineOverview":"fixture"}','${sha(1)}','${sha(11)}','generated',1);
             SET ROLE service_role;`);
+        await db.exec(`RESET ROLE;
+            INSERT INTO public.analysis_v2_ai_attempts VALUES ('${requestId}','${job}','${feature(13)}','featureAnalysis','reserved',NULL,1,false,'fixture-model','LOW','LOW','paid-basic-2047-feature-replay-v1',1,4000);
+            INSERT INTO public.vertex_ai_budget_reservations VALUES ('${requestId}','${feature(12)}',1,'${orderId}','cancelled',false,NULL);
+            SET ROLE service_role;`);
+        expect(await rpc<string[]>('list_unsent_paid_basic_2047_feature_replays($1,$2,$3,$4,$5)',[
+            requestId,job,lease,inputHash,[feature(11),feature(12),feature(13),feature(14)],
+        ])).toEqual([feature(14)]);
         expect(await rpc<number>('finish_paid_basic_2047_feature_replays($1,$2,$3,$4)',[requestId,job,lease,inputHash])).toBe(1);
         await expect(rpc('finish_paid_basic_2047_feature_replays($1,$2,$3,$4)',[requestId,job,lease,inputHash])).rejects.toThrow('FENCE_MISMATCH');
         await db.exec('RESET ROLE');

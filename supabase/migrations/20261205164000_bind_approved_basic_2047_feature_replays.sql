@@ -300,6 +300,26 @@ CREATE FUNCTION public.load_paid_basic_2047_feature_replay_inputs(
     WHERE r.request_id=p_request_id AND public.paid_basic_2047_feature_replay_open(p_request_id,p_job_key,p_claim_token);
 $$;
 
+-- A known pre-dispatch failure may be redelivered only while every record of
+-- the replacement attempt is absent. Existing receipts are never reopened.
+CREATE FUNCTION public.list_unsent_paid_basic_2047_feature_replays(
+    p_request_id uuid,p_job_key text,p_claim_token uuid,p_input_hash text,p_operations text[]
+) RETURNS text[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+    SELECT coalesce(array_agg(r.recovery_operation_key ORDER BY r.candidate_id),ARRAY[]::text[])
+    FROM public.paid_basic_2047_feature_replays r
+    JOIN public.analysis_pipeline_jobs j ON (j.request_id,j.job_key,j.input_hash)=(r.request_id,p_job_key,p_input_hash)
+    WHERE r.request_id=p_request_id AND r.recovery_operation_key=ANY(p_operations)
+      AND cardinality(p_operations) BETWEEN 1 AND 4
+      AND public.paid_basic_2047_feature_replay_open(p_request_id,p_job_key,p_claim_token)
+      AND r.result_hash IS NULL
+      AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts a
+          WHERE (a.request_id,a.operation_key)=(r.request_id,r.recovery_operation_key))
+      AND NOT EXISTS (SELECT FROM public.vertex_ai_budget_reservations b
+          WHERE (b.run_id,b.operation_key)=(r.request_id::text,r.recovery_operation_key))
+      AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c
+          WHERE (c.request_id,c.operation_key)=(r.request_id,r.recovery_operation_key));
+$$;
+
 -- Copy only new, settled worker checkpoints. Uncertain new attempts and every
 -- historical candidate/checkpoint/receipt remain available for reconciliation.
 CREATE FUNCTION public.finish_paid_basic_2047_feature_replays(
@@ -367,9 +387,11 @@ $$;
 
 REVOKE ALL ON FUNCTION public.reap_stale_paid_basic_2047_feature_replays(uuid),
     public.load_paid_basic_2047_feature_replay_inputs(uuid,text,uuid,text),
+    public.list_unsent_paid_basic_2047_feature_replays(uuid,text,uuid,text,text[]),
     public.finish_paid_basic_2047_feature_replays(uuid,text,uuid,text)
     FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.reap_stale_paid_basic_2047_feature_replays(uuid),
     public.load_paid_basic_2047_feature_replay_inputs(uuid,text,uuid,text),
+    public.list_unsent_paid_basic_2047_feature_replays(uuid,text,uuid,text,text[]),
     public.finish_paid_basic_2047_feature_replays(uuid,text,uuid,text) TO service_role;
 COMMIT;
