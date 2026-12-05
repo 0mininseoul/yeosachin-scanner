@@ -899,9 +899,16 @@ describe('durable V2 AI stage runtime', () => {
         const operation = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION).operationKey;
         const correction = { ...fence, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
             retainedFeatureSingleProviderCall: operation };
-        const createAudit = vi.fn(cachedAuditFactory({}).createAudit);
+        const auditFactory = cachedAuditFactory({}).createAudit;
+        const observeAudit = vi.fn();
         const runFeatures = vi.fn().mockRejectedValue(new GeminiGenerationRequestRejectedError(400));
-        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit, runFeatures });
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            createAudit: options => {
+                observeAudit(options);
+                return auditFactory(options);
+            },
+            runFeatures,
+        });
 
         await expect(runtime.features(input, correction)).rejects.toThrow('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
         await expect(runtime.features({ ...input, bio: 'changed' }, {
@@ -912,7 +919,7 @@ describe('durable V2 AI stage runtime', () => {
         await expect(runtime.features(input, { ...correction, paidVertexIncidentRecovery: true }))
             .rejects.toBeInstanceOf(GeminiGenerationRequestRejectedError);
         expect(runFeatures).toHaveBeenCalledOnce();
-        expect(createAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ singleProviderCall: true }));
+        expect(observeAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ singleProviderCall: true }));
     });
 
     it.each([
