@@ -630,7 +630,7 @@ function assertComputedIdentity(value: AnalysisV2AiResultIdentity): AnalysisV2Ai
     return parsed.data;
 }
 
-function identityPayload(identity: AnalysisV2AiResultIdentity): Record<string, unknown> {
+export function analysisV2AiResultIdentityPayload(identity: AnalysisV2AiResultIdentity): Record<string, unknown> {
     return {
         stage: identity.stage,
         model_name: identity.modelName,
@@ -921,7 +921,7 @@ export function createAnalysisV2AiResultStore(
                 p_attempt: parsed.data.attempt,
                 p_reservation_token: parsed.data.reservationToken.toLowerCase(),
                 p_telemetry: telemetryPayload(parsed.data),
-                p_result_identity: identityPayload(parsed.data.resultIdentity),
+                p_result_identity: analysisV2AiResultIdentityPayload(parsed.data.resultIdentity),
                 p_result: resultEnvelope.canonicalResult,
                 p_result_canonical: resultEnvelope.canonicalResultJson,
                 p_result_hash: resultEnvelope.resultHash,
@@ -1003,7 +1003,7 @@ export function createAnalysisV2AiResultStore(
                     p_job_key: parsed.data.jobKey,
                     p_claim_token: parsed.data.claimToken.toLowerCase(),
                     p_operation_key: parsed.data.resultIdentity.operationKey,
-                    p_result_identity: identityPayload(parsed.data.resultIdentity),
+                    p_result_identity: analysisV2AiResultIdentityPayload(parsed.data.resultIdentity),
                 }
             );
             if (error) throwRpcError(error, 'global cache lookup');

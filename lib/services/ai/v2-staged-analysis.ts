@@ -2385,6 +2385,14 @@ export function createGenderTriageMicrobatchResultIdentity(
 }
 
 export const PAID_BASIC_2047_TRIAGE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-gender-triage-replay-v1';
+export const PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION = 'paid-basic-010351-signed-recovery-v1';
+
+export function createPaidBasic010351ReplayIdentity(source: AnalysisV2AiResultIdentity): AnalysisV2AiResultIdentity {
+    if (source.stage !== 'genderTriage' && source.stage !== 'featureAnalysis') {
+        throw new Error('PAID_BASIC_010351_STAGE_SCOPE_DRIFT');
+    }
+    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION);
+}
 
 function paidBasic2047TriageReplayIdentity(source: AnalysisV2AiResultIdentity) {
     const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
@@ -2607,6 +2615,7 @@ export async function genderTriageMicrobatch(
         aiStagePolicyVersion?: AiStagePolicyVersion;
         preserveDisplayNameAdvisory?: true;
         paidBasic2047Replay?: { sourceOperationKey: string; recoveryOperationKey: string };
+        paidBasic010351Replay?: PaidBasic2047FeatureReplay;
     } = {},
 ): Promise<readonly GenderTriageMicrobatchResult[]> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_V29_VERSION;
@@ -2623,11 +2632,16 @@ export async function genderTriageMicrobatch(
         'genderTriage', prompt, media, 'request', policyVersion,
         { escalationReason: null, ...(displayNameOnly ? { promptVersion: DISPLAY_NAME_TRIAGE_PROMPT_VERSION } : {}) },
     );
-    const replay = options.paidBasic2047Replay;
-    const identity = replay ? createPaidBasic2047TriageReplayIdentity(accounts, replay.sourceOperationKey) : sourceIdentity;
+    const replay = options.paidBasic2047Replay ?? options.paidBasic010351Replay;
+    const identity = options.paidBasic2047Replay
+        ? createPaidBasic2047TriageReplayIdentity(accounts, options.paidBasic2047Replay.sourceOperationKey)
+        : options.paidBasic010351Replay ? createPaidBasic010351ReplayIdentity(sourceIdentity) : sourceIdentity;
     if (replay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION || options.replayCapability
-        || options.preserveDisplayNameAdvisory || identity.operationKey !== replay.recoveryOperationKey)) {
-        throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
+        || options.preserveDisplayNameAdvisory || sourceIdentity.operationKey !== replay.sourceOperationKey
+        || (options.paidBasic010351Replay && (options.paidBasic2047Replay || displayNameOnly))
+        || identity.operationKey !== replay.recoveryOperationKey)) {
+        throw new Error(options.paidBasic010351Replay
+            ? 'PAID_BASIC_010351_TRIAGE_OPERATION_DRIFT' : 'PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
     }
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = genderTriageMicrobatchResponseSchemaFor(
@@ -2722,7 +2736,7 @@ export interface PaidBasic2047FeatureReplay {
 
 function paidBasicFeatureReplayIdentity(
     source: AnalysisV2AiResultIdentity, promptVersion: typeof PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION
-        | typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION,
+        | typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | typeof PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION,
 ): AnalysisV2AiResultIdentity {
     const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
     return createAnalysisV2AiResultIdentity({ ...material, promptVersion });
@@ -3076,6 +3090,7 @@ export async function featureAnalysis(
         replayThinkingLevel?: FeatureEvalThinkingLevel;
         paidBasic2047Replay?: PaidBasic2047FeatureReplay;
         paidBasic1601Replay?: PaidBasic2047FeatureReplay;
+        paidBasic010351Replay?: PaidBasic2047FeatureReplay;
     } = {},
 ): Promise<FeatureAnalysisResult> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION;
@@ -3089,13 +3104,14 @@ export async function featureAnalysis(
     }
     const projection = projectFeatureAnalysis(rawInput, policyVersion, options.escalationReason, thinkingLevel);
     const { input, media, escalationReason, prompt } = projection;
-    const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay;
-    const replayName = options.paidBasic1601Replay ? 'PAID_BASIC_1601_FEATURE' : 'PAID_BASIC_2047_FEATURE';
-    const identity = approvedReplay ? paidBasicFeatureReplayIdentity(projection.identity,
-        options.paidBasic1601Replay ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION,
-    ) : projection.identity;
+    const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay ?? options.paidBasic010351Replay;
+    const replayName = options.paidBasic010351Replay ? 'PAID_BASIC_010351_FEATURE'
+        : options.paidBasic1601Replay ? 'PAID_BASIC_1601_FEATURE' : 'PAID_BASIC_2047_FEATURE';
+    const identity = options.paidBasic010351Replay ? createPaidBasic010351ReplayIdentity(projection.identity)
+        : approvedReplay ? paidBasicFeatureReplayIdentity(projection.identity, options.paidBasic1601Replay
+            ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION) : projection.identity;
     if (approvedReplay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION
-        || (options.paidBasic2047Replay && options.paidBasic1601Replay)
+        || [options.paidBasic2047Replay, options.paidBasic1601Replay, options.paidBasic010351Replay].filter(Boolean).length !== 1
         || options.replayCapability || thinkingLevel !== undefined || options.escalationReason !== undefined
         || projection.identity.operationKey !== approvedReplay.sourceOperationKey
         || identity.operationKey !== approvedReplay.recoveryOperationKey)) {

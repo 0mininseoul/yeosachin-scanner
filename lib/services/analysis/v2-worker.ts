@@ -86,6 +86,11 @@ import {
     reapStalePaidBasic1601FeatureRecovery,
 } from './v2-paid-basic-1601-feature-recovery';
 import {
+    executePaidBasic010351Recovery, finishPaidBasic010351Recovery, PAID_BASIC_010351_RECOVERY_JOB,
+    reapStalePaidBasic010351Recovery,
+} from './v2-paid-basic-010351-recovery';
+
+import {
     emitAnalysisLifecycleEvent,
 } from '@/lib/services/analytics-server';
 import { safeAnalyticsErrorCode } from '@/lib/services/analytics-funnel';
@@ -1274,7 +1279,9 @@ export async function processAnalysisV2TaskDelivery(
     if ((delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
         && await reapStalePaidBasic2047FeatureRecovery(delivery.requestId))
         || (delivery.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
-        && await reapStalePaidBasic1601FeatureRecovery(delivery.requestId))) {
+        && await reapStalePaidBasic1601FeatureRecovery(delivery.requestId))
+        || (delivery.jobKey === PAID_BASIC_010351_RECOVERY_JOB
+            && await reapStalePaidBasic010351Recovery(delivery.requestId))) {
         return Object.freeze({ status: 'already_terminal' });
     }
     let claim: ClaimedAnalysisV2Job | null;
@@ -1305,15 +1312,20 @@ export async function processAnalysisV2TaskDelivery(
     }
     if (!claim) return Object.freeze({ status: 'already_terminal' });
 
-    if (claim.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB) {
+    if (claim.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
+        || claim.jobKey === PAID_BASIC_010351_RECOVERY_JOB) {
         const is1601 = claim.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB;
-        const execute = is1601 ? executePaidBasic1601FeatureRecovery : executePaidBasic2047FeatureRecovery;
-        const finish = is1601 ? finishPaidBasic1601FeatureRecovery : finishPaidBasic2047FeatureRecovery;
+        const is010351 = claim.jobKey === PAID_BASIC_010351_RECOVERY_JOB;
+        const execute = is010351 ? executePaidBasic010351Recovery
+            : is1601 ? executePaidBasic1601FeatureRecovery : executePaidBasic2047FeatureRecovery;
+        const finish = is010351 ? finishPaidBasic010351Recovery
+            : is1601 ? finishPaidBasic1601FeatureRecovery : finishPaidBasic2047FeatureRecovery;
         try {
             await execute(claim, dependencies.handlerDeadlineAtMs ?? performance.now() + 300_000);
         } catch {
             if (claim.attemptCount < maxAttempts) {
-                const errorCode = is1601 ? 'PAID_BASIC_1601_FEATURE_RECOVERY_UNAVAILABLE' : 'PAID_BASIC_2047_FEATURE_RECOVERY_UNAVAILABLE';
+                const errorCode = is010351 ? 'PAID_BASIC_010351_RECOVERY_UNAVAILABLE'
+                    : is1601 ? 'PAID_BASIC_1601_FEATURE_RECOVERY_UNAVAILABLE' : 'PAID_BASIC_2047_FEATURE_RECOVERY_UNAVAILABLE';
                 await store.releaseClaim(claim, { errorCode, retryable: true, maxAttempts });
                 return Object.freeze({ status: 'retry', errorCode });
             }

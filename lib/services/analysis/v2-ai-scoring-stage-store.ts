@@ -740,7 +740,11 @@ const paidBasic2047FeatureEvidenceSchema = paidBasic1601FeatureEvidenceSchema.ex
     triageOrigin: z.enum(['checkpoint', 'safe_fallback']),
     candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
 });
-type PaidFeatureEvidence = z.infer<typeof paidBasic1601FeatureEvidenceSchema | typeof paidBasic2047FeatureEvidenceSchema>;
+const paidBasic010351FeatureEvidenceSchema = paidBasic1601FeatureEvidenceSchema.extend({
+    scope: z.literal('paid-basic-010351-signed-recovery-v1'),
+});
+type PaidFeatureEvidence = z.infer<typeof paidBasic1601FeatureEvidenceSchema
+    | typeof paidBasic2047FeatureEvidenceSchema | typeof paidBasic010351FeatureEvidenceSchema>;
 
 function applyPaidFeatureEvidence(
     outcome: AnalysisV2ProfileAiOutcome, evidence: PaidFeatureEvidence,
@@ -748,7 +752,9 @@ function applyPaidFeatureEvidence(
     const { profile } = outcome;
     const { candidateId, sourceOperationKey, operationKey, resultHash, feature, triage } = evidence;
     const is1601 = evidence.scope === 'paid-basic-1601-feature-replay-v1';
-    const drift = is1601 ? 'PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT' : 'PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT';
+    const is010351 = evidence.scope === 'paid-basic-010351-signed-recovery-v1';
+    const drift = is010351 ? 'PAID_BASIC_010351_FEATURE_EVIDENCE_DRIFT'
+        : is1601 ? 'PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT' : 'PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT';
     if (!profile || profile.isPrivate || outcome.candidateId !== candidateId || outcome.status !== 'analysis_unavailable'
         || outcome.unavailableReason !== 'ai_response' || outcome.feature !== null || outcome.featureOperationKey !== null
         || sourceOperationKey === operationKey || (is1601 && triage.evidenceBasis !== 'display_name_only')
@@ -767,7 +773,9 @@ function applyPaidFeatureEvidence(
     const keys = selections.feature.selectionIds;
     const bundleId = analysisV2CandidateBundleId(candidateId);
     const triageKeys = selections.triage.selectionIds;
-    if ((is1601 ? keys.length !== 4 : keys.length === 0)
+    if ((is010351 ? keys.length !== 1 && keys.length !== 11 : is1601 ? keys.length !== 4 : keys.length === 0)
+        || (is010351 && (triage.analyzedSelectionIds.length !== triageKeys.length
+            || triage.analyzedSelectionIds.some((key, index) => key !== triageKeys[index])))
         || keys.some((key, index) => feature.analyzedSelectionIds[index] !== key)
         || keys.length !== feature.analyzedSelectionIds.length
         || (!is1601 && !triage.evidenceBasis && (!triage.analyzedSelectionIds.length
@@ -820,6 +828,10 @@ export function buildPaidBasic2047FeatureEvidenceRow(outcome: unknown, evidence:
     return buildPaidFeatureEvidenceRow(outcome, paidBasic2047FeatureEvidenceSchema.parse(evidence));
 }
 
+export function buildPaidBasic010351FeatureEvidenceRow(outcome: unknown, evidence: unknown) {
+    return buildPaidFeatureEvidenceRow(outcome, paidBasic010351FeatureEvidenceSchema.parse(evidence));
+}
+
 function buildPaidFeatureEvidenceRow(outcome: unknown, evidence: PaidFeatureEvidence) {
     const effective = applyPaidFeatureEvidence(profileOutcomeSchema.parse(outcome), evidence);
     const row = publicFeatureRow({ ...effective, status: 'verified_female' }, true);
@@ -840,6 +852,7 @@ const rpcEnvelopeSchema = z.object({
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
         retainedMediaReady: z.literal(true).optional(),
         recoveredFeature: paidBasic1601FeatureEvidenceSchema.optional(),
+        retained010351Features: z.array(paidBasic010351FeatureEvidenceSchema).length(7).optional(),
         recovered2047Features: z.array(paidBasic2047FeatureEvidenceSchema).min(1).max(7).optional(),
     }).strict().optional(),
 }).strict();
@@ -1131,7 +1144,14 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
             const outcomes = batches.flatMap<AnalysisV2ProfileAiOutcome>(batch => {
                 const review = batch.paidGenderReview;
                 if (!review) return batch.payload.outcomes;
-                const { rosterSize, minimumDetermined, decisions, recoveredFeature } = review;
+                const { rosterSize, minimumDetermined, decisions, recoveredFeature, retained010351Features } = review;
+                const retainedByCandidate = new Map(retained010351Features?.map(item => [item.candidateId, item]));
+                if (retained010351Features && (batch.batch !== 2 || rosterSize !== 130 || minimumDetermined !== 72
+                    || batches.length !== 5 || retainedByCandidate.size !== 7 || retained010351Features.some(item =>
+                        decisions[item.candidateId] !== 'female'
+                        || !batch.payload.outcomes.some(outcome => outcome.candidateId === item.candidateId)))) {
+                    throw new Error('PAID_BASIC_010351_FEATURE_EVIDENCE_DRIFT');
+                }
                 if (recoveredFeature && (rosterSize !== 107 || minimumDetermined !== 59
                     || decisions[recoveredFeature.candidateId] !== 'female'
                     || !batch.payload.outcomes.some(outcome => outcome.candidateId === recoveredFeature.candidateId))) {
@@ -1145,8 +1165,9 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                     if (!decision) return { ...outcome, ...retained, paidGenderReviewThreshold: threshold };
                     const status = decision === 'female' ? 'verified_female'
                         : decision === 'male' ? 'verified_non_female' : 'unresolved';
-                    const supplement = recoveredFeature?.candidateId === outcome.candidateId ? recoveredFeature
-                        : review.recovered2047Features?.find(row => row.candidateId === outcome.candidateId);
+                    const supplement = retainedByCandidate.get(outcome.candidateId) ?? (
+                        recoveredFeature?.candidateId === outcome.candidateId ? recoveredFeature
+                            : review.recovered2047Features?.find(row => row.candidateId === outcome.candidateId));
                     const materialized = supplement ? applyPaidFeatureEvidence(outcome, supplement) : outcome;
                     return {
                         ...materialized,
