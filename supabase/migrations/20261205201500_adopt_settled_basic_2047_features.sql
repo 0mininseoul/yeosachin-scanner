@@ -120,7 +120,7 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
         'operationKey',c.operation_key,'triageOperationKey',r.triage_operation_key,'resultHash',c.result_hash,'result',c.result_json,
         'originalOutcome',original,'triageOrigin',t.origin,'historicalInput',CASE WHEN f.batch=1 THEN jsonb_build_object(
           'orderId',r.order_id,'candidateId',r.candidate_id,'sourceOperationKey',r.source_operation_key,
-          'recoveryOperationKey',r.recovery_operation_key,'triageAccountId',r.triage_account_id,'profile',original->'profile',
+          'recoveryOperationKey',r.recovery_operation_key,'triageAccountId',r.triage_account_id,'profile',snapshot.profile_snapshot,
           'triage',t.triage,'revisions',(SELECT jsonb_agg(v ORDER BY v->>'stage') FROM jsonb_array_elements(h.batches->f.batch->'revisions') v
             WHERE (v->>'candidateId')=r.candidate_id AND v->>'stage' IN ('triage','feature_remainder'))) END) ORDER BY r.candidate_id)
       END
@@ -129,10 +129,20 @@ RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
     JOIN public.analysis_v2_candidate_feature_rows f ON (f.request_id,f.candidate_id)=(r.request_id,r.candidate_id)
     JOIN public.paid_basic_profile_2047_recoveries h ON (h.request_id,h.order_id)=(r.request_id,r.order_id)
     JOIN public.analysis_v2_ai_scoring_stage_checkpoints batch ON (batch.request_id,batch.stage_kind,batch.batch_key)=(r.request_id,'profile_ai_batch',f.batch)
+    LEFT JOIN LATERAL (
+      SELECT p.profile_snapshot FROM public.analysis_v2_profile_fetch_outcomes p
+      JOIN public.analysis_requests source ON source.id=p.request_id
+      JOIN public.earlybird_orders paid ON paid.id=r.order_id AND paid.user_id=source.user_id
+      WHERE f.batch=1 AND source.idempotency_key IN ('earlybird:'||r.order_id::text,'earlybird:'||r.order_id::text||'.r1')
+        AND p.username=f.instagram_id AND p.job_key='track:profiles:batch:'||f.batch
+        AND p.status='success' AND p.profile_snapshot->>'isPrivate'='false'
+      ORDER BY (source.id=r.request_id) DESC,p.captured_at DESC LIMIT 1
+    ) snapshot ON true
     CROSS JOIN LATERAL jsonb_array_elements(batch.payload->'outcomes') original
     CROSS JOIN LATERAL public.paid_basic_2047_settled_feature_checkpoint(r.request_id,r.candidate_id) c
     CROSS JOIN LATERAL public.paid_basic_2047_retained_triage_for_review(r.request_id,r.candidate_id) t
-    WHERE r.request_id=p_request AND public.paid_basic_2047_signed_materialization_open(p_request,p_job,p_token,p_hash)
+    WHERE (f.batch<>1 OR snapshot.profile_snapshot IS NOT NULL)
+      AND r.request_id=p_request AND public.paid_basic_2047_signed_materialization_open(p_request,p_job,p_token,p_hash)
       AND (original->>'candidateId',original->>'instagramId',original->>'status',original->>'unavailableReason')=
           (r.candidate_id,f.instagram_id,'analysis_unavailable','ai_response')
       AND (original->'profile'->>'username',original->'profile'->>'isPrivate')=(f.instagram_id,'false')
