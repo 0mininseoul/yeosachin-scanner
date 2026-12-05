@@ -371,7 +371,7 @@ describe('OAuth callback redirects', () => {
                 expect(response.status).toBe(303);
                 expect(response.headers.get('location')).toBe(situation !== 'retry existing order'
                     ? 'https://groble.im/payment/example'
-                    : `https://yeosachin.com/api/earlybird/checkout/redirect?orderId=${orderId}&planId=basic`);
+                    : `https://yeosachin.com/earlybird?plan=basic&orderId=${orderId}`);
                 expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
                 expect(response.headers.get('Cache-Control')).toContain('no-store');
                 expect(response.headers.get('Set-Cookie')).toContain('sb-test-auth-token=synthetic-session');

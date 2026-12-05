@@ -2,7 +2,6 @@ import 'server-only';
 
 import { after } from 'next/server';
 import { createEarlybirdCheckout } from './checkout';
-import { buildEarlybirdCheckoutContinuationUrl } from './checkout-continuation';
 import type { EarlybirdCheckoutRequest } from './contracts';
 import { resolveGrobleCheckoutRedirect } from './checkout-redirect';
 import { classifyClientDevice } from '@/lib/services/admin/client-signals';
@@ -44,7 +43,11 @@ export async function continuePaidCheckoutAfterOAuth(input: {
         });
         const continuation = { orderId: order.orderId, planId };
         const url = await resolveGrobleCheckoutRedirect(input.userId, continuation).catch(() => null);
-        if (!url) return { kind: 'retry' as const, url: buildEarlybirdCheckoutContinuationUrl(continuation) };
+        if (!url) {
+            // The order status page can resume this exact order and record the user's retry.
+            const query = new URLSearchParams({ plan: planId, orderId: order.orderId });
+            return { kind: 'retry' as const, url: `/earlybird?${query}` };
+        }
         emitCheckoutEvent({
             event: 'earlybird.checkout_redirected', severity: 'info',
             fields: { ...input.context, plan_id: planId, operation: 'checkout', disposition: 'redirected' },
