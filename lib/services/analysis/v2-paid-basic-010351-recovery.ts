@@ -35,7 +35,7 @@ export const PAID_BASIC_010351_RECOVERY_JOB = 'track:approved-feature-recovery:0
 const policy = AI_STAGE_POLICY_V211_VERSION;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const candidateId = z.string().regex(/^candidate:[a-f0-9]{40}$/);
-const rowsSchema = z.array(z.object({
+const recoveryRowSchema = z.object({
     candidateId,
     candidateSha: digest,
     profile: analysisV2CheckpointProfileSchema,
@@ -43,7 +43,8 @@ const rowsSchema = z.array(z.object({
     triage: digest,
     featureRemainder: digest.nullable(),
     images: z.union([z.literal(1), z.literal(11)]),
-}).strict()).length(7);
+}).strict();
+const rowsSchema = z.union([z.array(recoveryRowSchema).length(7), z.array(recoveryRowSchema).length(1)]);
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
 
 const mediaDrift = () => new Error('PAID_BASIC_010351_ARCHIVE_INPUT_DRIFT');
@@ -67,8 +68,11 @@ export async function preparePaidBasic010351Recovery(
     requestId: string, rawRows: unknown, archive: AnalysisV2SourceMediaArchiveStore,
 ) {
     const rows = rowsSchema.parse(rawRows).sort((a, b) => a.candidateSha.localeCompare(b.candidateSha));
+    const singlePortrait = rows.length === 1;
+    const remainderCount = rows.filter(row => row.featureRemainder !== null).length;
     if (new Set(rows.map(row => row.candidateId)).size !== rows.length
-        || rows.filter(row => row.featureRemainder !== null).length !== 6) throw mediaDrift();
+        || remainderCount !== (singlePortrait ? 0 : 6)
+        || (singlePortrait && (rows[0]!.images !== 1 || rows[0]!.profile.postsCount !== 0))) throw mediaDrift();
     const candidates = await Promise.all(rows.map(async row => {
         const { profile } = row;
         const selected = selectRetainedProfileMedia(row);
@@ -118,7 +122,7 @@ export async function preparePaidBasic010351Recovery(
             bundleMedia: featureMedia.map(item => ({ selectionId: item.selectionId, normalizedJpeg: media.get(item.selectionId)! })),
         };
     }));
-    if (candidates.reduce((total, value) => total + value.featureMedia.length, 0) !== 67
+    if (candidates.reduce((total, value) => total + value.featureMedia.length, 0) !== (singlePortrait ? 1 : 67)
         || candidates.filter(value => value.featureMedia.length === 1).length !== 1)
         throw mediaDrift();
     return candidates;
@@ -126,7 +130,8 @@ export async function preparePaidBasic010351Recovery(
 
 type Prepared = Awaited<ReturnType<typeof preparePaidBasic010351Recovery>>[number];
 export function paidBasic010351TriageGroups(candidates: readonly Prepared[]) {
-    return [0, 2, 4, 6].map(offset => {
+    const offsets = candidates.length === 1 ? [0] : [0, 2, 4, 6];
+    return offsets.map(offset => {
         const group = candidates.slice(offset, offset + 2);
         const accounts = group.map(value => ({ accountId: value.accountId, input: value.triageInput }));
         const source = createGenderTriageMicrobatchResultIdentity(accounts, policy);
@@ -159,7 +164,11 @@ const actionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('generate') }),
     z.object({ action: z.literal('restore') }),
     z.object({ action: z.literal('blocked') }),
-    z.object({ action: z.literal('done'), outcome: z.unknown() }),
+    z.object({
+        action: z.literal('done'),
+        outcome: z.unknown(),
+        evidenceOperationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/).optional(),
+    }),
 ]);
 const recoveryScopeSchema = z.object({ orderId: z.uuid(), candidates: rowsSchema }).strict();
 
@@ -207,6 +216,13 @@ export async function runPaidBasic010351Recovery(
         };
         const action = actionSchema.parse(await dependencies.bind(operation));
         if (action.action === 'blocked') return [];
+        const reusedTriageKey = action.action === 'done' ? action.evidenceOperationKey : undefined;
+        if (candidates.length === 1 && (action.action !== 'done' || reusedTriageKey !== group.source.operationKey)) {
+            throw new Error('PAID_BASIC_1952_TRIAGE_RECEIPT_UNCONFIRMED');
+        }
+        if (candidates.length === 7 && reusedTriageKey !== undefined) {
+            throw new Error('PAID_BASIC_010351_TRIAGE_RECEIPT_UNCONFIRMED');
+        }
         const outcome = action.action === 'done' ? action.outcome : await (dependencies.runTriage ?? genderTriageMicrobatch)(
             group.accounts, (dependencies.createAudit ?? createAnalysisV2AiAuditAdapter)({
                 requestId: claim.requestId, jobKey: claim.jobKey, claimToken: claim.claimToken, aiStagePolicyVersion: policy,
@@ -230,7 +246,7 @@ export async function runPaidBasic010351Recovery(
             throw new Error('PAID_BASIC_010351_TRIAGE_RECEIPT_UNCONFIRMED');
         }
         return ordered.map((value, index) => ({
-            candidate: group.group[index]!, result: value.result, operationKey: group.identity.operationKey,
+            candidate: group.group[index]!, result: value.result, operationKey: reusedTriageKey ?? group.identity.operationKey,
         }));
     }));
     const triageByCandidate = new Map(groupOutcomes.flat().map(item => [item.candidate.row.candidateSha, item]));

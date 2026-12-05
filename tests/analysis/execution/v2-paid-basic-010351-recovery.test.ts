@@ -4,6 +4,7 @@ import type { featureAnalysis, FeatureAnalysisInput, FeatureAnalysisResult, Gend
 import { analysisV2CandidateId } from '@/lib/services/analysis/v2-candidate-identity';
 import {
     PAID_BASIC_010351_RECOVERY_JOB,
+    paidBasic010351TriageGroups,
     preparePaidBasic010351Recovery,
     runPaidBasic010351Recovery,
 } from '@/lib/services/analysis/v2-paid-basic-010351-recovery';
@@ -133,4 +134,28 @@ it('retains settled peers when a feature provider returns 403 and denies that al
     expect(deps.runTriage).toHaveBeenCalledTimes(4);
     expect(deps.mediaStore.persistBundle).toHaveBeenCalledTimes(6);
     expect(deps.seal).toHaveBeenCalledTimes(10);
+});
+
+
+it('requires the stored native triage for a single portrait and calls only the missing feature', async () => {
+    const single = { ...scope, candidates: [retained(0)] };
+    const deps = dependencies();
+    await expect(runPaidBasic010351Recovery(claim, single, 1234, deps))
+        .rejects.toThrow('PAID_BASIC_1952_TRIAGE_RECEIPT_UNCONFIRMED');
+    expect(deps.runTriage).not.toHaveBeenCalled();
+    expect(deps.runFeature).not.toHaveBeenCalled();
+
+    const candidates = await preparePaidBasic010351Recovery(claim.requestId, single.candidates, deps.archive);
+    const [group] = paidBasic010351TriageGroups(candidates);
+    const outcome = await deps.runTriage.getMockImplementation()!(group!.accounts);
+    deps.bind.mockResolvedValueOnce({
+        action: 'done',
+        outcome,
+        evidenceOperationKey: group!.source.operationKey,
+    } as { action: string; outcome: unknown; evidenceOperationKey: string });
+    await runPaidBasic010351Recovery(claim, single, 1234, deps);
+    expect(deps.runTriage).not.toHaveBeenCalled();
+    expect(deps.runFeature).toHaveBeenCalledTimes(1);
+    expect(deps.seal).toHaveBeenCalledTimes(1);
+    expect(deps.seal.mock.calls[0]?.[1]).toMatchObject({ triageOperationKey: group!.source.operationKey });
 });

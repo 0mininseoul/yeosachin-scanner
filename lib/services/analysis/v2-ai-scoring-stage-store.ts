@@ -852,7 +852,10 @@ const rpcEnvelopeSchema = z.object({
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
         retainedMediaReady: z.literal(true).optional(),
         recoveredFeature: paidBasic1601FeatureEvidenceSchema.optional(),
-        retained010351Features: z.array(paidBasic010351FeatureEvidenceSchema).length(7).optional(),
+        retained010351Features: z.union([
+            z.array(paidBasic010351FeatureEvidenceSchema).length(7),
+            z.array(paidBasic010351FeatureEvidenceSchema).length(1),
+        ]).optional(),
         recovered2047Features: z.array(paidBasic2047FeatureEvidenceSchema).min(1).max(7).optional(),
         omitted2047Feature: candidateIdSchema.optional(),
     }).strict().optional(),
@@ -1160,11 +1163,17 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                 if (!review) return batch.payload.outcomes;
                 const { rosterSize, minimumDetermined, decisions, recoveredFeature, retained010351Features } = review;
                 const retainedByCandidate = new Map(retained010351Features?.map(item => [item.candidateId, item]));
-                if (retained010351Features && (batch.batch !== 2 || rosterSize !== 130 || minimumDetermined !== 72
-                    || batches.length !== 5 || retainedByCandidate.size !== 7 || retained010351Features.some(item =>
+                if (retained010351Features) {
+                    const originalRoster = batch.batch === 2 && rosterSize === 130 && minimumDetermined === 72
+                        && batches.length === 5 && retainedByCandidate.size === 7;
+                    const signedSinglePortrait = batch.batch === 1 && rosterSize === 45 && minimumDetermined === 25
+                        && batches.length === 2 && retainedByCandidate.size === 1
+                        && retained010351Features[0]?.feature.analyzedSelectionIds.length === 1;
+                    if ((!originalRoster && !signedSinglePortrait) || retained010351Features.some(item =>
                         decisions[item.candidateId] !== 'female'
-                        || !batch.payload.outcomes.some(outcome => outcome.candidateId === item.candidateId)))) {
-                    throw new Error('PAID_BASIC_010351_FEATURE_EVIDENCE_DRIFT');
+                        || !batch.payload.outcomes.some(outcome => outcome.candidateId === item.candidateId))) {
+                        throw new Error('PAID_BASIC_010351_FEATURE_EVIDENCE_DRIFT');
+                    }
                 }
                 if (recoveredFeature && (rosterSize !== 107 || minimumDetermined !== 59
                     || decisions[recoveredFeature.candidateId] !== 'female'
