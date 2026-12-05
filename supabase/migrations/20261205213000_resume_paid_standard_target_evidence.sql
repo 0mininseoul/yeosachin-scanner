@@ -128,7 +128,7 @@ CREATE FUNCTION public.resume_paid_standard_2040_target_v1(
 )
 RETURNS text LANGUAGE plpgsql SET search_path='' SET lock_timeout='1s' SET TimeZone='UTC' AS $$
 DECLARE
-    order_id uuid;
+    v_paid_order_id uuid;
     paid public.earlybird_orders%ROWTYPE;
     target public.analysis_pipeline_jobs%ROWTYPE;
     relationships public.analysis_pipeline_jobs%ROWTYPE;
@@ -153,11 +153,11 @@ BEGIN
     PERFORM FROM public.paid_analysis_capacity_policy WHERE singleton AND max_active=2 FOR UPDATE NOWAIT;
     IF NOT FOUND OR NOT pg_try_advisory_xact_lock(hashtextextended(p_request::text,0))
     THEN RETURN 'waiting'; END IF;
-    order_id:=public.paid_standard_2040_target_order(p_request);
-    PERFORM FROM public.earlybird_fulfillments f WHERE (f.order_id,f.request_id,f.status)=(order_id,p_request,'manual_review')
+    v_paid_order_id:=public.paid_standard_2040_target_order(p_request);
+    PERFORM FROM public.earlybird_fulfillments f WHERE (f.order_id,f.request_id,f.status)=(v_paid_order_id,p_request,'manual_review')
         AND f.lease_token IS NULL AND f.lease_expires_at IS NULL FOR UPDATE NOWAIT;
     IF NOT FOUND THEN RETURN 'blocked'; END IF;
-    SELECT o.* INTO paid FROM public.earlybird_orders o WHERE o.id=order_id FOR UPDATE NOWAIT;
+    SELECT o.* INTO paid FROM public.earlybird_orders o WHERE o.id=v_paid_order_id FOR UPDATE NOWAIT;
     IF NOT FOUND OR NOT public.paid_analysis_capacity_has_room_v1(paid.id,paid.paid_at,2) THEN RETURN 'waiting'; END IF;
     PERFORM FROM public.analysis_preflights p WHERE p.id=paid.preflight_id FOR UPDATE NOWAIT;
     PERFORM FROM public.analysis_requests r WHERE (r.id,r.status,r.error_message)=(p_request,'failed',terminal_code)
