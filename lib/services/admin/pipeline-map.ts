@@ -24,7 +24,11 @@ import {
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
     type AnalysisV2StageId,
 } from '@/lib/services/analysis/v2-worker';
-import { PAID_BASIC_STARTED_RESOLVER_WAIT_MS, PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT } from '@/lib/services/analysis/v2-ai-scoring-executors';
+import {
+    PAID_BASIC_STARTED_RESOLVER_WAIT_MS,
+    PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT,
+    PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT,
+} from '@/lib/services/analysis/v2-ai-scoring-executors';
 import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
 import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
@@ -238,12 +242,12 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '신규 누락 기준을 통과한 지정 Basic 주문은 동일 주문에 정산된 기본 수집기의 양방향 저장본과 대상 정보를 재사용하며 관계 수집을 추가 실행하지 않습니다.',
             '별도 지정된 Standard·Plus 복구는 정산된 기존 팔로워 수집본 두 개가 모두 99%에 못 미칠 때 Coregent 팔로워 수집을 한 번 실행합니다. 저장된 팔로잉과 대상 자료를 재사용합니다.',
         ],
-        services: 'Apify (기존 관계 수집기 · 공식 수집기 · NoLogin 팔로워 보완 · Coregent 팔로잉 보완)',
+        services: 'Apify (기존 관계 수집기 · 공식 수집기 · Coregent 2차 보완)',
         numbers: [
             { label: '프로필 배치', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) },
             { label: '비공개 이름 배치', value: people(ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT) },
         ],
-        failure: '표시 이름의 제어문자는 저장 전에 공백으로 바꿉니다. 수집이 불완전하면 첫 실행의 정산을 확인합니다. 일반 운영의 팔로워 보완이 켜진 경우, NoLogin 수집을 한 번 추가해 시작 시점이 가까운 두 목록을 계정 ID로 대조하고 주문에 저장된 수집 기준을 적용합니다. 팔로잉은 기존 수집기와 공식 Apify가 모두 수집 기준 미달이고 두 실행의 정산이 확인되면, 설정에 따라 Coregent를 한 번 시도합니다. 신규 기준을 적용한 유료 주문은 방향별 기준 인원의 10%를 내림한 인원과 10명 중 작은 수까지 누락을 허용합니다. 아직 결과가 공개되지 않은 유료 주문의 복구에도 같은 기준을 적용합니다. 결과가 공개된 주문은 공개 시의 기준을 사용합니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
+        failure: '표시 이름의 제어문자는 저장 전에 공백으로 바꿉니다. 수집이 불완전하면 첫 실행의 정산을 확인합니다. 일반 운영은 팔로워와 팔로잉 모두 기존 수집기 → 공식 Apify → Coregent 순서로 보완합니다. 기존 수집기와 공식 Apify가 모두 수집 기준 미달이고 두 실행의 정산이 확인되면, 방향별 설정에 따라 Coregent를 한 번 시도합니다. 이미 시작된 NoLogin 팔로워 보완은 재배달 때 같은 실행으로만 이어갑니다. 신규 기준을 적용한 유료 주문은 방향별 기준 인원의 10%를 내림한 인원과 10명 중 작은 수까지 누락을 허용합니다. 아직 결과가 공개되지 않은 유료 주문의 복구에도 같은 기준을 적용합니다. 결과가 공개된 주문은 공개 시의 기준을 사용합니다. 지정 Plus 검증 주문은 같은 주문의 수집 결과를 재사용할 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-evidence-store.ts', 'lib/services/analysis/v2-dag-planner.ts'],
     },
     target_evidence: {
@@ -257,8 +261,8 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '상호작용 계정 상한', value: people(ANALYSIS_V2_TARGET_INTERACTOR_LIMIT) }],
-        failure: '작업 단위로 재시도합니다.',
-        code: ['lib/services/analysis/v2-collection-executors.ts'],
+        failure: '작업 단위로 재시도합니다. 대상 프로필이 결과 없음이나 형식 오류로 확정되면 주문을 멈추지 않고 대상 상호작용 없이 진행합니다. 일시 오류와 지정 복구 주문은 기존처럼 멈춥니다.',
+        code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-ai-scoring-runtime-deps.ts'],
     },
     profile_fetch: {
         col: 0, row: 1, kind: 'collect', title: '공개 프로필 수집', subtitle: 'profile_fetch', batched: true,
@@ -320,8 +324,9 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '여성 후보는 외모·노출·계정 성격·파트너 근거를 분석합니다.',
             '한 줄 개요만 검증에서 거절되면 저장된 소개나 캡션으로 개요를 다시 구성합니다. 근거가 없으면 해당 후보의 특징 판독만 미확정으로 남깁니다.',
             'MonoGPT를 활성화하면 같은 Gemini 모델을 OpenRouter의 Google 경로로 호출하고, 응답에 포함된 실제 사용액을 기록합니다.',
+            'MonoGPT가 HTTP 403·429·5xx로 거절하면 같은 시도 안에서 같은 모델을 Vertex AI로 직접 호출합니다. 그것도 실패하면 1차·추가 성별, 비공개 이름, 총평만 OpenAI gpt-6-luna로 한 번 더 요청합니다. 특징 판독은 OpenAI로 보내지 않습니다.',
         ],
-        services: 'Gemini',
+        services: 'Gemini (MonoGPT → Vertex AI 직접 → 텍스트 단계만 OpenAI)',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
         failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. 운영 유료 판독의 일일 예산이 소진되면 저장된 작업을 유지하고 5분 뒤 이어갑니다. 실행·주문 한도는 그대로 적용합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-ai-result-store.ts'],
@@ -344,6 +349,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         does: [
             '관계·대상 상호작용·프로필 AI 결과를 합칩니다.',
             '운영 유료 분석은 판독 대상 공개 맞팔 후보의 남성·여성 판정과 근거를 확인한 브랜드·단체를 확정으로 셉니다. 미확정이 상한을 넘으면 정밀 검토로 보냅니다.',
+            '성별 규칙 v2가 고정된 주문은 표시 이름 판독이 남성(중간 확신)인 미확정 계정을 확정으로 세고, 게시물이 0개인 미확정 공개 계정은 비율 계산에서 뺍니다. 결과 화면에서는 그대로 기타로 보입니다.',
             '품질 검사가 적용된 요청에서 미확정 비율이 기준을 넘으면 저장된 AI 정책에 따라 성별을 재판독합니다.',
             '승인된 주문을 복구할 때는 저장한 운영자 판정 버전을 적용하고 기존 프로필 AI 결과를 재사용합니다.',
             '별도 승인된 Standard 주문 한 건은 저장된 네 배치에서 115명 중 61명이 확정된 경우에만 근거 결합과 최종 공개를 계속합니다.',
@@ -352,6 +358,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         services: 'Gemini (재판독 시)',
         numbers: [
             { label: '운영 유료 미확정 비율 상한', value: `${PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT}%` },
+            { label: '성별 규칙 v2 미확정 상한', value: `${PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT}%` },
             { label: '예비 점수 상한', value: points(PRE_SCORE_MAX) },
             { label: '후보→대상 좋아요', value: points(W.candidateToTargetLikes) },
             { label: '후보→대상 댓글', value: points(W.candidateToTargetComments) },
@@ -427,22 +434,22 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '표시 이름 변경으로 달라진 요청은 저장된 후보·이미지와 모델 호출 전 취소 기록을 대조한 뒤 재개합니다.',
             '점수와 총평 본문이 삭제된 지정 주문에서는 보존된 수집본·이미지·판독 결과를 검증해 연결하고, 결과를 복원할 수 없는 판독 단계만 다시 실행합니다.',
             '대표 고위험 후보의 확인된 댓글·좋아요·태그·멘션을 총평에 반영합니다.',
-            '새 요청은 행동부터, 프로필부터, 질문부터의 세 가지 구성으로 후보별 총평을 나눕니다. 좋아요만 확인되면 한 문장으로 제한합니다.',
-            '직접 반응이 없으면 후보의 게시물·프로필에서 확인된 단서와 그 단서를 바탕으로 한 질문을 씁니다.',
-            '개인정보가 드러나는 문장은 걸러냅니다.',
-            '형식 검증에서 거절된 총평을 다시 쓰고 동일한 검증을 거칩니다.',
-            '원장에 확정된 응답 거절을 다시 읽으면 새 모델 호출 없이 작업을 종료합니다.',
+            '새 요청은 행동부터, 프로필부터, 반응을 마지막에 두는 세 가지 구성을 프롬프트로 권합니다. 문장 위치와 질문 여부는 검증하지 않습니다.',
+            '직접 반응이 없으면 후보의 게시물·프로필에서 확인된 단서를 씁니다.',
+            '검증은 수집되지 않은 반응·답글 언급, 확인된 반응의 방향 누락, 아이디·점수·숫자 노출과 결과 카드 공통 형식만 거절합니다.',
+            '거절되면 지켜야 할 조건을 붙여 한 번 다시 생성합니다. 그것도 거절되면 확인된 사실로 만든 정형 문장으로 고쳐 씁니다.',
+            '원장에 확정된 첫 응답 거절을 다시 읽으면 재생성 호출로 이어가고, 재생성까지 확정 거절이면 새 모델 호출 없이 작업을 종료합니다.',
         ],
         services: 'Gemini',
         numbers: [{ label: '총평 대상', value: `최대 ${people(ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT)}` }],
-        failure: '형식이 틀리면 고쳐 쓰기를 시도합니다.',
+        failure: '거절되면 조건을 알려 1회 재생성하고, 다시 거절되면 정형 문장으로 고쳐 씁니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts'],
     },
     finalize: {
         col: 2, row: 8, kind: 'infra', title: '결과 확정', subtitle: 'finalize',
         does: [
             '총평과 비공개 이름 결과가 모두 모이면 결과를 저장합니다.',
-            '이전 단계에서 재개한 운영 유료 주문도 미확정 비율을 다시 확인한 뒤 결과를 저장합니다.',
+            '이전 단계에서 재개한 운영 유료 주문도 미확정 비율을 다시 확인한 뒤 결과를 저장합니다. 성별 규칙 v2가 고정된 주문은 기본 조인에서 한 번만 검사합니다.',
             '지정 Basic 복구에서 판독에 사용한 저장 프로필의 보완 수집본을 결과 공개 전에도 대조합니다.',
             '결과 화면용 이미지를 R2에 보관하고 주문 감사 번들을 대기열에 넣습니다.',
             '수집본 보관을 켠 Dev Standard는 필수 입력을 확인해 비공개 수집본을 봉인합니다.',

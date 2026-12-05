@@ -294,7 +294,17 @@ export function createAnalysisV2TargetProfileReadModel(
             }
             const [result] = projectTerminalResults(resume);
             if (result.status !== 'success') {
-                throw new Error('ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE');
+                // Target evidence proceeds without a settled-unavailable target profile.
+                // Every consumer tolerates an empty identity-only profile.
+                return Object.freeze({
+                    username: result.username,
+                    followersCount: 0,
+                    followingCount: 0,
+                    postsCount: 0,
+                    isPrivate: false,
+                    isVerified: false,
+                    latestPosts: [],
+                });
             }
             return result.profile;
         },

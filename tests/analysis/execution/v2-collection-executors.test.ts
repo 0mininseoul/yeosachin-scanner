@@ -3438,10 +3438,11 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it.each([
-        { requiredCount: 99, coveragePolicy: undefined },
-        { requiredCount: 90, coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
-    ])('supplements a recent paid follower snapshot once and checkpoints both provider receipts ($requiredCount)', async ({
-        requiredCount, coveragePolicy,
+        { scenario: 'official-complete', coveragePolicy: undefined },
+        { scenario: 'both-incomplete', coveragePolicy: undefined },
+        { scenario: 'both-incomplete', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
+    ] as const)('falls back from a short paid follower list to official, then Coregent ($scenario)', async ({
+        scenario, coveragePolicy,
     }) => {
         const rows = Array.from({ length: 100 }, (_, index) => ({
             username: `account_${index}`,
@@ -3450,12 +3451,6 @@ describe('analysis V2 concrete collection executors', () => {
             isVerified: false,
         }));
         const providers = providerStore();
-        const load = providers.load.getMockImplementation()!;
-        const startedAt = new Date().toISOString();
-        providers.load.mockImplementation(async input => {
-            const stored = await load(input);
-            return stored && { ...stored, runStartedAt: startedAt };
-        });
         const checkpointRelationshipSide = vi.fn(async input => input);
         const executor = createAnalysisV2RelationshipsExecutor({
             requestContextStore: contextStore(requestContext({
@@ -3465,13 +3460,16 @@ describe('analysis V2 concrete collection executors', () => {
             providerRunStore: providers.value,
             getFollowers: async (_username, _count, options) => {
                 expect(_count).toBe(100);
-                if (options?.providerRun?.actorId === APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID) {
-                    expect(options.expectedResultCount).toBeUndefined();
-                    return rows.slice(80, requiredCount);
-                }
+                expect(options?.expectedResultCount).toBe(100);
                 expect(options?.relationshipCoveragePolicy).toBe(coveragePolicy);
-                options?.onIncompleteFollowerRows?.(rows.slice(0, requiredCount - 1));
-                throw new RelationshipCoverageIncompleteError(requiredCount - 1, 100, coveragePolicy);
+                const actor = options?.providerRun?.actorId;
+                expect(actor).not.toBe(APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID);
+                if (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                    || (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-complete')) {
+                    return rows;
+                }
+                options?.onIncompleteFollowerRows?.(rows.slice(0, 80));
+                throw new RelationshipCoverageIncompleteError(80, 100, coveragePolicy);
             },
             evidenceStore: {
                 checkpointRelationshipSide,
@@ -3480,21 +3478,16 @@ describe('analysis V2 concrete collection executors', () => {
             env: { ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true' },
         });
         await expect(executor(stageContext('relationships', state()))).rejects.toThrow('stop after checkpoint');
-        expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
-            side: 'followers',
-            rows: expect.arrayContaining([expect.objectContaining({ username: `account_${requiredCount - 1}` })]),
-            source: expect.objectContaining({
-                primaryProviderRun: expect.objectContaining({ operationKey: expect.stringMatching(/^relationship-followers:/) }),
-            }),
-        }));
-        const followerCheckpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers');
-        expect(followerCheckpoint?.[0].rows).toHaveLength(requiredCount);
-        for (const [checkpoint] of checkpointRelationshipSide.mock.calls) {
-            expect(checkpoint.relationshipCoveragePolicy).toBe(coveragePolicy);
-        }
-        expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId)).toEqual([
-            APIFY_RELATIONSHIP_ACTOR_ID, APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID,
+        const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        expect(bindings.map(input => input.actorId)).toEqual([
+            APIFY_RELATIONSHIP_ACTOR_ID,
+            APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+            ...(scenario === 'both-incomplete' ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []),
         ]);
+        const followerCheckpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers');
+        expect(followerCheckpoint?.[0].rows).toHaveLength(100);
+        expect(followerCheckpoint?.[0].source.providerOperationKey).toBe(bindings.at(-1)?.operationKey);
+        expect(followerCheckpoint?.[0].source.primaryProviderRun).toBeUndefined();
     });
 
     it.each([
@@ -4256,6 +4249,51 @@ describe('analysis V2 concrete collection executors', () => {
         });
     });
 
+    it.each([
+        { category: 'incomplete' as const, proceeds: true },
+        { category: 'schema' as const, proceeds: true },
+        { category: 'timeout' as const, proceeds: false },
+    ])('proceeds with no target interactions only after a settled $category target profile miss', async ({
+        category, proceeds,
+    }) => {
+        const missed = {
+            ...failure('target', 'apify'),
+            outcome: { ...failure('target', 'apify').outcome, failureCategory: category, httpStatus: null },
+        };
+        const profileStore = inMemoryProfileStore({
+            ...completedResume(['target'], [missed]),
+            jobKey: 'track:target-evidence:collect',
+        });
+        const getPostLikers = vi.fn();
+        const getPostComments = vi.fn();
+        const checkpointTargetEvidence = vi.fn(async (value: AnalysisV2TargetEvidenceCheckpointInput) => ({
+            revision: 1, resultHash, inputHash: value.inputHash, interactorCount: 0, likerCount: 0, commentCount: 0,
+        }));
+        const executor = createAnalysisV2TargetEvidenceExecutor({
+            requestContextStore: contextStore(betaRequestContext()),
+            profileCheckpointStore: profileStore.store,
+            interactionAdapter: { getPostLikers, getPostComments },
+            evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
+            getProfilesBatchV2: vi.fn(),
+        });
+
+        const run = executor(stageContext('target_evidence', state()));
+        if (!proceeds) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+            expect(checkpointTargetEvidence).not.toHaveBeenCalled();
+            return;
+        }
+        await expect(run).resolves.toMatchObject({
+            checkpoint: { kind: 'target_evidence', manifest: { interactorCount: 0 } },
+        });
+        expect(getPostLikers).not.toHaveBeenCalled();
+        expect(getPostComments).not.toHaveBeenCalled();
+        const saved = checkpointTargetEvidence.mock.calls[0]![0];
+        expect(saved.rows).toEqual([]);
+        expect(saved.likerSource).toEqual({ status: 'not_applicable', inputHash: expect.stringMatching(/^[a-f0-9]{64}$/) });
+        expect(saved.commentSource).toEqual(saved.likerSource);
+    });
+
     it('waits for both target interaction branches and rethrows the first failure by input order', async () => {
         const likerFailure = new Error('likers failed after comments');
         const commentFailure = new Error('comments failed first');
@@ -4773,6 +4811,9 @@ describe('analysis V2 concrete collection executors', () => {
                 capturedAt,
             },
         }] as ProfileAttemptResult[];
+        const settledMissEvidence = vi.fn(async (value: AnalysisV2TargetEvidenceCheckpointInput) => ({
+            revision: 1, resultHash, inputHash: value.inputHash, interactorCount: 0, likerCount: 0, commentCount: 0,
+        }));
         const observedProviderRuns: Array<Parameters<
             typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2
         >[1]['providerRun']> = [];
@@ -4802,12 +4843,17 @@ describe('analysis V2 concrete collection executors', () => {
             targetProfileReuseStore: reusable.value,
             env: betaProviderEnv,
             getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
+            evidenceStore: { checkpointTargetEvidence: settledMissEvidence } as unknown as AnalysisV2EvidenceStore,
         });
 
+        // A settled schema miss proceeds with no target interactions, and redelivery
+        // reuses the sealed fallback instead of fetching again.
         await expect(executor(stageContext('target_evidence', state())))
-            .rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+            .resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
         await expect(executor(stageContext('target_evidence', state())))
-            .rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+            .resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
+        expect(settledMissEvidence.mock.calls.map(([call]) => call.likerSource.status))
+            .toEqual(['not_applicable', 'not_applicable']);
 
         expect(fetcher).toHaveBeenCalledOnce();
         expect(profileStore.store.checkpointFallback).toHaveBeenCalledOnce();
@@ -6135,7 +6181,7 @@ describe('analysis V2 concrete collection executors', () => {
         ))).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
     });
 
-    it('keeps target profile evidence strict for a terminal incomplete outcome', async () => {
+    it('proceeds without repair for a terminal incomplete target outcome', async () => {
         const profileStore = inMemoryProfileStore({
             ...completedFallbackResume(['target'], [incompleteFailure('target')]),
             jobKey: 'track:target-evidence:collect',
@@ -6143,6 +6189,9 @@ describe('analysis V2 concrete collection executors', () => {
         const getPostLikers = vi.fn();
         const getPostComments = vi.fn();
         const runProfileRepair = repairRunner();
+        const checkpointTargetEvidence = vi.fn(async (value: AnalysisV2TargetEvidenceCheckpointInput) => ({
+            revision: 1, resultHash, inputHash: value.inputHash, interactorCount: 0, likerCount: 0, commentCount: 0,
+        }));
 
         await expect(createAnalysisV2TargetEvidenceExecutor({
             requestContextStore: contextStore(betaRequestContext()),
@@ -6150,9 +6199,11 @@ describe('analysis V2 concrete collection executors', () => {
             interactionAdapter: { getPostLikers, getPostComments },
             runProfileRepair,
             env: betaProviderEnv,
-        })(stageContext('target_evidence', state()))).rejects.toThrow(
-            'ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE'
-        );
+            evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
+        })(stageContext('target_evidence', state()))).resolves.toMatchObject({
+            checkpoint: { kind: 'target_evidence' },
+        });
+        expect(checkpointTargetEvidence.mock.calls[0]![0].rows).toEqual([]);
 
         expect(getPostLikers).not.toHaveBeenCalled();
         expect(getPostComments).not.toHaveBeenCalled();
