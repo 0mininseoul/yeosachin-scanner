@@ -653,10 +653,9 @@ BEGIN
          $new$AND NOT coalesce(public.paid_basic_2047_signed_review_matches(p_request_id,p_bundle_version),false)
            AND NOT coalesce(public.paid_basic_010351_review_unchanged(p_request_id,p_bundle_version),false))$new$),
         ('public.load_analysis_v2_profile_ai_stage_batches(uuid,text,uuid,text)',
-         $old$public.paid_basic_1601_feature_replay_for_batch(p_request_id,
-                    public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint)))$old$,
-         $new$public.paid_basic_010351_results_for_batch(p_request_id,public.paid_basic_1601_feature_replay_for_batch(p_request_id,
-                    public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint))))$new$)
+         $old$public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint))$old$,
+         $new$public.paid_basic_010351_results_for_batch(p_request_id,
+                    public.analysis_v2_paid_gender_review_for_batch(p_request_id,public.analysis_v2_ai_scoring_stage_envelope(checkpoint)))$new$)
     ) AS patches(signature,before_text,after_text) LOOP
         definition:=pg_get_functiondef(patch.signature::regprocedure);
         IF cardinality(string_to_array(definition,patch.before_text))<>2 THEN
