@@ -801,6 +801,11 @@ export function createAnalysisV2RelationshipsExecutor(
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED === 'true';
             const followerSupplementEnabled = canSupplementFollowers
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
+            // Paid relationship order: the primary Actor, then the official Apify
+            // Actor, then Coregent. Followers use the supplement switch for that
+            // last step; a nologin supplement survives only on an existing receipt.
+            const coregentFallbackEnabled = side === 'following'
+                ? followingCoregentEnabled : followerSupplementEnabled;
             const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const executeApify = async (
@@ -1139,22 +1144,6 @@ export function createAnalysisV2RelationshipsExecutor(
                     )) {
                         return executeApify(replacementInput);
                     }
-                    if (
-                        !existingReplacement
-                        && followerSupplementEnabled
-                        && isReconciledSucceededRun(initialRun)
-                        && primaryFollowerRows?.length
-                        && primaryFollowerRows.every(row => row.providerUserId)
-                        && initialRun.runStartedAt
-                        && Date.now() - Date.parse(initialRun.runStartedAt) <= FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS
-                    ) {
-                        return readFollowerSupplement(replacementInput, initialRun, checkedMaximumCharge(
-                            declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
-                                + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
-                            1.6,
-                            'Apify follower supplement'
-                        ));
-                    }
                     const replacementActor = existingReplacement?.actorId ?? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
                     try {
                         return await executeApify(
@@ -1176,7 +1165,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             && replacementError.cause instanceof RelationshipCoverageIncompleteError) {
                             return executeCoregentFollowing();
                         }
-                        if (!ordinaryProduction || !followingCoregentEnabled || request.orderScopedCredentialSlot != null
+                        if (!ordinaryProduction || !coregentFallbackEnabled || request.orderScopedCredentialSlot != null
                             || replacementActor !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                             || !(error instanceof RelationshipCoverageIncompleteError)
                             || !(replacementError instanceof RelationshipCoverageIncompleteError)
@@ -1196,7 +1185,12 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        return executeCoregentFollowing();
+                        if (side === 'following') return executeCoregentFollowing();
+                        // The database admits an ordinary Coregent follower call up to this cap.
+                        if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
+                            throw replacementError;
+                        }
+                        return executeCoregentFollowers();
                     }
                 }
             };
@@ -3042,6 +3036,24 @@ export function createAnalysisV2TargetEvidenceExecutor(
         const targetResume = targetRecovery
             ? await restorePaidStandardTargetProfile(dependencies, claim, request)
             : await durableProfiles({ dependencies, claim, request, usernames: [request.targetUsername] });
+        // A settled miss on the target's own profile (no row or a malformed row) no
+        // longer stops the order: the analysis proceeds with no target interactions.
+        // Transient failures still stop here, and recovery-pinned orders keep their
+        // exact contracts.
+        if (!targetRecovery && !request.paidBasicRetainedRelationships
+            && isSettledUnavailableTargetProfile(targetResume, request.targetUsername)
+            && !currentDevStandardArchive()) {
+            const proofHash = sha256([
+                'analysis-v2-target-profile-unavailable-v1',
+                request.targetUsername,
+                profileBatchResultHash([request.targetUsername], finalCheckpointResults(targetResume)),
+            ].join('\n'));
+            return checkpointTargetEvidenceResult(dependencies, claim, request, {
+                likerSource: { status: 'not_applicable', inputHash: proofHash },
+                commentSource: { status: 'not_applicable', inputHash: proofHash },
+                rows: [],
+            });
+        }
         const [targetProfile] = durableSuccessfulProfiles(targetResume, [request.targetUsername]);
         if (!targetProfile || targetProfile.isPrivate) {
             throw new Error('ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE');
@@ -3170,18 +3182,7 @@ export function createAnalysisV2TargetEvidenceExecutor(
                 ...(request.excludedUsername ? [request.excludedUsername] : []),
             ],
         });
-        const inputHash = sha256([
-            'analysis-v2-target-evidence-checkpoint-v1',
-            request.targetUsername,
-            request.excludedUsername ?? '',
-            likerSource.inputHash,
-            commentSource.inputHash,
-        ].join('\n'));
-        const manifest = await dependencies.evidenceStore.checkpointTargetEvidence({
-            ...claim,
-            targetUsername: request.targetUsername,
-            excludedUsername: request.excludedUsername,
-            inputHash,
+        const result = await checkpointTargetEvidenceResult(dependencies, claim, request, {
             likerSource,
             commentSource,
             rows: archivedEvidence ?? raw.evidence,
@@ -3207,17 +3208,63 @@ export function createAnalysisV2TargetEvidenceExecutor(
                 }).map(projectDevStandardArchiveTargetEvidence),
             });
         }
-        return Object.freeze({
-            checkpoint: Object.freeze({
-                kind: 'target_evidence' as const,
-                manifest: Object.freeze({
-                    revision: manifest.revision,
-                    resultHash: manifest.resultHash,
-                    interactorCount: manifest.interactorCount,
-                }),
-            }),
-        });
+        return result;
     };
+}
+
+function isSettledUnavailableTargetProfile(
+    resume: AnalysisV2ProfileFetchResume,
+    targetUsername: string,
+): boolean {
+    if (resume.requestedUsernames.length !== 1 || resume.requestedUsernames[0] !== targetUsername) {
+        return false;
+    }
+    const final = finalCheckpointResults(resume);
+    const outcome = final[0]?.outcome;
+    return final.length === 1
+        && outcome?.requestedUsername === targetUsername
+        && (outcome.status === 'unavailable' || (
+            outcome.status === 'failed'
+            && (outcome.failureCategory === 'incomplete' || outcome.failureCategory === 'schema')
+        ));
+}
+
+async function checkpointTargetEvidenceResult(
+    dependencies: ResolvedDependencies,
+    claim: AnalysisV2CollectionJobClaim,
+    request: AnalysisV2CollectionRequestContext,
+    evidence: {
+        likerSource: AnalysisV2TargetEvidenceSourceInput;
+        commentSource: AnalysisV2TargetEvidenceSourceInput;
+        rows: readonly AnalysisV2TargetEvidenceRowInput[];
+    },
+) {
+    const inputHash = sha256([
+        'analysis-v2-target-evidence-checkpoint-v1',
+        request.targetUsername,
+        request.excludedUsername ?? '',
+        evidence.likerSource.inputHash,
+        evidence.commentSource.inputHash,
+    ].join('\n'));
+    const manifest = await dependencies.evidenceStore.checkpointTargetEvidence({
+        ...claim,
+        targetUsername: request.targetUsername,
+        excludedUsername: request.excludedUsername,
+        inputHash,
+        likerSource: evidence.likerSource,
+        commentSource: evidence.commentSource,
+        rows: evidence.rows,
+    });
+    return Object.freeze({
+        checkpoint: Object.freeze({
+            kind: 'target_evidence' as const,
+            manifest: Object.freeze({
+                revision: manifest.revision,
+                resultHash: manifest.resultHash,
+                interactorCount: manifest.interactorCount,
+            }),
+        }),
+    });
 }
 
 export function createAnalysisV2ProfileFetchExecutor(

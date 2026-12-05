@@ -1,8 +1,19 @@
 import { currentStandardResolverAdmission } from './standard-resolver-admission';
 import { acquirePaidFeatureSlot, acquireResolverGenerationSlots, acquireCachedResolverSlots, AsyncSemaphore, getGeminiGenerationLimiter, getStageGenerationSemaphore, runWithMixedFeatureSlot } from './gemini-generation-limiter';
 import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, paidStandardFeaturePoolEnabled, paidStandardFeatureAdmissionDeadline } from '@/lib/services/analysis/paid-standard-capacity';
-import { VertexDispatchAuthorizationError, VertexDispatchWindow, vertexDispatchFetch } from './vertex-dispatch-window';
+import {
+    reopenVertexDispatchForFallback,
+    trackVertexFallbackSend,
+    VertexDispatchAuthorizationError,
+    VertexDispatchWindow,
+    vertexDispatchFetch,
+} from './vertex-dispatch-window';
 import { generateWithMonogpt, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
+import {
+    ANALYSIS_OPENAI_FALLBACK_STAGES,
+    generateWithOpenAiFallback,
+    readAnalysisOpenAiKey,
+} from './openai-fallback-transport';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
@@ -175,6 +186,36 @@ async function runWithGenerationSlot<T>(
         () => mixedFeature ? runWithMixedFeatureSlot(generationLimiterState, true, runShared, signal) : runShared(),
         signal,
     );
+}
+
+/**
+ * A fallback send that runs out of time ends ambiguous and blocks the retry or isolation the
+ * refusal it replaces would have allowed. Refusals normally return within seconds, leaving
+ * most of the budget; below this a fallback is unlikely to finish a generation.
+ */
+const PROVIDER_FALLBACK_MIN_REMAINING_MS = 30_000;
+
+/**
+ * A concrete 4xx answer other than 408 shows the provider did not generate: safe to try the
+ * next one. 408, 5xx and transport failures can follow a billed generation.
+ */
+function isProviderFallbackError(error: unknown): boolean {
+    const status = readGeminiHttpStatus(error);
+    return status !== null && status >= 400 && status < 500
+        && classifyGeminiGenerationError(error) !== 'ambiguous';
+}
+
+function logProviderFallback(
+    stage: AiStageName | undefined, model: string, to: 'vertex' | 'openai' | 'exhausted', cause: unknown,
+): void {
+    const status = cause && typeof cause === 'object' && 'status' in cause ? cause.status : undefined;
+    console.warn(JSON.stringify({
+        event: 'gemini.provider_fallback',
+        stage: stage ?? null,
+        model,
+        to,
+        http_status: typeof status === 'number' ? status : null,
+    }));
 }
 
 function getGenAIClient(): GoogleGenAI {
@@ -673,6 +714,15 @@ function readSingleCandidateFinishReason(response: GeminiResponseShape): string 
     return GEMINI_FINISH_REASONS.has(candidate.finishReason) ? candidate.finishReason : 'OTHER';
 }
 
+function hasUsableCandidate(response: GeminiResponseShape): boolean {
+    try {
+        extractSuccessfulCandidateText(response);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 function extractSuccessfulCandidateText(response: GeminiResponseShape): string {
     if (!Array.isArray(response.candidates) || response.candidates.length !== 1) {
         throw new Error('Gemini response did not include exactly one candidate');
@@ -1099,6 +1149,9 @@ export async function analyzeWithGemini<T>(
         let responseReceivedBeforeAbort = false;
         let receivedCostUsd: number | null = null;
         let monogptCostUsd: number | null = null;
+        let fallbackCostUsd: number | null = null;
+        // Which provider answered this attempt: MonoGPT first, then Vertex, then OpenAI.
+        let servedBy = (monogptKey ? 'monogpt' : 'vertex') as 'monogpt' | 'vertex' | 'openai';
         let committedFence: Error | undefined;
         let budgetSettled = false;
         let devUnusedSettlementFailed = false;
@@ -1201,14 +1254,71 @@ export async function analyzeWithGemini<T>(
                 };
                 const generate = async () => {
                     if (client) return client.models.generateContent(generationRequest);
-                    const result = await generateWithMonogpt({
-                        apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
-                        schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
-                        mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
-                        temperature, signal: abortSignal,
-                    });
-                    monogptCostUsd = result.costUsd;
-                    return result;
+                    // Every provider of this attempt shares the first send's timeout.
+                    const chainDeadline = performance.now() + AI_GEMINI_SDK_TIMEOUT_MS;
+                    let primaryError: unknown;
+                    try {
+                        const result = await generateWithMonogpt({
+                            apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
+                            schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
+                            mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
+                            temperature, signal: abortSignal,
+                        });
+                        monogptCostUsd = result.costUsd;
+                        return result;
+                    } catch (error) {
+                        if (!isProviderFallbackError(error)) throw error;
+                        primaryError = error;
+                    }
+                    // A failed chain ends with its most conservative outcome: a send that may have
+                    // generated outranks every refusal, so the ledger never allows a retry after it.
+                    let chainError = primaryError;
+                    let lastError = primaryError;
+                    const sendFallback = async <R extends GeminiResponseShape>(
+                        to: 'vertex' | 'openai', send: (timeoutMs: number) => Promise<R>,
+                    ): Promise<R | null> => {
+                        const timeoutMs = Math.floor(chainDeadline - performance.now());
+                        if (!isProviderFallbackError(lastError) || timeoutMs < PROVIDER_FALLBACK_MIN_REMAINING_MS
+                            || abortSignal?.aborted || !reopenVertexDispatchForFallback()) return null;
+                        logProviderFallback(stage, modelName, to, lastError);
+                        const sent = { reachedNetwork: false };
+                        try {
+                            return await trackVertexFallbackSend(sent, () => send(timeoutMs));
+                        } catch (error) {
+                            if (sent.reachedNetwork && classifyGeminiGenerationError(error) === 'ambiguous') {
+                                chainError = error;
+                            }
+                            lastError = error;
+                            return null;
+                        }
+                    };
+                    // After a MonoGPT 403, a fallback answer without a usable candidate ends as that 403.
+                    const refusedByMonogpt = primaryError instanceof MonogptForbiddenError;
+                    const vertexResponse = await sendFallback('vertex', timeoutMs => getGenAIClient().models.generateContent({
+                        ...generationRequest,
+                        config: { ...config, httpOptions: { ...config.httpOptions, timeout: timeoutMs, retryOptions: { attempts: 1 } } },
+                    }));
+                    if (vertexResponse) {
+                        if (refusedByMonogpt && !hasUsableCandidate(vertexResponse)) throw primaryError;
+                        servedBy = 'vertex';
+                        return vertexResponse;
+                    }
+                    const openAiKey = stage && ANALYSIS_OPENAI_FALLBACK_STAGES.has(stage) ? readAnalysisOpenAiKey() : null;
+                    const openAiResponse = openAiKey ? await sendFallback('openai', timeoutMs => generateWithOpenAiFallback({
+                        apiKey: openAiKey, prompt, images: selectedImages, schema: responseJsonSchema,
+                        thinkingLevel: resolvedThinkingLevel, mediaResolution: resolvedMediaResolution,
+                        maxOutputTokens: resolvedMaxOutputTokens, signal: abortSignal, timeoutMs,
+                    })) : null;
+                    if (openAiResponse) {
+                        if (refusedByMonogpt && !hasUsableCandidate(openAiResponse)) throw primaryError;
+                        servedBy = 'openai';
+                        fallbackCostUsd = openAiResponse.costUsd;
+                        return openAiResponse;
+                    }
+                    logProviderFallback(stage, modelName, 'exhausted', lastError);
+                    // A MonoGPT 403 isolates the feature without a retry, so it stays the outcome
+                    // even when a fallback may have generated.
+                    throw refusedByMonogpt ? primaryError : chainError;
                 };
                 const dispatch = async () => {
                     if (cachedResolver && performance.now() >= cachedResolver.latestStart) {
@@ -1443,14 +1553,16 @@ export async function analyzeWithGemini<T>(
                 throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
             }
             const usage = extractStrictUsageMetadata(response.usageMetadata);
-            const costEstimate = !monogpt && usage.tokenUsage
+            const costEstimate = servedBy === 'vertex' && usage.tokenUsage
                 ? estimateGeminiRequestCost(
                     usage.tokenUsage,
                     modelName,
                     GOOGLE_CLOUD_LOCATION
                 )
                 : null;
-            receivedCostUsd = monogpt ? monogptCostUsd : costEstimate?.totalCostUsd ?? null;
+            receivedCostUsd = servedBy === 'monogpt' ? monogptCostUsd
+                : servedBy === 'openai' ? fallbackCostUsd
+                : costEstimate?.totalCostUsd ?? null;
             if (budgetReservation && !budgetSettled) {
                 await resolvedBudgetGuard?.settle(budgetReservation, {
                     actualCostUsd: receivedCostUsd,

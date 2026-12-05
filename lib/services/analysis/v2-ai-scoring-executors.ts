@@ -212,6 +212,58 @@ function rejectIncompletePaidGenderCoverage(selected: number, determined: number
     throw new Error('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
 }
 
+/** Paid gender rule v2 gate, for requests pinned with `paidGenderRuleV2`. */
+export const PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT = 30;
+
+type PaidGenderRuleV2Outcome = Pick<AnalysisV2ProfileAiOutcome, 'profile' | 'triage' | 'paidGenderReviewDecision'>;
+
+/** A triage that read the account as male (medium), from the name or the images, settles it as non-female. */
+function paidGenderRuleV2MediumMale(outcome: PaidGenderRuleV2Outcome): boolean {
+    const assessment = outcome.triage?.assessment;
+    return outcome.paidGenderReviewDecision === undefined
+        && assessment?.inferredGender === 'male'
+        && assessment.confidence === 'medium';
+}
+
+/**
+ * Counts for the v2 gate. `selected` is the gated roster size and `isDetermined` the existing
+ * verified/nonpersonal rule. A still-unresolved public account with zero posts leaves the
+ * denominator: only its profile picture exists, so it is shown in the "기타" slice instead.
+ */
+export function paidGenderRuleV2Counts<T extends PaidGenderRuleV2Outcome>(
+    selected: number,
+    outcomes: readonly T[],
+    isDetermined: (outcome: T) => boolean,
+): { selected: number; determined: number; mediumMaleSettled: number; zeroPostExcluded: number } {
+    let determined = 0;
+    let mediumMaleSettled = 0;
+    let zeroPostExcluded = 0;
+    for (const outcome of outcomes) {
+        if (isDetermined(outcome)) {
+            determined += 1;
+        } else if (paidGenderRuleV2MediumMale(outcome)) {
+            determined += 1;
+            mediumMaleSettled += 1;
+        } else if (outcome.paidGenderReviewDecision === undefined && outcome.profile?.postsCount === 0) {
+            zeroPostExcluded += 1;
+        }
+    }
+    return { selected: Math.max(0, selected - zeroPostExcluded), determined, mediumMaleSettled, zeroPostExcluded };
+}
+
+export function paidGenderRuleV2Exceeds(counts: { selected: number; determined: number }): boolean {
+    return (counts.selected - counts.determined) * 100
+        > counts.selected * PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT;
+}
+
+/** An operator review threshold, when every outcome carries the same one, still decides the gate. */
+function hasPaidGenderReviewThreshold(selected: number, outcomes: readonly AnalysisV2ProfileAiOutcome[]): boolean {
+    const threshold = outcomes[0]?.paidGenderReviewThreshold;
+    return threshold?.rosterSize === selected && outcomes.length === selected
+        && outcomes.every(outcome => outcome.paidGenderReviewThreshold?.rosterSize === selected
+            && outcome.paidGenderReviewThreshold.minimumDetermined === threshold.minimumDetermined);
+}
+
 function isConfirmedNonpersonal(outcome: AnalysisV2ProfileAiOutcome): boolean {
     return outcome.paidGenderReviewDecision === undefined
         && (outcome.v29FeatureAdmission === 'nonpersonal_or_official'
@@ -3596,9 +3648,21 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         || isConfirmedNonpersonal(outcome)
                     )
                 )).length;
-                if (paidUnresolvedGenderExceedsMaximum(selected.size, determined, outcomes)
+                const ruleV2Pinned = context.paidGenderRuleV2 === true
+                    || await context.loadPaidGenderRuleV2?.() === true;
+                const ruleV2 = ruleV2Pinned && !hasPaidGenderReviewThreshold(selected.size, outcomes)
+                    ? paidGenderRuleV2Counts(
+                        selected.size,
+                        outcomes.filter(outcome => selected.has(outcome.instagramId)),
+                        outcome => outcome.status === 'verified_female'
+                            || outcome.status === 'verified_non_female'
+                            || isConfirmedNonpersonal(outcome),
+                    )
+                    : null;
+                if ((ruleV2 ? paidGenderRuleV2Exceeds(ruleV2)
+                    : paidUnresolvedGenderExceedsMaximum(selected.size, determined, outcomes))
                     && await dependencies.isAutomaticPaidOrder(context.claim.requestId)) {
-                    rejectIncompletePaidGenderCoverage(selected.size, determined);
+                    rejectIncompletePaidGenderCoverage(ruleV2?.selected ?? selected.size, ruleV2?.determined ?? determined);
                 }
             }
             const excluded = relationship.excludedUsername;
@@ -4543,7 +4607,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if ((dependencies.resultImages || isAutomaticPaidOrder) && !stage) {
                 throw new Error('ANALYSIS_V2_RESULT_IMAGE_SOURCE_NOT_READY');
             }
-            if (isAutomaticPaidOrder && stage) {
+            // Rule v2 orders are gated once, at the primary join, on the same classifications.
+            if (isAutomaticPaidOrder && stage && context.paidGenderRuleV2 !== true
+                && await context.loadPaidGenderRuleV2?.() !== true) {
                 const selected = context.state.relationships?.detailedSelectedPublicCount
                     ?? stage.profileClassifications.length;
                 const determined = new Set(stage.profileClassifications.flatMap(row => (

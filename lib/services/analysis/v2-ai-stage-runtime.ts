@@ -1,4 +1,7 @@
-import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
+import {
+    AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX,
+    GeminiGenerationRequestRejectedError,
+} from '@/lib/services/ai/gemini-generation-policy';
 import { VertexDispatchAuthorizationError } from '@/lib/services/ai/vertex-dispatch-window';
 import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 import { withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
@@ -1190,10 +1193,11 @@ export function createDurableAnalysisV2AiStageRuntime(
             const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                 ? { escalationReason: 'high_value' as const } : {};
             const profileFirst = fence.narrativeComposition === 'profile_first';
-            const prepareVersion = (version: 'v2' | 'v3' | 'v4' | 'v5') => {
+            const prepareVersion = (version: 'v2' | 'v3' | 'v4' | 'v5', rejectionFeedback = false) => {
                 const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
                     interactionSummary, interactionSummaryVersion: version,
                     interactionSummaryProfileFirst: profileFirst, ...outputLimit, ...escalation,
+                    ...(rejectionFeedback ? { rejectionFeedback } : {}),
                 });
                 return { version, identity, audit: adapter(createAudit, fence, identity, highRiskNarrativeModelResponseSchema) };
             };
@@ -1216,20 +1220,31 @@ export function createDurableAnalysisV2AiStageRuntime(
                     }
                 }
             }
-            const { version, identity, audit } = prepared;
-            const result = await runNarrative(
-                input,
-                audit,
-                {
-                    aiStagePolicyVersion: policyVersion,
-                    ...outputLimit,
-                    ...(interactionSummary ? {
-                        narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
-                        interactionSummaryProfileFirst: profileFirst,
-                    } : {}),
-                    ...escalation,
-                },
-            );
+            const { version } = prepared;
+            const runOptions = {
+                aiStagePolicyVersion: policyVersion,
+                ...outputLimit,
+                ...(interactionSummary ? {
+                    narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
+                    interactionSummaryProfileFirst: profileFirst,
+                } : {}),
+                ...escalation,
+            };
+            let { identity } = prepared;
+            let result: HighRiskNarrativeResult;
+            try {
+                result = await runNarrative(input, prepared.audit, {
+                    ...runOptions, ...(interactionSummary ? { deferLocalRepair: true } : {}),
+                });
+            } catch (error) {
+                // A rejected summary, now or on redelivery, gets one regeneration that lists the
+                // checks. Its own operation key keeps the receipt; the local repair is the last resort.
+                if (!interactionSummary || !(error instanceof Error)
+                    || !error.message.startsWith(AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX)) throw error;
+                const retry = prepareVersion(version, true);
+                identity = retry.identity;
+                result = await runNarrative(input, retry.audit, { ...runOptions, rejectionFeedback: true });
+            }
             const modelEnvelope = {
                 lines: [
                     { text: result.lines[0], evidenceRefs: result.evidenceRefs[0] },

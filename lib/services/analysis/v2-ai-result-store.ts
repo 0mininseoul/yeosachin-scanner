@@ -68,6 +68,7 @@ export const ANALYSIS_V2_AI_RESULT_DATABASE_NAMES = Object.freeze({
     loadPreparationRpc: 'load_analysis_v2_ai_preparation',
     couponNarrativeRetryRpc: 'can_retry_settled_coupon_narrative',
     paidNarrativeRetryRpc: 'can_retry_rejected_paid_narrative',
+    resumedForbiddenRetryRpc: 'can_retry_resumed_forbidden_ai_v1',
     purgeRequestRpc: 'purge_analysis_v2_ai_result_checkpoints',
     maintainGlobalCacheRpc: 'maintain_analysis_v2_ai_global_result_cache',
 });
@@ -380,6 +381,8 @@ export interface AnalysisV2AiResultStore {
     ): Promise<AnalysisV2AiPreparation<T>>;
     canRetrySettledCouponNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
     canRetryRejectedPaidNarrative?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
+    /** A resumed paid order may give a usage-less 403 operation one more provider call. */
+    canRetryResumedForbiddenAi?(input: AnalysisV2AiPreparationLookup): Promise<boolean>;
     purgeRequestResults(requestId: string): Promise<number>;
     maintainGlobalCache(deleteLimit?: number): Promise<{
         acquired: boolean;
@@ -1111,6 +1114,19 @@ export function createAnalysisV2AiResultStore(
             return data === true;
         },
 
+        async canRetryResumedForbiddenAi(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_RESULT_DATABASE_NAMES.resumedForbiddenRetryRpc,
+                {
+                    p_request_id: input.requestId.toLowerCase(),
+                    p_operation_key: input.resultIdentity.operationKey,
+                }
+            );
+            if (error?.code === 'PGRST202') return false;
+            if (error) throwRpcError(error, 'resumed forbidden retry authorization');
+            return data === true;
+        },
+
         async purgeRequestResults(requestId) {
             const parsedRequestId = z.string().regex(UUID_PATTERN).safeParse(requestId);
             if (!parsedRequestId.success) {
@@ -1211,6 +1227,13 @@ function attemptMatchesResultIdentity(
         && attempt.promptVersion === identity.promptVersion
         && attempt.schemaVersion === identity.schemaVersion
         && attempt.maxOutputTokens === identity.maxOutputTokens;
+}
+
+/** A terminal HTTP 403 that reported no usage, so the provider generated nothing billable. */
+function isUsagelessForbidden(attempt: AnalysisV2AiAttemptRecord): boolean {
+    return attempt.status === 'rejected' && attempt.terminalizedAt !== null
+        && attempt.usageMetadataStatus === 'missing'
+        && attempt.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON;
 }
 
 /** Bridges staged Gemini calls to checkpoint recovery, the intent ledger, and atomic results. */
@@ -1381,7 +1404,10 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 ))) {
                     throw new AnalysisV2AiResultReplayBlockedError();
                 }
-                if (attempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
+                // The database admits attempt 2 after a usage-less 403 only for a resumed order.
+                const resumedForbiddenRetry = attempts.length === 2 && isUsagelessForbidden(attempts[0]);
+                if (!resumedForbiddenRetry
+                    && attempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
                     throw new AnalysisV2AiResultReplayBlockedError();
                 }
                 const last = attempts.at(-1);
@@ -1431,9 +1457,18 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
                 }
-                if (last?.status === 'rejected' && last.terminalizedAt !== null
-                    && last.usageMetadataStatus === 'missing'
-                    && last.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON
+                if (attempts.length === 1 && last && isUsagelessForbidden(last)
+                    && !options.schedulerRecoveryOnly
+                    && await resultStore!.canRetryResumedForbiddenAi?.(lookup) === true) {
+                    expectedAttempt = 2;
+                    return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
+                }
+                // The resumed order had its one extra call; a rate limit on it ends the operation.
+                if (resumedForbiddenRetry && last?.status === 'rate_limited') {
+                    terminal = true;
+                    throw new AnalysisV2AiResultRateLimitExhaustedError();
+                }
+                if (last && isUsagelessForbidden(last)
                     && (allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)
                         || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis')
                         || await isAutomaticPaidFeature())) {

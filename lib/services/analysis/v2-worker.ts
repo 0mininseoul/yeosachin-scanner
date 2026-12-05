@@ -152,6 +152,8 @@ const AI_PROVIDER_STAGES: ReadonlySet<AnalysisV2StageId> = new Set([
 const RISK_POLICY_STAGES: ReadonlySet<AnalysisV2StageId> = new Set([
     'screening', 'reverse_likes', 'partner_safety', 'final_score', 'narrative',
 ]);
+/** Stages that apply the paid gender gate read the pinned rule without loading the AI policy. */
+const PAID_GENDER_GATE_STAGES: ReadonlySet<AnalysisV2StageId> = new Set(['primary_join', 'finalize']);
 
 type CheckpointWithKind<K extends AnalysisV2DagManifestCheckpoint['kind']> = Extract<
     AnalysisV2DagManifestCheckpoint extends infer Checkpoint
@@ -195,6 +197,10 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     paidPlus010417ArchiveRecovery?: true;
     publicDisplayNameTriage?: true;
     publicDisplayNameAdvisory?: true;
+    /** Paid gender rule v2: name-only male exclusion, zero-post denominator, 20% gate. */
+    paidGenderRuleV2?: true;
+    /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
+    loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
     retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
@@ -718,6 +724,7 @@ export async function executeAnalysisV2DagJob(
             paidPlus010417ArchiveRecovery: runtimePolicy?.paidPlus010417ArchiveRecovery,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
+            paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -794,6 +801,12 @@ export async function executeAnalysisV2DagJob(
         paidPlus010417ArchiveRecovery: aiPolicy?.paidPlus010417ArchiveRecovery,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
+        paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
+        ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
+            loadPaidGenderRuleV2: async () => (
+                await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)
+            )?.paidGenderRuleV2 === true,
+        } : {}),
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
         retainedStandard1053Profiles: aiPolicy?.retainedStandard1053Profiles,
         retainedPlus1037ProfileBatches: aiPolicy?.retainedPlus1037ProfileBatches,

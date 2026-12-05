@@ -200,6 +200,8 @@ describe('analyzeWithGemini generation retry policy', () => {
     ] as const)('logs only the safe MonoGPT 403 classification for %s', async (_case, metadata, pipeline, reason) => {
         vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
         vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        // The Vertex fallback also fails, so the attempt ends with the MonoGPT rejection.
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'busy', status: 429 }));
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const audit = stageAuditOptions();
         const fetch = vi.fn().mockResolvedValue(Response.json({
@@ -217,7 +219,7 @@ describe('analyzeWithGemini generation retry policy', () => {
         });
 
         expect(fetch).toHaveBeenCalledOnce();
-        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
         expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
         }));
@@ -237,6 +239,7 @@ describe('analyzeWithGemini generation retry policy', () => {
     ] as const)('preserves the MonoGPT rejection when there is an %s', async (_case, createResponse) => {
         vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
         vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'busy', status: 429 }));
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const fetch = vi.fn().mockResolvedValue(createResponse());
         vi.stubGlobal('fetch', fetch);
@@ -249,6 +252,242 @@ describe('analyzeWithGemini generation retry policy', () => {
             .find(entry => entry.includes('gemini.generation_request_rejected'));
         expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: 403, provider_reason: null });
         expect(diagnostic).not.toContain('private-fixture');
+    });
+
+    it('answers a MonoGPT 403 from Vertex on the same audited attempt', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const reservation = { reservationKey: 'fixture' };
+        const budgetGuard = { reserve: vi.fn().mockResolvedValue(reservation), settle: vi.fn().mockResolvedValue(undefined),
+            cancel: vi.fn().mockResolvedValue(undefined), snapshot: vi.fn() };
+        const fetch = vi.fn().mockResolvedValue(Response.json({ error: { code: 403 } }, { status: 403 }));
+        vi.stubGlobal('fetch', fetch);
+        mocks.generateContent.mockResolvedValueOnce(successfulResponse());
+        const authorize = vi.fn().mockResolvedValue(true);
+
+        await expect(withVertexDispatchAuthorization(authorize, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', budgetGuard,
+        }))).resolves.toEqual({ value: 'ok' });
+
+        expect(authorize).toHaveBeenCalledOnce();
+        expect(audit.onBeforeAttempt).toHaveBeenCalledOnce();
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(mocks.generateContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            config: expect.objectContaining({ httpOptions: expect.objectContaining({ retryOptions: { attempts: 1 } }) }),
+        }));
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ disposition: 'success' }), { value: 'ok' });
+        expect(budgetGuard.settle).toHaveBeenCalledExactlyOnceWith(reservation,
+            { actualCostUsd: expect.any(Number) });
+        expect(warn.mock.calls.map(([entry]) => String(entry)).find(entry => entry.includes('provider_fallback')))
+            .toContain('"to":"vertex"');
+    });
+
+    it.each([
+        ['genderTriage', true],
+        ['highRiskNarrative', true],
+        ['featureAnalysis', false],
+    ] as const)('uses OpenAI after MonoGPT and Vertex fail only for text stages: %s', async (stage, openAi) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', 'sk-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const reservation = { reservationKey: 'fixture' };
+        const budgetGuard = { reserve: vi.fn().mockResolvedValue(reservation), settle: vi.fn().mockResolvedValue(undefined),
+            cancel: vi.fn().mockResolvedValue(undefined), snapshot: vi.fn() };
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(Response.json({ error: { code: 429 } }, { status: 429 }))
+            .mockResolvedValueOnce(Response.json({
+                status: 'completed',
+                output: [{ type: 'message', content: [{ type: 'output_text', text: '{"value":"ok"}' }] }],
+                usage: { input_tokens: 1_000, output_tokens: 200, total_tokens: 1_200,
+                    output_tokens_details: { reasoning_tokens: 150 } },
+            }));
+        vi.stubGlobal('fetch', fetch);
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'busy', status: 429 }));
+        const operation = withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', ['aW1hZ2U='], {
+            ...audit, schema: responseSchema, stage, aiStagePolicyVersion: 'ai-stage-policy-v2.11', budgetGuard, maxAttempts: 1,
+        }));
+
+        if (!openAi) {
+            // The MonoGPT rate limit stays the outcome, so the usual retry rules apply.
+            await expect(operation).rejects.toMatchObject({ name: 'RetryableGeminiRateLimitError' });
+            expect(fetch).toHaveBeenCalledOnce();
+            return;
+        }
+        await expect(operation).resolves.toEqual({ value: 'ok' });
+        expect(fetch).toHaveBeenCalledTimes(2);
+        const [url, init] = fetch.mock.calls[1]!;
+        expect(url).toBe('https://api.openai.com/v1/responses');
+        expect(JSON.parse(init!.body as string)).toMatchObject({
+            model: 'gpt-6-luna', store: false,
+            text: { format: { type: 'json_schema', strict: false } },
+            input: [{ content: [{ type: 'input_text', text: 'prompt' }, { type: 'input_image' }] }],
+        });
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'success', finishReason: 'STOP',
+            tokenUsage: { promptTokens: 1_000, completionTokens: 50, totalTokens: 1_200, thinkingTokens: 150 },
+        }), { value: 'ok' });
+        expect(budgetGuard.settle).toHaveBeenCalledExactlyOnceWith(reservation, { actualCostUsd: 0.0002 });
+    });
+
+    it.each([408, 500, 503])('keeps a MonoGPT %s on MonoGPT as an ambiguous outcome', async status => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', 'sk-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const fetch = vi.fn().mockResolvedValue(Response.json({ error: { code: status } }, { status }));
+        vi.stubGlobal('fetch', fetch);
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'genderTriage', maxAttempts: 4,
+        }))).rejects.toThrow(/^AI_AMBIGUOUS_GENERATION_ERROR:/);
+
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ disposition: 'ambiguous' }));
+    });
+
+    it.each([
+        ['a Vertex timeout after its send', 'featureAnalysis', async () => {
+            await vertexDispatchFetch('https://vertex.fixture.invalid/generate', { method: 'POST' });
+            throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+        }, /^AI_AMBIGUOUS_GENERATION_ERROR:/, 'ambiguous', 2],
+        ['a Vertex failure before the network', 'featureAnalysis', async () => {
+            throw new Error('Could not load the default credentials');
+        }, /^AI_RATE_LIMIT_ERROR:/, 'rate_limited', 1],
+        ['an OpenAI 502 after a Vertex 429', 'genderTriage', async () => {
+            throw new ApiError({ message: 'busy', status: 429 });
+        }, /^AI_AMBIGUOUS_GENERATION_ERROR:/, 'ambiguous', 2],
+    ] as const)('ends a MonoGPT 429 chain with its most conservative outcome: %s', async (
+        _case, stage, vertex, message, disposition, sends,
+    ) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', 'sk-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValueOnce(Response.json({ error: { code: 429 } }, { status: 429 }))
+            .mockResolvedValue(new Response(null, { status: 502 }));
+        vi.stubGlobal('fetch', fetch);
+        mocks.generateContent.mockImplementationOnce(vertex);
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage, maxAttempts: 1,
+        }))).rejects.toThrow(message);
+
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(fetch).toHaveBeenCalledTimes(sends);
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ disposition }));
+    });
+
+    it('gives each fallback only the rest of the first send budget on a call without an abort signal', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', 'sk-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        let now = 1_000;
+        vi.spyOn(performance, 'now').mockImplementation(() => now);
+        const timeouts = vi.spyOn(AbortSignal, 'timeout');
+        const budgetGuard = { reserve: vi.fn().mockResolvedValue({ reservationKey: 'fixture' }),
+            settle: vi.fn().mockResolvedValue(undefined), cancel: vi.fn().mockResolvedValue(undefined), snapshot: vi.fn() };
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockImplementationOnce(async () => {
+                now += 60_000;
+                return Response.json({ error: { code: 429 } }, { status: 429 });
+            })
+            .mockResolvedValueOnce(Response.json({
+                status: 'completed',
+                output: [{ type: 'message', content: [{ type: 'output_text', text: '{"value":"ok"}' }] }],
+                usage: { input_tokens: 10, output_tokens: 4, total_tokens: 14 },
+            }));
+        vi.stubGlobal('fetch', fetch);
+        mocks.generateContent.mockImplementationOnce(async () => {
+            now += 40_000;
+            throw new ApiError({ message: 'busy', status: 429 });
+        });
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...stageAuditOptions(), schema: responseSchema, stage: 'highRiskNarrative',
+            aiStagePolicyVersion: 'ai-stage-policy-v2.11', budgetGuard, maxAttempts: 1,
+        }))).resolves.toEqual({ value: 'ok' });
+
+        expect(mocks.generateContent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            config: expect.objectContaining({ httpOptions: expect.objectContaining({ timeout: 150_000 }) }),
+        }));
+        expect(timeouts).toHaveBeenCalledWith(210_000);
+        expect(timeouts).toHaveBeenLastCalledWith(110_000);
+    });
+
+    it('skips the fallback when less than its minimum budget is left', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        let now = 1_000;
+        vi.spyOn(performance, 'now').mockImplementation(() => now);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockImplementationOnce(async () => {
+            now += 185_000;
+            return Response.json({ error: { code: 429 } }, { status: 429 });
+        }));
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', maxAttempts: 1,
+        }))).rejects.toThrow(/^AI_RATE_LIMIT_ERROR:/);
+
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ disposition: 'rate_limited' }));
+    });
+
+    it('keeps the MonoGPT 403 when the Vertex fallback may have generated', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: { code: 403 } }, { status: 403 })));
+        mocks.generateContent.mockImplementationOnce(async () => {
+            await vertexDispatchFetch('https://vertex.fixture.invalid/generate', { method: 'POST' });
+            throw Object.assign(new Error('This operation was aborted'), { name: 'AbortError' });
+        });
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', maxAttempts: 3,
+        }))).rejects.toMatchObject({ name: 'GeminiGenerationRequestRejectedError', httpStatus: 403 });
+
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', finishReason: 'REQUEST_HTTP_403',
+        }));
+    });
+
+    it.each([
+        ['a safety block', { candidates: [{ finishReason: 'SAFETY', content: { parts: [] } }],
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 0, totalTokenCount: 10 } }],
+        ['no candidate', { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' },
+            usageMetadata: { promptTokenCount: 10, totalTokenCount: 10 } }],
+    ] as const)('keeps the MonoGPT 403 when the Vertex fallback answers with %s', async (_case, vertexResponse) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: { code: 403 } }, { status: 403 })));
+        mocks.generateContent.mockResolvedValueOnce(vertexResponse);
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', maxAttempts: 3,
+        }))).rejects.toMatchObject({ name: 'GeminiGenerationRequestRejectedError', httpStatus: 403 });
+
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
+        }));
     });
 
     it.each([

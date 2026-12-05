@@ -14,6 +14,7 @@ import {
     ANALYSIS_V2_CANDIDATE_SCREENING_JOB_KEY,
     ANALYSIS_V2_FINALIZE_JOB_KEY,
     ANALYSIS_V2_NARRATIVE_JOB_KEY,
+    ANALYSIS_V2_PRIMARY_JOIN_JOB_KEY,
     ANALYSIS_V2_REVERSE_LIKES_JOB_KEY,
     buildAnalysisV2DagPlan,
     type AnalysisV2DagRelationshipManifest,
@@ -370,6 +371,54 @@ describe('analysis V2 durable DAG worker', () => {
         })).rejects.toThrow('SCREENING_EXECUTOR_REACHED');
 
         expect(executor).toHaveBeenCalledOnce();
+    });
+
+    it('lets the primary join read the pinned paid gender rule without loading the AI policy', async () => {
+        const joinState: AnalysisV2DagState = {
+            ...baseState(),
+            relationships: {
+                revision: 1,
+                resultHash: digest('empty-relationships'),
+                detectedMutualCount: 0,
+                publicCount: 0,
+                privateCount: 0,
+                detailedSelectedPublicCount: 0,
+                notScreenedPublicCount: 0,
+                profileBatches: [],
+                privateNameBatches: [],
+            },
+            targetEvidence: {
+                revision: 1,
+                resultHash: digest('empty-target-evidence'),
+                interactorCount: 0,
+            },
+        };
+        const loadAiStagePolicyVersion = vi.fn(async () => AI_STAGE_POLICY_LATEST_VERSION);
+        const loadAiRuntimePolicy = vi.fn(async () => ({
+            snapshot: { aiStage: AI_STAGE_POLICY_LATEST_VERSION },
+            followupOutputHeadroom: false,
+            paidGenderRuleV2: true as const,
+        }));
+        const executor = vi.fn(async context => {
+            expect(context.aiStagePolicyVersion).toBeNull();
+            expect(loadAiRuntimePolicy).not.toHaveBeenCalled();
+            await expect(context.loadPaidGenderRuleV2()).resolves.toBe(true);
+            throw new Error('PRIMARY_JOIN_EXECUTOR_REACHED');
+        });
+
+        await expect(executeAnalysisV2DagJob(claimFor(joinState, ANALYSIS_V2_PRIMARY_JOIN_JOB_KEY), {
+            stateStore: stateStore(joinState),
+            executors: { primary_join: executor },
+            aiPolicyStore: {
+                loadAiStagePolicyVersion,
+                loadRiskPolicyVersion: vi.fn(async () => 'risk-policy-v2.5'),
+                loadAiRuntimePolicy,
+            },
+        })).rejects.toThrow('PRIMARY_JOIN_EXECUTOR_REACHED');
+
+        expect(executor).toHaveBeenCalledOnce();
+        expect(loadAiRuntimePolicy).toHaveBeenCalledWith(requestId);
+        expect(loadAiStagePolicyVersion).not.toHaveBeenCalled();
     });
 
     it('blocks a cross-version AI stage before invoking its executor', async () => {

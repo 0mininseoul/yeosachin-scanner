@@ -265,6 +265,35 @@ describe('analysis V2 production profile consumer', () => {
         );
     });
 
+    it('returns an identity-only target profile after a settled target miss', async () => {
+        const targetResume = analysisV2ProfileFetchResumeSchema.parse({
+            requestId,
+            jobKey: 'track:target-evidence:collect',
+            requestedUsernames: ['target.one'],
+            frozenUnresolvedUsernames: ['target.one'],
+            primaryResults: [{ outcome: incompleteOutcome('target.one', 'apify') }],
+            fallbackResults: [],
+            primaryCapturedAt: capturedAt,
+            fallbackCapturedAt: null,
+        });
+        const reader = createAnalysisV2TargetProfileReadModel(profileClient(targetResume).client);
+
+        await expect(reader.loadTargetProfile({
+            requestId,
+            jobKey: 'track:narrative:batch:0',
+            claimToken,
+            jobInputHash: consumerInputHash,
+        })).resolves.toEqual({
+            username: 'target.one',
+            followersCount: 0,
+            followingCount: 0,
+            postsCount: 0,
+            isPrivate: false,
+            isVerified: false,
+            latestPosts: [],
+        });
+    });
+
     it('accepts a terminal unavailable outcome while preserving exact producer order', async () => {
         const fake = profileClient(resume('unavailable'));
         const reader = createAnalysisV2ProfileBatchReadModel(fake.client);
