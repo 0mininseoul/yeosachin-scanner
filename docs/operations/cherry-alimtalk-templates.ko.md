@@ -50,4 +50,6 @@
 
 ## 그 밖의 운영 값
 
+- 솔라피 API 키는 허용 IP에서만 발송된다. `cherry-worker`는 모든 외부 요청을 Cloud NAT(`cherry-egress-router`/`cherry-egress-nat`, 전용 서브넷 `cherry-egress` 10.20.0.0/26)로 내보내고, 고정 IP는 `cherry-egress-ip`(34.158.207.190)다. 배포 스크립트가 이 네트워크 설정을 유지한다.
+- `new_mutual`(새 맞팔 알림) 본문은 항상 같은 모양이다. 예전에 맞팔이었을 수 있는 계정은 알림에 따로 적지 않고 리포트 화면에서만 표시한다.
 - 홈의 "카카오톡 채널 @cherry 추가" 버튼은 공개 채널 주소 `https://pf.kakao.com/_aBIeX/friend`(코드 상수 `CHERRY_KAKAO_CHANNEL_URL`)로 항상 보인다.

@@ -4,6 +4,8 @@
 # Runtime settings and secret references are copied from the paid analyzer worker, so both products
 # share one Apify account, one Vertex project, and one image bucket. Secret values are never read.
 # Access grants are not made here; --print-grants shows the commands an administrator runs once.
+# All outbound traffic leaves through Cloud NAT (router cherry-egress-router, address cherry-egress-ip) on the
+# cherry-egress subnet, so SOLAPI sees one fixed IP; its API key only accepts allowed IPs.
 set -euo pipefail
 
 PROJECT="${CHERRY_PROJECT:-gen-lang-client-0311522474}"
@@ -152,6 +154,7 @@ gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --source="$
   --service-account="$RUNTIME_SA" --execution-environment=gen2 --cpu=1 --memory=1Gi --concurrency=4 \
   --min-instances=0 --max-instances=3 --timeout=600s --port=8080 --cpu-throttling --cpu-boost \
   --ingress=all --invoker-iam-check --no-allow-unauthenticated --labels="cherry-source-commit=$COMMIT" \
+  --network=default --subnet=cherry-egress --vpc-egress=all-traffic \
   --description='Private Cherry worker' --env-vars-file="$WORK/env.json" --set-secrets="$SECRETS" \
   --build-env-vars-file="$WORK/build.json" --build-service-account="$BUILD_SA" --quiet
 
