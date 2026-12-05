@@ -36,7 +36,25 @@ import {
     parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
+    parseBoundApifyTargetPost,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('validates the official direct reel row with its documented post alias and cover', () => {
+    const shortcode = 'reelExample';
+    const cover = 'https://scontent.cdninstagram.com/cover.jpg';
+    const row = {
+        ownerUsername: 'target', shortCode: shortcode, type: 'Video', productType: 'clips',
+        id: '111', url: `https://www.instagram.com/p/${shortcode}/`,
+        inputUrl: `https://www.instagram.com/reel/${shortcode}/`,
+        displayUrl: cover, images: [cover], videoUrl: 'https://scontent.cdninstagram.com/video.mp4',
+        timestamp: '2026-12-05T10:00:00.000Z',
+    };
+    expect(parseBoundApifyTargetPost(row, 'target', shortcode, 'reel')).toMatchObject({ id: '111', type: 'reel', shortCode: shortcode });
+    expect(() => parseBoundApifyTargetPost({ ...row, ownerUsername: 'different' }, 'target', shortcode, 'reel'))
+        .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+    expect(() => parseBoundApifyTargetPost({ ...row, url: 'https://www.instagram.com/p/different/' }, 'target', shortcode, 'reel'))
+        .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+});
 
 it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
     expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
