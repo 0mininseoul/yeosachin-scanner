@@ -668,9 +668,15 @@ export type AnalysisV2PrivateNameBatchCheckpoint = AnalysisV2ProfileAiBatchCheck
 
 export interface AnalysisV2RetainedPartnerArchive {
     sourceRequestId: string;
+    approvedReplayOperations?: readonly string[];
+    contactRemainders?: readonly {
+        candidateId: string;
+        archiveSha: string;
+        selectionArtifactKeys: readonly string[];
+    }[];
     entries: readonly {
         candidateId: string;
-        operationKey: string;
+        operationKey: string | null;
         resultHash: string | null;
         archiveSha: string;
         selectionArtifactKey: string;
@@ -2392,8 +2398,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
             const retainedFeaturesOnly = incidentRecovery?.retainedFeatureOperations;
+            const retainedManualMaleWithoutModel = incidentRecovery?.retainedManualMaleWithoutModel;
+            const retainedRosterSize = (retainedFeaturesOnly?.size ?? 0) + Number(retainedManualMaleWithoutModel !== undefined);
             if (retainedFeaturesOnly && (context.state.planId !== 'basic' || context.publicDisplayNameTriage
-                || retainedFeaturesOnly.size !== results.length)) {
+                || retainedRosterSize !== results.length
+                || (retainedManualMaleWithoutModel && !results.some(item => analysisV2CandidateId(item.username) === retainedManualMaleWithoutModel)))) {
                 throw new Error('PAID_BASIC_1939_MEDIA_SCOPE_DRIFT');
             }
             const retained1053 = context.job.batch === 1 && context.retainedStandard1053Profiles
@@ -2712,7 +2721,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
                     const profile = item.profile;
                     const retainedProfile = scopedProfileReplay?.get(candidateId);
-                    if (unavailableContinuations?.has(candidateId)
+                    if (candidateId === retainedManualMaleWithoutModel || unavailableContinuations?.has(candidateId)
                         || (scopedProfileReplay && !retainedProfile && !firstPlusAccounts.has(candidateId))) {
                         return analysisUnavailableOutcome(candidateId, item.username, profile, defaultGenderResolutionStatus);
                     }
@@ -3873,8 +3882,10 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             const retainedPartner = context.paidVertexIncidentRecovery && context.state.planId === 'basic'
                 ? await dependencies.stageStore.loadRetainedPartnerArchive?.(checkpointClaim(context))
                 : null;
+            const approvedPartnerReplay = retainedPartner?.approvedReplayOperations;
             const retainedByCandidate = new Map(retainedPartner?.entries.map(row => [row.candidateId, row]));
-            if (retainedPartner && (retainedByCandidate.size !== 3 || shortlist.length !== 10
+            if (retainedPartner && (retainedByCandidate.size !== 3
+                || (approvedPartnerReplay ? shortlist.length > 5 : shortlist.length !== 10)
                 || [...retainedByCandidate.keys()].some(id => !shortlist.some(candidate => candidate.candidateId === id)))) {
                 throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_SCOPE_DRIFT');
             }
@@ -3920,7 +3931,44 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 contentSha256: expected.archiveSha,
                                 expectedSelectionIds: [selectionId],
                             }),
-                            dependencies.mediaStore.loadBundle({
+                            approvedPartnerReplay ? (async () => {
+                                const remainder = retainedPartner.contactRemainders?.find(row => row.candidateId === candidate.candidateId);
+                                const archivedIds = new Map(sourceSelectionIds.map(id => [analysisV2MediaArtifactKey(id), id]));
+                                const remainderIds = remainder?.selectionArtifactKeys.map(key => archivedIds.get(key));
+                                if (!remainder || !remainderIds || remainderIds.some(id => id === undefined)) {
+                                    throw new Error('PAID_PARTNER_ARCHIVE_REMAINDER_DRIFT');
+                                }
+                                const ids = remainderIds as string[];
+                                const featureIds = outcome.feature!.analyzedSelectionIds;
+                                const [saved, featureMedia] = await Promise.all([
+                                    dependencies.sourceMediaArchive.loadBundle({
+                                        requestId: retainedPartner.sourceRequestId,
+                                        archiveId: analysisV2SourceMediaArchiveId({
+                                            candidateId: candidate.candidateId, stage: 'partner_contact_remainder',
+                                        }),
+                                        contentSha256: remainder.archiveSha,
+                                        expectedSelectionIds: ids,
+                                    }),
+                                    dependencies.mediaStore.loadBundle({
+                                        ...checkpointClaim(context),
+                                        bundleId: analysisV2CandidateBundleId(candidate.candidateId),
+                                        expectedSelectionIds: featureIds,
+                                    }),
+                                ]);
+                                if (!saved || !featureMedia) throw new Error('PAID_PARTNER_ARCHIVE_MEDIA_MISSING');
+                                const byId = new Map([...featureMedia, ...saved].map(item => [item.selectionId, item]));
+                                const selectedMedia = sourceSelectionIds.map(id => {
+                                    const item = byId.get(id);
+                                    if (!item) throw new Error('PAID_PARTNER_ARCHIVE_MEDIA_MISSING');
+                                    return item;
+                                });
+                                await dependencies.mediaStore.persistBundle({
+                                    ...checkpointClaim(context),
+                                    bundleId: analysisV2PartnerSafetyBundleId(candidate.candidateId),
+                                    media: selectedMedia,
+                                });
+                                return selectedMedia;
+                            })() : dependencies.mediaStore.loadBundle({
                                 ...checkpointClaim(context),
                                 bundleId: analysisV2PartnerSafetyBundleId(candidate.candidateId),
                                 expectedSelectionIds: sourceSelectionIds,
@@ -3942,9 +3990,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             ? captionPolicy.partnerCaptions.filter(caption => sourceSelectionIds.includes(caption.selectionId))
                             : [],
                     };
-                    if (expected && createPartnerSafetyResultIdentity(
+                    const identity = createPartnerSafetyResultIdentity(
                         input, assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion), fence.followupOutputHeadroom
-                    )?.operationKey !== expected.operationKey) {
+                    )?.operationKey;
+                    if (expected && (approvedPartnerReplay
+                        ? !identity || !approvedPartnerReplay.includes(identity)
+                        : identity !== expected.operationKey)) {
                         throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_OPERATION_DRIFT');
                     }
                     return {
@@ -4040,7 +4091,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             };
             const analyze = async (prepared: Awaited<ReturnType<typeof prepare>>, recoveryOnly = false) => {
                 const { candidate, input, persistence, mediaCoverage } = prepared;
-                const callFence = recoveryOnly ? { ...fence, schedulerRecoveryOnly: true } : fence;
+                const callFence = recoveryOnly ? { ...fence, schedulerRecoveryOnly: true }
+                    : approvedPartnerReplay ? { ...fence, retainedPartnerSingleProviderCall: true as const } : fence;
                 const analyzed = await awaitArchivedAi(dependencies.ai.partnerSafety(input, callFence), persistence);
                 return {
                     candidateId: candidate.candidateId,
@@ -4054,7 +4106,17 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             let rows: Awaited<ReturnType<typeof analyze>>[];
             if (retainedPartner) {
                 const prepared = await runBounded(shortlist, partnerConcurrency, prepare);
-                rows = await runBounded(prepared, partnerConcurrency, async item => {
+                if (approvedPartnerReplay) {
+                    const identities = new Set(prepared.flatMap(({ input }) => {
+                        const operation = createPartnerSafetyResultIdentity(input,
+                            assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion), fence.followupOutputHeadroom)?.operationKey;
+                        return operation ? [operation] : [];
+                    }));
+                    if (identities.size !== 3 || approvedPartnerReplay.some(operation => !identities.has(operation))) {
+                        throw new Error('PAID_PARTNER_ARCHIVE_OPERATION_DRIFT');
+                    }
+                    rows = await runBounded(prepared, partnerConcurrency, item => analyze(item));
+                } else rows = await runBounded(prepared, partnerConcurrency, async item => {
                     const expected = retainedByCandidate.get(item.candidate.candidateId);
                     const recovered = await analyze(item, true);
                     if (expected && (recovered.operationKey !== expected.operationKey

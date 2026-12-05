@@ -390,7 +390,10 @@ async function loadRetainedBasic1939ReverseReceipt(claim: AnalysisV2StageReadCla
         p_job_input_hash: claim.jobInputHash,
     });
     if (error) throw new Error(`PAID_BASIC_1939_REVERSE_ARCHIVE_UNAVAILABLE: ${safeRpcCode(error)}`);
-    return data === null ? null : retainedBasic1939ReverseReceipt.parse(data);
+    return data === null ? null : z.union([
+        retainedBasic1939ReverseReceipt,
+        z.object({ firstCollection: z.literal(true) }).strict(),
+    ]).parse(data);
 }
 const retainedReverseLikeSources = retainedReverseLikeOperation.extend({
     sources: z.array(retainedReverseLikeOperation.extend({
@@ -553,7 +556,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             const retainedBasic = requestContext.paidVertexIncidentRecovery && requestContext.planId === 'basic'
                 ? await loadBasic1939Receipt(claim)
                 : null;
-            const executeRetainedBasic = async (receipt: NonNullable<typeof retainedBasic>) => {
+            const firstCollection = retainedBasic !== null && 'firstCollection' in retainedBasic;
+            const executeRetainedBasic = async (receipt: z.infer<typeof retainedBasic1939ReverseReceipt>) => {
                 // Signed decisions can change shortlist order. The six exact
                 // original post/owner/count tuples must still reproduce both hashes.
                 const matches = (prefix: typeof candidates, remaining: typeof candidates): boolean => {
@@ -602,7 +606,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     credentialSlot: providerBinding.credentialSlot,
                     maxChargeUsd,
                 } as const;
-                if ((requestContext.paidCouponScoreRecovery || requestContext.paidVertexIncidentRecovery) && !isStrictFreshRequest) {
+                if ((requestContext.paidCouponScoreRecovery || requestContext.paidVertexIncidentRecovery)
+                    && !isStrictFreshRequest && !firstCollection) {
                     let adoption;
                     try {
                         adoption = await adoptionStore.resolve(providerRunIdentity);
@@ -652,7 +657,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     }
                 }
                 let providerIdentity = providerRunIdentity;
-                if ((rawInput.dispatchGeneration ?? 1) > 1
+                if (!firstCollection && (rawInput.dispatchGeneration ?? 1) > 1
                     && requestContext.accessMode === 'production'
                     && requestContext.planId === 'basic'
                     && requestContext.orderScopedCredentialSlot === 'secondary') {
@@ -774,9 +779,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             };
             let collected: Awaited<ReturnType<typeof executeApify>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (retainedBasic) {
+            if (retainedBasic && !('firstCollection' in retainedBasic)) {
                 collected = await executeRetainedBasic(retainedBasic);
-            } else if (isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
+            } else if (firstCollection || isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
                 // Strict revenue work is Apify-only. Do not allow the normal
                 // authenticated-worker selector or its receipt cache to become
                 // a paid-run fallback/adoption path.
