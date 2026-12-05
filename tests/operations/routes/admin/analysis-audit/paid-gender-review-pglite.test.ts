@@ -140,6 +140,17 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
                 CONSTRAINT analysis_v2_candidate_feature_classification_source_check CHECK (classification_source='feature'),
                 CONSTRAINT analysis_v2_candidate_feature_resolution_change_check CHECK (classification_source='feature')
             );
+            ALTER TABLE public.analysis_v2_result_summaries ADD COLUMN male_count int;
+            CREATE FUNCTION public.analysis_v2_populate_result_gender_stats() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                SELECT count(*) FILTER (WHERE feature.terminal_classification='verified_non_female')
+                INTO NEW.male_count FROM public.analysis_v2_candidate_feature_rows AS feature
+                WHERE feature.request_id=NEW.request_id;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER populate_test_gender_stats BEFORE INSERT ON public.analysis_v2_result_summaries
+                FOR EACH ROW EXECUTE FUNCTION public.analysis_v2_populate_result_gender_stats();
             CREATE FUNCTION public.analysis_v2_result_valid_public_copy(p_text text,p_max integer)
             RETURNS boolean LANGUAGE sql AS $$ SELECT length(p_text) BETWEEN 1 AND p_max $$;
             CREATE FUNCTION public.analysis_v2_assert_scoring_read_job_fence() RETURNS boolean
@@ -206,8 +217,7 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
             SELECT terminal_classification,classification_source,feature_operation_key
             FROM public.analysis_v2_candidate_feature_rows WHERE candidate_id='candidate:x50'
         `)).rows).toEqual([{
-            terminal_classification: 'verified_non_female', classification_source: 'manual_review',
-            feature_operation_key: null,
+            terminal_classification: 'unavailable', classification_source: 'feature', feature_operation_key: null,
         }]);
         await db.exec("UPDATE public.earlybird_fulfillments SET status='analysis_in_progress'");
         const envelope = await db.query<{ batch: unknown }>(
@@ -221,6 +231,9 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
                 jsonb_array_elements(c.payload->'outcomes') item WHERE item->>'candidateId'='candidate:x49'
         `);
         expect(source.rows).toEqual([{ status: 'unresolved' }]);
+        expect((await db.query(`
+            INSERT INTO public.analysis_v2_result_summaries(request_id) VALUES ($1) RETURNING male_count
+        `, [requestId])).rows).toEqual([{ male_count: 49 }]);
         await expect(apply(3)).rejects.toThrow('PAID_GENDER_REVIEW_NOT_APPLICABLE');
     } finally {
         await db.close();

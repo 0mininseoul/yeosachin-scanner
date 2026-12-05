@@ -38,25 +38,6 @@ BEGIN
         );
     END LOOP;
 
-    name := 'analysis_v2_candidate_feature_classification_check';
-    SELECT pg_catalog.pg_get_expr(c.conbin,c.conrelid) INTO STRICT definition
-    FROM pg_catalog.pg_constraint c
-    WHERE c.conrelid='public.analysis_v2_candidate_feature_rows'::regclass AND c.conname=name;
-    IF strpos(definition,'terminal_classification')=0 OR strpos(definition,'manual_review')<>0 THEN
-        RAISE EXCEPTION 'PAID_GENDER_FEATURE_CONTRACT_DRIFT';
-    END IF;
-    -- Male decisions can come from a human even when the automated profile
-    -- fetch failed. Such a row must carry no fabricated model or media evidence.
-    EXECUTE format(
-        'ALTER TABLE public.analysis_v2_candidate_feature_rows DROP CONSTRAINT %I, ADD CONSTRAINT %I CHECK (%s OR (%s)) NOT VALID',
-        name,name,definition,$manual$
-            classification_source='manual_review' AND terminal_classification='verified_non_female'
-            AND baseline_classification IN ('unavailable','fetch_unavailable','media_unavailable','analysis_unavailable')
-            AND pg_catalog.num_nonnulls(media_context,gender_operation_key,gender_result_hash,
-                feature_operation_key,feature_result_hash,appearance_grade,exposure_score,is_business_account,
-                feature_partner_evidence_strong,one_line_overview,pre_feature_policy_version,pre_feature_admission)=0
-        $manual$
-    );
 END;
 $migration$;
 
@@ -75,6 +56,7 @@ DECLARE
     decisions_count integer;
     bound_decisions integer;
     unmaterializable integer;
+    male_without_profile integer;
 BEGIN
     PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(p_request_id::text,0));
     IF NOT public.admin_paid_gender_review_eligible_v1(p_request_id)
@@ -133,12 +115,13 @@ BEGIN
             ))
             OR (decision='unknown' AND terminal_classification='verified_non_female' AND feature_operation_key IS NULL
                 AND pre_feature_admission IS NULL)
-        ))
-    INTO roster_count,outcomes_count,decisions_count,bound_decisions,result_count,unmaterializable
+        )),
+        count(*) FILTER (WHERE decision='male' AND terminal_classification IN ('unavailable','media_unavailable'))
+    INTO roster_count,outcomes_count,decisions_count,bound_decisions,result_count,unmaterializable,male_without_profile
     FROM roster;
 
     IF roster_count<>selected OR outcomes_count<>selected OR decisions_count=0 OR decisions_count<>bound_decisions
-       OR unmaterializable<>0 OR result_count<expected_floor
+       OR unmaterializable<>0 OR result_count-male_without_profile<expected_floor
     THEN RAISE EXCEPTION 'PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE'; END IF;
 
     INSERT INTO public.analysis_v2_paid_gender_applications(request_id,revision,bundle_version,roster_size,minimum_determined,determined)
@@ -167,11 +150,38 @@ BEGIN
           coalesce(a.features->>'partnerExclusionContext'='none' AND
              (a.features->>'marriageEvidence'='strong' OR a.features->>'partnerEvidence'='strong'),false)) END,
         one_line_overview=CASE WHEN a.decision='female' THEN coalesce(f.one_line_overview,a.features->>'oneLineOverview') END
-    FROM approved a WHERE (f.request_id,f.candidate_id)=(p_request_id,a.id);
+    FROM approved a WHERE (f.request_id,f.candidate_id)=(p_request_id,a.id)
+      AND NOT (a.decision='male' AND f.terminal_classification IN ('unavailable','media_unavailable'));
 
     RETURN result_count;
 END;
 $$;
+
+-- The report counts a human-confirmed man even if collection failed. Retain
+-- that row's failure provenance for finalization, which checks the fetch receipt.
+DO $migration$
+DECLARE
+    definition text := pg_catalog.pg_get_functiondef('public.analysis_v2_populate_result_gender_stats()'::regprocedure);
+    anchor constant text := 'FROM public.analysis_v2_candidate_feature_rows AS feature';
+    projection constant text := $projection$FROM (
+        SELECT CASE
+            WHEN raw.terminal_classification IN ('unavailable','media_unavailable')
+                AND review.decisions->>raw.candidate_id='male' THEN 'verified_non_female'
+            ELSE raw.terminal_classification END AS terminal_classification,
+            raw.request_id
+        FROM public.analysis_v2_candidate_feature_rows raw
+        LEFT JOIN public.analysis_v2_paid_gender_applications applied ON applied.request_id=raw.request_id
+        LEFT JOIN public.analysis_v2_paid_gender_reviews review
+          ON (review.request_id,review.revision)=(applied.request_id,applied.revision)
+        WHERE raw.request_id=NEW.request_id
+    ) AS feature$projection$;
+BEGIN
+    IF cardinality(string_to_array(definition,anchor))<>2 THEN
+        RAISE EXCEPTION 'PAID_GENDER_RESULT_STATS_CONTRACT_DRIFT';
+    END IF;
+    EXECUTE replace(definition,anchor,projection);
+END;
+$migration$;
 
 CREATE FUNCTION public.analysis_v2_paid_gender_review_for_batch(p_request_id uuid,p_envelope jsonb)
 RETURNS jsonb LANGUAGE sql STABLE SET search_path='' AS $$
