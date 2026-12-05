@@ -213,15 +213,14 @@ function rejectIncompletePaidGenderCoverage(selected: number, determined: number
 }
 
 /** Paid gender rule v2 gate, for requests pinned with `paidGenderRuleV2`. */
-export const PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT = 20;
+export const PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT = 30;
 
 type PaidGenderRuleV2Outcome = Pick<AnalysisV2ProfileAiOutcome, 'profile' | 'triage' | 'paidGenderReviewDecision'>;
 
-/** A display-name triage that read the name as male (medium) settles the account as non-female. */
-function paidGenderRuleV2NameMale(outcome: PaidGenderRuleV2Outcome): boolean {
+/** A triage that read the account as male (medium), from the name or the images, settles it as non-female. */
+function paidGenderRuleV2MediumMale(outcome: PaidGenderRuleV2Outcome): boolean {
     const assessment = outcome.triage?.assessment;
     return outcome.paidGenderReviewDecision === undefined
-        && outcome.triage?.evidenceBasis === 'display_name_only'
         && assessment?.inferredGender === 'male'
         && assessment.confidence === 'medium';
 }
@@ -235,21 +234,21 @@ export function paidGenderRuleV2Counts<T extends PaidGenderRuleV2Outcome>(
     selected: number,
     outcomes: readonly T[],
     isDetermined: (outcome: T) => boolean,
-): { selected: number; determined: number; nameSettled: number; zeroPostExcluded: number } {
+): { selected: number; determined: number; mediumMaleSettled: number; zeroPostExcluded: number } {
     let determined = 0;
-    let nameSettled = 0;
+    let mediumMaleSettled = 0;
     let zeroPostExcluded = 0;
     for (const outcome of outcomes) {
         if (isDetermined(outcome)) {
             determined += 1;
-        } else if (paidGenderRuleV2NameMale(outcome)) {
+        } else if (paidGenderRuleV2MediumMale(outcome)) {
             determined += 1;
-            nameSettled += 1;
+            mediumMaleSettled += 1;
         } else if (outcome.paidGenderReviewDecision === undefined && outcome.profile?.postsCount === 0) {
             zeroPostExcluded += 1;
         }
     }
-    return { selected: Math.max(0, selected - zeroPostExcluded), determined, nameSettled, zeroPostExcluded };
+    return { selected: Math.max(0, selected - zeroPostExcluded), determined, mediumMaleSettled, zeroPostExcluded };
 }
 
 export function paidGenderRuleV2Exceeds(counts: { selected: number; determined: number }): boolean {
@@ -3649,7 +3648,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         || isConfirmedNonpersonal(outcome)
                     )
                 )).length;
-                const ruleV2 = context.paidGenderRuleV2 && !hasPaidGenderReviewThreshold(selected.size, outcomes)
+                const ruleV2Pinned = context.paidGenderRuleV2 === true
+                    || await context.loadPaidGenderRuleV2?.() === true;
+                const ruleV2 = ruleV2Pinned && !hasPaidGenderReviewThreshold(selected.size, outcomes)
                     ? paidGenderRuleV2Counts(
                         selected.size,
                         outcomes.filter(outcome => selected.has(outcome.instagramId)),
@@ -4607,7 +4608,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 throw new Error('ANALYSIS_V2_RESULT_IMAGE_SOURCE_NOT_READY');
             }
             // Rule v2 orders are gated once, at the primary join, on the same classifications.
-            if (isAutomaticPaidOrder && stage && !context.paidGenderRuleV2) {
+            if (isAutomaticPaidOrder && stage && context.paidGenderRuleV2 !== true
+                && await context.loadPaidGenderRuleV2?.() !== true) {
                 const selected = context.state.relationships?.detailedSelectedPublicCount
                     ?? stage.profileClassifications.length;
                 const determined = new Set(stage.profileClassifications.flatMap(row => (

@@ -4165,10 +4165,10 @@ describe('V2 AI and scoring executors', () => {
         { verified: 20, nameMale: 10, zeroPost: 5, unknown: 5, ruleV2: true, blocked: false },
         // 20 verified, 0 name-male, 5 zero-post, 15 unknown: 15/35 = 43% unresolved.
         { verified: 20, nameMale: 0, zeroPost: 5, unknown: 15, ruleV2: true, blocked: true },
-        // 16 verified, 4 name-male, 0 zero-post, 5 unknown: 5/25 = 20% stays at the limit.
-        { verified: 16, nameMale: 4, zeroPost: 0, unknown: 5, ruleV2: true, blocked: false },
-        // 15 verified, 4 name-male, 0 zero-post, 6 unknown: 6/25 = 24% unresolved.
-        { verified: 15, nameMale: 4, zeroPost: 0, unknown: 6, ruleV2: true, blocked: true },
+        // 15 verified, 6 name-male, 0 zero-post, 9 unknown: 9/30 = 30% stays at the limit.
+        { verified: 15, nameMale: 6, zeroPost: 0, unknown: 9, ruleV2: true, blocked: false },
+        // 15 verified, 5 name-male, 0 zero-post, 10 unknown: 10/30 = 33% unresolved.
+        { verified: 15, nameMale: 5, zeroPost: 0, unknown: 10, ruleV2: true, blocked: true },
         // Without the pinned rule the same 14% roster is 20/40 = 50% unresolved.
         { verified: 20, nameMale: 10, zeroPost: 5, unknown: 5, ruleV2: false, blocked: true },
     ])('applies paid gender rule v2 before scoring ($verified verified, $nameMale name-male, $zeroPost zero-post, $unknown unknown, v2 $ruleV2)', async ({
@@ -4221,7 +4221,8 @@ describe('V2 AI and scoring executors', () => {
         const relationships = { ...initial.relationships!, detailedSelectedPublicCount: total };
         const run = createAnalysisV2AiScoringExecutorRegistry(deps).primary_join!({
             ...context('primary_join', { state: { ...initial, relationships } }),
-            ...(ruleV2 ? { paidGenderRuleV2: true as const } : {}),
+            // The worker supplies the pinned rule lazily for this non-AI stage.
+            loadPaidGenderRuleV2: vi.fn(async () => ruleV2),
         });
         if (blocked) {
             await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
@@ -4233,28 +4234,37 @@ describe('V2 AI and scoring executors', () => {
     });
 
     it('counts paid gender rule v2 settlements', () => {
-        const outcome = (postsCount: number, nameMale = false, reviewed = false) => ({
+        const outcome = (
+            postsCount: number,
+            male?: { confidence: 'medium' | 'high' | 'low'; basis?: 'display_name_only' },
+            reviewed = false,
+        ) => ({
             profile: { postsCount } as AnalysisV2CheckpointProfile,
-            triage: nameMale ? {
-                assessment: { inferredGender: 'male', confidence: 'medium', ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
+            triage: male ? {
+                assessment: { inferredGender: 'male', confidence: male.confidence, ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
                 routingDecision: 'route_to_feature_analysis', routingReason: 'conserve_female_recall',
-                analyzedSelectionIds: [], v29AccountContext: 'uncertain', evidenceBasis: 'display_name_only',
+                analyzedSelectionIds: [], v29AccountContext: 'uncertain',
+                ...(male.basis ? { evidenceBasis: male.basis } : {}),
             } as GenderTriageResult : null,
             ...(reviewed ? { paidGenderReviewDecision: 'unknown' as const } : {}),
             determined: false,
         });
         const rows = [
             { ...outcome(3), determined: true },
-            outcome(0, true),
+            outcome(0, { confidence: 'medium', basis: 'display_name_only' }),
+            // An image-based medium male triage settles the account too.
+            outcome(5, { confidence: 'medium' }),
+            outcome(5, { confidence: 'low' }),
             outcome(0),
-            outcome(0, false, true),
+            outcome(0, undefined, true),
             outcome(4),
         ];
-        const counts = paidGenderRuleV2Counts(6, rows, row => row.determined);
-        expect(counts).toEqual({ selected: 5, determined: 2, nameSettled: 1, zeroPostExcluded: 1 });
+        const counts = paidGenderRuleV2Counts(8, rows, row => row.determined);
+        expect(counts).toEqual({ selected: 7, determined: 3, mediumMaleSettled: 2, zeroPostExcluded: 1 });
         expect(paidGenderRuleV2Exceeds(counts)).toBe(true);
-        expect(PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT).toBe(20);
-        expect(paidGenderRuleV2Exceeds({ selected: 5, determined: 4 })).toBe(false);
+        expect(PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT).toBe(30);
+        expect(paidGenderRuleV2Exceeds({ selected: 10, determined: 7 })).toBe(false);
+        expect(paidGenderRuleV2Exceeds({ selected: 10, determined: 6 })).toBe(true);
         expect(paidGenderRuleV2Exceeds({ selected: 0, determined: 0 })).toBe(false);
     });
 
@@ -5815,7 +5825,7 @@ describe('V2 retained result image finalization', () => {
                 jobKey: 'coordinator:finalize',
                 state: { ...initial, relationships: { ...initial.relationships!, detailedSelectedPublicCount: 20 } },
             }),
-            ...(ruleV2 ? { paidGenderRuleV2: true as const } : {}),
+            loadPaidGenderRuleV2: vi.fn(async () => ruleV2),
         });
         // 10 of 20 unresolved is over both the legacy 45% and the v2 20% maximum.
         await expect(finalize(false)).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');

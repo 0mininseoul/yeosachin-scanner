@@ -29,6 +29,16 @@ export function reopenVertexDispatchForFallback(): boolean {
     return currentAttempt.getStore()?.reopenForFallback() ?? true;
 }
 
+const currentFallbackSend = new AsyncLocalStorage<{ reachedNetwork: boolean }>();
+
+/** Runs one provider fallback and marks `send` once its request is handed to the network. */
+export function trackVertexFallbackSend<T>(
+    send: { reachedNetwork: boolean },
+    operation: () => Promise<T>,
+): Promise<T> {
+    return currentFallbackSend.run(send, operation);
+}
+
 /** Carries one audited attempt across asynchronous SDK authentication to fetch. */
 export class VertexDispatchWindow {
     private readonly wallDeadline: number;
@@ -147,5 +157,7 @@ export const vertexDispatchFetch: typeof fetch = async (input, init) => {
         await attempt.prepareFetch(signal);
         attempt.markSent(signal);
     }
+    const fallback = currentFallbackSend.getStore();
+    if (fallback) fallback.reachedNetwork = true;
     return globalThis.fetch(input, init);
 };

@@ -1,5 +1,5 @@
 import { vertexDispatchFetch } from './vertex-dispatch-window';
-import { AI_GEMINI_SDK_TIMEOUT_MS, type AiMediaResolution, type AiStageName, type AiThinkingLevel } from './stage-policy';
+import type { AiMediaResolution, AiStageName, AiThinkingLevel } from './stage-policy';
 
 /**
  * Last provider for the text-heavy analysis stages when MonoGPT and Vertex both fail with an
@@ -34,6 +34,8 @@ interface OpenAiFallbackRequest {
     mediaResolution?: AiMediaResolution | null;
     maxOutputTokens?: number;
     signal?: AbortSignal;
+    /** What is left of the attempt's single-send budget. */
+    timeoutMs: number;
 }
 
 interface ResponsesBody {
@@ -54,7 +56,7 @@ const count = (value: unknown): number | null => (
 
 /** Returns the Gemini response shape the analysis parser already reads. */
 export async function generateWithOpenAiFallback(input: OpenAiFallbackRequest) {
-    const timeout = AbortSignal.timeout(AI_GEMINI_SDK_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(input.timeoutMs);
     const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
     const detail = input.mediaResolution === 'LOW' ? 'low' : input.mediaResolution === 'HIGH' ? 'high' : 'auto';
     const response = await vertexDispatchFetch(ENDPOINT, {

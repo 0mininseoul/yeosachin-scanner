@@ -1185,7 +1185,12 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        return side === 'followers' ? executeCoregentFollowers() : executeCoregentFollowing();
+                        if (side === 'following') return executeCoregentFollowing();
+                        // The database admits an ordinary Coregent follower call up to this cap.
+                        if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
+                            throw replacementError;
+                        }
+                        return executeCoregentFollowers();
                     }
                 }
             };

@@ -4,6 +4,7 @@ import { OAuth2Client } from 'google-auth-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     reopenVertexDispatchForFallback,
+    trackVertexFallbackSend,
     VertexDispatchWindow,
     vertexDispatchFetch,
 } from '@/lib/services/ai/vertex-dispatch-window';
@@ -101,5 +102,25 @@ describe('provider fallback sends', () => {
 
     it('allows a fallback outside an audited attempt', () => {
         expect(reopenVertexDispatchForFallback()).toBe(true);
+    });
+
+    it('marks a tracked fallback only once its request is handed to the network', async () => {
+        const transport = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 429 }));
+        vi.stubGlobal('fetch', transport);
+        const window = new VertexDispatchWindow(30_000);
+        await window.run(async () => {
+            await vertexDispatchFetch('https://fixture.invalid/first');
+            const closed = { reachedNetwork: false };
+            expect(reopenVertexDispatchForFallback()).toBe(true);
+            await expect(trackVertexFallbackSend(closed, () => vertexDispatchFetch('https://fixture.invalid/aborted', {
+                signal: AbortSignal.abort(),
+            }))).rejects.toThrow('VERTEX_FALLBACK_WINDOW_CLOSED');
+            expect(closed.reachedNetwork).toBe(false);
+            const sent = { reachedNetwork: false };
+            expect(reopenVertexDispatchForFallback()).toBe(true);
+            await trackVertexFallbackSend(sent, () => vertexDispatchFetch('https://fixture.invalid/second'));
+            expect(sent.reachedNetwork).toBe(true);
+        });
+        expect(transport).toHaveBeenCalledTimes(2);
     });
 });
