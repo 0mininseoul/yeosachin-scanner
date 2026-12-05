@@ -1,10 +1,11 @@
 -- Paid gender rule v2 for the automatic paid gender gate, pinned per request like the
 -- display-name triage markers. It applies only to requests that keep display-name
 -- estimates (public_display_name_advisory):
---   1. An unresolved account whose display-name triage said "male, medium" counts as settled.
+--   1. An unresolved account whose triage said "male, medium" counts as settled, whether the
+--      triage read the display name or the images.
 --   2. An unresolved public account with zero posts leaves the gate denominator
 --      (the owner view still shows it in the "기타" slice).
---   3. The gate blocks when more than 20% of the remaining accounts stay unresolved.
+--   3. The gate blocks when more than 30% of the remaining accounts stay unresolved.
 -- Result rows and AI routing do not change. The rule stays off until
 -- gender_rule_v2_starts_at is set, after the worker that reads "paidGenderRuleV2" is
 -- deployed. Requests created before that keep the original 45% rule.
