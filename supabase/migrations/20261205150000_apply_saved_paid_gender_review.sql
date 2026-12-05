@@ -210,7 +210,9 @@ DECLARE
     anchor constant text := 'public.analysis_v2_ai_scoring_stage_envelope(checkpoint)';
 BEGIN
     IF cardinality(string_to_array(definition,anchor))<>2
-       OR strpos(definition,'analysis_v2_assert_scoring_read_job_fence')=0
+       OR (strpos(definition,'analysis_v2_assert_scoring_read_job_fence')=0
+           AND strpos(definition,'analysis_v2_assert_result_job_fence')=0)
+       OR strpos(definition,'analysis_v2_assert_ai_scoring_stage_consumer')=0
     THEN RAISE EXCEPTION 'PAID_GENDER_PROFILE_READER_CONTRACT_DRIFT'; END IF;
     EXECUTE replace(definition,anchor,'public.analysis_v2_paid_gender_review_for_batch(p_request_id,'||anchor||')');
 END;
