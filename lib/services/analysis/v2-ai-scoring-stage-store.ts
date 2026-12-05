@@ -44,6 +44,7 @@ export const ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES = Object.freeze({
     loadRpc: 'load_analysis_v2_ai_scoring_stage',
     loadProfileBatchesRpc: 'load_analysis_v2_profile_ai_stage_batches',
     loadProtectedPartnerOperationRpc: 'load_recovered_paid_gender_partner_operation',
+    loadRetainedPartnerArchiveRpc: 'load_paid_basic_1939_partner_archive_v1',
     purgeRpc: 'purge_analysis_v2_ai_scoring_stage',
 });
 
@@ -1130,6 +1131,24 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
             return data === null ? null : z.object({
                 operationKey: z.string().regex(PARTNER_OPERATION_KEY_PATTERN),
                 resultHash: hashSchema,
+            }).strict().parse(data);
+        },
+
+        async loadRetainedPartnerArchive(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES.loadRetainedPartnerArchiveRpc,
+                commonParams(input)
+            );
+            if (error) throwRpcError(error, 'retained partner archive load');
+            return data === null ? null : z.object({
+                sourceRequestId: z.string().uuid(),
+                entries: z.array(z.object({
+                    candidateId: z.string().regex(CANDIDATE_ID_PATTERN),
+                    operationKey: z.string().regex(PARTNER_OPERATION_KEY_PATTERN),
+                    resultHash: hashSchema.nullable(),
+                    archiveSha: hashSchema,
+                    selectionArtifactKey: hashSchema,
+                }).strict()).length(3),
             }).strict().parse(data);
         },
 

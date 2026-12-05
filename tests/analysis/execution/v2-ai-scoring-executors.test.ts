@@ -15,12 +15,15 @@ import {
     STRONG_PARTNER_PUBLIC_SCORE_CAP,
 } from '@/lib/domain/analysis/risk-policy';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
+import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
+import { partnerContactSheetSelectionId, restorePartnerSafetyContactSheet } from '@/lib/services/ai/partner-contact-sheet';
+import sharp from 'sharp';
 import type {
     FeatureAnalysisResult,
     GenderTriageResult,
     PartnerSafetyResult,
 } from '@/lib/services/ai/v2-staged-analysis';
-import { createFeatureAnalysisResultIdentity, featureAnalysisInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
+import { createFeatureAnalysisResultIdentity, createPartnerSafetyResultIdentity, featureAnalysisInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import {
     AI_STAGE_POLICY_LATEST_VERSION,
@@ -53,6 +56,7 @@ import {
     type AnalysisV2AiStageRuntimeDependencies,
 } from '../../../lib/services/analysis/v2-ai-stage-runtime';
 import type { AnalysisV2MediaArtifactStore } from '../../../lib/services/analysis/v2-media-artifact-store';
+import { analysisV2MediaArtifactKey } from '../../../lib/services/analysis/v2-media-artifact-store';
 import type { ProfileMediaInput, ProfileMediaInputStore } from '../../../lib/services/analysis/v2-profile-media-inputs';
 import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from '../../../lib/services/analysis/v2-profile-gender-plan';
 import {
@@ -3676,6 +3680,93 @@ describe('V2 AI and scoring executors', () => {
             failures: [],
         });
         expect(deps.ai.gender).toHaveBeenCalledOnce();
+    });
+
+    it('uses only verified retained contact sheets and refuses changed bytes before any partner call', async () => {
+        const memoryState = memory();
+        const retained = Array.from({ length: 3 }, (_, i) => completeCarouselOutcome(`old.partner.${i}`));
+        const featureOnly = Array.from({ length: 7 }, (_, i) => verifiedOutcome(`feature.only.${i}`));
+        const candidates = [...retained, ...featureOnly];
+        memoryState.outcomes = candidates;
+        memoryState.screening = {
+            revision: 1, resultHash: digest('retained-partner-screening'), shortlistHash: digest('retained-shortlist'),
+            candidates: calculateV2PreliminaryScores({
+                candidates: candidates.map(row => ({
+                    candidateId: row.candidateId, username: row.instagramId, appearanceGrade: 3,
+                    exposureScore: 1, accountContext: 'personal', hasWeakPartnerEvidence: false,
+                    hasStrongPartnerEvidence: false, uniqueTargetPostsLikedByCandidate: 0,
+                    boundedCandidateCommentsOnTarget: 0, hasCandidateToTargetTagOrCaptionMention: false,
+                    hasTargetToCandidateTagOrCaptionMention: false,
+                })),
+                orderedMutualUsernames: candidates.map(row => row.instagramId), excludedUsername: null,
+            }),
+        };
+        const jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#abcdef' } }).jpeg().toBuffer();
+        const changed = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#333333' } }).jpeg().toBuffer();
+        const entries = await Promise.all(retained.map(async (row, index) => {
+            const profile = row.profile!;
+            const policy = selectAnalysisMedia({
+                profile: { id: profile.username, imageUrl: profile.profilePicUrl! },
+                posts: profile.latestPosts!,
+            }, { carouselDiversity: true });
+            const selected = policy.partnerSafetyContactSheetCandidates.media;
+            const selectionIds = selected.map(item => item.selectionId);
+            const partnerCaptions = buildCarouselCaptionPolicy({
+                targetUsername: 'target.account', profile,
+                featureSelections: policy.feature.media, partnerSelections: selected,
+            }).partnerCaptions.filter(row => selectionIds.includes(row.selectionId));
+            const contactSheet = await restorePartnerSafetyContactSheet(jpeg, selectionIds);
+            return {
+                candidateId: row.candidateId,
+                operationKey: createPartnerSafetyResultIdentity({
+                    feature: row.feature!, contactSheet, partnerCaptions,
+                }, AI_STAGE_POLICY_V211_VERSION)!.operationKey,
+                resultHash: index === 2 ? null : digest(`retained-partner-response-${index}`),
+                archiveSha: digest(`retained-partner-archive-${index}`),
+                selectionArtifactKey: analysisV2MediaArtifactKey(partnerContactSheetSelectionId(selectionIds)),
+            };
+        }));
+        const deps = dependencies(memoryState);
+        deps.stageStore.loadRetainedPartnerArchive = vi.fn(async () => ({ sourceRequestId: REQUEST_ID, entries }));
+        deps.mediaStore.loadBundle = vi.fn(async (
+            input: Parameters<AnalysisV2MediaArtifactStore['loadBundle']>[0]
+        ) => input.expectedSelectionIds.map(selectionId => ({ selectionId, normalizedJpeg: changed })));
+        const archived = vi.fn(async (input: Parameters<AnalysisV2SourceMediaArchiveStore['loadBundle']>[0]) => (
+            input.expectedSelectionIds.map(selectionId => ({ selectionId, normalizedJpeg: jpeg }))
+        ));
+        deps.sourceMediaArchive.loadBundle = archived;
+        deps.ai.partnerSafety = vi.fn(async (input, fence) => {
+            expect(fence.schedulerRecoveryOnly).toBe(true);
+            if (!input.contactSheet) {
+                return { result: partnerResult(), operationKey: '', resultHash: null, source: 'feature_only' as const };
+            }
+            const operationKey = createPartnerSafetyResultIdentity(input, AI_STAGE_POLICY_V211_VERSION)!.operationKey;
+            const expected = entries.find(row => row.operationKey === operationKey)!;
+            return {
+                result: {
+                    ...partnerResult(), source: expected.resultHash ? 'gemini' as const : 'safe_fallback' as const,
+                    analyzedContactSheetSelectionId: expected.resultHash ? input.contactSheet.selectionId : null,
+                },
+                operationKey, resultHash: expected.resultHash,
+                source: expected.resultHash ? 'checkpoint' as const : 'safe_fallback' as const,
+            };
+        });
+        const job = {
+            ...context('partner_safety', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }),
+            paidVertexIncidentRecovery: true as const,
+        };
+        const executor = createAnalysisV2AiScoringExecutorRegistry(deps).partner_safety!;
+        await expect(executor(job)).resolves.toBeDefined();
+        expect(archived).toHaveBeenCalledTimes(3);
+        expect(deps.ai.partnerSafety).toHaveBeenCalledTimes(10);
+        expect(deps.normalizeMedia).not.toHaveBeenCalled();
+        expect(deps.mediaStore.persistBundle).not.toHaveBeenCalled();
+        vi.mocked(deps.ai.partnerSafety).mockClear();
+        archived.mockImplementation(async input => input.expectedSelectionIds.map(selectionId => ({
+            selectionId, normalizedJpeg: changed,
+        })));
+        await expect(executor(job)).rejects.toThrow('PAID_BASIC_1939_PARTNER_ARCHIVE_OPERATION_DRIFT');
+        expect(deps.ai.partnerSafety).not.toHaveBeenCalled();
     });
 
     it.each(['gender_resolution', 'manual_review', 'protected_mismatch'] as const)(

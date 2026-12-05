@@ -40,7 +40,11 @@ import {
     type RiskBand,
     type RiskPolicyVersion,
 } from '@/lib/domain/analysis/risk-policy';
-import { createPartnerSafetyContactSheet } from '@/lib/services/ai/partner-contact-sheet';
+import {
+    createPartnerSafetyContactSheet,
+    partnerContactSheetSelectionId,
+    restorePartnerSafetyContactSheet,
+} from '@/lib/services/ai/partner-contact-sheet';
 import {
     retainDevStandardResultProfiles,
     resultImageArchiveIdentity,
@@ -107,7 +111,11 @@ import type {
     AnalysisV2MediaArtifactStore,
     AnalysisV2NormalizedMediaBundleItem,
 } from './v2-media-artifact-store';
-import { analysisV2MediaBundleArtifactKey, ANALYSIS_V2_MEDIA_BUNDLE_MAX_BYTES } from './v2-media-artifact-store';
+import {
+    analysisV2MediaArtifactKey,
+    analysisV2MediaBundleArtifactKey,
+    ANALYSIS_V2_MEDIA_BUNDLE_MAX_BYTES,
+} from './v2-media-artifact-store';
 import {
     analysisV2SourceMediaArchiveId,
     type AnalysisV2SourceMediaArchiveStore,
@@ -658,6 +666,17 @@ export interface AnalysisV2ProfileAiBatchCheckpoint {
 
 export type AnalysisV2PrivateNameBatchCheckpoint = AnalysisV2ProfileAiBatchCheckpoint;
 
+export interface AnalysisV2RetainedPartnerArchive {
+    sourceRequestId: string;
+    entries: readonly {
+        candidateId: string;
+        operationKey: string;
+        resultHash: string | null;
+        archiveSha: string;
+        selectionArtifactKey: string;
+    }[];
+}
+
 /** Service-only read/write model. It may contain evidence but is never returned by public APIs. */
 export interface AnalysisV2AiScoringStageStore {
     checkpointProfileAiBatch(input: {
@@ -675,6 +694,8 @@ export interface AnalysisV2AiScoringStageStore {
         operationKey: string;
         resultHash: string;
     } | null>;
+    loadRetainedPartnerArchive?(input: AnalysisV2StageReadClaim):
+        Promise<AnalysisV2RetainedPartnerArchive | null>;
     checkpointPrimaryJoin(input: {
         requestId: string;
         jobKey: string;
@@ -3849,6 +3870,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 ? await dependencies.stageStore.loadProtectedPartnerOperation?.(checkpointClaim(context))
                 : null;
             const fence = aiJobFence(context);
+            const retainedPartner = context.paidVertexIncidentRecovery && context.state.planId === 'basic'
+                ? await dependencies.stageStore.loadRetainedPartnerArchive?.(checkpointClaim(context))
+                : null;
+            const retainedByCandidate = new Map(retainedPartner?.entries.map(row => [row.candidateId, row]));
+            if (retainedPartner && (retainedByCandidate.size !== 3 || shortlist.length !== 10
+                || [...retainedByCandidate.keys()].some(id => !shortlist.some(candidate => candidate.candidateId === id)))) {
+                throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_SCOPE_DRIFT');
+            }
             const prepare = async (candidate: typeof shortlist[number]) => {
                 const outcome = outcomeById.get(candidate.candidateId);
                 if (!outcome?.profile || !outcome.feature) {
@@ -3865,6 +3894,66 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     featureSelections: selected.feature.media,
                     partnerSelections: contactCandidates,
                 });
+                // Preserve the original model response and overlay only the signed classification.
+                const feature = outcome.status === 'verified_female'
+                    && (outcome.paidGenderReviewDecision === 'female'
+                        || (outcome.classificationSource === 'gender_resolution'
+                            && outcome.genderResolutionStatus === 'ready_applied'))
+                    ? { ...outcome.feature, finalGenderDecision: 'verified_female' as const }
+                    : outcome.feature;
+                if (retainedPartner) {
+                    const expected = retainedByCandidate.get(candidate.candidateId);
+                    const sourceSelectionIds = contactCandidates.map(item => item.selectionId);
+                    let contactSheet = null;
+                    if (expected) {
+                        const selectionId = partnerContactSheetSelectionId(sourceSelectionIds);
+                        if (sourceSelectionIds.length === 0
+                            || analysisV2MediaArtifactKey(selectionId) !== expected.selectionArtifactKey) {
+                            throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_SELECTION_DRIFT');
+                        }
+                        const [archivedSheet, registeredMedia] = await Promise.all([
+                            dependencies.sourceMediaArchive.loadBundle({
+                                requestId: retainedPartner.sourceRequestId,
+                                archiveId: analysisV2SourceMediaArchiveId({
+                                    candidateId: candidate.candidateId, stage: 'partner_contact_sheet',
+                                }),
+                                contentSha256: expected.archiveSha,
+                                expectedSelectionIds: [selectionId],
+                            }),
+                            dependencies.mediaStore.loadBundle({
+                                ...checkpointClaim(context),
+                                bundleId: analysisV2PartnerSafetyBundleId(candidate.candidateId),
+                                expectedSelectionIds: sourceSelectionIds,
+                            }),
+                        ]);
+                        if (archivedSheet?.length !== 1 || registeredMedia?.length !== sourceSelectionIds.length) {
+                            throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_MEDIA_MISSING');
+                        }
+                        contactSheet = await restorePartnerSafetyContactSheet(
+                            archivedSheet[0]!.normalizedJpeg, sourceSelectionIds
+                        );
+                    } else if (sourceSelectionIds.length !== 0) {
+                        throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_SELECTION_DRIFT');
+                    }
+                    const input: PartnerSafetyInput = {
+                        feature,
+                        contactSheet,
+                        partnerCaptions: contactSheet
+                            ? captionPolicy.partnerCaptions.filter(caption => sourceSelectionIds.includes(caption.selectionId))
+                            : [],
+                    };
+                    if (expected && createPartnerSafetyResultIdentity(
+                        input, assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion), fence.followupOutputHeadroom
+                    )?.operationKey !== expected.operationKey) {
+                        throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_OPERATION_DRIFT');
+                    }
+                    return {
+                        candidate, input, persistence: Promise.resolve(),
+                        mediaCoverage: {
+                            selectedCount: sourceSelectionIds.length, normalizedCount: sourceSelectionIds.length, failures: [],
+                        },
+                    };
+                }
                 const normalized = await normalizeAnalysisV2MediaSelections(
                     contactCandidates,
                     dependencies.normalizeMedia
@@ -3942,13 +4031,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
                 const persistence = Promise.all(persistenceTasks).then(() => undefined);
                 const input: PartnerSafetyInput = {
-                    // Pass the effective classification without modifying the saved feature response.
-                    feature: outcome.status === 'verified_female'
-                        && (outcome.paidGenderReviewDecision === 'female'
-                            || (outcome.classificationSource === 'gender_resolution'
-                                && outcome.genderResolutionStatus === 'ready_applied'))
-                        ? { ...outcome.feature, finalGenderDecision: 'verified_female' }
-                        : outcome.feature,
+                    feature,
                     contactSheet,
                     partnerCaptions,
                 };
@@ -3969,7 +4052,19 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 };
             };
             let rows: Awaited<ReturnType<typeof analyze>>[];
-            if (protectedReceipt) {
+            if (retainedPartner) {
+                const prepared = await runBounded(shortlist, partnerConcurrency, prepare);
+                rows = await runBounded(prepared, partnerConcurrency, async item => {
+                    const expected = retainedByCandidate.get(item.candidate.candidateId);
+                    const recovered = await analyze(item, true);
+                    if (expected && (recovered.operationKey !== expected.operationKey
+                        || recovered.resultHash !== expected.resultHash
+                        || recovered.result.source !== (expected.resultHash === null ? 'safe_fallback' : 'gemini'))) {
+                        throw new Error('PAID_BASIC_1939_PARTNER_ARCHIVE_RESULT_DRIFT');
+                    }
+                    return recovered;
+                });
+            } else if (protectedReceipt) {
                 const prepared = await runBounded(shortlist, partnerConcurrency, prepare);
                 const policyVersion = assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion);
                 const matches = prepared.filter(({ input }) => createPartnerSafetyResultIdentity(
