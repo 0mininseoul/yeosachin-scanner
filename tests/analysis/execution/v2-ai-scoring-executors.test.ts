@@ -3678,7 +3678,9 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.ai.gender).toHaveBeenCalledOnce();
     });
 
-    it('passes only the 17 bounded captions aligned with successful contact-sheet cells', async () => {
+    it.each(['gender_resolution', 'manual_review'] as const)(
+        'passes the effective female decision and bounded captions after %s',
+        async classificationSource => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.carousel');
         const rawFeature = candidate.feature!;
@@ -3688,10 +3690,15 @@ describe('V2 AI and scoring executors', () => {
             finalGenderDecision: 'unresolved',
         };
         candidate.baselineClassification = 'unresolved';
-        candidate.classificationSource = 'gender_resolution';
-        candidate.genderResolutionStatus = 'ready_applied';
-        candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
-        candidate.genderResolutionResultHash = digest('carousel-resolver-result');
+        if (classificationSource === 'manual_review') {
+            candidate.paidGenderReviewDecision = 'female';
+            candidate.classificationSource = 'unknown';
+        } else {
+            candidate.classificationSource = 'gender_resolution';
+            candidate.genderResolutionStatus = 'ready_applied';
+            candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
+            candidate.genderResolutionResultHash = digest('carousel-resolver-result');
+        }
         memoryState.outcomes = [candidate];
         memoryState.screening = {
             revision: 1,
