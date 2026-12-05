@@ -571,4 +571,63 @@ describe('retained same-payment profile evidence', () => {
         await expect(db.query('SELECT public.load_earlybird_vertex_incident_profile_media($1,$2,$3)',
             [successor, 'track:profile-ai:batch:0', claim])).rejects.toThrow('PAID_BASIC_1939_ARCHIVE_SCOPE_INVALID');
     });
+
+    it('adopts only the exact neutral private-name archive with an explicit JSON null result hash', async () => {
+        const privateJob = 'track:private-names:batch:0';
+        const privateOperation = `private-account-name:${'b'.repeat(64)}`;
+        await db.transaction(async tx => {
+            await tx.exec(`
+                SET LOCAL TimeZone='UTC';
+                UPDATE public.maintenance_jobs SET content_hash=encode(sha256(convert_to(payload::text,'UTF8')),'hex')
+                WHERE kind='replay';
+                CREATE TABLE public.analysis_v2_mutual_rows (request_id uuid,username text,is_private bool);
+                CREATE TABLE public.analysis_progress_state (request_id uuid);
+                CREATE FUNCTION public.checkpoint_analysis_v2_private_names(p_request_id uuid,p_job_key text,p_claim_token uuid,
+                    p_job_input_hash text,p_batch integer,p_source text,p_operation_key text,p_ai_result_hash text,p_rows jsonb)
+                RETURNS jsonb LANGUAGE plpgsql AS $$
+                DECLARE v_verified_recovery_fallback boolean:=false; v_expected_count integer;
+                BEGIN
+                    SELECT topology.item_count INTO v_expected_count FROM public.analysis_v2_dag_batch_topology topology
+                    WHERE (topology.request_id,topology.topology_kind,topology.batch)=(p_request_id,'private_name',p_batch);
+                    IF p_source='safe_fallback' AND NOT v_verified_recovery_fallback THEN RAISE EXCEPTION 'FALLBACK_NOT_PROVEN'; END IF;
+                    RETURN jsonb_build_object('rowCount',v_expected_count);
+                END;
+                $$;
+                INSERT INTO public.analysis_v2_mutual_rows SELECT '${successor}','private_example_'||n,true FROM generate_series(1,68) n;
+                INSERT INTO public.analysis_v2_dag_batch_topology VALUES ('${successor}','private_name',68,0,repeat('a',64));
+                INSERT INTO public.analysis_v2_scheduler_operations (request_id,job_key,operation_key,stage,status,result_json,completed_at)
+                SELECT '${source}','${privateJob}','${privateOperation}','privateAccountName','ready',
+                    jsonb_build_object('operationKey','${privateOperation}','resultHash',NULL,'source','safe_fallback',
+                        'results',jsonb_agg(jsonb_build_object('id',public.analysis_v2_result_candidate_id(username),
+                            'femaleScore',0.5,'isName',false,'confidence',0) ORDER BY username)),now()
+                FROM public.analysis_v2_mutual_rows;
+                INSERT INTO public.analysis_v2_ai_attempts VALUES ('${source}','${privateJob}','${privateOperation}',
+                    'privateAccountName','response_rejected','STOP',true,now(),1,'synthetic','global',.001);
+                INSERT INTO public.vertex_ai_budget_reservations VALUES ('${source}','${order}','${privateOperation}',
+                    1,'synthetic','global','settled',false,.001);
+            `);
+            const { rows: [digests] } = await tx.query<{ operation: string; payload: string; bill: string }>(`SELECT
+                encode(sha256(convert_to(s.operation_key,'UTF8')),'hex') AS operation,
+                encode(sha256(convert_to(public.analysis_v2_ai_canonical_json_text(s.result_json),'UTF8')),'hex') AS payload,
+                encode(sha256(convert_to(jsonb_build_array(to_jsonb(a),to_jsonb(b))::text,'UTF8')),'hex') AS bill
+                FROM public.analysis_v2_scheduler_operations s
+                JOIN public.analysis_v2_ai_attempts a USING(request_id,job_key,operation_key,stage)
+                JOIN public.vertex_ai_budget_reservations b ON (b.run_id,b.operation_key,b.attempt)=(a.request_id::text,a.operation_key,a.attempt)
+                WHERE s.request_id=$1 AND s.operation_key=$2`, [source, privateOperation]);
+            const contract = migration('20261205175800_resume_paid_basic_1939_private_archive')
+                .replace(/^BEGIN;\s*/, '').replace(/\s*COMMIT;\s*$/, '')
+                .replaceAll('b32966069093df25cc60b4118af6797c2b91b1f1833852f0edfc8724683082be', digests!.operation)
+                .replaceAll('56f37cb4df1716baf8595ae12c7941789bd0e193c1cdc0739d7bce0e0c946f3e', digests!.payload)
+                .replaceAll('a777765a6381cc9319f44630ccd80c15faa8bf40b6726ea917725931fd0f5c5d', digests!.bill);
+            await tx.exec(contract);
+            const loadArchive = () => tx.query(`SELECT
+                (public.paid_basic_1939_private_archive_v1($1,$2)->'resultHash')='null'::jsonb AS neutral,
+                jsonb_array_length(public.paid_basic_1939_private_archive_v1($1,$2)->'results') AS candidate_count`,
+            [successor, privateOperation]);
+            expect((await loadArchive()).rows).toEqual([{ neutral: true, candidate_count: 68 }]);
+            await tx.exec(`DELETE FROM public.analysis_v2_mutual_rows WHERE username='private_example_1'`);
+            expect((await loadArchive()).rows).toEqual([{ neutral: null, candidate_count: null }]);
+            await tx.rollback();
+        });
+    });
 });
