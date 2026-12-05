@@ -215,6 +215,24 @@ it('accepts one archived avatar or eleven archived images only after the corresp
     await expect(runPaidBasic2047ApprovedFeatures(g7, [avatar!, full!],1234,dependencies)).resolves.toHaveLength(2);
     expect(runFeature.mock.calls.map(([input]) => input.media.length)).toEqual([1, 11]);
     expect(createAudit.mock.calls.every(([options]) => options.singleProviderCall)).toBe(true);
+
+    const repeatedIdentity = createPaidBasic2047FeatureReplayIdentity(
+        runFeature.mock.calls[1][0], full!.sourceOperationKey, true,
+    );
+    const repeatRow = { ...full!, repeatFeatureReplay: true, recoveryOperationKey: repeatedIdentity.operationKey };
+    const g8 = { ...claim, generation: 8 };
+    runFeature.mockClear();
+    createAudit.mockClear();
+    await expect(runPaidBasic2047ApprovedFeatures(g8, [avatar!, repeatRow], 1234, dependencies))
+        .rejects.toThrow('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    expect(runFeature).not.toHaveBeenCalled();
+    await expect(runPaidBasic2047ApprovedFeatures(g8, [avatar!, repeatRow], 1234, {
+        ...dependencies, unsentOperations: new Set([repeatedIdentity.operationKey]),
+    })).resolves.toHaveLength(1);
+    expect(runFeature.mock.calls.map(([input]) => input.media.length)).toEqual([11]);
+    expect(createAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        singleProviderCall: true, resultIdentity: repeatedIdentity,
+    }));
 });
 
 it('reuses three cached responses and emits the fourth wire request only after a known pre-dispatch failure', async () => {

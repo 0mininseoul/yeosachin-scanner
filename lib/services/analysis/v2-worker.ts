@@ -1275,7 +1275,8 @@ export async function processAnalysisV2TaskDelivery(
     );
     const maxAttempts = delivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
         ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
-        : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
+        : delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB && delivery.generation === 8
+            ? 9 : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
     if ((delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
         && await reapStalePaidBasic2047FeatureRecovery(delivery.requestId))
         || (delivery.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
