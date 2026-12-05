@@ -392,6 +392,7 @@ async function loadRetainedBasic1939ReverseReceipt(claim: AnalysisV2StageReadCla
     if (error) throw new Error(`PAID_BASIC_1939_REVERSE_ARCHIVE_UNAVAILABLE: ${safeRpcCode(error)}`);
     return data === null ? null : z.union([
         retainedBasic1939ReverseReceipt,
+        retainedBasic1939ReverseReceipt.extend({ savedCurrentCollection: z.literal(true) }),
         z.object({ firstCollection: z.literal(true) }).strict(),
     ]).parse(data);
 }
@@ -557,6 +558,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                 ? await loadBasic1939Receipt(claim)
                 : null;
             const firstCollection = retainedBasic !== null && 'firstCollection' in retainedBasic;
+            const savedCurrentCollection = retainedBasic !== null && 'savedCurrentCollection' in retainedBasic;
             const executeRetainedBasic = async (receipt: z.infer<typeof retainedBasic1939ReverseReceipt>) => {
                 // Signed decisions can change shortlist order. The six exact
                 // original post/owner/count tuples must still reproduce both hashes.
@@ -570,8 +572,13 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                         [...prefix, row], remaining.filter((_, other) => other !== index)
                     ));
                 };
-                if (candidates.length !== 6 || !matches([], candidates)) {
-                    throw new Error('PAID_BASIC_1939_REVERSE_ARCHIVE_SCOPE_DRIFT');
+                const sameOperation = savedCurrentCollection
+                    ? createAnalysisV2ProviderInputHash(apifyCanonicalInput) === receipt.inputHash
+                        && createAnalysisV2ProviderOperationKey('candidate-likers', apifyCanonicalInput) === receipt.operationKey
+                    : candidates.length === 6 && matches([], candidates);
+                if (!sameOperation) {
+                    throw new Error(savedCurrentCollection
+                        ? 'ANALYSIS_V2_REVERSE_LIKE_ARCHIVE_SCOPE_MISMATCH' : 'PAID_BASIC_1939_REVERSE_ARCHIVE_SCOPE_DRIFT');
                 }
                 const likers = await adapter.getPostLikers(candidates.map(row => row.postUrl), REVERSE_LIKE_LIMIT, {
                     resumeRunId: receipt.runId,
@@ -830,7 +837,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                             : 'not_collected' as const,
                 });
             }));
-            if (retainedBasic && results.filter(row => row.status === 'not_collected').length !== 4) {
+            if (retainedBasic && !firstCollection && !savedCurrentCollection
+                && results.filter(row => row.status === 'not_collected').length !== 4) {
                 throw new Error('PAID_BASIC_1939_REVERSE_ARCHIVE_RESULT_DRIFT');
             }
             if (archive) {

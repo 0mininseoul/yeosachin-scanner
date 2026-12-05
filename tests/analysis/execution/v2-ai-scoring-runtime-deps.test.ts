@@ -733,6 +733,49 @@ describe('analysis V2 reverse-like production collector', () => {
         }));
     });
 
+    it.each(['first', 'saved'] as const)('accepts the scoped %s reverse collection without the legacy gap count', async mode => {
+        const candidate = {
+            candidateId: 'candidate:a',
+            postUrl: 'https://www.instagram.com/p/POST_A/',
+            declaredLikesCount: 0,
+            declaredLikesCountKnown: true,
+        };
+        const canonicalInput = ['candidate-likers-v3', 'target.account', '100', candidate.candidateId,
+            candidate.postUrl, '0', 'true'].map(part => `${Buffer.byteLength(part, 'utf8')}:${part}`).join('\n');
+        const operationKey = createAnalysisV2ProviderOperationKey('candidate-likers', canonicalInput);
+        const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
+        const getPostLikers = vi.fn(async () => []);
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore: { load: async () => ({
+                ...await reverseLikeContext().load(), paidVertexIncidentRecovery: true as const,
+            }) },
+            providerRunStore: {
+                bindAdapterCheckpoint,
+                load: vi.fn(async () => ({ status: 'succeeded', runId: 'StoredRunA' })),
+            } as unknown as AnalysisV2ProviderRunStore,
+            adoptionStore: { resolve: async () => { throw new Error('unexpected adoption'); } },
+            loadRetainedBasic1939ReverseReceipt: async () => mode === 'first' ? { firstCollection: true } : {
+                savedCurrentCollection: true, operationKey, inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
+                actorId: 'fixture/likes', credentialSlot: 'secondary', runId: 'StoredRunA', maxChargeUsd: 1,
+            },
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: {},
+        });
+        const claim = { requestId, jobKey: 'track:reverse-likes:collect', claimToken, jobInputHash: consumerInputHash,
+            targetUsername: 'target.account', limitPerPost: 100 as const };
+        const result = await collector.collect({ ...claim, candidates: [candidate] });
+        expect(result.results).toEqual([{ candidateId: 'candidate:a', status: 'not_observed' }]);
+        expect(getPostLikers).toHaveBeenCalledOnce();
+        expect(bindAdapterCheckpoint).toHaveBeenCalledTimes(mode === 'first' ? 1 : 0);
+        if (mode === 'saved') {
+            expect(getPostLikers).toHaveBeenCalledWith([candidate.postUrl], 100,
+                expect.objectContaining({ resumeRunId: 'StoredRunA' }));
+            await expect(collector.collect({ ...claim, candidates: [{ ...candidate, declaredLikesCount: 1 }] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_ARCHIVE_SCOPE_MISMATCH');
+            expect(getPostLikers).toHaveBeenCalledOnce();
+        }
+    });
+
     it('reads the settled shortlist Dataset for an enrolled score recovery without reserving a run', async () => {
         const bindAdapterCheckpoint = vi.fn();
         const getPostLikers = vi.fn(async () => []);
