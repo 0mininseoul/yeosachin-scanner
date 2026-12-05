@@ -66,7 +66,11 @@ BEGIN
     IF candidate_sha='32532d994f39d05b471860996f91f776ec602bf0d4ab535997d3f5f182f35207' THEN
         IF proof->>'avatarArchiveSha' IS DISTINCT FROM 'e522e6701c756e2c8ce3fb38bb26d88cdd70bb1222523c7db7c61a20a166e65d'
            OR encode(sha256(convert_to(proof->>'triageAccountId','UTF8')),'hex') IS DISTINCT FROM
-             '0a26080c990f32b8f69fdb943bae93215caf274d101dedf11025fbd1cf996c5e' THEN RETURN NULL; END IF;
+             '0a26080c990f32b8f69fdb943bae93215caf274d101dedf11025fbd1cf996c5e'
+           OR encode(sha256(convert_to(proof->>'sourceOperationKey','UTF8')),'hex') IS DISTINCT FROM 'c6bc672944976016b426dc4ba600c8782d091fc359454915516c7c8af635a816'
+           OR encode(sha256(convert_to(proof->>'recoveryOperationKey','UTF8')),'hex') IS DISTINCT FROM 'a421e600259289dd53c2a1b4b29af47c01cf2e4df289c3643ce10937bf6a466e'
+           OR public.paid_basic_2047_first_feature_source_unused(p_request,proof->>'sourceOperationKey') IS NOT TRUE
+        THEN RETURN NULL; END IF;
         SELECT checkpoint.result_json INTO STRICT source
         FROM public.maintenance_jobs m
         CROSS JOIN LATERAL jsonb_array_elements(m.payload->'inputs') original(value)
