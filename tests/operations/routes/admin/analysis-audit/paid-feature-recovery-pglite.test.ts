@@ -305,7 +305,7 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
     const selectedIds=['profile:fixture1','post:fixture1-1:thumbnail','post:fixture1-2:thumbnail','post:fixture1-3:thumbnail'];
     const originalTriage={ evidenceBasis:'display_name_only' };
     const features={ oneLineOverview:'저장된 공개 여행 기록과 사진의 구성이 이어져요',appearanceGrade:4,exposureScore:2,
-        partnerExclusionContext:'none',marriageEvidence:'none',partnerEvidence:'none' };
+        partnerExclusionContext:'none',marriageEvidence:'none',partnerEvidence:'none',evidenceSelectionIds:{marriagePartner:[]} };
     const rpc = async <T>(call:string,args:unknown[]) => (await db.query<{value:T}>(`SELECT ${call} AS value`,args)).rows[0].value;
     try {
         await db.exec(schema);
@@ -321,6 +321,7 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
             CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints(request_id uuid,stage_kind text,batch_key int,payload jsonb,item_count int);
             CREATE TABLE public.analysis_v2_media_artifacts(request_id uuid,registration_job_key text,artifact_key text,artifact_kind text,
                 content_sha256 text,deleted_at timestamptz,expires_at timestamptz);
+            CREATE TABLE public.analysis_v2_candidate_feature_manifests(request_id uuid,batch int,producer_job_key text);
             CREATE TABLE public.analysis_v2_dag_batch_topology(request_id uuid,topology_kind text,item_count int);
             CREATE TABLE public.analysis_v2_paid_gender_applications(request_id uuid,revision int,bundle_version int,roster_size int,minimum_determined int,determined int);
             CREATE TABLE public.analysis_order_audit_candidates(request_id uuid,version int,candidate_id text,username text,created_at timestamptz);
@@ -520,6 +521,39 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
         expect(await resume()).toBe('resumed');
         expect(await resume()).toBe('already_resumed');
         expect(await rpc('(SELECT unavailable_reason FROM public.analysis_v2_candidate_feature_rows WHERE candidate_id=$1)',[candidate(1)])).toBeNull();
+        const nativePartnerMatcher=routine('20260723013000_fix_partner_safety_checkpoint_contract.sql','analysis_v2_result_partner_safety_row_matches');
+        await db.exec(nativePartnerMatcher);
+        const capturedMatcher=await rpc<string>('pg_get_functiondef($1::regprocedure)',
+            ['analysis_v2_result_partner_safety_row_matches(uuid,text,jsonb)']);
+        await db.exec(capturedMatcher.replace('p_value jsonb)','p_value jsonb,p_verified_sources uuid[])'));
+        await db.exec(routine('20260713185711_add_analysis_v2_result_finalization.sql','analysis_v2_result_valid_ref_list'));
+        const partnerRow=(candidateId:string) => ({
+            candidateId,source:'not_collected',hasStrongPartnerEvidence:false,hasWeakPartnerEvidence:false,strongEvidenceBasis:'none',
+            evidenceSelectionIds:[],bundleId:null,operationKey:null,aiResultHash:null,
+        });
+        const partnerProof=(candidateId:string, production=true)=>rpc<boolean>(
+            production ? "analysis_v2_result_partner_safety_row_matches($1,'track:partner-safety',$2,'{}'::uuid[])"
+                : "analysis_v2_result_partner_safety_row_matches($1,'track:partner-safety',$2)",
+            [requestId,JSON.stringify(partnerRow(candidateId))]);
+        await db.query("INSERT INTO public.analysis_v2_candidate_feature_manifests VALUES ($1,0,'track:profile-ai:batch:0')",[requestId]);
+        await db.query("INSERT INTO public.analysis_v2_ai_result_checkpoints VALUES ($1,'track:profile-ai:batch:0',$2,'featureAnalysis',$3,$4,$5,$6,'generated',1)",
+            [requestId,feature(12),sha(61),JSON.stringify(features),sha(2),sha(12)]);
+        const setOther=(operation:string,hash:string)=>db.query(`UPDATE public.analysis_v2_candidate_feature_rows SET classification_source='manual_review',
+            terminal_classification='verified_female',media_context=$1,feature_operation_key=$2,feature_result_hash=$3 WHERE candidate_id=$4`,
+            [JSON.stringify(media),operation,hash,candidate(2)]);
+        await setOther(feature(12),sha(61));
+        expect(await partnerProof(candidate(2))).toBe(true);
+        expect(await partnerProof(candidate(1))).toBe(false);
+        await db.exec(go('20261205170000_allow_sealed_paid_basic_1601_partner_feature_lineage.sql'));
+        expect(await partnerProof(candidate(1))).toBe(true);
+        expect(await partnerProof(candidate(1),false)).toBe(true);
+        expect(await partnerProof(candidate(2))).toBe(true);
+        await setOther(feature(11),sha(60));
+        expect(await partnerProof(candidate(2))).toBe(false);
+        await db.query('UPDATE public.analysis_v2_candidate_feature_rows SET feature_result_hash=$1 WHERE candidate_id=$2',[sha(999),candidate(1)]);
+        expect(await partnerProof(candidate(1))).toBe(false);
+        await db.query('UPDATE public.analysis_v2_candidate_feature_rows SET feature_result_hash=$1 WHERE candidate_id=$2',[sha(60),candidate(1)]);
+
         expect(await rpc('(SELECT determined FROM public.analysis_v2_paid_gender_applications WHERE request_id=$1)',[requestId])).toBe(100);
         expect(await rpc("load_analysis_v2_profile_ai_stage_batches($1,'',$2,'')",[requestId,lease])).toMatchObject({
             paidGenderReview:{rosterSize:107,minimumDetermined:59,decisions:{[original.candidateId]:'female'},recoveredFeature:evidence},
