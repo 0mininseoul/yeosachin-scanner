@@ -702,6 +702,48 @@ function mapProfile(
     };
 }
 
+/** Reads the one known post without weakening the ordinary full-profile parser. */
+export function parseRetainedSinglePostProfile(row: unknown, target: string): InstagramProfile {
+    if (attributedApifyProfileUsername(row) !== target) {
+        throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+    }
+    const profile = mapProfile(row as Record<string, unknown>, 'preview');
+    if (profile.isPrivate || profile.postsCount !== 2 || profile.latestPosts?.length !== 1) {
+        throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+    }
+    return profile;
+}
+
+export function parseBoundApifyTargetPost(
+    row: unknown, target: string, shortcode: string, kind: 'p' | 'reel',
+): InstagramPost {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+        throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+    }
+    const item = row as Record<string, unknown>;
+    const nestedOwner = typeof item.owner === 'object' && item.owner !== null
+        ? (item.owner as Record<string, unknown>).username : undefined;
+    const owners = [item.ownerUsername, nestedOwner].filter(name => name !== undefined && name !== null);
+    const direct = `https://www.instagram.com/${kind}/${shortcode}`;
+    const isUrl = (value: unknown, expected: string) => typeof value === 'string' && value.replace(/\/$/, '') === expected;
+    // The official reels output uses the /p/ alias for the same public shortcode.
+    const samePost = isUrl(item.url, direct) ||
+        (kind === 'reel' && isUrl(item.url, `https://www.instagram.com/p/${shortcode}`));
+    if (!owners.length || owners.some(name => typeof name !== 'string' || name.toLowerCase() !== target)
+        || item.shortCode !== shortcode || !samePost
+        || (item.inputUrl !== undefined && !isUrl(item.inputUrl, direct))) {
+        throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+    }
+    // A reel can repeat its cover URL in images. It is not carousel evidence.
+    const reelCover = kind === 'reel' && Array.isArray(item.images) && item.images.length === 1
+        && item.images[0] === item.displayUrl;
+    const post = parseApifyLatestPost(reelCover ? { ...item, images: [] } : item, 0);
+    if ((kind === 'reel') !== (post.type === 'reel')) {
+        throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+    }
+    return post;
+}
+
 function mapExistingAdmissionProfile(row: Record<string, unknown>): InstagramProfile {
     try {
         return mapProfile(row, 'full');

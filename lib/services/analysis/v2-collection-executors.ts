@@ -4,6 +4,11 @@ import {
 } from './v2-paid-standard-0416-retained-followers';
 import { createHash } from 'node:crypto';
 import {
+    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP,
+    readPaidTargetSinglePostProfile, runPaidTargetSinglePost,
+} from '@/lib/services/instagram/providers/apify-paid-target-post';
+import { successfulProfileAttempt } from '@/lib/services/instagram/providers/profile-attempt';
+import {
     BASIC_170053_FOLLOWING_ARCHIVES_RECEIPT, loadPaidBasic170053FollowingArchives,
 } from './v2-paid-basic-170053-following-archives';
 import { loadPaidStandard1053FollowerUnion, STANDARD_1053_FOLLOWER_UNION_RECEIPT } from './v2-paid-standard-1053-follower-union';
@@ -244,6 +249,8 @@ export interface AnalysisV2CollectionExecutorDependencies {
     loadPaidBasic1332CoregentArchive?: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2?: ProfileBatchFetcher;
     runProfileRepair?: ProfileRepairRunner;
+    readPaidTargetSinglePostProfile?: typeof readPaidTargetSinglePostProfile;
+    runPaidTargetSinglePost?: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile?: typeof loadRetainedAbortedProfile;
     interactionAdapter?: ApifyInteractionAdapter;
     selfHostedAuthInteractionAdapter?: ApifyInteractionAdapter;
@@ -280,6 +287,8 @@ interface ResolvedDependencies {
     loadPaidBasic1332CoregentArchive: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2: ProfileBatchFetcher;
     runProfileRepair: ProfileRepairRunner;
+    readPaidTargetSinglePostProfile: typeof readPaidTargetSinglePostProfile;
+    runPaidTargetSinglePost: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile: typeof loadRetainedAbortedProfile;
     interactionAdapter: ApifyInteractionAdapter;
     selfHostedAuthInteractionAdapter: ApifyInteractionAdapter;
@@ -324,6 +333,8 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         loadPaidBasic1332CoregentArchive: input.loadPaidBasic1332CoregentArchive ?? loadPaidBasic1332CoregentArchive,
         getProfilesBatchV2: input.getProfilesBatchV2 ?? getProfilesBatchV2,
         runProfileRepair: input.runProfileRepair ?? runAnalysisV2ProfileRepair,
+        readPaidTargetSinglePostProfile: input.readPaidTargetSinglePostProfile ?? readPaidTargetSinglePostProfile,
+        runPaidTargetSinglePost: input.runPaidTargetSinglePost ?? runPaidTargetSinglePost,
         loadRetainedAbortedProfile: input.loadRetainedAbortedProfile ?? loadRetainedAbortedProfile,
         interactionAdapter: input.interactionAdapter ?? apifyInteractionAdapter,
         selfHostedAuthInteractionAdapter:
@@ -2730,6 +2741,59 @@ async function restorePaidStandardTargetProfile(
         || originalRun.credentialSlot !== 'secondary') {
         throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
     }
+    const missing = request.paidStandardSungMissingPost;
+    if (missing) {
+        if (request.paidStandardSungTargetRecovery !== 'repair' || missing.shortcodeSha === missing.retainedShortcodeSha
+            || sha256(missing.shortcode) !== missing.shortcodeSha) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        const retained = await dependencies.readPaidTargetSinglePostProfile({
+            target, originalRunId: originalRun.runId, env: dependencies.env,
+        });
+        const first = retained.latestPosts?.[0];
+        if (retained.username.toLowerCase() !== target || retained.isPrivate || retained.postsCount !== 2
+            || retained.latestPosts?.length !== 1 || !first?.shortCode
+            || sha256(first.shortCode) !== missing.retainedShortcodeSha) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        const canonical = canonicalProviderInput([
+            'paid-standard-2040-single-target-post-v1', PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD,
+            target, missing.kind, missing.shortcodeSha,
+        ]);
+        const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonical);
+        const key = { ...claim, operationKey };
+        const binding = await bindApifyRun({
+            dependencies, claim, request, operation: 'profile-repair', operationKey,
+            inputHash: createAnalysisV2ProviderInputHash(canonical), actorId: PAID_TARGET_POST_ACTOR,
+            maxChargeUsd: PAID_TARGET_POST_CAP, requireCurrentProviderRun: true,
+        });
+        const startedAt = Date.now();
+        const post = await dependencies.runPaidTargetSinglePost({
+            target, reference: missing, checkpoint: binding.checkpoint, env: dependencies.env,
+        });
+        const proof = await requireSucceededRun(dependencies.providerRunStore, key);
+        if (proof.inputHash !== createAnalysisV2ProviderInputHash(canonical)
+            || proof.logicalProvider !== 'apify' || proof.actorId !== PAID_TARGET_POST_ACTOR
+            || proof.credentialSlot !== 'secondary' || proof.maxChargeUsd !== PAID_TARGET_POST_CAP
+            || (binding.checkpoint.resumeRunId && binding.checkpoint.resumeRunId !== proof.runId)
+            || (proof.actualUsageUsd !== null && (!Number.isFinite(proof.actualUsageUsd)
+                || proof.actualUsageUsd < 0 || proof.actualUsageUsd > PAID_TARGET_POST_CAP))
+            || first.id === post.id || post.shortCode !== missing.shortcode) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        if (!isReconciledSucceededRun(proof)) {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        const merged = successfulProfileAttempt({
+            requestedUsername: target, source: 'apify', requestCount: 1, latencyMs: Date.now() - startedAt,
+            profile: { ...retained, latestPosts: [first, post], returnedPostCount: 2 },
+        });
+        if (!validTarget(merged)) throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        return dependencies.profileCheckpointStore.checkpointFallback({
+            ...identity, results: checkpointAttemptResults([merged]),
+        });
+    }
+
     // Read the original run without cost callbacks. Its existing ledger owner is untouched.
     const retained = await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
