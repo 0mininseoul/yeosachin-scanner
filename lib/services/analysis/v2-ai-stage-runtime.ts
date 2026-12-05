@@ -107,6 +107,7 @@ export interface AnalysisV2AiJobFence {
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
     retainedNarrativeSingleProviderCall?: true;
     retainedPartnerSingleProviderCall?: true;
+    retainedFeatureSingleProviderCall?: string;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -311,6 +312,8 @@ function adapter<T>(
         ...((fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage')
             || (fence.retainedNarrativeSingleProviderCall && resultIdentity.stage === 'highRiskNarrative')
             || (fence.retainedPartnerSingleProviderCall && resultIdentity.stage === 'partnerSafety')
+            || (resultIdentity.stage === 'featureAnalysis'
+                && fence.retainedFeatureSingleProviderCall === resultIdentity.operationKey)
             ? { singleProviderCall: true as const } : {}),
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,
@@ -979,6 +982,10 @@ export function createDurableAnalysisV2AiStageRuntime(
         async features(input, fence, onAttemptReserved) {
             const policyVersion = assertAiStagePolicyVersion(fence);
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion);
+            if (fence.retainedFeatureSingleProviderCall
+                && (!fence.paidVertexIncidentRecovery || fence.retainedFeatureSingleProviderCall !== identity.operationKey)) {
+                throw new Error('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
+            }
             if (fence.retainedBasicProfileHistory
                 && !fence.retainedBasicProfileHistory.featureOperations.has(identity.operationKey)) {
                 if (fence.retainedBasicProfileHistory.retainedOnly) throw new AnalysisV2AiFeatureUnavailableError();
