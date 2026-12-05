@@ -626,6 +626,106 @@ function reusableTargetProfileRunStore(
 }
 
 describe('analysis V2 concrete collection executors', () => {
+    it('holds the scoped Standard relationship track until target evidence is complete', async () => {
+        const provider = providerStore();
+        const getFollowers = vi.fn();
+        const getFollowing = vi.fn();
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
+                paidStandardSungTargetRecovery: 'waiting_target',
+            })),
+            providerRunStore: provider.value,
+            getFollowers, getFollowing,
+        });
+
+        await expect(executor(stageContext('relationships', state({ planId: 'standard' }))))
+            .rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
+        expect(getFollowers).not.toHaveBeenCalled();
+        expect(getFollowing).not.toHaveBeenCalled();
+        expect(provider.bindAdapterCheckpoint).not.toHaveBeenCalled();
+    });
+
+
+    it.each([
+        { mode: 'archive' as const, completeOriginal: true, startsRepair: false, finishes: true },
+        { mode: 'archive' as const, completeOriginal: false, startsRepair: false, finishes: false },
+        { mode: 'repair' as const, completeOriginal: true, startsRepair: false, finishes: true },
+        { mode: 'repair' as const, completeOriginal: false, startsRepair: true, finishes: true },
+    ])('uses the existing target outcome before any approved repair ($mode / $completeOriginal)', async (scenario) => {
+        const stateForTarget = stageContext('target_evidence', state({ planId: 'standard' }));
+        const failed = {
+            outcome: { ...failure('target', 'apify').outcome, failureCategory: 'incomplete' as const, httpStatus: null },
+        };
+        const complete = { ...success('target', 'apify'), profile: profile('target', [post(0), post(1)]) };
+        const initial = inMemoryProfileStore({
+            requestId, jobKey: stateForTarget.job.jobKey,
+            requestedUsernames: ['target'], frozenUnresolvedUsernames: ['target'],
+            primaryResults: [failed], fallbackResults: [],
+            primaryCapturedAt: capturedAt, fallbackCapturedAt: null, ...unrepaired(),
+        });
+        const providers = providerStore();
+        const originalInput = canonicalProviderInput(['target-profile-fresh-v1', stateForTarget.job.inputHash, 'target']);
+        const original = storedRun({
+            requestId, jobKey: stateForTarget.job.jobKey, claimToken,
+            operationKey: createAnalysisV2ProviderOperationKey('target-profile', originalInput),
+            inputHash: createAnalysisV2ProviderInputHash(originalInput), logicalProvider: 'apify',
+            actorId: 'apify/instagram-profile-scraper', credentialSlot: 'secondary', maxChargeUsd: 0.0026,
+        });
+        const baseLoad = providers.load.getMockImplementation()!;
+        providers.load.mockImplementation(async input => input.operationKey === original.operationKey
+            ? original : baseLoad(input));
+        const getProfilesBatchV2 = vi.fn<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>(
+            async () => {
+                const results = scenario.completeOriginal ? [complete] : [failed];
+                return { results, primaryResults: results, fallbackResults: [],
+                    profiles: scenario.completeOriginal ? [complete.profile] : [],
+                    frozenUnresolvedUsernames: scenario.completeOriginal ? [] : ['target'] };
+            },
+        );
+        const runProfileRepair = vi.fn(async () => [complete]);
+        const getPostComments = vi.fn(async () => []);
+        const getPostLikers = vi.fn(async () => []);
+        const checkpointTargetEvidence = vi.fn(async () => ({
+            revision: 1, resultHash, interactorCount: 0,
+        }));
+        const executor = createAnalysisV2TargetEvidenceExecutor({
+            requestContextStore: contextStore(requestContext({
+                planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
+                paidStandardSungTargetRecovery: scenario.mode,
+            })),
+            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1' },
+            profileCheckpointStore: initial.store, providerRunStore: providers.value,
+            getProfilesBatchV2, runProfileRepair,
+            interactionAdapter: { getPostComments, getPostLikers },
+            evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        if (scenario.finishes) {
+            await expect(executor(stateForTarget)).resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
+        } else {
+            await expect(executor(stateForTarget)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        }
+        expect(getProfilesBatchV2).toHaveBeenCalledExactlyOnceWith(['target'], expect.objectContaining({
+            freshApifyOnly: true, allowApifyFallback: false, providerRun: {
+                resumeRunId: original.runId, logicalProvider: 'apify', actorId: original.actorId,
+                credentialSlot: 'secondary', maxChargeUsd: 0.0026,
+            },
+        }));
+        expect(runProfileRepair).toHaveBeenCalledTimes(scenario.startsRepair ? 1 : 0);
+        if (scenario.startsRepair) expect(runProfileRepair).toHaveBeenCalledWith(expect.objectContaining({
+            usernames: ['target'], credentialSlot: 'secondary', actorBuild: '0.0.888',
+        }));
+        expect(initial.current()?.primaryResults).toEqual([failed]);
+        expect(initial.store.checkpointFreshApify).not.toHaveBeenCalled();
+        expect(initial.store.checkpointFallback).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
+        expect(getPostComments).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
+        expect(getPostLikers).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
+        expect(providers.bindAdapterCheckpoint.mock.calls.map(([call]) => call.operationKey.split(':')[0]).sort())
+            .toEqual(scenario.startsRepair ? ['profile-repair', 'target-comments', 'target-likers']
+                : scenario.finishes ? ['target-comments', 'target-likers'] : []);
+    });
+
     function adoptedRelationshipStore(relationshipSourceDeclaredCount?: number) {
         const resolve = vi.fn(async (input: AnalysisV2ProviderRunReservationInput) => ({
             sourceRequestId: '8df77338-2672-4ef2-93fe-13a0683ec9b4',
