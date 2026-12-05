@@ -72,6 +72,7 @@ beforeAll(async () => {
         '20261203013000_add_admin_order_status_and_date_filters.sql',
         '20261204201000_sort_admin_orders_by_completion.sql',
         '20261204204500_use_recorded_order_completion_for_admin_sort.sql',
+        '20261205173500_use_current_request_for_admin_order_audit.sql',
     ]) {
         await db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     }
@@ -79,7 +80,13 @@ beforeAll(async () => {
 
 afterAll(() => db.close());
 
-type Row = { orderId: string; cursorPaidAt: string; completedAt: string | null };
+type Row = {
+    orderId: string;
+    requestId: string | null;
+    bundle: { version: number } | null;
+    cursorPaidAt: string;
+    completedAt: string | null;
+};
 
 async function sorted(cursor?: Row, status?: string, from?: string) {
     const { rows } = await db.query<{ data: { rows: Row[] } }>(
@@ -142,6 +149,41 @@ it('moves a recovered order to the top only when its fulfillment actually comple
         const first = await sorted();
         expect(orderNumbers(first)).toEqual([1, 6]);
         expect(first[0].completedAt).toBe('2026-12-04T13:15:00.123456+00:00');
+    } finally {
+        await db.exec('ROLLBACK');
+    }
+});
+
+it('opens the currently linked audit for a paid order and preserves direct access to an earlier attempt', async () => {
+    await db.exec('BEGIN');
+    try {
+        const { rows: fixtures } = await db.query<{ order_id: string; request_id: string }>(
+            'SELECT order_id, request_id FROM order_sort_fixture WHERE n IN (1,8) ORDER BY n',
+        );
+        const [current, previous] = fixtures;
+        await db.query(`
+            INSERT INTO analysis_order_audit_bundles (order_id,request_id,version)
+            VALUES ($1,$2,1),($1,$3,3)
+        `, [current.order_id, current.request_id, previous.request_id]);
+
+        const load = async (orderId: string | null, requestId: string | null) => {
+            const { rows } = await db.query<{ data: { rows: Row[] } }>(`
+                SELECT public.load_admin_orders_sorted(NULL,NULL,2,NULL,NULL,NULL,$1,$2,'paidAt',NULL) AS data
+            `, [orderId, requestId]);
+            return rows[0].data.rows[0];
+        };
+
+        expect(await load(current.order_id, null)).toMatchObject({
+            requestId: current.request_id, bundle: { version: 1 },
+        });
+        expect(await load(null, previous.request_id)).toMatchObject({
+            requestId: previous.request_id, bundle: { version: 3 },
+        });
+
+        await db.query('DELETE FROM analysis_order_audit_bundles WHERE request_id=$1', [current.request_id]);
+        expect(await load(current.order_id, null)).toMatchObject({
+            requestId: current.request_id, bundle: null,
+        });
     } finally {
         await db.exec('ROLLBACK');
     }
