@@ -34,6 +34,7 @@ import {
     type Tone,
 } from './console-data';
 import { Card, Chip, ErrorNotice, Loading, Meter, Segmented } from './console-ui';
+import { GenderReviewActions, GenderReviewChoices, useGenderReview, type GenderReviewEditor } from './gender-review';
 
 type StageSpec = ReturnType<typeof stageSpecs>[number];
 type NumberedStage = StageSpec & { number: number };
@@ -116,18 +117,32 @@ function MutualTable({ rows }: { rows: readonly MutualAuditRow[] }) {
     </table>;
 }
 
-function GenderTable({ rows, phase }: { rows: readonly GenderAuditRow[]; phase: 'initial' | 'final' }) {
+function GenderTable({ rows, phase, editor }: {
+    rows: readonly GenderAuditRow[];
+    phase: 'initial' | 'final';
+    editor?: GenderReviewEditor;
+}) {
     return <table className="ac-table"><caption className="ac-sr">{phase === 'initial' ? '1차' : '최종'} 성별 판정 목록</caption>
         <thead><tr><th>계정</th><th>공개 여부</th><th>판정</th><th className="ac-num">확신도</th><th>모델</th><th>근거</th><th>결과 해시</th></tr></thead>
         <tbody>{rows.map(row => {
             const result = row[phase];
-            const confirmedNonpersonal = phase === 'final' && row.nonpersonalEvidence !== undefined;
-            const tone: Tone = confirmedNonpersonal || result.output === 'female' ? 'ok' : result.output === null ? 'block' : 'none';
-            const label = confirmedNonpersonal ? '비개인 확인' : result.output === null ? '판정 없음' : GENDER_LABEL[result.output];
-            return <tr key={`${row.candidateId}:${phase}`} className={!confirmedNonpersonal && result.output === null ? 'is-block' : undefined}>
-                <td className="ac-strong">@{row.username}</td>
+            const manual = editor?.decisions.get(row.candidateId);
+            const confirmedNonpersonal = phase === 'final' && row.nonpersonalEvidence !== undefined && manual === undefined;
+            const output = manual ?? result.output;
+            const tone: Tone = confirmedNonpersonal || output === 'female' ? 'ok' : output === null ? 'block' : 'none';
+            const label = confirmedNonpersonal ? '비개인 확인' : output === null ? '판정 없음' : GENDER_LABEL[output];
+            const instagramUrl = phase === 'final' && /^[a-z0-9._]{1,30}$/i.test(row.username)
+                ? 'https://www.instagram.com/' + encodeURIComponent(row.username) + '/' : null;
+            return <tr key={`${row.candidateId}:${phase}`} className={!confirmedNonpersonal && output === null ? 'is-block' : undefined}>
+                <td className="ac-strong">{instagramUrl
+                    ? <a className="ac-link" href={instagramUrl} target="_blank" rel="noopener noreferrer">@{row.username}</a>
+                    : <>@{row.username}</>}</td>
                 <td>{row.isPrivate ? '비공개' : '공개'}</td>
-                <td><Chip tone={tone}>{label}</Chip></td>
+                <td>{editor?.draft && editor.editableCandidates.has(row.candidateId)
+                    ? <GenderReviewChoices username={row.username} disabled={editor.saving}
+                        value={editor.draft.get(row.candidateId) ?? (output === 'unavailable' ? null : output)}
+                        onChange={decision => editor.choose(row.candidateId, decision)} />
+                    : <Chip tone={tone}>{label}{manual === undefined ? '' : ' · 운영자'}</Chip>}</td>
                 <td className="ac-num">{result.confidence ?? '미상'}</td>
                 <td className="ac-tabular">{result.model ?? '미상'}</td>
                 <td className="ac-muted ac-wrap">{result.reason ?? '근거 미상'}</td>
@@ -189,10 +204,10 @@ function RiskTable({ rows, retention }: { rows: readonly RiskAuditRow[]; retenti
     </table>;
 }
 
-function StageRows({ payload, spec }: { payload: OrderAuditLoadPayload; spec: StageSpec }) {
+function StageRows({ payload, spec, editor }: { payload: OrderAuditLoadPayload; spec: StageSpec; editor?: GenderReviewEditor }) {
     if (payload.rows.length === 0) return <p className="ac-empty">저장된 행이 없습니다.</p>;
     if (spec.mode === 'mutuals' && payload.section === 'mutuals') return <MutualTable rows={payload.rows} />;
-    if ((spec.mode === 'initial' || spec.mode === 'final') && payload.section === 'gender') return <GenderTable rows={payload.rows} phase={spec.mode} />;
+    if ((spec.mode === 'initial' || spec.mode === 'final') && payload.section === 'gender') return <GenderTable rows={payload.rows} phase={spec.mode} editor={editor} />;
     if ((spec.mode === 'likes' || spec.mode === 'comments') && payload.section === 'interactions') return <InteractionTable rows={payload.rows} mode={spec.mode} />;
     if (spec.mode === 'risk' && payload.section === 'risk') return <RiskTable rows={payload.rows} retention={payload.summary.retention} />;
     return <p className="ac-empty">이 구간의 데이터를 찾지 못했습니다.</p>;
@@ -205,6 +220,8 @@ function StagePanel({ requestId, spec }: { requestId: string; spec: NumberedStag
     const [error, setError] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [reload, setReload] = useState(0);
+    const isFinalGender = spec.mode === 'final';
+    const editor = useGenderReview(isFinalGender ? requestId : null);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -225,14 +242,29 @@ function StagePanel({ requestId, spec }: { requestId: string; spec: NumberedStag
     }, [cursor, filter, reload, requestId, spec.section]);
 
     const begin = () => { setLoading(true); setError(null); };
+    const reviewVersionMatches = Boolean(payload && editor.review && payload.summary.version === editor.review.bundleVersion);
 
     return <Card
         title={`STEP ${spec.number} · ${spec.title}`}
         description={`${spec.subtitle} · 수집 ${formatCount(spec.collected)} / 선언 ${formatCount(spec.declared)}`}
-        actions={spec.filters.length > 1 ? <Segmented label="목록 필터" value={filter} onChange={value => { if (value === filter) return; begin(); setFilter(value); setCursor(0); }} options={spec.filters} /> : null}
+        actions={<>
+            {spec.filters.length > 1 ? <Segmented label="목록 필터" value={filter}
+                onChange={value => { if (value === filter) return; begin(); setFilter(value); setCursor(0); }}
+                options={spec.filters} /> : null}
+            {isFinalGender ? <GenderReviewActions editor={editor} versionMatches={reviewVersionMatches} /> : null}
+        </>}
     >
         <ErrorNotice message={error} onRetry={() => { begin(); setReload(value => value + 1); }} />
-        {loading && !payload ? <Loading label="목록을 불러오는 중…" /> : payload ? <div className="ac-table-box"><StageRows payload={payload} spec={spec} /></div> : null}
+        {editor.feedback?.error ? <ErrorNotice message={editor.feedback.message} /> : null}
+        {editor.feedback && !editor.feedback.error ? <p className="ac-muted" role="status">{editor.feedback.message}</p> : null}
+        {editor.review?.editable && payload && !reviewVersionMatches
+            ? <ErrorNotice message="판정 목록이 변경됐어요. 최신 목록을 확인해 주세요."
+                onRetry={() => { editor.cancel(); begin(); setReload(value => value + 1); }} /> : null}
+        {editor.draft && editor.draft.size > 0 ? <p className="ac-muted" aria-live="polite">{editor.draft.size}건 수정</p> : null}
+        {!editor.draft && editor.decisions.size > 0 ? <p className="ac-muted">운영자 판정 {editor.decisions.size}건 저장</p> : null}
+        {loading && !payload ? <Loading label="목록을 불러오는 중…" /> : payload ? <div className="ac-table-box">
+            <StageRows payload={payload} spec={spec} editor={isFinalGender && reviewVersionMatches ? editor : undefined} />
+        </div> : null}
         {payload ? <div className="ac-pager">
             <span>{formatCount(payload.total)}건 중 {formatCount(Math.min(cursor + payload.rows.length, payload.total))}건까지 표시</span>
             <div className="ac-row">
