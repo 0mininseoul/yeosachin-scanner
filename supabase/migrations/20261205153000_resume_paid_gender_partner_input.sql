@@ -9,8 +9,10 @@ RETURNS TABLE(operation_key text, result_hash text) LANGUAGE sql STABLE SET sear
     JOIN public.analysis_v2_ai_result_checkpoints c
       ON (c.request_id, c.job_key, c.operation_key, c.attempt, c.reservation_token, c.stage) =
          (a.request_id, a.job_key, a.operation_key, a.attempt, a.reservation_token, a.stage)
-    JOIN public.vertex_ai_budget_reservations b ON (b.run_id, b.operation_key, b.attempt) =
-         (c.request_id::text, c.operation_key, c.attempt)
+    JOIN public.earlybird_orders o ON o.result_request_id = a.request_id
+    JOIN public.vertex_ai_budget_reservations b
+      ON (b.run_id, b.order_id, b.operation_key, b.attempt, b.model_name, b.model_location) =
+         (c.request_id::text, o.id::text, c.operation_key, c.attempt, a.model_name, a.location)
     WHERE (a.request_id, a.job_key, a.stage, a.status) = (p_request_id, 'track:partner-safety:batch:0', 'partnerSafety', 'success')
       AND a.usage_complete AND a.terminalized_at IS NOT NULL AND c.source = 'generated'
       AND b.state = 'settled' AND NOT b.usage_unknown AND b.actual_cost_usd IS NOT NULL;
@@ -66,6 +68,7 @@ BEGIN
     SELECT a.* INTO application FROM public.analysis_v2_paid_gender_applications a
     WHERE (a.request_id, a.revision, a.bundle_version, a.roster_size, a.minimum_determined, a.determined) =
           (p_request_id, p_revision, 2, 89, 49, 82)
+      AND a.revision = (SELECT max(r.revision) FROM public.analysis_v2_paid_gender_reviews r WHERE r.request_id = a.request_id)
       AND EXISTS (SELECT FROM public.maintenance_jobs m WHERE (m.kind, m.target_key_hash, m.state) = ('rearm', prior_marker, 'succeeded')
           AND m.payload->>'revision' = a.revision::text AND m.payload->>'bundle_version' = a.bundle_version::text
           AND m.payload->>'determined_count' = a.determined::text)
@@ -204,14 +207,15 @@ EXCEPTION WHEN lock_not_available THEN
 END;
 $$;
 
--- The partner worker checks this key against its prepared shortlist before
--- starting any new calls. The original checkpoint cache then serves the key.
+-- The partner worker checks this key against its prepared shortlist and verifies
+-- the cached result hash before starting any new calls.
 CREATE FUNCTION public.load_recovered_paid_gender_partner_operation(
     p_request_id uuid, p_job_key text, p_claim_token uuid, p_job_input_hash text
-) RETURNS text LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $$
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER STABLE SET search_path = '' AS $$
 DECLARE
     marker_payload jsonb;
     retained_operation text;
+    retained_result_hash text;
 BEGIN
     IF p_job_key IS DISTINCT FROM 'track:partner-safety:batch:0' THEN RETURN NULL; END IF;
     SELECT m.payload INTO marker_payload FROM public.maintenance_jobs m
@@ -227,11 +231,12 @@ BEGIN
           AND r.status = 'processing' AND f.status = 'analysis_in_progress') THEN
         RAISE EXCEPTION 'PAID_GENDER_PARTNER_RECOVERY_CLAIM_MISMATCH';
     END IF;
-    SELECT min(c.operation_key) INTO retained_operation FROM public.retained_paid_gender_partner_success(p_request_id) c
+    SELECT min(c.operation_key), min(c.result_hash) INTO retained_operation, retained_result_hash
+    FROM public.retained_paid_gender_partner_success(p_request_id) c
     WHERE (encode(sha256(convert_to(c.operation_key, 'UTF8')), 'hex'), c.result_hash) =
           (marker_payload->>'retained_operation_sha256', marker_payload->>'retained_result_sha256') HAVING count(*) = 1;
     IF NOT FOUND THEN RAISE EXCEPTION 'PAID_GENDER_PARTNER_RECOVERY_CHECKPOINT_MISMATCH'; END IF;
-    RETURN retained_operation;
+    RETURN jsonb_build_object('operationKey', retained_operation, 'resultHash', retained_result_hash);
 END;
 $$;
 
