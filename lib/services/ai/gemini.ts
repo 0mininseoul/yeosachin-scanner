@@ -1,8 +1,18 @@
 import { currentStandardResolverAdmission } from './standard-resolver-admission';
 import { acquirePaidFeatureSlot, acquireResolverGenerationSlots, acquireCachedResolverSlots, AsyncSemaphore, getGeminiGenerationLimiter, getStageGenerationSemaphore, runWithMixedFeatureSlot } from './gemini-generation-limiter';
 import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, paidStandardFeaturePoolEnabled, paidStandardFeatureAdmissionDeadline } from '@/lib/services/analysis/paid-standard-capacity';
-import { VertexDispatchAuthorizationError, VertexDispatchWindow, vertexDispatchFetch } from './vertex-dispatch-window';
+import {
+    reopenVertexDispatchForFallback,
+    VertexDispatchAuthorizationError,
+    VertexDispatchWindow,
+    vertexDispatchFetch,
+} from './vertex-dispatch-window';
 import { generateWithMonogpt, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
+import {
+    ANALYSIS_OPENAI_FALLBACK_STAGES,
+    generateWithOpenAiFallback,
+    readAnalysisOpenAiKey,
+} from './openai-fallback-transport';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
@@ -175,6 +185,28 @@ async function runWithGenerationSlot<T>(
         () => mixedFeature ? runWithMixedFeatureSlot(generationLimiterState, true, runShared, signal) : runShared(),
         signal,
     );
+}
+
+const PROVIDER_FALLBACK_STATUSES = new Set([403, 408, 429, 500, 502, 503, 504]);
+
+/** An HTTP answer that shows the provider did not generate: safe to try the next one. */
+function isProviderFallbackError(error: unknown): boolean {
+    if (error instanceof MonogptForbiddenError) return true;
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+    return typeof status === 'number' && PROVIDER_FALLBACK_STATUSES.has(status);
+}
+
+function logProviderFallback(
+    stage: AiStageName | undefined, model: string, to: 'vertex' | 'openai' | 'exhausted', cause: unknown,
+): void {
+    const status = cause && typeof cause === 'object' && 'status' in cause ? cause.status : undefined;
+    console.warn(JSON.stringify({
+        event: 'gemini.provider_fallback',
+        stage: stage ?? null,
+        model,
+        to,
+        http_status: typeof status === 'number' ? status : null,
+    }));
 }
 
 function getGenAIClient(): GoogleGenAI {
@@ -1099,6 +1131,9 @@ export async function analyzeWithGemini<T>(
         let responseReceivedBeforeAbort = false;
         let receivedCostUsd: number | null = null;
         let monogptCostUsd: number | null = null;
+        let fallbackCostUsd: number | null = null;
+        // Which provider answered this attempt: MonoGPT first, then Vertex, then OpenAI.
+        let servedBy = (monogptKey ? 'monogpt' : 'vertex') as 'monogpt' | 'vertex' | 'openai';
         let committedFence: Error | undefined;
         let budgetSettled = false;
         let devUnusedSettlementFailed = false;
@@ -1201,14 +1236,52 @@ export async function analyzeWithGemini<T>(
                 };
                 const generate = async () => {
                     if (client) return client.models.generateContent(generationRequest);
-                    const result = await generateWithMonogpt({
-                        apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
-                        schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
-                        mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
-                        temperature, signal: abortSignal,
-                    });
-                    monogptCostUsd = result.costUsd;
-                    return result;
+                    let primaryError: unknown;
+                    try {
+                        const result = await generateWithMonogpt({
+                            apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
+                            schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
+                            mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
+                            temperature, signal: abortSignal,
+                        });
+                        monogptCostUsd = result.costUsd;
+                        return result;
+                    } catch (error) {
+                        if (!isProviderFallbackError(error) || abortSignal?.aborted
+                            || !reopenVertexDispatchForFallback()) throw error;
+                        primaryError = error;
+                    }
+                    // Every fallback that fails ends with the MonoGPT error, so the attempt keeps
+                    // today's retry and deterministic-fallback classification.
+                    logProviderFallback(stage, modelName, 'vertex', primaryError);
+                    let vertexError: unknown;
+                    try {
+                        const response = await getGenAIClient().models.generateContent({
+                            ...generationRequest,
+                            config: { ...config, httpOptions: { ...config.httpOptions, retryOptions: { attempts: 1 } } },
+                        });
+                        servedBy = 'vertex';
+                        return response;
+                    } catch (error) {
+                        vertexError = error;
+                    }
+                    const openAiKey = stage && ANALYSIS_OPENAI_FALLBACK_STAGES.has(stage) ? readAnalysisOpenAiKey() : null;
+                    if (!openAiKey || !isProviderFallbackError(vertexError) || abortSignal?.aborted
+                        || !reopenVertexDispatchForFallback()) throw primaryError;
+                    logProviderFallback(stage, modelName, 'openai', vertexError);
+                    try {
+                        const result = await generateWithOpenAiFallback({
+                            apiKey: openAiKey, prompt, images: selectedImages, schema: responseJsonSchema,
+                            thinkingLevel: resolvedThinkingLevel, mediaResolution: resolvedMediaResolution,
+                            maxOutputTokens: resolvedMaxOutputTokens, signal: abortSignal,
+                        });
+                        servedBy = 'openai';
+                        fallbackCostUsd = result.costUsd;
+                        return result;
+                    } catch (error) {
+                        logProviderFallback(stage, modelName, 'exhausted', error);
+                        throw primaryError;
+                    }
                 };
                 const dispatch = async () => {
                     if (cachedResolver && performance.now() >= cachedResolver.latestStart) {
@@ -1443,14 +1516,16 @@ export async function analyzeWithGemini<T>(
                 throw new Error('AI_GENERATION_DEADLINE_EXCEEDED');
             }
             const usage = extractStrictUsageMetadata(response.usageMetadata);
-            const costEstimate = !monogpt && usage.tokenUsage
+            const costEstimate = servedBy === 'vertex' && usage.tokenUsage
                 ? estimateGeminiRequestCost(
                     usage.tokenUsage,
                     modelName,
                     GOOGLE_CLOUD_LOCATION
                 )
                 : null;
-            receivedCostUsd = monogpt ? monogptCostUsd : costEstimate?.totalCostUsd ?? null;
+            receivedCostUsd = servedBy === 'monogpt' ? monogptCostUsd
+                : servedBy === 'openai' ? fallbackCostUsd
+                : costEstimate?.totalCostUsd ?? null;
             if (budgetReservation && !budgetSettled) {
                 await resolvedBudgetGuard?.settle(budgetReservation, {
                     actualCostUsd: receivedCostUsd,

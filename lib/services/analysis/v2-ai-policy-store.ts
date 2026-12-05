@@ -60,6 +60,7 @@ export interface AnalysisV2AiPolicyStore {
         paidPlus010417ArchiveRecovery?: true;
         publicDisplayNameTriage?: true;
         publicDisplayNameAdvisory?: true;
+        paidGenderRuleV2?: true;
         retainedStandard0956UnavailableResolvers?: readonly string[];
         retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
         retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
@@ -76,6 +77,7 @@ const runtimePolicySchema = z.object({
     paidPlus010417ArchiveRecovery: z.literal(true).optional(),
     publicDisplayNameTriage: z.literal(true).optional(),
     publicDisplayNameAdvisory: z.literal(true).optional(),
+    paidGenderRuleV2: z.literal(true).optional(),
     retainedPlus1037ProfileBatches: z.array(retainedPlus1037Profiles).length(4)
         .refine(rows => new Set(rows.map(row => row.batch)).size === 4).optional(),
     retainedStandard1053Profiles: z.array(retainedStandard1053Profile).length(14)
