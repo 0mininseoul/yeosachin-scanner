@@ -3036,6 +3036,9 @@ export async function featureAnalysis(
                         retryResponseRejections: true,
                     }
                     : {}),
+                ...(prepared.singleProviderCall
+                    ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false }
+                    : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),
