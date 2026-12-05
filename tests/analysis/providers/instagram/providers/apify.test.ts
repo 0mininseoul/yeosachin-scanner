@@ -3221,6 +3221,61 @@ describe('apifyProvider', () => {
             });
     });
 
+    it.each([
+        { shape: 'empty', posts: [] },
+        { shape: 'short', posts: [{
+            id: '1',
+            shortCode: 'abcde',
+            type: 'Image',
+            displayUrl: 'https://example.com/post.jpg',
+            timestamp: 1_767_225_600,
+        }] },
+    ])('projects admission counts from the same succeeded dataset with $shape posts', async ({ posts }) => {
+        const { client, call, listItems } = mockClient([{
+            ...profileItem('target'),
+            postsCount: 2,
+            latestPosts: posts,
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678',
+            logicalProvider: 'apify' as const,
+            actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary' as const,
+            maxChargeUsd: APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
+            recordUsage: vi.fn(),
+        };
+
+        const summary = await provider.getProfile('target', context, { allowIncompletePostsForAdmission: true });
+        expect(summary).toMatchObject({ username: 'target', followersCount: 1, followingCount: 1, isPrivate: false });
+        expect(summary).not.toHaveProperty('latestPosts');
+        expect(call).not.toHaveBeenCalled();
+        expect(listItems).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { failure: 'invalid profile counts', row: { followersCount: -1 } },
+        { failure: 'invalid posts', row: { latestPosts: [{ type: 'unexpected' }] } },
+        { failure: 'mismatched target', row: { username: 'different' } },
+    ])('rejects $failure when rereading a succeeded run for admission', async ({ row }) => {
+        const { client, call, listItems } = mockClient([{
+            ...profileItem('target'),
+            postsCount: 2,
+            ...row,
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+
+        await expect(provider.getProfile('target', {
+            resumeRunId: 'StoredRun12345678',
+            credentialSlot: 'quinary',
+            maxChargeUsd: APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
+            recordUsage: vi.fn(),
+        }, { allowIncompletePostsForAdmission: true })).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+
+        expect(call).not.toHaveBeenCalled();
+        expect(listItems).toHaveBeenCalledOnce();
+    });
+
     it('exports the full-profile wrapper without stripping latest posts', async () => {
         const expected: InstagramProfile = {
             username: 'target',

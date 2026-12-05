@@ -42,6 +42,14 @@ export const APIFY_PROFILE_NO_ITEMS_ERROR = 'SCRAPING_INCOMPLETE_ERROR: Apify re
 export const APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD = 0.0026;
 export const APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD = 0.003;
 const APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS = 75;
+const APIFY_PROFILE_NO_USABLE_POSTS_ERROR =
+    'SCRAPING_INCOMPLETE_ERROR: Apify public profile has posts but no usable latestPosts.';
+const APIFY_PROFILE_SHORT_POST_SNAPSHOT_ERROR =
+    'SCRAPING_INCOMPLETE_ERROR: Apify public profile recent-post snapshot is incomplete.';
+
+interface ApifyProfileReadOptions {
+    allowIncompletePostsForAdmission?: boolean;
+}
 export const APIFY_RELATIONSHIP_ACTOR_ID =
     'scraping_solutions/instagram-scraper-followers-following-no-cookies';
 const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
@@ -667,9 +675,7 @@ function mapProfile(
     const value = parsed.data;
     const latestPosts = includePosts ? parseLatestPosts(value.latestPosts, retainValidSamples) : undefined;
     if (posts === 'full' && !value.private && value.postsCount > 0 && latestPosts?.length === 0) {
-        throw new Error(
-            'SCRAPING_INCOMPLETE_ERROR: Apify public profile has posts but no usable latestPosts.'
-        );
+        throw new Error(APIFY_PROFILE_NO_USABLE_POSTS_ERROR);
     }
     const requiredRecentPosts = Math.min(value.postsCount, MAX_RECENT_POSTS);
     if (
@@ -677,9 +683,7 @@ function mapProfile(
         && !value.private
         && (latestPosts?.length ?? 0) < requiredRecentPosts
     ) {
-        throw new Error(
-            'SCRAPING_INCOMPLETE_ERROR: Apify public profile recent-post snapshot is incomplete.'
-        );
+        throw new Error(APIFY_PROFILE_SHORT_POST_SNAPSHOT_ERROR);
     }
     return {
         username: value.username,
@@ -696,6 +700,20 @@ function mapProfile(
         ...(includePosts ? { latestPosts } : {}),
         ...(includePosts && value.latestPosts !== undefined ? { returnedPostCount: value.latestPosts.length } : {}),
     };
+}
+
+function mapExistingAdmissionProfile(row: Record<string, unknown>): InstagramProfile {
+    try {
+        return mapProfile(row, 'full');
+    } catch (error) {
+        if (error instanceof Error && (
+            error.message === APIFY_PROFILE_NO_USABLE_POSTS_ERROR
+            || error.message === APIFY_PROFILE_SHORT_POST_SNAPSHOT_ERROR
+        )) {
+            return mapProfile(row, 'summary');
+        }
+        throw error;
+    }
 }
 
 function mapOrdinaryPreflightProfile(
@@ -1310,7 +1328,14 @@ type OrdinaryPreflightReader = (
 
 export function makeApifyProvider(
     deps: ApifyProviderDeps = {},
-): ScraperProvider & { getOrdinaryPreflightProfile: OrdinaryPreflightReader } {
+): ScraperProvider & {
+    getProfile(
+        username: string,
+        context?: ProviderCallContext,
+        options?: ApifyProfileReadOptions,
+    ): Promise<InstagramProfile | null>;
+    getOrdinaryPreflightProfile: OrdinaryPreflightReader;
+} {
     const env = deps.env ?? process.env;
     const client = (credentialSlot?: ProviderCallContext['credentialSlot']) =>
         deps.client ?? getApifyClient(env, credentialSlot);
@@ -1539,9 +1564,13 @@ export function makeApifyProvider(
 
     async function getProfile(
         username: string,
-        context?: ProviderCallContext
+        context?: ProviderCallContext,
+        options?: ApifyProfileReadOptions
     ): Promise<InstagramProfile | null> {
-        return getSingleProfile(username, true, undefined, context, mapProfile);
+        // getSingleProfile checks the resumed run, dataset, and exact account before returning.
+        const project = options?.allowIncompletePostsForAdmission && context?.resumeRunId
+            && !context.preflightPreview ? mapExistingAdmissionProfile : mapProfile;
+        return getSingleProfile(username, true, undefined, context, project);
     }
 
     async function getProfileSummary(
@@ -1844,13 +1873,16 @@ export async function getApifyOrdinaryPreflightProfile(
 
 export async function getApifyProfile(
     username: string,
-    context?: ProviderCallContext
+    context?: ProviderCallContext,
+    options?: ApifyProfileReadOptions
 ): Promise<InstagramProfile | null> {
     if (!apifyProvider.getProfile) {
         throw new Error('SCRAPING_CONFIG_ERROR: Apify full profile capability is unavailable.');
     }
     try {
-        return await apifyProvider.getProfile(username, context);
+        return await (options
+            ? apifyProvider.getProfile(username, context, options)
+            : apifyProvider.getProfile(username, context));
     } finally {
         await finishDirectProfileInvocation(context);
     }
