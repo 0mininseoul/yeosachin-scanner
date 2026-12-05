@@ -1358,7 +1358,7 @@ function screenedAccountContext(
     return 'uncertain';
 }
 
-function publicFeatureRow(
+export function publicFeatureRow(
     outcome: AnalysisV2ProfileAiOutcome,
     exactV28Policy = false,
 ): AnalysisV2VerifiedFemaleFeatureRow {
