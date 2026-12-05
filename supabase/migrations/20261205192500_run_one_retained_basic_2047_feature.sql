@@ -183,6 +183,23 @@ BEGIN
         ('public.paid_basic_2047_feature_review_unchanged(uuid)',
          'WHERE p.request_id=p_request_id AND b.version>=4',
          'WHERE p.request_id=p_request_id AND p.source_attempt IS NOT NULL AND b.version>=4'),
+        ('public.paid_basic_2047_feature_review_unchanged(uuid)',
+         $old$AND (to_jsonb(original)-ARRAY['version','created_at'])=(to_jsonb(current_row)-ARRAY['version','created_at']))=4;$old$,
+         $new$AND (to_jsonb(original)-ARRAY['version','created_at'])=(to_jsonb(current_row)-ARRAY['version','created_at']))=4
+       AND NOT EXISTS (
+           SELECT FROM public.paid_basic_2047_feature_replays first_feature
+           WHERE first_feature.request_id=p_request_id AND first_feature.source_attempt IS NULL
+             AND NOT EXISTS (
+                 SELECT FROM public.analysis_order_audit_candidates original
+                 CROSS JOIN current_bundle b
+                 JOIN public.analysis_order_audit_candidates latest ON
+                   (latest.request_id,latest.candidate_id,latest.version)
+                    =(first_feature.request_id,first_feature.candidate_id,b.version)
+                 WHERE (original.request_id,original.candidate_id,original.version)
+                      =(first_feature.request_id,first_feature.candidate_id,4)
+                   AND (to_jsonb(original)-ARRAY['version','created_at'])=(to_jsonb(latest)-ARRAY['version','created_at'])
+             )
+       );$new$),
         ('public.load_paid_basic_2047_feature_replay_inputs(uuid,text,uuid,text)',
          $old$'sourceOperationKey',r.source_operation_key,$old$,
          $new$'firstFeatureReplay',r.source_attempt IS NULL,'sourceOperationKey',r.source_operation_key,$new$),
