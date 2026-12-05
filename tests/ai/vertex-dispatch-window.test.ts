@@ -2,7 +2,11 @@ import { createRequire } from 'node:module';
 import { GoogleGenAI } from '@google/genai';
 import { OAuth2Client } from 'google-auth-library';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { VertexDispatchWindow, vertexDispatchFetch } from '@/lib/services/ai/vertex-dispatch-window';
+import {
+    reopenVertexDispatchForFallback,
+    VertexDispatchWindow,
+    vertexDispatchFetch,
+} from '@/lib/services/ai/vertex-dispatch-window';
 
 const requireNode = createRequire(import.meta.url);
 const commonJS: typeof import('@google/genai') = requireNode('@google/genai');
@@ -56,5 +60,46 @@ describe.each([
         }))).rejects.toThrow('VERTEX_ATTEMPT_ALREADY_SENT');
         expect(transport).toHaveBeenCalledOnce();
         expect(window.rejectedBeforeSend).toBe(false);
+    });
+});
+
+describe('provider fallback sends', () => {
+    it('opens at most two more sends after an HTTP failure and keeps the attempt sent', async () => {
+        const transport = vi.fn<typeof fetch>().mockImplementation(async () => new Response(null, { status: 403 }));
+        vi.stubGlobal('fetch', transport);
+        const window = new VertexDispatchWindow(30_000);
+        await window.run(async () => {
+            expect(reopenVertexDispatchForFallback()).toBe(false);
+            await vertexDispatchFetch('https://fixture.invalid/first');
+            await expect(vertexDispatchFetch('https://fixture.invalid/again')).rejects.toThrow('VERTEX_ATTEMPT_ALREADY_SENT');
+            expect(reopenVertexDispatchForFallback()).toBe(true);
+            // An open send that no provider used stays open.
+            expect(reopenVertexDispatchForFallback()).toBe(true);
+            await vertexDispatchFetch('https://fixture.invalid/second');
+            expect(reopenVertexDispatchForFallback()).toBe(true);
+            await vertexDispatchFetch('https://fixture.invalid/third');
+            expect(reopenVertexDispatchForFallback()).toBe(false);
+            await expect(vertexDispatchFetch('https://fixture.invalid/fourth')).rejects.toThrow('VERTEX_ATTEMPT_ALREADY_SENT');
+        });
+        expect(transport).toHaveBeenCalledTimes(3);
+        expect(window.hasSent).toBe(true);
+        expect(window.rejectedBeforeSend).toBe(false);
+    });
+
+    it('does not reopen after the window deadline', async () => {
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 })));
+        let now = Date.now();
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        const window = new VertexDispatchWindow(1000);
+        await window.run(async () => {
+            await vertexDispatchFetch('https://fixture.invalid/first');
+            now += 1001;
+            expect(reopenVertexDispatchForFallback()).toBe(false);
+        });
+        expect(window.rejectedBeforeSend).toBe(false);
+    });
+
+    it('allows a fallback outside an audited attempt', () => {
+        expect(reopenVertexDispatchForFallback()).toBe(true);
     });
 });

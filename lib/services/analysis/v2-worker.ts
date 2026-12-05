@@ -194,6 +194,8 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     paidStandard005408Successor?: true;
     publicDisplayNameTriage?: true;
     publicDisplayNameAdvisory?: true;
+    /** Paid gender rule v2: name-only male exclusion, zero-post denominator, 20% gate. */
+    paidGenderRuleV2?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
     retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
@@ -716,6 +718,7 @@ export async function executeAnalysisV2DagJob(
             paidStandard005408Successor: runtimePolicy?.paidStandard005408Successor,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
+            paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -791,6 +794,7 @@ export async function executeAnalysisV2DagJob(
         paidStandard005408Successor: aiPolicy?.paidStandard005408Successor,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
+        paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
         retainedStandard1053Profiles: aiPolicy?.retainedStandard1053Profiles,
         retainedPlus1037ProfileBatches: aiPolicy?.retainedPlus1037ProfileBatches,
