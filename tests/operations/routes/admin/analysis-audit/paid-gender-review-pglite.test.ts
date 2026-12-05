@@ -153,15 +153,16 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
                 FOR EACH ROW EXECUTE FUNCTION public.analysis_v2_populate_result_gender_stats();
             CREATE FUNCTION public.analysis_v2_result_valid_public_copy(p_text text,p_max integer)
             RETURNS boolean LANGUAGE sql AS $$ SELECT length(p_text) BETWEEN 1 AND p_max $$;
-            CREATE FUNCTION public.analysis_v2_assert_scoring_read_job_fence() RETURNS boolean
+            CREATE FUNCTION public.analysis_v2_assert_result_job_fence() RETURNS boolean
             LANGUAGE sql AS $$ SELECT true $$;
+            CREATE FUNCTION public.analysis_v2_assert_ai_scoring_stage_consumer() RETURNS boolean LANGUAGE sql AS $$ SELECT true $$;
             CREATE FUNCTION public.analysis_v2_ai_scoring_stage_envelope(c public.analysis_v2_ai_scoring_stage_checkpoints)
             RETURNS jsonb LANGUAGE sql AS $$ SELECT jsonb_build_object('payload',c.payload) $$;
             CREATE FUNCTION public.load_analysis_v2_profile_ai_stage_batches(p_request_id uuid,text,uuid,text) RETURNS jsonb
             LANGUAGE sql AS $$
                 SELECT public.analysis_v2_ai_scoring_stage_envelope(checkpoint)
                 FROM public.analysis_v2_ai_scoring_stage_checkpoints checkpoint
-                WHERE public.analysis_v2_assert_scoring_read_job_fence()
+                WHERE public.analysis_v2_assert_result_job_fence() AND public.analysis_v2_assert_ai_scoring_stage_consumer()
             $$;
             DELETE FROM public.analysis_order_audit_candidates;
             DELETE FROM public.analysis_v2_mutual_rows;
