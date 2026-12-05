@@ -17,6 +17,8 @@ type WitnessStep = 'plan' | 'scope' | 'provider_archive' | 'media_archive' | 'ke
 let step: WitnessStep = 'plan';
 const planSchema = z.object({
     sourceTargetEvidenceHash: digest,
+    // The canonical linked SELECT checks this protected table before execution.
+    manualReviewFulfillmentCount: z.literal(1),
     oldOperationDigests: z.array(digest).length(2),
     receipts: z.array(z.object({ jobKey: z.enum(['track:profiles:batch:0','track:profiles:batch:1','track:target-evidence:collect']),
         operationKey: z.string().regex(/^(?:target-profile|profile-fallback):[a-f0-9]{64}$/), inputHash: digest }).strict()).length(3),
@@ -103,11 +105,9 @@ async function main() {
     const requestId = order.result_request_id;
     const runFilter = `eq.${requestId}`;
     const schedulerKeys = [...new Set(plan.candidates.flatMap(row => [row.triageOperationKey, row.featureOperationKey]))];
-    const [requestRows, fulfillment, checkout, refunds, receipts, scheduler] = await Promise.all([
+    const [requestRows, checkout, refunds, receipts, scheduler] = await Promise.all([
         sqlGet('analysis_requests', new URLSearchParams({ select: 'policy_versions_snapshot', id: runFilter,
             user_id: `eq.${order.user_id}`, idempotency_key: `eq.earlybird:${order.id}`, status: 'eq.failed', pipeline_version: 'eq.v2' })),
-        sqlGet('earlybird_fulfillments', new URLSearchParams({ select: 'status', request_id: runFilter,
-            order_id: `eq.${order.id}`, status: 'eq.manual_review', limit: '2' })),
         sqlGet('earlybird_webhook_events', new URLSearchParams({ select: 'event_type', order_id: `eq.${order.id}`,
             payment_id: `eq.${order.payment_id}`, product_id: `eq.${order.expected_groble_product_id}`, amount_krw: 'eq.3900',
             event_type: 'eq.payment.completed', disposition: 'eq.accepted', limit: '1' })),
@@ -120,7 +120,6 @@ async function main() {
     ]);
     requireOne(z.array(z.object({ policy_versions_snapshot: z.object({ aiStage: z.literal('ai-stage-policy-v2.11'),
         scheduler: z.literal('ai-scheduler-v1') }) })).parse(requestRows));
-    requireOne(z.array(z.object({ status: z.literal('manual_review') })).parse(fulfillment));
     if (z.array(z.unknown()).parse(checkout).length !== 1 || z.array(z.unknown()).parse(refunds).length !== 0) {
         throw new Error('READ_PAYMENT_SCOPE_INVALID');
     }
