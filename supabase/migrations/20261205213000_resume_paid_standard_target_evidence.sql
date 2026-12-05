@@ -74,6 +74,18 @@ RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
     WHERE (m.kind,m.target_key_hash)=('rearm',public.paid_standard_2040_target_marker_key(p_request));
 $$;
 
+CREATE FUNCTION public.paid_standard_2040_target_claim(p_request uuid,p_job text,p_claim uuid,p_job_input_hash text)
+RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
+    SELECT EXISTS (
+        SELECT FROM public.analysis_pipeline_jobs j
+        WHERE (j.request_id,j.job_key,j.status,j.lease_token)=(p_request,'track:target-evidence:collect','processing',p_claim)
+          AND j.job_key=p_job AND (p_job_input_hash IS NULL OR j.input_hash=p_job_input_hash)
+          AND (j.dispatch_generation,j.dispatch_workload_role,j.dispatch_contract_version,j.claim_workload_role,j.claim_contract_version)
+            =(2,'paid',2,'paid',2)
+          AND j.lease_expires_at>clock_timestamp()
+    );
+$$;
+
 CREATE FUNCTION public.paid_standard_2040_target_repair_run(p_request uuid,p_operation_key text,p_provider_input_hash text)
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $$
     SELECT EXISTS (
@@ -245,7 +257,9 @@ BEGIN
             AND public.earlybird_basic_1920_following_order(p_request_id) IS NOT NULL$old$,
          $new$|| CASE WHEN p_job_key='track:target-evidence:collect'
             AND public.paid_standard_2040_target_mode(p_request_id) IS NOT NULL
-            THEN jsonb_build_object('paidStandardSungTargetRecovery',public.paid_standard_2040_target_mode(p_request_id))
+            THEN jsonb_build_object('paidStandardSungTargetRecovery',CASE
+                WHEN public.paid_standard_2040_target_claim(p_request_id,p_job_key,p_claim_token,p_job_input_hash)
+                THEN public.paid_standard_2040_target_mode(p_request_id) ELSE 'blocked' END)
             WHEN p_job_key='track:relationships:collect'
             AND public.paid_standard_2040_target_mode(p_request_id) IS NOT NULL
             THEN jsonb_build_object('paidStandardSungTargetRecovery',
@@ -260,11 +274,7 @@ BEGIN
         IF public.paid_standard_2040_target_mode(p_request_id) NOT IN ('archive','repair')
            OR p_job_key <> 'track:target-evidence:collect'
            OR (p_logical_provider,p_credential_slot) IS DISTINCT FROM ('apify','secondary')
-           OR NOT EXISTS (
-              SELECT FROM public.analysis_pipeline_jobs j
-              WHERE (j.request_id,j.job_key,j.status,j.lease_token,j.dispatch_generation,j.claim_workload_role,j.claim_contract_version)
-                =(p_request_id,p_job_key,'processing',p_claim_token,2,'paid',2)
-                AND j.lease_expires_at>clock_timestamp())
+           OR NOT public.paid_standard_2040_target_claim(p_request_id,p_job_key,p_claim_token,NULL)
            OR NOT (
               (public.paid_standard_2040_target_mode(p_request_id)='repair'
                 AND (p_actor_id,p_max_charge_usd)=('apify/instagram-scraper',0.0027)
@@ -280,6 +290,7 @@ BEGIN
          $old$    v_payload_hash := pg_catalog.encode($old$,
          $new$    IF p_job_key='track:target-evidence:collect' AND public.paid_standard_2040_target_mode(p_request_id) IS NOT NULL THEN
         IF public.paid_standard_2040_target_mode(p_request_id) NOT IN ('archive','repair')
+           OR NOT public.paid_standard_2040_target_claim(p_request_id,p_job_key,p_claim_token,p_job_input_hash)
            OR jsonb_array_length(p_outcomes)<>1
            OR (p_outcomes->0->>'status',p_outcomes->0->>'source',p_outcomes->0->'profile'->>'username',
                p_outcomes->0->'profile'->>'isPrivate',p_outcomes->0->'profile'->>'postsCount')
@@ -314,7 +325,8 @@ $patch$;
 
 REVOKE ALL ON FUNCTION public.paid_standard_2040_target_marker_key(uuid),
     public.paid_standard_2040_target_order(uuid),public.paid_standard_2040_target_original(uuid),
-    public.paid_standard_2040_target_mode(uuid),public.paid_standard_2040_target_repair_run(uuid,text,text),
+    public.paid_standard_2040_target_mode(uuid),public.paid_standard_2040_target_claim(uuid,text,uuid,text),
+    public.paid_standard_2040_target_repair_run(uuid,text,text),
     public.paid_standard_2040_target_interaction_key(uuid,text,text,text,numeric),
     public.resume_paid_standard_2040_target_v1(uuid,text,text,text,text,text)
     FROM PUBLIC,anon,authenticated,service_role;

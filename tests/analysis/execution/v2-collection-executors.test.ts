@@ -686,6 +686,8 @@ describe('analysis V2 concrete collection executors', () => {
         const runProfileRepair = vi.fn(async () => [complete]);
         const getPostComments = vi.fn(async () => []);
         const getPostLikers = vi.fn(async () => []);
+        const bypassInteraction = vi.fn(() => { throw new Error('Unexpected authenticated worker dispatch.'); });
+        const authReceiptLookup = vi.fn(async () => null);
         const checkpointTargetEvidence = vi.fn(async () => ({
             revision: 1, resultHash, interactorCount: 0,
         }));
@@ -694,10 +696,12 @@ describe('analysis V2 concrete collection executors', () => {
                 planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
                 paidStandardSungTargetRecovery: scenario.mode,
             })),
-            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1' },
+            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1', SELFHOSTED_AUTH_ENABLED: 'true' },
             profileCheckpointStore: initial.store, providerRunStore: providers.value,
             getProfilesBatchV2, runProfileRepair,
             interactionAdapter: { getPostComments, getPostLikers },
+            selfHostedAuthInteractionAdapter: { getPostLikers: bypassInteraction, getPostComments: bypassInteraction },
+            selfHostedAuthRunStore: { load: authReceiptLookup, checkpoint: vi.fn() },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
         });
 
@@ -721,6 +725,8 @@ describe('analysis V2 concrete collection executors', () => {
         expect(initial.store.checkpointFallback).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
         expect(getPostComments).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
         expect(getPostLikers).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
+        expect(authReceiptLookup).not.toHaveBeenCalled();
+        expect(bypassInteraction).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint.mock.calls.map(([call]) => call.operationKey.split(':')[0]).sort())
             .toEqual(scenario.startsRepair ? ['profile-repair', 'target-comments', 'target-likers']
                 : scenario.finishes ? ['target-comments', 'target-likers'] : []);

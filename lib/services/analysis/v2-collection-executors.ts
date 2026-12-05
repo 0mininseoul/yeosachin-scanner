@@ -433,6 +433,7 @@ function collectionProviderForRequest(
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
         || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
         || request.paidPlusCoregentFollowers
+        || request.paidStandardSungTargetRecovery
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
