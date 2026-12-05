@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
-import type { FeatureAnalysisInput, FeatureAnalysisResult, GenderTriageMicrobatchAccountInput } from '@/lib/services/ai/v2-staged-analysis';
+import type { featureAnalysis, FeatureAnalysisInput, FeatureAnalysisResult, GenderTriageMicrobatchAccountInput } from '@/lib/services/ai/v2-staged-analysis';
 import { analysisV2CandidateId } from '@/lib/services/analysis/v2-candidate-identity';
 import {
     PAID_BASIC_010351_RECOVERY_JOB,
@@ -56,7 +56,7 @@ function dependencies() {
             routingDecision:'route_to_feature_analysis' as const,routingReason:'conserve_female_recall' as const,
             analyzedSelectionIds:account.input.media.map(item=>item.selectionId) },
     })));
-    const runFeature=vi.fn(async (input:FeatureAnalysisInput):Promise<FeatureAnalysisResult> => ({
+    const runFeature=vi.fn<typeof featureAnalysis>(async (input:FeatureAnalysisInput):Promise<FeatureAnalysisResult> => ({
         finalGenderDecision:'verified_female',analyzedSelectionIds:input.media.map(value=>value.selectionId),
         features:{gender:'female',genderConfidence:'high',ownerConsistency:'same_person',appearanceGrade:4,exposureScore:2,
             businessClassification:'personal',businessConfidence:'high',accountContext:'personal',marriageEvidence:'none',
@@ -94,4 +94,39 @@ it('uses only four ordered triage groups, seven features and stored results on r
     expect(deps.runTriage).toHaveBeenCalledTimes(4);
     expect(deps.runFeature).toHaveBeenCalledTimes(7);
     expect(deps.seal).toHaveBeenCalledTimes(11);
+});
+
+it('retains settled peers when a feature provider returns 403 and denies that alias on redelivery', async () => {
+    const deps = dependencies();
+    const spent = new Set<string>();
+    const bind = deps.bind;
+    const runFeature = deps.runFeature;
+    const invokeFeature = runFeature.getMockImplementation()!;
+    const bindExisting = bind.getMockImplementation()!;
+    const dispatches: string[] = [];
+    bind.mockImplementation(async (operation) => spent.has(operation.identity.operationKey)
+        ? { action: 'blocked' } : bindExisting(operation));
+    runFeature.mockImplementation(async (input, _audit, options) => {
+        const key = options?.paidBasic010351Replay?.recoveryOperationKey;
+        if (!key) throw new Error('Fixture expected an approved alias');
+        dispatches.push(key);
+        if (dispatches.length === 1) {
+            spent.add(key);
+            throw new Error('Provider HTTP 403');
+        }
+        return invokeFeature(input, _audit, options);
+    });
+
+    await expect(runPaidBasic010351Recovery(claim, scope, 1234, deps)).rejects.toThrow('HTTP 403');
+    expect(dispatches).toHaveLength(2);
+    expect(deps.runTriage).toHaveBeenCalledTimes(4);
+    expect(deps.mediaStore.persistBundle).toHaveBeenCalledTimes(1);
+    expect(deps.seal).toHaveBeenCalledTimes(5);
+
+    await runPaidBasic010351Recovery(claim, scope, 1234, deps);
+    expect(dispatches).toHaveLength(7);
+    expect(new Set(dispatches).size).toBe(7);
+    expect(deps.runTriage).toHaveBeenCalledTimes(4);
+    expect(deps.mediaStore.persistBundle).toHaveBeenCalledTimes(6);
+    expect(deps.seal).toHaveBeenCalledTimes(10);
 });
