@@ -36,6 +36,33 @@ export class AwaitingEarlybirdDeliveryLookupError extends Error {
     }
 }
 
+const awaitingReturnOrderSchema = awaitingOrderRowSchema.pick({ id: true, user_id: true, plan_id: true })
+    .extend({ status: z.enum(AWAITING_DELIVERY_STATUSES) });
+
+export async function hasMultipleAwaitingEarlybirdDeliveries(
+    userId: string,
+    planId?: PaidEarlybirdPlanId,
+): Promise<boolean> {
+    let query = supabaseAdmin
+        .from('earlybird_orders')
+        .select('id, user_id, plan_id, status')
+        .eq('user_id', userId)
+        .in('status', AWAITING_DELIVERY_STATUSES);
+    if (planId) query = query.eq('plan_id', planId);
+
+    const { data, error } = await query.limit(2);
+    if (error) throw new AwaitingEarlybirdDeliveryLookupError();
+
+    const orderIds = new Set<string>();
+    for (const row of data ?? []) {
+        const order = awaitingReturnOrderSchema.safeParse(row);
+        if (order.success && order.data.user_id === userId && (!planId || order.data.plan_id === planId)) {
+            orderIds.add(order.data.id);
+        }
+    }
+    return orderIds.size > 1;
+}
+
 export async function listAwaitingEarlybirdDeliveries(
     userId: string
 ): Promise<readonly AwaitingEarlybirdDelivery[]> {

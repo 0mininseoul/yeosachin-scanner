@@ -10,15 +10,19 @@ const mocks = vi.hoisted(() => ({
 }));
 
 function queryBuilder(data: unknown) {
+    const response = Promise.resolve({ data, error: null });
     const query = {
         select: vi.fn(),
         eq: vi.fn(),
+        in: vi.fn(),
         order: vi.fn(),
         limit: vi.fn(),
-        maybeSingle: vi.fn().mockResolvedValue({ data, error: null }),
+        maybeSingle: vi.fn().mockReturnValue(response),
+        then: response.then.bind(response),
     };
     query.select.mockReturnValue(query);
     query.eq.mockReturnValue(query);
+    query.in.mockReturnValue(query);
     query.order.mockReturnValue(query);
     query.limit.mockReturnValue(query);
     return query;
@@ -35,6 +39,7 @@ vi.mock('@/lib/services/identity/account-principal-store', () => ({
 }));
 vi.mock('next/navigation', () => ({
     redirect: vi.fn(),
+    notFound: vi.fn(() => { throw new Error('NEXT_NOT_FOUND'); }),
 }));
 vi.mock('@/components/case-ui', () => ({
     TopBar: () => createElement('div', null, 'top'),
@@ -56,12 +61,19 @@ vi.mock('@/app/earlybird/earlybird-status', () => ({
 }));
 
 import EarlybirdPage from '@/app/earlybird/page';
+import { redirect } from 'next/navigation';
 
 const USER_ID = '123e4567-e89b-42d3-a456-426614174000';
 const ORDER_ID = '123e4567-e89b-42d3-a456-426614174001';
+const SECOND_ORDER_ID = '123e4567-e89b-42d3-a456-426614174002';
 const PREFLIGHT_ID = '123e4567-e89b-42d3-a456-426614174003';
+const waitingOrder = { id: ORDER_ID, user_id: USER_ID, plan_id: 'basic', status: 'paid' };
+const runningOrder = { ...waitingOrder, id: SECOND_ORDER_ID, status: 'analysis_in_progress' };
 
 describe('earlybird status page', () => {
+    let awaitingQuery: ReturnType<typeof queryBuilder>;
+    let latestQuery: ReturnType<typeof queryBuilder>;
+
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.createServerClient.mockResolvedValue({
@@ -72,7 +84,8 @@ describe('earlybird status page', () => {
                 }),
             },
         });
-        const orderQuery = queryBuilder({
+        awaitingQuery = queryBuilder([]);
+        latestQuery = queryBuilder({
             id: ORDER_ID,
             user_id: USER_ID,
             preflight_id: PREFLIGHT_ID,
@@ -110,7 +123,10 @@ describe('earlybird status page', () => {
             classificationVersion: 'runtime_default_v1',
         });
         mocks.from.mockImplementation((table: string) => {
-            if (table === 'earlybird_orders') return orderQuery;
+            if (table === 'earlybird_orders') return {
+                select: (columns: string) => (columns === 'id, user_id, plan_id, status'
+                    ? awaitingQuery : latestQuery).select(columns),
+            };
             throw new Error(`unexpected table: ${table}`);
         });
     });
@@ -135,6 +151,68 @@ describe('earlybird status page', () => {
         expect(markup).toContain(`${ORDER_ID}:0`);
     });
 
+    it('sends an unscoped order return with two active purchases of the requested plan to the archive', async () => {
+        awaitingQuery = queryBuilder([waitingOrder, runningOrder]);
+        const redirectError = new Error('NEXT_REDIRECT');
+        vi.mocked(redirect).mockImplementation(() => { throw redirectError; });
+
+        await expect(EarlybirdPage({ searchParams: Promise.resolve({ plan: 'basic' }) })).rejects.toBe(redirectError);
+        expect(redirect).toHaveBeenCalledWith('/mypage');
+        expect(awaitingQuery.eq).toHaveBeenCalledWith('user_id', USER_ID);
+        expect(awaitingQuery.eq).toHaveBeenCalledWith('plan_id', 'basic');
+        expect(awaitingQuery.in).toHaveBeenCalledWith('status', ['paid', 'analysis_in_progress']);
+        expect(awaitingQuery.limit).toHaveBeenCalledWith(2);
+        expect(latestQuery.select).not.toHaveBeenCalled();
+    });
+
+    it('keeps the existing latest-order behavior for one matching active purchase', async () => {
+        awaitingQuery = queryBuilder([waitingOrder, { ...runningOrder, plan_id: 'plus' }]);
+
+        const page = await EarlybirdPage({ searchParams: Promise.resolve({ plan: 'basic' }) });
+        expect(renderToStaticMarkup(page)).toContain(`${ORDER_ID}:0`);
+        expect(redirect).not.toHaveBeenCalled();
+    });
+
+    it('keeps the no-history view when the owner has no purchase', async () => {
+        latestQuery = queryBuilder(null);
+
+        const page = await EarlybirdPage({ searchParams: Promise.resolve({ plan: 'basic' }) });
+        expect(renderToStaticMarkup(page)).toContain('확인할 내역이 없습니다');
+        expect(redirect).not.toHaveBeenCalled();
+    });
+
+    it('loads the selected owner order directly even when multiple purchases are active', async () => {
+        awaitingQuery = queryBuilder([waitingOrder, runningOrder]);
+
+        const page = await EarlybirdPage({ searchParams: Promise.resolve({ plan: 'basic', orderId: ORDER_ID }) });
+        expect(renderToStaticMarkup(page)).toContain(`${ORDER_ID}:0`);
+        expect(latestQuery.eq).toHaveBeenCalledWith('plan_id', 'basic');
+        expect(latestQuery.eq).toHaveBeenCalledWith('id', ORDER_ID);
+        expect(awaitingQuery.select).not.toHaveBeenCalled();
+    });
+
+    it('preserves only a valid plan and explicit order when sending the user to sign in', async () => {
+        const redirectError = new Error('NEXT_REDIRECT');
+        vi.mocked(redirect).mockImplementation(() => { throw redirectError; });
+        mocks.createServerClient.mockResolvedValue({
+            auth: { getUser: vi.fn().mockResolvedValue({ data: { user: null }, error: null }) },
+        });
+
+        await expect(EarlybirdPage({ searchParams: Promise.resolve({
+            plan: 'basic', orderId: ORDER_ID.toUpperCase(), next: 'https://example.com/',
+        }) })).rejects.toBe(redirectError);
+        const [redirectUrl] = vi.mocked(redirect).mock.calls[0];
+        expect(new URL(redirectUrl, 'https://example.test').searchParams.get('redirectTo'))
+            .toBe(`/earlybird?plan=basic&orderId=${ORDER_ID}`);
+
+        await expect(EarlybirdPage({ searchParams: Promise.resolve({
+            plan: 'basic', orderId: [ORDER_ID, SECOND_ORDER_ID],
+        }) })).rejects.toBe(redirectError);
+        const [ambiguousUrl] = vi.mocked(redirect).mock.calls[1];
+        expect(new URL(ambiguousUrl, 'https://example.test').searchParams.get('redirectTo')).toBe('/earlybird?plan=basic');
+        expect(mocks.from).not.toHaveBeenCalled();
+    });
+
     it('redirects a paid return directly to the owner progress route once a request exists', async () => {
         mocks.rpc.mockResolvedValue({
             data: 'analysis_in_progress',
@@ -145,7 +223,7 @@ describe('earlybird status page', () => {
         vi.mocked(navigation.redirect).mockImplementation(() => {
             throw redirectError;
         });
-        const orderQuery = queryBuilder({
+        latestQuery = queryBuilder({
             id: ORDER_ID,
             user_id: USER_ID,
             preflight_id: PREFLIGHT_ID,
@@ -174,11 +252,6 @@ describe('earlybird status page', () => {
             checkout_blocked_at: null,
             checkout_blocked_reason: null,
         });
-        mocks.from.mockImplementation((table: string) => {
-            if (table === 'earlybird_orders') return orderQuery;
-            throw new Error(`unexpected table: ${table}`);
-        });
-
         await expect(EarlybirdPage({ searchParams: Promise.resolve({}) }))
             .rejects.toBe(redirectError);
         expect(navigation.redirect).toHaveBeenCalledWith(

@@ -70,6 +70,15 @@ describe('OAuth redirect intent', () => {
         expect(selectOAuthRedirectIntent('/analyze', claimIntent)).toBe(claimIntent);
     });
 
+    it('restores only a single signed-in return selection for a collapsed earlybird path', () => {
+        const orderPath = '/earlybird?plan=basic&orderId=123e4567-e89b-42d3-a456-426614174001';
+        const explicitOrder = '/earlybird?plan=basic&orderId=123e4567-e89b-42d3-a456-426614174002';
+
+        expect(selectOAuthRedirectIntent('/earlybird', `${orderPath}&resume=0`)).toBe(orderPath);
+        expect(selectOAuthRedirectIntent(explicitOrder, orderPath)).toBe(explicitOrder);
+        expect(selectOAuthRedirectIntent('/earlybird', `${orderPath}&orderId=duplicate`)).toBe('/earlybird');
+    });
+
     it('does not merge a claim across different preflights', () => {
         const claimIntent = '/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&claim=signed&plan=standard&checkout=1';
         const explicit = '/analyze?preflight=323e4567-e89b-42d3-a456-426614174000&plan=standard&checkout=1';
