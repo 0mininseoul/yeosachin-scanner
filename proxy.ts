@@ -15,6 +15,7 @@ import { AUTH_REDIRECT_INTENT_COOKIE, readOAuthRedirectIntent } from '@/lib/serv
 import { isCherryPath } from '@/lib/services/cherry/paths';
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
 import { isKnownAiFetcher, isLegalPagePath } from '@/lib/services/seo/legal-page-crawlers';
+import { earlybirdReturnPath, earlybirdReturnQuerySelection } from '@/lib/services/earlybird/return-path';
 
 const LEGACY_PUBLIC_HOSTNAMES = new Set([
     'www.yeosachin.com',
@@ -247,7 +248,9 @@ export async function proxy(request: NextRequest) {
     // 보호된 경로인데 로그인 안 된 경우 → 로그인 페이지로
     if (isProtectedPath && !user) {
         const url = appRedirectUrlForRequest(request.url, '/login');
-        const redirectTo = `${request.nextUrl.pathname}${request.nextUrl.search}`;
+        const redirectTo = request.nextUrl.pathname === '/earlybird'
+            ? earlybirdReturnPath(earlybirdReturnQuerySelection(parameters))
+            : `${request.nextUrl.pathname}${request.nextUrl.search}`;
         url.searchParams.set('redirectTo', redirectTo);
         return redirectWithAuthCookies(url);
     }

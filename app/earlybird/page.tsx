@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
-import { z } from 'zod';
 import { TopBar, CaseCard, Eyebrow } from '@/components/case-ui';
 import { NOINDEX_METADATA } from '@/lib/services/seo/discovery';
 import { createClient } from '@/lib/supabase/server';
+import { hasMultipleAwaitingEarlybirdDeliveries } from '@/lib/services/earlybird/awaiting-delivery';
 import { loadLatestEarlybirdOrder } from '@/lib/services/earlybird/order-status';
 import { earlybirdStatusNavigationTarget } from '@/lib/services/earlybird/payment-pending-status-refresh';
+import { earlybirdReturnPath, earlybirdReturnSelection } from '@/lib/services/earlybird/return-path';
 import { EarlybirdStatus } from './earlybird-status';
 import { requireActiveAccountSession } from '@/lib/services/identity/account-principal-store';
 import queueStyles from './analysis-queue.module.css';
@@ -23,9 +24,14 @@ export default async function EarlybirdPage({
 }: {
     searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+    const params = await searchParams;
+    const selection = earlybirdReturnSelection(params.plan, params.orderId);
     const supabase = await createClient();
     const { data: { user }, error } = await supabase.auth.getUser();
-    if (error || !user) redirect('/login?redirectTo=%2Fearlybird');
+    if (error || !user) {
+        const path = earlybirdReturnPath(selection);
+        redirect(`/login?${new URLSearchParams({ redirectTo: path })}`);
+    }
 
     try {
         await requireActiveAccountSession(user);
@@ -33,25 +39,21 @@ export default async function EarlybirdPage({
         redirect('/login?error=account_unavailable');
     }
 
-    const params = await searchParams;
-    const requestedPlan = params.plan;
-    const planId = requestedPlan === 'basic' || requestedPlan === 'standard' || requestedPlan === 'plus'
-        ? requestedPlan
-        : undefined;
-
+    const { planId, orderId } = selection;
     let order = null;
     if (params.orderId !== undefined) {
-        const selected = z.string().uuid().safeParse(params.orderId);
-        if (!selected.success || !planId) notFound();
-        const orderId = selected.data.toLowerCase();
+        if (!orderId || !planId) notFound();
         order = await loadLatestEarlybirdOrder(user.id, planId, orderId);
         if (!order || order.orderId !== orderId || order.planId !== planId) notFound();
     } else {
+        let multipleOrders = false;
         try {
-            order = await loadLatestEarlybirdOrder(user.id, planId);
+            multipleOrders = await hasMultipleAwaitingEarlybirdDeliveries(user.id, planId);
+            if (!multipleOrders) order = await loadLatestEarlybirdOrder(user.id, planId);
         } catch {
             order = null;
         }
+        if (multipleOrders) redirect('/mypage');
     }
 
     // A paid return with a durable request id already has an owner-scoped

@@ -1,3 +1,5 @@
+import { earlybirdReturnPath, earlybirdReturnQuerySelection } from '@/lib/services/earlybird/return-path';
+
 export const AUTH_REDIRECT_INTENT_COOKIE = 'auth_redirect_intent';
 export const AUTH_REDIRECT_INTENT_TTL_SECONDS = 30 * 60;
 
@@ -107,6 +109,13 @@ export function selectOAuthRedirectIntent(
     // site root. Prefer the browser-bound intent in that case; the callback
     // still validates the selected path and claim token server-side.
     if (cookieNext && (!explicit || explicit === '/')) return cookieNext;
+
+    // Keep the browser's exact order when the provider drops its nested query.
+    const earlybirdQueryPrefix = '/earlybird?';
+    if (explicit === '/earlybird' && cookieNext?.startsWith(earlybirdQueryPrefix)) {
+        const selection = earlybirdReturnQuerySelection(new URLSearchParams(cookieNext.slice(earlybirdQueryPrefix.length)));
+        if (selection.orderId) return earlybirdReturnPath(selection);
+    }
 
     // Some providers preserve only the analyze path and drop the continuation
     // query entirely. The browser-bound cookie is the fallback for that exact
