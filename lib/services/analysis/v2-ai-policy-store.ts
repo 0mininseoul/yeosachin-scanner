@@ -57,6 +57,7 @@ export interface AnalysisV2AiPolicyStore {
         continuedBasicProfileRecovery?: true;
         paidBasic010351Successor?: true;
         paidStandard005408Successor?: true;
+        paidPlus010417ArchiveRecovery?: true;
         publicDisplayNameTriage?: true;
         publicDisplayNameAdvisory?: true;
         retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -72,6 +73,7 @@ const runtimePolicySchema = z.object({
     continuedBasicProfileRecovery: z.literal(true).optional(),
     paidBasic010351Successor: z.literal(true).optional(),
     paidStandard005408Successor: z.literal(true).optional(),
+    paidPlus010417ArchiveRecovery: z.literal(true).optional(),
     publicDisplayNameTriage: z.literal(true).optional(),
     publicDisplayNameAdvisory: z.literal(true).optional(),
     retainedPlus1037ProfileBatches: z.array(retainedPlus1037Profiles).length(4)
