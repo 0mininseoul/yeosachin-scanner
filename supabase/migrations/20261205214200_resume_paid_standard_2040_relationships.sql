@@ -23,14 +23,15 @@ $$;
 
 CREATE FUNCTION public.paid_standard_2040_relationship_target_sha(p_request uuid)
 RETURNS text LANGUAGE sql STABLE SET search_path='' AS $$
-    SELECT encode(sha256(convert_to(jsonb_build_array(j.completion_token,m.result_hash,
+    -- The DAG input and the saved interaction evidence have separate hash domains.
+    SELECT encode(sha256(convert_to(jsonb_build_array(j.completion_token,j.input_hash,m.input_hash,m.result_hash,
            p.profile_snapshot->'latestPosts')::text,'UTF8')),'hex')
     FROM public.earlybird_orders o
     JOIN public.analysis_preflights preflight ON preflight.id=o.preflight_id
     JOIN public.analysis_requests r ON r.id=p_request
     JOIN public.analysis_pipeline_jobs j ON (j.request_id,j.job_key)=(r.id,'track:target-evidence:collect')
-    JOIN public.analysis_v2_target_evidence_manifests m ON (m.request_id,m.job_key,m.input_hash,m.target_username)
-         =(j.request_id,j.job_key,j.input_hash,o.target_instagram_id)
+    JOIN public.analysis_v2_target_evidence_manifests m ON (m.request_id,m.job_key,m.target_username)
+         =(j.request_id,j.job_key,o.target_instagram_id)
     JOIN public.analysis_v2_profile_fetch_outcomes p ON (p.request_id,p.job_key,p.attempt,p.ordinal,p.username)
          =(j.request_id,j.job_key,'fallback',1,o.target_instagram_id)
     WHERE o.id=public.paid_standard_2040_target_order(p_request)
