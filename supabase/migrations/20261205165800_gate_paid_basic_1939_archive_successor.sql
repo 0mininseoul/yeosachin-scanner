@@ -252,13 +252,16 @@ $new$),
     END IF;
 $new$),
         ('public.reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)',
-         '    PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(p_request_id, p_operation_key);',
-         $new$    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id)
-       AND (p_job_key,p_attempt,p_metadata->>'stage',p_metadata->>'max_output_tokens')
-            IS DISTINCT FROM ('track:narratives:batch:0',1,'highRiskNarrative','12288') THEN
+         E'BEGIN\n',
+         $new$BEGIN
+    IF public.paid_basic_1939_replay_was_registered_v1(p_request_id) AND (
+       (p_job_key,p_attempt,p_metadata->>'stage',p_metadata->>'max_output_tokens')
+            IS DISTINCT FROM ('track:narratives:batch:0',1,'highRiskNarrative','12288')
+       OR NOT EXISTS (SELECT FROM public.paid_basic_1939_replay_scope_v1(p_request_id) scope
+            WHERE (scope.marker->'narratives') ? p_operation_key)) THEN
         RAISE EXCEPTION 'PAID_BASIC_1939_MODEL_RESERVATION_FORBIDDEN';
     END IF;
-    PERFORM public.assert_earlybird_vertex_incident_model_not_repeated(p_request_id, p_operation_key);$new$),
+$new$),
         ('public.reserve_vertex_ai_budget(text,text,text,text,integer,text,text,text,bigint,integer,numeric,date,numeric,numeric,numeric)',
          '    v_order_id := COALESCE(v_order_id, v_run_id);',
          $new$    v_order_id := COALESCE(v_order_id, v_run_id);
