@@ -36,7 +36,7 @@ describe('distinct signed paid requests sharing a buyer', () => {
                 id uuid PRIMARY KEY, user_id uuid, preflight_id uuid, target_instagram_id text, plan_id text,
                 status text, payment_id text, seller_reference_confirmed_at timestamptz, paid_at timestamptz,
                 actual_amount_krw integer, expected_amount_krw integer, actual_groble_product_id text,
-                expected_groble_product_id text, result_request_id uuid
+                expected_groble_product_id text, result_request_id uuid, disclosure_version text
             );
             CREATE TABLE earlybird_fulfillments (
                 order_id uuid PRIMARY KEY, request_id uuid, status text, operator_admitted_at timestamptz,
@@ -91,15 +91,19 @@ describe('distinct signed paid requests sharing a buyer', () => {
 
     async function seedOrder(number: number, target: string, options: {
         plan?: string; capacity?: boolean; amount?: number; payment?: string; signed?: boolean;
+        disclosureVersion?: string;
     } = {}) {
-        const { plan = 'basic', capacity = true, amount = 3900, payment = `payment-${number}`, signed = true } = options;
+        const {
+            plan = 'basic', capacity = true, amount = 3900, payment = `payment-${number}`,
+            signed = true, disclosureVersion = null,
+        } = options;
         const order = orderFor(number);
         const preflight = preflightFor(number);
         await db.query(`INSERT INTO analysis_preflights VALUES ($1,$2,$3,'production','ready','ready','paid',2,
             encode(sha256(convert_to('earlybird-fulfillment-admission-v1'||chr(10)||$4::text,'UTF8')),'hex'),$5,NULL)`,
         [preflight, buyer, target, order, plan]);
         await db.query(`INSERT INTO earlybird_orders VALUES ($1,$2,$3,$4,$5,'paid',$6,now(),now(),$7,3900,
-            'test-product','test-product',NULL)`, [order, buyer, preflight, target, plan, payment, amount]);
+            'test-product','test-product',NULL,$8)`, [order, buyer, preflight, target, plan, payment, amount, disclosureVersion]);
         await db.query(`INSERT INTO earlybird_fulfillments VALUES ($1,NULL,'admission_pending',now(),now(),
             CASE WHEN $2::boolean THEN now() END)`, [order, capacity]);
         if (signed) await db.query(`INSERT INTO earlybird_webhook_events VALUES
@@ -124,14 +128,23 @@ describe('distinct signed paid requests sharing a buyer', () => {
         expect((await db.query(`SELECT count(*)::integer AS count FROM analysis_requests`)).rows[0]).toEqual({ count: 2 });
     });
 
-    it('blocks the same target case-insensitively, a reused payment, a free order and an unsigned order', async () => {
+    it('allows separately signed zero-won v4 coupons as incoming and running orders', async () => {
+        const coupon = { amount: 0, disclosureVersion: 'earlybird-auto-email-v4' };
+        await seedOrder(1, 'first.target', coupon);
+        await seedOrder(2, 'second.target', coupon);
+        expect(await startOrder(1)).toBe('analysis_in_progress');
+        expect(await startOrder(2)).toBe('analysis_in_progress');
+    });
+
+    it('blocks the same target case-insensitively, a reused payment and unsupported or unsigned orders', async () => {
         await seedOrder(1, 'first.target');
         expect(await startOrder(1)).toBe('analysis_in_progress');
         await seedOrder(2, 'FIRST.Target');
         await seedOrder(3, 'third.target', { payment: 'payment-1' });
         await seedOrder(4, 'fourth.target', { amount: 0 });
         await seedOrder(5, 'fifth.target', { signed: false });
-        for (const number of [2, 3, 4, 5]) {
+        await seedOrder(6, 'sixth.target', { amount: 0, disclosureVersion: 'earlybird-auto-email-v4', signed: false });
+        for (const number of [2, 3, 4, 5, 6]) {
             expect(await startOrder(number)).toBe('ACTIVE_REQUEST_CONFLICT');
         }
     });

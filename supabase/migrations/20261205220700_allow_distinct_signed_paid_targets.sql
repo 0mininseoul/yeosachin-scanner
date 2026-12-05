@@ -27,7 +27,8 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
       AND o.plan_id IN ('basic', 'standard', 'plus')
       AND (u.account_class, u.traffic_class, u.lifecycle) = ('production','external','active')
       AND o.seller_reference_confirmed_at IS NOT NULL AND o.paid_at IS NOT NULL AND o.payment_id IS NOT NULL
-      AND o.actual_amount_krw > 0 AND o.actual_amount_krw <= o.expected_amount_krw
+      AND (o.actual_amount_krw > 0 OR (o.actual_amount_krw = 0 AND o.disclosure_version = 'earlybird-auto-email-v4'))
+      AND o.actual_amount_krw <= o.expected_amount_krw
       AND o.actual_groble_product_id = o.expected_groble_product_id
       AND f.operator_admitted_at IS NOT NULL AND f.capacity_queued_at IS NOT NULL AND f.capacity_acquired_at IS NOT NULL
       AND (
