@@ -46,17 +46,19 @@ export function EmptyRow({ colSpan, children }: { colSpan: number; children: Rea
     return <tr><td colSpan={colSpan} className="ac-empty">{children}</td></tr>;
 }
 
-export function Segmented<T extends string>({ label, value, options, onChange }: {
+export function Segmented<T extends string>({ label, value, options, onChange, disabled = false }: {
     label: string;
     value: T;
     options: readonly { value: T; label: ReactNode }[];
     onChange: (value: T) => void;
+    disabled?: boolean;
 }) {
     return <div className="ac-seg" role="group" aria-label={label}>
         {options.map(option => <button
             key={option.value}
             type="button"
             aria-pressed={value === option.value}
+            disabled={disabled}
             className={value === option.value ? 'is-on' : undefined}
             onClick={() => onChange(option.value)}
         >{option.label}</button>)}
