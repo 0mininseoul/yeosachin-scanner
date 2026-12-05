@@ -14,6 +14,7 @@ import {
     createSupabaseAnalysisV2AiScoringStageStore,
     type AnalysisV2AiScoringStageSupabaseClient,
 } from '../../../lib/services/analysis/v2-ai-scoring-stage-store';
+import { analysisV2CandidateId } from '../../../lib/services/analysis/v2-candidate-identity';
 import { analysisV2CandidateBundleId, type AnalysisV2ProfileAiOutcome } from '../../../lib/services/analysis/v2-ai-scoring-executors';
 import { analysisV2MediaBundleArtifactKey } from '../../../lib/services/analysis/v2-media-artifact-store';
 import { analysisV2CanonicalAiResultHash } from '../../../lib/services/analysis/v2-ai-stage-runtime';
@@ -772,6 +773,69 @@ describe('analysis V2 AI/scoring stage store', () => {
         expect(effective.officialScreeningStatus).toBe(outcome.officialScreeningStatus);
         expect(envelope.payload.outcomes[0].status).toBe('verified_female');
         expect(envelope.resultHash).toBe(digest('saved-profile'));
+    });
+
+    it('adopts exactly seven sealed 2047 outcomes from their three signed batches', async () => {
+        const fixture = v28ProfileOutcome();
+        const rows = Array.from({ length: 88 }, (_, index) => {
+            const username = `fixture.${index}`;
+            const candidateId = analysisV2CandidateId(username);
+            const profile = { ...fixture.profile!, username };
+            const selectionId = `profile:${username}`;
+            const triage = { ...fixture.triage!, analyzedSelectionIds: [selectionId],
+                assessment: { ...fixture.triage!.assessment, evidenceSelectionIds: [selectionId] } };
+            const feature = { ...fixture.feature!, analyzedSelectionIds: [selectionId], features: {
+                ...fixture.feature!.features, evidenceSelectionIds: {
+                    gender: [selectionId], appearance: [], exposure: [], business: [selectionId], accountContext: [selectionId], marriagePartner: [],
+                },
+            } };
+            const outcome = { candidateId, instagramId: username, profile, status: 'analysis_unavailable',
+                unavailableReason: 'ai_response', feature: null, triage: null, normalizedSelectionIds: [], captions: [],
+                mediaCoverage: { selectedCount: 0, normalizedCount: 0, failures: [] }, genderOperationKey: null,
+                genderResultHash: null, featureOperationKey: null, featureResultHash: null, mediaBundlePersisted: false };
+            const supplement = {
+                scope: 'paid-basic-2047-feature-replay-v1', candidateId, feature, triage, triageOrigin: 'checkpoint',
+                sourceOperationKey: `feature-analysis:${digest('source' + index)}`,
+                operationKey: `feature-analysis:${digest('verified' + index)}`,
+                resultHash: analysisV2CanonicalAiResultHash(feature.features),
+                triageOperationKey: `gender-triage:${digest('triage' + index)}`, triageResultHash: analysisV2CanonicalAiResultHash(triage.assessment),
+                bundleArtifactKey: analysisV2MediaBundleArtifactKey(analysisV2CandidateBundleId(candidateId)),
+            };
+            return { outcome, supplement };
+        });
+        const groups = [rows.slice(0, 30), rows.slice(30, 60), rows.slice(60)];
+        const envelopes = groups.map((batch, index) => {
+            const approved = batch.slice(0, [1, 5, 1][index]);
+            return {
+                stageKind: 'profile_ai_batch', batch: index, revision: 1, resultHash: digest(`unchanged${index}`), itemCount: batch.length,
+                payload: { outcomes: batch.map(row => row.outcome) },
+                paidGenderReview: { rosterSize: 88, minimumDetermined: 46,
+                    decisions: Object.fromEntries(approved.map(row => [row.outcome.candidateId, 'female'])),
+                    recovered2047Features: approved.map(row => row.supplement) },
+            };
+        });
+        const read = (data: typeof envelopes) => createSupabaseAnalysisV2AiScoringStageStore(
+            clientWith({ data, error: null }).client).loadProfileAiOutcomes(claim());
+        const result = await read(envelopes);
+        expect(result.filter(row => row.status === 'verified_female')).toHaveLength(7);
+        expect(result.filter(row => row.status === 'analysis_unavailable')).toHaveLength(81);
+        expect(rows.every(row => row.outcome.feature === null)).toBe(true);
+        const damaged = structuredClone(envelopes);
+        damaged[1].paidGenderReview.recovered2047Features.pop();
+        await expect(read(damaged)).rejects.toThrow('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
+        const repeated = structuredClone(envelopes);
+        repeated[0].paidGenderReview.recovered2047Features = repeated[2].paidGenderReview.recovered2047Features;
+        await expect(read(repeated)).rejects.toThrow('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
+        const crossed = structuredClone(envelopes);
+        [crossed[0].paidGenderReview.recovered2047Features, crossed[2].paidGenderReview.recovered2047Features]
+            = [crossed[2].paidGenderReview.recovered2047Features, crossed[0].paidGenderReview.recovered2047Features];
+        await expect(read(crossed)).rejects.toThrow('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
+        const wrongFallback = structuredClone(envelopes);
+        wrongFallback[1].paidGenderReview.recovered2047Features[0].triageOrigin = 'safe_fallback';
+        await expect(read(wrongFallback)).rejects.toThrow('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
+        const changedBundle = structuredClone(envelopes);
+        changedBundle[1].paidGenderReview.recovered2047Features[0].bundleArtifactKey = digest('wrong');
+        await expect(read(changedBundle)).rejects.toThrow('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
     });
 
     it('uses the one settled signed-feature supplement without rewriting the original unavailable outcome', async () => {

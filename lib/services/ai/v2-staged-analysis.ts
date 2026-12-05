@@ -2798,16 +2798,24 @@ function finalizeFeatureAnalysis(
     });
 }
 
-export function restorePaidBasic1601FeatureReplayResult(
+export function restorePaidFeatureReplayResult(
     input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
+    promptVersion: typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | typeof PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION,
 ): FeatureAnalysisResult {
     const projection = projectFeatureAnalysis(input, AI_STAGE_POLICY_V211_VERSION);
     if (projection.identity.operationKey !== sourceOperationKey
-        || paidBasicFeatureReplayIdentity(projection.identity, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION).operationKey !== recoveryOperationKey) {
-        throw new Error('PAID_BASIC_1601_FEATURE_INPUT_DRIFT');
+        || paidBasicFeatureReplayIdentity(projection.identity, promptVersion).operationKey !== recoveryOperationKey) {
+        throw new Error(promptVersion === PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION
+            ? 'PAID_BASIC_1601_FEATURE_INPUT_DRIFT' : 'PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
     }
     const schema = featureSchemaForProjection(projection, AI_STAGE_POLICY_V211_VERSION);
     return finalizeFeatureAnalysis(projection, schema.parse(saved));
+}
+
+export function restorePaidBasic1601FeatureReplayResult(
+    input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
+): FeatureAnalysisResult {
+    return restorePaidFeatureReplayResult(input, sourceOperationKey, recoveryOperationKey, saved, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION);
 }
 
 export function projectV211FeatureEvaluation(rawInput: FeatureAnalysisInput, thinkingLevel: FeatureEvalThinkingLevel) {

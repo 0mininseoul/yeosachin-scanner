@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS } from '@/lib/services/ai/image-preprocessing';
 import {
@@ -15,6 +16,7 @@ import {
     analysisV2CheckpointProfileSchema,
     type AnalysisV2CheckpointProfile,
 } from './v2-profile-fetch-store';
+import { analysisV2CandidateId } from './v2-candidate-identity';
 import { screenAnalysisV2OfficialAccount } from './v2-official-account-screening';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import type {
@@ -733,19 +735,30 @@ const paidBasic1601FeatureEvidenceSchema = z.object({
     triage: genderTriageResultSchema,
 }).strict();
 
-type PaidBasic1601FeatureEvidence = z.infer<typeof paidBasic1601FeatureEvidenceSchema>;
+const paidBasic2047FeatureEvidenceSchema = paidBasic1601FeatureEvidenceSchema.extend({
+    scope: z.literal('paid-basic-2047-feature-replay-v1'),
+    triageOrigin: z.enum(['checkpoint', 'safe_fallback']),
+    candidateId: z.string().regex(/^candidate:[a-f0-9]{40}$/),
+});
+type PaidFeatureEvidence = z.infer<typeof paidBasic1601FeatureEvidenceSchema | typeof paidBasic2047FeatureEvidenceSchema>;
 
-function applyPaidBasic1601FeatureEvidence(
-    outcome: AnalysisV2ProfileAiOutcome, evidence: PaidBasic1601FeatureEvidence,
+function applyPaidFeatureEvidence(
+    outcome: AnalysisV2ProfileAiOutcome, evidence: PaidFeatureEvidence,
 ): AnalysisV2ProfileAiOutcome {
     const { profile } = outcome;
     const { candidateId, sourceOperationKey, operationKey, resultHash, feature, triage } = evidence;
+    const is1601 = evidence.scope === 'paid-basic-1601-feature-replay-v1';
+    const drift = is1601 ? 'PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT' : 'PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT';
     if (!profile || profile.isPrivate || outcome.candidateId !== candidateId || outcome.status !== 'analysis_unavailable'
         || outcome.unavailableReason !== 'ai_response' || outcome.feature !== null || outcome.featureOperationKey !== null
-        || sourceOperationKey === operationKey || triage.evidenceBasis !== 'display_name_only'
+        || sourceOperationKey === operationKey || (is1601 && triage.evidenceBasis !== 'display_name_only')
+        || (!is1601 && (analysisV2CandidateId(profile.username) !== candidateId || outcome.instagramId !== profile.username))
+        || (evidence.scope === 'paid-basic-2047-feature-replay-v1' && evidence.triageOrigin === 'safe_fallback'
+            && (evidence.triageResultHash !== '77a0ce397b1fe4c9fa89be71fc4ad95652280f0e8ba490fa383269b30d641d7d'
+                || createHash('sha256').update(candidateId).digest('hex') !== '640b49460c0c95bac19732d2418546b8ef1786d297d27302a64dd4853dd31af7'))
         || analysisV2CanonicalAiResultHash(triage.assessment) !== evidence.triageResultHash
         || analysisV2CanonicalAiResultHash(feature.features) !== resultHash) {
-        throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+        throw new Error(drift);
     }
     const selections = selectAnalysisMedia({
         profile: profile.profilePicUrl ? { id: profile.username, imageUrl: profile.profilePicUrl } : undefined,
@@ -753,14 +766,18 @@ function applyPaidBasic1601FeatureEvidence(
     }, { carouselDiversity: true });
     const keys = selections.feature.selectionIds;
     const bundleId = analysisV2CandidateBundleId(candidateId);
-    if (keys.length !== 4 || keys.some((key, index) => feature.analyzedSelectionIds[index] !== key)
+    const triageKeys = selections.triage.selectionIds;
+    if ((is1601 ? keys.length !== 4 : keys.length === 0)
+        || keys.some((key, index) => feature.analyzedSelectionIds[index] !== key)
         || keys.length !== feature.analyzedSelectionIds.length
+        || (!is1601 && !triage.evidenceBasis && (!triage.analyzedSelectionIds.length
+            || triage.analyzedSelectionIds.some(key => !triageKeys.includes(key))))
         || (evidence.bundleArtifactKey !== analysisV2MediaBundleArtifactKey(bundleId)
             && evidence.bundleArtifactKey !== analysisV2MediaBundleArtifactKeyV2(bundleId, keys))) {
-        throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+        throw new Error(drift);
     }
     const mediaSelectionProvenance = canonicalV28MediaSelectionProvenance(profile);
-    if (!mediaSelectionProvenance) throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    if (!mediaSelectionProvenance) throw new Error(drift);
     const modelContext = feature.features.accountContext;
     const screening = screenAnalysisV2OfficialAccount({
         modelAccountContext: modelContext,
@@ -776,7 +793,7 @@ function applyPaidBasic1601FeatureEvidence(
         featureOperationKey: operationKey,
         featureResultHash: resultHash,
         normalizedSelectionIds: keys,
-        mediaCoverage: { selectedCount: 4, normalizedCount: 4, failures: [] },
+        mediaCoverage: { selectedCount: keys.length, normalizedCount: keys.length, failures: [] },
         captions: buildCarouselCaptionPolicy({
             targetUsername: profile.username, profile, featureSelections: selections.feature.media,
             partnerSelections: selections.partnerSafetyContactSheetCandidates.media,
@@ -786,7 +803,8 @@ function applyPaidBasic1601FeatureEvidence(
         aiStagePolicyVersion: 'ai-stage-policy-v2.11',
         v29FeatureAdmission: 'eligible',
         inputQualityPolicy: 'input-quality-v2.8',
-        mediaSelectionProvenance: { ...mediaSelectionProvenance, triageSelectedCount: 0 },
+        mediaSelectionProvenance: triage.evidenceBasis === 'display_name_only'
+            ? { ...mediaSelectionProvenance, triageSelectedCount: 0 } : mediaSelectionProvenance,
         accountContextOverride: modelContext === 'official_group_or_brand' ? screening.accountContext : modelContext,
         officialScreeningStatus: modelContext !== 'official_group_or_brand' ? 'not_model_official'
             : screening.exclusionReason ? 'corroborated_official' : 'uncorroborated_official',
@@ -795,9 +813,17 @@ function applyPaidBasic1601FeatureEvidence(
 }
 
 export function buildPaidBasic1601FeatureEvidenceRow(outcome: unknown, evidence: unknown) {
-    const effective = applyPaidBasic1601FeatureEvidence(profileOutcomeSchema.parse(outcome), paidBasic1601FeatureEvidenceSchema.parse(evidence));
+    return buildPaidFeatureEvidenceRow(outcome, paidBasic1601FeatureEvidenceSchema.parse(evidence));
+}
+
+export function buildPaidBasic2047FeatureEvidenceRow(outcome: unknown, evidence: unknown) {
+    return buildPaidFeatureEvidenceRow(outcome, paidBasic2047FeatureEvidenceSchema.parse(evidence));
+}
+
+function buildPaidFeatureEvidenceRow(outcome: unknown, evidence: PaidFeatureEvidence) {
+    const effective = applyPaidFeatureEvidence(profileOutcomeSchema.parse(outcome), evidence);
     const row = publicFeatureRow({ ...effective, status: 'verified_female' }, true);
-    if (!row.mediaContext || !row.feature) throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    if (!row.mediaContext || !row.feature) throw new Error('PAID_FEATURE_EVIDENCE_INCOMPLETE');
     return { mediaContext: row.mediaContext, isBusinessAccount: row.feature.isBusinessAccount };
 }
 
@@ -814,6 +840,7 @@ const rpcEnvelopeSchema = z.object({
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
         retainedMediaReady: z.literal(true).optional(),
         recoveredFeature: paidBasic1601FeatureEvidenceSchema.optional(),
+        recovered2047Features: z.array(paidBasic2047FeatureEvidenceSchema).min(1).max(7).optional(),
     }).strict().optional(),
 }).strict();
 
@@ -1088,6 +1115,19 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
             if (batches.filter(batch => batch.paidGenderReview?.recoveredFeature).length > 1) {
                 throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
             }
+            const supplements = batches.flatMap(batch => batch.paidGenderReview?.recovered2047Features ?? []);
+            if (supplements.length) {
+                const badBatch = batches.some(({ payload, paidGenderReview: review }) =>
+                    !review || review.rosterSize !== 88 || review.minimumDetermined !== 46 || Boolean(review.recoveredFeature)
+                    || review.recovered2047Features?.some(row => review.decisions[row.candidateId] !== 'female'
+                        || !payload.outcomes.some(item => item.candidateId === row.candidateId)));
+                if (badBatch || batches.length !== 3 || batches.reduce((sum, batch) => sum + batch.payload.outcomes.length, 0) !== 88
+                    || supplements.length !== 7 || new Set(supplements.map(row => row.candidateId)).size !== 7
+                    || new Set(supplements.map(row => row.operationKey)).size !== 7
+                    || new Set(supplements.map(row => row.sourceOperationKey)).size !== 7) {
+                    throw new Error('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
+                }
+            }
             const outcomes = batches.flatMap<AnalysisV2ProfileAiOutcome>(batch => {
                 const review = batch.paidGenderReview;
                 if (!review) return batch.payload.outcomes;
@@ -1105,9 +1145,9 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                     if (!decision) return { ...outcome, ...retained, paidGenderReviewThreshold: threshold };
                     const status = decision === 'female' ? 'verified_female'
                         : decision === 'male' ? 'verified_non_female' : 'unresolved';
-                    const materialized = recoveredFeature?.candidateId === outcome.candidateId
-                        ? applyPaidBasic1601FeatureEvidence(outcome, recoveredFeature)
-                        : outcome;
+                    const supplement = recoveredFeature?.candidateId === outcome.candidateId ? recoveredFeature
+                        : review.recovered2047Features?.find(row => row.candidateId === outcome.candidateId);
+                    const materialized = supplement ? applyPaidFeatureEvidence(outcome, supplement) : outcome;
                     return {
                         ...materialized,
                         status,
