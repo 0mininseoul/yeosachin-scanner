@@ -670,7 +670,10 @@ export interface AnalysisV2AiScoringStageStore {
     }): Promise<AnalysisV2ProfileAiBatchCheckpoint>;
     loadProfileAiOutcomes(input: AnalysisV2StageReadClaim):
         Promise<readonly AnalysisV2ProfileAiOutcome[]>;
-    loadProtectedPartnerOperation?(input: AnalysisV2StageReadClaim): Promise<string | null>;
+    loadProtectedPartnerOperation?(input: AnalysisV2StageReadClaim): Promise<{
+        operationKey: string;
+        resultHash: string;
+    } | null>;
     checkpointPrimaryJoin(input: {
         requestId: string;
         jobKey: string;
@@ -3813,7 +3816,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 .sort((left, right) => (
                     left.verificationShortlistRank! - right.verificationShortlistRank!
                 ));
-            const protectedOperation = outcomes.some(outcome => outcome.paidGenderReviewThreshold)
+            const protectedReceipt = outcomes.some(outcome => outcome.paidGenderReviewThreshold)
                 ? await dependencies.stageStore.loadProtectedPartnerOperation?.(checkpointClaim(context))
                 : null;
             const fence = aiJobFence(context);
@@ -3920,12 +3923,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     contactSheet,
                     partnerCaptions,
                 };
-                if (protectedOperation) await persistence;
+                if (protectedReceipt) await persistence;
                 return { candidate, input, persistence, mediaCoverage: normalized.coverage };
             };
-            const analyze = async (prepared: Awaited<ReturnType<typeof prepare>>) => {
+            const analyze = async (prepared: Awaited<ReturnType<typeof prepare>>, recoveryOnly = false) => {
                 const { candidate, input, persistence, mediaCoverage } = prepared;
-                const analyzed = await awaitArchivedAi(dependencies.ai.partnerSafety(input, fence), persistence);
+                const callFence = recoveryOnly ? { ...fence, schedulerRecoveryOnly: true } : fence;
+                const analyzed = await awaitArchivedAi(dependencies.ai.partnerSafety(input, callFence), persistence);
                 return {
                     candidateId: candidate.candidateId,
                     shortlistRank: candidate.verificationShortlistRank!,
@@ -3936,16 +3940,24 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 };
             };
             let rows: Awaited<ReturnType<typeof analyze>>[];
-            if (protectedOperation) {
-                // Establish that the prior settled receipt still belongs to this
-                // input set before paying for any of the not-yet-run candidates.
+            if (protectedReceipt) {
                 const prepared = await runBounded(shortlist, partnerConcurrency, prepare);
                 const policyVersion = assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion);
                 const matches = prepared.filter(({ input }) => createPartnerSafetyResultIdentity(
                     input, policyVersion, fence.followupOutputHeadroom
-                )?.operationKey === protectedOperation);
+                )?.operationKey === protectedReceipt.operationKey);
                 if (matches.length !== 1) throw new Error('ANALYSIS_V2_PARTNER_RECOVERY_IDENTITY_DRIFT');
-                rows = await runBounded(prepared, partnerConcurrency, analyze);
+                const retained = matches[0]!;
+                // A cache miss cannot incur a charge. Verify the actual stored
+                // body before making any calls for the remaining candidates.
+                const recovered = await analyze(retained, true);
+                if (recovered.operationKey !== protectedReceipt.operationKey
+                    || recovered.resultHash !== protectedReceipt.resultHash) {
+                    throw new Error('ANALYSIS_V2_PARTNER_RECOVERY_IDENTITY_DRIFT');
+                }
+                rows = await runBounded(prepared, partnerConcurrency, async item => (
+                    item === retained ? recovered : analyze(item)
+                ));
             } else {
                 rows = await runBounded(shortlist, partnerConcurrency, async candidate => (
                     analyze(await prepare(candidate))

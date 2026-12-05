@@ -3743,7 +3743,10 @@ describe('V2 AI and scoring executors', () => {
         };
         const deps = dependencies(memoryState, { createContactSheet, sourceMediaArchive });
         deps.stageStore.loadProtectedPartnerOperation = vi.fn(async () => (
-            classificationSource === 'protected_mismatch' ? `partner-safety:${digest('different-input')}` : null
+            classificationSource === 'protected_mismatch' ? {
+                operationKey: `partner-safety:${digest('different-input')}`,
+                resultHash: digest('original-partner-result'),
+            } : null
         ));
         const artifactReleases: Array<() => void> = [];
         deps.mediaStore.persistBundle = vi.fn(async input => {

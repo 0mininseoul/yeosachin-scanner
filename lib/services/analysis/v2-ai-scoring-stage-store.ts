@@ -1026,7 +1026,10 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                 commonParams(input)
             );
             if (error) throwRpcError(error, 'protected partner operation load');
-            return data === null ? null : z.string().regex(PARTNER_OPERATION_KEY_PATTERN).parse(data);
+            return data === null ? null : z.object({
+                operationKey: z.string().regex(PARTNER_OPERATION_KEY_PATTERN),
+                resultHash: hashSchema,
+            }).strict().parse(data);
         },
 
         async checkpointPrimaryJoin(input) {
