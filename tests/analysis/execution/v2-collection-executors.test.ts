@@ -647,6 +647,78 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
 
+    it.each(['exact', 'below-floor', 'wrong-denominator'] as const)(
+        'uses only the scoped current official relationship runs with unchanged delivery keys (%s)', async scenario => {
+            const providers = providerStore();
+            const originalBind = providers.bindAdapterCheckpoint.getMockImplementation()!;
+            const starts: string[] = [];
+            providers.bindAdapterCheckpoint.mockImplementation(async requested => {
+                const saved = await providers.load({ operationKey: requested.operationKey });
+                if (!saved) {
+                    starts.push(requested.operationKey);
+                    return originalBind(requested);
+                }
+                return { stored: null, checkpoint: {
+                    resumeRunId: saved.runId!,
+                    logicalProvider: saved.logicalProvider,
+                    actorId: saved.actorId,
+                    credentialSlot: saved.credentialSlot,
+                    maxChargeUsd: saved.maxChargeUsd,
+                    onBeforeRunStart: vi.fn(),
+                    onRunStarted: vi.fn(),
+                } };
+            });
+            const rows = (size: number) => Array.from({ length: size }, (_, index) => ({
+                username: `account${index}`, isPrivate: false, isVerified: false,
+            }));
+            const inspect = (cap: number, expected: number, size: number) => vi.fn(
+                async (_name: string, limit?: number, options?: ScrapeRequestOptions) => {
+                    expect(limit).toBe(expected);
+                    expect(options).toMatchObject({ provider: 'apify', fallback: false,
+                        relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                        providerRun: { actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+                            credentialSlot: 'secondary', maxChargeUsd: cap, serverStartErrorsAreAmbiguous: true } });
+                    return rows(size);
+                },
+            );
+            const getFollowers = inspect(1.046, 523, scenario === 'below-floor' ? 512 : 513);
+            const getFollowing = inspect(0.656, 328, 318);
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
+                    paidStandardSungTargetRecovery: 'relationships', relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                    followersDeclaredCount: scenario === 'wrong-denominator' ? 522 : 523, followingDeclaredCount: 328,
+                })),
+                providerRunStore: providers.value, getFollowers, getFollowing,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+            });
+            const context = stageContext('relationships', state({ planId: 'standard' }));
+            if (scenario === 'wrong-denominator') {
+                await expect(execute(context)).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                expect(starts).toHaveLength(0);
+                expect(getFollowers).not.toHaveBeenCalled();
+                expect(getFollowing).not.toHaveBeenCalled();
+                return;
+            }
+            const expected = scenario === 'exact' ? 'stop after freeze' : 'SCRAPING_INCOMPLETE_ERROR';
+            await expect(execute(context)).rejects.toThrow(expected);
+            expect(starts).toHaveLength(2);
+            expect(starts).toEqual((['followers', 'following'] as const).map((side, index) =>
+                createAnalysisV2ProviderOperationKey(`relationship-${side}`, canonicalProviderInput([
+                    'relationship-paid-standard-2040-official-v1',
+                    canonicalProviderInput(['relationship-v2', side, 'target', index === 0 ? '523' : '328', 'standard', 'apify-no-cookie']),
+                ]))));
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(scenario === 'exact' ? 2 : 1);
+            expect(freezeRelationships).toHaveBeenCalledTimes(scenario === 'exact' ? 1 : 0);
+            await expect(execute(context)).rejects.toThrow(expected);
+            expect(starts).toHaveLength(2);
+            expect(getFollowers.mock.calls[1]?.[2]?.providerRun?.resumeRunId).toBeTruthy();
+            expect(getFollowing.mock.calls[1]?.[2]?.providerRun?.resumeRunId).toBeTruthy();
+        },
+    );
+
     it.each([
         { mode: 'archive' as const, completeOriginal: true, startsRepair: false, finishes: true },
         { mode: 'archive' as const, completeOriginal: false, startsRepair: false, finishes: false },
