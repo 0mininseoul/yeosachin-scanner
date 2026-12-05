@@ -1189,6 +1189,55 @@ describe('durable fresh V2 admission worker', () => {
         info.mockRestore();
     });
 
+    it('admits a paid order using counts from the same succeeded run without attesting a missing post snapshot', async () => {
+        const { client, rpc } = clientWith(async (name) => {
+            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
+                return {
+                    data: [{
+                        claimed: true,
+                        admission_status: 'processing',
+                        target_instagram_id: 'target.account',
+                        access_mode: 'production',
+                    }],
+                    error: null,
+                };
+            }
+            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeRpc) {
+                return {
+                    data: [{ admission_status: 'ready', admission_error_code: null }],
+                    error: null,
+                };
+            }
+            throw new Error(`unexpected RPC ${name}`);
+        });
+        const runs = providerRunStore(storedProviderRun('succeeded'));
+        const fallback = vi.fn().mockResolvedValue(profile({ latestPosts: undefined }));
+
+        await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
+            getFallbackProfile: fallback,
+            providerRunStore: runs,
+            env: FRESH_ENV,
+            createClaimToken: () => CLAIM_TOKEN,
+        })).resolves.toBe('ready');
+
+        expect(fallback).toHaveBeenCalledExactlyOnceWith(
+            'target.account',
+            expect.objectContaining({ resumeRunId: 'FreshAdmissionRun123' }),
+            { allowIncompletePostsForAdmission: true },
+        );
+        expect(runs.reserve).not.toHaveBeenCalled();
+        expect(runs.checkpointStarted).not.toHaveBeenCalled();
+        expect(runs.markReusableProfileSchemaV1).not.toHaveBeenCalled();
+        expect(rpc).toHaveBeenCalledWith(
+            ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeRpc,
+            expect.objectContaining({
+                p_target_followers_count: 620,
+                p_target_following_count: 710,
+                p_target_is_private: false,
+            }),
+        );
+    });
+
     it('never attests or completes when the paid full-profile dataset fails schema parsing', async () => {
         const { client, rpc } = clientWith(async (name) => {
             if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
@@ -1215,14 +1264,15 @@ describe('durable fresh V2 admission worker', () => {
             throw new Error(`unexpected RPC ${name}`);
         });
         const runs = providerRunStore(storedProviderRun('succeeded'));
+        const fallback = vi.fn().mockRejectedValue(
+            new Error('SCRAPING_SCHEMA_ERROR: malformed latestPosts')
+        );
 
         await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
             getProfile: vi.fn().mockRejectedValue(
                 new Error('SCRAPING_SCHEMA_ERROR: selfhosted fixture')
             ),
-            getFallbackProfile: vi.fn().mockRejectedValue(
-                new Error('SCRAPING_SCHEMA_ERROR: malformed latestPosts')
-            ),
+            getFallbackProfile: fallback,
             providerRunStore: runs,
             env: FRESH_ENV,
             createClaimToken: () => CLAIM_TOKEN,
@@ -1231,6 +1281,7 @@ describe('durable fresh V2 admission worker', () => {
             classification: { category: 'schema', workerAttemptCount: 1 },
         });
 
+        expect(fallback).toHaveBeenCalledOnce();
         expect(runs.markReusableProfileSchemaV1).not.toHaveBeenCalled();
         expect(rpc).not.toHaveBeenCalledWith(
             ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeRpc,

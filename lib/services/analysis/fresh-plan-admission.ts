@@ -988,7 +988,7 @@ export async function processAnalysisV2FreshAdmission(
             fallbackFailure?: ReturnType<typeof classifyPreflightError>
         ): Promise<Readonly<{
             profile: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>;
-            inputHash: string;
+            reusableInputHash: string | null;
         }>> => {
             if (
                 betaHold
@@ -1026,14 +1026,29 @@ export async function processAnalysisV2FreshAdmission(
                 env: dependencies.env,
                 providerAdmissionStore: dependencies.providerAdmissionStore,
             });
+            const allowIncompletePostsForAdmission = claim.accessMode === 'production'
+                && claim.analysisEntryChannel === 'standard'
+                && !claim.legacyDrain
+                && bound.stored?.status === 'succeeded'
+                && bound.stored.runId !== null
+                && bound.checkpoint.resumeRunId === bound.stored.runId;
             const paidProfile = await (
                 dependencies.getFallbackProfile ?? getApifyProfile
             )(
                 claim.targetInstagramId,
-                fallbackCallContext(bound.checkpoint, workerStartedAt)
+                fallbackCallContext(bound.checkpoint, workerStartedAt),
+                allowIncompletePostsForAdmission ? { allowIncompletePostsForAdmission: true } : undefined,
             );
             assertClaimedProfile(paidProfile);
-            return Object.freeze({ profile: paidProfile, inputHash: paidInputHash });
+            // A full projection always has latestPosts, even when the account has no posts.
+            const summaryOnly = allowIncompletePostsForAdmission && paidProfile?.latestPosts === undefined;
+            if (summaryOnly && paidProfile && !paidProfile.isPrivate) {
+                console.info(JSON.stringify({ event: 'fresh_admission_profile_summary_used' }));
+            }
+            return Object.freeze({
+                profile: paidProfile,
+                reusableInputHash: paidProfile && !summaryOnly ? paidInputHash : null,
+            });
         };
         try {
             const forcePaidProfile = testProfilePath;
@@ -1044,7 +1059,7 @@ export async function processAnalysisV2FreshAdmission(
             if (existingRun || forcePaidProfile) {
                 const paid = await fetchPaidProfile();
                 profile = paid.profile;
-                reusableProfileInputHash = profile ? paid.inputHash : null;
+                reusableProfileInputHash = paid.reusableInputHash;
             } else if (useAuthenticatedProfile) {
                 const authenticatedProvider = dependencies.getAuthenticatedProfile
                     ?? selfHostedAuthProvider.getProfileSummary;
@@ -1073,7 +1088,8 @@ export async function processAnalysisV2FreshAdmission(
         } catch (primaryError) {
             const primaryFailure = classifyPreflightError(primaryError);
             if (
-                testProfilePath
+                existingRun
+                || testProfilePath
                 || useAuthenticatedProfile
                 || !primaryFailure.paidFallbackEligible
             ) {
@@ -1082,7 +1098,7 @@ export async function processAnalysisV2FreshAdmission(
             try {
                 const paid = await fetchPaidProfile(primaryFailure);
                 profile = paid.profile;
-                reusableProfileInputHash = profile ? paid.inputHash : null;
+                reusableProfileInputHash = paid.reusableInputHash;
             } catch (fallbackError) {
                 return await settleFailure(fallbackError);
             }
