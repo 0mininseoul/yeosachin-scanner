@@ -167,12 +167,13 @@ const PAYMENT: Record<string, NodeSpec> = {
         col: 2, row: 0, kind: 'infra', title: '결제 (Groble)', subtitle: '주문 생성 · 결제창',
         does: [
             '주문을 결제 대기로 만들고 Groble 결제창으로 보냅니다.',
+            '플랜 화면의 결제 선택을 카카오 로그인에서 확인하면 같은 주문을 만들어 결제창으로 바로 이동합니다.',
             '결제 기기 정보를 주문에 남깁니다.',
         ],
         services: 'Groble',
         numbers: [{ label: 'API', value: 'POST /api/earlybird/checkout' }],
         failure: '결제창에서 이탈하면 주문은 결제 대기로 남습니다.',
-        code: ['app/api/earlybird/checkout/route.ts', 'lib/services/earlybird/checkout.ts'],
+        code: ['app/api/earlybird/checkout/route.ts', 'app/auth/callback/route.ts', 'lib/services/earlybird/checkout.ts'],
     },
     webhook: {
         col: 1, row: 0, kind: 'infra', title: '결제 웹훅 확정', subtitle: 'paid · 결제 증거',

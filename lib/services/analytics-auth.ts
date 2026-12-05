@@ -7,6 +7,8 @@ import {
     trackEvent,
 } from './analytics';
 
+import { AUTH_CHECKOUT_COMPLETED_COOKIE } from './auth/oauth-redirect-intent';
+
 const AUTH_STARTED_STORAGE_KEY = 'amplitude_auth_started';
 const AUTH_MARKER_TTL_MS = 15 * 60_000;
 
@@ -112,6 +114,19 @@ export function completePendingAuthEvent({
         return false;
     }
 
+    try {
+        const completedCookie = typeof document === 'undefined' ? null
+            : document.cookie.split('; ').find(part => part.startsWith(`${AUTH_CHECKOUT_COMPLETED_COOKIE}=`));
+        if (completedCookie) {
+            const completedAt = Number(completedCookie.split('=')[1]);
+            if (Number.isSafeInteger(completedAt) && completedAt >= marker.started_at && completedAt <= now) {
+                document.cookie = `${AUTH_CHECKOUT_COMPLETED_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax; Secure`;
+                return false;
+            }
+        }
+    } catch {
+        // A blocked cookie jar does not prevent ordinary client tracking.
+    }
     trackEvent(EVENTS.AUTH_COMPLETED, { provider });
     return true;
 }

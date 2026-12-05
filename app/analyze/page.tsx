@@ -895,6 +895,7 @@ export default function AnalyzePage() {
     if (!loginFallbackRequired && claimToken) loginRedirectParams.set('claim', claimToken);
     if (!loginFallbackRequired && readyPreflight && effectiveSelectedPlan && selectedPlanAvailable) {
         loginRedirectParams.set(AUTO_CHECKOUT_QUERY_PARAM, '1');
+        loginRedirectParams.set('checkoutDisclosure', checkoutDisclosureVersion);
     }
     const loginRedirectTo = devPresentation && !user ? '/analyze?autostart=1' : `/analyze?${loginRedirectParams.toString()}`;
 

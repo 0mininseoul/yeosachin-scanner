@@ -1,8 +1,9 @@
 export const AUTH_REDIRECT_INTENT_COOKIE = 'auth_redirect_intent';
+export const AUTH_CHECKOUT_COMPLETED_COOKIE = 'auth_checkout_completed_at';
 export const AUTH_REDIRECT_INTENT_TTL_SECONDS = 30 * 60;
 
 const MAX_REDIRECT_INTENT_LENGTH = 2_048;
-const OAUTH_CONTINUATION_PARAMETERS = ['plan', 'checkout'] as const;
+const OAUTH_CONTINUATION_PARAMETERS = ['plan', 'checkout', 'checkoutDisclosure'] as const;
 
 /**
  * Keep the anonymous preflight capability in the OAuth callback URL itself.

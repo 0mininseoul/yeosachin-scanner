@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     resolveProvider: vi.fn(),
     claimAnonymousPreflight: vi.fn(),
     emit: vi.fn(),
+    createCheckout: vi.fn(),
+    resolveCheckout: vi.fn(),
     observeRoute: vi.fn((
         _request: Request,
         _route: string,
@@ -39,12 +41,19 @@ vi.mock('@/lib/observability/server', () => ({
 vi.mock('@/lib/services/analysis/anonymous-preflight', () => ({
     claimAnonymousAnalysisV2Preflight: mocks.claimAnonymousPreflight,
 }));
+vi.mock('@/lib/services/earlybird/checkout', () => ({
+    createEarlybirdCheckout: mocks.createCheckout,
+}));
+vi.mock('@/lib/services/earlybird/checkout-redirect', () => ({
+    resolveGrobleCheckoutRedirect: mocks.resolveCheckout,
+}));
 vi.mock('@/config/dev-ui-deployment.json', () => ({
     default: { version: 1, deployments: [{ vercelProjectId: 'prj_dev_ui_test', supabaseProjectRef: 'devuitestproject' }] },
 }));
 
 import { GET } from '@/app/auth/callback/route';
 import { CANONICAL_APP_ORIGIN } from '@/lib/constants/app-url';
+import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION } from '@/lib/domain/earlybird/catalog';
 
 const devEmail = 'allowed@example.invalid';
 const devUserId = '123e4567-e89b-42d3-a456-426614174000';
@@ -67,6 +76,8 @@ function devOAuthUser(email = devEmail, provider = 'kakao', verified = true) {
 describe('OAuth callback redirects', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.createCheckout.mockReset();
+        mocks.resolveCheckout.mockReset();
         mocks.cookies.mockResolvedValue({
             getAll: vi.fn(() => []),
             set: vi.fn(),
@@ -282,6 +293,44 @@ describe('OAuth callback redirects', () => {
             }),
         );
     });
+
+    it.each(['direct', 'different plan', 'no browser intent', 'failed checkout'] as const)(
+        'handles an OAuth checkout with %s',
+        async situation => {
+            const preflightId = '223e4567-e89b-42d3-a456-426614174000';
+            const orderId = '323e4567-e89b-42d3-a456-426614174000';
+            const user = devOAuthUser(devEmail, 'google');
+            mocks.exchangeCodeForSession.mockResolvedValue({ data: { user, session: {} }, error: null });
+            mocks.getUser.mockResolvedValue({ data: { user }, error: null });
+            mocks.accountRpc.mockResolvedValue({ data: [{ id: user.id, account_class: 'production',
+                traffic_class: 'external', lifecycle: 'active', classification_version: 'v1' }], error: null });
+            if (situation === 'failed checkout') mocks.createCheckout.mockRejectedValueOnce(new Error('stale pricing'));
+            else mocks.createCheckout.mockResolvedValueOnce({ orderId, created: true });
+            mocks.resolveCheckout.mockResolvedValueOnce('https://groble.im/payment/example');
+            const checkoutIntent = `/analyze?preflight=${preflightId}&claim=claim&plan=basic&checkout=1&checkoutDisclosure=${EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION}`;
+            const cookieIntent = situation === 'different plan' ? checkoutIntent.replace('plan=basic', 'plan=standard') : checkoutIntent;
+            const response = await GET(new Request(
+                `https://yeosachin.com/auth/callback?code=test-oauth&next=${encodeURIComponent(checkoutIntent)}`,
+                situation === 'no browser intent' ? undefined : { headers: { cookie: `auth_redirect_intent=${encodeURIComponent(cookieIntent)}` } },
+            ));
+            if (situation === 'direct') {
+                expect(response.status).toBe(303);
+                expect(response.headers.get('location')).toBe('https://groble.im/payment/example');
+                expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+                expect(response.headers.get('Cache-Control')).toContain('no-store');
+                expect(mocks.createCheckout).toHaveBeenCalledWith({
+                    userId: user.id, preflightId, planId: 'basic', disclosureVersion: EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+                });
+                expect(mocks.resolveCheckout).toHaveBeenCalledWith(user.id, { orderId, planId: 'basic' });
+            } else {
+                expect(response.status).toBe(307);
+                expect(response.headers.get('location')).toContain('/analyze?');
+                expect(response.headers.get('location')).not.toContain('claim=');
+                expect(mocks.resolveCheckout).not.toHaveBeenCalled();
+                if (situation !== 'failed checkout') expect(mocks.createCheckout).not.toHaveBeenCalled();
+            }
+        },
+    );
 
     it('claims when the OAuth callback carries the preflight continuation at top level', async () => {
         const userId = '123e4567-e89b-42d3-a456-426614174000';

@@ -1,19 +1,12 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import {
-    EarlybirdCheckoutRecoveryError,
-    loadCurrentEarlybirdCheckoutPhone,
-    recoverEarlybirdCheckout,
-} from '@/lib/services/earlybird/checkout';
-import { earlybirdStore, EarlybirdPersistenceError } from '@/lib/services/earlybird/store';
+import { EarlybirdCheckoutRecoveryError } from '@/lib/services/earlybird/checkout';
+import { EarlybirdPersistenceError } from '@/lib/services/earlybird/store';
+import { resolveGrobleCheckoutRedirect } from '@/lib/services/earlybird/checkout-redirect';
 import {
     parseEarlybirdCheckoutContinuationQuery,
     type EarlybirdCheckoutPlanId,
 } from '@/lib/services/earlybird/checkout-continuation';
-import {
-    getGrobleCheckoutUrl,
-    readGrobleConfig,
-} from '@/lib/services/groble/config';
 import {
     AccountPrincipalAdmissionError,
     requireActiveAccountClassification,
@@ -144,32 +137,10 @@ async function handleGET(
             );
         }
 
-        const order = await earlybirdStore.findCheckoutForRedirect(
-            user.id,
-            continuation.orderId,
-            continuation.planId,
-        );
-        if (!order || order.planId !== continuation.planId) {
+        const checkoutUrl = await resolveGrobleCheckoutRedirect(user.id, continuation);
+        if (!checkoutUrl) {
             return unavailable(request, context, 'VALIDATION_ERROR', continuation.planId);
         }
-
-        const currentPhone = await loadCurrentEarlybirdCheckoutPhone(user.id);
-        const recovered = await recoverEarlybirdCheckout({
-            userId: user.id,
-            preflightId: order.preflightId,
-            planId: continuation.planId,
-            targetInstagramId: order.targetInstagramId,
-            currentPhone,
-        });
-        if (recovered.orderId !== order.orderId || !order.sellerReference) {
-            return unavailable(request, context, 'VALIDATION_ERROR', continuation.planId);
-        }
-
-        const checkoutUrl = getGrobleCheckoutUrl(
-            continuation.planId,
-            order.sellerReference,
-            readGrobleConfig(),
-        );
         // This event is intentionally emitted only after every owner/order/
         // phone/evidence/age check and immediately before the external 303.
         try {
