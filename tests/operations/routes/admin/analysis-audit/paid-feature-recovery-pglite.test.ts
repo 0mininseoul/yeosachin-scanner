@@ -293,7 +293,7 @@ it('approves only the signed 16:01 candidate with an exact settled STOP rejectio
     }
 });
 
-it('settles the one 16:01 alias, verifies its native bundle and applies signed evidence only after returning to manual review', async () => {
+it('resumes the 16:01 and 13:32 signed scopes with their exact evidence and batch counts', async () => {
     const db = new PGlite();
     const go = (file: string) => readFileSync(new URL(`../../../../../supabase/migrations/${file}`, import.meta.url), 'utf8');
     const jobKey = 'track:approved-feature-recovery:1601';
@@ -443,6 +443,7 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
     END IF;
     RETURN true;`));
         await db.exec(go('20261205165300_run_and_apply_paid_basic_1601_feature.sql'));
+        await db.exec(go('20261205173000_resume_saved_basic_1332_gender_review.sql'));
         await db.exec('UPDATE public.paid_analysis_capacity_policy SET max_active=2');
         const receipts = () => rpc<unknown>('(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.operation_key) FROM analysis_v2_ai_attempts a WHERE a.job_key<>$1)',[jobKey]);
         await db.exec("SET timezone='Asia/Seoul'");
@@ -562,6 +563,64 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
             .toMatchObject({status:'analysis_unavailable'});
         await db.exec("SET timezone='Asia/Seoul'");
         expect(await receipts()).toEqual(before);
+
+        // Reset the same synthetic records for the independent 13:32 recovery.
+        await db.exec(`
+            DELETE FROM public.paid_basic_1601_feature_replay_approval;
+            DELETE FROM public.analysis_v2_paid_gender_applications;
+            DELETE FROM public.maintenance_jobs;
+            DELETE FROM public.analysis_v2_ai_scoring_stage_checkpoints;
+            DELETE FROM public.analysis_pipeline_jobs WHERE job_key<>'coordinator:join:primary-evidence';
+            DELETE FROM public.analysis_v2_mutual_rows WHERE detailed_ordinal>53;
+            DELETE FROM public.analysis_v2_candidate_feature_rows;
+            UPDATE public.earlybird_orders SET paid_at='2026-12-03 13:32:33+09';
+            UPDATE public.earlybird_fulfillments SET status='manual_review';
+            UPDATE public.analysis_requests SET status='failed',error_message='${error}',completed_at=now(),background_processing=false;
+            UPDATE public.analysis_progress_state SET status='failed';
+            UPDATE public.analysis_pipeline_jobs SET status='failed',last_error_code='${error}',dispatch_state='delivered',
+                dispatch_task_name='old-task' WHERE job_key='coordinator:join:primary-evidence';
+            INSERT INTO public.analysis_v2_failure_receipts(request_id,failed_job_key,failed_job_input_hash,failed_claim_token,error_code)
+                SELECT request_id,job_key,input_hash,'${lease}','${error}' FROM public.analysis_pipeline_jobs;
+            INSERT INTO public.analysis_v2_provider_cleanup_intents
+                SELECT request_id,job_key,input_hash,'${lease}','${error}',now() FROM public.analysis_pipeline_jobs;
+            UPDATE public.analysis_v2_dag_batch_topology SET item_count=53;
+            INSERT INTO public.analysis_pipeline_jobs(request_id,job_key,input_hash,status)
+                SELECT '${requestId}','track:profile-ai:batch:'||i,'${sha(7)}','completed' FROM generate_series(0,1) i;
+            INSERT INTO public.analysis_v2_candidate_feature_rows(request_id,candidate_id,instagram_id,batch,terminal_classification,
+                unavailable_reason,feature_operation_key,feature_result_hash)
+            SELECT '${requestId}','candidate:'||lpad(to_hex(i),40,'0'),'fixture'||i,(i-1)/30,
+                CASE WHEN i<=40 THEN 'verified_non_female' WHEN i IN (47,48) THEN 'unavailable' ELSE 'unresolved' END,
+                CASE WHEN i IN (47,48) THEN 'ai_response' END, CASE WHEN i BETWEEN 41 AND 46 THEN '${feature(71)}' END,
+                CASE WHEN i BETWEEN 41 AND 46 THEN '${sha(72)}' END FROM generate_series(1,53) i;
+            UPDATE public.analysis_v2_paid_gender_reviews SET bundle_version=3,decisions=(
+                SELECT jsonb_object_agg(candidate_id,CASE WHEN substring(instagram_id FROM 8)::int BETWEEN 41 AND 46
+                    THEN 'female' ELSE 'male' END)
+                FROM public.analysis_v2_candidate_feature_rows WHERE substring(instagram_id FROM 8)::int BETWEEN 41 AND 48
+                   OR substring(instagram_id FROM 8)::int BETWEEN 1 AND 19
+            );
+            INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints
+            SELECT request_id,'profile_ai_batch',batch,jsonb_build_object('outcomes',jsonb_agg(jsonb_build_object(
+                'candidateId',candidate_id,'instagramId',instagram_id,'status',terminal_classification,
+                'featureOperationKey',feature_operation_key,'featureResultHash',feature_result_hash,
+                'feature',CASE WHEN feature_operation_key IS NOT NULL THEN jsonb_build_object('features','${JSON.stringify(features)}'::jsonb) END
+            ))),count(*)::int FROM public.analysis_v2_candidate_feature_rows GROUP BY request_id,batch;
+        `);
+        const resume1332=(bundleVersion=3)=>rpc("resume_saved_paid_gender_review($1,1,$2,encode(sha256(convert_to('old-task','UTF8')),'hex'))",
+            [requestId,bundleVersion]);
+        expect(await resume1332()).toBe('blocked');
+        await db.exec("UPDATE earlybird_orders SET paid_at='2026-12-03 13:32:32.5+09'");
+        expect(await resume1332(2)).toBe('blocked');
+        await db.query("INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints VALUES ($1,'profile_ai_batch',2,'{\"outcomes\":[]}',0)",[requestId]);
+        expect(await resume1332()).toBe('blocked');
+        await db.exec("DELETE FROM public.analysis_v2_ai_scoring_stage_checkpoints WHERE batch_key=2");
+        expect(await resume1332()).toBe('resumed');
+        expect(await resume1332()).toBe('already_resumed');
+        expect(await rpc(`(SELECT jsonb_build_array(roster_size,minimum_determined,determined)
+            FROM public.analysis_v2_paid_gender_applications WHERE request_id=$1)`,[requestId])).toEqual([53,30,48]);
+        expect(await rpc(`(SELECT count(*)::int FROM public.analysis_v2_candidate_feature_rows
+            WHERE request_id=$1 AND terminal_classification='unavailable' AND unavailable_reason='ai_response')`,[requestId])).toBe(2);
+        expect(await receipts()).toEqual(before);
+
     } finally {
         await db.close();
     }
