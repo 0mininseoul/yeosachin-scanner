@@ -250,6 +250,7 @@ export interface AnalysisV2ProfileAiOutcome {
     unavailableReason: AnalysisV2ProfileUnavailableReason | null;
     paidGenderReviewDecision?: 'male' | 'female' | 'unknown';
     paidGenderReviewThreshold?: Readonly<{ rosterSize: number; minimumDetermined: number }>;
+    paidRetainedProfileReplay?: true;
     profile: AnalysisV2CheckpointProfile | null;
     triage: GenderTriageResult | null;
     feature: FeatureAnalysisResult | null;
@@ -1581,7 +1582,11 @@ function profileMentionObservation(input: {
         : { status: 'not_observed' as const, evidenceRefIds: [] as string[] };
 }
 
-function targetCoverageStatus(snapshot: AnalysisV2TargetEvidenceStagingSnapshot) {
+type NarrativeTargetSources = {
+    [Key in 'likerSource' | 'commentSource']: Pick<AnalysisV2TargetEvidenceStagingSnapshot[Key], 'status' | 'coverage'>;
+};
+
+function targetCoverageStatus(snapshot: NarrativeTargetSources) {
     const sources = [snapshot.likerSource, snapshot.commentSource];
     if (sources.every(source => source.status === 'not_applicable')) return 'unknown' as const;
     const coverage = sources.flatMap(source => source.coverage);
@@ -1592,15 +1597,18 @@ function targetCoverageStatus(snapshot: AnalysisV2TargetEvidenceStagingSnapshot)
     )) ? 'complete' as const : 'partial' as const;
 }
 
-function narrativeInput(input: {
+export function narrativeInput(input: {
     targetUsername: string;
     targetFullName: string | null;
-    outcome: AnalysisV2ProfileAiOutcome;
+    outcome: Pick<AnalysisV2ProfileAiOutcome, 'candidateId' | 'instagramId' | 'profile' | 'feature' | 'captions'>;
     media: readonly NormalizedAiMediaSelection[];
     carouselCaptionDossier: Readonly<{ evidenceRefId: string; text: string }> | null;
-    targetEvidence: AnalysisV2TargetEvidenceStagingSnapshot;
+    targetEvidence: NarrativeTargetSources & {
+        rows: readonly AnalysisV2CanonicalTargetEvidenceRow[];
+        manifest: Pick<AnalysisV2TargetEvidenceStagingSnapshot['manifest'], 'resultHash'>;
+    };
     targetPosts: readonly Pick<NonNullable<AnalysisV2CheckpointProfile['latestPosts']>[number], 'id' | 'taggedUsers' | 'mentionedUsers'>[];
-    reverse: AnalysisV2ReverseLikeRow | undefined;
+    reverse: Pick<AnalysisV2ReverseLikeRow, 'status'> | undefined;
 }): HighRiskNarrativeInput {
     const candidateRows = input.targetEvidence.rows.filter(row => (
         row.actorUsername === input.outcome.instagramId
@@ -2362,6 +2370,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             if (context.paidVertexIncidentRecovery && !incidentRecovery && !virginContinuations) {
                 throw new Error('PAID_VERTEX_INCIDENT_MEDIA_PROOF_UNAVAILABLE');
             }
+            const retainedFeaturesOnly = incidentRecovery?.retainedFeatureOperations;
+            if (retainedFeaturesOnly && (context.state.planId !== 'basic' || context.publicDisplayNameTriage
+                || retainedFeaturesOnly.size !== results.length)) {
+                throw new Error('PAID_BASIC_1939_MEDIA_SCOPE_DRIFT');
+            }
             const retained1053 = context.job.batch === 1 && context.retainedStandard1053Profiles
                 ? new Map(context.retainedStandard1053Profiles.map(row => [row.candidateId, row]))
                 : undefined;
@@ -2419,6 +2432,18 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 }
             }
             function fenceForCandidate(fence: AnalysisV2AiJobFence, candidateId: string): AnalysisV2AiJobFence {
+                if (retainedFeaturesOnly && incidentRecovery) {
+                    const account = incidentRecovery.acceptedAccountsByCandidate.get(candidateId);
+                    const triage = account && incidentRecovery.acceptedOperations.get(account);
+                    const feature = retainedFeaturesOnly.get(candidateId);
+                    if (!account || !triage || feature === undefined) throw new Error('PAID_BASIC_1939_MEDIA_SCOPE_DRIFT');
+                    return { ...fence, schedulerRecoveryOnly: true, retainedBasicProfileHistory: {
+                        triageOperations: new Map([[account, triage]]),
+                        featureOperations: new Set(feature ? [feature] : []),
+                        resolverOperations: new Set(),
+                        retainedOnly: true,
+                    } };
+                }
                 const retained = scopedProfileReplay?.get(candidateId);
                 if (retained) {
                     return { ...fence, retainedBasicProfileHistory: {
@@ -2555,7 +2580,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 const savedBytes = archivedMedia
                     ? await archivedMedia(candidateId, stage, selected)
                     : await recoveryMedia?.(candidateId, stage, selected);
-                if (archivedMedia && virginContinuations) {
+                if ((archivedMedia && virginContinuations) || retainedFeaturesOnly) {
                     return normalizeAnalysisV2MediaSelections(
                         selected, async item => {
                             const bytes = savedBytes?.get(item.selectionId);
@@ -2946,6 +2971,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         v29Admission !== null
                         && v29Admission !== 'eligible'
                         && !shouldStartResolver
+                        && !retainedFeaturesOnly?.get(candidateId)
                     ) {
                         await pinProfileFeatureMedia(featureMedia, null, false);
                         return {
@@ -2981,10 +3007,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         ...(profileEvidence ? { accountProfile: profileEvidence } : {}),
                     };
                     const retainedProfile = scopedProfileReplay?.get(candidateId);
-                    const featureKey = inputStore
+                    const featureKey = inputStore || retainedFeaturesOnly
                         ? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey : null;
                     if (retainedProfile && featureKey !== retainedProfile.featureOperationKey) {
                         throw new Error(scopedProfileReplayDrift);
+                    }
+                    if (retainedFeaturesOnly && featureKey !== retainedFeaturesOnly.get(candidateId)) {
+                        throw new Error('PAID_BASIC_1939_FEATURE_INPUT_DRIFT');
                     }
                     const featureRemainderSha256 = await pinProfileFeatureMedia(featureMedia, featureKey, true);
                     const candidateResolverFence = fenceForCandidate(resolverFence, candidateId);
@@ -3120,7 +3149,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     const verifiedRepair = legacyBundleKey && legacyBundleRepairs?.has(legacyBundleKey)
                         ? { verifiedExpiredLegacyBundle: legacyBundleKey } : {};
                     let baselineMediaBundlePersisted = false;
-                    if (baselineClassification === 'verified_female') {
+                    if (baselineClassification === 'verified_female' || incidentRecovery?.retainedSignedFemaleMedia?.has(candidateId)) {
                         const bundleMedia: AnalysisV2NormalizedMediaBundleItem[] =
                             features.result.analyzedSelectionIds.map(selectionId => {
                                 const bytes = normalized.bytes.get(selectionId);
@@ -3137,7 +3166,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             media: bundleMedia,
                             ...verifiedRepair,
                         });
-                        baselineMediaBundlePersisted = true;
+                        baselineMediaBundlePersisted = baselineClassification === 'verified_female';
                     }
                     return {
                         kind: 'resolver_pending',
@@ -4204,7 +4233,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             }
             const outcomeById = new Map(outcomes.map(row => [row.candidateId, row]));
             const reverseById = new Map(reverse.rows.map(row => [row.candidateId, row]));
-            const fence = { ...aiJobFence(context), narrativeMaxOutputTokens: narrativeRelease?.maxOutputTokens };
+            const fence = {
+                ...aiJobFence(context), narrativeMaxOutputTokens: narrativeRelease?.maxOutputTokens,
+                ...(outcomes.length === 37 && outcomes.every(outcome => outcome.paidRetainedProfileReplay)
+                    ? { retainedNarrativeSingleProviderCall: true as const } : {}),
+            };
             const v211SubjectsByCandidate = policySupports(fence.aiStagePolicyVersion, 'genderSummaryQualityV211')
                 ? new Map<string, V211CopySubjects>()
                 : undefined;

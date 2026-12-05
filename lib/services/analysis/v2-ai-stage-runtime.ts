@@ -105,6 +105,7 @@ export interface AnalysisV2AiJobFence {
     retainedStandard0956UnavailableResolvers?: readonly string[];
     narrativeMaxOutputTokens?: number;
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
+    retainedNarrativeSingleProviderCall?: true;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -306,7 +307,8 @@ function adapter<T>(
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
         paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
         isAutomaticPaidOrder: fence.isAutomaticPaidOrder,
-        ...(fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage'
+        ...((fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage')
+            || (fence.retainedNarrativeSingleProviderCall && resultIdentity.stage === 'highRiskNarrative')
             ? { singleProviderCall: true as const } : {}),
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,

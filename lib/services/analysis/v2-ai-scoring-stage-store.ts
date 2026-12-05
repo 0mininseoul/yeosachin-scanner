@@ -726,6 +726,7 @@ const rpcEnvelopeSchema = z.object({
         rosterSize: z.number().int().min(1).max(900),
         minimumDetermined: z.number().int().min(1).max(900),
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
+        retainedMediaReady: z.literal(true).optional(),
     }).strict().optional(),
 }).strict();
 
@@ -1005,12 +1006,15 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                     const threshold = { rosterSize, minimumDetermined };
                     const decision = Object.hasOwn(decisions, outcome.candidateId)
                         ? decisions[outcome.candidateId] : undefined;
-                    if (!decision) return { ...outcome, paidGenderReviewThreshold: threshold };
+                    const retained = review.retainedMediaReady ? { paidRetainedProfileReplay: true as const } : {};
+                    if (!decision) return { ...outcome, ...retained, paidGenderReviewThreshold: threshold };
                     const status = decision === 'female' ? 'verified_female'
                         : decision === 'male' ? 'verified_non_female' : 'unresolved';
                     return {
                         ...outcome,
                         status,
+                        mediaBundlePersisted: outcome.mediaBundlePersisted || (decision === 'female' && review.retainedMediaReady === true),
+                        ...retained,
                         paidGenderReviewDecision: decision,
                         paidGenderReviewThreshold: threshold,
                     } satisfies AnalysisV2ProfileAiOutcome;
