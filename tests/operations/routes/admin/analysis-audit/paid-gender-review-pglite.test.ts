@@ -116,3 +116,126 @@ it('keeps revisioned decisions scoped to the current unpublished paid review, wi
         await db.close();
     }
 });
+
+it('materializes only a qualifying saved revision and keeps the original AI batch unchanged', async () => {
+    const db = new PGlite();
+    try {
+        await db.exec(schema + `
+            ALTER TABLE public.earlybird_orders ADD COLUMN plan_id text, ADD COLUMN paid_at timestamptz;
+            UPDATE public.earlybird_orders SET plan_id='basic',paid_at='2026-12-05 13:36:49+09';
+            CREATE TABLE public.analysis_v2_dag_batch_topology (request_id uuid, topology_kind text, item_count int);
+            CREATE TABLE public.analysis_pipeline_jobs (request_id uuid, job_key text, status text);
+            CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints (
+                request_id uuid, stage_kind text, batch_key int, payload jsonb
+            );
+            CREATE TABLE public.analysis_v2_candidate_feature_rows (
+                request_id uuid, candidate_id text, instagram_id text, batch int, terminal_classification text,
+                classification_source text, feature_operation_key text, feature_result_hash text, pre_feature_admission text,
+                appearance_grade smallint, exposure_score smallint, is_business_account boolean,
+                feature_partner_evidence_strong boolean, one_line_overview text,
+                baseline_classification text, media_context jsonb, gender_operation_key text,
+                gender_result_hash text, pre_feature_policy_version text,
+                CONSTRAINT analysis_v2_candidate_feature_classification_check CHECK (terminal_classification IN ('verified_female','verified_non_female','unresolved','unavailable')
+                    AND (terminal_classification<>'verified_non_female' OR feature_operation_key IS NOT NULL)),
+                CONSTRAINT analysis_v2_candidate_feature_classification_source_check CHECK (classification_source='feature'),
+                CONSTRAINT analysis_v2_candidate_feature_resolution_change_check CHECK (classification_source='feature')
+            );
+            ALTER TABLE public.analysis_v2_result_summaries ADD COLUMN male_count int;
+            CREATE FUNCTION public.analysis_v2_populate_result_gender_stats() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                SELECT count(*) FILTER (WHERE feature.terminal_classification='verified_non_female')
+                INTO NEW.male_count FROM public.analysis_v2_candidate_feature_rows AS feature
+                WHERE feature.request_id=NEW.request_id;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER populate_test_gender_stats BEFORE INSERT ON public.analysis_v2_result_summaries
+                FOR EACH ROW EXECUTE FUNCTION public.analysis_v2_populate_result_gender_stats();
+            CREATE FUNCTION public.analysis_v2_result_valid_public_copy(p_text text,p_max integer)
+            RETURNS boolean LANGUAGE sql AS $$ SELECT length(p_text) BETWEEN 1 AND p_max $$;
+            CREATE FUNCTION public.analysis_v2_assert_scoring_read_job_fence() RETURNS boolean
+            LANGUAGE sql AS $$ SELECT true $$;
+            CREATE FUNCTION public.analysis_v2_ai_scoring_stage_envelope(c public.analysis_v2_ai_scoring_stage_checkpoints)
+            RETURNS jsonb LANGUAGE sql AS $$ SELECT jsonb_build_object('payload',c.payload) $$;
+            CREATE FUNCTION public.load_analysis_v2_profile_ai_stage_batches(p_request_id uuid,text,uuid,text) RETURNS jsonb
+            LANGUAGE sql AS $$
+                SELECT public.analysis_v2_ai_scoring_stage_envelope(checkpoint)
+                FROM public.analysis_v2_ai_scoring_stage_checkpoints checkpoint
+                WHERE public.analysis_v2_assert_scoring_read_job_fence()
+            $$;
+            DELETE FROM public.analysis_order_audit_candidates;
+            DELETE FROM public.analysis_v2_mutual_rows;
+            INSERT INTO public.analysis_order_audit_candidates
+              SELECT '${requestId}',1,'candidate:x'||g,false,'x'||g FROM generate_series(1,89) g;
+            INSERT INTO public.analysis_v2_mutual_rows
+              SELECT '${requestId}','x'||g,false,g FROM generate_series(1,89) g;
+            INSERT INTO public.analysis_v2_dag_batch_topology VALUES ('${requestId}','profile',89);
+            INSERT INTO public.analysis_pipeline_jobs VALUES ('${requestId}','track:profile-ai:batch:0','completed');
+            INSERT INTO public.analysis_v2_candidate_feature_rows
+              SELECT '${requestId}','candidate:x'||g,'x'||g,0,
+                CASE WHEN g<=48 THEN 'verified_non_female' ELSE 'unresolved' END,'feature',
+                'feature-'||g,'result-'||g,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+              FROM generate_series(1,89) g;
+            UPDATE public.analysis_v2_candidate_feature_rows SET terminal_classification='unavailable',
+                baseline_classification='fetch_unavailable',feature_operation_key=NULL,feature_result_hash=NULL
+                WHERE candidate_id='candidate:x50';
+            INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints
+              SELECT '${requestId}','profile_ai_batch',0,jsonb_build_object('outcomes', jsonb_agg(jsonb_build_object(
+                'candidateId','candidate:x'||g,'instagramId','x'||g,'status',
+                    CASE WHEN g<=48 THEN 'verified_non_female' ELSE 'unresolved' END,
+                'featureOperationKey','feature-'||g,'featureResultHash','result-'||g,'feature',
+                    jsonb_build_object('features',jsonb_build_object('appearanceGrade',3,'exposureScore',1,
+                       'oneLineOverview','신뢰 가능한 합성 입력','partnerExclusionContext','none','marriageEvidence','strong')))))
+              FROM generate_series(1,89) g;
+        `);
+        await db.exec(migration);
+        await db.exec(readFileSync(new URL(
+            '../../../../../supabase/migrations/20261205150000_apply_saved_paid_gender_review.sql', import.meta.url,
+        ), 'utf8'));
+        const save = (revision: number, decision: string, candidateId = 'candidate:x49') => db.query(
+            'SELECT public.save_admin_paid_gender_review_v1($1,1,$2,$3,$4)',
+            [requestId, revision, reviewer, JSON.stringify([{ candidateId, decision }])],
+        );
+        const apply = (revision: number) => db.query<{ n: number }>(
+            'SELECT public.apply_analysis_v2_paid_gender_review($1,$2,1,49) AS n', [requestId, revision],
+        );
+        await save(0, 'unknown');
+        await expect(apply(1)).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
+        await save(1, 'female');
+        await expect(apply(1)).rejects.toThrow('PAID_GENDER_REVIEW_STALE');
+        await save(2, 'male', 'candidate:x50');
+        expect((await apply(3)).rows).toEqual([{ n: 50 }]);
+        const feature = await db.query(`
+            SELECT terminal_classification,classification_source,appearance_grade,feature_partner_evidence_strong
+            FROM public.analysis_v2_candidate_feature_rows WHERE candidate_id='candidate:x49'
+        `);
+        expect(feature.rows[0]).toMatchObject({
+            terminal_classification: 'verified_female', classification_source: 'manual_review',
+            appearance_grade: 3, feature_partner_evidence_strong: true,
+        });
+        expect((await db.query(`
+            SELECT terminal_classification,classification_source,feature_operation_key
+            FROM public.analysis_v2_candidate_feature_rows WHERE candidate_id='candidate:x50'
+        `)).rows).toEqual([{
+            terminal_classification: 'unavailable', classification_source: 'feature', feature_operation_key: null,
+        }]);
+        await db.exec("UPDATE public.earlybird_fulfillments SET status='analysis_in_progress'");
+        const envelope = await db.query<{ batch: unknown }>(
+            "SELECT public.load_analysis_v2_profile_ai_stage_batches($1,'',$1,'') AS batch", [requestId],
+        );
+        expect(envelope.rows[0].batch).toMatchObject({
+            paidGenderReview: { rosterSize: 89, minimumDetermined: 49, decisions: { 'candidate:x49': 'female', 'candidate:x50': 'male' } },
+        });
+        const source = await db.query(`
+            SELECT item->>'status' AS status FROM public.analysis_v2_ai_scoring_stage_checkpoints c,
+                jsonb_array_elements(c.payload->'outcomes') item WHERE item->>'candidateId'='candidate:x49'
+        `);
+        expect(source.rows).toEqual([{ status: 'unresolved' }]);
+        expect((await db.query(`
+            INSERT INTO public.analysis_v2_result_summaries(request_id) VALUES ($1) RETURNING male_count
+        `, [requestId])).rows).toEqual([{ male_count: 49 }]);
+        await expect(apply(3)).rejects.toThrow('PAID_GENDER_REVIEW_NOT_APPLICABLE');
+    } finally {
+        await db.close();
+    }
+});

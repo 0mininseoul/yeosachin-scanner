@@ -178,7 +178,18 @@ const REVERSE_LIKE_LIMIT = 100;
 export const PAID_BASIC_STARTED_RESOLVER_WAIT_MS = 25_000;
 export const PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT = 45;
 
-function paidUnresolvedGenderExceedsMaximum(selected: number, determined: number): boolean {
+function paidUnresolvedGenderExceedsMaximum(
+    selected: number,
+    determined: number,
+    outcomes?: readonly AnalysisV2ProfileAiOutcome[],
+): boolean {
+    const threshold = outcomes?.[0]?.paidGenderReviewThreshold;
+    if (outcomes && threshold?.rosterSize === selected
+        && outcomes.length === selected
+        && outcomes.every(outcome => outcome.paidGenderReviewThreshold?.rosterSize === selected
+            && outcome.paidGenderReviewThreshold.minimumDetermined === threshold.minimumDetermined)) {
+        return determined < threshold.minimumDetermined;
+    }
     return (selected - determined) * 100 > selected * PAID_MAXIMUM_UNRESOLVED_GENDER_PERCENT;
 }
 
@@ -192,8 +203,9 @@ function rejectIncompletePaidGenderCoverage(selected: number, determined: number
 }
 
 function isConfirmedNonpersonal(outcome: AnalysisV2ProfileAiOutcome): boolean {
-    return outcome.v29FeatureAdmission === 'nonpersonal_or_official'
-        || outcome.officialScreeningStatus === 'corroborated_official';
+    return outcome.paidGenderReviewDecision === undefined
+        && (outcome.v29FeatureAdmission === 'nonpersonal_or_official'
+            || outcome.officialScreeningStatus === 'corroborated_official');
 }
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
@@ -234,6 +246,8 @@ export interface AnalysisV2ProfileAiOutcome {
     instagramId: string;
     status: AnalysisV2ProfileAiTerminalStatus;
     unavailableReason: AnalysisV2ProfileUnavailableReason | null;
+    paidGenderReviewDecision?: 'male' | 'female' | 'unknown';
+    paidGenderReviewThreshold?: Readonly<{ rosterSize: number; minimumDetermined: number }>;
     profile: AnalysisV2CheckpointProfile | null;
     triage: GenderTriageResult | null;
     feature: FeatureAnalysisResult | null;
@@ -3488,7 +3502,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         || isConfirmedNonpersonal(outcome)
                     )
                 )).length;
-                if (paidUnresolvedGenderExceedsMaximum(selected.size, determined)
+                if (paidUnresolvedGenderExceedsMaximum(selected.size, determined, outcomes)
                     && await dependencies.isAutomaticPaidOrder(context.claim.requestId)) {
                     rejectIncompletePaidGenderCoverage(selected.size, determined);
                 }
@@ -4282,7 +4296,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             determined.add(outcome.candidateId);
                         }
                     }
-                    if (paidUnresolvedGenderExceedsMaximum(selected, determined.size)) {
+                    if (paidUnresolvedGenderExceedsMaximum(selected, determined.size, outcomes)) {
                         rejectIncompletePaidGenderCoverage(selected, determined.size);
                     }
                 }

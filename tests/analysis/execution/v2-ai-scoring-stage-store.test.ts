@@ -744,6 +744,34 @@ describe('analysis V2 AI/scoring stage store', () => {
             .rejects.toThrow('invalid payload');
     });
 
+    it('uses the applied review for the consumer without changing the saved feature evidence', async () => {
+        const outcome = v28ProfileOutcome();
+        const envelope = {
+            stageKind: 'profile_ai_batch', batch: 0, revision: 1,
+            resultHash: digest('saved-profile'), itemCount: 1,
+            payload: { aiStagePolicyVersion: 'ai-stage-policy-v2.8', outcomes: [outcome] },
+            paidGenderReview: {
+                rosterSize: 88, minimumDetermined: 46,
+                decisions: { [outcome.candidateId]: 'male' },
+            },
+        };
+        const store = createSupabaseAnalysisV2AiScoringStageStore(
+            clientWith({ data: [envelope], error: null }).client,
+        );
+
+        const [effective] = await store.loadProfileAiOutcomes(claim());
+        expect(effective).toMatchObject({
+            status: 'verified_non_female',
+            feature: outcome.feature,
+            featureResultHash: outcome.featureResultHash,
+            paidGenderReviewThreshold: { rosterSize: 88, minimumDetermined: 46 },
+        });
+        expect(effective.paidGenderReviewDecision).toBe('male');
+        expect(effective.officialScreeningStatus).toBe(outcome.officialScreeningStatus);
+        expect(envelope.payload.outcomes[0].status).toBe('verified_female');
+        expect(envelope.resultHash).toBe(digest('saved-profile'));
+    });
+
     it('loads profile batches in batch order and retains media failure coverage', async () => {
         const unavailable = (candidateId: string, instagramId: string) => ({
             candidateId,
