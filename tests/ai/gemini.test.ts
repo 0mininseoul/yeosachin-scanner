@@ -170,6 +170,7 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(audit.onBeforeAttempt.mock.invocationCallOrder[0]).toBeLessThan(fetch.mock.invocationCallOrder[0]!);
         const [url, init] = fetch.mock.calls[0]!;
         expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
+        expect(new Headers(init!.headers).get('X-OpenRouter-Metadata')).toBe('enabled');
         expect(JSON.parse(init!.body as string)).toMatchObject({
             provider: { only: ['google-vertex/global'], allow_fallbacks: false, data_collection: 'deny', zdr: true },
             usage: { include: true },
@@ -180,6 +181,74 @@ describe('analyzeWithGemini generation retry policy', () => {
             disposition: 'success', estimatedCostUsd: 0.005, usageComplete: true,
             tokenUsage: { promptTokens: 23, completionTokens: 3, totalTokens: 34, thinkingTokens: 8 },
         }), { value: 'ok' });
+    });
+
+    it.each([
+        ['workspace budget', { limit_source: 'openrouter_workspace_budget' }, undefined, 'OPENROUTER_WORKSPACE_BUDGET'],
+        ['key budget', { limit_source: 'openrouter_key_limit' }, undefined, 'OPENROUTER_KEY_LIMIT'],
+        ['guardrail budget', { limit_source: 'openrouter_guardrail_budget' }, undefined, 'OPENROUTER_GUARDRAIL_BUDGET'],
+        ['content policy', { error_type: 'content_policy_violation' }, undefined, 'OPENROUTER_CONTENT_POLICY_VIOLATION'],
+        ['provider refusal', { error_type: 'refusal' }, undefined, 'OPENROUTER_REFUSAL'],
+        ['permission', { error_type: 'permission_denied' }, undefined, 'OPENROUTER_PERMISSION_DENIED'],
+        ['blocking guardrail', { error_type: 'permission_denied' }, [
+            { type: 'guardrail', name: 'private-fixture-guardrail', guardrail_id: 'private-fixture-id',
+                summary: 'private-fixture-summary', data: { action: 'blocked', patterns: ['private-fixture-pattern'] } },
+        ], 'OPENROUTER_GUARDRAIL_BLOCKED'],
+        ['unrecognized reason', { error_type: 'private-fixture-reason', limit_source: 'private-fixture-source' }, [
+            { type: 'guardrail', data: { action: 'flagged' } },
+        ], null],
+    ] as const)('logs only the safe MonoGPT 403 classification for %s', async (_case, metadata, pipeline, reason) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const fetch = vi.fn().mockResolvedValue(Response.json({
+            error: { code: 403, message: 'private-fixture-message', metadata: {
+                ...metadata, raw: { body: 'private-fixture-detail' }, flagged_input: 'private-fixture-input',
+            } },
+            openrouter_metadata: { pipeline },
+        }, { status: 403 }));
+        vi.stubGlobal('fetch', fetch);
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', maxAttempts: 3,
+        })).rejects.toMatchObject({
+            httpStatus: 403, message: 'AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.',
+        });
+
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', finishReason: 'REQUEST_HTTP_403', usageMetadataStatus: 'missing',
+        }));
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: 403, provider_reason: reason });
+        expect(warn.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-fixture|sk-or-v1-test-placeholder/);
+    });
+
+    it.each([
+        ['invalid JSON', () => new Response('private-fixture-invalid', { status: 403,
+            headers: { 'Content-Type': 'application/json' } })],
+        ['oversized body', () => Response.json({ error: { code: 403, message: 'private-fixture'.repeat(2048),
+            metadata: { error_type: 'refusal' } } }, { status: 403 })],
+        ['stalled body', () => new Response(new ReadableStream<Uint8Array>(), { status: 403,
+            headers: { 'Content-Type': 'application/json' } })],
+    ] as const)('preserves the MonoGPT rejection when there is an %s', async (_case, createResponse) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const fetch = vi.fn().mockResolvedValue(createResponse());
+        vi.stubGlobal('fetch', fetch);
+
+        await expect(analyzeWithGemini('prompt', undefined, {
+            ...stageAuditOptions(), schema: responseSchema, stage: 'featureAnalysis',
+        })).rejects.toMatchObject({ httpStatus: 403 });
+        expect(fetch).toHaveBeenCalledOnce();
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: 403, provider_reason: null });
+        expect(diagnostic).not.toContain('private-fixture');
     });
 
     it.each([

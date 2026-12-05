@@ -2,7 +2,7 @@ import { currentStandardResolverAdmission } from './standard-resolver-admission'
 import { acquirePaidFeatureSlot, acquireResolverGenerationSlots, acquireCachedResolverSlots, AsyncSemaphore, getGeminiGenerationLimiter, getStageGenerationSemaphore, runWithMixedFeatureSlot } from './gemini-generation-limiter';
 import { paidStandardFeatureSlots, type PaidStandardFeatureSlots, paidStandardFeaturePoolEnabled, paidStandardFeatureAdmissionDeadline } from '@/lib/services/analysis/paid-standard-capacity';
 import { VertexDispatchAuthorizationError, VertexDispatchWindow, vertexDispatchFetch } from './vertex-dispatch-window';
-import { generateWithMonogpt, readMonogptKey } from './monogpt-transport';
+import { generateWithMonogpt, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
 import { randomUUID } from 'node:crypto';
 import { channel } from 'node:diagnostics_channel';
 import {
@@ -1426,7 +1426,11 @@ export async function analyzeWithGemini<T>(
                         attempt: attemptNumber,
                         http_status: safeError.httpStatus,
                         ...(safeError.httpStatus === 403
-                            ? { provider_reason: readVertexForbiddenReason(generationError) }
+                            ? {
+                                provider_reason: generationError instanceof MonogptForbiddenError
+                                    ? await generationError.providerReason
+                                    : readVertexForbiddenReason(generationError),
+                            }
                             : {}),
                     }));
                 }
