@@ -717,6 +717,15 @@ export function createAnalysisV2RelationshipsExecutor(
         if (request.paidStandardSungTargetRecovery === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
+        const sungOfficialPair = request.paidStandardSungTargetRecovery === 'relationships';
+        if (sungOfficialPair && (request.accessMode !== 'production' || request.planId !== 'standard'
+            || request.providerExecutionPolicy !== null || request.orderScopedCredentialSlot !== 'secondary'
+            || coveragePolicy !== 'allow_missing_10_v1'
+            || request.followersDeclaredCount !== 523 || request.followingDeclaredCount !== 328
+            || coregentDual || standard0416Archive || standard0416CoderX || standard1053CoderX
+            || request.paidStandard1053FollowerUnion || request.paidStandardCoregentFollowers)) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
         const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
 
         const collect = async (
@@ -850,7 +859,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
-                            ...((parallelRelationshipRepair || standard0416CoderX || standard1053CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
+                            ...((parallelRelationshipRepair || sungOfficialPair || standard0416CoderX || standard1053CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
                             ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
                         },
                     });
@@ -1248,7 +1257,21 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (retainedBasic1850Followers) {
+            if (sungOfficialPair) {
+                const input = canonicalProviderInput([
+                    'relationship-paid-standard-2040-official-v1', apifyCanonicalInput,
+                ]);
+                const cap = side === 'followers' ? 1.046 : 0.656;
+                const official = await executeApify(input, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, cap, false, true);
+                if (!('status' in official.run) || !isReconciledSucceededRun(official.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                if ((official.run.actualUsageUsd ?? Infinity) > cap) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: official relationship charge exceeded the authorized cap.');
+                }
+                completed = { ...official,
+                    rows: validateRelationshipCompleteness(official.rows, declaredCount, coveragePolicy) };
+            } else if (retainedBasic1850Followers) {
                 if (side !== 'followers') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
@@ -1581,7 +1604,7 @@ export function createAnalysisV2RelationshipsExecutor(
             }
         } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
-        } else if (parallelRelationshipRepair) {
+        } else if (parallelRelationshipRepair || sungOfficialPair) {
             // Let both authorized receipts settle. Keep a complete side if its peer is incomplete.
             const signal = new AbortController().signal;
             const results = await Promise.allSettled([collect('followers', signal), collect('following', signal)]);
@@ -2938,7 +2961,7 @@ export function createAnalysisV2TargetEvidenceExecutor(
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const targetRecovery = request.paidStandardSungTargetRecovery;
-        if (targetRecovery === 'blocked' || targetRecovery === 'waiting_target') {
+        if (targetRecovery === 'blocked' || targetRecovery === 'waiting_target' || targetRecovery === 'relationships') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const targetResume = targetRecovery
