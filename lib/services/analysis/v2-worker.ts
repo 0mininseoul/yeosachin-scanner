@@ -78,6 +78,10 @@ import { prepareAnalysisV2ProviderRunsForTerminalFailure } from './v2-provider-l
 import { analysisV2ProviderRunStore } from './v2-provider-run-store';
 import { getAnalysisV2ProductionExecutorRegistry } from './v2-production-executors';
 import {
+    executePaidBasic2047FeatureRecovery, finishPaidBasic2047FeatureRecovery, PAID_BASIC_2047_FEATURE_RECOVERY_JOB,
+    reapStalePaidBasic2047FeatureRecovery,
+} from './v2-paid-basic-2047-feature-recovery';
+import {
     emitAnalysisLifecycleEvent,
 } from '@/lib/services/analytics-server';
 import { safeAnalyticsErrorCode } from '@/lib/services/analytics-funnel';
@@ -1263,6 +1267,10 @@ export async function processAnalysisV2TaskDelivery(
     const maxAttempts = delivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
         ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
         : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
+    if (delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
+        && await reapStalePaidBasic2047FeatureRecovery(delivery.requestId)) {
+        return Object.freeze({ status: 'already_terminal' });
+    }
     let claim: ClaimedAnalysisV2Job | null;
     try {
         claim = await store.claim(delivery, dependencies.jobLeaseSeconds, maxAttempts);
@@ -1290,6 +1298,20 @@ export async function processAnalysisV2TaskDelivery(
         if (!claim) throw error;
     }
     if (!claim) return Object.freeze({ status: 'already_terminal' });
+
+    if (claim.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB) {
+        try {
+            await executePaidBasic2047FeatureRecovery(claim, dependencies.handlerDeadlineAtMs ?? performance.now() + 300_000);
+        } catch {
+            if (claim.attemptCount < maxAttempts) {
+                const errorCode = 'PAID_BASIC_2047_FEATURE_RECOVERY_UNAVAILABLE';
+                await store.releaseClaim(claim, { errorCode, retryable: true, maxAttempts });
+                return Object.freeze({ status: 'retry', errorCode });
+            }
+        }
+        await finishPaidBasic2047FeatureRecovery(claim);
+        return Object.freeze({ status: 'completed', successorCount: 0, pendingRecoveryCount: 0 });
+    }
 
     try {
         // The first durable job claim is the server-owned admission boundary. The

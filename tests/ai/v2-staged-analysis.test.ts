@@ -18,6 +18,7 @@ import { parseSafePublicRiskNarrative } from '@/lib/services/analysis/narrative-
 import { createDurableAnalysisV2AiStageRuntime, type AnalysisV2AiStageRuntimeDependencies } from '@/lib/services/analysis/v2-ai-stage-runtime';
 import {
     AnalysisV2AiResultRateLimitExhaustedError,
+    AnalysisV2AiResultReplayBlockedError,
     createAnalysisV2AiAuditAdapter,
     type AnalysisV2AiResultStore,
 } from '@/lib/services/analysis/v2-ai-result-store';
@@ -40,6 +41,7 @@ import {
 import {
     applyGenderResolution,
     createFeatureAnalysisResultIdentity,
+    createPaidBasic2047FeatureReplayIdentity,
     createGenderFirstPassResultIdentity,
     createGenderResolutionResultIdentity,
     createGenderTriageResultIdentity,
@@ -4219,6 +4221,73 @@ describe('V2 staged AI services', () => {
         expect(prompt).not.toContain('이름만으로 성별을 추측하지 말고');
         expect(prompt).not.toContain('이미지가 명확하면 이미지를 우선하고 이름이 이미지가 애매할 때만');
         expect(prompt).not.toContain('confidence를 낮게 유지');
+    });
+
+    it('uses the same v2.11 feature identity under a single-call fence and reuses a validated checkpoint', async () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const input = featureInput();
+        const featureAudit = audit('featureAnalysis', input, policy);
+        const storedResponse = featureResponse({
+            oneLineOverview: '여행 사진과 짧은 기록이 같은 방향을 봅니다.',
+        });
+        const prepare = vi.fn()
+            .mockResolvedValueOnce({
+                result: null, source: null, startingAttempt: 1, singleProviderCall: true,
+            })
+            .mockResolvedValueOnce({ result: storedResponse, source: 'request', startingAttempt: 1 });
+        mocks.analyzeWithGemini.mockResolvedValueOnce(storedResponse);
+
+        const options = { aiStagePolicyVersion: policy } as const;
+        await expect(featureAnalysis(input, {
+            ...featureAudit,
+            prepare: vi.fn().mockRejectedValue(new AnalysisV2AiResultReplayBlockedError()),
+        }, options)).rejects.toBeInstanceOf(AnalysisV2AiResultReplayBlockedError);
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+
+        const fencedAudit = {
+            ...featureAudit, requestId: '22222222-2222-4222-8222-222222222222', prepare,
+        };
+        const first = await featureAnalysis(input, fencedAudit, options);
+        const replay = await featureAnalysis(input, fencedAudit, options);
+
+        expect(replay).toEqual(first);
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(
+            expect.any(String), expect.any(Array), expect.objectContaining({
+                stage: 'featureAnalysis',
+                startingAttempt: 1,
+                maxAttempts: 1,
+                disableSdkRetries: true,
+                retryResponseRejections: false,
+                budgetOperationKey: featureAudit.operationKey,
+                budgetRunId: fencedAudit.requestId,
+            }),
+        );
+    });
+
+    it('preserves original feature inputs while fencing the paid Basic replay under its separate receipt key', async () => {
+        const aiStagePolicyVersion = AI_STAGE_POLICY_V211_VERSION;
+        const input = featureInput();
+        const sourceAudit = audit('featureAnalysis', input, aiStagePolicyVersion);
+        const identity = createPaidBasic2047FeatureReplayIdentity(input, sourceAudit.operationKey);
+        const paidBasic2047Replay = { sourceOperationKey: sourceAudit.operationKey, recoveryOperationKey: identity.operationKey };
+        expect(identity.inputHash).toBe(sourceAudit.resultIdentity.inputHash);
+        expect(identity.mediaSnapshotHash).toBe(sourceAudit.resultIdentity.mediaSnapshotHash);
+        expect(identity.operationKey).not.toBe(sourceAudit.operationKey);
+        const context = { ...sourceAudit, operationKey: identity.operationKey, resultIdentity: identity };
+        await expect(featureAnalysis(input, context, { aiStagePolicyVersion, paidBasic2047Replay }))
+            .rejects.toThrow('PAID_BASIC_2047_FEATURE_ATTEMPT_MISMATCH');
+        await expect(featureAnalysis(input, sourceAudit, { aiStagePolicyVersion, paidBasic2047Replay }))
+            .rejects.toThrow('ANALYSIS_V2_AI_AUDIT_CONTEXT_INVALID');
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse({ oneLineOverview: '여행 사진과 짧은 기록이 같은 방향을 봅니다.' }));
+        await featureAnalysis(input, {
+            ...context, prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1, singleProviderCall: true }),
+        }, { aiStagePolicyVersion, paidBasic2047Replay });
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
+            promptVersion: identity.promptVersion, budgetOperationKey: identity.operationKey,
+            maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false,
+        }));
     });
 
     it('honors an audited single-call fence for a v2.11 gender microbatch', async () => {

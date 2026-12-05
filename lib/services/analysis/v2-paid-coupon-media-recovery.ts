@@ -67,7 +67,7 @@ export function createPaidCouponProfileMediaRecovery(
     };
 }
 
-function createRecoveryReader(
+export function createRecoveryReader(
     sourceArchive: AnalysisV2SourceMediaArchiveStore,
     sourceRequestId: string,
     revisions: z.infer<typeof manifest>,
