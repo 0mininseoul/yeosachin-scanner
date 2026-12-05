@@ -28,6 +28,7 @@ const operationKey = z.string().regex(/^feature-analysis:[a-f0-9]{64}$/);
 const rowSchema = z.object({
     orderId: z.uuid(),
     candidateId,
+    firstFeatureReplay: z.boolean().optional(),
     sourceOperationKey: operationKey,
     recoveryOperationKey: operationKey,
     triageAccountId: z.string().regex(/^account:[a-f0-9]{64}$/),
@@ -40,9 +41,24 @@ const rowSchema = z.object({
         artifactKeys: z.array(digest).min(1).max(11),
     }).strict()).length(2),
 }).strict();
-const rowsSchema = z.array(rowSchema).length(4);
+const rowsSchema = z.array(rowSchema).max(4);
 type Row = z.infer<typeof rowSchema>;
 const policy = AI_STAGE_POLICY_V211_VERSION;
+
+function approvedRows(claim: ClaimedAnalysisV2Job, raw: unknown): Row[] {
+    const rows = rowsSchema.parse(raw);
+    const firstFeatureOnly = claim.generation === 5;
+    const expectedCount = firstFeatureOnly ? 1 : 4;
+    if (claim.jobKey !== PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.kind !== 'approved_feature_recovery'
+        || claim.generation < 1 || claim.generation > 5 || rows.length !== expectedCount
+        || rows.some(row => (row.firstFeatureReplay === true) !== firstFeatureOnly)
+        || new Set(rows.map(row => row.orderId)).size !== 1
+        || new Set(rows.map(row => row.candidateId)).size !== expectedCount
+        || new Set(rows.map(row => row.recoveryOperationKey)).size !== expectedCount) {
+        throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    }
+    return rows;
+}
 
 async function restoreApprovedFeatureInput(archive: AnalysisV2SourceMediaArchiveStore, requestId: string, row: Row) {
     const { profile, triage } = row;
@@ -125,13 +141,7 @@ export function paidBasic2047BeforeWireFailures(results: readonly {
 export async function runPaidBasic2047ApprovedFeatures(
     claim: ClaimedAnalysisV2Job, rawInputs: unknown, deadline: number, dependencies: ExecutionDependencies,
 ) {
-    const rows = rowsSchema.parse(rawInputs);
-    if (claim.jobKey !== PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.kind !== 'approved_feature_recovery'
-        || new Set(rows.map(row => row.orderId)).size !== 1
-        || new Set(rows.map(row => row.candidateId)).size !== 4
-        || new Set(rows.map(row => row.recoveryOperationKey)).size !== 4) {
-        throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
-    }
+    const rows = approvedRows(claim, rawInputs);
     const knownOperations = new Set(rows.map(row => row.recoveryOperationKey));
     if ([...dependencies.unsentOperations].some(operation => !knownOperations.has(operation))) {
         throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
@@ -159,7 +169,7 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
     };
     const loaded = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('load_paid_basic_2047_feature_replay_inputs', args));
     if (loaded.error || loaded.data === null) throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
-    const inputs = rowsSchema.parse(loaded.data);
+    const inputs = approvedRows(claim, loaded.data);
     const listUnsent = async (operations: string[]) => {
         const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('list_unsent_paid_basic_2047_feature_replays', {
             ...args, p_operations: operations,
