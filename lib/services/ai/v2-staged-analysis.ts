@@ -2547,6 +2547,7 @@ export async function genderNameOnlyBatch(
             onAttemptTelemetry: audit.onAttemptTelemetry,
             ...stagedTelemetryOptions(audit),
             ...costRouteGenerationOptions(costRoute),
+            ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
             ...(options.replayCapability
                 ? { replayCapability: options.replayCapability }
                 : {}),
@@ -2923,6 +2924,7 @@ export async function genderFirstPass(
             onAttemptTelemetry: audit.onAttemptTelemetry,
             ...costRouteGenerationOptions(costRoute),
             ...stagedTelemetryOptions(audit, costRoute),
+            ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
             ...(options.replayCapability
                 ? { replayCapability: options.replayCapability }
                 : {}),
@@ -2978,6 +2980,7 @@ export async function genderTriage(
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
                 ...stagedTelemetryOptions(audit, costRoute),
+                ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),
@@ -3077,6 +3080,7 @@ async function prepareGenderResolutionGeneration(
                 maxAttempts: costRoute.maxAttempts,
                 retryResponseRejections: costRoute.retryResponseRejections,
             } : {}),
+            ...(prepared.singleProviderCall ? { singleProviderCall: true as const } : {}),
         } satisfies PreparedGenderResolutionGeneration<
             z.infer<typeof genderResolutionModelResponseSchema>
         >,

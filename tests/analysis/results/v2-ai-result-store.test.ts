@@ -1110,6 +1110,42 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(reserve).not.toHaveBeenCalled();
     });
 
+    it('ends a resumed 403 whose one extra call was rate limited', async () => {
+        const forbidden = reservation({
+            status: 'rejected',
+            usageMetadataStatus: 'missing',
+            usageComplete: false,
+            latencyMs: 800,
+            finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
+            terminalizedAt: '2026-07-14T03:00:01.000Z',
+        });
+        const limited = reservation({
+            attempt: 2,
+            retryCount: 1,
+            reservationToken: '123e4567-e89b-42d3-a456-426614174002',
+            status: 'rate_limited',
+            usageMetadataStatus: 'missing',
+            usageComplete: false,
+            latencyMs: 800,
+            terminalizedAt: '2026-07-14T03:00:02.000Z',
+        });
+        const reserve = vi.fn();
+        const authorize = vi.fn();
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: identity(), resultSchema,
+            attemptStore: { reserve, terminalize: vi.fn(), loadOperation: vi.fn().mockResolvedValue([forbidden, limited]) },
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+                terminalizeSuccess: vi.fn(),
+                canRetryResumedForbiddenAi: authorize,
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        await expect(adapter.prepare()).rejects.toMatchObject({ name: 'AnalysisV2AiResultRateLimitExhaustedError' });
+        expect(authorize).not.toHaveBeenCalled();
+        expect(reserve).not.toHaveBeenCalled();
+    });
+
     it.each([
         { paid: true, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: true },
         { paid: false, finishReason: GEMINI_HTTP_FORBIDDEN_FINISH_REASON, unavailable: false },

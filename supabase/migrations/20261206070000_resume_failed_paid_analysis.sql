@@ -7,7 +7,9 @@
 --     Use it when the review marks candidates female that have no feature analysis.
 --   AI_GENERATION_REQUEST_ERROR: rerun the failed and cancelled profile-AI batches with rule
 --     v2 at the join. Saved AI results are reused. An operation whose only attempt was a
---     usage-less HTTP 403 gets one more provider call.
+--     usage-less HTTP 403 made before 2026-12-06 06:00 KST gets exactly one more provider call.
+--     The cutoff predates the provider fallback: after it, a recorded usage-less 403 can follow a
+--     fallback call that was billed, so later 403s are never reopened.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '25s';
@@ -22,9 +24,10 @@ CREATE TABLE public.paid_analysis_resumes (
     review_bundle_version integer,
     rearmed_job_keys text[] NOT NULL CHECK (cardinality(rearmed_job_keys) BETWEEN 1 AND 64),
     reopened_operations integer NOT NULL DEFAULT 0 CHECK (reopened_operations >= 0),
+    reopened_scheduler_rows jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(reopened_scheduler_rows) = 'array'),
     absent_tasks_sha256 text NOT NULL CHECK (absent_tasks_sha256 ~ '^[a-f0-9]{64}$'),
-    failure public.analysis_v2_failure_receipts NOT NULL,
-    cleanup public.analysis_v2_provider_cleanup_intents,
+    failure jsonb NOT NULL CHECK (jsonb_typeof(failure) = 'object'),
+    cleanup jsonb CHECK (cleanup IS NULL OR jsonb_typeof(cleanup) = 'object'),
     reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 200),
     resumed_at timestamptz NOT NULL,
     CHECK ((gender_rule = 'saved_review') = (review_revision IS NOT NULL AND review_bundle_version IS NOT NULL))
@@ -33,25 +36,42 @@ ALTER TABLE public.paid_analysis_resumes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.paid_analysis_resumes FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON public.paid_analysis_resumes FROM PUBLIC, anon, authenticated, service_role;
 
--- The worker asks before reserving attempt 2 of a resumed usage-less 403.
-CREATE FUNCTION public.can_retry_resumed_forbidden_ai_v1(p_request_id uuid, p_operation_key text)
+-- True while the operation's first attempt is the pre-fallback usage-less 403 of a resumed
+-- request. The scheduler then stops treating that attempt as a possibly billed call.
+CREATE FUNCTION public.resumed_forbidden_ai_attempt_v1(p_request_id uuid, p_operation_key text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
     SELECT EXISTS (
+        SELECT FROM public.paid_analysis_resumes x
+        JOIN public.analysis_requests r ON r.id = x.request_id
+        JOIN public.analysis_v2_ai_attempts a
+          ON (a.request_id, a.operation_key, a.attempt) = (x.request_id, p_operation_key, 1)
+        WHERE x.request_id = p_request_id AND x.error_code = 'AI_GENERATION_REQUEST_ERROR'
+          AND r.status = 'processing'
+          AND a.job_key::text = ANY(x.rearmed_job_keys)
+          AND (a.status, a.finish_reason, a.usage_metadata_status) = ('rejected', 'REQUEST_HTTP_403', 'missing')
+          AND a.terminalized_at IS NOT NULL AND a.created_at < x.resumed_at
+          AND a.created_at < timestamptz '2026-12-06 06:00:00+09'
+          AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c
+              WHERE (c.request_id, c.operation_key) = (x.request_id, p_operation_key))
+    );
+$$;
+REVOKE ALL ON FUNCTION public.resumed_forbidden_ai_attempt_v1(uuid, text)
+    FROM PUBLIC, anon, authenticated, service_role;
+
+-- The worker asks before reserving attempt 2 of a resumed usage-less 403. Only one extra call.
+CREATE FUNCTION public.can_retry_resumed_forbidden_ai_v1(p_request_id uuid, p_operation_key text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+    SELECT public.resumed_forbidden_ai_attempt_v1(p_request_id, p_operation_key) AND EXISTS (
         SELECT FROM public.paid_analysis_resumes x
         JOIN public.earlybird_fulfillments f ON (f.order_id, f.request_id) = (x.order_id, x.request_id)
         JOIN public.analysis_v2_ai_attempts a
           ON (a.request_id, a.operation_key, a.attempt) = (x.request_id, p_operation_key, 1)
         JOIN public.analysis_pipeline_jobs j ON (j.request_id, j.job_key) = (x.request_id, a.job_key)
-        WHERE x.request_id = p_request_id AND x.error_code = 'AI_GENERATION_REQUEST_ERROR'
-          AND a.job_key::text = ANY(x.rearmed_job_keys)
-          AND (a.status, a.finish_reason, a.usage_metadata_status) = ('rejected', 'REQUEST_HTTP_403', 'missing')
-          AND a.terminalized_at IS NOT NULL AND a.created_at < x.resumed_at
+        WHERE x.request_id = p_request_id
           AND f.status = 'analysis_in_progress' AND f.capacity_acquired_at IS NOT NULL
           AND j.status = 'processing' AND j.lease_expires_at > statement_timestamp()
           AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts later
               WHERE (later.request_id, later.operation_key) = (x.request_id, p_operation_key) AND later.attempt > 1)
-          AND NOT EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c
-              WHERE (c.request_id, c.operation_key) = (x.request_id, p_operation_key))
     );
 $$;
 REVOKE ALL ON FUNCTION public.can_retry_resumed_forbidden_ai_v1(uuid, text)
@@ -79,6 +99,7 @@ DECLARE
     review_floor integer;
     determined integer;
     reopened integer := 0;
+    reopened_rows jsonb := '[]';
     stored_tasks_sha text;
     gate_rule text := 'v2';
     track text;
@@ -223,7 +244,8 @@ BEGIN
     VALUES (request_row.id, paid.id, failure.error_code, gate_rule,
         CASE WHEN gate_rule = 'saved_review' THEN review.revision END,
         CASE WHEN gate_rule = 'saved_review' THEN review.bundle_version END,
-        rearm_keys, p_absent_tasks_sha, failure, CASE WHEN has_cleanup THEN cleanup ELSE NULL::public.analysis_v2_provider_cleanup_intents END, btrim(p_reason), now_at);
+        rearm_keys, p_absent_tasks_sha, to_jsonb(failure), CASE WHEN has_cleanup THEN to_jsonb(cleanup) END,
+        btrim(p_reason), now_at);
 
     IF gate_rule = 'saved_review' THEN
         -- The operator's decisions settle the gate with the original 45% floor.
@@ -252,11 +274,12 @@ BEGIN
               AND EXISTS (SELECT FROM public.analysis_v2_ai_attempts a
                   WHERE (a.request_id, a.operation_key, a.job_key, a.attempt) = (s.request_id, s.operation_key, s.job_key, 1)
                     AND (a.status, a.finish_reason, a.usage_metadata_status) = ('rejected', 'REQUEST_HTTP_403', 'missing')
-                    AND a.terminalized_at IS NOT NULL)
-            RETURNING 1
+                    AND a.terminalized_at IS NOT NULL AND a.created_at < timestamptz '2026-12-06 06:00:00+09')
+            RETURNING to_jsonb(s) AS saved
         )
-        SELECT count(*) INTO reopened FROM reopened_operations;
-        UPDATE public.paid_analysis_resumes SET reopened_operations = reopened WHERE request_id = request_row.id;
+        SELECT count(*), coalesce(jsonb_agg(saved), '[]') INTO reopened, reopened_rows FROM reopened_operations;
+        UPDATE public.paid_analysis_resumes SET reopened_operations = reopened, reopened_scheduler_rows = reopened_rows
+        WHERE request_id = request_row.id;
     END IF;
 
     UPDATE public.earlybird_fulfillments SET status = 'analysis_in_progress',
@@ -300,6 +323,9 @@ BEGIN
     RETURN 'resumed';
 EXCEPTION WHEN lock_not_available THEN
     RETURN 'retry';
+-- The saved-review roster only exists for full-price Basic orders.
+WHEN no_data_found THEN
+    RETURN 'blocked_review';
 WHEN raise_exception THEN
     IF SQLERRM IN ('PAID_GENDER_REVIEW_NOT_APPLICABLE', 'PAID_GENDER_REVIEW_STALE',
                   'PAID_GENDER_REVIEW_SCOPE_MISMATCH', 'PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE') THEN
@@ -325,7 +351,14 @@ BEGIN
         -- A resumed usage-less 403 may take attempt 2 once.
         ('public.reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)',
          $old$v_previous.status <> 'rate_limited'$old$,
-         $new$v_previous.status <> 'rate_limited'
+         $new$(v_previous.status <> 'rate_limited'
+                OR (p_attempt > 2 AND EXISTS (SELECT FROM public.paid_analysis_resumes resumed
+                    JOIN public.analysis_v2_ai_attempts original
+                      ON (original.request_id, original.operation_key, original.attempt) = (resumed.request_id, p_operation_key, 1)
+                    WHERE resumed.request_id = p_request_id AND resumed.error_code = 'AI_GENERATION_REQUEST_ERROR'
+                      AND (original.status, original.finish_reason, original.usage_metadata_status)
+                          = ('rejected', 'REQUEST_HTTP_403', 'missing')
+                      AND original.created_at < resumed.resumed_at)))
                AND NOT (p_attempt = 2 AND v_previous.status = 'rejected'
                    AND v_previous.finish_reason = 'REQUEST_HTTP_403'
                    AND v_previous.usage_metadata_status = 'missing'
@@ -345,7 +378,27 @@ BEGIN
               WHERE (resumed.request_id, resumed.gender_rule, resumed.review_revision, resumed.review_bundle_version)
                   = (p_request_id, 'saved_review', p_revision, p_bundle_version))
         THEN ceil(selected * 0.55)::integer
-        ELSE CASE selected WHEN 88 THEN 46 WHEN 89 THEN 49 WHEN 118 THEN 65 WHEN 107 THEN 59 WHEN 53 THEN 30 WHEN 121 THEN 67 WHEN 130 THEN 72 WHEN 148 THEN 82 WHEN 45 THEN 25 END END;$new$)
+        ELSE CASE selected WHEN 88 THEN 46 WHEN 89 THEN 49 WHEN 118 THEN 65 WHEN 107 THEN 59 WHEN 53 THEN 30 WHEN 121 THEN 67 WHEN 130 THEN 72 WHEN 148 THEN 82 WHEN 45 THEN 25 END END;$new$),
+        -- The scheduler stops counting the reopened 403 as a possibly billed attempt.
+        ('public.claim_analysis_v2_scheduler_operation(uuid,text,uuid,text,text,uuid,integer)',
+         $old$AND attempt.operation_key = p_operation_key AND attempt.status <> 'rate_limited') INTO v_has_unsafe_attempt;$old$,
+         $new$AND attempt.operation_key = p_operation_key AND attempt.status <> 'rate_limited'
+          AND NOT (attempt.attempt = 1 AND public.resumed_forbidden_ai_attempt_v1(p_request_id, p_operation_key))) INTO v_has_unsafe_attempt;$new$),
+        ('public.defer_analysis_v2_scheduler_operation(uuid,text,uuid,text,text,uuid,text)',
+         $old$              AND attempt.status <> 'rate_limited'
+       ) THEN$old$,
+         $new$              AND attempt.status <> 'rate_limited'
+              AND NOT (attempt.attempt = 1 AND public.resumed_forbidden_ai_attempt_v1(p_request_id, p_operation_key))
+       ) THEN$new$),
+        ('public.recover_analysis_v2_scheduler_operations(integer)',
+         $old$                  AND attempt.status <> 'rate_limited'
+          )
+        ORDER BY operation.recovery_deadline_at$old$,
+         $new$                  AND attempt.status <> 'rate_limited'
+                  AND NOT (attempt.attempt = 1
+                      AND public.resumed_forbidden_ai_attempt_v1(attempt.request_id, attempt.operation_key))
+          )
+        ORDER BY operation.recovery_deadline_at$new$)
     ) AS patches(signature, original, replacement) LOOP
         definition := pg_get_functiondef(patch.signature::regprocedure);
         IF cardinality(string_to_array(definition, patch.original)) <> 2 THEN

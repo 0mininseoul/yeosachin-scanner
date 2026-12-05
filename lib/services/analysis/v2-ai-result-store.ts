@@ -1463,6 +1463,11 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     expectedAttempt = 2;
                     return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
                 }
+                // The resumed order had its one extra call; a rate limit on it ends the operation.
+                if (resumedForbiddenRetry && last?.status === 'rate_limited') {
+                    terminal = true;
+                    throw new AnalysisV2AiResultRateLimitExhaustedError();
+                }
                 if (last && isUsagelessForbidden(last)
                     && (allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)
                         || (options.paidVertexIncidentRecovery && resultIdentity.stage === 'featureAnalysis')
