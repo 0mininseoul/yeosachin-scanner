@@ -75,6 +75,14 @@ BEGIN
     END IF;$new$)
     ) AS patches(signature, before_text, after_text) LOOP
         definition := pg_catalog.pg_get_functiondef(patch.signature::regprocedure);
+        -- The baseline database already finishes with a lease check. Only the
+        -- production variant adds the Standard capacity branch below it.
+        IF patch.signature='public.authorize_analysis_v2_vertex_dispatch_v1(uuid,text,uuid,text)'
+           AND EXISTS (SELECT FROM pg_catalog.pg_proc p WHERE p.oid=patch.signature::regprocedure
+                        AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=
+                            '44538881d3a47e5619259ed94b5e1b24d26b8139772e22eb6315ce85ff8d8a27') THEN
+            CONTINUE;
+        END IF;
         IF length(definition)-length(replace(definition,patch.before_text,''))<>length(patch.before_text) THEN
             RAISE EXCEPTION 'PAID_BASIC_2047_BUDGET_ROUTINE_DRIFT %',patch.signature;
         END IF;
