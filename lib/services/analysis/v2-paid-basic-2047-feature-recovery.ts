@@ -4,7 +4,7 @@ import { MAX_RECENT_POSTS, selectAnalysisMedia } from '@/lib/domain/analysis/med
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isPostgresLockTimeout, isPostgresStatementTimeout, retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
 import {
-    createPaidBasic2047FeatureReplayIdentity, featureAnalysis, featureAnalysisModelResponseSchema,
+    createGenderTriageMicrobatchResultIdentity, createPaidBasic2047TriageReplayIdentity, createPaidBasic2047FeatureReplayIdentity, featureAnalysis, featureAnalysisModelResponseSchema,
     genderTriageResultSchema, prepareGenderTriagePlanAccount,
     type FeatureAnalysisInput,
 } from '@/lib/services/ai/v2-staged-analysis';
@@ -19,6 +19,7 @@ import { analysisV2CheckpointProfileSchema } from './v2-profile-fetch-store';
 import { createConfiguredAnalysisV2SourceMediaArchiveStore, type AnalysisV2SourceMediaArchiveStore } from './v2-source-media-archive';
 import { createRecoveryReader } from './v2-paid-coupon-media-recovery';
 import { v211FeatureAdmission } from './v2-v211-feature-admission';
+import { parsePaidBasic2047FirstTriageRows, runPaidBasic2047FirstTriage } from './v2-paid-basic-2047-first-triage';
 import type { ClaimedAnalysisV2Job } from './v2-job-store';
 
 export const PAID_BASIC_2047_FEATURE_RECOVERY_JOB = 'track:approved-feature-recovery:2047';
@@ -32,6 +33,7 @@ const rowSchema = z.object({
     sourceOperationKey: operationKey,
     recoveryOperationKey: operationKey,
     triageAccountId: z.string().regex(/^account:[a-f0-9]{64}$/),
+    triageOperationKey: z.string().regex(/^gender-triage:[a-f0-9]{64}$/).optional(),
     profile: analysisV2CheckpointProfileSchema,
     triage: genderTriageResultSchema,
     revisions: z.array(z.object({
@@ -39,7 +41,7 @@ const rowSchema = z.object({
         stage: z.enum(['triage', 'feature_remainder']),
         contentSha256: digest,
         artifactKeys: z.array(digest).min(1).max(11),
-    }).strict()).length(2),
+    }).strict()).min(1).max(2),
 }).strict();
 const rowsSchema = z.array(rowSchema).max(4);
 type Row = z.infer<typeof rowSchema>;
@@ -47,14 +49,17 @@ const policy = AI_STAGE_POLICY_V211_VERSION;
 
 function approvedRows(claim: ClaimedAnalysisV2Job, raw: unknown): Row[] {
     const rows = rowsSchema.parse(raw);
-    const firstFeatureOnly = claim.generation === 5;
-    const expectedCount = firstFeatureOnly ? 1 : 4;
+    const followup = claim.generation === 7;
+    const firstFeature = claim.generation === 5 || followup;
     if (claim.jobKey !== PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.kind !== 'approved_feature_recovery'
-        || claim.generation < 1 || claim.generation > 5 || rows.length !== expectedCount
-        || rows.some(row => (row.firstFeatureReplay === true) !== firstFeatureOnly)
+        || claim.generation < 1 || (!followup && claim.generation > 5)
+        || (followup ? rows.length < 1 || rows.length > 2 : rows.length !== (firstFeature ? 1 : 4))
+        || rows.some(row => (row.firstFeatureReplay === true) !== firstFeature
+            || Boolean(row.triageOperationKey) !== followup
+            || row.revisions.length !== (followup && row.profile.postsCount === 0 ? 1 : 2))
         || new Set(rows.map(row => row.orderId)).size !== 1
-        || new Set(rows.map(row => row.candidateId)).size !== expectedCount
-        || new Set(rows.map(row => row.recoveryOperationKey)).size !== expectedCount) {
+        || new Set(rows.map(row => row.candidateId)).size !== rows.length
+        || new Set(rows.map(row => row.recoveryOperationKey)).size !== rows.length) {
         throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
     }
     return rows;
@@ -62,10 +67,14 @@ function approvedRows(claim: ClaimedAnalysisV2Job, raw: unknown): Row[] {
 
 async function restoreApprovedFeatureInput(archive: AnalysisV2SourceMediaArchiveStore, requestId: string, row: Row) {
     const { profile, triage } = row;
+    const followup = Boolean(row.triageOperationKey);
+    const avatarOnly = followup && profile.postsCount === 0;
     if (profile.isPrivate || v211FeatureAdmission(triage, profile) !== 'eligible'
         || analysisV2CandidateId(profile.username) !== row.candidateId
         || (profile.latestPosts?.length ?? 0) < Math.min(profile.postsCount, MAX_RECENT_POSTS)
-        || new Set(row.revisions.map(revision => revision.stage)).size !== 2
+        || !row.revisions.some(revision => revision.stage === 'triage')
+        || new Set(row.revisions.map(revision => revision.stage)).size !== (avatarOnly ? 1 : 2)
+        || (followup && triage.routingDecision !== 'route_to_feature_analysis')
         || row.revisions.some(revision => revision.candidateId !== row.candidateId)) {
         throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
     }
@@ -94,10 +103,22 @@ async function restoreApprovedFeatureInput(archive: AnalysisV2SourceMediaArchive
     const accountProfile = {
         fullName: profile.fullName ?? null, hasProfileImage: Boolean(profile.profilePicUrl?.trim()), bio: profile.bio ?? null,
     };
-    const triageIdentity = prepareGenderTriagePlanAccount({
+    const triageInput = {
         media: plan.triage.media.flatMap(selection => toMedia(selection, triageBytes.get(selection.selectionId))),
         accountProfile,
-    }, policy);
+    };
+    const triageIdentity = prepareGenderTriagePlanAccount(triageInput, policy);
+    const recoverFollowupTriageKey = () => {
+        const accounts = [{ accountId: triageIdentity.accountId, input: triageInput }];
+        const source = createGenderTriageMicrobatchResultIdentity(accounts, policy);
+        return avatarOnly ? createPaidBasic2047TriageReplayIdentity(accounts, source.operationKey).operationKey : source.operationKey;
+    };
+    if (followup && (
+        media.length !== (avatarOnly ? 1 : 11)
+        || triageInput.media.length !== (avatarOnly ? 1 : 5)
+        || row.triageAccountId !== triageIdentity.accountId
+        || row.triageOperationKey !== recoverFollowupTriageKey()
+    )) throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
     const fullName = profile.fullName?.trim();
     const nameIdentity = fullName ? prepareGenderTriagePlanAccount({
         media: [], displayNameOnly: { candidateId: row.candidateId, fullName },
@@ -163,18 +184,25 @@ export async function runPaidBasic2047ApprovedFeatures(
 }
 
 export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysisV2Job, handlerDeadlineAtMs: number) {
+    const firstTriage = claim.generation === 6;
+    const followupFeature = claim.generation === 7;
+    const loadInputsRpc = firstTriage ? 'load_paid_basic_2047_first_triage_inputs' : followupFeature
+        ? 'load_paid_basic_2047_followup_feature_inputs' : 'load_paid_basic_2047_feature_replay_inputs';
+    const listUnsentRpc = firstTriage ? 'list_unsent_paid_basic_2047_first_triage' : followupFeature
+        ? 'list_unsent_paid_basic_2047_followup_features' : 'list_unsent_paid_basic_2047_feature_replays';
     const args = {
         p_request_id: claim.requestId, p_job_key: claim.jobKey, p_claim_token: claim.claimToken,
         p_input_hash: claim.inputHash,
     };
-    const loaded = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('load_paid_basic_2047_feature_replay_inputs', args));
+    const loaded = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(loadInputsRpc, args));
     if (loaded.error || loaded.data === null) throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
-    const inputs = approvedRows(claim, loaded.data);
+    const inputs = firstTriage ? parsePaidBasic2047FirstTriageRows(loaded.data) : approvedRows(claim, loaded.data);
     const listUnsent = async (operations: string[]) => {
-        const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('list_unsent_paid_basic_2047_feature_replays', {
+        const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(listUnsentRpc, {
             ...args, p_operations: operations,
         }));
-        const checked = z.array(operationKey).max(4).safeParse(data);
+        const checked = z.array(firstTriage ? z.string().regex(/^gender-triage:[a-f0-9]{64}$/) : operationKey)
+            .max(firstTriage ? 1 : followupFeature ? 2 : 4).safeParse(data);
         if (error || !checked.success || checked.data.some(operation => !operations.includes(operation))) {
             throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
         }
@@ -184,7 +212,7 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
     const budget = createVertexAiBudgetGuard({ store: createSupabaseVertexAiBudgetStore({
         rpc: async (name, params) => supabaseAdmin.rpc(name, params) as unknown as Promise<VertexAiBudgetRpcResponse>,
     }) });
-    const results = await withVertexDispatchAuthorization(async () => {
+    const results = await withVertexDispatchAuthorization<Parameters<typeof paidBasic2047BeforeWireFailures>[0]>(async () => {
         const { data, error } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('authorize_analysis_v2_vertex_dispatch_v1', {
             p_request_id: args.p_request_id, p_job_key: args.p_job_key,
             p_claim_token: args.p_claim_token, p_job_input_hash: args.p_input_hash,
@@ -192,9 +220,12 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
         if (isPostgresStatementTimeout(error) || isPostgresLockTimeout(error)) throw new VertexDispatchAuthorizationError('db_contention');
         if (error || typeof data !== 'boolean') throw new VertexDispatchAuthorizationError('unavailable');
         return data;
-    }, () => runPaidBasic2047ApprovedFeatures(claim, inputs, handlerDeadlineAtMs, {
-        archive: createConfiguredAnalysisV2SourceMediaArchiveStore(), budget, unsentOperations,
-    }));
+    }, () => {
+        const dependencies = { archive: createConfiguredAnalysisV2SourceMediaArchiveStore(), budget, unsentOperations };
+        return firstTriage
+            ? runPaidBasic2047FirstTriage(claim, inputs, handlerDeadlineAtMs, dependencies)
+            : runPaidBasic2047ApprovedFeatures(claim, inputs, handlerDeadlineAtMs, dependencies);
+    });
     const candidates = paidBasic2047BeforeWireFailures(results);
     if (candidates.length && (await listUnsent(candidates)).size) {
         throw new Error('PAID_BASIC_2047_FEATURE_BEFORE_WIRE_RETRY');
