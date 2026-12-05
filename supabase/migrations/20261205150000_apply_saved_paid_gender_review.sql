@@ -37,6 +37,26 @@ BEGIN
             name,name,definition,'manual_review'
         );
     END LOOP;
+
+    name := 'analysis_v2_candidate_feature_classification_check';
+    SELECT pg_catalog.pg_get_expr(c.conbin,c.conrelid) INTO STRICT definition
+    FROM pg_catalog.pg_constraint c
+    WHERE c.conrelid='public.analysis_v2_candidate_feature_rows'::regclass AND c.conname=name;
+    IF strpos(definition,'terminal_classification')=0 OR strpos(definition,'manual_review')<>0 THEN
+        RAISE EXCEPTION 'PAID_GENDER_FEATURE_CONTRACT_DRIFT';
+    END IF;
+    -- Male decisions can come from a human even when the automated profile
+    -- fetch failed. Such a row must carry no fabricated model or media evidence.
+    EXECUTE format(
+        'ALTER TABLE public.analysis_v2_candidate_feature_rows DROP CONSTRAINT %I, ADD CONSTRAINT %I CHECK (%s OR (%s)) NOT VALID',
+        name,name,definition,$manual$
+            classification_source='manual_review' AND terminal_classification='verified_non_female'
+            AND baseline_classification IN ('unavailable','fetch_unavailable','media_unavailable','analysis_unavailable')
+            AND pg_catalog.num_nonnulls(media_context,gender_operation_key,gender_result_hash,
+                feature_operation_key,feature_result_hash,appearance_grade,exposure_score,is_business_account,
+                feature_partner_evidence_strong,one_line_overview,pre_feature_policy_version,pre_feature_admission)=0
+        $manual$
+    );
 END;
 $migration$;
 
@@ -111,7 +131,6 @@ BEGIN
                 OR jsonb_typeof(outcome->'feature'->'features') IS DISTINCT FROM 'object'
                 OR NOT public.analysis_v2_result_valid_public_copy(outcome->'feature'->'features'->>'oneLineOverview',180)
             ))
-            OR (decision='male' AND terminal_classification IN ('unavailable','media_unavailable'))
             OR (decision='unknown' AND terminal_classification='verified_non_female' AND feature_operation_key IS NULL
                 AND pre_feature_admission IS NULL)
         ))
