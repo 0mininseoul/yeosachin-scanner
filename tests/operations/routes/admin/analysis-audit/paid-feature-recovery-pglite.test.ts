@@ -546,6 +546,14 @@ it('resumes the 16:01, 13:32 and 19:20 signed scopes with their exact evidence a
         expect(await partnerProof(candidate(2))).toBe(true);
         expect(await partnerProof(candidate(1))).toBe(false);
         await db.exec(go('20261205170000_allow_sealed_paid_basic_1601_partner_feature_lineage.sql'));
+        await db.exec(`CREATE TABLE IF NOT EXISTS paid_result_email_outbox(order_id uuid);
+            CREATE TABLE test_2047_followup_sources(request_id uuid,candidate_id text,value jsonb);
+            CREATE FUNCTION paid_basic_2047_followup_feature_source_v1(uuid,text) RETURNS jsonb LANGUAGE sql STABLE AS $$
+                SELECT value FROM public.test_2047_followup_sources WHERE (request_id,candidate_id)=($1,$2) $$;`);
+        await db.exec(go('20261205201500_adopt_settled_basic_2047_features.sql'));
+        expect(await rpc('load_paid_basic_2047_feature_materialization($1,$2,$3,$4)',[requestId,job,lease,sha(1)])).toBeNull();
+        await expect(rpc('seal_paid_basic_2047_feature_materialization($1,$2,$3,$4,$5)',[requestId,job,lease,sha(1),'[]']))
+            .rejects.toThrow('PAID_BASIC_2047_MATERIALIZATION_INCOMPLETE');
         expect(await partnerProof(candidate(1))).toBe(true);
         expect(await partnerProof(candidate(1),false)).toBe(true);
         expect(await partnerProof(candidate(2))).toBe(true);
@@ -563,6 +571,95 @@ it('resumes the 16:01, 13:32 and 19:20 signed scopes with their exact evidence a
             .toMatchObject({status:'analysis_unavailable'});
         await db.exec("SET timezone='Asia/Seoul'");
         expect(await receipts()).toEqual(before);
+
+        // Simulate seven independently proved supplements. The normal working
+        // checkpoint and both old/new ledgers are unchanged if one is missing.
+        await db.exec('BEGIN');
+        try {
+            await db.exec(`
+                UPDATE earlybird_orders SET paid_at='2026-12-02 20:47:48.572369+09';
+                UPDATE analysis_requests SET status='failed',idempotency_key='earlybird:'||'${orderId}'||'.r1';
+                UPDATE earlybird_fulfillments SET status='manual_review',lease_token=NULL,lease_expires_at=NULL;
+                DELETE FROM paid_basic_1601_feature_replay_approval;
+                DELETE FROM analysis_v2_paid_gender_applications;
+                DELETE FROM analysis_v2_paid_gender_reviews;
+                DELETE FROM analysis_v2_ai_attempts;
+                DELETE FROM vertex_ai_budget_reservations;
+                DELETE FROM analysis_v2_ai_result_checkpoints;
+                DELETE FROM analysis_v2_scheduler_operations;
+                DELETE FROM analysis_v2_media_artifacts;
+                DELETE FROM analysis_order_audit_bundles;
+                DELETE FROM analysis_order_audit_candidates;
+                DELETE FROM analysis_v2_candidate_feature_rows;
+                DELETE FROM analysis_pipeline_jobs WHERE job_key='${job}';
+                INSERT INTO analysis_pipeline_jobs(request_id,job_key,status) VALUES('${requestId}','${job}','completed');
+                INSERT INTO analysis_v2_candidate_feature_rows(request_id,candidate_id,instagram_id,batch,terminal_classification,unavailable_reason)
+                    SELECT '${requestId}','candidate:'||lpad(to_hex(i),40,'0'),'fixture'||i,(i-1)/30,'unavailable','ai_response'
+                    FROM generate_series(1,88) AS i;
+                INSERT INTO analysis_order_audit_bundles VALUES('${requestId}',4),('${requestId}',6);
+                INSERT INTO analysis_order_audit_candidates(request_id,version,candidate_id,username,created_at)
+                    SELECT request_id,v,candidate_id,instagram_id,now() FROM analysis_v2_candidate_feature_rows CROSS JOIN (VALUES(4),(6)) versions(v);
+                INSERT INTO analysis_v2_paid_gender_reviews SELECT '${requestId}',1,4,jsonb_object_agg(candidate_id,'female'::text)
+                    FROM analysis_v2_candidate_feature_rows;
+            `);
+            expect(await rpc('paid_basic_2047_signed_review_matches($1,4)',[requestId])).toBe(true);
+            for (let i = 101; i <= 107; i++) {
+                const id = candidate(i - 100);
+                const replay = { ...identity(i), prompt_version:'paid-basic-2047-feature-replay-v1' };
+                const operation = feature(i + 10);
+                const raw = {...features,oneLineOverview:`확인된 기록을 차례로 살펴봤어요. ${i}`};
+                const batch = i===101 ? 0 : i===107 ? 2 : 1;
+                const triageOrigin = batch===0 ? 'safe_fallback' : 'checkpoint';
+                const sourceTriage = { routingDecision:'route_to_feature_analysis',analyzedSelectionIds:[],
+                    assessment:{inferredGender:'unknown',confidence:'low',ownerConsistency:'not_visible',evidenceSelectionIds:[]} };
+                const saved = { candidateId:id,operationKey:operation,resultHash:sha(i+20),feature:{features:raw},
+                    triage:sourceTriage,triageOrigin,triageResultHash:sha(i+30),bundleArtifactKey:sha(i+40) };
+                await db.query('UPDATE analysis_v2_candidate_feature_rows SET batch=$1 WHERE candidate_id=$2',[batch,id]);
+                if (batch!==1) {
+                    await db.query('INSERT INTO test_2047_followup_sources VALUES($1,$2,$3)',[requestId,id,JSON.stringify({
+                        orderId,candidateId:id,sourceOperationKey:feature(i),recoveryOperationKey:operation,
+                        triageOperationKey:triage(i),triageAccountId:account(i),triage:sourceTriage,triageSource:triageOrigin,
+                    })]);
+                }
+                await db.query(`INSERT INTO paid_basic_2047_feature_replays(request_id,order_id,candidate_id,source_request_id,source_operation_key,
+                    source_attempt,source_receipt_sha256,recovery_identity,triage_request_id,triage_operation_key,triage_account_id,
+                    result_hash,result_json,signed_feature_evidence,signed_feature_media_context,signed_feature_business,signed_feature_bundle_sha)
+                    VALUES($1,$2,$3,$1,$4,1,$5,$6,$1,$7,$8,$9,$10,$11,'{}',false,$12)`,[
+                    requestId,orderId,id,feature(i),sha(i),JSON.stringify(replay),triage(i),account(i),sha(i+20),
+                    JSON.stringify(raw),JSON.stringify(saved),sha(i+50)]);
+                for (const [key,stage,producer] of [[operation,'featureAnalysis',job],[triage(i),'genderTriage',`track:profile-ai:batch:${batch}`]]) {
+                    await db.query(`INSERT INTO analysis_v2_ai_attempts(request_id,job_key,operation_key,stage,status,finish_reason,attempt,usage_complete)
+                        VALUES($1,$2,$3,$4,'success','STOP',1,true)`,[requestId,producer,key,stage]);
+                    await db.query(`INSERT INTO vertex_ai_budget_reservations(run_id,operation_key,attempt,order_id,state,usage_unknown,actual_cost_usd)
+                        VALUES($1,$2,1,$3,'settled',false,0.01)`,[requestId,key,orderId]);
+                }
+                await db.query(`INSERT INTO analysis_v2_scheduler_operations(request_id,job_key,operation_key,stage,status,result_json)
+                    VALUES($1,$4,$2,'genderTriage','ready',$3)`,[requestId,triage(i),
+                        JSON.stringify({results:[{accountId:account(i),source:triageOrigin,result:sourceTriage}]}),`track:profile-ai:batch:${batch}`]);
+                await db.query(`INSERT INTO analysis_v2_ai_result_checkpoints VALUES($1,$2,$3,'featureAnalysis',$4,$5,$6,$7,'generated',1)`,
+                    [requestId,job,operation,sha(i+20),JSON.stringify(raw),sha(i),sha(i+10)]);
+                await db.query(`INSERT INTO analysis_v2_media_artifacts VALUES($1,$2,$3,'media_bundle',$4,NULL,now()+interval '2 days')`,
+                    [requestId,job,saved.bundleArtifactKey,sha(i+50)]);
+            }
+            const originalBytes=await rpc(`(SELECT jsonb_agg(to_jsonb(c)) FROM analysis_v2_ai_result_checkpoints c)`,[]);
+            const originalBudget=await rpc(`(SELECT jsonb_agg(to_jsonb(b)) FROM vertex_ai_budget_reservations b)`,[]);
+            await db.exec("SAVEPOINT missing; UPDATE analysis_v2_media_artifacts SET expires_at=now()-interval '1 hour' WHERE artifact_key=(SELECT min(artifact_key) FROM analysis_v2_media_artifacts)");
+            await expect(rpc('materialize_paid_basic_2047_signed_features($1,1,4)',[requestId])).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
+            await db.exec('ROLLBACK TO SAVEPOINT missing');
+            expect(await rpc("(SELECT count(*)::int FROM analysis_v2_candidate_feature_rows WHERE feature_operation_key IS NOT NULL)",[])).toBe(0);
+            await db.exec("SAVEPOINT uncertain; UPDATE vertex_ai_budget_reservations SET usage_unknown=true WHERE operation_key=(SELECT min(operation_key) FROM vertex_ai_budget_reservations)");
+            await expect(rpc('materialize_paid_basic_2047_signed_features($1,1,4)',[requestId])).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
+            await db.exec('ROLLBACK TO SAVEPOINT uncertain');
+            await db.exec("SAVEPOINT fallback; UPDATE test_2047_followup_sources SET value=jsonb_set(value,'{triageSource}',to_jsonb('checkpoint'::text)) WHERE value->>'triageSource'='safe_fallback'");
+            await expect(rpc('materialize_paid_basic_2047_signed_features($1,1,4)',[requestId])).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
+            await db.exec('ROLLBACK TO SAVEPOINT fallback');
+            await rpc('materialize_paid_basic_2047_signed_features($1,1,4)',[requestId]);
+            expect(await rpc("(SELECT count(*)::int FROM analysis_v2_candidate_feature_rows WHERE terminal_classification='verified_female' AND unavailable_reason IS NULL)",[])).toBe(7);
+            expect(await rpc("(SELECT jsonb_agg(to_jsonb(c)) FROM analysis_v2_ai_result_checkpoints c)",[])).toEqual(originalBytes);
+            expect(await rpc("(SELECT jsonb_agg(to_jsonb(b)) FROM vertex_ai_budget_reservations b)",[])).toEqual(originalBudget);
+        } finally {
+            await db.exec('ROLLBACK');
+        }
 
         // Reset the same synthetic records for the independent 13:32 recovery.
         await db.exec(`

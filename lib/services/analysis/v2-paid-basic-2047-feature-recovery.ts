@@ -18,6 +18,7 @@ import { createAnalysisV2AiAuditAdapter } from './v2-ai-result-store';
 import { analysisV2CheckpointProfileSchema } from './v2-profile-fetch-store';
 import { createConfiguredAnalysisV2SourceMediaArchiveStore, type AnalysisV2SourceMediaArchiveStore } from './v2-source-media-archive';
 import { createRecoveryReader } from './v2-paid-coupon-media-recovery';
+import { sealPaidBasic2047FeaturesIfReady } from './v2-paid-basic-2047-feature-materialization';
 import { v211FeatureAdmission } from './v2-v211-feature-admission';
 import type { ClaimedAnalysisV2Job } from './v2-job-store';
 
@@ -198,6 +199,11 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
     const candidates = paidBasic2047BeforeWireFailures(results);
     if (candidates.length && (await listUnsent(candidates)).size) {
         throw new Error('PAID_BASIC_2047_FEATURE_BEFORE_WIRE_RETRY');
+    }
+    if (claim.generation === 7) {
+        const archive = createConfiguredAnalysisV2SourceMediaArchiveStore();
+        await sealPaidBasic2047FeaturesIfReady(claim, inputs, async raw =>
+            (await restoreApprovedFeatureInput(archive, claim.requestId, rowSchema.parse(raw))).input);
     }
 }
 
