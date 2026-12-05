@@ -96,6 +96,29 @@ it('suppresses every provider call if one original identity or approved candidat
     expect(createAudit).not.toHaveBeenCalled();
 });
 
+it('confines generation five to the single first feature while keeping the original four out of that delivery', async () => {
+    const first = { ...candidateFixture(5), firstFeatureReplay: true };
+    const runFeature = vi.fn().mockResolvedValue(featureResult);
+    const dependencies = {
+        archive, budget: {} as never, runFeature, createAudit: vi.fn(),
+        unsentOperations: new Set([first.recoveryOperationKey]),
+    };
+    const followup = { ...claim, generation: 5, attemptCount: 5 };
+    await expect(runPaidBasic2047ApprovedFeatures(followup, inputs, 1234, dependencies))
+        .rejects.toThrow('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    await expect(runPaidBasic2047ApprovedFeatures(followup, [{...first, firstFeatureReplay: false}], 1234, dependencies))
+        .rejects.toThrow('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    await expect(runPaidBasic2047ApprovedFeatures(claim, [first], 1234, dependencies))
+        .rejects.toThrow('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    expect(runFeature).not.toHaveBeenCalled();
+    await expect(runPaidBasic2047ApprovedFeatures(followup, [first], 1234, dependencies))
+        .resolves.toEqual([{ operationKey: first.recoveryOperationKey, outcome: { status: 'fulfilled', value: featureResult } }]);
+    expect(runFeature).toHaveBeenCalledTimes(1);
+    expect(dependencies.createAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        singleProviderCall: true, budgetOrderId: orderId,
+        resultIdentity: expect.objectContaining({ operationKey: first.recoveryOperationKey }),
+    }));
+});
 
 it('reuses three cached responses and emits the fourth wire request only after a known pre-dispatch failure', async () => {
     const failedKey=inputs[3].recoveryOperationKey;
