@@ -804,7 +804,7 @@ describe('analysis V2 concrete collection executors', () => {
                 : scenario.finishes ? ['target-comments', 'target-likers'] : []);
     });
 
-    it.each(['settled', 'retained-drift', 'pending-reconciliation', 'over-cap'] as const)('keeps one bound target post run and the original paid profile unchanged (%s)', async scenario => {
+    it.each(['settled', 'retained-drift', 'pending-reconciliation', 'over-cap', 'unsettled-retained'] as const)('keeps one bound target post run and the original paid profile unchanged (%s)', async scenario => {
         const matches = scenario !== 'retained-drift';
         const context = stageContext('target_evidence', state({ planId: 'standard' }));
         const failed = {
@@ -828,10 +828,21 @@ describe('analysis V2 concrete collection executors', () => {
             inputHash: createAnalysisV2ProviderInputHash(originalInput), logicalProvider: 'apify',
             actorId: 'apify/instagram-profile-scraper', credentialSlot: 'secondary', maxChargeUsd: 0.0026,
         });
+        const retainedInput = canonicalProviderInput(['profile-repair-v1', 'apify/instagram-scraper', '0.0.888', 'target']);
+        const retainedRun = {
+            ...storedRun({
+                requestId, jobKey: context.job.jobKey, claimToken,
+                operationKey: createAnalysisV2ProviderOperationKey('profile-repair', retainedInput),
+                inputHash: createAnalysisV2ProviderInputHash(retainedInput), logicalProvider: 'apify',
+                actorId: 'apify/instagram-scraper', credentialSlot: 'secondary', maxChargeUsd: 0.0027,
+            }),
+            actualUsageUsd: scenario === 'unsettled-retained' ? null : 0.0019,
+        };
         let reconciled = scenario !== 'pending-reconciliation';
         const originalLoad = providers.load.getMockImplementation()!;
         providers.load.mockImplementation(async query => {
             if (query.operationKey === oldRun.operationKey) return oldRun;
+            if (query.operationKey === retainedRun.operationKey) return retainedRun;
             const result = await originalLoad(query);
             return result && {
                 ...result,
@@ -866,7 +877,12 @@ describe('analysis V2 concrete collection executors', () => {
             interactionAdapter: { getPostComments: vi.fn(async () => []), getPostLikers: vi.fn(async () => []) },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
         });
-        if (scenario === 'pending-reconciliation') {
+        if (scenario === 'unsettled-retained') {
+            await expect(executor(context)).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+            expect(readPaidTargetSinglePostProfile).not.toHaveBeenCalled();
+            expect(runPaidTargetSinglePost).not.toHaveBeenCalled();
+            expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        } else if (scenario === 'pending-reconciliation') {
             await expect(executor(context)).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
             expect(original.current()?.fallbackResults).toEqual([]);
             expect(checkpointTargetEvidence).not.toHaveBeenCalled();
@@ -900,8 +916,10 @@ describe('analysis V2 concrete collection executors', () => {
             expect(runPaidTargetSinglePost).not.toHaveBeenCalled();
             expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
         }
-        expect(readPaidTargetSinglePostProfile).toHaveBeenCalledTimes(scenario === 'pending-reconciliation' ? 2 : 1);
-        expect(readPaidTargetSinglePostProfile).toHaveBeenLastCalledWith(expect.objectContaining({ originalRunId: oldRun.runId }));
+        if (scenario !== 'unsettled-retained') {
+            expect(readPaidTargetSinglePostProfile).toHaveBeenCalledTimes(scenario === 'pending-reconciliation' ? 2 : 1);
+            expect(readPaidTargetSinglePostProfile).toHaveBeenLastCalledWith(expect.objectContaining({ retainedRunId: retainedRun.runId }));
+        }
         expect(getProfilesBatchV2).not.toHaveBeenCalled();
         expect(runProfileRepair).not.toHaveBeenCalled();
         expect(original.current()?.primaryResults).toEqual([failed]);
