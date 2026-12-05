@@ -6,6 +6,7 @@ import { analysisV2ProgressStore } from '@/lib/services/analysis/v2-progress-sto
 import { createSupabaseAnalysisV2DagStateStore } from '@/lib/services/analysis/v2-dag-state-store';
 import { hydratePersistedAnalysisDurationEstimate } from '@/lib/services/analysis/duration-estimate-store';
 import { demoAnalysisStore } from '@/lib/services/demo-analysis/store';
+import { isPaidResultEmailAvailableForRequest } from '@/lib/services/earlybird/result-email';
 import { isDemoOperator } from '@/lib/services/demo-analysis/demo-analysis';
 import {
     AccountPrincipalAdmissionError,
@@ -50,14 +51,17 @@ export async function GET(
 
         if (new URL(request.url).searchParams.get('source') === 'paid_capacity') {
             // The RPC joins the active account's own paid order to this request.
-            const { data, error: readError } = await supabaseAdmin.rpc('load_paid_analysis_capacity_by_request_v1', {
-                p_request_id: parsedRequestId.data,
-                p_user_id: user.id,
-            });
+            const [{ data, error: readError }, resultEmailNotificationAvailable] = await Promise.all([
+                supabaseAdmin.rpc('load_paid_analysis_capacity_by_request_v1', {
+                    p_request_id: parsedRequestId.data,
+                    p_user_id: user.id,
+                }),
+                isPaidResultEmailAvailableForRequest(parsedRequestId.data, user.id),
+            ]);
             if (readError) {
                 // Installations without the optional capacity policy use the generic guidance.
                 if (readError.code === 'PGRST202' || readError.code === '42883') {
-                    return json({ expectedAnalysisMaxMinutes: null }, 200);
+                    return json({ expectedAnalysisMaxMinutes: null, resultEmailNotificationAvailable }, 200);
                 }
                 return json({ error: 'Analysis duration unavailable.' }, 503);
             }
@@ -67,6 +71,7 @@ export async function GET(
             return json({
                 expectedAnalysisMaxMinutes: timing.data.waiting || !timing.data.startedAt
                     ? null : timing.data.expectedMaxMinutes,
+                resultEmailNotificationAvailable,
             }, 200);
         }
 

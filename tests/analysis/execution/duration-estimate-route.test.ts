@@ -8,9 +8,15 @@ const mocks = vi.hoisted(() => ({
     demoFindForOwner: vi.fn(),
     isDemoOperator: vi.fn(),
     requireActiveAccountClassification: vi.fn(),
+    rpc: vi.fn(),
+    resultEmailAvailable: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
+vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc } }));
+vi.mock('@/lib/services/earlybird/result-email', () => ({
+    isPaidResultEmailAvailableForRequest: mocks.resultEmailAvailable,
+}));
 vi.mock('@/lib/services/analysis/v2-progress-store', () => ({
     analysisV2ProgressStore: { loadForOwner: mocks.loadForOwner },
 }));
@@ -97,6 +103,25 @@ describe('analysis duration owner route', () => {
         const terminal = await GET(new Request(`https://example.com/api/analysis/duration/${requestId}`), context());
         expect(await terminal.json()).toEqual({ estimate: null });
         expect(mocks.loadDag).not.toHaveBeenCalled();
+    });
+
+    it('returns the result email guidance only with the owner-scoped paid order read', async () => {
+        const paidUrl = `https://example.com/api/analysis/duration/${requestId}?source=paid_capacity`;
+        mocks.rpc.mockResolvedValue({
+            data: { waiting: false, startedAt: '2026-12-05T00:00:00.000Z', expectedMaxMinutes: 40 }, error: null,
+        });
+        mocks.resultEmailAvailable.mockResolvedValue(true);
+        const paid = await GET(new Request(paidUrl), context());
+        expect(await paid.json()).toEqual({ expectedAnalysisMaxMinutes: 40, resultEmailNotificationAvailable: true });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_paid_analysis_capacity_by_request_v1', {
+            p_request_id: requestId, p_user_id: userId,
+        });
+        expect(mocks.resultEmailAvailable).toHaveBeenCalledWith(requestId, userId);
+
+        mocks.rpc.mockResolvedValue({ data: null, error: null });
+        const notPaid = await GET(new Request(paidUrl), context());
+        expect(notPaid.status).toBe(404);
+        expect(await notPaid.json()).not.toHaveProperty('resultEmailNotificationAvailable');
     });
 
     it('fails closed before owner duration reads for a retired account', async () => {

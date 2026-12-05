@@ -30,6 +30,23 @@ export async function isPaidResultEmailAvailableForOrder(orderId: string, userId
     }
 }
 
+/** Caller already authenticated this user. Resolves the user's own order for a result request. */
+export async function isPaidResultEmailAvailableForRequest(requestId: string, userId: string): Promise<boolean> {
+    if (!paidResultEmailEnabled(process.env) || process.env.VERCEL_ENV !== 'production') return false;
+    try {
+        const { data, error } = await supabaseAdmin
+            .from('earlybird_orders')
+            .select('id')
+            .eq('result_request_id', requestId)
+            .eq('user_id', userId)
+            .maybeSingle();
+        if (error || !data?.id) return false;
+        return await isPaidResultEmailAvailableForOrder(data.id, userId);
+    } catch {
+        return false;
+    }
+}
+
 export async function deliverPaidResultEmails() {
     const summary = { accepted: 0, failed: 0, enabled: false };
     if (process.env.NODE_ENV !== 'production' || isDevUiDeploymentContext(process.env)
