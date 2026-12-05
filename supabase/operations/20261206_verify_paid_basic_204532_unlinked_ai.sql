@@ -123,6 +123,29 @@ WITH eligible AS MATERIALIZED (
            count(*) FILTER (WHERE f.confirms_slot_two) AS linked_to_slot_two
     FROM feature_attribution f
     GROUP BY f.current, f.status, f.prompt_version
+), reprojected_keys(slot, operation_sha) AS (
+    -- GET-only YS_204532_EXACT_FEATURE_IDENTITY proof. Slot 1 matched the
+    -- already known original feature operation as a positive control.
+    VALUES (1, '86acf8a06596c26af5dab0c109d81b8fef4a93db5a0bfe6d5ba186729dd6697c'),
+           (2, '6b108715850e13605d6d2ca1a73731ff64bc970c42e6cd77a7f91455790ceacf')
+), reprojected_attempts AS (
+    SELECT k.slot, f.current, f.attempt, f.status, a.finish_reason, a.usage_complete, a.media_count,
+           b.state AS reservation_state, b.usage_unknown, b.actual_cost_usd,
+           b.actual_cost_usd = a.metered_estimated_cost_usd AS cost_matches_receipt,
+           s.result_json->>'source' AS scheduler_result_source,
+           public.analysis_v2_valid_ai_result_envelope(s.result_json->'result'->'features',
+                public.analysis_v2_ai_canonical_json_text(s.result_json->'result'->'features'),
+                s.result_json->>'resultHash') AS canonical_result
+    FROM reprojected_keys k
+    JOIN feature_attempts f ON k.operation_sha = encode(sha256(convert_to(f.operation_key, 'UTF8')), 'hex')
+    JOIN target t ON true
+    JOIN public.analysis_v2_ai_attempts a
+      ON (a.request_id, a.job_key, a.operation_key, a.attempt) = (f.request_id, f.job_key, f.operation_key, f.attempt)
+    LEFT JOIN public.vertex_ai_budget_reservations b
+      ON (b.run_id, b.order_id, b.operation_key, b.attempt, b.model_name, b.model_location) =
+         (a.request_id::text, t.order_id::text, a.operation_key, a.attempt, a.model_name, a.location)
+    LEFT JOIN saved s
+      ON (s.request_id, s.job_key, s.operation_key, s.stage) = (a.request_id, a.job_key, a.operation_key, a.stage)
 )
 SELECT
     (SELECT count(*) FROM subjects) AS exact_subjects,
@@ -130,6 +153,8 @@ SELECT
         AS proven_profile_linked_results,
     (SELECT coalesce(jsonb_agg(to_jsonb(f) ORDER BY f.current, f.status, f.prompt_version), '[]'::jsonb)
         FROM feature_groups f) AS feature_attempt_groups,
+    (SELECT coalesce(jsonb_agg(to_jsonb(a) ORDER BY a.slot, a.current, a.attempt), '[]'::jsonb)
+        FROM reprojected_attempts a) AS exact_feature_attempts,
     (SELECT count(*) FROM target t
         JOIN public.vertex_ai_budget_reservations b ON b.order_id = t.order_id::text
         WHERE b.operation_key LIKE 'feature-analysis:%'
