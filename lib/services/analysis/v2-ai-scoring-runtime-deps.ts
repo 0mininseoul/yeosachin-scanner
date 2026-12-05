@@ -14,6 +14,7 @@ import type {
     ProviderCallContext,
     SelfHostedAuthRunReceipt,
 } from '@/lib/services/instagram/providers/types';
+import { APIFY_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import { selfHostedAuthInteractionAdapter } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { parseSelfHostedAuthLikerItems } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
@@ -374,6 +375,23 @@ const retainedReverseLikeOperation = z.object({
     operationKey: z.string().regex(/^candidate-likers:[a-f0-9]{64}$/),
     inputHash: z.string().regex(SHA256_PATTERN),
 });
+const retainedBasic1939ReverseReceipt = retainedReverseLikeOperation.extend({
+    actorId: z.string().min(3),
+    credentialSlot: z.enum(APIFY_CREDENTIAL_SLOTS),
+    runId: z.string().regex(/^[A-Za-z0-9]{8,64}$/),
+    maxChargeUsd: z.coerce.number().min(0).max(100_000),
+}).strict();
+
+async function loadRetainedBasic1939ReverseReceipt(claim: AnalysisV2StageReadClaim) {
+    const { data, error } = await supabaseAdmin.rpc('load_paid_basic_1939_reverse_archive_v1', {
+        p_request_id: claim.requestId,
+        p_job_key: claim.jobKey,
+        p_claim_token: claim.claimToken,
+        p_job_input_hash: claim.jobInputHash,
+    });
+    if (error) throw new Error(`PAID_BASIC_1939_REVERSE_ARCHIVE_UNAVAILABLE: ${safeRpcCode(error)}`);
+    return data === null ? null : retainedBasic1939ReverseReceipt.parse(data);
+}
 const retainedReverseLikeSources = retainedReverseLikeOperation.extend({
     sources: z.array(retainedReverseLikeOperation.extend({
         postUrls: z.array(z.string().url()).min(1).max(MAX_REVERSE_CANDIDATES),
@@ -435,6 +453,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     adoptionStore?: AnalysisV2ProviderRunAdoptionStore;
     loadRetainedReverseLikeSources?: typeof loadRetainedReverseLikeSources;
     canRetryPaidBasicReverseLikes?: typeof canRetryPaidBasicReverseLikes;
+    loadRetainedBasic1939ReverseReceipt?: typeof loadRetainedBasic1939ReverseReceipt;
     providerAdmissionStore?: AnalysisProviderAdmissionStore;
     revenueCostOperationStore?: RevenueCostOperationStore;
     /** Injected only for the strict Basic/Standard test-entitlement cohort. */
@@ -456,6 +475,7 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     const adoptionStore = input.adoptionStore ?? analysisV2ProviderRunAdoptionStore;
     const loadRetainedSources = input.loadRetainedReverseLikeSources ?? loadRetainedReverseLikeSources;
     const canRetryReverseLikes = input.canRetryPaidBasicReverseLikes ?? canRetryPaidBasicReverseLikes;
+    const loadBasic1939Receipt = input.loadRetainedBasic1939ReverseReceipt ?? loadRetainedBasic1939ReverseReceipt;
     const env = input.env ?? process.env;
     return {
         async collect(rawInput) {
@@ -518,17 +538,47 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             const isStrictFreshRequest = isRevenueCostLedgerRequest(requestContext);
             // Live strict revenue work must still prove its provider configuration.
             if (isStrictFreshRequest) assertAnalysisV2FreshProvenanceConfiguration(env);
-            const apifyCanonicalInput = [
+            const canonicalInputFor = (rows: typeof candidates) => [
                 'candidate-likers-v3',
                 targetUsername,
                 String(REVERSE_LIKE_LIMIT),
-                ...candidates.flatMap(row => [
+                ...rows.flatMap(row => [
                     row.candidateId,
                     row.postUrl,
                     String(row.declaredLikesCount),
                     String(row.declaredLikesCountKnown),
                 ]),
             ].map(lengthPrefixed).join('\n');
+            const apifyCanonicalInput = canonicalInputFor(candidates);
+            const retainedBasic = requestContext.paidVertexIncidentRecovery && requestContext.planId === 'basic'
+                ? await loadBasic1939Receipt(claim)
+                : null;
+            const executeRetainedBasic = async (receipt: NonNullable<typeof retainedBasic>) => {
+                // Signed decisions can change shortlist order. The six exact
+                // original post/owner/count tuples must still reproduce both hashes.
+                const matches = (prefix: typeof candidates, remaining: typeof candidates): boolean => {
+                    if (remaining.length === 0) {
+                        const canonical = canonicalInputFor(prefix);
+                        return createAnalysisV2ProviderInputHash(canonical) === receipt.inputHash
+                            && createAnalysisV2ProviderOperationKey('candidate-likers', canonical) === receipt.operationKey;
+                    }
+                    return remaining.some((row, index) => matches(
+                        [...prefix, row], remaining.filter((_, other) => other !== index)
+                    ));
+                };
+                if (candidates.length !== 6 || !matches([], candidates)) {
+                    throw new Error('PAID_BASIC_1939_REVERSE_ARCHIVE_SCOPE_DRIFT');
+                }
+                const likers = await adapter.getPostLikers(candidates.map(row => row.postUrl), REVERSE_LIKE_LIMIT, {
+                    resumeRunId: receipt.runId,
+                    logicalProvider: 'apify',
+                    actorId: receipt.actorId,
+                    credentialSlot: receipt.credentialSlot,
+                    maxChargeUsd: receipt.maxChargeUsd,
+                    recordUsage: () => undefined,
+                });
+                return { operationKey: receipt.operationKey, likers };
+            };
             const executeApify = async () => {
                 const operationKey = createAnalysisV2ProviderOperationKey(
                     'candidate-likers',
@@ -724,7 +774,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
             };
             let collected: Awaited<ReturnType<typeof executeApify>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
+            if (retainedBasic) {
+                collected = await executeRetainedBasic(retainedBasic);
+            } else if (isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
                 // Strict revenue work is Apify-only. Do not allow the normal
                 // authenticated-worker selector or its receipt cache to become
                 // a paid-run fallback/adoption path.
@@ -773,6 +825,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                             : 'not_collected' as const,
                 });
             }));
+            if (retainedBasic && results.filter(row => row.status === 'not_collected').length !== 4) {
+                throw new Error('PAID_BASIC_1939_REVERSE_ARCHIVE_RESULT_DRIFT');
+            }
             if (archive) {
                 await captureDevStandardReverseLikes(archive, targetUsername, candidates, shortlist, results);
             }

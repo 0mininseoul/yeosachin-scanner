@@ -371,6 +371,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
             '지정 Standard 복구는 이전 두 수집의 요청 범위와 정산을 대조하고, 현재 필요한 게시물이 모두 확인되면 저장된 좋아요를 재사용합니다.',
             '프로필 체크포인트부터 복구하는 지정 Standard 주문은 기존 역방향 좋아요 실행이 없을 때 정식 분석 범위에서 처음 한 번 수집할 수 있습니다.',
             '수집 도중 중단된 지정 Basic 복구는 이전 정산을 보존하고, 같은 게시물 목록의 역방향 좋아요만 한 번 다시 수집합니다.',
+            '수동 판정 뒤 재개한 지정 Basic 주문은 기존 수집과 동일한 게시물 범위에서 정산된 자료를 읽고, 확인할 수 없는 좋아요는 미수집으로 남깁니다.',
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '대상→후보 좋아요', value: points(W.targetToCandidateLike) }],
