@@ -98,6 +98,50 @@ LANGUAGE sql STABLE SET search_path='' AS $function$
       AND (p.profile_snapshot->>'username',p.profile_snapshot->>'isPrivate')=(c.instagram_id,'false');
 $function$;
 
+CREATE FUNCTION public.paid_basic_010351_review_unchanged(p_request uuid,p_bundle integer)
+RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $function$
+    WITH current_bundle AS (
+        SELECT max(b.version) version FROM public.analysis_order_audit_bundles b WHERE b.request_id=p_request
+    ), signed AS (
+        SELECT a.* FROM public.analysis_order_audit_candidates a
+        JOIN public.analysis_v2_candidate_feature_rows f USING (request_id,candidate_id)
+        WHERE (a.request_id,a.version)=(p_request,1)
+    ), current_rows AS (
+        SELECT a.* FROM public.analysis_order_audit_candidates a CROSS JOIN current_bundle b
+        JOIN public.analysis_v2_candidate_feature_rows f ON (f.request_id,f.candidate_id)=(a.request_id,a.candidate_id)
+        WHERE (a.request_id,a.version)=(p_request,b.version)
+    )
+    SELECT p_bundle=1
+      AND EXISTS (SELECT FROM public.paid_basic_010351_signed_recovery a WHERE a.request_id=p_request
+          AND public.paid_basic_010351_protected_sha(a.request_id,a.source_request_id)=a.protected_batch_sha)
+      AND EXISTS (SELECT FROM current_bundle b WHERE b.version>=1)
+      AND (SELECT count(*)=130 AND count(*) FILTER(WHERE s.candidate_id IS NOT NULL AND n.candidate_id IS NOT NULL
+           AND (to_jsonb(s)-ARRAY['version','created_at'])=(to_jsonb(n)-ARRAY['version','created_at']))=130
+           FROM signed s FULL JOIN current_rows n USING (candidate_id));
+$function$;
+
+-- A signed replay may cover a lost or uncertain prior call, but it must
+-- stop before reserving a new call when the exact original result is available.
+CREATE FUNCTION public.paid_basic_010351_original_result_available(
+    p_request uuid,p_source_operation text,p_stage text
+) RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $function$
+    SELECT EXISTS (
+        SELECT FROM public.paid_basic_010351_signed_recovery scope WHERE scope.request_id=p_request
+          AND (EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c
+               WHERE c.request_id IN (scope.request_id,scope.source_request_id)
+                 AND (c.operation_key,c.stage)=(p_source_operation,p_stage) AND jsonb_typeof(c.result_json)='object')
+            OR EXISTS (SELECT FROM public.analysis_v2_scheduler_operations o
+               WHERE o.request_id IN (scope.request_id,scope.source_request_id)
+                 AND (o.operation_key,o.stage,o.status)=(p_source_operation,p_stage,'ready')
+                 AND o.result_json->>'source'='checkpoint' AND jsonb_typeof(o.result_json->'result')='object')
+            OR EXISTS (SELECT FROM public.analysis_v2_scheduler_operations o
+               WHERE o.request_id IN (scope.request_id,scope.source_request_id)
+                 AND (o.operation_key,o.stage,o.status)=(p_source_operation,p_stage,'ready')
+                 AND jsonb_typeof(o.result_json->'results')='array'
+                 AND o.result_json->'results' @? '$[*] ? (@.source == "checkpoint")'))
+    );
+$function$;
+
 CREATE FUNCTION public.paid_basic_010351_claim_open(p_request uuid,p_job text,p_claim uuid,p_hash text DEFAULT NULL)
 RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $function$
     SELECT EXISTS (
@@ -108,7 +152,11 @@ RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $function$
           AND j.claim_workload_role='paid' AND j.claim_contract_version=2 AND j.dispatch_generation=1
           AND j.lease_expires_at>statement_timestamp() AND (p_hash IS NULL OR p_hash=j.input_hash)
           AND public.paid_basic_010351_protected_sha(r.id,a.source_request_id)=a.protected_batch_sha
+          AND public.paid_basic_010351_review_unchanged(r.id,1)
           AND (SELECT count(*) FROM public.paid_basic_010351_signed_scope(r.id) c WHERE c.order_id=a.order_id)=7
+          AND NOT EXISTS (
+              SELECT FROM public.paid_basic_010351_operations op WHERE op.request_id=r.id AND op.outcome IS NULL
+                AND public.paid_basic_010351_original_result_available(r.id,op.source_operation,op.stage))
     );
 $function$;
 
@@ -191,7 +239,7 @@ $function$;
 CREATE FUNCTION public.bind_paid_basic_010351_operation(
     p_request_id uuid,p_job_key text,p_claim_token uuid,p_input_hash text,
     p_stage text,p_position smallint,p_candidates text[],p_accounts text[],
-    p_source_operation text,p_identity jsonb
+    p_source_operation text,p_source_identity jsonb,p_identity jsonb
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path='' SET lock_timeout='1s' AS $function$
 DECLARE
     v_scope public.paid_basic_010351_signed_recovery%ROWTYPE;
@@ -203,6 +251,9 @@ DECLARE
 BEGIN
     IF NOT public.paid_basic_010351_claim_open(p_request_id,p_job_key,p_claim_token,p_input_hash)
        OR public.analysis_v2_valid_ai_result_identity(p_identity) IS NOT TRUE
+       OR public.analysis_v2_valid_ai_result_identity(p_source_identity) IS NOT TRUE
+       OR public.analysis_v2_ai_result_operation_key(p_source_identity) IS DISTINCT FROM p_source_operation
+       OR jsonb_set(p_source_identity,'{prompt_version}',p_identity->'prompt_version') IS DISTINCT FROM p_identity
        OR (p_identity->>'stage',p_identity->>'prompt_version',p_identity->>'cache_scope')
          IS DISTINCT FROM (p_stage,'paid-basic-010351-signed-recovery-v1','request')
        OR p_stage NOT IN ('genderTriage','featureAnalysis')
@@ -234,8 +285,11 @@ BEGIN
         WHERE (seen.request_id,seen.stage,seen.position)=(p_request_id,'genderTriage',p_position/2)
           AND seen.outcome IS NOT NULL
           AND (seen.candidate_hashes[1+p_position%2],seen.account_ids[1+p_position%2])=(p_candidates[1],p_accounts[1])
+          AND seen.outcome->(p_position%2)->'result'->>'routingDecision'='route_to_feature_analysis'
           AND EXISTS (SELECT FROM public.paid_basic_010351_settled_checkpoint(p_request_id,seen.operation_key))
     ) THEN RETURN '{"action":"blocked"}'; END IF;
+    IF public.paid_basic_010351_original_result_available(p_request_id,p_source_operation,p_stage)
+    THEN RETURN '{"action":"blocked"}'; END IF;
     SELECT * INTO STRICT v_scope FROM public.paid_basic_010351_signed_recovery a WHERE a.request_id=p_request_id;
     INSERT INTO public.paid_basic_010351_operations(request_id,stage,position,candidate_hashes,account_ids,source_operation,operation_key,identity)
     VALUES (p_request_id,p_stage,p_position,p_candidates,p_accounts,p_source_operation,v_operation,p_identity)
@@ -249,7 +303,8 @@ BEGIN
         RETURN CASE WHEN v_op.outcome IS NULL THEN '{"action":"restore"}'
             ELSE jsonb_build_object('action','done','outcome',v_op.outcome) END;
     END IF;
-    IF v_op.outcome IS NOT NULL OR EXISTS (
+    IF v_op.outcome IS NOT NULL OR public.paid_basic_010351_original_result_available(p_request_id,v_op.source_operation,v_op.stage)
+       OR EXISTS (
          SELECT FROM public.analysis_v2_ai_attempts a WHERE a.request_id IN (p_request_id,v_scope.source_request_id) AND a.operation_key=v_operation)
        OR EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c WHERE c.request_id IN (p_request_id,v_scope.source_request_id) AND c.operation_key=v_operation)
        OR EXISTS (SELECT FROM public.vertex_ai_budget_reservations b WHERE b.order_id=v_scope.order_id::text AND b.operation_key=v_operation)
@@ -282,6 +337,48 @@ BEGIN
 END;
 $function$;
 
+-- Mirror the visual microbatch's evidence ID projection and confidence
+-- downgrade before the raw receipt can unlock a candidate's feature stage.
+CREATE FUNCTION public.paid_basic_010351_triage_projection_matches(p_native jsonb,p_projected jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE SET search_path='' AS $function$
+    WITH selections AS (
+        SELECT value AS original_id,n,
+            'batch-media:'||right(p_native->>'accountId',16)||':'||n::text AS model_id
+        FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p_projected->'analyzedSelectionIds')='array'
+            THEN p_projected->'analyzedSelectionIds' ELSE '[]'::jsonb END) WITH ORDINALITY source(value,n)
+    ), mapped AS (
+        SELECT s.original_id,min(e.n) AS first_position
+        FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p_native->'assessment'->'evidenceSelectionIds')='array'
+            THEN p_native->'assessment'->'evidenceSelectionIds' ELSE '[]'::jsonb END)
+            WITH ORDINALITY e(value,n) JOIN selections s ON s.model_id=e.value
+        GROUP BY s.original_id
+    ), evidence AS (
+        SELECT count(*) AS evidence_count,coalesce(jsonb_agg(original_id ORDER BY first_position),'[]'::jsonb) AS ids
+        FROM mapped
+    ), normalized AS (
+        SELECT CASE WHEN p_native->>'status'='uncertain' OR evidence_count=0 THEN 'unknown'
+                 ELSE p_native->'assessment'->>'inferredGender' END AS gender,
+               CASE WHEN p_native->>'status'='uncertain' OR evidence_count=0 THEN 'low'
+                    WHEN p_native->'assessment'->>'confidence'='high' AND evidence_count<2 THEN 'medium'
+                    ELSE p_native->'assessment'->>'confidence' END AS confidence,
+               CASE WHEN p_native->>'status'='uncertain' OR evidence_count=0 THEN 'not_visible'
+                    ELSE p_native->'assessment'->>'ownerConsistency' END AS owner,
+               CASE WHEN p_native->>'status'='uncertain' THEN 'uncertain' ELSE p_native->>'accountContext' END AS context,
+               CASE WHEN p_native->>'status'='uncertain' THEN '[]'::jsonb ELSE ids END AS ids
+        FROM evidence
+    )
+    SELECT coalesce((SELECT p_native->>'status' IN ('ok','uncertain')
+        AND (SELECT count(*) BETWEEN 1 AND 5 AND count(*)=count(DISTINCT original_id) FROM selections)
+        AND p_projected=jsonb_build_object(
+          'assessment',jsonb_build_object('inferredGender',gender,'confidence',confidence,'ownerConsistency',owner,'evidenceSelectionIds',ids),
+          'routingDecision',CASE WHEN gender='male' AND confidence='high' AND owner='same_person'
+                  THEN 'exclude_high_confidence_male' ELSE 'route_to_feature_analysis' END,
+          'routingReason',CASE WHEN gender='male' AND confidence='high' AND owner='same_person'
+                  THEN 'high_confidence_same_owner_male' ELSE 'conserve_female_recall' END,
+          'analyzedSelectionIds',p_projected->'analyzedSelectionIds','v29AccountContext',context)
+      FROM normalized),false);
+$function$;
+
 CREATE FUNCTION public.seal_paid_basic_010351_operation(
     p_request_id uuid,p_job_key text,p_claim_token uuid,p_input_hash text,p_operation_key text,
     p_outcome jsonb,p_bundle_artifact_key text DEFAULT NULL
@@ -303,10 +400,15 @@ BEGIN
         IF jsonb_typeof(p_outcome) IS DISTINCT FROM 'array' OR p_bundle_artifact_key IS NOT NULL
            OR (SELECT array_agg(row.value->>'accountId' ORDER BY row.n) FROM jsonb_array_elements(p_outcome) WITH ORDINALITY row(value,n))
                IS DISTINCT FROM v_op.account_ids
-           OR (SELECT array_agg(row.value->>'accountId' ORDER BY row.n) FROM jsonb_array_elements(v_receipt.result_json->'accounts') WITH ORDINALITY row(value,n))
-               IS DISTINCT FROM v_op.account_ids
-           OR EXISTS (SELECT FROM jsonb_array_elements(p_outcome) row WHERE row->>'source'<>'checkpoint'
-                  OR jsonb_typeof(row->'result'->'assessment') IS DISTINCT FROM 'object')
+           OR (SELECT array_agg(row->>'accountId' ORDER BY row->>'accountId')
+               FROM jsonb_array_elements(v_receipt.result_json->'accounts') row)
+               IS DISTINCT FROM (SELECT array_agg(id ORDER BY id) FROM unnest(v_op.account_ids) id)
+           OR EXISTS (
+               SELECT FROM jsonb_array_elements(p_outcome) item
+               LEFT JOIN LATERAL (SELECT row FROM jsonb_array_elements(v_receipt.result_json->'accounts') row
+                   WHERE row->>'accountId'=item->>'accountId') prior ON true
+               WHERE item->>'source' IS DISTINCT FROM 'checkpoint' OR prior.row IS NULL
+                 OR NOT public.paid_basic_010351_triage_projection_matches(prior.row,item->'result'))
         THEN RETURN false; END IF;
     ELSE
         SELECT c.candidate_id INTO STRICT v_candidate FROM public.paid_basic_010351_signed_scope(p_request_id) c
@@ -430,39 +532,17 @@ REVOKE ALL ON FUNCTION public.paid_basic_010351_media_manifest(),
     public.paid_basic_010351_protected_sha(uuid,uuid),public.paid_basic_010351_signed_scope(uuid),
     public.paid_basic_010351_claim_open(uuid,text,uuid,text),public.start_paid_basic_010351_signed_recovery(uuid,text),
     public.load_paid_basic_010351_signed_recovery(uuid,text,uuid,text),public.paid_basic_010351_settled_checkpoint(uuid,text),
-    public.bind_paid_basic_010351_operation(uuid,text,uuid,text,text,smallint,text[],text[],text,jsonb),
+    public.bind_paid_basic_010351_operation(uuid,text,uuid,text,text,smallint,text[],text[],text,jsonb,jsonb),
     public.assert_paid_basic_010351_reservation(uuid,text,integer,text,uuid,text),
     public.seal_paid_basic_010351_operation(uuid,text,uuid,text,text,jsonb,text),
     public.finish_paid_basic_010351_signed_recovery(uuid,text,uuid,text),public.reap_stale_paid_basic_010351_signed_recovery(uuid)
 FROM PUBLIC,anon,authenticated,service_role;
 GRANT EXECUTE ON FUNCTION public.load_paid_basic_010351_signed_recovery(uuid,text,uuid,text),
-    public.bind_paid_basic_010351_operation(uuid,text,uuid,text,text,smallint,text[],text[],text,jsonb),
+    public.bind_paid_basic_010351_operation(uuid,text,uuid,text,text,smallint,text[],text[],text,jsonb,jsonb),
     public.seal_paid_basic_010351_operation(uuid,text,uuid,text,text,jsonb,text),
     public.finish_paid_basic_010351_signed_recovery(uuid,text,uuid,text),public.reap_stale_paid_basic_010351_signed_recovery(uuid)
 TO service_role;
 
-
-CREATE FUNCTION public.paid_basic_010351_review_unchanged(p_request uuid,p_bundle integer)
-RETURNS boolean LANGUAGE sql STABLE SET search_path='' AS $function$
-    WITH current_bundle AS (
-        SELECT max(b.version) version FROM public.analysis_order_audit_bundles b WHERE b.request_id=p_request
-    ), signed AS (
-        SELECT a.* FROM public.analysis_order_audit_candidates a
-        JOIN public.analysis_v2_candidate_feature_rows f USING (request_id,candidate_id)
-        WHERE (a.request_id,a.version)=(p_request,1)
-    ), current_rows AS (
-        SELECT a.* FROM public.analysis_order_audit_candidates a CROSS JOIN current_bundle b
-        JOIN public.analysis_v2_candidate_feature_rows f ON (f.request_id,f.candidate_id)=(a.request_id,a.candidate_id)
-        WHERE (a.request_id,a.version)=(p_request,b.version)
-    )
-    SELECT p_bundle=1
-      AND EXISTS (SELECT FROM public.paid_basic_010351_signed_recovery a WHERE a.request_id=p_request
-          AND public.paid_basic_010351_protected_sha(a.request_id,a.source_request_id)=a.protected_batch_sha)
-      AND EXISTS (SELECT FROM current_bundle b WHERE b.version>=1)
-      AND (SELECT count(*)=130 AND count(*) FILTER(WHERE s.candidate_id IS NOT NULL AND n.candidate_id IS NOT NULL
-           AND (to_jsonb(s)-ARRAY['version','created_at'])=(to_jsonb(n)-ARRAY['version','created_at']))=130
-           FROM signed s FULL JOIN current_rows n USING (candidate_id));
-$function$;
 
 CREATE FUNCTION public.materialize_paid_basic_010351_results(p_request uuid,p_revision integer,p_bundle integer)
 RETURNS void LANGUAGE plpgsql SET search_path='' AS $function$
@@ -597,7 +677,8 @@ BEGIN
 END;
 $publication$;
 
-REVOKE ALL ON FUNCTION public.paid_basic_010351_review_unchanged(uuid,integer),
+REVOKE ALL ON FUNCTION public.paid_basic_010351_review_unchanged(uuid,integer),public.paid_basic_010351_original_result_available(uuid,text,text),
+    public.paid_basic_010351_triage_projection_matches(jsonb,jsonb),
     public.materialize_paid_basic_010351_results(uuid,integer,integer),public.paid_basic_010351_results_for_batch(uuid,jsonb)
 FROM PUBLIC,anon,authenticated,service_role;
 

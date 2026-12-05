@@ -55,7 +55,7 @@ function dependencies() {
         result:{ assessment:{inferredGender:'female' as const,confidence:'high' as const,ownerConsistency:'same_person' as const,evidenceSelectionIds:[]},
             routingDecision:'route_to_feature_analysis' as const,routingReason:'conserve_female_recall' as const,
             analyzedSelectionIds:account.input.media.map(item=>item.selectionId) },
-    })));
+    })).sort((left,right)=>left.accountId.localeCompare(right.accountId)));
     const runFeature=vi.fn<typeof featureAnalysis>(async (input:FeatureAnalysisInput):Promise<FeatureAnalysisResult> => ({
         finalGenderDecision:'verified_female',analyzedSelectionIds:input.media.map(value=>value.selectionId),
         features:{gender:'female',genderConfidence:'high',ownerConsistency:'same_person',appearanceGrade:4,exposureScore:2,
@@ -86,6 +86,10 @@ it('uses only four ordered triage groups, seven features and stored results on r
     const deps=dependencies();
     await runPaidBasic010351Recovery(claim,scope,1234,deps);
     expect(deps.runTriage.mock.calls.map(([accounts])=>accounts.length)).toEqual([2,2,2,1]);
+    const groups=deps.runTriage.mock.calls.map(([accounts])=>accounts.map(account=>account.accountId));
+    expect(groups.some(([first,second])=>first && second && first.localeCompare(second)>0)).toBe(true);
+    expect(deps.seal.mock.calls.slice(0,4).map(([,rows])=>
+        (rows as {accountId:string}[]).map(row=>row.accountId))).toEqual(groups);
     expect(deps.runFeature).toHaveBeenCalledTimes(7);
     expect(deps.seal).toHaveBeenCalledTimes(11);
     expect(deps.createAudit.mock.calls.every(([input])=>input.singleProviderCall===true)).toBe(true);

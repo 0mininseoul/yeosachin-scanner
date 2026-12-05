@@ -170,6 +170,7 @@ interface Operation {
     candidateShas: string[];
     accountIds: string[];
     sourceOperationKey: string;
+    sourceIdentity: AnalysisV2AiResultIdentity;
     identity: AnalysisV2AiResultIdentity;
 }
 interface Dependencies {
@@ -202,7 +203,7 @@ export async function runPaidBasic010351Recovery(
             stage: 'genderTriage' as const, position,
             candidateShas: group.group.map(row => row.row.candidateSha),
             accountIds: group.accounts.map(row => row.accountId),
-            sourceOperationKey: group.source.operationKey, identity: group.identity,
+            sourceOperationKey: group.source.operationKey, sourceIdentity: group.source, identity: group.identity,
         };
         const action = actionSchema.parse(await dependencies.bind(operation));
         if (action.action === 'blocked') return [];
@@ -216,12 +217,19 @@ export async function runPaidBasic010351Recovery(
             } },
         );
         const parsed = triageRowsSchema.safeParse(outcome);
-        if (!parsed.success || parsed.data.length !== group.group.length
-            || parsed.data.some((item, index) => item.accountId !== group.accounts[index]?.accountId)) return [];
-        if (action.action !== 'done' && !await dependencies.seal(group.identity.operationKey, parsed.data)) {
+        if (!parsed.success || parsed.data.length !== group.group.length) return [];
+        // The model projects accounts in account-ID order. Keep the approved
+        // candidate order for persistence and restore each result by ID.
+        const outcomesByAccount = new Map(parsed.data.map(item => [item.accountId, item]));
+        const ordered = group.accounts.flatMap(account => {
+            const result = outcomesByAccount.get(account.accountId);
+            return result ? [result] : [];
+        });
+        if (outcomesByAccount.size !== group.group.length || ordered.length !== group.group.length) return [];
+        if (action.action !== 'done' && !await dependencies.seal(group.identity.operationKey, ordered)) {
             throw new Error('PAID_BASIC_010351_TRIAGE_RECEIPT_UNCONFIRMED');
         }
-        return parsed.data.map((value, index) => ({
+        return ordered.map((value, index) => ({
             candidate: group.group[index]!, result: value.result, operationKey: group.identity.operationKey,
         }));
     }));
@@ -233,7 +241,7 @@ export async function runPaidBasic010351Recovery(
         if (!prepared) return;
         const operation = {
             stage: 'featureAnalysis' as const, position, candidateShas: [candidate.row.candidateSha], accountIds: [candidate.accountId],
-            sourceOperationKey: prepared.source.operationKey, identity: prepared.identity,
+            sourceOperationKey: prepared.source.operationKey, sourceIdentity: prepared.source, identity: prepared.identity,
         };
         const action = actionSchema.parse(await dependencies.bind(operation));
         if (action.action === 'done' || action.action === 'blocked') return;
@@ -300,7 +308,9 @@ export async function executePaidBasic010351Recovery(claim: ClaimedAnalysisV2Job
             const { data: binding, error: bindError } = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(
                 'bind_paid_basic_010351_operation', { ...args, p_stage: operation.stage, p_position: operation.position,
                     p_candidates: operation.candidateShas, p_accounts: operation.accountIds,
-                    p_source_operation: operation.sourceOperationKey, p_identity: analysisV2AiResultIdentityPayload(operation.identity) },
+                    p_source_operation: operation.sourceOperationKey,
+                    p_source_identity: analysisV2AiResultIdentityPayload(operation.sourceIdentity),
+                    p_identity: analysisV2AiResultIdentityPayload(operation.identity) },
             ));
             if (bindError || binding === null) throw new Error('PAID_BASIC_010351_OPERATION_BIND_FAILED');
             return binding;
