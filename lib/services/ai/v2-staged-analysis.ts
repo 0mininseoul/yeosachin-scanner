@@ -2384,6 +2384,26 @@ export function createGenderTriageMicrobatchResultIdentity(
     );
 }
 
+export const PAID_BASIC_2047_TRIAGE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-gender-triage-replay-v1';
+
+function paidBasic2047TriageReplayIdentity(source: AnalysisV2AiResultIdentity) {
+    const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
+    return createAnalysisV2AiResultIdentity({ ...material, promptVersion: PAID_BASIC_2047_TRIAGE_REPLAY_PROMPT_VERSION });
+}
+
+export function createPaidBasic2047TriageReplayIdentity(
+    accounts: readonly GenderTriageMicrobatchAccountInput[],
+    sourceOperationKey: string,
+) {
+    if (accounts.length !== 1 || accounts[0]!.input.displayNameOnly || accounts[0]!.input.media.length !== 1
+        || accounts[0]!.input.media[0]!.kind !== 'profile') {
+        throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_INPUT_DRIFT');
+    }
+    const source = createGenderTriageMicrobatchResultIdentity(accounts, AI_STAGE_POLICY_V211_VERSION);
+    if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
+    return paidBasic2047TriageReplayIdentity(source);
+}
+
 /** Stable, PII-free per-account ID used inside a potentially different batch on every retry. */
 export function createGenderTriageMicrobatchAccountId(
     rawInput: GenderTriageInput,
@@ -2586,6 +2606,7 @@ export async function genderTriageMicrobatch(
         replayCapability?: ReplayStatelessCapability;
         aiStagePolicyVersion?: AiStagePolicyVersion;
         preserveDisplayNameAdvisory?: true;
+        paidBasic2047Replay?: { sourceOperationKey: string; recoveryOperationKey: string };
     } = {},
 ): Promise<readonly GenderTriageMicrobatchResult[]> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_V29_VERSION;
@@ -2598,10 +2619,16 @@ export async function genderTriageMicrobatch(
     const media = projected.flatMap(account => account.projectedMedia);
     const displayNameOnly = accounts.some(account => account.input.displayNameOnly);
     const costRoute = costRouteForStage('genderTriage', policyVersion);
-    const identity = stagedResultIdentity(
+    const sourceIdentity = stagedResultIdentity(
         'genderTriage', prompt, media, 'request', policyVersion,
         { escalationReason: null, ...(displayNameOnly ? { promptVersion: DISPLAY_NAME_TRIAGE_PROMPT_VERSION } : {}) },
     );
+    const replay = options.paidBasic2047Replay;
+    const identity = replay ? createPaidBasic2047TriageReplayIdentity(accounts, replay.sourceOperationKey) : sourceIdentity;
+    if (replay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION || options.replayCapability
+        || options.preserveDisplayNameAdvisory || identity.operationKey !== replay.recoveryOperationKey)) {
+        throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
+    }
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = genderTriageMicrobatchResponseSchemaFor(
         projected.map(account => account.accountId), displayNameOnly,
@@ -2609,6 +2636,9 @@ export async function genderTriageMicrobatch(
     let response: z.infer<typeof genderTriageMicrobatchModelResponseBaseSchema>;
     try {
         const prepared = await prepareStagedResult(audit, responseSchema);
+        if (replay && prepared.cached === null && (!prepared.singleProviderCall || prepared.startingAttempt !== 1)) {
+            throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_ATTEMPT_MISMATCH');
+        }
         response = prepared.cached ?? responseSchema.parse(await analyzeWithGemini(
             prompt,
             media.map(item => item.normalizedJpegBase64),
@@ -2621,6 +2651,7 @@ export async function genderTriageMicrobatch(
                 startingAttempt: prepared.startingAttempt,
                 maxImages: GENDER_TRIAGE_V29_MAX_MEDIA_PER_BATCH,
                 ...(displayNameOnly ? { promptVersion: DISPLAY_NAME_TRIAGE_PROMPT_VERSION } : {}),
+                ...(replay ? { promptVersion: identity.promptVersion } : {}),
                 onBeforeAttempt: audit.onBeforeAttempt,
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),

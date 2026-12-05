@@ -1,13 +1,16 @@
 import { expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
 import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
 import {
-    createFeatureAnalysisResultIdentity, createPaidBasic2047FeatureReplayIdentity, prepareGenderTriagePlanAccount,
-    type FeatureAnalysisResult, type GenderTriageResult,
+    createFeatureAnalysisResultIdentity, createGenderTriageMicrobatchResultIdentity, createPaidBasic2047FeatureReplayIdentity,
+    createPaidBasic2047TriageReplayIdentity, prepareGenderTriagePlanAccount,
+    type FeatureAnalysisResult, type GenderTriageInput, type GenderTriageResult,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { analysisV2MediaArtifactKey } from '@/lib/services/analysis/v2-media-artifact-store';
 import { analysisV2CandidateId } from '@/lib/services/analysis/v2-candidate-identity';
 import { paidBasic2047BeforeWireFailures, PAID_BASIC_2047_FEATURE_RECOVERY_JOB, runPaidBasic2047ApprovedFeatures } from '@/lib/services/analysis/v2-paid-basic-2047-feature-recovery';
+import { runPaidBasic2047FirstTriage } from '@/lib/services/analysis/v2-paid-basic-2047-first-triage';
 import type { AnalysisV2CheckpointProfile } from '@/lib/services/analysis/v2-profile-fetch-store';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
@@ -37,15 +40,19 @@ const featureResult: FeatureAnalysisResult = {
     },
 };
 
-function candidateFixture(index: number) {
+function candidateFixture(index: number, postsCount = 5) {
     const username=`fixture${index}`;
     const candidateId=analysisV2CandidateId(username);
+    const carouselChildren = Array.from({length:4}, (_,i) => ({id:`album-${i}`,type:'image' as const,
+        imageUrl:`https://example.invalid/album-${i}.jpg`,}));
     const profile:AnalysisV2CheckpointProfile={
         username,fullName:'테스트',bio:'공개 여행 기록',profilePicUrl:'https://example.invalid/profile.jpg',
-        followersCount:50,followingCount:50,postsCount:5,isPrivate:false,isVerified:false,
-        latestPosts:Array.from({length:5},(_,i)=>({id:`${username}-${i}`,shortCode:`code-${i}`,type:'image',
+        followersCount:50,followingCount:50,postsCount,isPrivate:false,isVerified:false,
+        latestPosts:Array.from({length:postsCount},(_,i)=>({id:`${username}-${i}`,shortCode:`code-${i}`,type:'image',
             imageUrl:`https://example.invalid/feed-${i}.jpg`,caption:'여행 사진',likesCount:1,commentsCount:0,
-            timestamp:new Date(Date.UTC(2026,11,i+1)).toISOString(),taggedUsers:[],mentionedUsers:[],})),
+            timestamp:new Date(Date.UTC(2026,11,i+1)).toISOString(),taggedUsers:[],mentionedUsers:[],
+            ...(postsCount===8 && i===7 ? {type:'carousel' as const,mediaItems:carouselChildren,
+                declaredMediaCount:carouselChildren.length,childrenComplete:true} : {}),})),
     };
     const plan=selectAnalysisMedia({profile:{id:username,imageUrl:profile.profilePicUrl},posts:profile.latestPosts!},{carouselDiversity:true});
     const asMedia=(row:typeof plan.feature.media[number])=>({selectionId:row.selectionId,
@@ -68,6 +75,47 @@ function candidateFixture(index: number) {
 }
 const inputs=Array.from({length:4},(_,i)=>candidateFixture(i));
 const allOperations=new Set(inputs.map(input=>input.recoveryOperationKey));
+
+it('runs only the approved triage alias once and blocks before any call on avatar or original-key drift', async () => {
+    const profile = candidateFixture(6, 0).profile;
+    const id = analysisV2CandidateId(profile.username);
+    const [avatar] = selectAnalysisMedia({
+        profile: { id: profile.username, imageUrl: profile.profilePicUrl! }, posts: [],
+    }, { carouselDiversity: true }).triage.media;
+    const input: GenderTriageInput = {
+        media: [{selectionId:avatar!.selectionId,kind:'profile', normalizedJpegBase64:jpegFor(avatar!.selectionId).toString('base64')}],
+        accountProfile: { fullName:profile.fullName??null, bio:profile.bio??null, hasProfileImage:true },
+    };
+    const accounts = [{ accountId:prepareGenderTriagePlanAccount(input,policy).accountId,input }];
+    const sourceOperationKey = createGenderTriageMicrobatchResultIdentity(accounts,policy).operationKey;
+    const recoveryOperationKey = createPaidBasic2047TriageReplayIdentity(accounts,sourceOperationKey).operationKey;
+    const row = { orderId, candidateId:id, profile, sourceOperationKey, recoveryOperationKey,
+        avatarSha: createHash('sha256').update(jpegFor(avatar!.selectionId)).digest('hex') };
+    const runTriage = vi.fn().mockResolvedValue([]);
+    const createAudit = vi.fn();
+    const avatarArchive = { ...archive, persistBundle: vi.fn().mockResolvedValue('e'.repeat(64)) };
+    const dependencies = {
+        archive:avatarArchive,budget:{} as never,runTriage,createAudit,unsentOperations:new Set([recoveryOperationKey]),
+        normalize:vi.fn(async (selected:{selectionId:string})=>jpegFor(selected.selectionId)),
+    };
+    const g6 = { ...claim,generation:6 };
+    await expect(runPaidBasic2047FirstTriage(g6,[row],1234,{
+        ...dependencies,normalize:vi.fn(async()=>Buffer.from('changed-avatar')),
+    })).rejects.toThrow('PAID_BASIC_2047_FIRST_TRIAGE_AVATAR_DRIFT');
+    await expect(runPaidBasic2047FirstTriage(g6,[row],1234,{
+        ...dependencies,unsentOperations:new Set([sourceOperationKey]),
+    })).rejects.toThrow('PAID_BASIC_2047_FIRST_TRIAGE_SCOPE_DRIFT');
+    expect(createAudit).not.toHaveBeenCalled();
+    expect(runTriage).not.toHaveBeenCalled();
+    expect(avatarArchive.persistBundle).not.toHaveBeenCalled();
+    await expect(runPaidBasic2047FirstTriage(g6,[row],1234,dependencies)).resolves.toHaveLength(1);
+    expect(runTriage).toHaveBeenCalledTimes(1);
+    expect(avatarArchive.persistBundle).toHaveBeenCalledTimes(1);
+    expect(createAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        singleProviderCall:true,resultIdentity:expect.objectContaining({stage:'genderTriage',operationKey:recoveryOperationKey}),
+    }));
+    expect(runTriage.mock.calls[0]![2].paidBasic2047Replay).toEqual({sourceOperationKey,recoveryOperationKey});
+});
 
 it('runs each of the exact four identities once and retains successes when one mocked provider call fails', async () => {
     const runFeature=vi.fn().mockResolvedValue(featureResult);
@@ -118,6 +166,55 @@ it('confines generation five to the single first feature while keeping the origi
         singleProviderCall: true, budgetOrderId: orderId,
         resultIdentity: expect.objectContaining({ operationKey: first.recoveryOperationKey }),
     }));
+});
+
+it('accepts one archived avatar or eleven archived images only after the corresponding first triage', async () => {
+    const [avatar, full] = [candidateFixture(8, 0), candidateFixture(9, 8)].map(row => {
+        const media = selectAnalysisMedia({
+            profile: { id: row.profile.username, imageUrl: row.profile.profilePicUrl },
+            posts: row.profile.latestPosts!,
+        }, { carouselDiversity: true }).triage.media;
+        const input: GenderTriageInput = {
+            media: media.map(item => ({
+                selectionId: item.selectionId, kind: item.role === 'profile' ? 'profile' : 'feed',
+                normalizedJpegBase64: jpegFor(item.selectionId).toString('base64'),
+                ...(item.postId ? { postId: item.postId } : {}),
+            })),
+            accountProfile: { fullName: row.profile.fullName!, bio: row.profile.bio!, hasProfileImage: true },
+        };
+        return {
+            ...row, firstFeatureReplay: true,
+            revisions: row.profile.postsCount ? row.revisions : row.revisions.slice(0, 1),
+            triageOperationKey: (() => {
+                const accounts=[{accountId:row.triageAccountId,input}];
+                const source=createGenderTriageMicrobatchResultIdentity(accounts,policy);
+                return row.profile.postsCount ? source.operationKey : createPaidBasic2047TriageReplayIdentity(accounts,source.operationKey).operationKey;
+            })(),
+        };
+    });
+    const runFeature = vi.fn().mockResolvedValue(featureResult);
+    const createAudit = vi.fn();
+    const dependencies = {
+        archive, budget: {} as never, runFeature, createAudit,
+        unsentOperations: new Set([avatar!.recoveryOperationKey, full!.recoveryOperationKey]),
+    };
+    const g7 = { ...claim, generation: 7 };
+    await expect(runPaidBasic2047ApprovedFeatures(g7, [avatar!, {
+        ...full!, triageOperationKey: avatar!.triageOperationKey,
+    }],1234,dependencies)).rejects.toThrow('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
+    await expect(runPaidBasic2047ApprovedFeatures(g7, [avatar!, {
+        ...full!, triage: {
+            ...full!.triage, assessment: { ...full!.triage.assessment, inferredGender: 'male', confidence: 'high', ownerConsistency: 'same_person' },
+            routingDecision: 'exclude_high_confidence_male', routingReason: 'high_confidence_same_owner_male',
+        },
+    }],1234,dependencies)).rejects.toThrow('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
+    await expect(runPaidBasic2047ApprovedFeatures({ ...claim, generation: 6 }, [avatar!, full!],1234,dependencies))
+        .rejects.toThrow('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
+    expect(runFeature).not.toHaveBeenCalled();
+    expect(createAudit).not.toHaveBeenCalled();
+    await expect(runPaidBasic2047ApprovedFeatures(g7, [avatar!, full!],1234,dependencies)).resolves.toHaveLength(2);
+    expect(runFeature.mock.calls.map(([input]) => input.media.length)).toEqual([1, 11]);
+    expect(createAudit.mock.calls.every(([options]) => options.singleProviderCall)).toBe(true);
 });
 
 it('reuses three cached responses and emits the fourth wire request only after a known pre-dispatch failure', async () => {
