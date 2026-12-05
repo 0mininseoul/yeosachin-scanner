@@ -234,6 +234,18 @@ BEGIN
            AND a.status IN ('reserved', 'ambiguous') AND a.job_key::text = ANY(rearm_keys))
     THEN RETURN 'blocked'; END IF;
 
+    -- A 403 resume only helps when every refusal in the rerun jobs predates the provider fallback.
+    IF failure.error_code = forbidden_error AND (
+        NOT EXISTS (SELECT FROM public.analysis_v2_ai_attempts a
+            WHERE a.request_id = request_row.id AND a.job_key::text = ANY(rearm_keys) AND a.attempt = 1
+              AND (a.status, a.finish_reason, a.usage_metadata_status) = ('rejected', 'REQUEST_HTTP_403', 'missing')
+              AND a.terminalized_at IS NOT NULL AND a.created_at < timestamptz '2026-12-06 06:00:00+09')
+        OR EXISTS (SELECT FROM public.analysis_v2_ai_attempts a
+            WHERE a.request_id = request_row.id AND a.job_key::text = ANY(rearm_keys)
+              AND a.finish_reason = 'REQUEST_HTTP_403'
+              AND a.created_at >= timestamptz '2026-12-06 06:00:00+09'))
+    THEN RETURN 'blocked'; END IF;
+
     IF failure.error_code = coverage_error AND NOT p_force_rule_v2 THEN
         SELECT a.* INTO review FROM public.analysis_v2_paid_gender_reviews a
         WHERE a.request_id = request_row.id ORDER BY a.revision DESC LIMIT 1;
