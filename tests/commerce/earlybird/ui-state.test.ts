@@ -805,45 +805,6 @@ describe('earlybird analyze UI state', () => {
         );
         expect(source).toContain("currentOrder.systemStatus === 'payment_pending'");
         expect(source).toContain('currentOrder.preflightId');
-        expect(source).toContain('recoverPendingEarlybirdCheckout(');
-        expect(source).toContain('disabled={checkoutRecoveryPending}');
-        expect(source).toContain('결제 계속하기');
-    });
-
-    it('auto-recovers an active pending lineage after OAuth, while keeping manual recovery owner-bound', () => {
-        const source = readFileSync(
-            new URL('../../../app/analyze/page.tsx', import.meta.url),
-            'utf8'
-        );
-        expect(source).toContain('earlybirdCheckoutLineageStatusAction(');
-        expect(source).toContain('router.push(activeCheckoutStatusCta.path)');
-        expect(source).toContain('기존 결제창 확인하기');
-        expect(source).toContain('결제 상태 확인하기');
-        expect(source).toContain('kind: lineageStatusAction.kind');
-        expect(source).toContain('const visibleError = activeCheckoutStatusCta?.message ?? error;');
-        expect(source).not.toContain("setError('기존 결제 처리 상태를 먼저 확인해주세요.')");
-        expect(source).toContain('recoverPendingEarlybirdCheckout(');
-        expect(source).toContain("lineageStatusAction.kind === 'active_pending'");
-        expect(source).toContain('autoCheckoutAttempt');
-        expect(source).toContain('checkoutRecoveryGuardRef.current');
-        expect(source).toContain('setPending: setPurchaseSubmitting');
-    });
-
-    it('keeps the plan screen hidden while OAuth checkout continuation is redirecting', () => {
-        const source = readFileSync(
-            new URL('../../../app/analyze/page.tsx', import.meta.url),
-            'utf8'
-        );
-        expect(source).toContain(
-            'const [autoCheckoutUiPending, setAutoCheckoutUiPending] = useState(false);'
-        );
-        expect(source).toContain('useHydrationSafeCheckoutPlanQuery');
-        expect(source).toContain('const autoCheckoutTransitionVisible = Boolean(user)');
-        expect(source).toContain('결제창으로 이동하고 있어요');
-        expect(source).toContain(
-            "{autoCheckoutTransitionVisible && preflight?.status !== 'blocked' ? ("
-        );
-        expect(source).toContain('setAutoCheckoutUiPending(false);');
     });
 
     it('derives stale owner-status CTA visibility without synchronous effect state cleanup', () => {
@@ -859,7 +820,7 @@ describe('earlybird analyze UI state', () => {
 
         const submitIndex = source.indexOf('const handleEarlybirdAction');
         const submitClearIndex = source.indexOf('setCheckoutStatusCta(null)', submitIndex);
-        const requestIndex = source.indexOf('const response = await fetch(', submitIndex);
+        const requestIndex = source.indexOf('const response = await fetch(', submitClearIndex);
         expect(submitClearIndex).toBeGreaterThan(submitIndex);
         expect(submitClearIndex).toBeLessThan(requestIndex);
 

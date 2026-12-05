@@ -1,4 +1,4 @@
-import { createServerClient } from '@supabase/ssr';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { createClient as createAccessTokenClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { after, NextResponse } from 'next/server';
@@ -31,12 +31,12 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { resolveOAuthCallbackProvider } from '@/lib/services/auth/oauth-callback-provider';
 import {
     AUTH_REDIRECT_INTENT_COOKIE,
-    AUTH_CHECKOUT_COMPLETED_COOKIE,
     readAnonymousPreflightOAuthContinuation,
     readOAuthRedirectIntent,
     selectOAuthRedirectIntent,
 } from '@/lib/services/auth/oauth-redirect-intent';
 import { continuePaidCheckoutAfterOAuth } from '@/lib/services/earlybird/oauth-checkout';
+import { OAUTH_CHECKOUT_COOKIE, verifiedOAuthCheckoutIntent } from '@/lib/services/earlybird/oauth-checkout-intent';
 import { prepareOAuthCheckoutEvents } from '@/lib/services/analytics-server';
 import { devUiRequestBoundary } from '@/lib/services/dev-ui/deployment';
 import { devUiLoginUrl, devUiPostLoginUrl, getDevUiSiteAccess } from '@/lib/services/dev-ui/site-access';
@@ -362,6 +362,7 @@ async function handleGET(
     }
 
     const cookieStore = await cookies();
+    const sessionCookies = new Map<string, { value: string; options: CookieOptions }>();
 
     // Supabase 클라이언트 생성 - cookieStore.set() 사용 (Next.js 네이티브 방식)
     const supabase = createServerClient(
@@ -375,6 +376,7 @@ async function handleGET(
                 setAll(cookiesToSet) {
                     cookiesToSet.forEach(({ name, value, options }) => {
                         cookieStore.set(name, value, options);
+                        sessionCookies.set(name, { value, options });
                     });
                 },
             },
@@ -580,6 +582,11 @@ async function handleGET(
         selectedRedirectIntent !== cookieNext ? cookieNext : null,
     );
     const redirectUrl = claimRestore.redirectUrl;
+    if (redirectUrl.pathname === '/analyze') {
+        redirectUrl.searchParams.delete('checkout');
+        redirectUrl.searchParams.delete('checkoutAttempt');
+        redirectUrl.searchParams.delete('checkoutDisclosure');
+    }
     redirectUrl.searchParams.set('verified', 'true');
 
     operationalLogger.emit({
@@ -595,34 +602,41 @@ async function handleGET(
         },
     });
 
-    if (authedUser && activeAccount && verifiedForCheckout && cookieNext && rawDestination
-        && claimRestore.claimedForCheckout) {
+    const intent = rawDestination && verifiedForCheckout && claimRestore.claimedForCheckout
+        ? verifiedOAuthCheckoutIntent(
+            cookieStore.get?.(OAUTH_CHECKOUT_COOKIE)?.value ?? null,
+            appRedirectUrlForRequest(request.url, rawDestination),
+        ) : null;
+    if (authedUser && intent) {
+        if (!activeAccount) {
+            const classification = await loadAccountClassification(authedUser.id).catch(() => null);
+            activeAccount = classification?.lifecycle === 'active';
+        }
         const authCompletedAt = Date.now();
-        const checkout = await continuePaidCheckoutAfterOAuth({
-            request, context, userId: authedUser.id, browserIntent: cookieNext,
-            destination: appRedirectUrlForRequest(request.url, rawDestination),
-        });
+        const checkout = activeAccount ? await continuePaidCheckoutAfterOAuth({
+            request, context, userId: authedUser.id, intent,
+        }) : null;
         if (checkout) {
-            const response = NextResponse.redirect(checkout.url, {
+            const response = NextResponse.redirect(new URL(checkout.url, appOrigin), {
                 status: 303,
                 headers: { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' },
             });
+            for (const [name, { value, options }] of sessionCookies) response.cookies.set(name, value, options);
             response.cookies.delete(AUTH_REDIRECT_INTENT_COOKIE);
-            const events = prepareOAuthCheckoutEvents(request, {
-                ...checkout, userId: authedUser.id, provider, authCompletedAt,
-            });
-            if (events) {
-                try {
-                    after(events.deliver);
-                    response.cookies.set(AUTH_CHECKOUT_COMPLETED_COOKIE, String(events.time), {
-                        path: '/', secure: true, sameSite: 'lax', maxAge: 15 * 60,
-                    });
-                } catch {
-                    // Analytics delivery must not delay the redirect.
+            response.cookies.delete(OAUTH_CHECKOUT_COOKIE);
+            if (checkout.kind === 'external') {
+                const events = prepareOAuthCheckoutEvents(request, {
+                    ...checkout, userId: authedUser.id, provider, authCompletedAt, attemptId: intent.attemptId,
+                });
+                if (events) {
+                    try { after(events.deliver); } catch { /* Analytics is best-effort. */ }
                 }
             }
             return response;
         }
+        const response = redirectAndClearOAuthIntent(redirectUrl);
+        response.cookies.delete(OAUTH_CHECKOUT_COOKIE);
+        return response;
     }
 
     return redirectAndClearOAuthIntent(redirectUrl);

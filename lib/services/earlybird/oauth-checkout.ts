@@ -2,7 +2,8 @@ import 'server-only';
 
 import { after } from 'next/server';
 import { createEarlybirdCheckout } from './checkout';
-import { earlybirdCheckoutRequestSchema } from './contracts';
+import { buildEarlybirdCheckoutContinuationUrl } from './checkout-continuation';
+import type { EarlybirdCheckoutRequest } from './contracts';
 import { resolveGrobleCheckoutRedirect } from './checkout-redirect';
 import { classifyClientDevice } from '@/lib/services/admin/client-signals';
 import { EARLYBIRD_PLAN_CATALOG } from '@/lib/domain/earlybird/catalog';
@@ -18,35 +19,14 @@ function emitCheckoutEvent(event: Parameters<typeof operationalLogger.emit>[0]):
     }
 }
 
-function purchaseIntent(destination: URL, browserIntent: string) {
-    const browser = new URL(browserIntent, destination.origin);
-    if (browser.origin !== destination.origin || browser.pathname !== '/analyze'
-        || destination.pathname !== '/analyze') return null;
-    const fields = ['checkout', 'preflight', 'claim', 'plan', 'checkoutDisclosure'] as const;
-    if (fields.some(field => destination.searchParams.getAll(field).length !== 1
-        || browser.searchParams.getAll(field).length !== 1
-        || destination.searchParams.get(field) !== browser.searchParams.get(field))) return null;
-    if (browser.searchParams.get('checkout') !== '1' || !browser.searchParams.get('claim')) return null;
-    const parsed = earlybirdCheckoutRequestSchema.safeParse({
-        preflightId: browser.searchParams.get('preflight'),
-        planId: browser.searchParams.get('plan'),
-        disclosureAccepted: true,
-        disclosureVersion: browser.searchParams.get('checkoutDisclosure'),
-    });
-    return parsed.success ? parsed.data : null;
-}
-
 /** The caller has verified the exchanged session and claimed this exact preflight. */
 export async function continuePaidCheckoutAfterOAuth(input: {
     request: Request;
-    destination: URL;
-    browserIntent: string;
+    intent: EarlybirdCheckoutRequest;
     userId: string;
     context: OperationalRequestContext;
 }) {
-    const intent = purchaseIntent(input.destination, input.browserIntent);
-    if (!intent) return null;
-    const { preflightId, planId, disclosureVersion } = intent;
+    const { preflightId, planId, disclosureVersion } = input.intent;
     const fields = {
         ...input.context,
         user_id: input.userId,
@@ -62,8 +42,9 @@ export async function continuePaidCheckoutAfterOAuth(input: {
             severity: 'info',
             fields: { ...fields, order_id: order.orderId, disposition: order.created ? 'accepted' : 'exists' },
         });
-        const url = await resolveGrobleCheckoutRedirect(input.userId, { orderId: order.orderId, planId });
-        if (!url) return null;
+        const continuation = { orderId: order.orderId, planId };
+        const url = await resolveGrobleCheckoutRedirect(input.userId, continuation).catch(() => null);
+        if (!url) return { kind: 'retry' as const, url: buildEarlybirdCheckoutContinuationUrl(continuation) };
         emitCheckoutEvent({
             event: 'earlybird.checkout_redirected', severity: 'info',
             fields: { ...input.context, plan_id: planId, operation: 'checkout', disposition: 'redirected' },
@@ -82,7 +63,7 @@ export async function continuePaidCheckoutAfterOAuth(input: {
         } catch {
             // A failed background schedule must not change the checkout response.
         }
-        return { url, orderId: order.orderId, planId, preflightId, amountKrw: fields.amount_krw };
+        return { kind: 'external' as const, url, planId, preflightId, amountKrw: fields.amount_krw };
     } catch {
         emitCheckoutEvent({
             event: 'earlybird.checkout_failed', severity: 'warn',

@@ -147,7 +147,7 @@ it('preserves the checkout browser session and defers analytics on the OAuth red
         }))).toString('base64');
         const headers = { cookie: `AMP_checkout-t=${cookie}` };
         const input = {
-            userId: USER_ID, orderId: REQUEST_ID, preflightId: PREFLIGHT_ID, provider: 'kakao',
+            userId: USER_ID, attemptId: '123e4567-e89b-42d3-a456-426614174004', preflightId: PREFLIGHT_ID, provider: 'kakao',
             planId: 'basic' as const, amountKrw: 4900, authCompletedAt: time,
         };
         expect(prepareOAuthCheckoutEvents(new Request('https://example.test/auth/callback', {

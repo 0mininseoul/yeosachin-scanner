@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
+import { oauthCheckoutAuthInsertId } from './auth/oauth-redirect-intent';
 import type { AnalyticsErrorCode } from './analytics-funnel';
 
 export type AnalysisLifecycleEventName =
@@ -184,14 +185,15 @@ export async function emitAnalysisLifecycleEvent(
 export function prepareOAuthCheckoutEvents(request: Request, input: {
     userId: string;
     provider: string | undefined;
-    orderId: string;
+    attemptId: string;
     preflightId: string;
     planId: 'basic' | 'standard' | 'plus';
     amountKrw: number;
     authCompletedAt: number;
 }) {
     const apiKey = process.env.NEXT_PUBLIC_AMPLITUDE_API_KEY?.trim();
-    if (!apiKey || isDevUiTelemetryDisabled()
+    const authInsertId = oauthCheckoutAuthInsertId(input.attemptId);
+    if (!apiKey || !authInsertId || isDevUiTelemetryDisabled()
         || request.headers.get('DNT') === '1' || request.headers.get('Sec-GPC') === '1'
         || (input.provider !== 'kakao' && input.provider !== 'google')) return null;
     const cookieName = `AMP_${apiKey.slice(0, 10)}=`;
@@ -211,12 +213,12 @@ export function prepareOAuthCheckoutEvents(request: Request, input: {
             {
                 ...identity, time: input.authCompletedAt, event_type: 'auth_completed',
                 event_properties: { provider: input.provider },
-                insert_id: `oauth-checkout-auth:${input.orderId}:${sessionId}`,
+                insert_id: authInsertId,
             },
             {
                 ...identity, time, event_type: 'checkout_redirected',
                 event_properties: { plan_id: input.planId, preflight_id: input.preflightId, amount_krw: input.amountKrw },
-                insert_id: `oauth-checkout-redirect:${input.orderId}:${sessionId}`,
+                insert_id: `oauth-checkout-redirect:${input.attemptId}`,
             },
         ];
         return {
