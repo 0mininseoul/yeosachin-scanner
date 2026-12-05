@@ -2682,15 +2682,19 @@ export function createGenderResolutionResultIdentity(
 
 export type FeatureEvalThinkingLevel = 'HIGH' | 'MEDIUM';
 export const PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-feature-replay-v1';
+export const PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-1601-feature-replay-v1';
 
 export interface PaidBasic2047FeatureReplay {
     sourceOperationKey: string;
     recoveryOperationKey: string;
 }
 
-function paidBasic2047FeatureReplayIdentity(source: AnalysisV2AiResultIdentity): AnalysisV2AiResultIdentity {
+function paidBasicFeatureReplayIdentity(
+    source: AnalysisV2AiResultIdentity, promptVersion: typeof PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION
+        | typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION,
+): AnalysisV2AiResultIdentity {
     const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
-    return createAnalysisV2AiResultIdentity({ ...material, promptVersion: PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION });
+    return createAnalysisV2AiResultIdentity({ ...material, promptVersion });
 }
 
 export function createPaidBasic2047FeatureReplayIdentity(
@@ -2699,7 +2703,15 @@ export function createPaidBasic2047FeatureReplayIdentity(
 ): AnalysisV2AiResultIdentity {
     const source = createFeatureAnalysisResultIdentity(rawInput, AI_STAGE_POLICY_V211_VERSION);
     if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
-    return paidBasic2047FeatureReplayIdentity(source);
+    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION);
+}
+
+export function createPaidBasic1601FeatureReplayIdentity(
+    rawInput: FeatureAnalysisInput, sourceOperationKey: string,
+): AnalysisV2AiResultIdentity {
+    const source = createFeatureAnalysisResultIdentity(rawInput, AI_STAGE_POLICY_V211_VERSION);
+    if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_1601_FEATURE_INPUT_DRIFT');
+    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION);
 }
 
 function projectFeatureAnalysis(
@@ -3012,6 +3024,7 @@ export async function featureAnalysis(
         escalationReason?: VertexAiEscalationReason | null;
         replayThinkingLevel?: FeatureEvalThinkingLevel;
         paidBasic2047Replay?: PaidBasic2047FeatureReplay;
+        paidBasic1601Replay?: PaidBasic2047FeatureReplay;
     } = {},
 ): Promise<FeatureAnalysisResult> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION;
@@ -3025,13 +3038,17 @@ export async function featureAnalysis(
     }
     const projection = projectFeatureAnalysis(rawInput, policyVersion, options.escalationReason, thinkingLevel);
     const { input, media, escalationReason, prompt } = projection;
-    const approvedReplay = options.paidBasic2047Replay;
-    const identity = approvedReplay ? paidBasic2047FeatureReplayIdentity(projection.identity) : projection.identity;
+    const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay;
+    const replayName = options.paidBasic1601Replay ? 'PAID_BASIC_1601_FEATURE' : 'PAID_BASIC_2047_FEATURE';
+    const identity = approvedReplay ? paidBasicFeatureReplayIdentity(projection.identity,
+        options.paidBasic1601Replay ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION,
+    ) : projection.identity;
     if (approvedReplay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION
+        || (options.paidBasic2047Replay && options.paidBasic1601Replay)
         || options.replayCapability || thinkingLevel !== undefined || options.escalationReason !== undefined
         || projection.identity.operationKey !== approvedReplay.sourceOperationKey
         || identity.operationKey !== approvedReplay.recoveryOperationKey)) {
-        throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
+        throw new Error(`${replayName}_INPUT_DRIFT`);
     }
     const costRoute = costRouteForStage('featureAnalysis', policyVersion, escalationReason);
     const audit = parseAuditContext(rawAuditContext, identity);
@@ -3041,7 +3058,7 @@ export async function featureAnalysis(
         const checkpointSchema = repairOverview ? featureSchemaForProjection(projection, policyVersion) : responseSchema;
         const prepared = await prepareStagedResult(audit, checkpointSchema);
         if (approvedReplay && prepared.cached === null && (!prepared.singleProviderCall || prepared.startingAttempt !== 1)) {
-            throw new Error('PAID_BASIC_2047_FEATURE_ATTEMPT_MISMATCH');
+            throw new Error(`${replayName}_ATTEMPT_MISMATCH`);
         }
         if (thinkingLevel !== undefined && (prepared.cached !== null || prepared.startingAttempt !== 1)) {
             throw new Error('DEV_STANDARD_EVAL_FEATURE_ATTEMPT_INVALID');

@@ -238,3 +238,51 @@ it.each(['unreachable dispatch','exhausted claim'] as const)('releases one share
         await db.close();
     }
 });
+
+it('approves only the signed 16:01 candidate with an exact settled STOP rejection and pinned four-image input', async () => {
+    const db = new PGlite();
+    const original = {
+        candidateId:candidate(1),sourceOperationKey:feature(1),
+        sourceIdentity:{ ...identity(1), model_name:'gemini-3.7-flash',thinking_level:'HIGH',media_resolution:'MEDIUM',max_output_tokens:8192 },
+        triageOperationKey:triage(1),triageAccountId:account(1),archiveSha256:sha(31),
+    };
+    const goMigration = readFileSync(new URL('../../../../../supabase/migrations/20261205164700_bind_paid_basic_1601_rejected_feature.sql', import.meta.url), 'utf8');
+    try {
+        await db.exec(schema);
+        await db.exec(`
+            UPDATE earlybird_orders SET paid_at='2026-12-05 16:01:10.5+09';
+            UPDATE analysis_requests SET idempotency_key='earlybird:${orderId}';
+            UPDATE analysis_v2_paid_gender_reviews SET bundle_version=2,decisions='{"${candidate(1)}":"female"}';
+            UPDATE analysis_order_audit_bundles SET version=2;
+            UPDATE analysis_v2_ai_attempts SET status='response_rejected',model_name='gemini-3.7-flash',thinking_level='HIGH',media_resolution='MEDIUM',max_output_tokens=8192
+                WHERE operation_key='${feature(1)}';
+            UPDATE analysis_v2_scheduler_operations SET result_json=jsonb_set(result_json,'{results,0,result,evidenceBasis}','"display_name_only"')
+                WHERE operation_key='${triage(1)}';
+            CREATE TABLE public.analysis_v2_mutual_rows(request_id uuid,username text,is_private bool,detailed_ordinal int);
+            INSERT INTO public.analysis_v2_mutual_rows SELECT '${requestId}','fixture'||x,false,x FROM generate_series(1,107) x;
+            CREATE TABLE public.analysis_v2_profile_media_inputs(request_id uuid,job_key text,ordinal int,stage text,input jsonb);
+            INSERT INTO public.analysis_v2_profile_media_inputs VALUES
+                ('${requestId}','track:profile-ai:batch:0',0,'triage','{"selectedCount":0,"archiveSha256":null}'),
+                ('${requestId}','track:profile-ai:batch:0',0,'feature_remainder',
+                 '{"selectedCount":4,"failures":[],"archiveSha256":"${original.archiveSha256}","operationKey":"${original.sourceOperationKey}"}');
+        `);
+        await db.exec(goMigration);
+        const bind=(value:unknown)=>db.query('SELECT bind_paid_basic_1601_feature_replay($1,$2) AS accepted', [requestId,JSON.stringify(value)]);
+        await db.exec('SET ROLE service_role');
+        await expect(bind({...original,archiveSha256:sha(32)})).rejects.toThrow('PAID_BASIC_1601_FEATURE_HISTORY_DRIFT');
+        await db.exec(`RESET ROLE; UPDATE analysis_v2_ai_attempts SET finish_reason='MAX_TOKENS' WHERE operation_key='${feature(1)}'; SET ROLE service_role;`);
+        await expect(bind(original)).rejects.toThrow('PAID_BASIC_1601_FEATURE_HISTORY_DRIFT');
+        await db.exec(`RESET ROLE; UPDATE analysis_v2_ai_attempts SET finish_reason='STOP' WHERE operation_key='${feature(1)}'; SET ROLE service_role;`);
+        expect((await bind(original)).rows).toEqual([{accepted:true}]);
+        await expect(bind(original)).rejects.toMatchObject({code:'23505'});
+        await db.exec('RESET ROLE');
+        expect((await db.query('SELECT source_operation_key,recovery_operation_key FROM paid_basic_1601_feature_replay_approval')).rows).toEqual([
+            {source_operation_key:feature(1),recovery_operation_key:feature(11)},
+        ]);
+        expect((await db.query('SELECT status FROM analysis_v2_ai_attempts WHERE operation_key=$1',[feature(1)])).rows)
+            .toEqual([{status:'response_rejected'}]);
+        expect((await db.query('SELECT count(*)::int AS count FROM analysis_pipeline_jobs')).rows).toEqual([{count:1}]);
+    } finally {
+        await db.close();
+    }
+});

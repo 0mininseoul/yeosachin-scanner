@@ -6,6 +6,10 @@ import {
     partnerSafetyResultSchema,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
+import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
+import { analysisV2CanonicalAiResultHash } from './v2-ai-stage-runtime';
+import { analysisV2CandidateBundleId } from './v2-ai-scoring-executors';
+import { analysisV2MediaBundleArtifactKey, analysisV2MediaBundleArtifactKeyV2 } from './v2-media-artifact-store';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import {
     analysisV2CheckpointProfileSchema,
@@ -715,6 +719,80 @@ const finalPayloadV23Schema = z.object({
 }).strict();
 const finalPayloadSchema = z.union([finalPayloadLiveSchema, finalPayloadV23Schema]);
 
+const paidBasic1601FeatureEvidenceSchema = z.object({
+    scope: z.literal('paid-basic-1601-feature-replay-v1'),
+    candidateId: candidateIdSchema,
+    sourceOperationKey: profileAiOperationKeySchema.regex(/^feature-analysis:/),
+    operationKey: profileAiOperationKeySchema.regex(/^feature-analysis:/),
+    resultHash: hashSchema,
+    triageOperationKey: profileAiOperationKeySchema.regex(/^gender-triage:/),
+    triageResultHash: hashSchema,
+    bundleArtifactKey: hashSchema,
+    feature: featureAnalysisResultSchema,
+    triage: genderTriageResultSchema,
+}).strict();
+
+type PaidBasic1601FeatureEvidence = z.infer<typeof paidBasic1601FeatureEvidenceSchema>;
+
+function applyPaidBasic1601FeatureEvidence(
+    outcome: AnalysisV2ProfileAiOutcome, evidence: PaidBasic1601FeatureEvidence,
+): AnalysisV2ProfileAiOutcome {
+    const { profile } = outcome;
+    const { candidateId, sourceOperationKey, operationKey, resultHash, feature, triage } = evidence;
+    if (!profile || profile.isPrivate || outcome.candidateId !== candidateId || outcome.status !== 'analysis_unavailable'
+        || outcome.unavailableReason !== 'ai_response' || outcome.feature !== null || outcome.featureOperationKey !== null
+        || sourceOperationKey === operationKey || triage.evidenceBasis !== 'display_name_only'
+        || analysisV2CanonicalAiResultHash(triage.assessment) !== evidence.triageResultHash
+        || analysisV2CanonicalAiResultHash(feature.features) !== resultHash) {
+        throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    }
+    const selections = selectAnalysisMedia({
+        profile: profile.profilePicUrl ? { id: profile.username, imageUrl: profile.profilePicUrl } : undefined,
+        posts: profile.latestPosts ?? [],
+    }, { carouselDiversity: true });
+    const keys = selections.feature.selectionIds;
+    const bundleId = analysisV2CandidateBundleId(candidateId);
+    if (keys.length !== 4 || keys.some((key, index) => feature.analyzedSelectionIds[index] !== key)
+        || keys.length !== feature.analyzedSelectionIds.length
+        || (evidence.bundleArtifactKey !== analysisV2MediaBundleArtifactKey(bundleId)
+            && evidence.bundleArtifactKey !== analysisV2MediaBundleArtifactKeyV2(bundleId, keys))) {
+        throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    }
+    const mediaSelectionProvenance = canonicalV28MediaSelectionProvenance(profile);
+    if (!mediaSelectionProvenance) throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+    const modelContext = feature.features.accountContext;
+    const screening = screenAnalysisV2OfficialAccount({
+        modelAccountContext: modelContext,
+        fullName: profile.fullName ?? null,
+        bio: profile.bio ?? null,
+    });
+    return {
+        ...outcome,
+        unavailableReason: null,
+        triage, feature,
+        genderOperationKey: evidence.triageOperationKey,
+        genderResultHash: evidence.triageResultHash,
+        featureOperationKey: operationKey,
+        featureResultHash: resultHash,
+        normalizedSelectionIds: keys,
+        mediaCoverage: { selectedCount: 4, normalizedCount: 4, failures: [] },
+        captions: buildCarouselCaptionPolicy({
+            targetUsername: profile.username, profile, featureSelections: selections.feature.media,
+            partnerSelections: selections.partnerSafetyContactSheetCandidates.media,
+        }).featureCaptions,
+        classificationSource: 'feature',
+        mediaBundlePersisted: true,
+        aiStagePolicyVersion: 'ai-stage-policy-v2.11',
+        v29FeatureAdmission: 'eligible',
+        inputQualityPolicy: 'input-quality-v2.8',
+        mediaSelectionProvenance: { ...mediaSelectionProvenance, triageSelectedCount: 0 },
+        accountContextOverride: modelContext === 'official_group_or_brand' ? screening.accountContext : modelContext,
+        officialScreeningStatus: modelContext !== 'official_group_or_brand' ? 'not_model_official'
+            : screening.exclusionReason ? 'corroborated_official' : 'uncorroborated_official',
+        officialExclusionReason: screening.exclusionReason,
+    };
+}
+
 const rpcEnvelopeSchema = z.object({
     stageKind: stageKindSchema,
     batch: z.number().int().min(0).max(100_000).nullable(),
@@ -726,6 +804,7 @@ const rpcEnvelopeSchema = z.object({
         rosterSize: z.number().int().min(1).max(900),
         minimumDetermined: z.number().int().min(1).max(900),
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
+        recoveredFeature: paidBasic1601FeatureEvidenceSchema.optional(),
     }).strict().optional(),
 }).strict();
 
@@ -997,10 +1076,18 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                 'profile_ai_batch',
                 rpcEnvelopeSchema.parse(item).batch
             )).sort((left, right) => left.batch! - right.batch!);
-            const outcomes = batches.flatMap(batch => {
+            if (batches.filter(batch => batch.paidGenderReview?.recoveredFeature).length > 1) {
+                throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+            }
+            const outcomes = batches.flatMap<AnalysisV2ProfileAiOutcome>(batch => {
                 const review = batch.paidGenderReview;
                 if (!review) return batch.payload.outcomes;
-                const { rosterSize, minimumDetermined, decisions } = review;
+                const { rosterSize, minimumDetermined, decisions, recoveredFeature } = review;
+                if (recoveredFeature && (rosterSize !== 107 || minimumDetermined !== 59
+                    || decisions[recoveredFeature.candidateId] !== 'female'
+                    || !batch.payload.outcomes.some(outcome => outcome.candidateId === recoveredFeature.candidateId))) {
+                    throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
+                }
                 return batch.payload.outcomes.map(outcome => {
                     const threshold = { rosterSize, minimumDetermined };
                     const decision = Object.hasOwn(decisions, outcome.candidateId)
@@ -1008,8 +1095,11 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                     if (!decision) return { ...outcome, paidGenderReviewThreshold: threshold };
                     const status = decision === 'female' ? 'verified_female'
                         : decision === 'male' ? 'verified_non_female' : 'unresolved';
+                    const materialized = recoveredFeature?.candidateId === outcome.candidateId
+                        ? applyPaidBasic1601FeatureEvidence(outcome, recoveredFeature)
+                        : outcome;
                     return {
-                        ...outcome,
+                        ...materialized,
                         status,
                         paidGenderReviewDecision: decision,
                         paidGenderReviewThreshold: threshold,
