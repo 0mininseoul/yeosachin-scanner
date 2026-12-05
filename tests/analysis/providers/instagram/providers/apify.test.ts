@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
@@ -54,6 +55,56 @@ it('validates the official direct reel row with its documented post alias and co
         .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
     expect(() => parseBoundApifyTargetPost({ ...row, url: 'https://www.instagram.com/p/different/' }, 'target', shortcode, 'reel'))
         .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+});
+
+it('reads the same finished direct Reel run on reconciliation replay without starting an actor', async () => {
+    const runId = 'ReelRun123456';
+    const datasetId = 'ReelDataset123456';
+    const shortcode = 'reelExample';
+    const cover = 'https://scontent.cdninstagram.com/cover.jpg';
+    const row = {
+        ownerUsername: 'target', shortCode: shortcode, type: 'Video', productType: 'clips',
+        id: '111', url: `https://www.instagram.com/p/${shortcode}/`,
+        inputUrl: `https://www.instagram.com/reel/${shortcode}/`,
+        displayUrl: cover, images: [cover], videoUrl: 'https://scontent.cdninstagram.com/video.mp4',
+        timestamp: '2026-12-05T10:00:00.000Z',
+    };
+    const update = vi.fn(async () => ({ generalAccess: 'RESTRICTED' }));
+    const waitForFinish = vi.fn(async () => ({
+        id: runId, status: 'SUCCEEDED', defaultDatasetId: datasetId,
+        buildNumber: PAID_TARGET_POST_BUILD, generalAccess: 'RESTRICTED',
+    }));
+    const run = vi.fn(() => ({
+        update, waitForFinish, dataset: () => ({ update }),
+        keyValueStore: () => ({ update }), requestQueue: () => ({ update }),
+    }));
+    const actor = vi.fn();
+    const listItems = vi.fn(async () => ({ total: 1, items: [row] }));
+    const dataset = vi.fn(() => ({ listItems }));
+    const onCostRunFinished = vi.fn();
+    const input = {
+        target: 'target',
+        reference: {
+            kind: 'reel' as const, shortcode, shortcodeSha: createHash('sha256').update(shortcode).digest('hex'),
+        },
+        checkpoint: {
+            logicalProvider: 'apify' as const, actorId: PAID_TARGET_POST_ACTOR,
+            credentialSlot: 'secondary' as const, maxChargeUsd: PAID_TARGET_POST_CAP,
+            resumeRunId: runId, onCostRunFinished,
+        },
+        env: {},
+        client: { actor, run, dataset } as unknown as ApifyClientLike,
+    };
+
+    await expect(runPaidTargetSinglePost(input)).resolves.toMatchObject({ id: '111', shortCode: shortcode });
+    expect(actor).not.toHaveBeenCalled();
+    expect(run.mock.calls).toEqual([[runId], [runId]]);
+    expect(waitForFinish).toHaveBeenCalledOnce();
+    expect(dataset).toHaveBeenCalledExactlyOnceWith(datasetId);
+    expect(listItems).toHaveBeenCalledExactlyOnceWith({ limit: 2 });
+    expect(onCostRunFinished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        runId, status: 'succeeded', usageTotalUsd: null,
+    }));
 });
 
 it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
@@ -125,6 +176,9 @@ it('binds partial supplemental rows to their target count and verified summary',
         [account, { ...summary, listType: 'following' }], 'target', 'following', 100,
     )).toThrow('SCRAPING_SCHEMA_ERROR');
 });
+import {
+    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP, runPaidTargetSinglePost,
+} from '@/lib/services/instagram/providers/apify-paid-target-post';
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {
     selectAnalysisV2ApifyCredentialSlot,

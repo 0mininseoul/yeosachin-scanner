@@ -2772,12 +2772,17 @@ async function restorePaidStandardTargetProfile(
             target, reference: missing, checkpoint: binding.checkpoint, env: dependencies.env,
         });
         const proof = await requireSucceededRun(dependencies.providerRunStore, key);
-        if (!isReconciledSucceededRun(proof) || proof.actualUsageUsd! > PAID_TARGET_POST_CAP
-            || proof.inputHash !== createAnalysisV2ProviderInputHash(canonical)
-            || proof.actorId !== PAID_TARGET_POST_ACTOR || proof.credentialSlot !== 'secondary'
-            || proof.maxChargeUsd !== PAID_TARGET_POST_CAP || first.id === post.id
-            || post.shortCode !== missing.shortcode) {
+        if (proof.inputHash !== createAnalysisV2ProviderInputHash(canonical)
+            || proof.logicalProvider !== 'apify' || proof.actorId !== PAID_TARGET_POST_ACTOR
+            || proof.credentialSlot !== 'secondary' || proof.maxChargeUsd !== PAID_TARGET_POST_CAP
+            || (binding.checkpoint.resumeRunId && binding.checkpoint.resumeRunId !== proof.runId)
+            || (proof.actualUsageUsd !== null && (!Number.isFinite(proof.actualUsageUsd)
+                || proof.actualUsageUsd < 0 || proof.actualUsageUsd > PAID_TARGET_POST_CAP))
+            || first.id === post.id || post.shortCode !== missing.shortcode) {
             throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        if (!isReconciledSucceededRun(proof)) {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
         const merged = successfulProfileAttempt({
             requestedUsername: target, source: 'apify', requestCount: 1, latencyMs: Date.now() - startedAt,

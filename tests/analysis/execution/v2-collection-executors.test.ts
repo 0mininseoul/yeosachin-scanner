@@ -585,7 +585,7 @@ function storedRun(
 
 function providerStore(callOrder: string[] = []) {
     const runs = new Map<string, StoredAnalysisV2ProviderRun>();
-    const bindAdapterCheckpoint = vi.fn(async (input: AnalysisV2ProviderRunReservationInput) => {
+    const bindAdapterCheckpoint = vi.fn<AnalysisV2ProviderRunStore['bindAdapterCheckpoint']>(async input => {
         callOrder.push(`bind:${input.operationKey.split(':', 1)[0]}`);
         runs.set(input.operationKey, storedRun(input));
         return {
@@ -804,7 +804,8 @@ describe('analysis V2 concrete collection executors', () => {
                 : scenario.finishes ? ['target-comments', 'target-likers'] : []);
     });
 
-    it.each([true, false])('uses one bound target post and leaves the original paid profile untouched (%s)', async matches => {
+    it.each(['settled', 'retained-drift', 'pending-reconciliation', 'over-cap'] as const)('keeps one bound target post run and the original paid profile unchanged (%s)', async scenario => {
+        const matches = scenario !== 'retained-drift';
         const context = stageContext('target_evidence', state({ planId: 'standard' }));
         const failed = {
             outcome: { ...failure('target', 'apify').outcome, failureCategory: 'incomplete' as const, httpStatus: null },
@@ -827,11 +828,28 @@ describe('analysis V2 concrete collection executors', () => {
             inputHash: createAnalysisV2ProviderInputHash(originalInput), logicalProvider: 'apify',
             actorId: 'apify/instagram-profile-scraper', credentialSlot: 'secondary', maxChargeUsd: 0.0026,
         });
+        let reconciled = scenario !== 'pending-reconciliation';
         const originalLoad = providers.load.getMockImplementation()!;
         providers.load.mockImplementation(async query => {
             if (query.operationKey === oldRun.operationKey) return oldRun;
             const result = await originalLoad(query);
-            return result?.actorId === 'apify/instagram-scraper' ? { ...result, actualUsageUsd: 0.0019 } : result;
+            return result && {
+                ...result,
+                actualUsageUsd: reconciled ? (scenario === 'over-cap' ? 0.0028 : 0.0019) : null,
+                usageReconciledAt: reconciled ? capturedAt : null,
+            };
+        });
+        const bindNew = providers.bindAdapterCheckpoint.getMockImplementation()!;
+        providers.bindAdapterCheckpoint.mockImplementation(async input => {
+            const existing = await originalLoad(input);
+            if (!existing?.runId) return bindNew(input);
+            return {
+                stored: existing,
+                checkpoint: {
+                    logicalProvider: input.logicalProvider, actorId: input.actorId, credentialSlot: input.credentialSlot,
+                    maxChargeUsd: input.maxChargeUsd, resumeRunId: existing.runId,
+                },
+            };
         });
         const readPaidTargetSinglePostProfile = vi.fn(async () => retained);
         const runPaidTargetSinglePost = vi.fn(async () => second);
@@ -848,7 +866,27 @@ describe('analysis V2 concrete collection executors', () => {
             interactionAdapter: { getPostComments: vi.fn(async () => []), getPostLikers: vi.fn(async () => []) },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
         });
-        if (matches) {
+        if (scenario === 'pending-reconciliation') {
+            await expect(executor(context)).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
+            expect(original.current()?.fallbackResults).toEqual([]);
+            expect(checkpointTargetEvidence).not.toHaveBeenCalled();
+
+            const firstBinding = providers.bindAdapterCheckpoint.mock.calls[0]![0];
+            const finished = await originalLoad(firstBinding);
+            expect(finished?.runId).toBeTruthy();
+            reconciled = true;
+            await expect(executor(context)).resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
+            expect(providers.bindAdapterCheckpoint.mock.calls[1]![0]).toEqual(firstBinding);
+            expect(runPaidTargetSinglePost).toHaveBeenCalledTimes(2);
+            expect(runPaidTargetSinglePost).toHaveBeenLastCalledWith(expect.objectContaining({
+                checkpoint: expect.objectContaining({ resumeRunId: finished?.runId }),
+            }));
+            expect(original.current()?.fallbackResults[0]).toMatchObject({ profile: { latestPosts: [first, second] } });
+            expect(checkpointTargetEvidence).toHaveBeenCalledOnce();
+        } else if (scenario === 'over-cap') {
+            await expect(executor(context)).rejects.toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+            expect(checkpointTargetEvidence).not.toHaveBeenCalled();
+        } else if (matches) {
             await expect(executor(context)).resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
             expect(runPaidTargetSinglePost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 target: 'target', reference: missing,
@@ -862,7 +900,8 @@ describe('analysis V2 concrete collection executors', () => {
             expect(runPaidTargetSinglePost).not.toHaveBeenCalled();
             expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
         }
-        expect(readPaidTargetSinglePostProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ originalRunId: oldRun.runId }));
+        expect(readPaidTargetSinglePostProfile).toHaveBeenCalledTimes(scenario === 'pending-reconciliation' ? 2 : 1);
+        expect(readPaidTargetSinglePostProfile).toHaveBeenLastCalledWith(expect.objectContaining({ originalRunId: oldRun.runId }));
         expect(getProfilesBatchV2).not.toHaveBeenCalled();
         expect(runProfileRepair).not.toHaveBeenCalled();
         expect(original.current()?.primaryResults).toEqual([failed]);
