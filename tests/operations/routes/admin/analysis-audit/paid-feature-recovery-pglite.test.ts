@@ -349,6 +349,10 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
                     dispatch_reservation_token=$5 WHERE (request_id,job_key,dispatch_generation,dispatch_reservation_token)=($1,$2,$3,$4)
                 RETURNING true,dispatch_generation,dispatch_state
             $$;
+            ALTER TABLE public.analysis_v2_candidate_feature_rows ADD COLUMN unavailable_reason varchar(16),
+                ADD CONSTRAINT analysis_v2_candidate_feature_unavailable_reason_check CHECK (
+                    (terminal_classification='unavailable' AND unavailable_reason IN ('profile_fetch','ai_response'))
+                    OR (terminal_classification<>'unavailable' AND unavailable_reason IS NULL));
             ALTER TABLE public.analysis_v2_candidate_feature_rows ADD COLUMN classification_source text,
                 ADD COLUMN media_context jsonb,ADD COLUMN gender_operation_key text,ADD COLUMN gender_result_hash text,
                 ADD COLUMN appearance_grade smallint,ADD COLUMN exposure_score smallint,ADD COLUMN is_business_account boolean,
@@ -387,9 +391,9 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
                 ('${requestId}','track:profile-ai:batch:0',0,'feature_remainder',
                  '{"selectedCount":4,"failures":[],"archiveSha256":"${original.archiveSha256}","operationKey":"${original.sourceOperationKey}"}');
             DELETE FROM public.analysis_v2_candidate_feature_rows;
-            INSERT INTO public.analysis_v2_candidate_feature_rows(request_id,candidate_id,instagram_id,batch,terminal_classification)
+            INSERT INTO public.analysis_v2_candidate_feature_rows(request_id,candidate_id,instagram_id,batch,terminal_classification,unavailable_reason)
             SELECT '${requestId}','candidate:'||lpad(to_hex(i),40,'0'),'fixture'||i,(i-1)/30,
-                CASE WHEN i=1 THEN 'unavailable' WHEN i<=100 THEN 'verified_non_female' ELSE 'unresolved' END
+                CASE WHEN i=1 THEN 'unavailable' WHEN i<=100 THEN 'verified_non_female' ELSE 'unresolved' END, CASE WHEN i=1 THEN 'ai_response' END
             FROM generate_series(1,107) i;
             INSERT INTO public.analysis_v2_dag_batch_topology VALUES ('${requestId}','profile',107);
             INSERT INTO public.analysis_pipeline_jobs(request_id,job_key,input_hash,status)
@@ -506,8 +510,16 @@ it('settles the one 16:01 alias, verifies its native bundle and applies signed e
         await db.query("UPDATE public.analysis_order_audit_candidates SET username='changed' WHERE version=3 AND candidate_id=$1",[candidate(2)]);
         expect(await resume()).toBe('blocked');
         await db.query("UPDATE public.analysis_order_audit_candidates SET username='fixture2' WHERE version=3 AND candidate_id=$1",[candidate(2)]);
+        await expect(resume()).rejects.toMatchObject({
+            code:'23514', constraint:'analysis_v2_candidate_feature_unavailable_reason_check',
+        });
+        await db.exec(go('20261205165900_clear_paid_basic_1601_materialized_unavailable_reason.sql'));
+        await db.query("UPDATE public.analysis_v2_candidate_feature_rows SET unavailable_reason='profile_fetch' WHERE candidate_id=$1",[candidate(1)]);
+        expect(await resume()).toBe('blocked');
+        await db.query("UPDATE public.analysis_v2_candidate_feature_rows SET unavailable_reason='ai_response' WHERE candidate_id=$1",[candidate(1)]);
         expect(await resume()).toBe('resumed');
         expect(await resume()).toBe('already_resumed');
+        expect(await rpc('(SELECT unavailable_reason FROM public.analysis_v2_candidate_feature_rows WHERE candidate_id=$1)',[candidate(1)])).toBeNull();
         expect(await rpc('(SELECT determined FROM public.analysis_v2_paid_gender_applications WHERE request_id=$1)',[requestId])).toBe(100);
         expect(await rpc("load_analysis_v2_profile_ai_stage_batches($1,'',$2,'')",[requestId,lease])).toMatchObject({
             paidGenderReview:{rosterSize:107,minimumDetermined:59,decisions:{[original.candidateId]:'female'},recoveredFeature:evidence},
