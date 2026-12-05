@@ -107,6 +107,52 @@ it('reads the same finished direct Reel run on reconciliation replay without sta
     }));
 });
 
+it('reads only the restricted, pinned Details dataset when reusing the retained target post', async () => {
+    const runId = 'RetainedDetails123';
+    const datasetId = 'RetainedDataset123';
+    const shortcode = 'retainedCode';
+    const detailsRun = {
+        id: runId, status: 'SUCCEEDED', defaultDatasetId: datasetId,
+        buildNumber: PAID_TARGET_POST_BUILD, generalAccess: 'RESTRICTED',
+    };
+    const get = vi.fn(async () => detailsRun);
+    const run = vi.fn(() => ({ get }));
+    const actor = vi.fn();
+    const listItems = vi.fn(async () => ({ total: 1, items: [{
+        ...profileItem('target'), postsCount: 2,
+        latestPosts: [{
+            type: 'Image', id: '111', shortCode: shortcode,
+            url: `https://www.instagram.com/p/${shortcode}/`,
+            displayUrl: 'https://scontent.cdninstagram.com/post.jpg',
+            timestamp: '2026-12-05T10:00:00.000Z',
+        }],
+    }] }));
+    const dataset = vi.fn(() => ({ listItems }));
+    const input = {
+        target: 'target', retainedRunId: runId, env: {},
+        client: { actor, run, dataset } as unknown as ApifyClientLike,
+    };
+
+    await expect(readPaidTargetSinglePostProfile(input)).resolves.toMatchObject({
+        postsCount: 2, latestPosts: [{ id: '111', shortCode: shortcode }],
+    });
+    expect(run).toHaveBeenCalledExactlyOnceWith(runId);
+    expect(dataset).toHaveBeenCalledExactlyOnceWith(datasetId);
+    expect(actor).not.toHaveBeenCalled();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+        get.mockResolvedValueOnce({ ...detailsRun, generalAccess: 'PUBLIC' });
+        await expect(readPaidTargetSinglePostProfile(input)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        expect(dataset).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+            event: 'analysis_v2_retained_target_profile_read', outcome: 'blocked', reason: 'run_access',
+        }));
+    } finally {
+        warn.mockRestore();
+    }
+});
+
 it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
     expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
     expect(coregentFollowingMaximumCharge(1_200)).toBe(1.60);
@@ -177,7 +223,8 @@ it('binds partial supplemental rows to their target count and verified summary',
     )).toThrow('SCRAPING_SCHEMA_ERROR');
 });
 import {
-    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP, runPaidTargetSinglePost,
+    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP,
+    readPaidTargetSinglePostProfile, runPaidTargetSinglePost,
 } from '@/lib/services/instagram/providers/apify-paid-target-post';
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {

@@ -7,6 +7,7 @@ import {
     withinInvocationDeadline,
     type ApifyClientLike,
 } from './apify-relationship';
+import { PAID_RETAINED_PROFILE_RECOVERY_BUILD } from './apify-profile-details';
 import type { ProviderRunCheckpoint } from './types';
 
 export const PAID_TARGET_POST_ACTOR = 'apify/instagram-scraper';
@@ -36,18 +37,27 @@ async function oneSettledRow(
 
 export async function readPaidTargetSinglePostProfile(input: {
     target: string;
-    originalRunId: string;
+    retainedRunId: string;
     env: Record<string, string | undefined>;
     client?: ApifyClientLike;
 }): Promise<InstagramProfile> {
-    if (!resourceId.test(input.originalRunId)) throw incomplete();
+    if (!resourceId.test(input.retainedRunId)) throw incomplete();
     const client = input.client ?? getApifyClient(input.env, 'secondary', 3);
     const deadline = Date.now() + 12_000;
+    let reason: 'run_lookup' | 'run_identity' | 'run_access' | 'dataset' | 'profile_schema' = 'run_lookup';
     try {
-        const run = await withinInvocationDeadline(client.run(input.originalRunId).get(), deadline);
-        if (!run || run.id !== input.originalRunId || run.generalAccess !== 'RESTRICTED') throw incomplete();
-        return parseRetainedSinglePostProfile(await oneSettledRow(client, run, deadline), input.target);
+        const run = await withinInvocationDeadline(client.run(input.retainedRunId).get(), deadline);
+        reason = 'run_identity';
+        if (!run || run.id !== input.retainedRunId || run.status !== 'SUCCEEDED'
+            || run.buildNumber !== PAID_RETAINED_PROFILE_RECOVERY_BUILD) throw incomplete();
+        reason = 'run_access';
+        if (run.generalAccess !== 'RESTRICTED') throw incomplete();
+        reason = 'dataset';
+        const row = await oneSettledRow(client, run, deadline);
+        reason = 'profile_schema';
+        return parseRetainedSinglePostProfile(row, input.target);
     } catch {
+        console.warn(JSON.stringify({ event: 'analysis_v2_retained_target_profile_read', outcome: 'blocked', reason }));
         throw incomplete();
     }
 }

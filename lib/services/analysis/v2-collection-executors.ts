@@ -2747,8 +2747,19 @@ async function restorePaidStandardTargetProfile(
             || sha256(missing.shortcode) !== missing.shortcodeSha) {
             throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
         }
+        // Only the pinned Details actor explicitly restricted its retained resources.
+        const retainedInput = profileRepairIdentity(usernames, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+        const retainedRun = await requireSucceededRun(dependencies.providerRunStore, {
+            ...claim, operationKey: createAnalysisV2ProviderOperationKey('profile-repair', retainedInput),
+        });
+        if (!isReconciledSucceededRun(retainedRun) || retainedRun.logicalProvider !== 'apify'
+            || retainedRun.actorId !== REPLACEMENT_PROFILE_ACTOR.actorId || retainedRun.credentialSlot !== 'secondary'
+            || retainedRun.inputHash !== createAnalysisV2ProviderInputHash(retainedInput)
+            || retainedRun.maxChargeUsd !== profileRepairMaximumCharge(1) || retainedRun.actualUsageUsd !== 0.0019) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
         const retained = await dependencies.readPaidTargetSinglePostProfile({
-            target, originalRunId: originalRun.runId, env: dependencies.env,
+            target, retainedRunId: retainedRun.runId, env: dependencies.env,
         });
         const first = retained.latestPosts?.[0];
         if (retained.username.toLowerCase() !== target || retained.isPrivate || retained.postsCount !== 2
