@@ -41,6 +41,7 @@ import {
 import {
     applyGenderResolution,
     createFeatureAnalysisResultIdentity,
+    createPaidBasic2047FeatureReplayIdentity,
     createGenderFirstPassResultIdentity,
     createGenderResolutionResultIdentity,
     createGenderTriageResultIdentity,
@@ -4261,6 +4262,32 @@ describe('V2 staged AI services', () => {
                 budgetRunId: fencedAudit.requestId,
             }),
         );
+    });
+
+    it('preserves original feature inputs while fencing the paid Basic replay under its separate receipt key', async () => {
+        const aiStagePolicyVersion = AI_STAGE_POLICY_V211_VERSION;
+        const input = featureInput();
+        const sourceAudit = audit('featureAnalysis', input, aiStagePolicyVersion);
+        const identity = createPaidBasic2047FeatureReplayIdentity(input, sourceAudit.operationKey);
+        const paidBasic2047Replay = { sourceOperationKey: sourceAudit.operationKey, recoveryOperationKey: identity.operationKey };
+        expect(identity.inputHash).toBe(sourceAudit.resultIdentity.inputHash);
+        expect(identity.mediaSnapshotHash).toBe(sourceAudit.resultIdentity.mediaSnapshotHash);
+        expect(identity.operationKey).not.toBe(sourceAudit.operationKey);
+        const context = { ...sourceAudit, operationKey: identity.operationKey, resultIdentity: identity };
+        await expect(featureAnalysis(input, context, { aiStagePolicyVersion, paidBasic2047Replay }))
+            .rejects.toThrow('PAID_BASIC_2047_FEATURE_ATTEMPT_MISMATCH');
+        await expect(featureAnalysis(input, sourceAudit, { aiStagePolicyVersion, paidBasic2047Replay }))
+            .rejects.toThrow('ANALYSIS_V2_AI_AUDIT_CONTEXT_INVALID');
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse({ oneLineOverview: '여행 사진과 짧은 기록이 같은 방향을 봅니다.' }));
+        await featureAnalysis(input, {
+            ...context, prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1, singleProviderCall: true }),
+        }, { aiStagePolicyVersion, paidBasic2047Replay });
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
+            promptVersion: identity.promptVersion, budgetOperationKey: identity.operationKey,
+            maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false,
+        }));
     });
 
     it('honors an audited single-call fence for a v2.11 gender microbatch', async () => {
