@@ -1,4 +1,4 @@
-import { createServerClient } from '@supabase/ssr';
+import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { createClient as createAccessTokenClient } from '@supabase/supabase-js';
 import { cookies } from 'next/headers';
 import { after, NextResponse } from 'next/server';
@@ -35,6 +35,9 @@ import {
     readOAuthRedirectIntent,
     selectOAuthRedirectIntent,
 } from '@/lib/services/auth/oauth-redirect-intent';
+import { continuePaidCheckoutAfterOAuth } from '@/lib/services/earlybird/oauth-checkout';
+import { OAUTH_CHECKOUT_COOKIE, verifiedOAuthCheckoutIntent } from '@/lib/services/earlybird/oauth-checkout-intent';
+import { prepareOAuthCheckoutEvents } from '@/lib/services/analytics-server';
 import { devUiRequestBoundary } from '@/lib/services/dev-ui/deployment';
 import { devUiLoginUrl, devUiPostLoginUrl, getDevUiSiteAccess } from '@/lib/services/dev-ui/site-access';
 import { readAdminConsoleDestination } from '@/lib/contracts/admin-console';
@@ -191,6 +194,7 @@ type AnonymousClaimRestoreErrorCode = 'UNAUTHORIZED' | 'PREFLIGHT_PERSISTENCE_ER
 interface AnonymousClaimRestoreResult {
     redirectUrl: URL;
     errorCode?: AnonymousClaimRestoreErrorCode;
+    claimedForCheckout?: boolean;
 }
 
 function anonymousClaimRestoreErrorCode(error: unknown): AnonymousClaimRestoreErrorCode {
@@ -292,7 +296,7 @@ async function restoreAnonymousPreflightClaim(
                 continue;
             }
             redirectUrl.searchParams.delete('claim');
-            return { redirectUrl };
+            return { redirectUrl, claimedForCheckout: candidate === rawNext };
         } catch (error) {
             // A provider can preserve a malformed/stale continuation while the
             // same-browser signed claim remains valid in the fallback cookie.
@@ -358,6 +362,7 @@ async function handleGET(
     }
 
     const cookieStore = await cookies();
+    const sessionCookies = new Map<string, { value: string; options: CookieOptions }>();
 
     // Supabase 클라이언트 생성 - cookieStore.set() 사용 (Next.js 네이티브 방식)
     const supabase = createServerClient(
@@ -371,6 +376,7 @@ async function handleGET(
                 setAll(cookiesToSet) {
                     cookiesToSet.forEach(({ name, value, options }) => {
                         cookieStore.set(name, value, options);
+                        sessionCookies.set(name, { value, options });
                     });
                 },
             },
@@ -398,6 +404,7 @@ async function handleGET(
     }
     const exchange = exchangeResult.data;
 
+    let verifiedForCheckout = false;
     // Verify the newly exchanged session before Dev DB, claim, or profile work.
     if (deploymentBoundary === 'dev') {
         const verified = await supabase.auth.getUser().catch(() => null);
@@ -412,14 +419,17 @@ async function handleGET(
         }
     } else {
         // 세션 검증을 통해 쿠키 설정 강제 (setAll 트리거)
-        await supabase.auth.getUser();
+        const verified = await supabase.auth.getUser();
+        verifiedForCheckout = Boolean(!verified.error && verified.data.user?.id === exchange?.user?.id);
     }
 
     const session = exchange?.session;
     const authedUser = exchange?.user;
+    let activeAccount = false;
     if (authedUser) {
         try {
             const classification = await loadAccountClassification(authedUser.id);
+            activeAccount = classification?.lifecycle === 'active';
             if (classification?.lifecycle === 'retired') {
                 return redirectUnavailableAccount(
                     () => supabase.auth.signOut({ scope: 'local' }),
@@ -572,6 +582,11 @@ async function handleGET(
         selectedRedirectIntent !== cookieNext ? cookieNext : null,
     );
     const redirectUrl = claimRestore.redirectUrl;
+    if (redirectUrl.pathname === '/analyze') {
+        redirectUrl.searchParams.delete('checkout');
+        redirectUrl.searchParams.delete('checkoutAttempt');
+        redirectUrl.searchParams.delete('checkoutDisclosure');
+    }
     redirectUrl.searchParams.set('verified', 'true');
 
     operationalLogger.emit({
@@ -586,6 +601,43 @@ async function handleGET(
             ...(claimRestore.errorCode ? { error_code: claimRestore.errorCode } : {}),
         },
     });
+
+    const intent = rawDestination && verifiedForCheckout && claimRestore.claimedForCheckout
+        ? verifiedOAuthCheckoutIntent(
+            cookieStore.get?.(OAUTH_CHECKOUT_COOKIE)?.value ?? null,
+            appRedirectUrlForRequest(request.url, rawDestination),
+        ) : null;
+    if (authedUser && intent) {
+        if (!activeAccount) {
+            const classification = await loadAccountClassification(authedUser.id).catch(() => null);
+            activeAccount = classification?.lifecycle === 'active';
+        }
+        const authCompletedAt = Date.now();
+        const checkout = activeAccount ? await continuePaidCheckoutAfterOAuth({
+            request, context, userId: authedUser.id, intent,
+        }) : null;
+        if (checkout) {
+            const response = NextResponse.redirect(new URL(checkout.url, appOrigin), {
+                status: 303,
+                headers: { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' },
+            });
+            for (const [name, { value, options }] of sessionCookies) response.cookies.set(name, value, options);
+            response.cookies.delete(AUTH_REDIRECT_INTENT_COOKIE);
+            response.cookies.delete(OAUTH_CHECKOUT_COOKIE);
+            if (checkout.kind === 'external') {
+                const events = prepareOAuthCheckoutEvents(request, {
+                    ...checkout, userId: authedUser.id, provider, authCompletedAt, attemptId: intent.attemptId,
+                });
+                if (events) {
+                    try { after(events.deliver); } catch { /* Analytics is best-effort. */ }
+                }
+            }
+            return response;
+        }
+        const response = redirectAndClearOAuthIntent(redirectUrl);
+        response.cookies.delete(OAUTH_CHECKOUT_COOKIE);
+        return response;
+    }
 
     return redirectAndClearOAuthIntent(redirectUrl);
 }

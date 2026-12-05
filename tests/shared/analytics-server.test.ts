@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { emitAnalysisLifecycleEvent } from '../../lib/services/analytics-server';
+import { emitAnalysisLifecycleEvent, prepareOAuthCheckoutEvents } from '../../lib/services/analytics-server';
 
 const REQUEST_ID = '123e4567-e89b-42d3-a456-426614174001';
 const USER_ID = '123e4567-e89b-42d3-a456-426614174000';
@@ -133,4 +133,39 @@ describe('server analysis lifecycle analytics', () => {
             preflight_id: PREFLIGHT_ID,
         });
     });
+});
+
+
+it('preserves the checkout browser session and defers analytics on the OAuth redirect', async () => {
+    vi.stubEnv('NEXT_PUBLIC_AMPLITUDE_API_KEY', 'checkout-test-key');
+    const send = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', send);
+    try {
+        const time = Date.now();
+        const cookie = Buffer.from(encodeURIComponent(JSON.stringify({
+            deviceId: 'synthetic-device', sessionId: time - 2000, lastEventTime: time - 1000,
+        }))).toString('base64');
+        const headers = { cookie: `AMP_checkout-t=${cookie}` };
+        const input = {
+            userId: USER_ID, attemptId: '123e4567-e89b-42d3-a456-426614174004', preflightId: PREFLIGHT_ID, provider: 'kakao',
+            planId: 'basic' as const, amountKrw: 4900, authCompletedAt: time,
+        };
+        expect(prepareOAuthCheckoutEvents(new Request('https://example.test/auth/callback', {
+            headers: { ...headers, 'Sec-GPC': '1' },
+        }), input)).toBeNull();
+        const prepared = prepareOAuthCheckoutEvents(new Request('https://example.test/auth/callback', { headers }), input);
+        expect(prepared?.time).toBe(time);
+        expect(send).not.toHaveBeenCalled();
+        await prepared?.deliver();
+        const body = JSON.parse(send.mock.calls[0]?.[1]?.body);
+        expect(body.events).toMatchObject([
+            { user_id: USER_ID, device_id: 'synthetic-device', session_id: time - 2000,
+                event_type: 'auth_completed', event_properties: { provider: 'kakao' }, time },
+            { user_id: USER_ID, device_id: 'synthetic-device', session_id: time - 2000,
+                event_type: 'checkout_redirected', event_properties: { plan_id: 'basic', preflight_id: PREFLIGHT_ID, amount_krw: 4900 } },
+        ]);
+    } finally {
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+    }
 });

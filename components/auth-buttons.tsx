@@ -31,6 +31,7 @@ interface OAuthResult {
 
 interface PerformOAuthSignInInput {
     now?: number;
+    checkoutAttemptId?: string;
     options: OAuthOptions;
     provider: 'kakao' | 'google';
     signInWithOAuth: (input: {
@@ -42,12 +43,13 @@ interface PerformOAuthSignInInput {
 
 export async function performOAuthSignIn({
     now,
+    checkoutAttemptId,
     options,
     provider,
     signInWithOAuth,
     storage,
 }: PerformOAuthSignInInput): Promise<OAuthResult> {
-    beginPendingAuthEvent({ now, provider, storage });
+    beginPendingAuthEvent({ now, provider, storage, checkoutAttemptId });
     try {
         const result = await signInWithOAuth({ provider, options });
         if (result.error) clearPendingAuthEvent(storage);
@@ -62,11 +64,13 @@ export async function performOAuthSignIn({
 // 로그인 버튼만 필요하므로 full useAuth(유저 조회/구독) 대신 supabase를 직접 호출한다.
 export function AuthButtons({
     redirectTo = '/analyze',
+    checkoutAttemptId,
     disabled = false,
     promptKakaoLogin = false,
     kakaoLabel = '카카오로 3초 만에 시작하기',
 }: {
     redirectTo?: string;
+    checkoutAttemptId?: string;
     disabled?: boolean;
     promptKakaoLogin?: boolean;
     kakaoLabel?: string;
@@ -104,6 +108,7 @@ export function AuthButtons({
             } : undefined;
             const { error } = await performOAuthSignIn({
                 provider,
+                checkoutAttemptId,
                 options: {
                     redirectTo: callbackUrl.toString(),
                     queryParams,

@@ -37,6 +37,17 @@ describe('OAuth analytics marker', () => {
         analyticsMocks.trackEvent.mockReset();
     });
 
+    it('uses the same attempt-specific event identifier on browser retry and server delivery', async () => {
+        const { beginPendingAuthEvent, completePendingAuthEvent } = await import('../../lib/services/analytics-auth');
+        const checkoutAttemptId = '123e4567-e89b-42d3-a456-426614174004';
+        const storage = createStorage();
+        beginPendingAuthEvent({ provider: 'kakao', now: STARTED_AT, storage, checkoutAttemptId });
+        completePendingAuthEvent({ provider: 'kakao', now: STARTED_AT + 2000, storage, userId: VALID_USER_ID });
+        expect(analyticsMocks.trackEvent).toHaveBeenLastCalledWith(
+            'auth_completed', { provider: 'kakao' }, `oauth-checkout-auth:${checkoutAttemptId}`,
+        );
+    });
+
     it('stores a timestamped provider marker and emits only the provider on start', async () => {
         const { beginPendingAuthEvent } = await import('../../lib/services/analytics-auth');
         const storage = createStorage();

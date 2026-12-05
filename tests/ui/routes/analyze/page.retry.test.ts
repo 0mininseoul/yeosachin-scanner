@@ -233,7 +233,7 @@ describe('analyze page preflight transitions', () => {
     }
 
     it.each(['basic', 'standard', 'plus'] as const)(
-        'consumes the %s checkout intent without starting a second page navigation',
+        'keeps the %s plan selected without creating an order from an OAuth URL',
         async (plan) => {
             const { preflightId } = pageMocks.preflight;
             window.history.replaceState(null, '', `/analyze?preflight=${preflightId}&claim=${NEW_CLAIM_TOKEN}&plan=${plan}&checkout=1#plans`);
@@ -263,17 +263,9 @@ describe('analyze page preflight transitions', () => {
             await act(async () => root.render(createElement(AnalyzePage)));
 
             expect(pageMocks.router.replace).not.toHaveBeenCalled();
-            expect(window.location.pathname + window.location.search + window.location.hash)
-                .toBe(`/analyze?preflight=${preflightId}&claim=${NEW_CLAIM_TOKEN}&plan=${plan}#plans`);
-            expect(checkoutRequest).toHaveBeenCalledExactlyOnceWith('/api/earlybird/checkout', {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: expect.any(String),
-            });
-            expect(JSON.parse(String(checkoutRequest.mock.calls[0][1].body)))
-                .toMatchObject({ planId: plan, preflightId });
+            expect(checkoutRequest).not.toHaveBeenCalled();
             expect(container.textContent).not.toContain('결제창으로 이동하고 있어요');
-            expect(pageMocks.hook.setError).toHaveBeenLastCalledWith('checkout temporarily unavailable');
+
         },
     );
 

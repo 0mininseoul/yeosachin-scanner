@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
     resolveProvider: vi.fn(),
     claimAnonymousPreflight: vi.fn(),
     emit: vi.fn(),
+    createCheckout: vi.fn(),
+    resolveCheckout: vi.fn(),
     observeRoute: vi.fn((
         _request: Request,
         _route: string,
@@ -39,12 +41,22 @@ vi.mock('@/lib/observability/server', () => ({
 vi.mock('@/lib/services/analysis/anonymous-preflight', () => ({
     claimAnonymousAnalysisV2Preflight: mocks.claimAnonymousPreflight,
 }));
+vi.mock('@/lib/services/earlybird/checkout', () => ({
+    createEarlybirdCheckout: mocks.createCheckout,
+}));
+vi.mock('@/lib/services/earlybird/checkout-redirect', () => ({
+    resolveGrobleCheckoutRedirect: mocks.resolveCheckout,
+}));
 vi.mock('@/config/dev-ui-deployment.json', () => ({
     default: { version: 1, deployments: [{ vercelProjectId: 'prj_dev_ui_test', supabaseProjectRef: 'devuitestproject' }] },
 }));
 
 import { GET } from '@/app/auth/callback/route';
+import { POST as issueCheckoutIntent } from '@/app/api/earlybird/checkout/intent/route';
+import { createAnonymousPreflightClaim } from '@/lib/services/analysis/anonymous-preflight-claim';
+import { OAUTH_CHECKOUT_COOKIE } from '@/lib/services/earlybird/oauth-checkout-intent';
 import { CANONICAL_APP_ORIGIN } from '@/lib/constants/app-url';
+import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION } from '@/lib/domain/earlybird/catalog';
 
 const devEmail = 'allowed@example.invalid';
 const devUserId = '123e4567-e89b-42d3-a456-426614174000';
@@ -67,6 +79,8 @@ function devOAuthUser(email = devEmail, provider = 'kakao', verified = true) {
 describe('OAuth callback redirects', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.createCheckout.mockReset();
+        mocks.resolveCheckout.mockReset();
         mocks.cookies.mockResolvedValue({
             getAll: vi.fn(() => []),
             set: vi.fn(),
@@ -283,6 +297,99 @@ describe('OAuth callback redirects', () => {
         );
     });
 
+    it.each(['direct', 'new Kakao signup', 'different plan', 'no signed intent', 'failed checkout', 'retry existing order'] as const)(
+        'handles an OAuth checkout with %s',
+        async situation => {
+            vi.stubEnv('ANONYMOUS_PREFLIGHT_CLAIM_SECRET', 'synthetic-checkout-intent-secret-0123456789');
+            const preflightId = '223e4567-e89b-42d3-a456-426614174000';
+            const orderId = '323e4567-e89b-42d3-a456-426614174000';
+            const kakao = situation === 'new Kakao signup';
+            const user = kakao ? { ...devOAuthUser(), identities: [{ provider: 'kakao', id: '1234' }] }
+                : devOAuthUser(devEmail, 'google');
+            if (kakao) {
+                mocks.resolveProvider.mockResolvedValueOnce('kakao');
+                vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+                    id: 1234, kakao_account: { phone_number: '+82 10-1234-5678' },
+                })));
+            }
+            const { token: claim } = createAnonymousPreflightClaim();
+            const intentRequest = new Request('https://yeosachin.com/api/earlybird/checkout/intent', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://yeosachin.com' },
+                body: JSON.stringify({ preflightId, claim, planId: 'basic', disclosureAccepted: true,
+                    disclosureVersion: EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION }),
+            });
+            const crossOrigin = new Request(intentRequest.clone(), {
+                headers: { 'Content-Type': 'application/json', Origin: 'https://example.test' },
+            });
+            expect((await issueCheckoutIntent(crossOrigin)).status).toBe(403);
+            const issued = await issueCheckoutIntent(intentRequest);
+            expect(issued.status).toBe(200);
+            expect(issued.headers.get('Set-Cookie')).toContain('HttpOnly');
+            const { attemptId } = await issued.json();
+            const signedCookie = issued.cookies.get(OAUTH_CHECKOUT_COOKIE)?.value;
+            const sessionCookie = { name: 'sb-test-auth-token', value: 'synthetic-session', options: { httpOnly: true, path: '/' } };
+
+            mocks.cookies.mockResolvedValue({
+                get: vi.fn((name: string) => name === OAUTH_CHECKOUT_COOKIE && situation !== 'no signed intent'
+                    ? { value: signedCookie } : undefined),
+                getAll: vi.fn(() => []),
+                set: vi.fn(),
+            });
+            mocks.createServerClient.mockImplementationOnce((_url, _key, config) => ({
+                auth: {
+                    exchangeCodeForSession: async () => {
+                        config.cookies.setAll([sessionCookie]);
+                        return { data: { user, session: kakao ? { provider_token: 'synthetic-provider-token' } : {} }, error: null };
+                    },
+                    getUser: mocks.getUser,
+                    signOut: mocks.signOut,
+                },
+            }));
+            mocks.getUser.mockResolvedValue({ data: { user }, error: null });
+            const classification = { id: user.id, account_class: 'production', traffic_class: 'external', lifecycle: 'active' };
+            let profileSynced = !kakao;
+            mocks.accountRpc.mockImplementation(async name => {
+                if (name === 'upsert_kakao_account_profile_v1') {
+                    profileSynced = true;
+                    return { data: [classification], error: null };
+                }
+                if (name === 'load_account_classification_v1') return {
+                    data: profileSynced ? [{ ...classification, classification_version: 'v1' }] : [], error: null,
+                };
+                return { data: [], error: null };
+            });
+            if (situation === 'failed checkout') mocks.createCheckout.mockRejectedValueOnce(new Error('stale pricing'));
+            else mocks.createCheckout.mockResolvedValueOnce({ orderId, created: true });
+            mocks.resolveCheckout.mockResolvedValueOnce(situation === 'retry existing order' ? null : 'https://groble.im/payment/example');
+            const plan = situation === 'different plan' ? 'standard' : 'basic';
+            const checkoutIntent = `/analyze?preflight=${preflightId}&claim=${claim}&plan=${plan}&checkout=1&checkoutAttempt=${attemptId}`;
+            const response = await GET(new Request(
+                `https://yeosachin.com/auth/callback?code=test-oauth&next=${encodeURIComponent(checkoutIntent)}`,
+                { headers: { cookie: `auth_redirect_intent=${encodeURIComponent(checkoutIntent)}` } },
+            ));
+            if (situation === 'direct' || kakao || situation === 'retry existing order') {
+                expect(response.status).toBe(303);
+                expect(response.headers.get('location')).toBe(situation !== 'retry existing order'
+                    ? 'https://groble.im/payment/example'
+                    : `https://yeosachin.com/earlybird?plan=basic&orderId=${orderId}`);
+                expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+                expect(response.headers.get('Cache-Control')).toContain('no-store');
+                expect(response.headers.get('Set-Cookie')).toContain('sb-test-auth-token=synthetic-session');
+                expect(response.headers.get('Set-Cookie')).toContain(`${OAUTH_CHECKOUT_COOKIE}=;`);
+                expect(mocks.createCheckout).toHaveBeenCalledExactlyOnceWith({
+                    userId: user.id, preflightId, planId: 'basic', disclosureVersion: EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+                });
+                expect(mocks.resolveCheckout).toHaveBeenCalledWith(user.id, { orderId, planId: 'basic' });
+            } else {
+                expect(response.status).toBe(307);
+                expect(response.headers.get('location')).toContain('/analyze?');
+                expect(response.headers.get('location')).not.toMatch(/claim=|checkout=/);
+                expect(mocks.resolveCheckout).not.toHaveBeenCalled();
+                if (situation !== 'failed checkout') expect(mocks.createCheckout).not.toHaveBeenCalled();
+            }
+        },
+    );
+
     it('claims when the OAuth callback carries the preflight continuation at top level', async () => {
         const userId = '123e4567-e89b-42d3-a456-426614174000';
         mocks.exchangeCodeForSession.mockResolvedValue({
@@ -301,7 +408,7 @@ describe('OAuth callback redirects', () => {
             expect.objectContaining({ client: expect.any(Object) }),
         );
         expect(response.headers.get('location')).toBe(
-            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&checkout=1&verified=true`
+            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&verified=true`
         );
     });
 
@@ -331,7 +438,7 @@ describe('OAuth callback redirects', () => {
             expect.objectContaining({ client: expect.any(Object) }),
         );
         expect(response.headers.get('location')).toBe(
-            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&checkout=1&verified=true`
+            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&verified=true`
         );
     });
 
@@ -369,7 +476,7 @@ describe('OAuth callback redirects', () => {
             expect.objectContaining({ client: expect.any(Object) }),
         );
         expect(response.headers.get('location')).toBe(
-            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&checkout=1&verified=true`
+            `${CANONICAL_APP_ORIGIN}/analyze?preflight=223e4567-e89b-42d3-a456-426614174000&plan=standard&verified=true`
         );
     });
 
@@ -424,7 +531,7 @@ describe('OAuth callback redirects', () => {
         ));
 
         expect(response.headers.get('location')).toBe(
-            `${CANONICAL_APP_ORIGIN}/analyze?preflight=${ownerPreflightId}&plan=standard&checkout=1&verified=true`
+            `${CANONICAL_APP_ORIGIN}/analyze?preflight=${ownerPreflightId}&plan=standard&verified=true`
         );
     });
 

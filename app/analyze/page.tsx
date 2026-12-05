@@ -8,7 +8,6 @@ import { useAuth } from '@/hooks/useAuth';
 import { useAnalysisV2Preflight } from '@/hooks/useAnalysisV2Preflight';
 import {
     HydrationSafePlanQueryObserver,
-    useHydrationSafeCheckoutPlanQuery,
     useHydrationSafePlanQuery,
 } from '@/hooks/useHydrationSafePlanQuery';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
@@ -29,7 +28,6 @@ import {
     isEarlybirdPlanSelectable,
     isCurrentEarlybirdCheckoutStatusCta,
     isSafeEarlybirdCheckoutContinuationUrl,
-    recoverPendingEarlybirdCheckout,
     recoverOrRefreshStaleEarlybirdPricing,
     resolveEarlybirdPricingBoundary,
 } from '@/lib/services/earlybird/ui-state';
@@ -59,15 +57,7 @@ import {
     planSelectedEventKey,
     planViewEventKey,
 } from '@/lib/services/earlybird/analytics-state';
-import {
-    AUTO_CHECKOUT_QUERY_PARAM,
-    checkoutContinuationKey,
-    checkoutContinuationPlan,
-    hasCheckoutContinuationIntent,
-    shouldClearAutoCheckoutUiPending,
-    shouldAutoSubmitEarlybirdAction,
-} from '@/lib/services/earlybird/post-login-checkout';
-import { TopBar, BrandMark, Eyebrow, CaseCard, Panel, PrimaryButton } from '@/components/case-ui';
+import { TopBar, Eyebrow, CaseCard, Panel, PrimaryButton } from '@/components/case-ui';
 import { InstagramLookupLink } from '@/components/instagram-lookup-link';
 import { LoginModal } from '@/components/login-modal';
 import { PreflightPendingStatus, PreflightStatusRetryNotice } from '@/components/preflight-pending-status';
@@ -113,10 +103,9 @@ export default function AnalyzePage() {
     const [waitlistComplete, setWaitlistComplete] = useState(false);
     const [checkoutStatusCta, setCheckoutStatusCta] = useState<CheckoutStatusCta | null>(null);
     const [loginPromptOpen, setLoginPromptOpen] = useState(false);
-    const [autoCheckoutRequested, setAutoCheckoutRequested] = useState(false);
-    const [autoCheckoutPreflightId, setAutoCheckoutPreflightId] = useState<string | null>(null);
-    const [autoCheckoutPlan, setAutoCheckoutPlan] = useState<PlanId | null>(null);
-    const [autoCheckoutUiPending, setAutoCheckoutUiPending] = useState(false);
+    const [checkoutAttempt, setCheckoutAttempt] = useState<{
+        id: string; preflightId: string; planId: PlanId;
+    } | null>(null);
     const [precheckoutSurface, setPrecheckoutSurface] = useState<PrecheckoutSurfaceState>({
         preflightId: null,
         surface: 'awaiting',
@@ -134,7 +123,6 @@ export default function AnalyzePage() {
     const [bliteResultShown, setBliteResultShown] = useState(false);
     const handleBliteResultShown = useCallback(() => setBliteResultShown(true), []);
     const querySelectedPlan = useHydrationSafePlanQuery();
-    const queryCheckoutPlan = useHydrationSafeCheckoutPlanQuery();
     const router = useRouter();
     const { user, loading: authLoading } = useAuth();
     const checkoutDisclosureVersion = checkoutDisclosure && checkoutDisclosure.ownerId === user?.id
@@ -145,9 +133,6 @@ export default function AnalyzePage() {
     const planViewsTrackedRef = useRef(new Set<string>());
     const planSelectionsTrackedRef = useRef(new Set<string>());
     const stalePricingRefreshHandledRef = useRef<string | null>(null);
-    const autoCheckoutAttemptedRef = useRef<string | null>(null);
-    const autoCheckoutRecoveryRequestedRef = useRef(false);
-    const checkoutRecoveryGuardRef = useRef({ inFlight: false });
     const {
         targetInstagramId,
         preflightStartedAt,
@@ -214,46 +199,12 @@ export default function AnalyzePage() {
     // CTA. A late 409 must not leave this message behind after the user has
     // selected another plan or started a new preflight.
     const visibleError = activeCheckoutStatusCta?.message ?? error;
-    // Must not wait on activePrecheckoutSurface: on the very first hydration
-    // after an OAuth reload the surface is still 'awaiting', and gating on
-    // 'legacy' here is exactly what let the initial form and the four-stage
-    // demo flash before this transition screen could take over.
-    const autoCheckoutTransitionVisible = Boolean(user)
-        && (autoCheckoutUiPending || queryCheckoutPlan !== null);
-
-    const removeAutoCheckoutQuery = useCallback(() => {
-        if (typeof window === 'undefined') return;
-        const nextUrl = new URL(window.location.href);
-        if (!nextUrl.searchParams.has(AUTO_CHECKOUT_QUERY_PARAM)) return;
-        nextUrl.searchParams.delete(AUTO_CHECKOUT_QUERY_PARAM);
-        // A router navigation here can compete with the checkout document navigation.
-        window.history.replaceState(null, '', `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`);
-    }, []);
-
-    const clearAutoCheckoutContinuation = useCallback(() => {
-        setAutoCheckoutRequested(false);
-        setAutoCheckoutPreflightId(null);
-        setAutoCheckoutPlan(null);
-        setAutoCheckoutUiPending(false);
-        autoCheckoutAttemptedRef.current = null;
-        autoCheckoutRecoveryRequestedRef.current = false;
-        removeAutoCheckoutQuery();
-    }, [removeAutoCheckoutQuery]);
-
-    const consumeAutoCheckoutContinuation = useCallback(() => {
-        setAutoCheckoutRequested(false);
-        setAutoCheckoutPreflightId(null);
-        setAutoCheckoutPlan(null);
-        removeAutoCheckoutQuery();
-    }, [removeAutoCheckoutQuery]);
-
     useEffect(() => {
         if (
             !stalePricingPreflightId
             || stalePricingRefreshHandledRef.current === stalePricingPreflightId
         ) return;
         stalePricingRefreshHandledRef.current = stalePricingPreflightId;
-        clearAutoCheckoutContinuation();
         const refreshActions = {
             reset,
             clearGirlfriendInstagramId: () => setGirlfriendInstagramId(''),
@@ -287,7 +238,6 @@ export default function AnalyzePage() {
         });
     }, [
         analyticsEligible,
-        clearAutoCheckoutContinuation,
         effectiveSelectedPlan,
         reset,
         router,
@@ -300,7 +250,6 @@ export default function AnalyzePage() {
             !readyPreflight
             || !exclusionDecided
             || !analyticsEligible
-            || autoCheckoutUiPending
             || activePrecheckoutSurface !== 'legacy'
         ) return;
         for (const plan of readyPreflight.plans) {
@@ -327,7 +276,6 @@ export default function AnalyzePage() {
     }, [
         activePrecheckoutSurface,
         analyticsEligible,
-        autoCheckoutUiPending,
         exclusionDecided,
         readyPreflight,
     ]);
@@ -339,14 +287,6 @@ export default function AnalyzePage() {
         const params = new URLSearchParams(window.location.search);
         const resumablePreflightId = params.get('preflight');
         const shouldAutostart = params.get('autostart') === '1';
-        const requestedCheckoutPlan = checkoutContinuationPlan(params);
-        setAutoCheckoutRequested(requestedCheckoutPlan !== null);
-        setAutoCheckoutPreflightId(
-            requestedCheckoutPlan && resumablePreflightId ? resumablePreflightId : null,
-        );
-        setAutoCheckoutPlan(requestedCheckoutPlan);
-        setAutoCheckoutUiPending(hasCheckoutContinuationIntent(params));
-
         const resumableClaimToken = params.get('claim');
         const storage = availablePendingTargetStorage();
         if (resumablePreflightId && (user || resumableClaimToken)) {
@@ -373,7 +313,6 @@ export default function AnalyzePage() {
                 resumableClaimToken ?? undefined,
             ).then((resumed) => {
                 if (!resumed) {
-                    clearAutoCheckoutContinuation();
                     if (storage) clearPendingAnalysisTarget(storage);
                 }
             });
@@ -397,7 +336,7 @@ export default function AnalyzePage() {
         }
 
         if (!shouldAutostart || !pending) return;
-    }, [authLoading, clearAutoCheckoutContinuation, resumePreflight, router, user]);
+    }, [authLoading, resumePreflight, router, user]);
 
     useEffect(() => {
         if (user || !loginFallbackRequired || !instagramId.trim()) return;
@@ -406,7 +345,6 @@ export default function AnalyzePage() {
     }, [instagramId, loginFallbackRequired, user]);
 
     const handleStartPreflight = async () => {
-        clearAutoCheckoutContinuation();
         if (devPresentation && !user) {
             storePendingAnalysisTarget(sessionStorage, instagramId);
             setLoginPromptOpen(true);
@@ -460,9 +398,6 @@ export default function AnalyzePage() {
     }, [analyticsEligible, readyPreflight]);
 
     const handlePlanSelection = (planId: PlanId) => {
-        if (autoCheckoutRequested && autoCheckoutPlan !== planId) {
-            clearAutoCheckoutContinuation();
-        }
         setCheckoutStatusCta(null);
         setSelectedPlan(planId);
         trackPlanSelection(planId);
@@ -489,7 +424,6 @@ export default function AnalyzePage() {
         setPrecheckoutSurface({ preflightId, surface: 'legacy' });
     }, [immersivePreflight?.preflightId]);
     const handleRetryPreflight = useCallback(async () => {
-        clearAutoCheckoutContinuation();
         const retryTarget = targetInstagramId;
         if (!retryTarget) return;
         const activePreflightId = preflight?.preflightId;
@@ -519,7 +453,7 @@ export default function AnalyzePage() {
         const next = new URLSearchParams({ preflight: accepted.preflightId });
         if (accepted.claimToken) next.set('claim', accepted.claimToken);
         router.replace(`/analyze?${next.toString()}`);
-    }, [clearAutoCheckoutContinuation, devPresentation, fixtureScenario, preflight?.preflightId, reset, router, startPreflight, targetInstagramId, user]);
+    }, [devPresentation, fixtureScenario, preflight?.preflightId, reset, router, startPreflight, targetInstagramId, user]);
     useEffect(() => {
         // Fires once, exactly on the explicit CTA transition — whether the legacy surface
         // initially renders the pending status or the ready target/plans. A later readiness
@@ -540,9 +474,7 @@ export default function AnalyzePage() {
     };
 
     const handleEarlybirdAction = useCallback(async () => {
-        const autoCheckoutAttempt = autoCheckoutRecoveryRequestedRef.current;
         if (!effectiveSelectedPlan || !readyPreflight || !selectedPlanAvailable) {
-            if (autoCheckoutAttempt) setAutoCheckoutUiPending(false);
             return;
         }
         if (!canSubmitEarlybirdSelection(
@@ -550,15 +482,11 @@ export default function AnalyzePage() {
             DISCLOSURE_ACCEPTED,
             selectedPlanAvailable
         )) {
-            if (autoCheckoutAttempt) setAutoCheckoutUiPending(false);
             return;
         }
 
-        autoCheckoutRecoveryRequestedRef.current = false;
-
         trackPlanSelection(effectiveSelectedPlan);
         if (!user) {
-            if (autoCheckoutAttempt) setAutoCheckoutUiPending(false);
             if (analyticsEligible && isPaidEarlybirdPlanId(effectiveSelectedPlan)) {
                 // The checkout flow begins at the click that opens the auth
                 // prompt. This keeps the anonymous pricing funnel measurable;
@@ -581,6 +509,33 @@ export default function AnalyzePage() {
                     : {}),
             };
             if (analyticsEligible) trackEvent(EVENTS.LOGIN_PROMPTED, loginProperties);
+            setCheckoutAttempt(null);
+            if (!devPresentation && claimToken && isPaidEarlybirdPlanId(effectiveSelectedPlan)) {
+                setPurchaseSubmitting(true);
+                try {
+                    const response = await fetch('/api/earlybird/checkout/intent', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            preflightId: readyPreflight.preflightId,
+                            planId: effectiveSelectedPlan,
+                            claim: claimToken,
+                            disclosureAccepted: DISCLOSURE_ACCEPTED,
+                            disclosureVersion: checkoutDisclosureVersion,
+                        }),
+                    });
+                    if (response.ok) {
+                        const { attemptId } = await response.json();
+                        if (typeof attemptId === 'string') {
+                            setCheckoutAttempt({ id: attemptId, preflightId: readyPreflight.preflightId, planId: effectiveSelectedPlan });
+                        }
+                    }
+                } catch {
+                    // The plan can still be selected after login.
+                } finally {
+                    setPurchaseSubmitting(false);
+                }
+            }
             setLoginPromptOpen(true);
             return;
         }
@@ -589,7 +544,6 @@ export default function AnalyzePage() {
         setWaitlistComplete(false);
         setCheckoutStatusCta(null);
         setError(null);
-        let checkoutRedirectStarted = false;
         try {
             const paidPlan = isPaidEarlybirdPlanId(effectiveSelectedPlan);
             const analyticsProperties = {
@@ -640,30 +594,6 @@ export default function AnalyzePage() {
                     effectiveSelectedPlan
                 );
                 if (lineageStatusAction) {
-                    if (
-                        lineageStatusAction.kind === 'active_pending'
-                        && autoCheckoutAttempt
-                        && isPaidEarlybirdPlanId(effectiveSelectedPlan)
-                    ) {
-                        const recoveryResult = await recoverPendingEarlybirdCheckout(
-                            readyPreflight.preflightId,
-                            effectiveSelectedPlan,
-                            checkoutRecoveryGuardRef.current,
-                            {
-                                request: fetch,
-                                redirectCheckout: nextUrl => {
-                                    checkoutRedirectStarted = true;
-                                    if (analyticsEligible) {
-                                        trackEvent(EVENTS.CHECKOUT_REDIRECTED, analyticsProperties);
-                                    }
-                                    window.location.assign(nextUrl);
-                                },
-                                setPending: setPurchaseSubmitting,
-                                showError: setError,
-                            },
-                        );
-                        if (recoveryResult === 'checkout_recovered') return;
-                    }
                     const lineageMessage = payload && typeof payload === 'object'
                         && 'error' in payload && typeof payload.error === 'string'
                         && payload.error.length <= 200
@@ -719,7 +649,6 @@ export default function AnalyzePage() {
             // strictly same-origin and do not count it as a payment redirect.
             if (devPresentation && payload && typeof payload === 'object' && 'nextUrl' in payload
                 && typeof payload.nextUrl === 'string' && isSafeDevUiCheckoutUrl(payload.nextUrl)) {
-                checkoutRedirectStarted = true;
                 window.location.assign(payload.nextUrl);
                 return;
             }
@@ -730,7 +659,6 @@ export default function AnalyzePage() {
                 && typeof payload.nextUrl === 'string'
                 && isSafeEarlybirdDemoProgressUrl(payload.nextUrl)
             ) {
-                checkoutRedirectStarted = true;
                 window.location.assign(payload.nextUrl);
                 return;
             }
@@ -742,20 +670,16 @@ export default function AnalyzePage() {
                 return;
             }
             if (analyticsEligible) trackEvent(EVENTS.CHECKOUT_REDIRECTED, analyticsProperties);
-            checkoutRedirectStarted = true;
             window.location.assign(payload.nextUrl);
         } catch {
             setError('요청을 처리하지 못했습니다. 잠시 후 다시 시도해주세요.');
         } finally {
             setPurchaseSubmitting(false);
-            if (shouldClearAutoCheckoutUiPending({
-                autoCheckoutAttempt,
-                checkoutRedirectStarted,
-            })) setAutoCheckoutUiPending(false);
         }
     }, [
         DISCLOSURE_ACCEPTED,
         checkoutDisclosureVersion,
+        claimToken,
         devPresentation,
         analyticsEligible,
         effectiveSelectedCard,
@@ -771,82 +695,12 @@ export default function AnalyzePage() {
         user,
     ]);
 
-    useEffect(() => {
-        if (autoCheckoutUiPending && !preflight && error) {
-            clearAutoCheckoutContinuation();
-            return;
-        }
-        if (
-            autoCheckoutUiPending
-            && autoCheckoutRequested
-            && readyPreflight
-            && exclusionDecided
-            && autoCheckoutPlan
-            && (
-                autoCheckoutPreflightId !== readyPreflight.preflightId
-                || autoCheckoutPlan !== effectiveSelectedPlan
-                || !selectedPlanAvailable
-            )
-        ) {
-            clearAutoCheckoutContinuation();
-            return;
-        }
-
-        const preflightId = readyPreflight?.preflightId ?? null;
-        if (!shouldAutoSubmitEarlybirdAction({
-            requested: autoCheckoutRequested,
-            authenticated: Boolean(user),
-            ready: readyPreflight !== null,
-            preflightId,
-            requestedPreflightId: autoCheckoutPreflightId,
-            requestedPlanId: autoCheckoutPlan,
-            planId: effectiveSelectedPlan,
-            exclusionDecided,
-            planAvailable: selectedPlanAvailable,
-            submitting: purchaseSubmitting,
-            attemptedKey: autoCheckoutAttemptedRef.current,
-        })) return;
-        if (!preflightId || !effectiveSelectedPlan) return;
-
-        autoCheckoutAttemptedRef.current = checkoutContinuationKey(
-            preflightId,
-            effectiveSelectedPlan,
-        );
-        // Only after every exact check above has passed: release the legacy
-        // surface so a failed submission still lands on the plan/error screen
-        // instead of replaying the four-stage demo. Same rule as the CTA path:
-        // the sheet is gone, so the heading's eyebrow comes back.
-        setBliteResultShown(false);
-        setPrecheckoutSurface({ preflightId, surface: 'legacy' });
-        consumeAutoCheckoutContinuation();
-        autoCheckoutRecoveryRequestedRef.current = true;
-        void handleEarlybirdAction();
-    }, [
-        preflight,
-        error,
-        autoCheckoutRequested,
-        autoCheckoutPlan,
-        autoCheckoutPreflightId,
-        autoCheckoutUiPending,
-        clearAutoCheckoutContinuation,
-        consumeAutoCheckoutContinuation,
-        effectiveSelectedPlan,
-        exclusionDecided,
-        handleEarlybirdAction,
-        purchaseSubmitting,
-        readyPreflight,
-        router,
-        selectedPlanAvailable,
-        user,
-    ]);
-
     const handleReset = () => {
         const activePreflightId = preflight?.preflightId;
         const storage = availablePendingTargetStorage();
         if (storage && activePreflightId) {
             clearPreflightDisplayTarget(storage, activePreflightId);
         }
-        clearAutoCheckoutContinuation();
         try {
             clearPendingAnalysisTarget(sessionStorage);
         } catch {
@@ -893,9 +747,10 @@ export default function AnalyzePage() {
             plan: effectiveSelectedPlan ?? '',
         });
     if (!loginFallbackRequired && claimToken) loginRedirectParams.set('claim', claimToken);
-    if (!loginFallbackRequired && readyPreflight && effectiveSelectedPlan && selectedPlanAvailable) {
-        loginRedirectParams.set(AUTO_CHECKOUT_QUERY_PARAM, '1');
-    }
+    const checkoutAttemptId = !loginFallbackRequired && checkoutAttempt
+        && checkoutAttempt.preflightId === readyPreflight?.preflightId
+        && checkoutAttempt.planId === effectiveSelectedPlan ? checkoutAttempt.id : undefined;
+    if (checkoutAttemptId) loginRedirectParams.set('checkoutAttempt', checkoutAttemptId);
     const loginRedirectTo = devPresentation && !user ? '/analyze?autostart=1' : `/analyze?${loginRedirectParams.toString()}`;
 
     if (authLoading) {
@@ -908,7 +763,6 @@ export default function AnalyzePage() {
 
     const showEarlybirdPromotion = earlybirdPromotionActive
         && !devPresentation
-        && !autoCheckoutTransitionVisible
         && exclusionDecided
         && activePrecheckoutSurface === 'legacy'
         && !!readyPreflight;
@@ -934,21 +788,7 @@ export default function AnalyzePage() {
             <main className="mx-auto max-w-[500px] px-5 pb-16 pt-7">
                 {devPresentation && <p className="mb-5 border-l-2 border-amber pl-3 text-[13px] text-fg-dim">Dev UI 검증 · 입력한 이름의 합성 프로필을 사용합니다. 모의 결제 후 더미 분석이 진행됩니다.</p>}
                 {retryingStatus && <PreflightStatusRetryNotice />}
-                {autoCheckoutTransitionVisible && preflight?.status !== 'blocked' ? (
-                    <CaseCard bracket="var(--color-blood)" className="mt-7 p-7 text-center">
-                        <div role="status" aria-live="polite">
-                            <div className="mx-auto flex h-14 w-14 items-center justify-center border border-line bg-ink">
-                                <BrandMark size={26} className="anim-blink text-blood" />
-                            </div>
-                            <h1 className="mt-5 text-[22px] font-extrabold text-fg">
-                                결제창으로 이동하고 있어요
-                            </h1>
-                            <p className="mt-2 text-[13px] text-fg-dim">
-                                잠시만 기다려주세요.
-                            </p>
-                        </div>
-                    </CaseCard>
-                ) : !preflight ? (
+                {!preflight ? (
                     <>
                         <AnalysisTargetHeading />
 
@@ -1029,8 +869,7 @@ export default function AnalyzePage() {
                         )}
 
                         {immersivePreflight
-                            && !autoCheckoutTransitionVisible
-                            && activePrecheckoutSurface !== 'legacy' && (
+                                                && activePrecheckoutSurface !== 'legacy' && (
                             <PrecheckoutImmersive
                                 key={`${immersivePreflight.preflightId}:${claimToken ?? ''}`}
                                 preflightId={immersivePreflight.preflightId}
@@ -1055,7 +894,7 @@ export default function AnalyzePage() {
 
                         {exclusionDecided && activePrecheckoutSurface === 'legacy' && readyPreflight && (
                             <>
-                                {!autoCheckoutTransitionVisible && <AnalysisTargetCard target={readyPreflight.target} />}
+                                <AnalysisTargetCard target={readyPreflight.target} />
 
                                 <AnalysisPlanSection>
                                     <AnalysisPlanCards
@@ -1146,6 +985,7 @@ export default function AnalyzePage() {
                 open={loginPromptOpen}
                 onClose={() => setLoginPromptOpen(false)}
                 redirectTo={loginRedirectTo}
+                checkoutAttemptId={checkoutAttemptId}
             />
 
         </div>

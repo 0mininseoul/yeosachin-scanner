@@ -313,6 +313,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
 interface QueuedEvent {
     eventName: AnalyticsEvent;
     identityRevision: number;
+    insertId?: string;
     properties: AnalyticsProperties;
 }
 
@@ -505,7 +506,8 @@ function flushQueue(): void {
         const event = queuedEvents.shift();
         if (!event) return;
         try {
-            initializedSdk.track(event.eventName, event.properties);
+            if (event.insertId) initializedSdk.track(event.eventName, event.properties, { insert_id: event.insertId });
+            else initializedSdk.track(event.eventName, event.properties);
         } catch {
             // Analytics delivery is best-effort and must not affect product behavior.
         }
@@ -544,9 +546,9 @@ function waitForAnalyticsIdentity(deadline: number): Promise<boolean> {
     });
 }
 
-function enqueue(eventName: AnalyticsEvent, properties: AnalyticsProperties): void {
+function enqueue(eventName: AnalyticsEvent, properties: AnalyticsProperties, insertId?: string): void {
     if (queuedEvents.length === MAX_QUEUED_EVENTS) queuedEvents.shift();
-    queuedEvents.push({ eventName, identityRevision, properties });
+    queuedEvents.push({ eventName, identityRevision, properties, insertId });
 }
 
 function pruneQueuedEventsForCurrentIdentity(): void {
@@ -887,11 +889,12 @@ export function initAmplitude(resolvedUserId: string | null): Promise<boolean> {
 export function trackEvent(
     eventName: AnalyticsEvent,
     properties?: Record<string, unknown>,
+    insertId?: string,
 ): void {
     if (identityDeliveryBlocked || !APPROVED_EVENTS.has(eventName) || !configuredApiKey()) return;
 
     try {
-        enqueue(eventName, validateProperties(eventName, properties));
+        enqueue(eventName, validateProperties(eventName, properties), insertId);
         if (initializedSdk) {
             flushQueue();
         }
