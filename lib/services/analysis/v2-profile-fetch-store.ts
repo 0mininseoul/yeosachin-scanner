@@ -273,7 +273,7 @@ function canonicalRequestedUsernames(usernames: readonly string[]): string[] {
     return parsed;
 }
 
-function canonicalProfile(profile: InstagramProfile): AnalysisV2CheckpointProfile {
+export function canonicalProfile(profile: InstagramProfile): AnalysisV2CheckpointProfile {
     const parsed = inputProfileSchema.safeParse(profile);
     if (!parsed.success) {
         throw new Error(
