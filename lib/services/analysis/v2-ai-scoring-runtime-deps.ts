@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { captureDevStandardReverseLikes, replayDevStandardReverseLikes } from './v2-standard-archive-reverse-likes';
 import { z } from 'zod';
 import type { SelectedAnalysisMedia } from '@/lib/domain/analysis/media-policy';
@@ -382,6 +383,12 @@ const retainedBasic1939ReverseReceipt = retainedReverseLikeOperation.extend({
     maxChargeUsd: z.coerce.number().min(0).max(100_000),
 }).strict();
 
+const savedCurrentReverseReceipt = retainedBasic1939ReverseReceipt.extend({
+    savedCurrentCollection: z.literal(true),
+    datasetIdHash: z.string().regex(SHA256_PATTERN),
+    likerRowsHash: z.string().regex(SHA256_PATTERN),
+});
+
 async function loadRetainedBasic1939ReverseReceipt(claim: AnalysisV2StageReadClaim) {
     const { data, error } = await supabaseAdmin.rpc('load_paid_basic_1939_reverse_archive_v1', {
         p_request_id: claim.requestId,
@@ -392,7 +399,7 @@ async function loadRetainedBasic1939ReverseReceipt(claim: AnalysisV2StageReadCla
     if (error) throw new Error(`PAID_BASIC_1939_REVERSE_ARCHIVE_UNAVAILABLE: ${safeRpcCode(error)}`);
     return data === null ? null : z.union([
         retainedBasic1939ReverseReceipt,
-        retainedBasic1939ReverseReceipt.extend({ savedCurrentCollection: z.literal(true) }),
+        savedCurrentReverseReceipt,
         z.object({ firstCollection: z.literal(true) }).strict(),
     ]).parse(data);
 }
@@ -559,7 +566,8 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                 : null;
             const firstCollection = retainedBasic !== null && 'firstCollection' in retainedBasic;
             const savedCurrentCollection = retainedBasic !== null && 'savedCurrentCollection' in retainedBasic;
-            const executeRetainedBasic = async (receipt: z.infer<typeof retainedBasic1939ReverseReceipt>) => {
+            const executeRetainedBasic = async (receipt: NonNullable<Awaited<ReturnType<typeof loadRetainedBasic1939ReverseReceipt>>>
+                & z.infer<typeof retainedBasic1939ReverseReceipt>) => {
                 // Signed decisions can change shortlist order. The six exact
                 // original post/owner/count tuples must still reproduce both hashes.
                 const matches = (prefix: typeof candidates, remaining: typeof candidates): boolean => {
@@ -580,6 +588,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     throw new Error(savedCurrentCollection
                         ? 'ANALYSIS_V2_REVERSE_LIKE_ARCHIVE_SCOPE_MISMATCH' : 'PAID_BASIC_1939_REVERSE_ARCHIVE_SCOPE_DRIFT');
                 }
+                const pinnedDataset = 'savedCurrentCollection' in receipt
+                    ? savedCurrentReverseReceipt.parse(receipt) : undefined;
+                let verifiedDataset = false;
                 const likers = await adapter.getPostLikers(candidates.map(row => row.postUrl), REVERSE_LIKE_LIMIT, {
                     resumeRunId: receipt.runId,
                     logicalProvider: 'apify',
@@ -587,7 +598,21 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                     credentialSlot: receipt.credentialSlot,
                     maxChargeUsd: receipt.maxChargeUsd,
                     recordUsage: () => undefined,
+                    ...(pinnedDataset ? { onProviderDatasetResolved(datasetId: string) {
+                        if (createHash('sha256').update(datasetId).digest('hex') !== pinnedDataset.datasetIdHash) {
+                            throw new Error('ANALYSIS_V2_REVERSE_LIKE_DATASET_ID_MISMATCH');
+                        }
+                        verifiedDataset = true;
+                    } } : {}),
                 });
+                if (pinnedDataset) {
+                    const rows = [...new Set(likers.map(liker =>
+                        [canonicalPostUrl(liker.postUrl), liker.username.trim().replace(/^@/, '').toLowerCase()].join('\n')
+                    ))].sort();
+                    if (!verifiedDataset || createHash('sha256').update(JSON.stringify(rows)).digest('hex') !== pinnedDataset.likerRowsHash) {
+                        throw new Error('ANALYSIS_V2_REVERSE_LIKE_DATASET_CONTENT_MISMATCH');
+                    }
+                }
                 return { operationKey: receipt.operationKey, likers };
             };
             const executeApify = async () => {

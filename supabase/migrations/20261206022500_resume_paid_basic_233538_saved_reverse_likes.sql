@@ -28,7 +28,8 @@ BEGIN
     END IF;
 
     SELECT jsonb_build_object('savedCurrentCollection',true,'operationKey',r.operation_key,'inputHash',r.input_hash,
-        'actorId',r.actor_id,'credentialSlot',r.credential_slot,'runId',r.run_id,'maxChargeUsd',r.max_charge_usd)
+        'actorId',r.actor_id,'credentialSlot',r.credential_slot,'runId',r.run_id,'maxChargeUsd',r.max_charge_usd,
+        'datasetIdHash',m.payload->>'datasetIdHash','likerRowsHash',m.payload->>'likerRowsHash')
       INTO receipt
     FROM public.paid_basic_233538_replay_scope_v1(p_request) scope
     JOIN public.maintenance_jobs m ON (m.kind,m.target_key_hash,m.state)
@@ -51,7 +52,8 @@ $$;
 -- The owner passes the hash of the absent Cloud Task name, the UTC provider row
 -- snapshot, and the external Apify run/dataset read proof. No raw proof is stored.
 CREATE FUNCTION public.resume_paid_basic_233538_saved_reverse_likes_v1(
-    p_request uuid,p_absent_task_sha text,p_provider_row_sha text,p_dataset_proof_sha text
+    p_request uuid,p_absent_task_sha text,p_provider_row_sha text,p_dataset_proof_sha text,
+    p_dataset_id_sha text,p_liker_rows_sha text
 ) RETURNS text LANGUAGE plpgsql SET search_path='' SET lock_timeout='1s' SET TimeZone='UTC' AS $$
 DECLARE
     paid public.earlybird_orders%ROWTYPE;
@@ -72,7 +74,8 @@ DECLARE
 BEGIN
     IF p_request IS NULL OR (
         p_absent_task_sha~'^[a-f0-9]{64}$' AND p_provider_row_sha~'^[a-f0-9]{64}$'
-        AND p_dataset_proof_sha~'^[a-f0-9]{64}$') IS NOT TRUE THEN RETURN 'blocked'; END IF;
+        AND p_dataset_proof_sha~'^[a-f0-9]{64}$' AND p_dataset_id_sha~'^[a-f0-9]{64}$'
+        AND p_liker_rows_sha~'^[a-f0-9]{64}$') IS NOT TRUE THEN RETURN 'blocked'; END IF;
     PERFORM FROM public.paid_analysis_capacity_policy WHERE singleton AND max_active=2 FOR UPDATE NOWAIT;
     IF NOT FOUND THEN RETURN 'waiting'; END IF;
     IF NOT pg_try_advisory_xact_lock(hashtextextended(p_request::text,0)) THEN RETURN 'retry'; END IF;
@@ -184,6 +187,7 @@ BEGIN
 
     seal_payload:=jsonb_build_object('version',1,'oldTaskHash',p_absent_task_sha,'providerRowHash',p_provider_row_sha,
         'providerBindingHash',public.paid_basic_233538_reverse_binding_sha_v1(provider_run),'datasetProofHash',p_dataset_proof_sha,
+        'datasetIdHash',p_dataset_id_sha,'likerRowsHash',p_liker_rows_sha,
         'priorReplayHash',encode(sha256(convert_to(original_marker::text,'UTF8')),'hex'),
         'jobInputHash',job.input_hash,'screeningHash',screening_hash,
         'priorJobHash',encode(sha256(convert_to(to_jsonb(job)::text,'UTF8')),'hex'),
@@ -259,6 +263,6 @@ $migration$;
 REVOKE ALL ON FUNCTION public.paid_basic_233538_reverse_rearm_key_v1(uuid),
     public.paid_basic_233538_reverse_binding_sha_v1(public.analysis_v2_provider_runs),
     public.load_paid_basic_233538_saved_reverse_v1(uuid,text,uuid,text),
-    public.resume_paid_basic_233538_saved_reverse_likes_v1(uuid,text,text,text)
+    public.resume_paid_basic_233538_saved_reverse_likes_v1(uuid,text,text,text,text,text)
 FROM PUBLIC,anon,authenticated,service_role;
 COMMIT;

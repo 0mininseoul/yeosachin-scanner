@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
@@ -744,7 +745,12 @@ describe('analysis V2 reverse-like production collector', () => {
             candidate.postUrl, '0', 'true'].map(part => `${Buffer.byteLength(part, 'utf8')}:${part}`).join('\n');
         const operationKey = createAnalysisV2ProviderOperationKey('candidate-likers', canonicalInput);
         const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
-        const getPostLikers = vi.fn(async () => []);
+        const dataset = 'fixtureDataset';
+        const getPostLikers = vi.fn<import('../../../lib/services/instagram/providers/apify-interactions')
+            .ApifyInteractionAdapter['getPostLikers']>(async (_posts, _limit, context) => {
+            await context?.onProviderDatasetResolved?.(dataset);
+            return [];
+        });
         const collector = createAnalysisV2ReverseLikeCollector({
             contextStore: { load: async () => ({
                 ...await reverseLikeContext().load(), paidVertexIncidentRecovery: true as const,
@@ -757,6 +763,8 @@ describe('analysis V2 reverse-like production collector', () => {
             loadRetainedBasic1939ReverseReceipt: async () => mode === 'first' ? { firstCollection: true } : {
                 savedCurrentCollection: true, operationKey, inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
                 actorId: 'fixture/likes', credentialSlot: 'secondary', runId: 'StoredRunA', maxChargeUsd: 1,
+                datasetIdHash: createHash('sha256').update(dataset).digest('hex'),
+                likerRowsHash: createHash('sha256').update('[]').digest('hex'),
             },
             adapter: { getPostLikers, getPostComments: vi.fn() },
             env: {},
@@ -773,6 +781,19 @@ describe('analysis V2 reverse-like production collector', () => {
             await expect(collector.collect({ ...claim, candidates: [{ ...candidate, declaredLikesCount: 1 }] }))
                 .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_ARCHIVE_SCOPE_MISMATCH');
             expect(getPostLikers).toHaveBeenCalledOnce();
+            getPostLikers.mockImplementationOnce(async (_posts, _limit, context) => {
+                await context?.onProviderDatasetResolved?.('anotherDataset');
+                return [];
+            });
+            await expect(collector.collect({ ...claim, candidates: [candidate] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_DATASET_ID_MISMATCH');
+            getPostLikers.mockImplementationOnce(async (_posts, _limit, context) => {
+                await context?.onProviderDatasetResolved?.(dataset);
+                return [{ postUrl: candidate.postUrl, username: 'fixture.liker', id: '1',
+                    isVerified: false, isPrivate: false, totalLikes: 1 }];
+            });
+            await expect(collector.collect({ ...claim, candidates: [candidate] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_DATASET_CONTENT_MISMATCH');
         }
     });
 
