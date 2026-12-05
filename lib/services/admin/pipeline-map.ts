@@ -248,6 +248,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 2, row: 0, kind: 'collect', title: '대상 상호작용 수집', subtitle: 'target_evidence',
         does: [
             '지정 유료 주문은 정산된 대상 프로필을 재사용하고, 이전 시도에서 시작되지 않은 대상 상호작용과 관계 수집을 기존 기준으로 진행합니다.',
+            '지정 Standard 복구는 기존 대상 자료를 확인하고 부족하면 대상 계정만 다른 프로필 수집기로 한 번 보완합니다. 대상 증거가 완성될 때까지 관계 수집은 대기합니다.',
             '대상의 최근 게시물에 좋아요·댓글을 남긴 계정을 수집합니다.',
             '관계 수집과 동시에 진행됩니다.',
         ],

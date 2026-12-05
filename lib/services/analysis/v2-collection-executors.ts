@@ -433,6 +433,7 @@ function collectionProviderForRequest(
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
         || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
         || request.paidPlusCoregentFollowers
+        || request.paidStandardSungTargetRecovery
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
@@ -708,6 +709,12 @@ export function createAnalysisV2RelationshipsExecutor(
         if (!retainedToleranceRepair && !coregentArchive && (coregentDual === 'blocked'
             || request.paidBasicRetainedRelationships === 'blocked'
             || request.paidBasic1920FollowingRecovery === 'blocked')) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        if (request.paidStandardSungTargetRecovery === 'waiting_target') {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        if (request.paidStandardSungTargetRecovery === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
@@ -2659,6 +2666,96 @@ function interactionContext(
     return { ...checkpoint, startCancellationSignal, recordUsage: () => undefined };
 }
 
+async function restorePaidStandardTargetProfile(
+    dependencies: ResolvedDependencies,
+    claim: AnalysisV2CollectionJobClaim,
+    request: AnalysisV2CollectionRequestContext,
+): Promise<AnalysisV2ProfileFetchResume> {
+    const identity = profileIdentity(claim);
+    const target = request.targetUsername;
+    const usernames = [target];
+    const resume = await dependencies.profileCheckpointStore.load(identity);
+    const primary = resume?.primaryResults[0]?.outcome;
+    if (!resume || resume.requestedUsernames.length !== 1 || resume.requestedUsernames[0] !== target
+        || resume.frozenUnresolvedUsernames.length !== 1 || resume.frozenUnresolvedUsernames[0] !== target
+        || resume.repairCapturedAt !== null || resume.primaryResults.length !== 1
+        || primary?.status !== 'failed' || primary.source !== 'apify' || primary.failureCategory !== 'incomplete') {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+    const validTarget = (outcome: AnalysisV2CheckpointResult | ProfileAttemptResult | undefined): boolean => {
+        const profile = outcome && 'profile' in outcome ? outcome.profile : undefined;
+        return outcome?.outcome.status === 'success' && outcome.outcome.source === 'apify'
+            && outcome.outcome.requestedUsername === target && profile?.username.toLowerCase() === target
+            && profile.isPrivate === false && profile.postsCount === 2 && profile.latestPosts?.length === 2
+            && new Set(profile.latestPosts.map(post => post.id)).size === 2
+            && selectRecentInteractionPosts([...profile.latestPosts], 2).length === 2;
+    };
+    if (resume.fallbackCapturedAt !== null) {
+        if (resume.fallbackResults.length !== 1
+            || !validTarget(resume.fallbackResults[0])) {
+            throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        }
+        return resume;
+    }
+
+    const originalInput = freshProfileOperation({ claim, request, usernames }).canonicalInput;
+    const originalRun = await requireSucceededRun(dependencies.providerRunStore, {
+        ...claim, operationKey: createAnalysisV2ProviderOperationKey('target-profile', originalInput),
+    });
+    if (originalRun.inputHash !== createAnalysisV2ProviderInputHash(originalInput)
+        || originalRun.logicalProvider !== 'apify' || originalRun.actorId !== PROFILE_ACTOR_ID
+        || originalRun.credentialSlot !== 'secondary') {
+        throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+    }
+    // Read the original run without cost callbacks. Its existing ledger owner is untouched.
+    const retained = await dependencies.getProfilesBatchV2(usernames, {
+        requestId: claim.requestId,
+        freshApifyOnly: true,
+        allowApifyFallback: false,
+        providerRun: {
+            resumeRunId: originalRun.runId,
+            logicalProvider: 'apify',
+            actorId: originalRun.actorId,
+            credentialSlot: originalRun.credentialSlot,
+            maxChargeUsd: originalRun.maxChargeUsd,
+        },
+        persistAttemptOutcomes: async () => {},
+    });
+    const original = retained.results[0];
+    if (retained.results.length === 1 && validTarget(original)) {
+        return dependencies.profileCheckpointStore.checkpointFallback({
+            ...identity, results: [{ ...original, outcome: { ...original.outcome, requestCount: 0 } }],
+        });
+    }
+    if (request.paidStandardSungTargetRecovery !== 'repair' || retained.results.length !== 1
+        || original?.outcome.status !== 'failed' || original.outcome.failureCategory !== 'incomplete'
+        || original.outcome.requestedUsername !== target || original.outcome.source !== 'apify') {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+
+    const canonicalInput = profileRepairIdentity(usernames, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+    const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
+    const binding = await bindApifyRun({
+        dependencies, claim, request, operation: 'profile-repair', operationKey,
+        inputHash: createAnalysisV2ProviderInputHash(canonicalInput), actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
+        maxChargeUsd: profileRepairMaximumCharge(1), requireCurrentProviderRun: true,
+    });
+    if (binding.checkpoint.credentialSlot !== 'secondary') {
+        throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+    }
+    const repaired = await dependencies.runProfileRepair({
+        usernames, credentialSlot: 'secondary', providerRunCheckpoint: binding.checkpoint,
+        env: dependencies.env, actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+    });
+    if (repaired.length !== 1 || !validTarget(repaired[0])) {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+    await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
+    return dependencies.profileCheckpointStore.checkpointFallback({
+        ...identity, results: checkpointAttemptResults(repaired),
+    });
+}
+
 function targetProfilePosts(profile: AnalysisV2CheckpointProfile): InstagramPost[] {
     const posts = profile.latestPosts ?? [];
     if (posts.length === 0 && profile.postsCount > 0) {
@@ -2840,12 +2937,13 @@ export function createAnalysisV2TargetEvidenceExecutor(
         if (request.paidBasicRetainedRelationships === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
-        const targetResume = await durableProfiles({
-            dependencies,
-            claim,
-            request,
-            usernames: [request.targetUsername],
-        });
+        const targetRecovery = request.paidStandardSungTargetRecovery;
+        if (targetRecovery === 'blocked' || targetRecovery === 'waiting_target') {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        const targetResume = targetRecovery
+            ? await restorePaidStandardTargetProfile(dependencies, claim, request)
+            : await durableProfiles({ dependencies, claim, request, usernames: [request.targetUsername] });
         const [targetProfile] = durableSuccessfulProfiles(targetResume, [request.targetUsername]);
         if (!targetProfile || targetProfile.isPrivate) {
             throw new Error('ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE');

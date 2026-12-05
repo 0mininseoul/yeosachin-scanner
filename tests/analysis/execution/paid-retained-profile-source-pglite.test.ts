@@ -572,6 +572,43 @@ describe('retained same-payment profile evidence', () => {
             [successor, 'track:profile-ai:batch:0', claim])).rejects.toThrow('PAID_BASIC_1939_ARCHIVE_SCOPE_INVALID');
     });
 
+    it('looks up the exact manual-review order before checking the occupied shared slot', async () => {
+        const routine = 'CREATE FUNCTION public.resume_paid_standard_2040_target_v1(';
+        const definition = migration('20261205213000_resume_paid_standard_target_evidence');
+        const start = definition.indexOf(routine);
+        const end = definition.indexOf('\nDO $patch$', start);
+        expect(start).toBeGreaterThanOrEqual(0);
+        expect(end).toBeGreaterThan(start);
+
+        await db.transaction(async tx => {
+            await tx.exec(`
+                CREATE TABLE public.analysis_progress_state (request_id uuid);
+                CREATE FUNCTION public.paid_standard_2040_target_marker_key(uuid) RETURNS text
+                    LANGUAGE sql AS $$ SELECT $1::text $$;
+                CREATE FUNCTION public.paid_standard_2040_target_order(uuid) RETURNS uuid
+                    LANGUAGE sql AS $$ SELECT f.order_id FROM public.earlybird_fulfillments f WHERE f.request_id=$1 $$;
+                CREATE FUNCTION public.paid_analysis_capacity_has_room_v1(uuid,timestamptz,integer) RETURNS boolean
+                    LANGUAGE sql AS $$ SELECT false $$;
+                INSERT INTO public.paid_analysis_capacity_policy VALUES (true,2);
+            `);
+            const fixtureOrder = '11111111-0000-4111-8111-000000000101';
+            const fixtureRequest = '22222222-0000-4222-8222-000000000102';
+            await tx.query('INSERT INTO public.earlybird_orders(id,paid_at) VALUES ($1,now())', [fixtureOrder]);
+            await tx.query(
+                `INSERT INTO public.earlybird_fulfillments(order_id,request_id,status)
+                 VALUES ($1,$2,'manual_review')`, [fixtureOrder, fixtureRequest],
+            );
+            await tx.exec(definition.slice(start, end));
+            const run = (request: string) => tx.query<{ outcome: string }>(
+                `SELECT public.resume_paid_standard_2040_target_v1($1,'repair',$2,$2,$2,$2) AS outcome`,
+                [request, inputHash],
+            );
+            expect((await run(fixtureRequest)).rows).toEqual([{ outcome: 'waiting' }]);
+            expect((await run('22222222-0000-4222-8222-000000000103')).rows).toEqual([{ outcome: 'blocked' }]);
+            await tx.rollback();
+        });
+    });
+
     it('adopts only the exact neutral private-name archive with an explicit JSON null result hash', async () => {
         const privateJob = 'track:private-names:batch:0';
         const privateOperation = `private-account-name:${'b'.repeat(64)}`;
