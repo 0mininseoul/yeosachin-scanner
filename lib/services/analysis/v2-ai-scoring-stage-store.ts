@@ -39,6 +39,7 @@ export const ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES = Object.freeze({
     checkpointRpc: 'checkpoint_analysis_v2_ai_scoring_stage',
     loadRpc: 'load_analysis_v2_ai_scoring_stage',
     loadProfileBatchesRpc: 'load_analysis_v2_profile_ai_stage_batches',
+    loadProtectedPartnerOperationRpc: 'load_recovered_paid_gender_partner_operation',
     purgeRpc: 'purge_analysis_v2_ai_scoring_stage',
 });
 
@@ -1017,6 +1018,15 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
             });
             uniqueCandidates(outcomes);
             return Object.freeze(outcomes) as readonly AnalysisV2ProfileAiOutcome[];
+        },
+
+        async loadProtectedPartnerOperation(input) {
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_AI_SCORING_STAGE_DATABASE_NAMES.loadProtectedPartnerOperationRpc,
+                commonParams(input)
+            );
+            if (error) throwRpcError(error, 'protected partner operation load');
+            return data === null ? null : z.string().regex(PARTNER_OPERATION_KEY_PATTERN).parse(data);
         },
 
         async checkpointPrimaryJoin(input) {

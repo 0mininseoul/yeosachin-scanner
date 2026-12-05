@@ -28,6 +28,7 @@ import {
     applyGenderResolution,
     createFeatureAnalysisResultIdentity,
     createGenderResolutionResultIdentity,
+    createPartnerSafetyResultIdentity,
     prepareGenderTriagePlanAccount,
     type GenderTriagePlanAccount,
 } from '@/lib/services/ai/v2-staged-analysis';
@@ -53,6 +54,7 @@ import type {
     GenderTriageInput,
     HighRiskNarrativeInput,
     NormalizedAiMediaSelection,
+    PartnerSafetyInput,
     PartnerSafetyResult,
 } from '@/lib/services/ai/v2-staged-analysis';
 import {
@@ -668,6 +670,7 @@ export interface AnalysisV2AiScoringStageStore {
     }): Promise<AnalysisV2ProfileAiBatchCheckpoint>;
     loadProfileAiOutcomes(input: AnalysisV2StageReadClaim):
         Promise<readonly AnalysisV2ProfileAiOutcome[]>;
+    loadProtectedPartnerOperation?(input: AnalysisV2StageReadClaim): Promise<string | null>;
     checkpointPrimaryJoin(input: {
         requestId: string;
         jobKey: string;
@@ -3810,7 +3813,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 .sort((left, right) => (
                     left.verificationShortlistRank! - right.verificationShortlistRank!
                 ));
-            const rows = await runBounded(shortlist, partnerConcurrency, async candidate => {
+            const protectedOperation = outcomes.some(outcome => outcome.paidGenderReviewThreshold)
+                ? await dependencies.stageStore.loadProtectedPartnerOperation?.(checkpointClaim(context))
+                : null;
+            const fence = aiJobFence(context);
+            const prepare = async (candidate: typeof shortlist[number]) => {
                 const outcome = outcomeById.get(candidate.candidateId);
                 if (!outcome?.profile || !outcome.feature) {
                     throw new Error('ANALYSIS_V2_PARTNER_FEATURE_MISSING');
@@ -3902,29 +3909,48 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }));
                 }
                 const persistence = Promise.all(persistenceTasks).then(() => undefined);
-                const analyzed = await awaitArchivedAi(
-                    dependencies.ai.partnerSafety({
-                        // Pass the effective classification without modifying the saved feature response.
-                        feature: outcome.status === 'verified_female'
-                            && (outcome.paidGenderReviewDecision === 'female'
-                                || (outcome.classificationSource === 'gender_resolution'
-                                    && outcome.genderResolutionStatus === 'ready_applied'))
-                            ? { ...outcome.feature, finalGenderDecision: 'verified_female' }
-                            : outcome.feature,
-                        contactSheet,
-                        partnerCaptions,
-                    }, aiJobFence(context)),
-                    persistence,
-                );
+                const input: PartnerSafetyInput = {
+                    // Pass the effective classification without modifying the saved feature response.
+                    feature: outcome.status === 'verified_female'
+                        && (outcome.paidGenderReviewDecision === 'female'
+                            || (outcome.classificationSource === 'gender_resolution'
+                                && outcome.genderResolutionStatus === 'ready_applied'))
+                        ? { ...outcome.feature, finalGenderDecision: 'verified_female' }
+                        : outcome.feature,
+                    contactSheet,
+                    partnerCaptions,
+                };
+                if (protectedOperation) await persistence;
+                return { candidate, input, persistence, mediaCoverage: normalized.coverage };
+            };
+            const analyze = async (prepared: Awaited<ReturnType<typeof prepare>>) => {
+                const { candidate, input, persistence, mediaCoverage } = prepared;
+                const analyzed = await awaitArchivedAi(dependencies.ai.partnerSafety(input, fence), persistence);
                 return {
                     candidateId: candidate.candidateId,
                     shortlistRank: candidate.verificationShortlistRank!,
                     result: analyzed.result,
                     operationKey: analyzed.operationKey || null,
                     resultHash: analyzed.resultHash,
-                    mediaCoverage: normalized.coverage,
+                    mediaCoverage,
                 };
-            });
+            };
+            let rows: Awaited<ReturnType<typeof analyze>>[];
+            if (protectedOperation) {
+                // Establish that the prior settled receipt still belongs to this
+                // input set before paying for any of the not-yet-run candidates.
+                const prepared = await runBounded(shortlist, partnerConcurrency, prepare);
+                const policyVersion = assertSupportedAiStagePolicyVersion(fence.aiStagePolicyVersion);
+                const matches = prepared.filter(({ input }) => createPartnerSafetyResultIdentity(
+                    input, policyVersion, fence.followupOutputHeadroom
+                )?.operationKey === protectedOperation);
+                if (matches.length !== 1) throw new Error('ANALYSIS_V2_PARTNER_RECOVERY_IDENTITY_DRIFT');
+                rows = await runBounded(prepared, partnerConcurrency, analyze);
+            } else {
+                rows = await runBounded(shortlist, partnerConcurrency, async candidate => (
+                    analyze(await prepare(candidate))
+                ));
+            }
             const partnerById = new Map(rows.map(row => [row.candidateId, row]));
             const publicRows: AnalysisV2StoredPartnerSafetyRow[] = screening.candidates.map(
                 candidate => {
