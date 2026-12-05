@@ -3678,8 +3678,8 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.ai.gender).toHaveBeenCalledOnce();
     });
 
-    it.each(['gender_resolution', 'manual_review'] as const)(
-        'passes the effective female decision and bounded captions after %s',
+    it.each(['gender_resolution', 'manual_review', 'protected_mismatch'] as const)(
+        'uses the effective female decision and protects the saved relationship input during %s',
         async classificationSource => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.carousel');
@@ -3690,8 +3690,9 @@ describe('V2 AI and scoring executors', () => {
             finalGenderDecision: 'unresolved',
         };
         candidate.baselineClassification = 'unresolved';
-        if (classificationSource === 'manual_review') {
+        if (classificationSource !== 'gender_resolution') {
             candidate.paidGenderReviewDecision = 'female';
+            candidate.paidGenderReviewThreshold = { rosterSize: 89, minimumDetermined: 49 };
             candidate.classificationSource = 'unknown';
         } else {
             candidate.classificationSource = 'gender_resolution';
@@ -3741,6 +3742,9 @@ describe('V2 AI and scoring executors', () => {
             loadBundle: vi.fn(async () => null),
         };
         const deps = dependencies(memoryState, { createContactSheet, sourceMediaArchive });
+        deps.stageStore.loadProtectedPartnerOperation = vi.fn(async () => (
+            classificationSource === 'protected_mismatch' ? `partner-safety:${digest('different-input')}` : null
+        ));
         const artifactReleases: Array<() => void> = [];
         deps.mediaStore.persistBundle = vi.fn(async input => {
             await new Promise<void>(resolve => artifactReleases.push(resolve));
@@ -3782,9 +3786,19 @@ describe('V2 AI and scoring executors', () => {
         const execution = createAnalysisV2AiScoringExecutorRegistry(deps).partner_safety!(
             context('partner_safety')
         );
-        await vi.waitFor(() => expect(deps.ai.partnerSafety).toHaveBeenCalledOnce());
-        expect(sourceMediaArchive.persistBundle).toHaveBeenCalledTimes(2);
-        expect(deps.mediaStore.persistBundle).toHaveBeenCalledOnce();
+        await vi.waitFor(() => {
+            expect(sourceMediaArchive.persistBundle).toHaveBeenCalledTimes(2);
+            expect(deps.mediaStore.persistBundle).toHaveBeenCalledOnce();
+        });
+        if (classificationSource === 'protected_mismatch') {
+            const rejected = expect(execution).rejects.toThrow('ANALYSIS_V2_PARTNER_RECOVERY_IDENTITY_DRIFT');
+            artifactReleases.forEach(release => release());
+            archiveReleases.forEach(release => release());
+            await rejected;
+            expect(deps.ai.partnerSafety).not.toHaveBeenCalled();
+            return;
+        }
+        expect(deps.ai.partnerSafety).toHaveBeenCalledOnce();
         artifactReleases.forEach(release => release());
         archiveReleases.forEach(release => release());
         await execution;
