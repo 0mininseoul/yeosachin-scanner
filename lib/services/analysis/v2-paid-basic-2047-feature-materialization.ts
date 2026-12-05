@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { retryPostgresAbortedRpc } from '@/lib/supabase/rpc-retry';
 import {
-    PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION, restorePaidFeatureReplayResult, type FeatureAnalysisInput,
+    PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION, paidBasic2047FeatureReplayPromptVersion, restorePaidFeatureReplayResult, type FeatureAnalysisInput,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { analysisV2CanonicalAiResultHash } from './v2-ai-stage-runtime';
 import { analysisV2CandidateBundleId } from './v2-ai-scoring-executors';
@@ -49,10 +49,15 @@ export async function preparePaidBasic2047FeatureMaterialization(
         if (!source || Boolean(row.historicalInput) === followups.has(row.operationKey)) {
             throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_SCOPE');
         }
+        const repeat = typeof source === 'object' && 'repeatFeatureReplay' in source && source.repeatFeatureReplay === true;
+        const expectedRepeat = claim.generation === 8 && !row.historicalInput && row.triageOrigin === 'safe_fallback';
+        if (repeat !== expectedRepeat) {
+            throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_SCOPE');
+        }
         const input = await deps.restoreInput(source);
         const triageResultHash = analysisV2CanonicalAiResultHash(input.triage.assessment);
         const feature = restorePaidFeatureReplayResult(input, row.sourceOperationKey, row.operationKey, row.result,
-            PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION);
+            paidBasic2047FeatureReplayPromptVersion(repeat ? true : undefined));
         if (analysisV2CanonicalAiResultHash(feature.features) !== row.resultHash) {
             throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_DRIFT');
         }

@@ -31,6 +31,7 @@ const rowSchema = z.object({
     orderId: z.uuid(),
     candidateId,
     firstFeatureReplay: z.boolean().optional(),
+    repeatFeatureReplay: z.literal(true).optional(),
     sourceOperationKey: operationKey,
     recoveryOperationKey: operationKey,
     triageAccountId: z.string().regex(/^account:[a-f0-9]{64}$/),
@@ -50,12 +51,15 @@ const policy = AI_STAGE_POLICY_V211_VERSION;
 
 function approvedRows(claim: ClaimedAnalysisV2Job, raw: unknown): Row[] {
     const rows = rowsSchema.parse(raw);
-    const followup = claim.generation === 7;
+    const repeat = claim.generation === 8;
+    const followup = claim.generation === 7 || repeat;
     const firstFeature = claim.generation === 5 || followup;
     if (claim.jobKey !== PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.kind !== 'approved_feature_recovery'
         || claim.generation < 1 || (!followup && claim.generation > 5)
         || (followup ? rows.length < 1 || rows.length > 2 : rows.length !== (firstFeature ? 1 : 4))
-        || rows.some(row => (row.firstFeatureReplay === true) !== firstFeature
+        || (repeat && (rows.length !== 2 || rows.filter(row => row.repeatFeatureReplay).length !== 1))
+        || rows.some(row => Boolean(row.repeatFeatureReplay) !== (repeat && row.profile.postsCount > 0)
+            || (row.firstFeatureReplay === true) !== firstFeature
             || Boolean(row.triageOperationKey) !== followup
             || row.revisions.length !== (followup && row.profile.postsCount === 0 ? 1 : 2))
         || new Set(rows.map(row => row.orderId)).size !== 1
@@ -133,7 +137,7 @@ async function restoreApprovedFeatureInput(archive: AnalysisV2SourceMediaArchive
         partnerSelections: plan.partnerSafetyContactSheetCandidates.media,
     }).featureCaptions.filter(caption => mediaIds.has(caption.selectionId));
     const input: FeatureAnalysisInput = { triage, bio: profile.bio ?? null, media, captions, accountProfile };
-    const identity = createPaidBasic2047FeatureReplayIdentity(input, row.sourceOperationKey);
+    const identity = createPaidBasic2047FeatureReplayIdentity(input, row.sourceOperationKey, row.repeatFeatureReplay);
     if (identity.operationKey !== row.recoveryOperationKey) throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
     return { row, input, identity };
 }
@@ -164,11 +168,12 @@ export async function runPaidBasic2047ApprovedFeatures(
     claim: ClaimedAnalysisV2Job, rawInputs: unknown, deadline: number, dependencies: ExecutionDependencies,
 ) {
     const rows = approvedRows(claim, rawInputs);
-    const knownOperations = new Set(rows.map(row => row.recoveryOperationKey));
+    const authorizedRows = rows.filter(row => claim.generation !== 8 || row.repeatFeatureReplay);
+    const knownOperations = new Set(authorizedRows.map(row => row.recoveryOperationKey));
     if ([...dependencies.unsentOperations].some(operation => !knownOperations.has(operation))) {
         throw new Error('PAID_BASIC_2047_FEATURE_SCOPE_MISMATCH');
     }
-    const inputs = await Promise.all(rows
+    const inputs = await Promise.all(authorizedRows
         .filter(row => dependencies.unsentOperations.has(row.recoveryOperationKey))
         .map(row => restoreApprovedFeatureInput(dependencies.archive, claim.requestId, row)));
     const createAudit = dependencies.createAudit ?? createAnalysisV2AiAuditAdapter;
@@ -179,14 +184,17 @@ export async function runPaidBasic2047ApprovedFeatures(
         handlerDeadlineAtMs: deadline, singleProviderCall: true, budgetOrderId: row.orderId, budgetGuard: dependencies.budget,
     }), {
         aiStagePolicyVersion: policy,
-        paidBasic2047Replay: { sourceOperationKey: row.sourceOperationKey, recoveryOperationKey: row.recoveryOperationKey },
+        paidBasic2047Replay: {
+            sourceOperationKey: row.sourceOperationKey, recoveryOperationKey: row.recoveryOperationKey,
+            ...(row.repeatFeatureReplay && { repeatFeatureReplay: true }),
+        },
     })));
     return settled.map((outcome, index) => ({ operationKey: inputs[index].identity.operationKey, outcome }));
 }
 
 export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysisV2Job, handlerDeadlineAtMs: number) {
     const firstTriage = claim.generation === 6;
-    const followupFeature = claim.generation === 7;
+    const followupFeature = claim.generation === 7 || claim.generation === 8;
     const loadInputsRpc = firstTriage ? 'load_paid_basic_2047_first_triage_inputs' : followupFeature
         ? 'load_paid_basic_2047_followup_feature_inputs' : 'load_paid_basic_2047_feature_replay_inputs';
     const listUnsentRpc = firstTriage ? 'list_unsent_paid_basic_2047_first_triage' : followupFeature
@@ -209,7 +217,10 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
         }
         return new Set(checked.data);
     };
-    const unsentOperations = await listUnsent(inputs.map(row => row.recoveryOperationKey));
+    const dispatchable = claim.generation === 8
+        ? inputs.filter(row => 'repeatFeatureReplay' in row && row.repeatFeatureReplay)
+        : inputs;
+    const unsentOperations = await listUnsent(dispatchable.map(row => row.recoveryOperationKey));
     const budget = createVertexAiBudgetGuard({ store: createSupabaseVertexAiBudgetStore({
         rpc: async (name, params) => supabaseAdmin.rpc(name, params) as unknown as Promise<VertexAiBudgetRpcResponse>,
     }) });
@@ -231,7 +242,7 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
     if (candidates.length && (await listUnsent(candidates)).size) {
         throw new Error('PAID_BASIC_2047_FEATURE_BEFORE_WIRE_RETRY');
     }
-    if (claim.generation === 7) {
+    if (followupFeature) {
         const archive = createConfiguredAnalysisV2SourceMediaArchiveStore();
         await sealPaidBasic2047FeaturesIfReady(claim, inputs, async raw =>
             (await restoreApprovedFeatureInput(archive, claim.requestId, rowSchema.parse(raw))).input);

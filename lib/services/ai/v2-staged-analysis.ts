@@ -2727,6 +2727,7 @@ export function createGenderResolutionResultIdentity(
 
 export type FeatureEvalThinkingLevel = 'HIGH' | 'MEDIUM';
 export const PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-feature-replay-v1';
+export const PAID_BASIC_2047_FEATURE_REPEAT_PROMPT_VERSION = 'paid-basic-2047-feature-replay-v2';
 export const PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-1601-feature-replay-v1';
 
 export interface PaidBasic2047FeatureReplay {
@@ -2734,8 +2735,12 @@ export interface PaidBasic2047FeatureReplay {
     recoveryOperationKey: string;
 }
 
+export function paidBasic2047FeatureReplayPromptVersion(repeatFeatureReplay?: true) {
+    return repeatFeatureReplay ? PAID_BASIC_2047_FEATURE_REPEAT_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION;
+}
+
 function paidBasicFeatureReplayIdentity(
-    source: AnalysisV2AiResultIdentity, promptVersion: typeof PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION
+    source: AnalysisV2AiResultIdentity, promptVersion: ReturnType<typeof paidBasic2047FeatureReplayPromptVersion>
         | typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | typeof PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION,
 ): AnalysisV2AiResultIdentity {
     const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
@@ -2745,10 +2750,11 @@ function paidBasicFeatureReplayIdentity(
 export function createPaidBasic2047FeatureReplayIdentity(
     rawInput: FeatureAnalysisInput,
     sourceOperationKey: string,
+    repeatFeatureReplay?: true,
 ): AnalysisV2AiResultIdentity {
     const source = createFeatureAnalysisResultIdentity(rawInput, AI_STAGE_POLICY_V211_VERSION);
     if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
-    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION);
+    return paidBasicFeatureReplayIdentity(source, paidBasic2047FeatureReplayPromptVersion(repeatFeatureReplay));
 }
 
 export function createPaidBasic1601FeatureReplayIdentity(
@@ -2814,7 +2820,7 @@ function finalizeFeatureAnalysis(
 
 export function restorePaidFeatureReplayResult(
     input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
-    promptVersion: typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | typeof PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION,
+    promptVersion: typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | ReturnType<typeof paidBasic2047FeatureReplayPromptVersion>,
 ): FeatureAnalysisResult {
     const projection = projectFeatureAnalysis(input, AI_STAGE_POLICY_V211_VERSION);
     if (projection.identity.operationKey !== sourceOperationKey
@@ -3088,7 +3094,7 @@ export async function featureAnalysis(
         replayCapability?: ReplayStatelessCapability;
         escalationReason?: VertexAiEscalationReason | null;
         replayThinkingLevel?: FeatureEvalThinkingLevel;
-        paidBasic2047Replay?: PaidBasic2047FeatureReplay;
+        paidBasic2047Replay?: PaidBasic2047FeatureReplay & { repeatFeatureReplay?: true };
         paidBasic1601Replay?: PaidBasic2047FeatureReplay;
         paidBasic010351Replay?: PaidBasic2047FeatureReplay;
     } = {},
@@ -3109,7 +3115,7 @@ export async function featureAnalysis(
         : options.paidBasic1601Replay ? 'PAID_BASIC_1601_FEATURE' : 'PAID_BASIC_2047_FEATURE';
     const identity = options.paidBasic010351Replay ? createPaidBasic010351ReplayIdentity(projection.identity)
         : approvedReplay ? paidBasicFeatureReplayIdentity(projection.identity, options.paidBasic1601Replay
-            ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION) : projection.identity;
+            ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : paidBasic2047FeatureReplayPromptVersion(options.paidBasic2047Replay?.repeatFeatureReplay)) : projection.identity;
     if (approvedReplay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION
         || [options.paidBasic2047Replay, options.paidBasic1601Replay, options.paidBasic010351Replay].filter(Boolean).length !== 1
         || options.replayCapability || thinkingLevel !== undefined || options.escalationReason !== undefined
