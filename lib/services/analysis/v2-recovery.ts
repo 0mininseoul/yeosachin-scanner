@@ -1,4 +1,5 @@
 import { PAID_BASIC_2047_FEATURE_RECOVERY_JOB, reapStalePaidBasic2047FeatureRecovery } from './v2-paid-basic-2047-feature-recovery';
+import { PAID_BASIC_1601_FEATURE_RECOVERY_JOB, reapStalePaidBasic1601FeatureRecovery } from './v2-paid-basic-1601-feature-recovery';
 import {
     AnalysisV2JobFenceError,
     analysisV2JobStore,
@@ -195,8 +196,10 @@ async function recoverOne(
     lookup: RecoveryLookup,
     dispatch: RecoveryDispatch
 ): Promise<RecoveryOutcome> {
-    if (job.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
-        && await reapStalePaidBasic2047FeatureRecovery(job.requestId)) return 'lostRace';
+    if ((job.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
+        && await reapStalePaidBasic2047FeatureRecovery(job.requestId))
+        || (job.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
+        && await reapStalePaidBasic1601FeatureRecovery(job.requestId))) return 'lostRace';
     if (job.dispatchState === 'pending' || job.dispatchState === 'reserved') {
         await dispatch(job.requestId, job.jobKey);
         return 'dispatched';

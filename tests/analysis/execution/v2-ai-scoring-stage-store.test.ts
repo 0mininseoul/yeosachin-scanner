@@ -14,7 +14,9 @@ import {
     createSupabaseAnalysisV2AiScoringStageStore,
     type AnalysisV2AiScoringStageSupabaseClient,
 } from '../../../lib/services/analysis/v2-ai-scoring-stage-store';
-import type { AnalysisV2ProfileAiOutcome } from '../../../lib/services/analysis/v2-ai-scoring-executors';
+import { analysisV2CandidateBundleId, type AnalysisV2ProfileAiOutcome } from '../../../lib/services/analysis/v2-ai-scoring-executors';
+import { analysisV2MediaBundleArtifactKey } from '../../../lib/services/analysis/v2-media-artifact-store';
+import { analysisV2CanonicalAiResultHash } from '../../../lib/services/analysis/v2-ai-stage-runtime';
 import { normalizeAnalysisV2MediaSelections } from '../../../lib/services/analysis/v2-media-normalization';
 import { AnalysisImagePreparationError } from '../../../lib/services/ai/image-preprocessing';
 import { selectAnalysisMedia } from '../../../lib/domain/analysis/media-policy';
@@ -770,6 +772,54 @@ describe('analysis V2 AI/scoring stage store', () => {
         expect(effective.officialScreeningStatus).toBe(outcome.officialScreeningStatus);
         expect(envelope.payload.outcomes[0].status).toBe('verified_female');
         expect(envelope.resultHash).toBe(digest('saved-profile'));
+    });
+
+    it('uses the one settled signed-feature supplement without rewriting the original unavailable outcome', async () => {
+        const fixture = v28ProfileOutcome();
+        const profile = {
+            ...fixture.profile!, postsCount: 3,
+            latestPosts: Array.from({ length: 3 }, (_, index) => ({
+                id: `feed-${index}`, shortCode: `feed-${index}`, imageUrl: `https://cdn.example/feed-${index}.jpg`, type: 'image' as const,
+                likesCount: 1, commentsCount: 0, timestamp: new Date(Date.UTC(2026, 11, index + 1)).toISOString(), taggedUsers: [], mentionedUsers: [],
+            })),
+        };
+        const selections = selectAnalysisMedia({
+            profile: { id: profile.username, imageUrl: profile.profilePicUrl }, posts: profile.latestPosts,
+        }, { carouselDiversity: true }).feature.selectionIds;
+        const feature = { ...fixture.feature!, analyzedSelectionIds: selections };
+        const triage = {
+            ...fixture.triage!, evidenceBasis: 'display_name_only', analyzedSelectionIds: [], v29AccountContext: 'uncertain',
+            assessment: { ...fixture.triage!.assessment, evidenceSelectionIds: [], ownerConsistency: 'not_visible', confidence: 'low' },
+        };
+        const outcome = {
+            candidateId: fixture.candidateId, instagramId: fixture.instagramId, profile,
+            status: 'analysis_unavailable', unavailableReason: 'ai_response', feature: null, triage: null,
+            normalizedSelectionIds: [], captions: [], mediaCoverage: { selectedCount: 0, normalizedCount: 0, failures: [] },
+            genderOperationKey: null, genderResultHash: null, featureOperationKey: null, featureResultHash: null, mediaBundlePersisted: false,
+        };
+        const recoveredFeature = {
+            scope: 'paid-basic-1601-feature-replay-v1', candidateId: outcome.candidateId,
+            sourceOperationKey: `feature-analysis:${digest('historical-rejected')}`, operationKey: `feature-analysis:${digest('new-operations')}`,
+            resultHash: analysisV2CanonicalAiResultHash(feature.features), triageOperationKey: `gender-triage:${digest('original-triage')}`,
+            triageResultHash: analysisV2CanonicalAiResultHash(triage.assessment),
+            bundleArtifactKey: analysisV2MediaBundleArtifactKey(analysisV2CandidateBundleId(outcome.candidateId)), feature, triage,
+        };
+        const envelope = {
+            stageKind: 'profile_ai_batch', batch: 0, revision: 1,
+            resultHash: digest('unchanged-profile'), itemCount: 1, payload: { outcomes: [outcome] },
+            paidGenderReview: { rosterSize: 107, minimumDetermined: 59, decisions: { [outcome.candidateId]: 'female' }, recoveredFeature },
+        };
+        const store = createSupabaseAnalysisV2AiScoringStageStore(clientWith({ data: [envelope], error: null }).client);
+        const [effective] = await store.loadProfileAiOutcomes(claim());
+        expect(effective).toMatchObject({ status: 'verified_female', featureOperationKey: recoveredFeature.operationKey,
+            featureResultHash: recoveredFeature.resultHash, normalizedSelectionIds: selections, mediaBundlePersisted: true,
+            genderOperationKey: recoveredFeature.triageOperationKey });
+        expect(outcome).toMatchObject({ status: 'analysis_unavailable', feature: null, normalizedSelectionIds: [] });
+        const wrongBundle = { ...envelope, paidGenderReview: { ...envelope.paidGenderReview,
+            recoveredFeature: { ...recoveredFeature, bundleArtifactKey: digest('mismatched-bundle') },
+        } };
+        await expect(createSupabaseAnalysisV2AiScoringStageStore(clientWith({ data: [wrongBundle], error: null }).client)
+            .loadProfileAiOutcomes(claim())).rejects.toThrow('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
     });
 
     it('loads profile batches in batch order and retains media failure coverage', async () => {

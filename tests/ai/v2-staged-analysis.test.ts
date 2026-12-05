@@ -42,6 +42,7 @@ import {
     applyGenderResolution,
     createFeatureAnalysisResultIdentity,
     createPaidBasic2047FeatureReplayIdentity,
+    createPaidBasic1601FeatureReplayIdentity,
     createGenderFirstPassResultIdentity,
     createGenderResolutionResultIdentity,
     createGenderTriageResultIdentity,
@@ -4287,6 +4288,27 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
             promptVersion: identity.promptVersion, budgetOperationKey: identity.operationKey,
             maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false,
+        }));
+    });
+
+    it('gives the one approved rejected feature a separate identity and a single wire attempt', async () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const input = featureInput();
+        const original = audit('featureAnalysis', input, policy);
+        const recovery = createPaidBasic1601FeatureReplayIdentity(input, original.operationKey);
+        expect(recovery).toMatchObject({ inputHash: original.resultIdentity.inputHash, mediaSnapshotHash: original.resultIdentity.mediaSnapshotHash });
+        expect(recovery.operationKey).not.toBe(createPaidBasic2047FeatureReplayIdentity(input, original.operationKey).operationKey);
+        const options = { aiStagePolicyVersion: policy,
+            paidBasic1601Replay: { sourceOperationKey: original.operationKey, recoveryOperationKey: recovery.operationKey } } as const;
+        const audited = { ...original, resultIdentity: recovery, operationKey: recovery.operationKey };
+        await expect(featureAnalysis(input, audited, options)).rejects.toThrow('PAID_BASIC_1601_FEATURE_ATTEMPT_MISMATCH');
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse({ oneLineOverview: '여행 사진과 짧은 기록이 같은 방향을 봅니다.' }));
+        await featureAnalysis(input, { ...audited, prepare: vi.fn().mockResolvedValue({
+            result: null, source: null, startingAttempt: 1, singleProviderCall: true,
+        }) }, options);
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledExactlyOnceWith(expect.any(String), expect.any(Array), expect.objectContaining({
+            budgetOperationKey: recovery.operationKey, maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false,
         }));
     });
 
