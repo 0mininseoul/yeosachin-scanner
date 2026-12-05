@@ -203,6 +203,19 @@ export async function executePaidBasic2047FeatureRecovery(claim: ClaimedAnalysis
         p_request_id: claim.requestId, p_job_key: claim.jobKey, p_claim_token: claim.claimToken,
         p_input_hash: claim.inputHash,
     };
+    if (claim.generation === 9) {
+        const saved = await retryPostgresAbortedRpc(() =>
+            supabaseAdmin.rpc('load_paid_basic_2047_saved_feature_inputs', args));
+        const rows = z.array(rowSchema).length(1).safeParse(saved.data);
+        if (saved.error || !rows.success || rows.data[0]?.profile.postsCount !== 0
+            || rows.data[0]?.repeatFeatureReplay || !rows.data[0]?.triageOperationKey) {
+            throw new Error('PAID_BASIC_2047_SAVED_FEATURE_SCOPE_MISMATCH');
+        }
+        const archive = createConfiguredAnalysisV2SourceMediaArchiveStore();
+        await sealPaidBasic2047FeaturesIfReady(claim, rows.data, async raw =>
+            (await restoreApprovedFeatureInput(archive, claim.requestId, rowSchema.parse(raw))).input);
+        return;
+    }
     const loaded = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc(loadInputsRpc, args));
     if (loaded.error || loaded.data === null) throw new Error('PAID_BASIC_2047_FEATURE_LOAD_FAILED');
     const inputs = firstTriage ? parsePaidBasic2047FirstTriageRows(loaded.data) : approvedRows(claim, loaded.data);

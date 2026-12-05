@@ -854,6 +854,7 @@ const rpcEnvelopeSchema = z.object({
         recoveredFeature: paidBasic1601FeatureEvidenceSchema.optional(),
         retained010351Features: z.array(paidBasic010351FeatureEvidenceSchema).length(7).optional(),
         recovered2047Features: z.array(paidBasic2047FeatureEvidenceSchema).min(1).max(7).optional(),
+        omitted2047Feature: candidateIdSchema.optional(),
     }).strict().optional(),
 }).strict();
 
@@ -1129,15 +1130,28 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
                 throw new Error('PAID_BASIC_1601_FEATURE_EVIDENCE_DRIFT');
             }
             const supplements = batches.flatMap(batch => batch.paidGenderReview?.recovered2047Features ?? []);
-            if (supplements.length) {
+            const omissions = batches.flatMap(({ payload, paidGenderReview: review }) => !review?.omitted2047Feature ? [] : [{
+                candidateId: review.omitted2047Feature,
+                valid: !Object.hasOwn(review.decisions, review.omitted2047Feature)
+                    && payload.outcomes.some(row => row.candidateId === review.omitted2047Feature
+                        && row.status === 'analysis_unavailable' && row.unavailableReason === 'ai_response'
+                        && row.feature === null && row.featureOperationKey === null),
+            }]);
+            if (supplements.length || omissions.length) {
+                const expected = omissions.length === 1 ? 6 : 7;
+                const validOmission = omissions.length === 0 || (omissions.length === 1 && omissions[0].valid
+                    && createHash('sha256').update(omissions[0].candidateId).digest('hex')
+                        === '640b49460c0c95bac19732d2418546b8ef1786d297d27302a64dd4853dd31af7'
+                    && !supplements.some(row => row.candidateId === omissions[0].candidateId));
                 const badBatch = batches.some(({ payload, paidGenderReview: review }) =>
                     !review || review.rosterSize !== 88 || review.minimumDetermined !== 46 || Boolean(review.recoveredFeature)
                     || review.recovered2047Features?.some(row => review.decisions[row.candidateId] !== 'female'
                         || !payload.outcomes.some(item => item.candidateId === row.candidateId)));
                 if (badBatch || batches.length !== 3 || batches.reduce((sum, batch) => sum + batch.payload.outcomes.length, 0) !== 88
-                    || supplements.length !== 7 || new Set(supplements.map(row => row.candidateId)).size !== 7
-                    || new Set(supplements.map(row => row.operationKey)).size !== 7
-                    || new Set(supplements.map(row => row.sourceOperationKey)).size !== 7) {
+                    || !validOmission || supplements.length !== expected
+                    || new Set(supplements.map(row => row.candidateId)).size !== expected
+                    || new Set(supplements.map(row => row.operationKey)).size !== expected
+                    || new Set(supplements.map(row => row.sourceOperationKey)).size !== expected) {
                     throw new Error('PAID_BASIC_2047_FEATURE_EVIDENCE_DRIFT');
                 }
             }

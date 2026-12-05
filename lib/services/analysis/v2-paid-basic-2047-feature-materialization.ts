@@ -35,10 +35,12 @@ export async function preparePaidBasic2047FeatureMaterialization(
     claim: ClaimedAnalysisV2Job, rawReceipts: unknown,
     followups: ReadonlyMap<string, unknown>, deps: Dependencies,
 ) {
-    const receipts = z.array(receiptSchema).length(7).parse(rawReceipts);
+    const expected = claim.generation === 9 ? 6 : 7;
+    const receipts = z.array(receiptSchema).length(expected).parse(rawReceipts);
     if (claim.jobKey !== 'track:approved-feature-recovery:2047' || claim.kind !== 'approved_feature_recovery'
-        || followups.size !== 2 || receipts.filter(row => row.historicalInput).length !== 5
-        || new Set(receipts.map(row => row.candidateId)).size !== 7 || new Set(receipts.map(row => row.operationKey)).size !== 7) {
+        || followups.size !== expected - 5 || receipts.filter(row => row.historicalInput).length !== 5
+        || new Set(receipts.map(row => row.candidateId)).size !== expected
+        || new Set(receipts.map(row => row.operationKey)).size !== expected) {
         throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_SCOPE');
     }
     const proofs = [];
@@ -104,7 +106,10 @@ export async function sealPaidBasic2047FeaturesIfReady(
     const args = { p_request: claim.requestId, p_job: claim.jobKey, p_token: claim.claimToken, p_hash: claim.inputHash };
     const receipt = await retryPostgresAbortedRpc(() => supabaseAdmin.rpc('load_paid_basic_2047_feature_materialization', args));
     if (receipt.error) throw new Error('PAID_BASIC_2047_FEATURE_MATERIALIZATION_LOAD_FAILED');
-    if (receipt.data === null) return;
+    if (receipt.data === null) {
+        if (claim.generation === 9) throw new Error('PAID_BASIC_2047_SAVED_FEATURES_INCOMPLETE');
+        return;
+    }
     const proofs = await preparePaidBasic2047FeatureMaterialization(claim, receipt.data,
         new Map(deliveredRows.map(row => [row.recoveryOperationKey, row])),
         { restoreInput, mediaStore: createConfiguredAnalysisV2MediaArtifactStore() });
