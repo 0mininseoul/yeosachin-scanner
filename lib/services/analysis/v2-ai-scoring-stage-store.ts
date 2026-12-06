@@ -421,6 +421,9 @@ const profileOutcomeSchema = z.object({
         if (expectedMedia && value.triage?.evidenceBasis === 'display_name_only') {
             expectedMedia.triageSelectedCount = 0;
         }
+        if (expectedMedia && value.triage?.evidenceBasis === 'profile_text') {
+            expectedMedia.triageSelectedCount = 1;
+        }
         if (
             value.accountContextOverride !== expectedContext
             || value.officialScreeningStatus !== expectedStatus

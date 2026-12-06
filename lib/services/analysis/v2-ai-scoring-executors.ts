@@ -555,6 +555,9 @@ interface ProfileGenderEvidence {
     selectionProvenance?: ReturnType<typeof mediaSelectionProvenance>;
     profileEvidence?: GenderTriageInput['accountProfile'];
     displayNameOnly?: NonNullable<GenderTriageInput['displayNameOnly']>;
+    profileText?: NonNullable<GenderTriageInput['profileText']>;
+    /** The profile picture a profile-text first pass read; feature analysis reuses it. */
+    profileTextMedia?: readonly SelectedAnalysisMedia[];
     triageSha256: string | null;
 }
 type GenderEvaluation = () => ReturnType<AnalysisV2AiStageRuntime['gender']>;
@@ -567,6 +570,7 @@ interface PlannedProfile {
 
 function profileGenderInput(media: TriageMedia, evidence: ProfileGenderEvidence): GenderTriageInput {
     if (evidence.displayNameOnly) return { media: [], displayNameOnly: evidence.displayNameOnly };
+    if (evidence.profileText) return { media: media.media, profileText: evidence.profileText };
     return {
         media: media.media,
         ...(evidence.profileEvidence ? { accountProfile: evidence.profileEvidence } : {}),
@@ -1160,6 +1164,15 @@ function remainingFeatureMedia(policy: ReturnType<typeof mediaPolicy>) {
     return policy.feature.media.filter(item => !triage.has(item.selectionId));
 }
 
+/** Feature media still to prepare after the first pass, which prepared only the profile picture. */
+function featureMediaWithout(
+    policy: ReturnType<typeof mediaPolicy>,
+    prepared: readonly SelectedAnalysisMedia[],
+) {
+    const ids = new Set(prepared.map(item => item.selectionId));
+    return policy.feature.media.filter(item => !ids.has(item.selectionId));
+}
+
 function mediaSelectionProvenance(
     policy: ReturnType<typeof mediaPolicy>
 ): AnalysisV2ProfileAiOutcome['mediaSelectionProvenance'] {
@@ -1415,7 +1428,9 @@ function screenedAccountContext(
         const media = mediaSelectionProvenance(mediaPolicy(outcome.profile, true));
         expectedMedia = media && outcome.triage?.evidenceBasis === 'display_name_only'
             ? { ...media, triageSelectedCount: 0 }
-            : media;
+            : media && outcome.triage?.evidenceBasis === 'profile_text'
+                ? { ...media, triageSelectedCount: 1 }
+                : media;
     } catch {
         return 'uncertain';
     }
@@ -1538,7 +1553,8 @@ export function publicFeatureRow(
             bundleId: analysisV2CandidateBundleId(outcome.candidateId),
             selectionIds: outcome.normalizedSelectionIds,
             triageAnalyzedSelectionIds: outcome.triage.analyzedSelectionIds,
-            ...(outcome.triage.evidenceBasis ? { triageEvidenceBasis: outcome.triage.evidenceBasis } : {}),
+            // A profile-text triage read the profile picture, so its row keeps the image-triage shape.
+            ...(outcome.triage.evidenceBasis === 'display_name_only' ? { triageEvidenceBasis: 'display_name_only' as const } : {}),
             featureAnalyzedSelectionIds: outcome.feature?.analyzedSelectionIds ?? [],
             captions: outcome.captions,
             posts,
@@ -2671,6 +2687,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || aiFence.schedulerCapability !== 'scheduler-v1')) {
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
+            // Pinned only on new paid orders, after display-name triage and rule v2; no recovery path reads it.
+            const profileTextTriage = context.publicProfileTextTriage === true;
+            if (profileTextTriage && (!displayNameTriage || plusArchiveRecovery || incidentRecovery
+                || scopedProfileReplay)) {
+                throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
+            }
             const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
                 && (context.state.planId === 'standard' || displayNameTriage
                     || (plusArchiveRecovery && !protectedPlusArchiveBatch))
@@ -2834,13 +2856,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
 
                     const fullName = displayNameTriage ? profile.fullName?.trim() : null;
-                    const displayNameOnly = fullName ? { candidateId, fullName } : undefined;
                     const policy = mediaPolicy(profile, inputQualityV28);
-                    const triageSelected = displayNameOnly ? [] : policy.triage.media;
+                    // A named account with a profile picture is read from its names and that picture.
+                    const profileTextMedia = fullName && profileTextTriage
+                        ? policy.triage.media.filter(media => media.role === 'profile') : [];
+                    const triageSelected = profileTextMedia.length > 0 ? profileTextMedia
+                        : fullName ? [] : policy.triage.media;
                     const selectedMedia = inputQualityV28 ? mediaSelectionProvenance(policy) : undefined;
-                    const selectionProvenance = displayNameOnly && selectedMedia
-                        ? { ...selectedMedia, triageSelectedCount: 0 }
-                        : selectedMedia;
                     const profileEvidence = inputQualityV28
                         ? {
                             fullName: profile.fullName ?? null,
@@ -2860,6 +2882,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         ? await restoreProfileMedia(savedTriage, triageSelected, candidateId,
                             inputFence.requestId, dependencies.sourceMediaArchive)
                         : await normalizeProfileMedia(triageSelected, candidateId, index + 1, 'triage');
+                    // A profile picture that did not load sends the account to the name-only first pass,
+                    // so one image never fails the batch. The pinned receipt keeps that choice on resume.
+                    const profileTextRead = profileTextMedia.length > 0 && triageNormalized.media.length === 1;
                     if (context.state.planId === 'standard' && currentDevStandardArchive()?.mode === 'capture'
                         && policySupports(aiFence.aiStagePolicyVersion, 'partialMediaCoverage')) {
                         // A later model can choose features even when this capture skips them.
@@ -2869,7 +2894,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             await captureDevStandardMediaSelection(triageSelected, dependencies.normalizeMedia,
                                 aiFence.aiStagePolicyVersion, async () => triageNormalized);
                         }
-                        const remainder = displayNameOnly ? policy.feature.media : remainingFeatureMedia(policy);
+                        const remainder = profileTextRead ? featureMediaWithout(policy, profileTextMedia)
+                            : fullName ? policy.feature.media : remainingFeatureMedia(policy);
                         const pinned = savedBySlot.get(`${index}:feature_remainder`);
                         await captureDevStandardMediaSelection(remainder, dependencies.normalizeMedia, aiFence.aiStagePolicyVersion,
                             pinned ? () => restoreProfileMedia(pinned, remainder, candidateId,
@@ -2877,7 +2903,14 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     }
                     const audit = resolverAudit(profile, triageSelected, triageNormalized.media);
                     resolverAudits.set(candidateId, audit);
-                    const usable = isAnalysisV2StageMediaCoverageUsable(triageNormalized.coverage, aiFence.aiStagePolicyVersion);
+                    const usable = profileTextMedia.length > 0 ? profileTextRead
+                        : isAnalysisV2StageMediaCoverageUsable(triageNormalized.coverage, aiFence.aiStagePolicyVersion);
+                    const profileText = profileTextRead && fullName
+                        ? { fullName, username: normalizeUsername(item.username) } : undefined;
+                    const displayNameOnly = fullName && !profileText ? { candidateId, fullName } : undefined;
+                    const selectionProvenance = selectedMedia && (displayNameOnly || profileText)
+                        ? { ...selectedMedia, triageSelectedCount: profileText ? 1 : 0 }
+                        : selectedMedia;
                     const archiveTriage = usable || inputStore !== null;
                     const triageSha256 = savedTriage ? savedTriage.archiveSha256 : archiveTriage
                         ? await persistProfileMedia(triageNormalized, inputFence.requestId, candidateId, 'triage', dependencies.sourceMediaArchive)
@@ -2917,7 +2950,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     if (triageSha256 === null && !displayNameOnly) throw new Error('ANALYSIS_V2_MEDIA_SELECTION_DRIFT');
                     const evidence = {
                         ordinal: index, username: item.username, candidateId, profile, policy, selectionProvenance,
-                        profileEvidence, displayNameOnly, triageSha256,
+                        profileEvidence, displayNameOnly, profileText, triageSha256,
+                        ...(profileText ? { profileTextMedia } : {}),
                     };
                     const input = profileGenderInput(triageNormalized, evidence);
                     const acceptedAccount = archivedAccounts?.get(candidateId);
@@ -3015,7 +3049,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             ? v211FeatureAdmission(gender.result, profile)
                             : v29FeatureAdmission(gender.result, profile)
                         : null;
-                    const featureRemainder = evidence.displayNameOnly ? policy.feature.media : remainingFeatureMedia(policy);
+                    const featureRemainder = evidence.profileTextMedia ? featureMediaWithout(policy, evidence.profileTextMedia)
+                        : evidence.displayNameOnly ? policy.feature.media : remainingFeatureMedia(policy);
                     const savedRemainder = savedBySlot.get(`${evidence.ordinal}:feature_remainder`);
                     const previousRemainder = savedRemainder ?? retryRemainder;
                     const remainderNormalized = previousRemainder
@@ -3029,9 +3064,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         saved: savedRemainder, deferred: retryRemainder, fence: inputFence,
                         store: inputStore, archive: dependencies.sourceMediaArchive,
                     };
+                    // A name-only first pass read no image: a profile picture it could not load
+                    // is prepared again with the rest of the feature media.
                     const normalized = mergeNormalizedSelections(
                         policy.feature.media,
-                        [triageNormalized, remainderNormalized]
+                        evidence.displayNameOnly ? [remainderNormalized] : [triageNormalized, remainderNormalized]
                     );
                     Object.assign(audit, resolverAudit(profile, policy.feature.media, normalized.media));
                     if (!isAnalysisV2StageMediaCoverageUsable(

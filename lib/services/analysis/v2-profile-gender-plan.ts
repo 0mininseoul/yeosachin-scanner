@@ -83,6 +83,10 @@ export async function planProfileGender(
     const mark = (members: readonly GenderTriagePlanAccount[]): ProfileGenderGroup => {
         const displayNameOnly = members.some(member => member.input.displayNameOnly);
         if (displayNameOnly && (!fence.displayNameTriage || members.some(member => !member.input.displayNameOnly))) drift();
+        // Profile-text groups carry no marker of their own: their operation key already binds the
+        // profile-text prompt, and they exist only on requests that also run display-name triage.
+        const profileText = members.some(member => member.input.profileText);
+        if (profileText && (!fence.displayNameTriage || members.some(member => !member.input.profileText))) drift();
         return {
             accountIds: members.map(member => member.accountId),
             operationKey: plannedGenderTriageOperationKey(members, AI_STAGE_POLICY_V211_VERSION),
@@ -95,7 +99,8 @@ export async function planProfileGender(
     const members = [...unique.values()];
     const proposed = fence.displayNameTriage
         ? [...makeGroups(members.filter(member => member.input.displayNameOnly)),
-            ...makeGroups(members.filter(member => !member.input.displayNameOnly))]
+            ...makeGroups(members.filter(member => member.input.profileText)),
+            ...makeGroups(members.filter(member => !member.input.displayNameOnly && !member.input.profileText))]
         : makeGroups(members);
     let stored = await pin(fence, proposed);
     if (stored.kind === 'history') {

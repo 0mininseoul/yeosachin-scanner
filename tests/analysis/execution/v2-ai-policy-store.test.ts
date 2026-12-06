@@ -57,6 +57,19 @@ describe('analysis V2 AI policy store', () => {
         expect(rpc).toHaveBeenCalledExactlyOnceWith('load_analysis_v2_ai_runtime_policy_v1', { p_request_id: requestId });
     });
 
+    it('loads the pinned profile-text first pass with the gender rule markers', async () => {
+        const data = {
+            snapshot: { pipeline: 'v2', aiStage: 'ai-stage-policy-v2.11', scheduler: 'ai-scheduler-v1' },
+            followupOutputHeadroom: false,
+            publicDisplayNameTriage: true,
+            publicDisplayNameAdvisory: true,
+            paidGenderRuleV2: true,
+            publicProfileTextTriage: true,
+        };
+        const store = createSupabaseAnalysisV2AiPolicyStore({ rpc: vi.fn(async () => ({ data, error: null })) });
+        await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
+    });
+
     it('requires all 14 distinct stored profiles when the Standard replay has been marked', async () => {
         const profile = (index: number) => {
             const suffix = index.toString(16);
