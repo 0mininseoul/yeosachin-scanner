@@ -70,6 +70,23 @@ describe('analysis V2 AI policy store', () => {
         await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
     });
 
+    it('loads the pinned low-thinking feature marker and rejects any other level', async () => {
+        const data = {
+            snapshot: { pipeline: 'v2', aiStage: 'ai-stage-policy-v2.11', scheduler: 'ai-scheduler-v1' },
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+        };
+        const store = createSupabaseAnalysisV2AiPolicyStore({ rpc: vi.fn(async () => ({ data, error: null })) });
+        await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
+        for (const featureThinkingLevel of ['HIGH', 'MEDIUM', 'low', true]) {
+            const invalid = createSupabaseAnalysisV2AiPolicyStore({
+                rpc: vi.fn(async () => ({ data: { ...data, featureThinkingLevel }, error: null })),
+            });
+            await expect(invalid.loadAiRuntimePolicy!(requestId))
+                .rejects.toThrow('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: invalid policy response.');
+        }
+    });
+
     it('requires all 14 distinct stored profiles when the Standard replay has been marked', async () => {
         const profile = (index: number) => {
             const suffix = index.toString(16);

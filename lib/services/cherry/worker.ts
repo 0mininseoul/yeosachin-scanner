@@ -126,10 +126,10 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     // The welcome notice needs its Alimtalk template registered first, so it stays off until switched on.
     await step('welcome', async () => process.env.CHERRY_WELCOME_ALIMTALK === '1'
         ? cherryRpc<number>('cherry_queue_welcome', { p_limit: 20 }) : 'off');
-    await step('notifications', () => processCherryNotifications(20));
+    await step('notifications', () => processCherryNotifications(20, deadlineAtMs));
     await step('checks', () => runChecks(deadlineAtMs));
     await step('reports', () => runReports(deadlineAtMs));
-    await step('notifications_after', () => processCherryNotifications(20));
+    await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
     await step('retention', () => runRetention(Date.now()));
     return summary;
 }

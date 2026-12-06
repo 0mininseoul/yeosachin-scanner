@@ -6767,6 +6767,82 @@ describe('v2.11 profile AI redelivery', () => {
         expect(routedRow.mediaContext?.triageAnalyzedSelectionIds).toHaveLength(1);
     });
 
+    it('pins and runs LOW feature keys on a low-thinking paid order', async () => {
+        const accounts = [profile('fixture.low.one'), profile('fixture.low.two'), profile('fixture.low.three')];
+        const durable = new Map<string, unknown>();
+        let pinned: readonly ProfileGenderGroup[] | undefined;
+        const receipts = mediaInputFixture(() => Boolean(pinned));
+        const { archive } = retainedProfileArchive();
+        const deps = dependencies(memory(), {
+            profileMediaInputs: receipts.store,
+            sourceMediaArchive: archive,
+            normalizeMedia: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+            profileBatches: { loadExactBatch: async () => ({
+                requestedUsernames: accounts.map(account => account.username),
+                results: accounts.map(account => ({
+                    username: account.username, status: 'success' as const, profile: account,
+                })),
+            }) },
+        });
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async (input, audit, options) => {
+                const low = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, {
+                    featureThinkingLevel: 'LOW',
+                });
+                expect(options).toStrictEqual({
+                    aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureThinkingLevel: 'LOW',
+                });
+                expect(audit.operationKey).toBe(low.operationKey);
+                expect(audit.resultIdentity).toEqual(low);
+                expect(audit.operationKey)
+                    .not.toBe(createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION).operationKey);
+                expect([...receipts.rows.values()].filter(row => row.stage === 'feature_remainder')
+                    .map(row => row.operationKey)).toContain(audit.operationKey);
+                return feature(input.media.map(row => row.selectionId), 'verified_female');
+            },
+        );
+        const createRuntime = () => createDurableAnalysisV2AiStageRuntime({
+            pinProfileGenderPlan: async (_fence, groups) => {
+                pinned ??= [...groups];
+                return { kind: 'pinned', groups: [...pinned] };
+            },
+            createSchedulerOperationStore: options => ({
+                async claim({ key }) {
+                    return durable.has(key)
+                        ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                        : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                },
+                async commitReady({ key, value }) { durable.set(key, value); },
+            }),
+            runGenderMicrobatch: async members => members.map(({ accountId, input }) => ({
+                accountId, source: 'checkpoint' as const,
+                result: triage(input.media.map(row => row.selectionId), 'female'),
+            })),
+            runFeatures,
+        });
+        const run = (generation: number, overrides: Record<string, unknown> = {}) => {
+            const job = context('profile_ai', {
+                jobKey: 'track:profile-ai:batch:0', batch: 0, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                state: state({ planId: 'standard' }),
+            });
+            return createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
+                ...job, schedulerCapability: 'scheduler-v1', featureThinkingLevel: 'LOW',
+                handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
+                ...overrides,
+            });
+        };
+        await expect(run(1, { schedulerCapability: 'legacy' }))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_MISMATCH');
+        expect(runFeatures).not.toHaveBeenCalled();
+
+        await expect(run(1)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect(runFeatures).toHaveBeenCalledTimes(accounts.length);
+        const keys = [...durable.keys()].sort();
+        await expect(run(2)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect([...durable.keys()].sort()).toEqual(keys);
+        expect(runFeatures).toHaveBeenCalledTimes(accounts.length);
+    });
+
     const scenarios = ['gender 5 to 4', 'gender 4 to 5', 'gender 404',
         'features 6 to 5', 'features 5 to 6'] as const;
     const cases = (['ready', 'claimed'] as const).flatMap(status => scenarios.map(scenario => ({status, scenario})));
