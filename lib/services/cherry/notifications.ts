@@ -24,10 +24,18 @@ export interface CherryNotificationRow {
 }
 
 /**
- * `text` never carries the link. A text message sends the link alone right after it, because a bare URL is
- * what phones turn into a tappable preview; e-mail appends it, and Alimtalk will carry it on a button.
+ * `text` is the notice without its link. Text messages and e-mail carry both in one message (see
+ * cherryNoticeText); Alimtalk will put the link on a button.
  */
 export interface CherryMessage { subject: string; text: string; link: string | null; variables: Record<string, string> }
+
+/**
+ * One message with the link on its own line. Carriers mark every API text "[Web발신]", so a separate link text
+ * gets no preview and only repeats the mark.
+ */
+export function cherryNoticeText(message: Pick<CherryMessage, 'text' | 'link'>): string {
+    return message.link ? `${message.text}\n\n${message.link}` : message.text;
+}
 export interface CherryEmailConfig { apiKey: string; from: string }
 
 const won = new Intl.NumberFormat('ko-KR');
@@ -127,26 +135,12 @@ export interface CherryDeliveryDeps {
     email: CherryEmailConfig | null;
     sendSolapi: typeof sendSolapi;
     sendEmail(config: CherryEmailConfig, input: { to: string; subject: string; text: string; key: string }): Promise<string>;
-    /** Gap before the follow-up link text, so it lands after the notice. */
-    pause(ms: number): Promise<void>;
 }
-
-const LINK_FOLLOW_UP_GAP_MS = 2_000;
 
 export type CherryDelivery =
     | { status: 'sent'; channel: 'alimtalk' | 'sms' | 'email'; messageId: string }
     | { status: 'failed'; code: string }
     | { status: 'unconfirmed'; channel: 'alimtalk' | 'sms'; code: string };
-
-/** The notice already went out, so a failed link text does not turn it into a failure or a retry. */
-async function sendLinkFollowUp(deps: CherryDeliveryDeps, config: SolapiConfig, phone: string, message: CherryMessage): Promise<void> {
-    try {
-        await deps.pause(LINK_FOLLOW_UP_GAP_MS);
-        await deps.sendSolapi(config, { to: phone, subject: message.subject, text: message.link ?? '' });
-    } catch {
-        // Nothing to undo: the reader still has the notice and can open the service from the home page.
-    }
-}
 
 /** Moves to the next channel only after a clear refusal; an unknown outcome stops for an operator. */
 export async function deliverCherryMessage(
@@ -159,10 +153,11 @@ export async function deliverCherryMessage(
         for (const channel of templateId ? ['alimtalk', 'sms'] as const : ['sms'] as const) {
             try {
                 const result = await deps.sendSolapi(deps.solapi, {
-                    to: input.phone, subject: input.message.subject, text: input.message.text,
+                    to: input.phone, subject: input.message.subject,
+                    // An Alimtalk text must match its template; the link goes on the template's button.
+                    text: channel === 'alimtalk' ? input.message.text : cherryNoticeText(input.message),
                     ...(channel === 'alimtalk' && templateId ? { kakao: { templateId, variables: input.message.variables } } : {}),
                 });
-                if (channel === 'sms' && input.message.link) await sendLinkFollowUp(deps, deps.solapi, input.phone, input.message);
                 return { status: 'sent', channel, messageId: result.groupId };
             } catch (error) {
                 if (error instanceof SolapiUnknownError) return { status: 'unconfirmed', channel, code: 'provider_unknown' };
@@ -174,7 +169,7 @@ export async function deliverCherryMessage(
         try {
             const messageId = await deps.sendEmail(deps.email, {
                 to: input.email, subject: input.message.subject, key: `cherry-${input.id}`,
-                text: input.message.link ? `${input.message.text}\n\n${input.message.link}` : input.message.text,
+                text: cherryNoticeText(input.message),
             });
             return { status: 'sent', channel: 'email', messageId };
         } catch {
@@ -199,7 +194,6 @@ async function sendEmailWithResend(
 export function cherryDeliveryDeps(env: Record<string, string | undefined> = process.env): CherryDeliveryDeps {
     return {
         solapi: readSolapiConfig(env), email: readCherryEmailConfig(env), sendSolapi, sendEmail: sendEmailWithResend,
-        pause: ms => new Promise(resolve => setTimeout(resolve, ms)),
     };
 }
 
@@ -289,8 +283,8 @@ export async function deliverClaimedCherryNotification(
     return result.status;
 }
 
-/** The longest one text notice can take: the body send, the gap, and the link send, each bounded by its timeout. */
-const NOTICE_WORST_CASE_MS = 35_000;
+/** The longest one notice can take: a send bounded by its timeout, with room to record the outcome. */
+const NOTICE_WORST_CASE_MS = 20_000;
 
 export async function processCherryNotifications(
     limit: number, deadlineAtMs = Number.POSITIVE_INFINITY, deps = cherryDeliveryDeps(),

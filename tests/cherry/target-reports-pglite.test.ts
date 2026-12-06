@@ -213,7 +213,7 @@ describe('cherry target reports', () => {
         const sendSolapi = vi.fn(async () => ({ groupId: 'G' }));
         const deps: CherryDeliveryDeps = {
             solapi: { apiKey: 'k', apiSecret: 's', sender: '0212345678', channelId: 'pf', templates: {} },
-            email: null, sendSolapi, sendEmail: vi.fn(async () => 'e'), pause: async () => {},
+            email: null, sendSolapi, sendEmail: vi.fn(async () => 'e'),
         };
         expect(await deliverClaimedCherryNotification(taken!, store, deps)).toBe('blocked');
         expect(sendSolapi).not.toHaveBeenCalled();

@@ -61,14 +61,11 @@ export function CherryProgressSteps({ subscription, mutuals, paid, firstCheckAt 
     </section>;
 }
 
-/**
- * The example the mockup shows: the two texts a new-mutual notice sends (body, then the report link alone).
- * Fixed sample accounts, so it can never be read as a real result.
- */
+/** The example the mockup shows: one text with the report link. Fixed sample accounts, so it can never be read as a real result. */
 function CherryAlertPreview() {
     return <section className="ch-preview">
         <h2>이런 문자가 와요</h2>
-        <div className="ch-preview-frame s-frame">
+        <div className="ch-preview-frame">
             <div className="s-head">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src="/cherry/logo.png" alt="" />
@@ -76,15 +73,12 @@ function CherryAlertPreview() {
             </div>
             <div className="s-body">
                 <p className="s-date">예시 · 오전 9:07</p>
-                <p className="s-bubble">[체리] 등록하신 @maru.onair_ 계정에서 새 맞팔 2명을 확인했어요.<br /><br />@seoa.ondo_<br />@rina.wknd_</p>
-                <div className="s-bubble s-link">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src="/cherry/og-report.jpg" alt="" />
-                    <p><b>새 맞팔 리포트 · 체리</b><small>yeosachin.com</small></p>
-                </div>
+                <p className="s-bubble">
+                    [체리] 등록하신 @maru.onair_ 계정에서 새 맞팔 2명을 확인했어요.<br /><br />@seoa.ondo_<br />@rina.wknd_<br /><br />
+                    <span className="s-url">https://yeosachin.com/cherry/reports/…</span>
+                </p>
             </div>
         </div>
-        <p className="ch-note s-caption">리포트 링크는 본문 바로 뒤에 한 통 더 보내드려요.</p>
     </section>;
 }
 
