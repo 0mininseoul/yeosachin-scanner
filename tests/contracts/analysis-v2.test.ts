@@ -183,6 +183,42 @@ describe('analysis V2 public contracts', () => {
         },
     );
 
+    it.each([
+        { planId: 'standard', followersDeclared: 694, followersCollected: 660, followingDeclared: 318, followingCollected: 315 },
+        { planId: 'plus', followersDeclared: 1080, followersCollected: 1044, followingDeclared: 340, followingCollected: 339 },
+    ])('accepts the approved $planId follower union and preserves the missing counts', ({
+        planId, followersDeclared, followersCollected, followingDeclared, followingCollected,
+    }) => {
+        const followers = {
+            declared: followersDeclared, collected: followersCollected, coverageRatio: followersCollected / followersDeclared,
+            meetsCoverageGate: false, exactCountMatch: false,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY, coverageWaiver: 'approved_follower_union',
+        };
+        const following = {
+            declared: followingDeclared, collected: followingCollected, coverageRatio: followingCollected / followingDeclared,
+            meetsCoverageGate: true, exactCountMatch: false,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const summary = {
+            targetInstagramId: 'target', targetProfileImage: null, planId, followers, following,
+            detectedMutuals: 3, publicMutuals: 2, privateMutuals: 1, screenedMutuals: 2,
+            genderStats: { male: 1, female: 1, unknown: 0 }, notScreenedMutuals: 0,
+            exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.5',
+        };
+        expect(analysisResultSummaryV1Schema.parse(summary)).toMatchObject({ followers, following });
+
+        for (const invalid of [
+            { ...summary, planId: planId === 'plus' ? 'standard' : 'plus' },
+            { ...summary, followers: { ...followers, coverageWaiver: undefined } },
+            { ...summary, followers: { ...followers, meetsCoverageGate: true } },
+            { ...summary, followers: { ...followers, collected: followersCollected - 1, coverageRatio: (followersCollected - 1) / followersDeclared } },
+            { ...summary, following: { ...following, collected: followingCollected - 1, coverageRatio: (followingCollected - 1) / followingDeclared } },
+            { ...summary, following: { ...following, coverageWaiver: 'approved_follower_union' } },
+        ]) {
+            expect(analysisResultSummaryV1Schema.safeParse(invalid).success).toBe(false);
+        }
+    });
+
     it('rejects a materially wrong coverage ratio even when the other coverage fields match', () => {
         expect(analysisResultSummaryV1Schema.safeParse({
             targetInstagramId: 'target',

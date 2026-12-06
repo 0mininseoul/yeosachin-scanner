@@ -1,8 +1,10 @@
+import { earlybirdReturnPath, earlybirdReturnQuerySelection } from '@/lib/services/earlybird/return-path';
+
 export const AUTH_REDIRECT_INTENT_COOKIE = 'auth_redirect_intent';
 export const AUTH_REDIRECT_INTENT_TTL_SECONDS = 30 * 60;
 
 const MAX_REDIRECT_INTENT_LENGTH = 2_048;
-const OAUTH_CONTINUATION_PARAMETERS = ['plan', 'checkout'] as const;
+const OAUTH_CONTINUATION_PARAMETERS = ['plan', 'checkout', 'checkoutAttempt'] as const;
 
 /**
  * Keep the anonymous preflight capability in the OAuth callback URL itself.
@@ -108,6 +110,13 @@ export function selectOAuthRedirectIntent(
     // still validates the selected path and claim token server-side.
     if (cookieNext && (!explicit || explicit === '/')) return cookieNext;
 
+    // Keep the browser's exact order when the provider drops its nested query.
+    const earlybirdQueryPrefix = '/earlybird?';
+    if (explicit === '/earlybird' && cookieNext?.startsWith(earlybirdQueryPrefix)) {
+        const selection = earlybirdReturnQuerySelection(new URLSearchParams(cookieNext.slice(earlybirdQueryPrefix.length)));
+        if (selection.orderId) return earlybirdReturnPath(selection);
+    }
+
     // Some providers preserve only the analyze path and drop the continuation
     // query entirely. The browser-bound cookie is the fallback for that exact
     // flow; its signed, short-lived, one-use claim is verified by the callback
@@ -134,4 +143,9 @@ export function selectOAuthRedirectIntent(
     }
 
     return explicit ?? cookieNext;
+}
+
+export function oauthCheckoutAuthInsertId(attemptId: unknown): string | undefined {
+    return typeof attemptId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attemptId)
+        ? `oauth-checkout-auth:${attemptId}` : undefined;
 }

@@ -903,7 +903,8 @@ describe('analysis V2 media artifact orchestration', () => {
         const original = await store.persistBundle({ ...base, media });
         storedBytes.delete(original.objectName);
         const expectedError = 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).';
-        await expect(store.persistBundle({ ...base, media })).rejects.toThrow(expectedError);
+        await expect(store.persistBundle({ ...base, media: [{ ...media[0]!, normalizedJpeg: jpeg2 }] }))
+            .rejects.toThrow(expectedError);
         await expect(store.persistBundle({ ...base, media, verifiedExpiredLegacyBundle: 'unregistered' }))
             .rejects.toThrow(expectedError);
         await expect(store.persistBundle({ ...base, media: [{ ...media[0]!, normalizedJpeg: jpeg2 }],
@@ -916,6 +917,47 @@ describe('analysis V2 media artifact orchestration', () => {
         await expect(store.loadBundle({ ...base, expectedSelectionIds: ['profile:1'] })).resolves.toEqual(media);
         await expect(store.persistBundle({ ...base, media, verifiedExpiredLegacyBundle: original.artifactKey }))
             .resolves.toEqual(repaired);
+        expect(objectsClient.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-registers a lifecycle-deleted legacy bundle with the same bytes when a resumed job persists it again', async () => {
+        const references = new Map<string, AnalysisV2MediaArtifactRef>();
+        const storedBytes = new Map<string, Buffer>();
+        const objectsClient = objects({
+            create: vi.fn(async value => {
+                storedBytes.set(value.objectName, value.bytes);
+                return { created: true, generation: String(storedBytes.size + 1) };
+            }),
+            read: vi.fn(async value => {
+                const bytes = storedBytes.get(value.objectName);
+                if (!bytes) throw new Error('ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).');
+                return bytes;
+            }),
+        });
+        const registryClient = registry({
+            register: vi.fn(async value => {
+                references.set(value.artifactKey, value);
+                return value;
+            }),
+            load: vi.fn(async value => references.get(value.artifactKey) ?? null),
+        });
+        const store = createAnalysisV2MediaArtifactStore({ objects: objectsClient, registry: registryClient });
+        const base = { requestId, jobKey, claimToken, bundleId: 'candidate:resumed-after-lifecycle' };
+        const media = [
+            { selectionId: 'profile:1', normalizedJpeg: jpeg },
+            { selectionId: 'post:2', normalizedJpeg: jpeg2 },
+        ];
+        const original = await store.persistBundle({ ...base, media });
+        storedBytes.delete(original.objectName);
+
+        const restored = await store.persistBundle({ ...base, media });
+
+        expect(restored.artifactKey).not.toBe(original.artifactKey);
+        expect(restored.contentSha256).toBe(original.contentSha256);
+        expect(references.get(original.artifactKey)).toEqual(original);
+        await expect(store.loadBundle({ ...base, expectedSelectionIds: ['profile:1', 'post:2'] }))
+            .resolves.toEqual(media);
+        await expect(store.persistBundle({ ...base, media })).resolves.toEqual(restored);
         expect(objectsClient.create).toHaveBeenCalledTimes(2);
     });
 

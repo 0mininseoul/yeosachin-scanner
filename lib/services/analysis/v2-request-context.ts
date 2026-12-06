@@ -47,10 +47,21 @@ const contextSchema = z.object({
     paidStandard0416CoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidStandard0416OfficialArchive: z.enum(['blocked', 'ready']).optional(),
     paidStandard1053CoderXFollowers: z.enum(['blocked', 'ready']).optional(),
+    paidStandard1053FollowerUnion: z.enum(['blocked', 'ready']).optional(),
+    paidPlus1037FollowerUnion: z.enum(['blocked', 'ready']).optional(),
+    paidBasic170053FollowingArchives: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
     paidBasic0501CoregentArchive: z.enum(['blocked', 'ready']).optional(),
+    paidBasic1332CoregentArchive: z.enum(['blocked', 'ready']).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
+    paidStandardSungTargetRecovery: z.enum(['waiting_target', 'blocked', 'archive', 'repair', 'relationships']).optional(),
+    paidStandardSungMissingPost: z.object({
+        kind: z.enum(['p', 'reel']),
+        shortcode: z.string().regex(/^[A-Za-z0-9_-]{5,64}$/),
+        shortcodeSha: z.string().regex(/^[a-f0-9]{64}$/),
+        retainedShortcodeSha: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict().optional(),
     paidBasicCoderXFollowing: z.enum(['blocked', 'ready']).optional(),
     paidBasic1700FollowingRepair: z.literal(true).optional(),
     paidBasic1700PublicSignalFollowing: z.literal(true).optional(),
@@ -131,10 +142,21 @@ export interface AnalysisV2CollectionRequestContext {
     paidStandard0416CoderXFollowing?: 'blocked' | 'ready';
     paidStandard0416OfficialArchive?: 'blocked' | 'ready';
     paidStandard1053CoderXFollowers?: 'blocked' | 'ready';
+    paidStandard1053FollowerUnion?: 'blocked' | 'ready';
+    paidPlus1037FollowerUnion?: 'blocked' | 'ready';
+    paidBasic170053FollowingArchives?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
     paidBasic0501CoregentArchive?: 'blocked' | 'ready';
+    paidBasic1332CoregentArchive?: 'blocked' | 'ready';
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
+    paidStandardSungTargetRecovery?: 'waiting_target' | 'blocked' | 'archive' | 'repair' | 'relationships';
+    paidStandardSungMissingPost?: {
+        kind: 'p' | 'reel';
+        shortcode: string;
+        shortcodeSha: string;
+        retainedShortcodeSha: string;
+    };
     paidBasicCoderXFollowing?: 'blocked' | 'ready';
     paidBasic1700FollowingRepair?: true;
     paidBasic1700PublicSignalFollowing?: true;
@@ -263,6 +285,13 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary' || !parsed.data.excludedUsername
                         || parsed.data.followersDeclaredCount !== 363 || parsed.data.followingDeclaredCount !== 381
                         || retainedToleranceRepair || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic1332CoregentArchive
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
+                        || parsed.data.providerExecutionPolicy !== null || !parsed.data.relationshipCoveragePolicy
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary' || parsed.data.excludedUsername !== null
+                        || parsed.data.followersDeclaredCount !== 175 || parsed.data.followingDeclaredCount !== 158
+                        || parsed.data.paidBasic0501CoregentArchive
+                        || retainedToleranceRepair || claim.jobKey !== 'track:relationships:collect'))
                 || (retainedToleranceRepair
                     && (!parsed.data.relationshipCoveragePolicy || parsed.data.planId !== 'basic'
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
@@ -359,6 +388,23 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || parsed.data.followersDeclaredCount !== 428 || parsed.data.followingDeclaredCount !== 357
                         || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidStandardSungTargetRecovery
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'standard'
+                        || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || (claim.jobKey !== 'track:target-evidence:collect' && claim.jobKey !== 'track:relationships:collect')
+                        || (claim.jobKey === 'track:relationships:collect'
+                            && !['waiting_target', 'blocked', 'relationships'].includes(parsed.data.paidStandardSungTargetRecovery))
+                        || (claim.jobKey === 'track:target-evidence:collect'
+                            && ['waiting_target', 'relationships'].includes(parsed.data.paidStandardSungTargetRecovery))
+                        || (parsed.data.paidStandardSungTargetRecovery === 'relationships'
+                            && (parsed.data.relationshipCoveragePolicy !== 'allow_missing_10_v1'
+                                || parsed.data.followersDeclaredCount !== 523
+                                || parsed.data.followingDeclaredCount !== 328))))
+                || (parsed.data.paidStandardSungMissingPost
+                    && (parsed.data.paidStandardSungTargetRecovery !== 'repair'
+                        || claim.jobKey !== 'track:target-evidence:collect'
+                        || parsed.data.followersDeclaredCount !== 523 || parsed.data.followingDeclaredCount !== 328))
                 || (parsed.data.paidBasic1920FollowingRecovery
                     && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
                         || parsed.data.providerExecutionPolicy !== null
@@ -386,6 +432,26 @@ export function createAnalysisV2CollectionRequestContextStore(
                     && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
                         || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
                         || !parsed.data.relationshipCoveragePolicy || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.followersDeclaredCount !== 694 || parsed.data.followingDeclaredCount !== 318
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidBasic170053FollowingArchives
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'basic' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || !parsed.data.relationshipCoveragePolicy || parsed.data.paidBasicCoderXFollowing
+                        || parsed.data.followersDeclaredCount !== 331 || parsed.data.followingDeclaredCount !== 358
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidPlus1037FollowerUnion
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'plus' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || parsed.data.excludedUsername !== null || !parsed.data.relationshipCoveragePolicy
+                        || parsed.data.paidPlusCoregentFollowers
+                        || parsed.data.followersDeclaredCount !== 1080 || parsed.data.followingDeclaredCount !== 340
+                        || claim.jobKey !== 'track:relationships:collect'))
+                || (parsed.data.paidStandard1053FollowerUnion
+                    && (parsed.data.accessMode !== 'production' || parsed.data.providerExecutionPolicy !== null
+                        || parsed.data.planId !== 'standard' || parsed.data.orderScopedCredentialSlot !== 'secondary'
+                        || !parsed.data.relationshipCoveragePolicy || parsed.data.paidStandardCoregentFollowers
+                        || parsed.data.paidStandard1053CoderXFollowers
                         || parsed.data.followersDeclaredCount !== 694 || parsed.data.followingDeclaredCount !== 318
                         || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidStandardCoregentFollowers

@@ -3,6 +3,16 @@ import {
     STANDARD_0416_RETAINED_FOLLOWER_RECEIPT, STANDARD_0416_RETAINED_FOLLOWING_RECEIPT,
 } from './v2-paid-standard-0416-retained-followers';
 import { createHash } from 'node:crypto';
+import {
+    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP,
+    readPaidTargetSinglePostProfile, runPaidTargetSinglePost,
+} from '@/lib/services/instagram/providers/apify-paid-target-post';
+import { successfulProfileAttempt } from '@/lib/services/instagram/providers/profile-attempt';
+import {
+    BASIC_170053_FOLLOWING_ARCHIVES_RECEIPT, loadPaidBasic170053FollowingArchives,
+} from './v2-paid-basic-170053-following-archives';
+import { loadPaidStandard1053FollowerUnion, STANDARD_1053_FOLLOWER_UNION_RECEIPT } from './v2-paid-standard-1053-follower-union';
+import { loadPaidPlus1037FollowerUnion, PLUS_1037_FOLLOWER_UNION_RECEIPT } from './v2-paid-plus-1037-follower-union';
 import { createPrivateNameBatchIdentity } from '@/lib/services/ai/private-name-analysis';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { analysisV2CandidateId } from './v2-candidate-identity';
@@ -11,7 +21,7 @@ import {
     PAID_BASIC_RETAINED_RELATIONSHIP_RECEIPTS,
 } from './v2-paid-basic-retained-relationships';
 import { loadPaidBasicRetainedToleranceRelationships } from './v2-paid-basic-retained-tolerance';
-import { loadPaidBasic0501CoregentArchive } from './v2-paid-basic-0501-coregent-archive';
+import { loadPaidBasic0501CoregentArchive, loadPaidBasic1332CoregentArchive } from './v2-paid-basic-0501-coregent-archive';
 import { getAnalysisPlan } from '@/lib/domain/analysis/plan-catalog';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import {
@@ -231,10 +241,16 @@ export interface AnalysisV2CollectionExecutorDependencies {
     loadPaidBasicRetainedRelationships?: typeof loadPaidBasicRetainedRelationships;
     loadPaidStandard0416RetainedFollowers?: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing?: typeof loadPaidStandard0416RetainedFollowing;
+    loadPaidStandard1053FollowerUnion?: typeof loadPaidStandard1053FollowerUnion;
+    loadPaidPlus1037FollowerUnion?: typeof loadPaidPlus1037FollowerUnion;
+    loadPaidBasic170053FollowingArchives?: typeof loadPaidBasic170053FollowingArchives;
     loadPaidBasicRetainedToleranceRelationships?: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive?: typeof loadPaidBasic0501CoregentArchive;
+    loadPaidBasic1332CoregentArchive?: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2?: ProfileBatchFetcher;
     runProfileRepair?: ProfileRepairRunner;
+    readPaidTargetSinglePostProfile?: typeof readPaidTargetSinglePostProfile;
+    runPaidTargetSinglePost?: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile?: typeof loadRetainedAbortedProfile;
     interactionAdapter?: ApifyInteractionAdapter;
     selfHostedAuthInteractionAdapter?: ApifyInteractionAdapter;
@@ -263,10 +279,16 @@ interface ResolvedDependencies {
     loadPaidBasicRetainedRelationships: typeof loadPaidBasicRetainedRelationships;
     loadPaidStandard0416RetainedFollowers: typeof loadPaidStandard0416RetainedFollowers;
     loadPaidStandard0416RetainedFollowing: typeof loadPaidStandard0416RetainedFollowing;
+    loadPaidStandard1053FollowerUnion: typeof loadPaidStandard1053FollowerUnion;
+    loadPaidPlus1037FollowerUnion: typeof loadPaidPlus1037FollowerUnion;
+    loadPaidBasic170053FollowingArchives: typeof loadPaidBasic170053FollowingArchives;
     loadPaidBasicRetainedToleranceRelationships: typeof loadPaidBasicRetainedToleranceRelationships;
     loadPaidBasic0501CoregentArchive: typeof loadPaidBasic0501CoregentArchive;
+    loadPaidBasic1332CoregentArchive: typeof loadPaidBasic1332CoregentArchive;
     getProfilesBatchV2: ProfileBatchFetcher;
     runProfileRepair: ProfileRepairRunner;
+    readPaidTargetSinglePostProfile: typeof readPaidTargetSinglePostProfile;
+    runPaidTargetSinglePost: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile: typeof loadRetainedAbortedProfile;
     interactionAdapter: ApifyInteractionAdapter;
     selfHostedAuthInteractionAdapter: ApifyInteractionAdapter;
@@ -302,11 +324,17 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
             ?? loadPaidStandard0416RetainedFollowers,
         loadPaidStandard0416RetainedFollowing: input.loadPaidStandard0416RetainedFollowing
             ?? loadPaidStandard0416RetainedFollowing,
+        loadPaidStandard1053FollowerUnion: input.loadPaidStandard1053FollowerUnion ?? loadPaidStandard1053FollowerUnion,
+        loadPaidPlus1037FollowerUnion: input.loadPaidPlus1037FollowerUnion ?? loadPaidPlus1037FollowerUnion,
+        loadPaidBasic170053FollowingArchives: input.loadPaidBasic170053FollowingArchives ?? loadPaidBasic170053FollowingArchives,
         loadPaidBasicRetainedToleranceRelationships: input.loadPaidBasicRetainedToleranceRelationships
             ?? loadPaidBasicRetainedToleranceRelationships,
         loadPaidBasic0501CoregentArchive: input.loadPaidBasic0501CoregentArchive ?? loadPaidBasic0501CoregentArchive,
+        loadPaidBasic1332CoregentArchive: input.loadPaidBasic1332CoregentArchive ?? loadPaidBasic1332CoregentArchive,
         getProfilesBatchV2: input.getProfilesBatchV2 ?? getProfilesBatchV2,
         runProfileRepair: input.runProfileRepair ?? runAnalysisV2ProfileRepair,
+        readPaidTargetSinglePostProfile: input.readPaidTargetSinglePostProfile ?? readPaidTargetSinglePostProfile,
+        runPaidTargetSinglePost: input.runPaidTargetSinglePost ?? runPaidTargetSinglePost,
         loadRetainedAbortedProfile: input.loadRetainedAbortedProfile ?? loadRetainedAbortedProfile,
         interactionAdapter: input.interactionAdapter ?? apifyInteractionAdapter,
         selfHostedAuthInteractionAdapter:
@@ -416,6 +444,7 @@ function collectionProviderForRequest(
     return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
         || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
         || request.paidPlusCoregentFollowers
+        || request.paidStandardSungTargetRecovery
         || isBetaFreePoolRequest(request)
         ? 'apify'
         : getAnalysisV2PaidCollectionProvider(dependencies.env);
@@ -653,13 +682,19 @@ export function createAnalysisV2RelationshipsExecutor(
         const coverageOptions = coveragePolicy ? { relationshipCoveragePolicy: coveragePolicy } : {};
         const retainedToleranceRepair = request.paidBasicRetainedToleranceRepair === true;
         const basic0501Archive = request.paidBasic0501CoregentArchive === 'ready';
+        const basic1332Archive = request.paidBasic1332CoregentArchive === 'ready';
+        const coregentArchive = basic0501Archive || basic1332Archive;
         const collectionProvider = collectionProviderForRequest(request, dependencies);
         const standard0416CoderX = request.paidStandard0416CoderXFollowing === 'ready';
         const standard0416Archive = request.paidStandard0416OfficialArchive === 'ready';
         if (request.paidStandard0416CoderXFollowing === 'blocked'
             || request.paidStandard0416OfficialArchive === 'blocked'
             || request.paidStandard1053CoderXFollowers === 'blocked'
-            || request.paidBasic0501CoregentArchive === 'blocked') {
+            || request.paidStandard1053FollowerUnion === 'blocked'
+            || request.paidPlus1037FollowerUnion === 'blocked'
+            || request.paidBasic170053FollowingArchives === 'blocked'
+            || request.paidBasic0501CoregentArchive === 'blocked'
+            || request.paidBasic1332CoregentArchive === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const standard1053CoderX = request.paidStandard1053CoderXFollowers === 'ready';
@@ -677,14 +712,29 @@ export function createAnalysisV2RelationshipsExecutor(
         const followingBeforeFollowers = request.paidBasicCoregentDual === 'ready'
             && (nologinRelationshipRepair && !parallelRelationshipRepair || request.paidBasic1746OfficialFollowers || request.paidBasic0251CoregentFollowers
                 || request.followersDeclaredCount === 292 && request.followingDeclaredCount === 285);
-        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'waiting_target'
+        if (!retainedToleranceRepair && !coregentArchive && (coregentDual === 'waiting_target'
             || request.paidBasicRetainedRelationships === 'waiting_target'
             || request.paidBasic1920FollowingRecovery === 'waiting_target')) {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (!retainedToleranceRepair && !basic0501Archive && (coregentDual === 'blocked'
+        if (!retainedToleranceRepair && !coregentArchive && (coregentDual === 'blocked'
             || request.paidBasicRetainedRelationships === 'blocked'
             || request.paidBasic1920FollowingRecovery === 'blocked')) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        if (request.paidStandardSungTargetRecovery === 'waiting_target') {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        if (request.paidStandardSungTargetRecovery === 'blocked') {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        const sungOfficialPair = request.paidStandardSungTargetRecovery === 'relationships';
+        if (sungOfficialPair && (request.accessMode !== 'production' || request.planId !== 'standard'
+            || request.providerExecutionPolicy !== null || request.orderScopedCredentialSlot !== 'secondary'
+            || coveragePolicy !== 'allow_missing_10_v1'
+            || request.followersDeclaredCount !== 523 || request.followingDeclaredCount !== 328
+            || coregentDual || standard0416Archive || standard0416CoderX || standard1053CoderX
+            || request.paidStandard1053FollowerUnion || request.paidStandardCoregentFollowers)) {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
         const verifiedSides: AnalysisV2RelationshipSideCheckpointInput[] = [];
@@ -751,6 +801,11 @@ export function createAnalysisV2RelationshipsExecutor(
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED === 'true';
             const followerSupplementEnabled = canSupplementFollowers
                 && dependencies.env.ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED === 'true';
+            // Paid relationship order: the primary Actor, then the official Apify
+            // Actor, then Coregent. Followers use the supplement switch for that
+            // last step; a nologin supplement survives only on an existing receipt.
+            const coregentFallbackEnabled = side === 'following'
+                ? followingCoregentEnabled : followerSupplementEnabled;
             const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const executeApify = async (
@@ -820,7 +875,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
-                            ...((parallelRelationshipRepair || standard0416CoderX || standard1053CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
+                            ...((parallelRelationshipRepair || sungOfficialPair || standard0416CoderX || standard1053CoderX) ? { serverStartErrorsAreAmbiguous: true as const } : {}),
                             ...(useCoderX ? { requireVerifiedActorInput: true as const } : {}),
                         },
                     });
@@ -1089,22 +1144,6 @@ export function createAnalysisV2RelationshipsExecutor(
                     )) {
                         return executeApify(replacementInput);
                     }
-                    if (
-                        !existingReplacement
-                        && followerSupplementEnabled
-                        && isReconciledSucceededRun(initialRun)
-                        && primaryFollowerRows?.length
-                        && primaryFollowerRows.every(row => row.providerUserId)
-                        && initialRun.runStartedAt
-                        && Date.now() - Date.parse(initialRun.runStartedAt) <= FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS
-                    ) {
-                        return readFollowerSupplement(replacementInput, initialRun, checkedMaximumCharge(
-                            declaredCount * APIFY_FOLLOWER_SUPPLEMENT_COST_PER_RESULT_USD
-                                + APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
-                            1.6,
-                            'Apify follower supplement'
-                        ));
-                    }
                     const replacementActor = existingReplacement?.actorId ?? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
                     try {
                         return await executeApify(
@@ -1126,7 +1165,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             && replacementError.cause instanceof RelationshipCoverageIncompleteError) {
                             return executeCoregentFollowing();
                         }
-                        if (!ordinaryProduction || !followingCoregentEnabled || request.orderScopedCredentialSlot != null
+                        if (!ordinaryProduction || !coregentFallbackEnabled || request.orderScopedCredentialSlot != null
                             || replacementActor !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                             || !(error instanceof RelationshipCoverageIncompleteError)
                             || !(replacementError instanceof RelationshipCoverageIncompleteError)
@@ -1146,7 +1185,12 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        return executeCoregentFollowing();
+                        if (side === 'following') return executeCoregentFollowing();
+                        // The database admits an ordinary Coregent follower call up to this cap.
+                        if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
+                            throw replacementError;
+                        }
+                        return executeCoregentFollowers();
                     }
                 }
             };
@@ -1218,7 +1262,21 @@ export function createAnalysisV2RelationshipsExecutor(
             const selectedProvider = collectionProvider;
             let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
                 | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
-            if (retainedBasic1850Followers) {
+            if (sungOfficialPair) {
+                const input = canonicalProviderInput([
+                    'relationship-paid-standard-2040-official-v1', apifyCanonicalInput,
+                ]);
+                const cap = side === 'followers' ? 1.046 : 0.656;
+                const official = await executeApify(input, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, cap, false, true);
+                if (!('status' in official.run) || !isReconciledSucceededRun(official.run)) {
+                    throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                }
+                if ((official.run.actualUsageUsd ?? Infinity) > cap) {
+                    throw new Error('SCRAPING_BUDGET_ERROR: official relationship charge exceeded the authorized cap.');
+                }
+                completed = { ...official,
+                    rows: validateRelationshipCompleteness(official.rows, declaredCount, coveragePolicy) };
+            } else if (retainedBasic1850Followers) {
                 if (side !== 'followers') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
@@ -1396,7 +1454,55 @@ export function createAnalysisV2RelationshipsExecutor(
         };
 
         let parallelFailure: PromiseRejectedResult | undefined;
-        if (standard1053CoderX) {
+        if (request.paidBasic170053FollowingArchives === 'ready') {
+            if (!coveragePolicy || request.planId !== 'basic' || request.paidBasicCoderXFollowing
+                || request.followersDeclaredCount !== 331 || request.followingDeclaredCount !== 358) {
+                throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+            }
+            const following = await dependencies.loadPaidBasic170053FollowingArchives(request.targetUsername, dependencies.env);
+            const retainedInput = canonicalProviderInput(['relationship-paid-basic-170053-following-archives-v1',
+                canonicalApifyRelationshipIdentity({
+                    side: 'following', targetUsername: request.targetUsername, declaredCount: 358, planId: 'basic',
+                })]);
+            await dependencies.evidenceStore.checkpointRelationshipSide({
+                ...claim, side: 'following', declaredCount: 358, ...coverageOptions,
+                source: {
+                    status: 'collected', provider: 'apify',
+                    inputHash: createAnalysisV2ProviderInputHash(retainedInput),
+                    providerOperationKey: createAnalysisV2ProviderOperationKey('relationship-following', retainedInput),
+                    providerRunId: BASIC_170053_FOLLOWING_ARCHIVES_RECEIPT,
+                },
+                rows: relationshipRows(following),
+            });
+        } else if (request.paidStandard1053FollowerUnion === 'ready' || request.paidPlus1037FollowerUnion === 'ready') {
+            const plus = request.paidPlus1037FollowerUnion === 'ready';
+            const declaredCount = plus ? 1080 : 694;
+            const planId = plus ? 'plus' : 'standard';
+            if (!coveragePolicy || request.planId !== planId || request.followersDeclaredCount !== declaredCount
+                || request.followingDeclaredCount !== (plus ? 340 : 318)
+                || (plus ? request.paidStandard1053FollowerUnion || request.paidPlusCoregentFollowers
+                    || request.excludedUsername !== null : standard1053CoderX)) {
+                throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+            }
+            const loadUnion = plus ? dependencies.loadPaidPlus1037FollowerUnion : dependencies.loadPaidStandard1053FollowerUnion;
+            const followers = await loadUnion(request.targetUsername, dependencies.env);
+            const variant = plus ? 'relationship-paid-plus-1037-follower-union-v1'
+                : 'relationship-paid-standard-1053-follower-union-v1';
+            const retainedInput = canonicalProviderInput([variant, canonicalApifyRelationshipIdentity({
+                side: 'followers', targetUsername: request.targetUsername, declaredCount, planId,
+            })]);
+            await dependencies.evidenceStore.checkpointRelationshipSide({
+                ...claim, side: 'followers', declaredCount, ...coverageOptions,
+                ...(plus ? { paidPlus1037FollowerUnion: true } : { paidStandard1053FollowerUnion: true }),
+                source: {
+                    status: 'collected', provider: 'apify',
+                    inputHash: createAnalysisV2ProviderInputHash(retainedInput),
+                    providerOperationKey: createAnalysisV2ProviderOperationKey('relationship-followers', retainedInput),
+                    providerRunId: plus ? PLUS_1037_FOLLOWER_UNION_RECEIPT : STANDARD_1053_FOLLOWER_UNION_RECEIPT,
+                },
+                rows: relationshipRows(followers),
+            });
+        } else if (standard1053CoderX) {
             // The reservation and freeze both require the original following checkpoint.
             await awaitSettledBranches([signal => collect('followers', signal)] as const);
         } else if (standard0416CoderX || standard0416Archive) {
@@ -1443,19 +1549,23 @@ export function createAnalysisV2RelationshipsExecutor(
             } else {
                 await awaitSettledBranches([signal => collect('following', signal)] as const);
             }
-        } else if (retainedToleranceRepair || basic0501Archive) {
+        } else if (retainedToleranceRepair || coregentArchive) {
             if (!coveragePolicy || request.planId !== 'basic'
+                || coregentArchive && (retainedToleranceRepair || basic0501Archive && basic1332Archive)
                 || basic0501Archive && (!request.excludedUsername
-                    || request.followersDeclaredCount !== 363 || request.followingDeclaredCount !== 381
-                    || retainedToleranceRepair)) {
+                    || request.followersDeclaredCount !== 363 || request.followingDeclaredCount !== 381)
+                || basic1332Archive && (request.excludedUsername !== null
+                    || request.followersDeclaredCount !== 175 || request.followingDeclaredCount !== 158)) {
                 throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
             }
-            const retained = basic0501Archive
-                ? await dependencies.loadPaidBasic0501CoregentArchive(request.targetUsername, dependencies.env)
+            const retained = coregentArchive
+                ? await (basic0501Archive ? dependencies.loadPaidBasic0501CoregentArchive
+                    : dependencies.loadPaidBasic1332CoregentArchive)(request.targetUsername, dependencies.env)
                 : await dependencies.loadPaidBasicRetainedToleranceRelationships(
                     request.targetUsername, request.followersDeclaredCount, request.followingDeclaredCount, dependencies.env,
                 );
             const variant = basic0501Archive ? 'relationship-paid-basic-0501-coregent-archive-v1'
+                : basic1332Archive ? 'relationship-paid-basic-1332-coregent-archive-v1'
                 : 'relationship-paid-retained-tolerance-v1';
             for (const { side, declaredCount, runSha, rows } of retained) {
                 const input = canonicalProviderInput([variant,
@@ -1499,7 +1609,7 @@ export function createAnalysisV2RelationshipsExecutor(
             }
         } else if (request.paidBasicCoderXFollowing || request.paidBasic1920FollowingRecovery === 'ready') {
             await awaitSettledBranches([signal => collect('following', signal)] as const);
-        } else if (parallelRelationshipRepair) {
+        } else if (parallelRelationshipRepair || sungOfficialPair) {
             // Let both authorized receipts settle. Keep a complete side if its peer is incomplete.
             const signal = new AbortController().signal;
             const results = await Promise.allSettled([collect('followers', signal), collect('following', signal)]);
@@ -2584,6 +2694,160 @@ function interactionContext(
     return { ...checkpoint, startCancellationSignal, recordUsage: () => undefined };
 }
 
+async function restorePaidStandardTargetProfile(
+    dependencies: ResolvedDependencies,
+    claim: AnalysisV2CollectionJobClaim,
+    request: AnalysisV2CollectionRequestContext,
+): Promise<AnalysisV2ProfileFetchResume> {
+    const identity = profileIdentity(claim);
+    const target = request.targetUsername;
+    const usernames = [target];
+    const resume = await dependencies.profileCheckpointStore.load(identity);
+    const primary = resume?.primaryResults[0]?.outcome;
+    if (!resume || resume.requestedUsernames.length !== 1 || resume.requestedUsernames[0] !== target
+        || resume.frozenUnresolvedUsernames.length !== 1 || resume.frozenUnresolvedUsernames[0] !== target
+        || resume.repairCapturedAt !== null || resume.primaryResults.length !== 1
+        || primary?.status !== 'failed' || primary.source !== 'apify' || primary.failureCategory !== 'incomplete') {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+    const validTarget = (outcome: AnalysisV2CheckpointResult | ProfileAttemptResult | undefined): boolean => {
+        const profile = outcome && 'profile' in outcome ? outcome.profile : undefined;
+        return outcome?.outcome.status === 'success' && outcome.outcome.source === 'apify'
+            && outcome.outcome.requestedUsername === target && profile?.username.toLowerCase() === target
+            && profile.isPrivate === false && profile.postsCount === 2 && profile.latestPosts?.length === 2
+            && new Set(profile.latestPosts.map(post => post.id)).size === 2
+            && selectRecentInteractionPosts([...profile.latestPosts], 2).length === 2;
+    };
+    if (resume.fallbackCapturedAt !== null) {
+        if (resume.fallbackResults.length !== 1
+            || !validTarget(resume.fallbackResults[0])) {
+            throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        }
+        return resume;
+    }
+
+    const originalInput = freshProfileOperation({ claim, request, usernames }).canonicalInput;
+    const originalRun = await requireSucceededRun(dependencies.providerRunStore, {
+        ...claim, operationKey: createAnalysisV2ProviderOperationKey('target-profile', originalInput),
+    });
+    if (originalRun.inputHash !== createAnalysisV2ProviderInputHash(originalInput)
+        || originalRun.logicalProvider !== 'apify' || originalRun.actorId !== PROFILE_ACTOR_ID
+        || originalRun.credentialSlot !== 'secondary') {
+        throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+    }
+    const missing = request.paidStandardSungMissingPost;
+    if (missing) {
+        if (request.paidStandardSungTargetRecovery !== 'repair' || missing.shortcodeSha === missing.retainedShortcodeSha
+            || sha256(missing.shortcode) !== missing.shortcodeSha) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        // Only the pinned Details actor explicitly restricted its retained resources.
+        const retainedInput = profileRepairIdentity(usernames, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+        const retainedRun = await requireSucceededRun(dependencies.providerRunStore, {
+            ...claim, operationKey: createAnalysisV2ProviderOperationKey('profile-repair', retainedInput),
+        });
+        if (!isReconciledSucceededRun(retainedRun) || retainedRun.logicalProvider !== 'apify'
+            || retainedRun.actorId !== REPLACEMENT_PROFILE_ACTOR.actorId || retainedRun.credentialSlot !== 'secondary'
+            || retainedRun.inputHash !== createAnalysisV2ProviderInputHash(retainedInput)
+            || retainedRun.maxChargeUsd !== profileRepairMaximumCharge(1) || retainedRun.actualUsageUsd !== 0.0019) {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        const retained = await dependencies.readPaidTargetSinglePostProfile({
+            target, retainedRunId: retainedRun.runId, env: dependencies.env,
+        });
+        const first = retained.latestPosts?.[0];
+        if (retained.username.toLowerCase() !== target || retained.isPrivate || retained.postsCount !== 2
+            || retained.latestPosts?.length !== 1 || !first?.shortCode
+            || sha256(first.shortCode) !== missing.retainedShortcodeSha) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        const canonical = canonicalProviderInput([
+            'paid-standard-2040-single-target-post-v1', PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD,
+            target, missing.kind, missing.shortcodeSha,
+        ]);
+        const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonical);
+        const key = { ...claim, operationKey };
+        const binding = await bindApifyRun({
+            dependencies, claim, request, operation: 'profile-repair', operationKey,
+            inputHash: createAnalysisV2ProviderInputHash(canonical), actorId: PAID_TARGET_POST_ACTOR,
+            maxChargeUsd: PAID_TARGET_POST_CAP, requireCurrentProviderRun: true,
+        });
+        const startedAt = Date.now();
+        const post = await dependencies.runPaidTargetSinglePost({
+            target, reference: missing, checkpoint: binding.checkpoint, env: dependencies.env,
+        });
+        const proof = await requireSucceededRun(dependencies.providerRunStore, key);
+        if (proof.inputHash !== createAnalysisV2ProviderInputHash(canonical)
+            || proof.logicalProvider !== 'apify' || proof.actorId !== PAID_TARGET_POST_ACTOR
+            || proof.credentialSlot !== 'secondary' || proof.maxChargeUsd !== PAID_TARGET_POST_CAP
+            || (binding.checkpoint.resumeRunId && binding.checkpoint.resumeRunId !== proof.runId)
+            || (proof.actualUsageUsd !== null && (!Number.isFinite(proof.actualUsageUsd)
+                || proof.actualUsageUsd < 0 || proof.actualUsageUsd > PAID_TARGET_POST_CAP))
+            || first.id === post.id || post.shortCode !== missing.shortcode) {
+            throw new Error('ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT');
+        }
+        if (!isReconciledSucceededRun(proof)) {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        const merged = successfulProfileAttempt({
+            requestedUsername: target, source: 'apify', requestCount: 1, latencyMs: Date.now() - startedAt,
+            profile: { ...retained, latestPosts: [first, post], returnedPostCount: 2 },
+        });
+        if (!validTarget(merged)) throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        return dependencies.profileCheckpointStore.checkpointFallback({
+            ...identity, results: checkpointAttemptResults([merged]),
+        });
+    }
+
+    // Read the original run without cost callbacks. Its existing ledger owner is untouched.
+    const retained = await dependencies.getProfilesBatchV2(usernames, {
+        requestId: claim.requestId,
+        freshApifyOnly: true,
+        allowApifyFallback: false,
+        providerRun: {
+            resumeRunId: originalRun.runId,
+            logicalProvider: 'apify',
+            actorId: originalRun.actorId,
+            credentialSlot: originalRun.credentialSlot,
+            maxChargeUsd: originalRun.maxChargeUsd,
+        },
+        persistAttemptOutcomes: async () => {},
+    });
+    const original = retained.results[0];
+    if (retained.results.length === 1 && validTarget(original)) {
+        return dependencies.profileCheckpointStore.checkpointFallback({
+            ...identity, results: [{ ...original, outcome: { ...original.outcome, requestCount: 0 } }],
+        });
+    }
+    if (request.paidStandardSungTargetRecovery !== 'repair' || retained.results.length !== 1
+        || original?.outcome.status !== 'failed' || original.outcome.failureCategory !== 'incomplete'
+        || original.outcome.requestedUsername !== target || original.outcome.source !== 'apify') {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+
+    const canonicalInput = profileRepairIdentity(usernames, PAID_RETAINED_PROFILE_RECOVERY_BUILD);
+    const operationKey = createAnalysisV2ProviderOperationKey('profile-repair', canonicalInput);
+    const binding = await bindApifyRun({
+        dependencies, claim, request, operation: 'profile-repair', operationKey,
+        inputHash: createAnalysisV2ProviderInputHash(canonicalInput), actorId: REPLACEMENT_PROFILE_ACTOR.actorId,
+        maxChargeUsd: profileRepairMaximumCharge(1), requireCurrentProviderRun: true,
+    });
+    if (binding.checkpoint.credentialSlot !== 'secondary') {
+        throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+    }
+    const repaired = await dependencies.runProfileRepair({
+        usernames, credentialSlot: 'secondary', providerRunCheckpoint: binding.checkpoint,
+        env: dependencies.env, actorBuild: PAID_RETAINED_PROFILE_RECOVERY_BUILD,
+    });
+    if (repaired.length !== 1 || !validTarget(repaired[0])) {
+        throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+    }
+    await requireSucceededRun(dependencies.providerRunStore, { ...claim, operationKey });
+    return dependencies.profileCheckpointStore.checkpointFallback({
+        ...identity, results: checkpointAttemptResults(repaired),
+    });
+}
+
 function targetProfilePosts(profile: AnalysisV2CheckpointProfile): InstagramPost[] {
     const posts = profile.latestPosts ?? [];
     if (posts.length === 0 && profile.postsCount > 0) {
@@ -2765,12 +3029,31 @@ export function createAnalysisV2TargetEvidenceExecutor(
         if (request.paidBasicRetainedRelationships === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
-        const targetResume = await durableProfiles({
-            dependencies,
-            claim,
-            request,
-            usernames: [request.targetUsername],
-        });
+        const targetRecovery = request.paidStandardSungTargetRecovery;
+        if (targetRecovery === 'blocked' || targetRecovery === 'waiting_target' || targetRecovery === 'relationships') {
+            throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+        }
+        const targetResume = targetRecovery
+            ? await restorePaidStandardTargetProfile(dependencies, claim, request)
+            : await durableProfiles({ dependencies, claim, request, usernames: [request.targetUsername] });
+        // A settled miss on the target's own profile (no row or a malformed row) no
+        // longer stops the order: the analysis proceeds with no target interactions.
+        // Transient failures still stop here, and recovery-pinned orders keep their
+        // exact contracts.
+        if (!targetRecovery && !request.paidBasicRetainedRelationships
+            && isSettledUnavailableTargetProfile(targetResume, request.targetUsername)
+            && !currentDevStandardArchive()) {
+            const proofHash = sha256([
+                'analysis-v2-target-profile-unavailable-v1',
+                request.targetUsername,
+                profileBatchResultHash([request.targetUsername], finalCheckpointResults(targetResume)),
+            ].join('\n'));
+            return checkpointTargetEvidenceResult(dependencies, claim, request, {
+                likerSource: { status: 'not_applicable', inputHash: proofHash },
+                commentSource: { status: 'not_applicable', inputHash: proofHash },
+                rows: [],
+            });
+        }
         const [targetProfile] = durableSuccessfulProfiles(targetResume, [request.targetUsername]);
         if (!targetProfile || targetProfile.isPrivate) {
             throw new Error('ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE');
@@ -2899,18 +3182,7 @@ export function createAnalysisV2TargetEvidenceExecutor(
                 ...(request.excludedUsername ? [request.excludedUsername] : []),
             ],
         });
-        const inputHash = sha256([
-            'analysis-v2-target-evidence-checkpoint-v1',
-            request.targetUsername,
-            request.excludedUsername ?? '',
-            likerSource.inputHash,
-            commentSource.inputHash,
-        ].join('\n'));
-        const manifest = await dependencies.evidenceStore.checkpointTargetEvidence({
-            ...claim,
-            targetUsername: request.targetUsername,
-            excludedUsername: request.excludedUsername,
-            inputHash,
+        const result = await checkpointTargetEvidenceResult(dependencies, claim, request, {
             likerSource,
             commentSource,
             rows: archivedEvidence ?? raw.evidence,
@@ -2936,17 +3208,63 @@ export function createAnalysisV2TargetEvidenceExecutor(
                 }).map(projectDevStandardArchiveTargetEvidence),
             });
         }
-        return Object.freeze({
-            checkpoint: Object.freeze({
-                kind: 'target_evidence' as const,
-                manifest: Object.freeze({
-                    revision: manifest.revision,
-                    resultHash: manifest.resultHash,
-                    interactorCount: manifest.interactorCount,
-                }),
-            }),
-        });
+        return result;
     };
+}
+
+function isSettledUnavailableTargetProfile(
+    resume: AnalysisV2ProfileFetchResume,
+    targetUsername: string,
+): boolean {
+    if (resume.requestedUsernames.length !== 1 || resume.requestedUsernames[0] !== targetUsername) {
+        return false;
+    }
+    const final = finalCheckpointResults(resume);
+    const outcome = final[0]?.outcome;
+    return final.length === 1
+        && outcome?.requestedUsername === targetUsername
+        && (outcome.status === 'unavailable' || (
+            outcome.status === 'failed'
+            && (outcome.failureCategory === 'incomplete' || outcome.failureCategory === 'schema')
+        ));
+}
+
+async function checkpointTargetEvidenceResult(
+    dependencies: ResolvedDependencies,
+    claim: AnalysisV2CollectionJobClaim,
+    request: AnalysisV2CollectionRequestContext,
+    evidence: {
+        likerSource: AnalysisV2TargetEvidenceSourceInput;
+        commentSource: AnalysisV2TargetEvidenceSourceInput;
+        rows: readonly AnalysisV2TargetEvidenceRowInput[];
+    },
+) {
+    const inputHash = sha256([
+        'analysis-v2-target-evidence-checkpoint-v1',
+        request.targetUsername,
+        request.excludedUsername ?? '',
+        evidence.likerSource.inputHash,
+        evidence.commentSource.inputHash,
+    ].join('\n'));
+    const manifest = await dependencies.evidenceStore.checkpointTargetEvidence({
+        ...claim,
+        targetUsername: request.targetUsername,
+        excludedUsername: request.excludedUsername,
+        inputHash,
+        likerSource: evidence.likerSource,
+        commentSource: evidence.commentSource,
+        rows: evidence.rows,
+    });
+    return Object.freeze({
+        checkpoint: Object.freeze({
+            kind: 'target_evidence' as const,
+            manifest: Object.freeze({
+                revision: manifest.revision,
+                resultHash: manifest.resultHash,
+                interactorCount: manifest.interactorCount,
+            }),
+        }),
+    });
 }
 
 export function createAnalysisV2ProfileFetchExecutor(

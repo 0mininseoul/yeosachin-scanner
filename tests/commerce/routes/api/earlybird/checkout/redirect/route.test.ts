@@ -227,9 +227,7 @@ describe('same-origin earlybird checkout redirect route contract', () => {
 
         expect(source).toContain('export async function GET');
         expect(source).toContain('requireActiveAccountClassification');
-        expect(source).toContain('loadCurrentEarlybirdCheckoutPhone');
-        expect(source).toContain('recoverEarlybirdCheckout');
-        expect(source).toContain('getGrobleCheckoutUrl');
+        expect(source).toContain('resolveGrobleCheckoutRedirect');
         expect(source).toContain('status: 303');
         expect(source).toContain('Cache-Control');
         expect(source).toContain('no-store');

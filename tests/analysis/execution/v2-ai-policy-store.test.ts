@@ -57,6 +57,32 @@ describe('analysis V2 AI policy store', () => {
         expect(rpc).toHaveBeenCalledExactlyOnceWith('load_analysis_v2_ai_runtime_policy_v1', { p_request_id: requestId });
     });
 
+    it('requires all 14 distinct stored profiles when the Standard replay has been marked', async () => {
+        const profile = (index: number) => {
+            const suffix = index.toString(16);
+            return {
+                candidateId: 'candidate:' + suffix.padStart(40, '0'),
+                accountId: 'account:' + suffix.padStart(64, '0'),
+                triageOperationKey: 'gender-triage:' + Math.floor(index / 2).toString(16).padStart(64, '0'),
+                featureOperationKey: 'feature-analysis:' + suffix.padStart(64, '0'),
+            };
+        };
+        const retainedStandard1053Profiles = Array.from({ length: 14 }, (_, index) => profile(index));
+        const data = {
+            snapshot: { pipeline: 'v2', aiStage: 'ai-stage-policy-v2.11' },
+            followupOutputHeadroom: false,
+            retainedStandard1053Profiles,
+        };
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({ data, error: null })
+            .mockResolvedValueOnce({ data: { ...data, retainedStandard1053Profiles: null }, error: null })
+            .mockResolvedValueOnce({ data: { ...data, retainedStandard1053Profiles: [...retainedStandard1053Profiles.slice(0, 13), profile(0)] }, error: null });
+        const store = createSupabaseAnalysisV2AiPolicyStore({ rpc });
+        await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
+        await expect(store.loadAiRuntimePolicy!(requestId)).rejects.toThrow('invalid policy response');
+        await expect(store.loadAiRuntimePolicy!(requestId)).rejects.toThrow('invalid policy response');
+    });
+
     it('fails closed if the runtime reader is unavailable', async () => {
         const store = createSupabaseAnalysisV2AiPolicyStore({
             rpc: vi.fn(async () => ({ data: null, error: { code: 'PGRST202' } })),

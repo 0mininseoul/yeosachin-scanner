@@ -15,12 +15,15 @@ import {
     STRONG_PARTNER_PUBLIC_SCORE_CAP,
 } from '@/lib/domain/analysis/risk-policy';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
+import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
+import { partnerContactSheetSelectionId, restorePartnerSafetyContactSheet } from '@/lib/services/ai/partner-contact-sheet';
+import sharp from 'sharp';
 import type {
     FeatureAnalysisResult,
     GenderTriageResult,
     PartnerSafetyResult,
 } from '@/lib/services/ai/v2-staged-analysis';
-import { createFeatureAnalysisResultIdentity, featureAnalysisInputSchema } from '@/lib/services/ai/v2-staged-analysis';
+import { createFeatureAnalysisResultIdentity, createPartnerSafetyResultIdentity, featureAnalysisInputSchema, highRiskNarrativeInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import {
     AI_STAGE_POLICY_LATEST_VERSION,
@@ -53,8 +56,9 @@ import {
     type AnalysisV2AiStageRuntimeDependencies,
 } from '../../../lib/services/analysis/v2-ai-stage-runtime';
 import type { AnalysisV2MediaArtifactStore } from '../../../lib/services/analysis/v2-media-artifact-store';
+import { analysisV2MediaArtifactKey } from '../../../lib/services/analysis/v2-media-artifact-store';
 import type { ProfileMediaInput, ProfileMediaInputStore } from '../../../lib/services/analysis/v2-profile-media-inputs';
-import type { ProfileGenderGroup } from '../../../lib/services/analysis/v2-profile-gender-plan';
+import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from '../../../lib/services/analysis/v2-profile-gender-plan';
 import {
     analysisV2SourceMediaArchiveId, createAnalysisV2SourceMediaArchiveStore,
     type AnalysisV2SourceMediaArchiveStore,
@@ -82,6 +86,9 @@ import {
     analysisV2ProfilePipelineConcurrency,
     createAnalysisV2AiScoringExecutorRegistry,
     isAnalysisV2PartialMediaCoverageAllowed,
+    PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT,
+    paidGenderRuleV2Counts,
+    paidGenderRuleV2Exceeds,
     type AnalysisV2AiScoringExecutorDependencies,
     type AnalysisV2AiScoringStageStore,
     type AnalysisV2FinalScoreSnapshot,
@@ -3678,7 +3685,96 @@ describe('V2 AI and scoring executors', () => {
         expect(deps.ai.gender).toHaveBeenCalledOnce();
     });
 
-    it('passes only the 17 bounded captions aligned with successful contact-sheet cells', async () => {
+    it('uses only verified retained contact sheets and refuses changed bytes before any partner call', async () => {
+        const memoryState = memory();
+        const retained = Array.from({ length: 3 }, (_, i) => completeCarouselOutcome(`old.partner.${i}`));
+        const featureOnly = Array.from({ length: 7 }, (_, i) => verifiedOutcome(`feature.only.${i}`));
+        const candidates = [...retained, ...featureOnly];
+        memoryState.outcomes = candidates;
+        memoryState.screening = {
+            revision: 1, resultHash: digest('retained-partner-screening'), shortlistHash: digest('retained-shortlist'),
+            candidates: calculateV2PreliminaryScores({
+                candidates: candidates.map(row => ({
+                    candidateId: row.candidateId, username: row.instagramId, appearanceGrade: 3,
+                    exposureScore: 1, accountContext: 'personal', hasWeakPartnerEvidence: false,
+                    hasStrongPartnerEvidence: false, uniqueTargetPostsLikedByCandidate: 0,
+                    boundedCandidateCommentsOnTarget: 0, hasCandidateToTargetTagOrCaptionMention: false,
+                    hasTargetToCandidateTagOrCaptionMention: false,
+                })),
+                orderedMutualUsernames: candidates.map(row => row.instagramId), excludedUsername: null,
+            }),
+        };
+        const jpeg = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#abcdef' } }).jpeg().toBuffer();
+        const changed = await sharp({ create: { width: 4, height: 4, channels: 3, background: '#333333' } }).jpeg().toBuffer();
+        const entries = await Promise.all(retained.map(async (row, index) => {
+            const profile = row.profile!;
+            const policy = selectAnalysisMedia({
+                profile: { id: profile.username, imageUrl: profile.profilePicUrl! },
+                posts: profile.latestPosts!,
+            }, { carouselDiversity: true });
+            const selected = policy.partnerSafetyContactSheetCandidates.media;
+            const selectionIds = selected.map(item => item.selectionId);
+            const partnerCaptions = buildCarouselCaptionPolicy({
+                targetUsername: 'target.account', profile,
+                featureSelections: policy.feature.media, partnerSelections: selected,
+            }).partnerCaptions.filter(row => selectionIds.includes(row.selectionId));
+            const contactSheet = await restorePartnerSafetyContactSheet(jpeg, selectionIds);
+            return {
+                candidateId: row.candidateId,
+                operationKey: createPartnerSafetyResultIdentity({
+                    feature: row.feature!, contactSheet, partnerCaptions,
+                }, AI_STAGE_POLICY_V211_VERSION)!.operationKey,
+                resultHash: index === 2 ? null : digest(`retained-partner-response-${index}`),
+                archiveSha: digest(`retained-partner-archive-${index}`),
+                selectionArtifactKey: analysisV2MediaArtifactKey(partnerContactSheetSelectionId(selectionIds)),
+            };
+        }));
+        const deps = dependencies(memoryState);
+        deps.stageStore.loadRetainedPartnerArchive = vi.fn(async () => ({ sourceRequestId: REQUEST_ID, entries }));
+        deps.mediaStore.loadBundle = vi.fn(async (
+            input: Parameters<AnalysisV2MediaArtifactStore['loadBundle']>[0]
+        ) => input.expectedSelectionIds.map(selectionId => ({ selectionId, normalizedJpeg: changed })));
+        const archived = vi.fn(async (input: Parameters<AnalysisV2SourceMediaArchiveStore['loadBundle']>[0]) => (
+            input.expectedSelectionIds.map(selectionId => ({ selectionId, normalizedJpeg: jpeg }))
+        ));
+        deps.sourceMediaArchive.loadBundle = archived;
+        deps.ai.partnerSafety = vi.fn(async (input, fence) => {
+            expect(fence.schedulerRecoveryOnly).toBe(true);
+            if (!input.contactSheet) {
+                return { result: partnerResult(), operationKey: '', resultHash: null, source: 'feature_only' as const };
+            }
+            const operationKey = createPartnerSafetyResultIdentity(input, AI_STAGE_POLICY_V211_VERSION)!.operationKey;
+            const expected = entries.find(row => row.operationKey === operationKey)!;
+            return {
+                result: {
+                    ...partnerResult(), source: expected.resultHash ? 'gemini' as const : 'safe_fallback' as const,
+                    analyzedContactSheetSelectionId: expected.resultHash ? input.contactSheet.selectionId : null,
+                },
+                operationKey, resultHash: expected.resultHash,
+                source: expected.resultHash ? 'checkpoint' as const : 'safe_fallback' as const,
+            };
+        });
+        const job = {
+            ...context('partner_safety', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }),
+            paidVertexIncidentRecovery: true as const,
+        };
+        const executor = createAnalysisV2AiScoringExecutorRegistry(deps).partner_safety!;
+        await expect(executor(job)).resolves.toBeDefined();
+        expect(archived).toHaveBeenCalledTimes(3);
+        expect(deps.ai.partnerSafety).toHaveBeenCalledTimes(10);
+        expect(deps.normalizeMedia).not.toHaveBeenCalled();
+        expect(deps.mediaStore.persistBundle).not.toHaveBeenCalled();
+        vi.mocked(deps.ai.partnerSafety).mockClear();
+        archived.mockImplementation(async input => input.expectedSelectionIds.map(selectionId => ({
+            selectionId, normalizedJpeg: changed,
+        })));
+        await expect(executor(job)).rejects.toThrow('PAID_BASIC_1939_PARTNER_ARCHIVE_OPERATION_DRIFT');
+        expect(deps.ai.partnerSafety).not.toHaveBeenCalled();
+    });
+
+    it.each(['gender_resolution', 'manual_review', 'protected_mismatch'] as const)(
+        'uses the effective female decision and protects the saved relationship input during %s',
+        async classificationSource => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.carousel');
         const rawFeature = candidate.feature!;
@@ -3688,10 +3784,16 @@ describe('V2 AI and scoring executors', () => {
             finalGenderDecision: 'unresolved',
         };
         candidate.baselineClassification = 'unresolved';
-        candidate.classificationSource = 'gender_resolution';
-        candidate.genderResolutionStatus = 'ready_applied';
-        candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
-        candidate.genderResolutionResultHash = digest('carousel-resolver-result');
+        if (classificationSource !== 'gender_resolution') {
+            candidate.paidGenderReviewDecision = 'female';
+            candidate.paidGenderReviewThreshold = { rosterSize: 89, minimumDetermined: 49 };
+            candidate.classificationSource = 'unknown';
+        } else {
+            candidate.classificationSource = 'gender_resolution';
+            candidate.genderResolutionStatus = 'ready_applied';
+            candidate.genderResolutionOperationKey = `gender-resolution:${digest('carousel-resolver')}`;
+            candidate.genderResolutionResultHash = digest('carousel-resolver-result');
+        }
         memoryState.outcomes = [candidate];
         memoryState.screening = {
             revision: 1,
@@ -3734,6 +3836,12 @@ describe('V2 AI and scoring executors', () => {
             loadBundle: vi.fn(async () => null),
         };
         const deps = dependencies(memoryState, { createContactSheet, sourceMediaArchive });
+        deps.stageStore.loadProtectedPartnerOperation = vi.fn(async () => (
+            classificationSource === 'protected_mismatch' ? {
+                operationKey: `partner-safety:${digest('different-input')}`,
+                resultHash: digest('original-partner-result'),
+            } : null
+        ));
         const artifactReleases: Array<() => void> = [];
         deps.mediaStore.persistBundle = vi.fn(async input => {
             await new Promise<void>(resolve => artifactReleases.push(resolve));
@@ -3775,9 +3883,19 @@ describe('V2 AI and scoring executors', () => {
         const execution = createAnalysisV2AiScoringExecutorRegistry(deps).partner_safety!(
             context('partner_safety')
         );
-        await vi.waitFor(() => expect(deps.ai.partnerSafety).toHaveBeenCalledOnce());
-        expect(sourceMediaArchive.persistBundle).toHaveBeenCalledTimes(2);
-        expect(deps.mediaStore.persistBundle).toHaveBeenCalledOnce();
+        await vi.waitFor(() => {
+            expect(sourceMediaArchive.persistBundle).toHaveBeenCalledTimes(2);
+            expect(deps.mediaStore.persistBundle).toHaveBeenCalledOnce();
+        });
+        if (classificationSource === 'protected_mismatch') {
+            const rejected = expect(execution).rejects.toThrow('ANALYSIS_V2_PARTNER_RECOVERY_IDENTITY_DRIFT');
+            artifactReleases.forEach(release => release());
+            archiveReleases.forEach(release => release());
+            await rejected;
+            expect(deps.ai.partnerSafety).not.toHaveBeenCalled();
+            return;
+        }
+        expect(deps.ai.partnerSafety).toHaveBeenCalledOnce();
         artifactReleases.forEach(release => release());
         archiveReleases.forEach(release => release());
         await execution;
@@ -4040,6 +4158,114 @@ describe('V2 AI and scoring executors', () => {
             expect(memoryState.primary?.candidates).toHaveLength(checked);
         }
         expect(isAutomaticPaidOrder).toHaveBeenCalledTimes(blocked || !paid ? 1 : 0);
+    });
+
+    it.each([
+        // 20 verified, 10 name-male, 5 zero-post unknown, 5 unknown: 5/35 = 14% unresolved.
+        { verified: 20, nameMale: 10, zeroPost: 5, unknown: 5, ruleV2: true, blocked: false },
+        // 20 verified, 0 name-male, 5 zero-post, 15 unknown: 15/35 = 43% unresolved.
+        { verified: 20, nameMale: 0, zeroPost: 5, unknown: 15, ruleV2: true, blocked: true },
+        // 15 verified, 6 name-male, 0 zero-post, 9 unknown: 9/30 = 30% stays at the limit.
+        { verified: 15, nameMale: 6, zeroPost: 0, unknown: 9, ruleV2: true, blocked: false },
+        // 15 verified, 5 name-male, 0 zero-post, 10 unknown: 10/30 = 33% unresolved.
+        { verified: 15, nameMale: 5, zeroPost: 0, unknown: 10, ruleV2: true, blocked: true },
+        // Without the pinned rule the same 14% roster is 20/40 = 50% unresolved.
+        { verified: 20, nameMale: 10, zeroPost: 5, unknown: 5, ruleV2: false, blocked: true },
+    ])('applies paid gender rule v2 before scoring ($verified verified, $nameMale name-male, $zeroPost zero-post, $unknown unknown, v2 $ruleV2)', async ({
+        verified, nameMale, zeroPost, unknown, ruleV2, blocked,
+    }) => {
+        const memoryState = memory();
+        const total = verified + nameMale + zeroPost + unknown;
+        const usernames = Array.from({ length: total }, (_, index) => `account.${index}`);
+        memoryState.outcomes = usernames.map((username, index) => {
+            const base = verifiedOutcome(username);
+            if (index < verified) return base;
+            const unresolved = {
+                ...base,
+                status: 'unresolved' as const,
+                baselineClassification: 'unresolved' as const,
+                classificationSource: 'unknown' as const,
+            };
+            if (index < verified + nameMale) {
+                return {
+                    ...unresolved,
+                    triage: {
+                        assessment: {
+                            inferredGender: 'male' as const,
+                            confidence: 'medium' as const,
+                            ownerConsistency: 'not_visible' as const,
+                            evidenceSelectionIds: [],
+                        },
+                        routingDecision: 'route_to_feature_analysis' as const,
+                        routingReason: 'conserve_female_recall' as const,
+                        analyzedSelectionIds: [],
+                        v29AccountContext: 'uncertain' as const,
+                        evidenceBasis: 'display_name_only' as const,
+                    },
+                };
+            }
+            if (index < verified + nameMale + zeroPost) {
+                return { ...unresolved, profile: { ...unresolved.profile!, postsCount: 0 } };
+            }
+            return unresolved;
+        });
+        const isAutomaticPaidOrder = vi.fn(async () => true);
+        const deps = dependencies(memoryState, {
+            isAutomaticPaidOrder,
+            evidence: {
+                loadRelationships: vi.fn(async () => relationshipSnapshot({ usernames })),
+                loadTargetEvidence: vi.fn(async () => targetEvidence([])),
+            },
+        });
+        const initial = state();
+        const relationships = { ...initial.relationships!, detailedSelectedPublicCount: total };
+        const run = createAnalysisV2AiScoringExecutorRegistry(deps).primary_join!({
+            ...context('primary_join', { state: { ...initial, relationships } }),
+            // The worker supplies the pinned rule lazily for this non-AI stage.
+            loadPaidGenderRuleV2: vi.fn(async () => ruleV2),
+        });
+        if (blocked) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+            expect(memoryState.primary).toBeNull();
+        } else {
+            await expect(run).resolves.toMatchObject({ checkpoint: { kind: 'primary_join' } });
+            expect(memoryState.primary?.candidates).toHaveLength(verified);
+        }
+    });
+
+    it('counts paid gender rule v2 settlements', () => {
+        const outcome = (
+            postsCount: number,
+            male?: { confidence: 'medium' | 'high' | 'low'; basis?: 'display_name_only' },
+            reviewed = false,
+        ) => ({
+            profile: { postsCount } as AnalysisV2CheckpointProfile,
+            triage: male ? {
+                assessment: { inferredGender: 'male', confidence: male.confidence, ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
+                routingDecision: 'route_to_feature_analysis', routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: [], v29AccountContext: 'uncertain',
+                ...(male.basis ? { evidenceBasis: male.basis } : {}),
+            } as GenderTriageResult : null,
+            ...(reviewed ? { paidGenderReviewDecision: 'unknown' as const } : {}),
+            determined: false,
+        });
+        const rows = [
+            { ...outcome(3), determined: true },
+            outcome(0, { confidence: 'medium', basis: 'display_name_only' }),
+            // An image-based medium male triage settles the account too.
+            outcome(5, { confidence: 'medium' }),
+            outcome(5, { confidence: 'low' }),
+            outcome(0),
+            outcome(0, undefined, true),
+            outcome(4),
+        ];
+        const counts = paidGenderRuleV2Counts(8, rows, row => row.determined);
+        expect(counts).toEqual({ selected: 7, determined: 3, mediumMaleSettled: 2, zeroPostExcluded: 1 });
+        expect(paidGenderRuleV2Exceeds(counts)).toBe(true);
+        expect(PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT).toBe(30);
+        expect(paidGenderRuleV2Exceeds({ selected: 10, determined: 7 })).toBe(false);
+        expect(paidGenderRuleV2Exceeds({ selected: 10, determined: 6 })).toBe(true);
+        expect(paidGenderRuleV2Exceeds({ selected: 0, determined: 0 })).toBe(false);
     });
 
     it('defensively excludes the girlfriend and preserves the actual sanitized comment', async () => {
@@ -4746,6 +4972,108 @@ describe('V2 AI and scoring executors', () => {
         expect(narrativeInput.carouselCaptionDossier?.text).toContain('[슬라이드 1]');
         expect(narrativeInput.carouselCaptionDossier?.text.length).toBeLessThanOrEqual(2_000);
         expect(memoryState.narrative?.rows[0].lines[1]).toContain(actualComment);
+    });
+
+    it.each([
+        { fetched: true, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).' },
+        { fetched: false, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).' },
+        { fetched: true, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (503).' },
+    ])('refetches narrative media only when the saved bundle aged out ($readError, fetched: $fetched)', async ({ fetched, readError }) => {
+        const memoryState = memory();
+        const candidate = completeCarouselOutcome('woman.one');
+        memoryState.outcomes = [candidate];
+        memoryState.reverse = {
+            revision: 1, resultHash: digest('reverse'),
+            rows: [{ candidateId: candidate.candidateId, shortlistRank: 1, status: 'observed_not_found', operationKey: 'provider-op' }],
+        };
+        memoryState.final = {
+            revision: 1, resultHash: digest('final'), candidates: [],
+            narrativeCandidateIds: [candidate.candidateId], narrativeBatchHash: digest('narrative-batch'),
+        };
+        const normalizeMedia = fetched
+            ? vi.fn(async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+            : vi.fn(async () => { throw new Error('IMAGE_FETCH_HTTP_403'); });
+        const narrative = vi.fn(async (input: Parameters<AnalysisV2AiStageRuntime['narrative']>[0]) => {
+            void input;
+            return ({
+                result: {
+                    lines: ['차분한 일상을 기록하는 계정이에요.', '프로필 소개가 눈에 띄네요.'] as [string, string],
+                    evidenceRefs: [['profile:bio'], ['profile:bio']] as [string[], string[]],
+                    source: 'gemini' as const,
+                },
+                operationKey: `high-risk-narrative:${digest('narrative')}`,
+                resultHash: digest('narrative-result'),
+                source: 'checkpoint' as const,
+            });
+        });
+        const deps = dependencies(memoryState, { normalizeMedia });
+        deps.ai.narrative = narrative;
+        deps.mediaStore.loadBundle = vi.fn(async () => { throw new Error(readError); });
+        const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
+        const run = registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        if (readError.endsWith('(503).')) {
+            await expect(run).rejects.toThrow(readError);
+            expect(normalizeMedia).not.toHaveBeenCalled();
+            return;
+        }
+        await run;
+        expect(normalizeMedia).toHaveBeenCalled();
+        const media = narrative.mock.calls[0]![0].media;
+        expect(media.map(item => item.selectionId)).toEqual(
+            fetched ? candidate.feature!.analyzedSelectionIds.filter(id => media.some(item => item.selectionId === id)) : [],
+        );
+        if (fetched) expect(media.length).toBeGreaterThan(0);
+    });
+
+    it('drops the caption of an image that could not be fetched again so the narrative input stays valid', async () => {
+        const memoryState = memory();
+        const candidate = completeCarouselOutcome('woman.one');
+        const analyzed = [0, 10].map(index => `post:carousel-post:media:${index}:frame-${index + 1}`);
+        candidate.feature = { ...candidate.feature!, analyzedSelectionIds: analyzed };
+        candidate.normalizedSelectionIds = analyzed;
+        candidate.captions = analyzed.map((selectionId, index) => ({
+            evidenceRefId: `caption:${digest(`aged-caption-${index}`)}`,
+            selectionId,
+            text: `caption ${index + 1}`,
+        }));
+        memoryState.outcomes = [candidate];
+        memoryState.reverse = {
+            revision: 1, resultHash: digest('reverse'),
+            rows: [{ candidateId: candidate.candidateId, shortlistRank: 1, status: 'observed_not_found', operationKey: 'provider-op' }],
+        };
+        memoryState.final = {
+            revision: 1, resultHash: digest('final'), candidates: [],
+            narrativeCandidateIds: [candidate.candidateId], narrativeBatchHash: digest('narrative-batch'),
+        };
+        const lost = analyzed[1]!;
+        const normalizeMedia = vi.fn(async (media: { selectionId: string }) => {
+            if (media.selectionId === lost) throw new Error('IMAGE_FETCH_HTTP_403');
+            return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        });
+        const narrative = vi.fn(async (input: Parameters<AnalysisV2AiStageRuntime['narrative']>[0]) => {
+            highRiskNarrativeInputSchema.parse(input);
+            return ({
+                result: {
+                    lines: ['차분한 일상을 기록하는 계정이에요.', '프로필 소개가 눈에 띄네요.'] as [string, string],
+                    evidenceRefs: [['profile:bio'], ['profile:bio']] as [string[], string[]],
+                    source: 'gemini' as const,
+                },
+                operationKey: `high-risk-narrative:${digest('narrative')}`,
+                resultHash: digest('narrative-result'),
+                source: 'checkpoint' as const,
+            });
+        });
+        const deps = dependencies(memoryState, { normalizeMedia });
+        deps.ai.narrative = narrative;
+        deps.mediaStore.loadBundle = vi.fn(async () => {
+            throw new Error('ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).');
+        });
+        const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
+        await registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        const input = narrative.mock.calls[0]![0];
+        expect(input.media.map(item => item.selectionId)).not.toContain(lost);
+        expect(input.captions.map(caption => caption.selectionId)).toEqual(input.media.map(item => item.selectionId)
+            .filter(id => analyzed.includes(id)));
     });
 
     it('keeps revenue retry bundle order aligned with the narrative reload contract', async () => {
@@ -5577,6 +5905,36 @@ describe('V2 retained result image finalization', () => {
         expect(deps.resultStore.finalize).toHaveBeenCalledTimes(Number(passed));
     });
 
+    it('leaves paid gender rule v2 to the primary join when resuming a finalizer', async () => {
+        const memoryState = memory();
+        const outcomes = Array.from({ length: 20 }, (_, index) => verifiedOutcome(`resumed.${index}`));
+        memoryState.outcomes = outcomes.map((outcome, index) => (
+            index < 10 ? outcome : { ...outcome, status: 'unresolved' as const }
+        ));
+        const deps = dependencies(memoryState, { isAutomaticPaidOrder: vi.fn(async () => true) });
+        vi.mocked(deps.resultStore.loadStageSnapshot).mockResolvedValue({
+            requestId: REQUEST_ID,
+            profileClassifications: outcomes.map(({ candidateId }, index) => ({
+                candidateId,
+                classification: index < 10 ? 'verified_female' : 'unresolved',
+                profileImageUrl: null,
+            })),
+            finalScores: [], privateNames: [],
+        });
+        const initial = state();
+        const finalize = (ruleV2: boolean) => createAnalysisV2AiScoringExecutorRegistry(deps).finalize!({
+            ...context('finalize', {
+                jobKey: 'coordinator:finalize',
+                state: { ...initial, relationships: { ...initial.relationships!, detailedSelectedPublicCount: 20 } },
+            }),
+            loadPaidGenderRuleV2: vi.fn(async () => ruleV2),
+        });
+        // 10 of 20 unresolved is over both the legacy 45% and the v2 20% maximum.
+        await expect(finalize(false)).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+        await expect(finalize(true)).resolves.toMatchObject({ checkpoint: null });
+        expect(deps.resultStore.finalize).toHaveBeenCalledTimes(1);
+    });
+
     it('requires sealed archive coverage before publishing a Dev capture result', async () => {
         const deps = dependencies(memory());
         const fail = (): never => { throw new DevStandardArchiveError(); };
@@ -5925,6 +6283,182 @@ function runScheduledStandardProfileBatch(deps: AnalysisV2AiScoringExecutorDepen
 }
 
 describe('v2.11 profile AI redelivery', () => {
+    it('reuses the scoped Standard batch results with no additional model or media fetch', async () => {
+        const profiles = Array.from({ length: 30 }, (_, index) => profile(`replay.${index}`, { postCount: 4 }));
+        const mem = memory();
+        const durable = new Map<string, unknown>();
+        let pinned: readonly ProfileGenderGroup[] | undefined;
+        const receipts = mediaInputFixture(() => Boolean(pinned));
+        const { archive } = retainedProfileArchive();
+        const fetchMedia = vi.fn(async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+        const runGenderMicrobatch = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderMicrobatch']>>(
+            async members => members.map(({ accountId, input }) => ({
+                accountId, source: 'checkpoint' as const,
+                result: { ...triage(input.media.map(row => row.selectionId), 'unknown'),
+                    v29AccountContext: 'official_group_or_brand' as const },
+            })),
+        );
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async input => feature(input.media.map(row => row.selectionId), 'verified_female'),
+        );
+        const createRuntime = () => createDurableAnalysisV2AiStageRuntime({
+            pinProfileGenderPlan: async (_fence, groups) => {
+                pinned ??= [...groups];
+                return { kind: 'pinned', groups: [...pinned] };
+            },
+            createSchedulerOperationStore: options => ({
+                async claim({ key }) {
+                    return durable.has(key)
+                        ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                        : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                },
+                async commitReady({ key, value }) { durable.set(key, value); },
+            }),
+            runGenderMicrobatch,
+            runFeatures,
+        });
+        const deps = dependencies(mem, {
+            profileMediaInputs: receipts.store, sourceMediaArchive: archive, normalizeMedia: fetchMedia,
+            profileBatches: { async loadExactBatch() {
+                return { requestedUsernames: profiles.map(row => row.username), results: profiles.map(row => ({
+                    username: row.username, status: 'success' as const, profile: row,
+                })) };
+            } },
+        });
+        const base = state({planId: 'standard'});
+        const job = context('profile_ai', {
+            jobKey: 'track:profile-ai:batch:1', batch: 1, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            state: state({ planId: 'standard', relationships: { ...base.relationships!,
+                profileBatches: [{ batch: 1, itemCount: 30, inputHash: digest('replay-topology') }],
+            }, profileFetchBatches: [{
+                batch: 1, itemCount: 30, producerInputHash: digest('replay-producer'),
+                revision: 1, resultHash: digest('replay-fetch-result'),
+            }] }),
+        });
+        const run = (generation: number, retainedStandard1053Profiles?: typeof job.retainedStandard1053Profiles) =>
+            createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
+                ...job, retainedStandard1053Profiles, schedulerCapability: 'scheduler-v1',
+                handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
+            });
+        await run(1);
+        const retained = profiles.slice(0, 14).map((row, index) => {
+            const matches = [...durable.entries()].filter(([key, value]) => key.startsWith('gender-triage:')
+                && Array.isArray((value as { results?: unknown }).results))
+                .flatMap(([triageOperationKey, value]) =>
+                    (value as { results: { accountId: string; result: { analyzedSelectionIds: string[] } }[] }).results
+                        .filter(item => item.result.analyzedSelectionIds.includes(`profile:${row.username}`))
+                        .map(item => ({ triageOperationKey, accountId: item.accountId })));
+            expect(matches).toHaveLength(1);
+            return { ...matches[0]!, candidateId: analysisV2CandidateId(row.username),
+                featureOperationKey: receipts.rows.get(`${index}:feature_remainder`)!.operationKey! };
+        });
+        fetchMedia.mockClear();
+        runGenderMicrobatch.mockClear();
+        runFeatures.mockClear();
+        await expect(run(2, retained)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect(fetchMedia).not.toHaveBeenCalled();
+        expect(runGenderMicrobatch).not.toHaveBeenCalled();
+        expect(runFeatures).not.toHaveBeenCalled();
+        expect(mem.outcomes.filter(row => row.status === 'verified_female')).toHaveLength(14);
+        expect(mem.outcomes.filter(row => row.status === 'analysis_unavailable')).toHaveLength(16);
+    });
+
+    it('retains prior Plus results and runs only the 24 originally unstarted name accounts', async () => {
+        const profiles = Array.from({ length: 30 }, (_, index) => profile(`plus.replay.${index}`));
+        const mem = memory();
+        const durable = new Map<string, unknown>();
+        const receipts = mediaInputFixture(() => true);
+        const { archive } = retainedProfileArchive();
+        const pin = vi.fn<PinProfileGenderPlan>(
+            async (_fence, groups) => ({ kind: 'pinned', groups: [...groups] }),
+        );
+        const runGenderMicrobatch = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderMicrobatch']>>(
+            async members => members.map(({ accountId, input }) => ({
+                accountId, candidateId: input.displayNameOnly!.candidateId, source: 'checkpoint' as const,
+                result: { ...triage([]), evidenceBasis: 'display_name_only' as const,
+                    v29AccountContext: 'uncertain' as const,
+                    assessment: { inferredGender: 'male' as const, confidence: 'medium' as const,
+                        ownerConsistency: 'not_visible' as const, evidenceSelectionIds: [] } },
+            })),
+        );
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async input => feature(input.media.map(row => row.selectionId)),
+        );
+        const runGenderResolution = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderResolution']>>(
+            async input => ({
+                assessment: { inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: input.media.slice(0, 2).map(row => row.selectionId) },
+                analyzedSelectionIds: input.media.map(row => row.selectionId),
+            }),
+        );
+        const createRuntime = () => createDurableAnalysisV2AiStageRuntime({
+            pinProfileGenderPlan: pin,
+            createSchedulerOperationStore: options => ({
+                async claim({ key }) {
+                    return durable.has(key)
+                        ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                        : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                },
+                async commitReady({ key, value }) { durable.set(key, value); },
+            }),
+            runGenderMicrobatch,
+            runFeatures,
+            runGenderResolution,
+        });
+        let seed = true;
+        const deps = dependencies(mem, {
+            profileMediaInputs: receipts.store, sourceMediaArchive: archive,
+            profileBatches: { async loadExactBatch() {
+                return { requestedUsernames: profiles.map(row => row.username), results: profiles.map((row, index) =>
+                    seed && index >= 5 ? { username: row.username, status: 'unavailable' as const }
+                        : { username: row.username, status: 'success' as const, profile: row }) };
+            } },
+        });
+        const base = state({ planId: 'plus' });
+        const job = context('profile_ai', {
+            jobKey: 'track:profile-ai:batch:5', batch: 5, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            state: state({ planId: 'plus', relationships: { ...base.relationships!,
+                profileBatches: [{ batch: 5, itemCount: 30, inputHash: digest('plus-replay-topology') }],
+            }, profileFetchBatches: [{
+                batch: 5, itemCount: 30, producerInputHash: digest('plus-replay-producer'),
+                revision: 1, resultHash: digest('plus-replay-fetch-result'),
+            }] }),
+        });
+        const run = (generation: number, retainedPlus1037ProfileBatches?: typeof job.retainedPlus1037ProfileBatches) =>
+            createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
+                ...job, retainedPlus1037ProfileBatches, publicDisplayNameTriage: true, schedulerCapability: 'scheduler-v1',
+                handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
+            });
+        await run(1);
+        const account = (row: AnalysisV2CheckpointProfile) => prepareGenderTriagePlanAccount({
+            media: [], displayNameOnly: { candidateId: analysisV2CandidateId(row.username), fullName: row.fullName! },
+        }, AI_STAGE_POLICY_V211_VERSION);
+        const retained = profiles.slice(0, 5).map((row, index) => {
+            const { accountId } = account(row);
+            const old = [...durable.entries()].find(([key, value]) => key.startsWith('gender-triage:')
+                && (value as { results: { accountId: string }[] }).results.some(result => result.accountId === accountId));
+            expect(old).toBeDefined();
+            return { accountId, candidateId: analysisV2CandidateId(row.username), triageOperationKey: old![0],
+                featureOperationKey: receipts.rows.get(`${index}:feature_remainder`)!.operationKey! };
+        });
+        const virginGroups = (await planProfileGender(profiles.slice(5, 29).map(account), {
+            ...job.claim, displayNameTriage: true,
+        }, pin)).map(group => ({ ...group, displayNameOnly: true as const }));
+        seed = false;
+        pin.mockClear();
+        runGenderMicrobatch.mockClear();
+        runFeatures.mockClear();
+        const replay = [{ batch: 5 as const, profiles: retained, resolverOperations: [], virginGroups }];
+        await expect(run(3, replay)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        await expect(run(4, replay)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect(pin).not.toHaveBeenCalled();
+        expect(runGenderMicrobatch.mock.calls.flatMap(([members]) => members.map(member => member.accountId)).sort())
+            .toEqual(virginGroups.flatMap(group => group.accountIds).sort());
+        expect(runFeatures).toHaveBeenCalledTimes(24);
+        expect(mem.outcomes.filter(row => row.status === 'verified_female')).toHaveLength(29);
+        expect(mem.outcomes.find(row => row.instagramId === profiles[29]!.username)?.status).toBe('analysis_unavailable');
+    });
+
     it.each(['basic', 'plus'] as const)(
         'pins separate name and image groups for a new paid %s and reuses them on delivery retry', async planId => {
             const named = profile('fixture.named', { fullName: '김정민' });

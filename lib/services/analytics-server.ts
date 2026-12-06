@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
+import { oauthCheckoutAuthInsertId } from './auth/oauth-redirect-intent';
 import type { AnalyticsErrorCode } from './analytics-funnel';
 
 export type AnalysisLifecycleEventName =
@@ -178,4 +179,64 @@ export async function emitAnalysisLifecycleEvent(
         // is lost after Amplitude accepted the event.
     }
     return true;
+}
+
+/** Preserve the initiating Amplitude session when OAuth returns directly to Groble. */
+export function prepareOAuthCheckoutEvents(request: Request, input: {
+    userId: string;
+    provider: string | undefined;
+    attemptId: string;
+    preflightId: string;
+    planId: 'basic' | 'standard' | 'plus';
+    amountKrw: number;
+    authCompletedAt: number;
+}) {
+    const apiKey = process.env.NEXT_PUBLIC_AMPLITUDE_API_KEY?.trim();
+    const authInsertId = oauthCheckoutAuthInsertId(input.attemptId);
+    if (!apiKey || !authInsertId || isDevUiTelemetryDisabled()
+        || request.headers.get('DNT') === '1' || request.headers.get('Sec-GPC') === '1'
+        || (input.provider !== 'kakao' && input.provider !== 'google')) return null;
+    const cookieName = `AMP_${apiKey.slice(0, 10)}=`;
+    const encoded = request.headers.get('cookie')?.split(';').map(part => part.trim())
+        .find(part => part.startsWith(cookieName))?.slice(cookieName.length);
+    if (!encoded || encoded.length > 2048) return null;
+    const time = Date.now();
+    try {
+        const { deviceId, sessionId, lastEventTime, optOut } = JSON.parse(
+            decodeURIComponent(Buffer.from(decodeURIComponent(encoded), 'base64').toString('utf8')),
+        );
+        if (optOut === true || typeof deviceId !== 'string' || !/^[0-9A-Za-z_-]{8,128}$/.test(deviceId)
+            || !Number.isSafeInteger(sessionId) || sessionId <= 0 || sessionId > time
+            || !Number.isSafeInteger(lastEventTime) || lastEventTime > time || time - lastEventTime > 30 * 60_000) return null;
+        const identity = { user_id: input.userId, device_id: deviceId, session_id: sessionId };
+        const events = [
+            {
+                ...identity, time: input.authCompletedAt, event_type: 'auth_completed',
+                event_properties: { provider: input.provider },
+                insert_id: authInsertId,
+            },
+            {
+                ...identity, time, event_type: 'checkout_redirected',
+                event_properties: { plan_id: input.planId, preflight_id: input.preflightId, amount_krw: input.amountKrw },
+                insert_id: `oauth-checkout-redirect:${input.attemptId}`,
+            },
+        ];
+        return {
+            time: input.authCompletedAt,
+            async deliver() {
+                try {
+                    await fetch(EVENT_ENDPOINT, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ api_key: apiKey, events }),
+                        signal: AbortSignal.timeout(EVENT_REQUEST_TIMEOUT_MS),
+                    });
+                } catch {
+                    // Delivery is deferred and checkout can continue independently.
+                }
+            },
+        };
+    } catch {
+        return null;
+    }
 }

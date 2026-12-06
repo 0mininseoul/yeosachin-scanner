@@ -28,6 +28,98 @@ const responseSchema = z.object({
 });
 const receiptSchema = z.object({ cost: z.number().min(0).max(999.999999999999) });
 
+const MAX_FORBIDDEN_BODY_BYTES = 16_384;
+const FORBIDDEN_BODY_TIMEOUT_MS = 150;
+const forbiddenReasonByBudgetSource = {
+    openrouter_guardrail_budget: 'OPENROUTER_GUARDRAIL_BUDGET',
+    openrouter_workspace_budget: 'OPENROUTER_WORKSPACE_BUDGET',
+    openrouter_key_limit: 'OPENROUTER_KEY_LIMIT',
+} as const;
+const forbiddenReasonByErrorType = {
+    content_policy_violation: 'OPENROUTER_CONTENT_POLICY_VIOLATION',
+    permission_denied: 'OPENROUTER_PERMISSION_DENIED',
+    refusal: 'OPENROUTER_REFUSAL',
+} as const;
+type MonogptForbiddenReason =
+    | (typeof forbiddenReasonByBudgetSource)[keyof typeof forbiddenReasonByBudgetSource]
+    | (typeof forbiddenReasonByErrorType)[keyof typeof forbiddenReasonByErrorType]
+    | 'OPENROUTER_GUARDRAIL_BLOCKED';
+
+const forbiddenEnvelopeSchema = z.object({
+    error: z.object({ code: z.literal(403), metadata: z.unknown().optional() }),
+    openrouter_metadata: z.unknown().optional(),
+});
+const forbiddenMetadataSchema = z.object({
+    limit_source: z.enum(['openrouter_guardrail_budget', 'openrouter_workspace_budget', 'openrouter_key_limit']).optional().catch(undefined),
+    error_type: z.enum(['content_policy_violation', 'permission_denied', 'refusal']).optional().catch(undefined),
+});
+const routerMetadataSchema = z.object({ pipeline: z.array(z.unknown()) });
+const blockedGuardrailSchema = z.object({
+    type: z.literal('guardrail'),
+    data: z.object({ action: z.literal('blocked') }),
+});
+
+function classifyForbiddenResponse(value: unknown): MonogptForbiddenReason | null {
+    const envelope = forbiddenEnvelopeSchema.safeParse(value);
+    if (!envelope.success) return null;
+
+    const metadata = forbiddenMetadataSchema.safeParse(envelope.data.error.metadata).data;
+    if (metadata?.limit_source) return forbiddenReasonByBudgetSource[metadata.limit_source];
+
+    const router = routerMetadataSchema.safeParse(envelope.data.openrouter_metadata).data;
+    if (router?.pipeline.some(stage => blockedGuardrailSchema.safeParse(stage).success)) {
+        return 'OPENROUTER_GUARDRAIL_BLOCKED';
+    }
+    return metadata?.error_type ? forbiddenReasonByErrorType[metadata.error_type] : null;
+}
+
+async function readForbiddenResponse(response: Response): Promise<MonogptForbiddenReason | null> {
+    const body = response.body;
+    if (!body) return null;
+    if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')
+        || Number(response.headers.get('content-length')) > MAX_FORBIDDEN_BODY_BYTES) {
+        void body.cancel().catch(() => {});
+        return null;
+    }
+
+    const reader = body.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function read(): Promise<MonogptForbiddenReason | null> {
+        const chunks: Uint8Array[] = [];
+        let bytes = 0;
+        while (true) {
+            const next = await reader.read();
+            if (next.done) break;
+            bytes += next.value.byteLength;
+            if (bytes > MAX_FORBIDDEN_BODY_BYTES) return null;
+            chunks.push(next.value);
+        }
+        return classifyForbiddenResponse(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')));
+    }
+
+    try {
+        return await Promise.race([
+            read(),
+            new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), FORBIDDEN_BODY_TIMEOUT_MS); }),
+        ]);
+    } catch {
+        return null;
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
+}
+
+export class MonogptForbiddenError extends Error {
+    readonly status = 403;
+
+    constructor(readonly providerReason: Promise<MonogptForbiddenReason | null>) {
+        super('MONOGPT_GENERATION_HTTP_ERROR');
+    }
+}
+
+
 interface MonogptRequest {
     apiKey: string;
     model: string;
@@ -57,7 +149,11 @@ export async function generateWithMonogpt(input: MonogptRequest) {
         method: 'POST',
         redirect: 'error',
         signal,
-        headers: { Authorization: `Bearer ${input.apiKey}`, 'Content-Type': 'application/json' },
+        headers: {
+            Authorization: `Bearer ${input.apiKey}`,
+            'Content-Type': 'application/json',
+            'X-OpenRouter-Metadata': 'enabled',
+        },
         body: JSON.stringify({
             model,
             messages: [{ role: 'user', content: [
@@ -76,6 +172,7 @@ export async function generateWithMonogpt(input: MonogptRequest) {
             ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
         }),
     });
+    if (response.status === 403) throw new MonogptForbiddenError(readForbiddenResponse(response));
     if (!response.ok) throw Object.assign(new Error('MONOGPT_GENERATION_HTTP_ERROR'), { status: response.status });
     const value: unknown = await response.json();
     const envelope = responseSchema.safeParse(value);

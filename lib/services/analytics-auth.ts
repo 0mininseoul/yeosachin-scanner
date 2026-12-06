@@ -7,6 +7,8 @@ import {
     trackEvent,
 } from './analytics';
 
+import { oauthCheckoutAuthInsertId } from './auth/oauth-redirect-intent';
+
 const AUTH_STARTED_STORAGE_KEY = 'amplitude_auth_started';
 const AUTH_MARKER_TTL_MS = 15 * 60_000;
 
@@ -15,10 +17,12 @@ export type AuthMarkerStorage = Pick<Storage, 'getItem' | 'removeItem' | 'setIte
 interface PendingAuthMarker {
     provider: AnalyticsAuthProvider;
     started_at: number;
+    checkoutAttemptId?: string;
 }
 
 interface BeginPendingAuthEventInput {
     now?: number;
+    checkoutAttemptId?: string;
     provider: AnalyticsAuthProvider;
     storage?: AuthMarkerStorage;
 }
@@ -46,6 +50,7 @@ export function beginPendingAuthEvent({
     now = Date.now(),
     provider,
     storage,
+    checkoutAttemptId,
 }: BeginPendingAuthEventInput): boolean {
     let stored = false;
 
@@ -53,6 +58,7 @@ export function beginPendingAuthEvent({
         storage?.setItem(AUTH_STARTED_STORAGE_KEY, JSON.stringify({
             provider,
             started_at: now,
+            ...(oauthCheckoutAuthInsertId(checkoutAttemptId) ? { checkoutAttemptId } : {}),
         } satisfies PendingAuthMarker));
         stored = Boolean(storage);
     } catch {
@@ -83,7 +89,11 @@ function readPendingMarker(storage: AuthMarkerStorage): PendingAuthMarker | null
         if (!provider || typeof startedAt !== 'number' || !Number.isSafeInteger(startedAt)) {
             return null;
         }
-        return { provider, started_at: startedAt };
+        const checkoutAttemptId = Reflect.get(parsed, 'checkoutAttemptId');
+        return {
+            provider, started_at: startedAt,
+            ...(typeof checkoutAttemptId === 'string' && oauthCheckoutAuthInsertId(checkoutAttemptId) ? { checkoutAttemptId } : {}),
+        };
     } catch {
         return null;
     }
@@ -112,6 +122,8 @@ export function completePendingAuthEvent({
         return false;
     }
 
-    trackEvent(EVENTS.AUTH_COMPLETED, { provider });
+    const insertId = oauthCheckoutAuthInsertId(marker.checkoutAttemptId);
+    if (insertId) trackEvent(EVENTS.AUTH_COMPLETED, { provider }, insertId);
+    else trackEvent(EVENTS.AUTH_COMPLETED, { provider });
     return true;
 }

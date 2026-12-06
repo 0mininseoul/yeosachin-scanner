@@ -71,10 +71,25 @@ import {
 import {
     analysisV2AiPolicyStore,
     type AnalysisV2AiPolicyStore,
+    type RetainedStandard1053Profile,
+    type RetainedPlus1037ProfileBatch,
 } from './v2-ai-policy-store';
 import { prepareAnalysisV2ProviderRunsForTerminalFailure } from './v2-provider-lifecycle';
 import { analysisV2ProviderRunStore } from './v2-provider-run-store';
 import { getAnalysisV2ProductionExecutorRegistry } from './v2-production-executors';
+import {
+    executePaidBasic2047FeatureRecovery, finishPaidBasic2047FeatureRecovery, PAID_BASIC_2047_FEATURE_RECOVERY_JOB,
+    reapStalePaidBasic2047FeatureRecovery,
+} from './v2-paid-basic-2047-feature-recovery';
+import {
+    executePaidBasic1601FeatureRecovery, finishPaidBasic1601FeatureRecovery, PAID_BASIC_1601_FEATURE_RECOVERY_JOB,
+    reapStalePaidBasic1601FeatureRecovery,
+} from './v2-paid-basic-1601-feature-recovery';
+import {
+    executePaidBasic010351Recovery, finishPaidBasic010351Recovery, PAID_BASIC_010351_RECOVERY_JOB,
+    reapStalePaidBasic010351Recovery,
+} from './v2-paid-basic-010351-recovery';
+
 import {
     emitAnalysisLifecycleEvent,
 } from '@/lib/services/analytics-server';
@@ -137,6 +152,8 @@ const AI_PROVIDER_STAGES: ReadonlySet<AnalysisV2StageId> = new Set([
 const RISK_POLICY_STAGES: ReadonlySet<AnalysisV2StageId> = new Set([
     'screening', 'reverse_likes', 'partner_safety', 'final_score', 'narrative',
 ]);
+/** Stages that apply the paid gender gate read the pinned rule without loading the AI policy. */
+const PAID_GENDER_GATE_STAGES: ReadonlySet<AnalysisV2StageId> = new Set(['primary_join', 'finalize']);
 
 type CheckpointWithKind<K extends AnalysisV2DagManifestCheckpoint['kind']> = Extract<
     AnalysisV2DagManifestCheckpoint extends infer Checkpoint
@@ -177,9 +194,16 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     continuedBasicProfileRecovery?: true;
     paidBasic010351Successor?: true;
     paidStandard005408Successor?: true;
+    paidPlus010417ArchiveRecovery?: true;
     publicDisplayNameTriage?: true;
     publicDisplayNameAdvisory?: true;
+    /** Paid gender rule v2: name-only male exclusion, zero-post denominator, 20% gate. */
+    paidGenderRuleV2?: true;
+    /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
+    loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
+    retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
+    retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
     /** Conditional work can request the same validated policy after its eligibility checks. */
     loadAiPolicy?: () => Promise<{
         aiStagePolicyVersion: AiStagePolicyVersion;
@@ -697,9 +721,13 @@ export async function executeAnalysisV2DagJob(
             continuedBasicProfileRecovery: runtimePolicy?.continuedBasicProfileRecovery,
             paidBasic010351Successor: runtimePolicy?.paidBasic010351Successor,
             paidStandard005408Successor: runtimePolicy?.paidStandard005408Successor,
+            paidPlus010417ArchiveRecovery: runtimePolicy?.paidPlus010417ArchiveRecovery,
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
+            paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
+            retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
+            retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
         };
     };
     dependencies.onPhase?.('policy_load');
@@ -770,9 +798,18 @@ export async function executeAnalysisV2DagJob(
         continuedBasicProfileRecovery: aiPolicy?.continuedBasicProfileRecovery,
         paidBasic010351Successor: aiPolicy?.paidBasic010351Successor,
         paidStandard005408Successor: aiPolicy?.paidStandard005408Successor,
+        paidPlus010417ArchiveRecovery: aiPolicy?.paidPlus010417ArchiveRecovery,
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
+        paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
+        ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
+            loadPaidGenderRuleV2: async () => (
+                await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)
+            )?.paidGenderRuleV2 === true,
+        } : {}),
         retainedStandard0956UnavailableResolvers: aiPolicy?.retainedStandard0956UnavailableResolvers,
+        retainedStandard1053Profiles: aiPolicy?.retainedStandard1053Profiles,
+        retainedPlus1037ProfileBatches: aiPolicy?.retainedPlus1037ProfileBatches,
         ...(aiPolicy ? {} : { loadAiPolicy }),
         riskPolicyVersion,
         handlerDeadlineAtMs,
@@ -1254,7 +1291,18 @@ export async function processAnalysisV2TaskDelivery(
     );
     const maxAttempts = delivery.jobKey === ANALYSIS_V2_FINALIZE_JOB_KEY
         ? ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS
-        : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
+        : delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB && delivery.generation === 9
+            ? 11
+            : delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB && delivery.generation === 8
+                ? 9 : ANALYSIS_V2_JOB_MAX_ATTEMPTS;
+    if ((delivery.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB
+        && await reapStalePaidBasic2047FeatureRecovery(delivery.requestId))
+        || (delivery.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
+        && await reapStalePaidBasic1601FeatureRecovery(delivery.requestId))
+        || (delivery.jobKey === PAID_BASIC_010351_RECOVERY_JOB
+            && await reapStalePaidBasic010351Recovery(delivery.requestId))) {
+        return Object.freeze({ status: 'already_terminal' });
+    }
     let claim: ClaimedAnalysisV2Job | null;
     try {
         claim = await store.claim(delivery, dependencies.jobLeaseSeconds, maxAttempts);
@@ -1282,6 +1330,28 @@ export async function processAnalysisV2TaskDelivery(
         if (!claim) throw error;
     }
     if (!claim) return Object.freeze({ status: 'already_terminal' });
+
+    if (claim.jobKey === PAID_BASIC_2047_FEATURE_RECOVERY_JOB || claim.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB
+        || claim.jobKey === PAID_BASIC_010351_RECOVERY_JOB) {
+        const is1601 = claim.jobKey === PAID_BASIC_1601_FEATURE_RECOVERY_JOB;
+        const is010351 = claim.jobKey === PAID_BASIC_010351_RECOVERY_JOB;
+        const execute = is010351 ? executePaidBasic010351Recovery
+            : is1601 ? executePaidBasic1601FeatureRecovery : executePaidBasic2047FeatureRecovery;
+        const finish = is010351 ? finishPaidBasic010351Recovery
+            : is1601 ? finishPaidBasic1601FeatureRecovery : finishPaidBasic2047FeatureRecovery;
+        try {
+            await execute(claim, dependencies.handlerDeadlineAtMs ?? performance.now() + 300_000);
+        } catch {
+            if (claim.attemptCount < maxAttempts) {
+                const errorCode = is010351 ? 'PAID_BASIC_010351_RECOVERY_UNAVAILABLE'
+                    : is1601 ? 'PAID_BASIC_1601_FEATURE_RECOVERY_UNAVAILABLE' : 'PAID_BASIC_2047_FEATURE_RECOVERY_UNAVAILABLE';
+                await store.releaseClaim(claim, { errorCode, retryable: true, maxAttempts });
+                return Object.freeze({ status: 'retry', errorCode });
+            }
+        }
+        await finish(claim);
+        return Object.freeze({ status: 'completed', successorCount: 0, pendingRecoveryCount: 0 });
+    }
 
     try {
         // The first durable job claim is the server-owned admission boundary. The

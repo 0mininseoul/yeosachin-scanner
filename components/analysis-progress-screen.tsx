@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { Archive, ChevronRight } from 'lucide-react';
+import { Archive, ChevronRight, Mail, ShieldCheck } from 'lucide-react';
 import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
 import { ProgressFaces } from '@/components/progress-faces';
 import { TopBar, CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
@@ -28,14 +28,46 @@ const archiveLinkContent = <>
     <ChevronRight aria-hidden="true" className="h-5 w-5" />
 </>;
 
+const ARCHIVE_RESULT_GUIDANCE = '끝나면 보관함에서 결과를 확인할 수 있어요.';
+
+/** `resultEmail` is null until the server answers; the guidance line stays reserved but hidden. */
+function BackgroundAnalysisNotice({ resultEmail }: { resultEmail: boolean | null }) {
+    const Icon = resultEmail ? Mail : ShieldCheck;
+    return (
+        <section aria-labelledby="background-analysis-notice-title"
+            className="grid grid-cols-[36px_minmax(0,1fr)] gap-3 border border-line-2 bg-panel p-4">
+            <span aria-hidden="true" className="grid h-9 w-9 place-items-center border border-line-2 bg-ink text-blood-2">
+                <Icon className={`h-[19px] w-[19px] ${resultEmail === null ? 'invisible' : ''}`} />
+            </span>
+            <div>
+                <h2 id="background-analysis-notice-title" className="text-[16px] font-extrabold leading-snug tracking-tight text-fg">
+                    화면을 닫아도 괜찮아요
+                </h2>
+                <p className="mt-1 break-keep text-[14px] leading-relaxed text-fg-dim">
+                    분석은 서버에서 계속 진행돼요.
+                    <br />
+                    {resultEmail === null
+                        ? <span aria-hidden="true" className="invisible">{ARCHIVE_RESULT_GUIDANCE}</span>
+                        : resultEmail
+                            ? <>끝나면 <span className="font-semibold text-fg">결제할 때 입력한 이메일</span>로 결과 링크를 보내드릴게요.</>
+                            : ARCHIVE_RESULT_GUIDANCE}
+                </p>
+            </div>
+        </section>
+    );
+}
+
 export function AnalysisProgressScreen({
-    data, synthetic = false, devLive = false, onLogout, paidDuration, refreshError, retryButton,
+    data, synthetic = false, devLive = false, onLogout, paidDuration, resultEmailNotificationAvailable = false,
+    refreshError, retryButton,
 }: {
     data: AnalysisProgress;
     synthetic?: boolean;
     devLive?: boolean;
     onLogout?: () => void;
     paidDuration: ReactNode;
+    /** Only the server's paid-order check may enable the result email promise. Null while it loads. */
+    resultEmailNotificationAvailable?: boolean | null;
     refreshError?: string | null;
     retryButton?: ReactNode;
 }) {
@@ -175,8 +207,8 @@ export function AnalysisProgressScreen({
                 </ul>
 
                 {data.backgroundProcessing ? (
-                    <div className="mt-2 border-t border-line pt-4">
-                        <p className="text-center text-[14px] leading-relaxed text-fg-dim">화면을 나가도 분석은 계속돼요.</p>
+                    <div className="mt-4">
+                        <BackgroundAnalysisNotice resultEmail={resultEmailNotificationAvailable} />
                         {onLogout ? <Link href="/mypage" className={`${ARCHIVE_LINK} hover:bg-blood/10`}>{archiveLinkContent}</Link>
                             : <span aria-disabled="true" className={ARCHIVE_LINK}>{archiveLinkContent}</span>}
                     </div>

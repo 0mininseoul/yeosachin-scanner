@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { currentDevStandardArchive, DevStandardArchiveError } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
@@ -7,6 +8,7 @@ import {
     type AnalysisV2ProfileFetchResume,
 } from '../../../lib/services/analysis/v2-profile-fetch-store';
 import type { AnalysisV2ProviderRunStore } from '../../../lib/services/analysis/v2-provider-run-store';
+import { createAnalysisV2ProviderInputHash, createAnalysisV2ProviderOperationKey } from '../../../lib/services/analysis/v2-provider-run-store';
 import type { AnalysisV2ProviderRunAdoptionStore } from '../../../lib/services/analysis/v2-provider-run-adoption-store';
 import type { ProviderExecutionPolicy } from '../../../lib/services/analysis/authorized-test-provider-policy';
 import type { AnalysisV2SelfHostedAuthRunReceipt } from '../../../lib/services/analysis/v2-selfhosted-auth-run-store';
@@ -263,6 +265,35 @@ describe('analysis V2 production profile consumer', () => {
         );
     });
 
+    it('returns an identity-only target profile after a settled target miss', async () => {
+        const targetResume = analysisV2ProfileFetchResumeSchema.parse({
+            requestId,
+            jobKey: 'track:target-evidence:collect',
+            requestedUsernames: ['target.one'],
+            frozenUnresolvedUsernames: ['target.one'],
+            primaryResults: [{ outcome: incompleteOutcome('target.one', 'apify') }],
+            fallbackResults: [],
+            primaryCapturedAt: capturedAt,
+            fallbackCapturedAt: null,
+        });
+        const reader = createAnalysisV2TargetProfileReadModel(profileClient(targetResume).client);
+
+        await expect(reader.loadTargetProfile({
+            requestId,
+            jobKey: 'track:narrative:batch:0',
+            claimToken,
+            jobInputHash: consumerInputHash,
+        })).resolves.toEqual({
+            username: 'target.one',
+            followersCount: 0,
+            followingCount: 0,
+            postsCount: 0,
+            isPrivate: false,
+            isVerified: false,
+            latestPosts: [],
+        });
+    });
+
     it('accepts a terminal unavailable outcome while preserving exact producer order', async () => {
         const fake = profileClient(resume('unavailable'));
         const reader = createAnalysisV2ProfileBatchReadModel(fake.client);
@@ -402,6 +433,58 @@ describe('analysis V2 production profile consumer', () => {
 });
 
 describe('analysis V2 reverse-like production collector', () => {
+    it('reads the exact settled Basic archive after shortlist reordering and rejects changed inputs before provider access', async () => {
+        const base = reverseLikeContext();
+        const candidates = Array.from({ length: 6 }, (_, index) => ({
+            candidateId: `candidate:${index}`,
+            postUrl: `https://www.instagram.com/p/POST_${index}/`,
+            declaredLikesCount: index === 1 ? 0 : 12,
+            declaredLikesCountKnown: true,
+        }));
+        const canonical = ['candidate-likers-v3', 'target.account', '100', ...candidates.flatMap(row => [
+            row.candidateId, row.postUrl, String(row.declaredLikesCount), String(row.declaredLikesCountKnown),
+        ])].map(value => `${Buffer.byteLength(value, 'utf8')}:${value}`).join('\n');
+        const receipt = {
+            operationKey: createAnalysisV2ProviderOperationKey('candidate-likers', canonical),
+            inputHash: createAnalysisV2ProviderInputHash(canonical),
+            actorId: 'datadoping/instagram-likes-scraper', credentialSlot: 'secondary' as const,
+            runId: 'EXISTING1234', maxChargeUsd: 0.25,
+        };
+        const getPostLikers = vi.fn(async () => [{
+            postUrl: candidates[0]!.postUrl, username: 'target.account', id: '1',
+            isPrivate: false, isVerified: false, totalLikes: 12,
+        }]);
+        const bindAdapterCheckpoint = vi.fn();
+        const resolve = vi.fn();
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore: { load: vi.fn(async () => ({ ...await base.load(), paidVertexIncidentRecovery: true as const })) },
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            providerRunStore: { bindAdapterCheckpoint } as unknown as AnalysisV2ProviderRunStore,
+            adoptionStore: { resolve },
+            loadRetainedBasic1939ReverseReceipt: vi.fn(async () => receipt),
+        });
+        const input = {
+            requestId, jobKey: 'track:reverse-likes:collect', claimToken, jobInputHash: consumerInputHash,
+            targetUsername: 'target.account', limitPerPost: 100 as const,
+        };
+        const reordered = [...candidates].reverse();
+        const result = await collector.collect({ ...input, candidates: reordered });
+        expect(result.operationKey).toBe(receipt.operationKey);
+        expect(result.results.map(row => row.status)).toEqual([
+            'not_collected', 'not_collected', 'not_collected', 'not_collected', 'not_observed', 'observed',
+        ]);
+        expect(getPostLikers).toHaveBeenCalledExactlyOnceWith(reordered.map(row => row.postUrl), 100, {
+            resumeRunId: receipt.runId, logicalProvider: 'apify', actorId: receipt.actorId,
+            credentialSlot: receipt.credentialSlot, maxChargeUsd: receipt.maxChargeUsd, recordUsage: expect.any(Function),
+        });
+        await expect(collector.collect({ ...input, candidates: [
+            ...reordered.slice(0, 5), { ...reordered[5]!, declaredLikesCount: 11 },
+        ] })).rejects.toThrow('PAID_BASIC_1939_REVERSE_ARCHIVE_SCOPE_DRIFT');
+        expect(getPostLikers).toHaveBeenCalledTimes(1);
+        expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
+        expect(resolve).not.toHaveBeenCalled();
+    });
+
     it('rejects a strict cohort selfhosted/fallback configuration before the candidate-liker provider boundary', async () => {
         const bindAdapterCheckpoint = vi.fn();
         const getPostLikers = vi.fn();
@@ -678,6 +761,69 @@ describe('analysis V2 reverse-like production collector', () => {
         expect(bindAdapterCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
             credentialSlot: 'tertiary',
         }));
+    });
+
+    it.each(['first', 'saved'] as const)('accepts the scoped %s reverse collection without the legacy gap count', async mode => {
+        const candidate = {
+            candidateId: 'candidate:a',
+            postUrl: 'https://www.instagram.com/p/POST_A/',
+            declaredLikesCount: 0,
+            declaredLikesCountKnown: true,
+        };
+        const canonicalInput = ['candidate-likers-v3', 'target.account', '100', candidate.candidateId,
+            candidate.postUrl, '0', 'true'].map(part => `${Buffer.byteLength(part, 'utf8')}:${part}`).join('\n');
+        const operationKey = createAnalysisV2ProviderOperationKey('candidate-likers', canonicalInput);
+        const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
+        const dataset = 'fixtureDataset';
+        const getPostLikers = vi.fn<import('../../../lib/services/instagram/providers/apify-interactions')
+            .ApifyInteractionAdapter['getPostLikers']>(async (_posts, _limit, context) => {
+            await context?.onProviderDatasetResolved?.(dataset);
+            return [];
+        });
+        const collector = createAnalysisV2ReverseLikeCollector({
+            contextStore: { load: async () => ({
+                ...await reverseLikeContext().load(), paidVertexIncidentRecovery: true as const,
+            }) },
+            providerRunStore: {
+                bindAdapterCheckpoint,
+                load: vi.fn(async () => ({ status: 'succeeded', runId: 'StoredRunA' })),
+            } as unknown as AnalysisV2ProviderRunStore,
+            adoptionStore: { resolve: async () => { throw new Error('unexpected adoption'); } },
+            loadRetainedBasic1939ReverseReceipt: async () => mode === 'first' ? { firstCollection: true } : {
+                savedCurrentCollection: true, operationKey, inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
+                actorId: 'fixture/likes', credentialSlot: 'secondary', runId: 'StoredRunA', maxChargeUsd: 1,
+                datasetIdHash: createHash('sha256').update(dataset).digest('hex'),
+                likerRowsHash: createHash('sha256').update('[]').digest('hex'),
+            },
+            adapter: { getPostLikers, getPostComments: vi.fn() },
+            env: {},
+        });
+        const claim = { requestId, jobKey: 'track:reverse-likes:collect', claimToken, jobInputHash: consumerInputHash,
+            targetUsername: 'target.account', limitPerPost: 100 as const };
+        const result = await collector.collect({ ...claim, candidates: [candidate] });
+        expect(result.results).toEqual([{ candidateId: 'candidate:a', status: 'not_observed' }]);
+        expect(getPostLikers).toHaveBeenCalledOnce();
+        expect(bindAdapterCheckpoint).toHaveBeenCalledTimes(mode === 'first' ? 1 : 0);
+        if (mode === 'saved') {
+            expect(getPostLikers).toHaveBeenCalledWith([candidate.postUrl], 100,
+                expect.objectContaining({ resumeRunId: 'StoredRunA' }));
+            await expect(collector.collect({ ...claim, candidates: [{ ...candidate, declaredLikesCount: 1 }] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_ARCHIVE_SCOPE_MISMATCH');
+            expect(getPostLikers).toHaveBeenCalledOnce();
+            getPostLikers.mockImplementationOnce(async (_posts, _limit, context) => {
+                await context?.onProviderDatasetResolved?.('anotherDataset');
+                return [];
+            });
+            await expect(collector.collect({ ...claim, candidates: [candidate] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_DATASET_ID_MISMATCH');
+            getPostLikers.mockImplementationOnce(async (_posts, _limit, context) => {
+                await context?.onProviderDatasetResolved?.(dataset);
+                return [{ postUrl: candidate.postUrl, username: 'fixture.liker', id: '1',
+                    isVerified: false, isPrivate: false, totalLikes: 1 }];
+            });
+            await expect(collector.collect({ ...claim, candidates: [candidate] }))
+                .rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_DATASET_CONTENT_MISMATCH');
+        }
     });
 
     it('reads the settled shortlist Dataset for an enrolled score recovery without reserving a run', async () => {

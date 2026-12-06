@@ -1,4 +1,7 @@
-import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
+import {
+    AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX,
+    GeminiGenerationRequestRejectedError,
+} from '@/lib/services/ai/gemini-generation-policy';
 import { VertexDispatchAuthorizationError } from '@/lib/services/ai/vertex-dispatch-window';
 import { AnalysisV2AiCapacityPendingError } from './v2-gemini-lease-store';
 import { withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
@@ -100,10 +103,14 @@ export interface AnalysisV2AiJobFence {
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
     paidVertexIncidentRecovery?: true;
+    isAutomaticPaidOrder?: () => Promise<boolean>;
     publicDisplayNameAdvisory?: true;
     retainedStandard0956UnavailableResolvers?: readonly string[];
     narrativeMaxOutputTokens?: number;
     narrativeComposition?: 'reaction_first' | 'profile_first' | 'reaction_last';
+    retainedNarrativeSingleProviderCall?: true;
+    retainedPartnerSingleProviderCall?: true;
+    retainedFeatureSingleProviderCall?: string;
     /** Optional shared monetary guard; v2.12 uses a fail-closed default when omitted. */
     budgetGuard?: VertexAiBudgetGuard;
     budgetOrderId?: string | null;
@@ -304,7 +311,12 @@ function adapter<T>(
         schedulerRecoveryOnly: fence.schedulerRecoveryOnly,
         schedulerTerminalUnavailable: fence.schedulerTerminalUnavailable,
         paidVertexIncidentRecovery: fence.paidVertexIncidentRecovery,
-        ...(fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage'
+        isAutomaticPaidOrder: fence.isAutomaticPaidOrder,
+        ...((fence.retainedStandard0956UnavailableResolvers && resultIdentity.stage === 'genderTriage')
+            || (fence.retainedNarrativeSingleProviderCall && resultIdentity.stage === 'highRiskNarrative')
+            || (fence.retainedPartnerSingleProviderCall && resultIdentity.stage === 'partnerSafety')
+            || (resultIdentity.stage === 'featureAnalysis'
+                && fence.retainedFeatureSingleProviderCall === resultIdentity.operationKey)
             ? { singleProviderCall: true as const } : {}),
         budgetGuard: fence.budgetGuard,
         budgetOrderId: fence.budgetOrderId,
@@ -657,6 +669,7 @@ export function createDurableAnalysisV2AiStageRuntime(
             const schema = z.object({
                 results: z.array(z.object({
                     accountId: z.string().regex(/^account:[0-9a-f]{64}$/),
+                    candidateId: z.string().regex(/^candidate:[0-9a-f]{40}$/).optional(),
                     result: genderTriageResultSchema,
                     source: retainedBasicHistory ? z.enum(['checkpoint', 'safe_fallback']) : z.literal('checkpoint'),
                 }).strict()).min(1).max(120),
@@ -676,6 +689,10 @@ export function createDurableAnalysisV2AiStageRuntime(
             }).then(saved => {
                 const result = saved.results.find(row => row.accountId === accountId);
                 if (!result) throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
+                if (result.candidateId !== input.displayNameOnly?.candidateId
+                    || (result.result.evidenceBasis === 'display_name_only') !== Boolean(input.displayNameOnly)) {
+                    throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
+                }
                 return {
                     result: result.result,
                     operationKey: acceptedOperation,
@@ -968,6 +985,10 @@ export function createDurableAnalysisV2AiStageRuntime(
         async features(input, fence, onAttemptReserved) {
             const policyVersion = assertAiStagePolicyVersion(fence);
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion);
+            if (fence.retainedFeatureSingleProviderCall
+                && (!fence.paidVertexIncidentRecovery || fence.retainedFeatureSingleProviderCall !== identity.operationKey)) {
+                throw new Error('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
+            }
             if (fence.retainedBasicProfileHistory
                 && !fence.retainedBasicProfileHistory.featureOperations.has(identity.operationKey)) {
                 if (fence.retainedBasicProfileHistory.retainedOnly) throw new AnalysisV2AiFeatureUnavailableError();
@@ -991,9 +1012,9 @@ export function createDurableAnalysisV2AiStageRuntime(
                 } : audit;
                 const result = await runFeatures(input, featureAudit, {
                     aiStagePolicyVersion: policyVersion,
-                }).catch(error => {
-                    if (activeFence.paidVertexIncidentRecovery
-                        && error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403) {
+                }).catch(async error => {
+                    if (error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403
+                        && (activeFence.paidVertexIncidentRecovery || await audit.canIsolatePaidFeatureForbidden?.())) {
                         throw new AnalysisV2AiFeatureUnavailableError();
                     }
                     throw error;
@@ -1172,10 +1193,11 @@ export function createDurableAnalysisV2AiStageRuntime(
             const escalation = aiStagePolicySupports(policyVersion, 'vertexAiCostGuardV1')
                 ? { escalationReason: 'high_value' as const } : {};
             const profileFirst = fence.narrativeComposition === 'profile_first';
-            const prepareVersion = (version: 'v2' | 'v3' | 'v4' | 'v5') => {
+            const prepareVersion = (version: 'v2' | 'v3' | 'v4' | 'v5', rejectionFeedback = false) => {
                 const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
                     interactionSummary, interactionSummaryVersion: version,
                     interactionSummaryProfileFirst: profileFirst, ...outputLimit, ...escalation,
+                    ...(rejectionFeedback ? { rejectionFeedback } : {}),
                 });
                 return { version, identity, audit: adapter(createAudit, fence, identity, highRiskNarrativeModelResponseSchema) };
             };
@@ -1198,20 +1220,31 @@ export function createDurableAnalysisV2AiStageRuntime(
                     }
                 }
             }
-            const { version, identity, audit } = prepared;
-            const result = await runNarrative(
-                input,
-                audit,
-                {
-                    aiStagePolicyVersion: policyVersion,
-                    ...outputLimit,
-                    ...(interactionSummary ? {
-                        narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
-                        interactionSummaryProfileFirst: profileFirst,
-                    } : {}),
-                    ...escalation,
-                },
-            );
+            const { version } = prepared;
+            const runOptions = {
+                aiStagePolicyVersion: policyVersion,
+                ...outputLimit,
+                ...(interactionSummary ? {
+                    narrativeValidationMode: 'interaction_summary' as const, interactionSummaryVersion: version,
+                    interactionSummaryProfileFirst: profileFirst,
+                } : {}),
+                ...escalation,
+            };
+            let { identity } = prepared;
+            let result: HighRiskNarrativeResult;
+            try {
+                result = await runNarrative(input, prepared.audit, {
+                    ...runOptions, ...(interactionSummary ? { deferLocalRepair: true } : {}),
+                });
+            } catch (error) {
+                // A rejected summary, now or on redelivery, gets one regeneration that lists the
+                // checks. Its own operation key keeps the receipt; the local repair is the last resort.
+                if (!interactionSummary || !(error instanceof Error)
+                    || !error.message.startsWith(AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX)) throw error;
+                const retry = prepareVersion(version, true);
+                identity = retry.identity;
+                result = await runNarrative(input, retry.audit, { ...runOptions, rejectionFeedback: true });
+            }
             const modelEnvelope = {
                 lines: [
                     { text: result.lines[0], evidenceRefs: result.evidenceRefs[0] },

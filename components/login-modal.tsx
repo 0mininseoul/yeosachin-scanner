@@ -11,10 +11,12 @@ export function LoginModal({
     open,
     onClose,
     redirectTo = '/analyze',
+    checkoutAttemptId,
 }: {
     open: boolean;
     onClose: () => void;
     redirectTo?: string;
+    checkoutAttemptId?: string;
 }) {
     useEffect(() => {
         if (!open) return;
@@ -58,7 +60,7 @@ export function LoginModal({
                     <p className="mt-1.5 text-[13px] text-fg-dim">입력한 아이디는 로그인 후 그대로 이어집니다.</p>
                 </div>
 
-                <AuthButtons redirectTo={redirectTo} />
+                <AuthButtons redirectTo={redirectTo} checkoutAttemptId={checkoutAttemptId} />
                 <EmailLogin />
 
                 <p className="mt-5 text-center text-[12px] leading-relaxed text-fg-mute">

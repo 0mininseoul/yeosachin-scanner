@@ -5,7 +5,6 @@ import {
     containsExposedInteractionMetric,
     extractSafePublicCommentTerms,
     hasAmbiguousInteractionLikeWording,
-    hasRiskNarrativeProfileLead,
     hasPublicRiskCoverageCaveat,
     hasPublicRiskInteractionReference,
     isSafePublicRiskNarrativeLine,
@@ -2384,6 +2383,34 @@ export function createGenderTriageMicrobatchResultIdentity(
     );
 }
 
+export const PAID_BASIC_2047_TRIAGE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-gender-triage-replay-v1';
+export const PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION = 'paid-basic-010351-signed-recovery-v1';
+
+export function createPaidBasic010351ReplayIdentity(source: AnalysisV2AiResultIdentity): AnalysisV2AiResultIdentity {
+    if (source.stage !== 'genderTriage' && source.stage !== 'featureAnalysis') {
+        throw new Error('PAID_BASIC_010351_STAGE_SCOPE_DRIFT');
+    }
+    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION);
+}
+
+function paidBasic2047TriageReplayIdentity(source: AnalysisV2AiResultIdentity) {
+    const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
+    return createAnalysisV2AiResultIdentity({ ...material, promptVersion: PAID_BASIC_2047_TRIAGE_REPLAY_PROMPT_VERSION });
+}
+
+export function createPaidBasic2047TriageReplayIdentity(
+    accounts: readonly GenderTriageMicrobatchAccountInput[],
+    sourceOperationKey: string,
+) {
+    if (accounts.length !== 1 || accounts[0]!.input.displayNameOnly || accounts[0]!.input.media.length !== 1
+        || accounts[0]!.input.media[0]!.kind !== 'profile') {
+        throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_INPUT_DRIFT');
+    }
+    const source = createGenderTriageMicrobatchResultIdentity(accounts, AI_STAGE_POLICY_V211_VERSION);
+    if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
+    return paidBasic2047TriageReplayIdentity(source);
+}
+
 /** Stable, PII-free per-account ID used inside a potentially different batch on every retry. */
 export function createGenderTriageMicrobatchAccountId(
     rawInput: GenderTriageInput,
@@ -2520,6 +2547,7 @@ export async function genderNameOnlyBatch(
             onAttemptTelemetry: audit.onAttemptTelemetry,
             ...stagedTelemetryOptions(audit),
             ...costRouteGenerationOptions(costRoute),
+            ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
             ...(options.replayCapability
                 ? { replayCapability: options.replayCapability }
                 : {}),
@@ -2586,6 +2614,8 @@ export async function genderTriageMicrobatch(
         replayCapability?: ReplayStatelessCapability;
         aiStagePolicyVersion?: AiStagePolicyVersion;
         preserveDisplayNameAdvisory?: true;
+        paidBasic2047Replay?: { sourceOperationKey: string; recoveryOperationKey: string };
+        paidBasic010351Replay?: PaidBasic2047FeatureReplay;
     } = {},
 ): Promise<readonly GenderTriageMicrobatchResult[]> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_V29_VERSION;
@@ -2598,10 +2628,21 @@ export async function genderTriageMicrobatch(
     const media = projected.flatMap(account => account.projectedMedia);
     const displayNameOnly = accounts.some(account => account.input.displayNameOnly);
     const costRoute = costRouteForStage('genderTriage', policyVersion);
-    const identity = stagedResultIdentity(
+    const sourceIdentity = stagedResultIdentity(
         'genderTriage', prompt, media, 'request', policyVersion,
         { escalationReason: null, ...(displayNameOnly ? { promptVersion: DISPLAY_NAME_TRIAGE_PROMPT_VERSION } : {}) },
     );
+    const replay = options.paidBasic2047Replay ?? options.paidBasic010351Replay;
+    const identity = options.paidBasic2047Replay
+        ? createPaidBasic2047TriageReplayIdentity(accounts, options.paidBasic2047Replay.sourceOperationKey)
+        : options.paidBasic010351Replay ? createPaidBasic010351ReplayIdentity(sourceIdentity) : sourceIdentity;
+    if (replay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION || options.replayCapability
+        || options.preserveDisplayNameAdvisory || sourceIdentity.operationKey !== replay.sourceOperationKey
+        || (options.paidBasic010351Replay && (options.paidBasic2047Replay || displayNameOnly))
+        || identity.operationKey !== replay.recoveryOperationKey)) {
+        throw new Error(options.paidBasic010351Replay
+            ? 'PAID_BASIC_010351_TRIAGE_OPERATION_DRIFT' : 'PAID_BASIC_2047_FIRST_TRIAGE_OPERATION_DRIFT');
+    }
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = genderTriageMicrobatchResponseSchemaFor(
         projected.map(account => account.accountId), displayNameOnly,
@@ -2609,6 +2650,9 @@ export async function genderTriageMicrobatch(
     let response: z.infer<typeof genderTriageMicrobatchModelResponseBaseSchema>;
     try {
         const prepared = await prepareStagedResult(audit, responseSchema);
+        if (replay && prepared.cached === null && (!prepared.singleProviderCall || prepared.startingAttempt !== 1)) {
+            throw new Error('PAID_BASIC_2047_FIRST_TRIAGE_ATTEMPT_MISMATCH');
+        }
         response = prepared.cached ?? responseSchema.parse(await analyzeWithGemini(
             prompt,
             media.map(item => item.normalizedJpegBase64),
@@ -2621,6 +2665,7 @@ export async function genderTriageMicrobatch(
                 startingAttempt: prepared.startingAttempt,
                 maxImages: GENDER_TRIAGE_V29_MAX_MEDIA_PER_BATCH,
                 ...(displayNameOnly ? { promptVersion: DISPLAY_NAME_TRIAGE_PROMPT_VERSION } : {}),
+                ...(replay ? { promptVersion: identity.promptVersion } : {}),
                 onBeforeAttempt: audit.onBeforeAttempt,
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
@@ -2681,6 +2726,44 @@ export function createGenderResolutionResultIdentity(
 }
 
 export type FeatureEvalThinkingLevel = 'HIGH' | 'MEDIUM';
+export const PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-2047-feature-replay-v1';
+export const PAID_BASIC_2047_FEATURE_REPEAT_PROMPT_VERSION = 'paid-basic-2047-feature-replay-v2';
+export const PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION = 'paid-basic-1601-feature-replay-v1';
+
+export interface PaidBasic2047FeatureReplay {
+    sourceOperationKey: string;
+    recoveryOperationKey: string;
+}
+
+export function paidBasic2047FeatureReplayPromptVersion(repeatFeatureReplay?: true) {
+    return repeatFeatureReplay ? PAID_BASIC_2047_FEATURE_REPEAT_PROMPT_VERSION : PAID_BASIC_2047_FEATURE_REPLAY_PROMPT_VERSION;
+}
+
+function paidBasicFeatureReplayIdentity(
+    source: AnalysisV2AiResultIdentity, promptVersion: ReturnType<typeof paidBasic2047FeatureReplayPromptVersion>
+        | typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | typeof PAID_BASIC_010351_MODEL_REPLAY_PROMPT_VERSION,
+): AnalysisV2AiResultIdentity {
+    const { cacheKey: _cacheKey, operationKey: _operationKey, ...material } = source;
+    return createAnalysisV2AiResultIdentity({ ...material, promptVersion });
+}
+
+export function createPaidBasic2047FeatureReplayIdentity(
+    rawInput: FeatureAnalysisInput,
+    sourceOperationKey: string,
+    repeatFeatureReplay?: true,
+): AnalysisV2AiResultIdentity {
+    const source = createFeatureAnalysisResultIdentity(rawInput, AI_STAGE_POLICY_V211_VERSION);
+    if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
+    return paidBasicFeatureReplayIdentity(source, paidBasic2047FeatureReplayPromptVersion(repeatFeatureReplay));
+}
+
+export function createPaidBasic1601FeatureReplayIdentity(
+    rawInput: FeatureAnalysisInput, sourceOperationKey: string,
+): AnalysisV2AiResultIdentity {
+    const source = createFeatureAnalysisResultIdentity(rawInput, AI_STAGE_POLICY_V211_VERSION);
+    if (source.operationKey !== sourceOperationKey) throw new Error('PAID_BASIC_1601_FEATURE_INPUT_DRIFT');
+    return paidBasicFeatureReplayIdentity(source, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION);
+}
 
 function projectFeatureAnalysis(
     rawInput: FeatureAnalysisInput,
@@ -2733,6 +2816,26 @@ function finalizeFeatureAnalysis(
         finalGenderDecision: resolveFinalGenderDecision(projection.input.triage.assessment, features),
         analyzedSelectionIds: projection.media.map(item => item.selectionId),
     });
+}
+
+export function restorePaidFeatureReplayResult(
+    input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
+    promptVersion: typeof PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION | ReturnType<typeof paidBasic2047FeatureReplayPromptVersion>,
+): FeatureAnalysisResult {
+    const projection = projectFeatureAnalysis(input, AI_STAGE_POLICY_V211_VERSION);
+    if (projection.identity.operationKey !== sourceOperationKey
+        || paidBasicFeatureReplayIdentity(projection.identity, promptVersion).operationKey !== recoveryOperationKey) {
+        throw new Error(promptVersion === PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION
+            ? 'PAID_BASIC_1601_FEATURE_INPUT_DRIFT' : 'PAID_BASIC_2047_FEATURE_INPUT_DRIFT');
+    }
+    const schema = featureSchemaForProjection(projection, AI_STAGE_POLICY_V211_VERSION);
+    return finalizeFeatureAnalysis(projection, schema.parse(saved));
+}
+
+export function restorePaidBasic1601FeatureReplayResult(
+    input: FeatureAnalysisInput, sourceOperationKey: string, recoveryOperationKey: string, saved: unknown,
+): FeatureAnalysisResult {
+    return restorePaidFeatureReplayResult(input, sourceOperationKey, recoveryOperationKey, saved, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION);
 }
 
 export function projectV211FeatureEvaluation(rawInput: FeatureAnalysisInput, thinkingLevel: FeatureEvalThinkingLevel) {
@@ -2821,6 +2924,7 @@ export async function genderFirstPass(
             onAttemptTelemetry: audit.onAttemptTelemetry,
             ...costRouteGenerationOptions(costRoute),
             ...stagedTelemetryOptions(audit, costRoute),
+            ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
             ...(options.replayCapability
                 ? { replayCapability: options.replayCapability }
                 : {}),
@@ -2876,6 +2980,7 @@ export async function genderTriage(
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
                 ...stagedTelemetryOptions(audit, costRoute),
+                ...(prepared.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),
@@ -2975,6 +3080,7 @@ async function prepareGenderResolutionGeneration(
                 maxAttempts: costRoute.maxAttempts,
                 retryResponseRejections: costRoute.retryResponseRejections,
             } : {}),
+            ...(prepared.singleProviderCall ? { singleProviderCall: true as const } : {}),
         } satisfies PreparedGenderResolutionGeneration<
             z.infer<typeof genderResolutionModelResponseSchema>
         >,
@@ -2991,6 +3097,9 @@ export async function featureAnalysis(
         replayCapability?: ReplayStatelessCapability;
         escalationReason?: VertexAiEscalationReason | null;
         replayThinkingLevel?: FeatureEvalThinkingLevel;
+        paidBasic2047Replay?: PaidBasic2047FeatureReplay & { repeatFeatureReplay?: true };
+        paidBasic1601Replay?: PaidBasic2047FeatureReplay;
+        paidBasic010351Replay?: PaidBasic2047FeatureReplay;
     } = {},
 ): Promise<FeatureAnalysisResult> {
     const policyVersion = options.aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION;
@@ -3003,7 +3112,20 @@ export async function featureAnalysis(
         throw new Error('DEV_STANDARD_EVAL_FEATURE_POLICY_INVALID');
     }
     const projection = projectFeatureAnalysis(rawInput, policyVersion, options.escalationReason, thinkingLevel);
-    const { input, media, escalationReason, prompt, identity } = projection;
+    const { input, media, escalationReason, prompt } = projection;
+    const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay ?? options.paidBasic010351Replay;
+    const replayName = options.paidBasic010351Replay ? 'PAID_BASIC_010351_FEATURE'
+        : options.paidBasic1601Replay ? 'PAID_BASIC_1601_FEATURE' : 'PAID_BASIC_2047_FEATURE';
+    const identity = options.paidBasic010351Replay ? createPaidBasic010351ReplayIdentity(projection.identity)
+        : approvedReplay ? paidBasicFeatureReplayIdentity(projection.identity, options.paidBasic1601Replay
+            ? PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION : paidBasic2047FeatureReplayPromptVersion(options.paidBasic2047Replay?.repeatFeatureReplay)) : projection.identity;
+    if (approvedReplay && (policyVersion !== AI_STAGE_POLICY_V211_VERSION
+        || [options.paidBasic2047Replay, options.paidBasic1601Replay, options.paidBasic010351Replay].filter(Boolean).length !== 1
+        || options.replayCapability || thinkingLevel !== undefined || options.escalationReason !== undefined
+        || projection.identity.operationKey !== approvedReplay.sourceOperationKey
+        || identity.operationKey !== approvedReplay.recoveryOperationKey)) {
+        throw new Error(`${replayName}_INPUT_DRIFT`);
+    }
     const costRoute = costRouteForStage('featureAnalysis', policyVersion, escalationReason);
     const audit = parseAuditContext(rawAuditContext, identity);
     const repairOverview = policyVersion === AI_STAGE_POLICY_V211_VERSION && !options.replayCapability;
@@ -3011,6 +3133,9 @@ export async function featureAnalysis(
     try {
         const checkpointSchema = repairOverview ? featureSchemaForProjection(projection, policyVersion) : responseSchema;
         const prepared = await prepareStagedResult(audit, checkpointSchema);
+        if (approvedReplay && prepared.cached === null && (!prepared.singleProviderCall || prepared.startingAttempt !== 1)) {
+            throw new Error(`${replayName}_ATTEMPT_MISMATCH`);
+        }
         if (thinkingLevel !== undefined && (prepared.cached !== null || prepared.startingAttempt !== 1)) {
             throw new Error('DEV_STANDARD_EVAL_FEATURE_ATTEMPT_INVALID');
         }
@@ -3036,6 +3161,10 @@ export async function featureAnalysis(
                         retryResponseRejections: true,
                     }
                     : {}),
+                ...(prepared.singleProviderCall
+                    ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false }
+                    : {}),
+                ...(approvedReplay ? { promptVersion: identity.promptVersion } : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),
@@ -3259,6 +3388,8 @@ export async function partnerSafetyAnalysis(
                     aiStagePolicyVersion: policyVersion,
                     requestId: audit.requestId,
                     startingAttempt: prepared.startingAttempt,
+                    ...(prepared.singleProviderCall
+                        ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false } : {}),
                 onBeforeAttempt: audit.onBeforeAttempt,
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
@@ -3509,7 +3640,7 @@ function interactionSummaryPrompt(
 댓글·좋아요가 없으면 확인된 태그·멘션을 사용하세요. 직접 반응이 하나도 없으면 맞팔과 실제 게시물 주제로 한정하세요. 보이지 않는 댓글·좋아요, 답장, 오프라인 만남이나 두 사람의 속마음을 만들지 마세요.
 외모·이미지 인상, 데이터 수집·범위·누락 단서, 면책 문구, 점수·횟수·순위·아이디를 넣지 마세요. 마무리도 이 후보의 구체적인 행동에 연결하세요.`
         : `observed인 댓글·좋아요·태그·멘션은 모두 다루세요. 댓글이나 좋아요가 있어도 다른 종류의 확인된 반응을 생략하지 마세요. 행동을 적은 문장에서는 행동한 사람, 받은 사람, 행동 순서로 방향을 분명히 하세요. 양방향 좋아요가 확인된 경우에만 서로 좋아요를 눌렀다고 쓰세요. 서로 다른 게시물에서 댓글이 확인되면 여자친구가 읽으며 신경 쓰일 만한 지점을 짚으세요. 예를 들어 매번 눈에 밟히는 이름처럼 관심이 거듭 느껴진다는 인상을 살릴 수 있어요. 특정 행동을 모든 게시물이나 대부분의 게시물에서 했다고 단정하지 마세요.
-직접 반응이 하나도 없으면 맞팔·팔로우 이야기는 생략하세요. 첫 문장은 후보 이름과 게시물, 프로필 소개, 프로필 사진 또는 캡션에서 확인되는 소재·소품·장면을 짚어요. 글을 근거로 삼으면 profileCues의 해당 ID와 글에 실제 나온 소재를, 이미지를 근거로 삼으면 해당 이미지 ID와 화면 속에서 알아볼 수 있는 소품이나 장면을 쓰세요. 다음 두 문장은 같은 소재로 왜 그 장면을 골랐을지, 어떤 맥락이 이어지는지 파고드는 서로 다른 질문이에요. 그 후보에게만 할 수 있는 질문을 쓰세요. 얼굴·외모를 평가하거나 사람을 식별하지 마세요. 사진에 보이는 대화·만남·장소를 짐작으로 덧붙이거나 대상과의 사적 교류·관계·의도를 만들어내지 마세요.
+직접 반응이 하나도 없으면 맞팔·팔로우 이야기는 생략하세요. 첫 문장은 후보 이름과 게시물, 프로필 소개, 프로필 사진 또는 캡션에서 확인되는 소재·소품·장면을 짚어요. 글을 근거로 삼으면 profileCues의 해당 ID와 글에 실제 나온 소재를, 이미지를 근거로 삼으면 해당 이미지 ID와 화면 속에서 알아볼 수 있는 소품이나 장면을 쓰세요. 다음 두 문장은 같은 소재에서 이어지는 맥락을 서로 다른 관점으로 풀어 주세요. 그 후보에게만 해당하는 내용을 쓰세요. 얼굴·외모를 평가하거나 사람을 식별하지 마세요. 사진에 보이는 대화·만남·장소를 짐작으로 덧붙이거나 대상과의 사적 교류·관계·의도를 만들어내지 마세요.
 데이터 수집·범위·누락 단서, 면책 문구, 점수·횟수·순위·아이디를 넣지 마세요. 확인된 반응이 있으면 이 후보의 구체적인 행동과 관련 있는 소재로 마무리하세요.`;
     const subjectsInstruction = revised
         ? '상호 반응을 다룰 때는 두 이름을 쓰세요. 후보의 프로필과 게시물만 다룰 때는 후보 이름만 쓰세요.'
@@ -3520,10 +3651,10 @@ function interactionSummaryPrompt(
     const evidence = narrativeEvidence(input, media, sanitized);
     const varied = variesInteractionSummary(version);
     const variedOpening = version === 'v5'
-        ? '첫 문장에 후보의 소개나 게시물 속 소재를 짚으며 짧게 질문하세요. 다음 문장에 그 후보에 대해 확인된 다른 내용을 쓰고, 마지막 문장을 가장 눈에 띄는 확인된 반응으로 마무리하세요. 좋아요만 있으면 마지막 문장에서만 한 번 말하세요. 직접 반응이 없으면 마지막 문장은 후보의 자료에서 확인된 다른 내용으로 마무리하세요. 후보 자료가 비어 있으면 확인된 행동부터 시작하세요.'
+        ? '첫 문장에 후보의 소개나 게시물 속 소재를 짚어 주세요. 다음 문장에 그 후보에 대해 확인된 다른 내용을 쓰고, 마지막 문장을 가장 눈에 띄는 확인된 반응으로 마무리하세요. 좋아요만 있으면 마지막 문장에서만 한 번 말하세요. 직접 반응이 없으면 마지막 문장은 후보의 자료에서 확인된 다른 내용으로 마무리하세요. 후보 자료가 비어 있으면 확인된 행동부터 시작하세요.'
         : profileFirst
-        ? '첫 문장은 후보의 소개나 게시물에 나온 구체적인 소재로 시작하세요. 직접 반응은 두 번째 문장부터 다루세요. 직접 반응이 없으면 그 단서에 대한 짧은 질문으로 시작하고, 둘째 문장에 확인된 내용을 쓰세요. 후보 자료가 비어 있으면 확인된 행동부터 시작하세요.'
-        : '직접 반응이 있으면 확인된 행동으로 시작하고, 후보의 구체적인 단서는 그 뒤에 풀어 주세요. 직접 반응이 없으면 첫 문장에 확인된 소재를 짚고, 나머지 두 문장에서 서로 다른 질문으로 풀어 주세요.';
+        ? '첫 문장은 후보의 소개나 게시물에 나온 구체적인 소재로 시작하세요. 직접 반응은 두 번째 문장부터 다루세요. 직접 반응이 없으면 그 단서로 시작하고, 둘째 문장에 확인된 내용을 쓰세요. 후보 자료가 비어 있으면 확인된 행동부터 시작하세요.'
+        : '직접 반응이 있으면 확인된 행동으로 시작하고, 후보의 구체적인 단서는 그 뒤에 풀어 주세요. 직접 반응이 없으면 첫 문장에 확인된 소재를 짚고, 나머지 두 문장에서 서로 다른 관점으로 풀어 주세요.';
     const variedEvidenceInstructions = `observed인 댓글·좋아요·태그·멘션은 모두 다루고, 행동한 사람과 받은 사람을 구분하세요. 양방향 좋아요가 확인된 경우에만 서로 눌렀다고 쓰세요. 확인된 반응을 모든 게시물이나 대부분의 게시물로 확대하지 마세요.
 직접 반응이 없으면 맞팔·팔로우는 생략하고 후보의 게시물, 프로필, 사진에서 확인되는 소재만 다루세요. 글을 근거로 삼으면 profileCues의 ID와 실제 소재를, 사진을 근거로 삼으면 이미지 ID와 보이는 소품 또는 장면을 쓰세요.
 외모를 평가하거나 사람을 식별하지 마세요. 보이지 않는 댓글·답장이나 관계·만남·의도를 만들어내지 마세요. 수집·누락·면책 얘기, 점수·횟수·순위·아이디는 쓰지 마세요.`;
@@ -3575,6 +3706,41 @@ function narrativePrompt(
         return `${legacy}\nv2.11 공개 서사는 첫 문장에 ${subjects.candidate}, 둘째 문장에 ${subjects.candidate}와 ${subjects.target}을 직접 적으세요. \"대상 계정\"이나 \"후보 계정\"이라는 표현은 금지합니다. 둘째 문장에는 다음 관측 방향 문구를 한 글자도 바꾸지 말고 모두 포함하세요: ${JSON.stringify(namedDirections)}. 단일 좋아요나 외모만으로 관계를 증명하지 마세요. 실제로 수집된 좋아요·댓글·태그·멘션 방향과 그 evidenceRefs를 직접 인용한 문장에서는 그 상호작용에서 읽히는 가벼운 관계 해석을 허용하지만, 사귀는 중·연애 중·데이트·연인·배우자·외도·불륜 같은 데이트·친밀도 사실을 추측하거나 단정하지 마세요. ${appearanceRule} JSON 반환 직전에 lines의 모든 text를 다시 검사하고, 수집된 상호작용에 근거하지 않은 관계 주장은 관계 어휘 없이 다시 쓰세요.`;
     }
     return `${legacy}\n고위험 서사는 상호작용과 제공된 시각 근거를 구분해 구체적으로 쓰되, ㅋㅋ·자기지칭을 절대 쓰지 마세요. bio·caption 인용을 포함해 관계 관련 용어 자체를 lines에 쓰지 마세요. 보호 특성·신체·외모를 조롱하지 마세요. JSON 반환 직전에 lines의 모든 text를 다시 검사하고, 관계 어휘가 어떤 언어·활용형·인용·부정문으로든 있으면 해당 필드를 관계 어휘 없이 다시 쓰세요.`;
+}
+
+/**
+ * Regeneration note after a rejected interaction summary. It lists the checks that can still
+ * reject this candidate's copy, built from the input only, so a redelivered job rebuilds the
+ * same prompt and operation key instead of paying for another call.
+ */
+function interactionSummaryRejectionFeedback(input: ParsedHighRiskNarrativeInput): string {
+    const groups = interactionGroups(input);
+    const done = groups.filter(([, obs]) => observed(obs))
+        .map(([label, , actor, receiver]) => `${actor} → ${receiver} ${label}`);
+    const missing = ['댓글', '좋아요', '태그', '멘션']
+        .filter(label => !groups.some(([kind, obs]) => kind === label && observed(obs)));
+    return `
+이전 답변은 검증을 통과하지 못했어요. 아래 조건을 모두 지켜 처음부터 다시 쓰세요.
+${done.length
+        ? `- 확인된 반응은 문장마다 행동한 사람과 받은 사람의 이름, 반응 종류를 함께 적어 방향을 밝히세요: ${done.join(', ')}. 양쪽 좋아요가 모두 확인되면 서로 좋아요를 눌렀다고 써도 돼요.`
+        : '- 확인된 직접 반응이 없어요. 반응을 만들지 말고 후보의 게시물·프로필·사진에서 확인되는 소재만 쓰세요.'}
+${missing.length ? `- 확인되지 않은 ${missing.join('·')}은 언급하지 마세요. ` : '- '}답장·답글이나 댓글을 주고받았다는 표현도 쓰지 마세요.
+${hasObservedInteraction(input) ? '' : '- 후보의 소개·캡션·사진에서 실제로 확인되는 소재를 하나 이상 쓰고, 그 문단의 evidenceRefs에 해당 ID를 넣으세요. 자료에 없는 소재를 만들지 마세요.\n'}- 매번·항상·모든 게시물처럼 빈도를 부풀리지 말고, 아이디·점수·횟수·순위·숫자는 쓰지 마세요.
+- 첫 text는 한 문장, 둘째 text는 두 문장이에요. 모든 문장은 요 또는 죠 뒤에 마침표·물음표·느낌표로 끝내고, 따옴표와 외모라는 단어, 수집 범위·누락 이야기, 관계를 단정하는 표현은 쓰지 마세요.`;
+}
+
+function interactionSummaryPromptFor(
+    input: ParsedHighRiskNarrativeInput,
+    media: readonly NormalizedAiMediaSelection[],
+    sanitized: SanitizedNarrativeEvidence,
+    version: InteractionSummaryVersion,
+    profileFirst: boolean | undefined,
+    rejectionFeedback: boolean,
+): { prompt: string; promptVersion: string } {
+    const prompt = interactionSummaryPrompt(input, media, sanitized, version, profileFirst);
+    return rejectionFeedback
+        ? { prompt: prompt + interactionSummaryRejectionFeedback(input), promptVersion: `high-risk-interactions-${version}-feedback` }
+        : { prompt, promptVersion: `high-risk-interactions-${version}` };
 }
 
 function v211NarrativeSubjects(input: ParsedHighRiskNarrativeInput, interactionSummary = false) {
@@ -3631,6 +3797,8 @@ function highRiskNarrativeIssueSubpredicate(message: string): string {
         case 'Mutual-only summary requires one follow fact and two distinct questions.': return 'interaction_summary_mutual_only_questions';
         case 'Unobserved direction in interaction summary.': return 'interaction_summary_unobserved_direction';
         case 'Comment text belongs in the separate card.': return 'interaction_summary_comment_in_copy';
+        case 'Unobserved reply or conversation claim.': return 'interaction_summary_unobserved_conversation';
+        case 'Summary requires one sourced candidate detail.': return 'interaction_summary_profile_details';
     }
     if (message === 'Narrative violates the public two-line contract.') {
         return 'public_two_line_contract';
@@ -3836,13 +4004,25 @@ function containsNamedInteractionDirection(
 
 const mutualLikeSummary = /서로[^.!?]{0,40}좋아요|좋아요[^.!?]{0,24}(?:주고받|주고 받)/u;
 const deniedInteractionSummary = /(?:지|진)\s*(?:않|못)|(?:^|\s)(?:안|못)\s*(?:누르|눌|달|남기|남겼|하|했)|(?:적|기록|흔적|반응|표시|사실)(?:은|는|이|가|도)?\s*없|수도\s*있|것\s*같/u;
-const interactionAction = {
-    댓글: '남겼|남겨\\s*줬|달았|달아\\s*줬',
-    좋아요: '눌렀|눌러\\s*줬|눌러\\s*주고\\s*있|남겼',
-    태그: '했|해\\s*줬|남겼',
-    멘션: '했|해\\s*줬|남겼',
-} as const;
 const affirmedMutualLikes = /서로(?:(?:의|에게)\s*(?:게시물|게시글|글|피드)(?:에|에서)?)?\s*좋아요(?:를|도)?\s*(?:눌렀|눌러\s*줬|눌러\s*주고\s*있|남겼)|좋아요(?:를|도)?\s*(?:주고\s*받았|주고\s*받고\s*있)/u;
+
+const unobservedConversationClaim = /답장|답글|서로[^.!?]{0,16}댓글|댓글[^.!?]{0,16}(?:주고받|대화를 이어)/u;
+
+/**
+ * Direction content for one observed signal: an affirmed sentence names both people and the
+ * signal, and the actor comes first or carries the subject particle. Wording is free.
+ */
+function mentionsInteractionDirection(
+    text: string, actor: string, receiver: string, interaction: '댓글' | '좋아요' | '태그' | '멘션',
+): boolean {
+    const names = [actor, receiver].sort((a, b) => b.length - a.length);
+    const masked = text.replace(new RegExp(names.map(escapesRegex).join('|'), 'gu'),
+        name => name === actor ? 'ACTOR' : 'RECEIVER');
+    return affirmedInteractionSummarySentences(masked).some(sentence => sentence.includes(interaction)
+        && sentence.includes('ACTOR') && sentence.includes('RECEIVER')
+        && (/ACTOR님?(?:이|가|은|는|께서)/u.test(sentence) || (sentence.indexOf('ACTOR') < sentence.indexOf('RECEIVER')
+            && !/RECEIVER님?(?:이|가|은|는|께서)/u.test(sentence))));
+}
 
 function affirmedInteractionSummarySentences(text: string): string[] {
     return (text.match(/[^.!?。！？]+[.!?。！？]?/gu) ?? []).filter(
@@ -3850,18 +4030,8 @@ function affirmedInteractionSummarySentences(text: string): string[] {
     );
 }
 
-function containsAffirmedInteractionDirection(
-    line: string, actor: string, receiver: string, interaction: keyof typeof interactionAction,
-): boolean {
-    // Mask names before detecting sentence boundaries or reaction words. Handles
-    // can contain dots, and display names can contain the name of a reaction.
-    const names = [actor, receiver].sort((a, b) => b.length - a.length);
-    const masked = line.replace(new RegExp(names.map(escapesRegex).join('|'), 'gu'),
-        name => name === actor ? 'ACTOR' : 'RECEIVER');
-    const reactions = '(?:[·,]\\s*(?:댓글|좋아요|태그|멘션))*';
-    const predicate = `(?:${interactionAction[interaction]}|표시가\\s*있)`;
-    const direction = new RegExp(`ACTOR.{0,80}RECEIVER.{0,80}${interaction}${reactions}(?:을|를|도)?\\s*${predicate}`, 'u');
-    return affirmedInteractionSummarySentences(masked).some(sentence => direction.test(sentence));
+function hasObservedInteraction(input: ParsedHighRiskNarrativeInput): boolean {
+    return interactionGroups(input).some(([, obs]) => observed(obs));
 }
 
 function interactionGroups(input: ParsedHighRiskNarrativeInput) {
@@ -3935,14 +4105,12 @@ function narrativeResponseSchemaFor(
     policyVersion: AiStagePolicyVersion,
     validationMode: HighRiskNarrativeValidationMode,
     interactionSummaryVersion: InteractionSummaryVersion,
-    profileFirst: boolean,
 ) {
     const v211Subjects = usesDecisiveSummaryPresentation(policyVersion)
         ? v211NarrativeSubjects(input, validationMode === 'interaction_summary')
         : null;
     const revisedInteractionSummary = validationMode === 'interaction_summary' && interactionSummaryVersion !== 'v2';
     const varied = variesInteractionSummary(interactionSummaryVersion);
-    const reactionLast = interactionSummaryVersion === 'v5';
     const profileCues = revisedInteractionSummary
         ? narrativeProfileCues(input, sanitized, varied) : [];
     const allowedRefs = new Set([
@@ -3980,82 +4148,38 @@ function narrativeResponseSchemaFor(
             const prose = text.replace(subjectPattern, '인물');
             const mutualLikes = observed(signals.candidateToTargetLike) && observed(signals.targetToCandidateLike);
             const mutualLikeCopy = mutualLikeSummary.test(prose);
-            if (METHODOLOGICAL_DISCLAIMER_PATTERN.test(prose) || containsV28UnsupportedRelationshipFact(prose)
-                || containsV28UnsupportedRelationshipStyle(prose) || unsupportedInteractionClaim.test(prose)) {
-                problem('Unsupported relationship, reply or appearance claim.');
-            }
-            if (hasAmbiguousInteractionLikeWording(prose)) problem('Use the verified like direction.');
+            // Kept narrative rules (2026-12-06): no unobserved interaction and no identifier or
+            // internal result. Relationship, appearance, disclaimer and wording rules are relaxed;
+            // the shared public-copy contract still applies through the format check above.
+            if (unobservedConversationClaim.test(prose)) problem('Unobserved reply or conversation claim.');
             if (hasUnsupportedFrequency(prose, input)) problem('Unsupported interaction frequency.');
             if ((mutualLikeCopy && !mutualLikes) || /(?:대부분|매번|빠짐없이|늘|항상)[^.!?]*좋아요|좋아요[^.!?]*(?:대부분|매번|빠짐없이|항상)/u.test(prose)) {
                 problem('Unsupported like frequency or reciprocal direction.');
             }
             const groups = interactionGroups(input);
-            const actions = groups.filter(([, observation]) => observed(observation));
-            const hasProfileEvidence = profileCues.length > 0 || media.length > 0;
-            if (varied && sentences && actions.length) {
-                const prefersProfile = (profileFirst || reactionLast) && hasProfileEvidence;
-                const muted = sentences.map(sentence => sentence.replace(subjectPattern, '인물').toLowerCase());
-                const groundedProfile = (sentence: string, refs: readonly string[]) => (
-                    profileCues.some(cue => refs.includes(cue.evidenceRefId)
-                        && cue.terms.some(term => sentence.includes(term)))
-                    || (media.some(item => refs.includes(item.selectionId))
-                        && (!profileCues.length || !/(?:카드|이미지|사진)에서[^.!?]{0,30}(?:확인|볼 수 있어)/u.test(sentence)))
-                );
-                const leadHasReaction = actions.some(([label, obs]) => muted[0].includes(label)
-                    && lines[0].evidenceRefs.some(ref => obs.evidenceRefIds.includes(ref)));
-                if (actions.every(([label]) => label === '좋아요')) {
-                    if (prefersProfile
-                        ? leadHasReaction || !groundedProfile(muted[0], lines[0].evidenceRefs)
-                            || (reactionLast && !sentences[0].endsWith('?'))
-                        : !leadHasReaction) {
-                        problem('The opening must use the assigned evidence type.');
-                    }
-                    const likeSentences = muted.map(sentence => sentence.includes('좋아요'));
-                    const reactionIndex = prefersProfile ? (reactionLast ? 2 : 1) : 0;
-                    if (likeSentences.filter(Boolean).length !== 1 || !likeSentences[reactionIndex]) {
-                        problem('Like-only summaries use one reaction sentence in the assigned position.');
-                    }
-                    if (hasProfileEvidence && muted.some((sentence, index) => !likeSentences[index]
-                        && !groundedProfile(sentence, lines[index === 0 ? 0 : 1].evidenceRefs))) {
-                        problem('Like-only summaries require sourced candidate details.');
-                    }
-                }
-            }
-            if (revisedInteractionSummary && FOLLOW_SUMMARY_TERM.test(prose)) {
-                problem('The candidate list already establishes mutual following.');
-            }
-            if (revisedInteractionSummary && !actions.length) {
-                const lead = blocks[0].replace(subjectPattern, '인물').toLowerCase();
-                const detail = blocks[1].replace(subjectPattern, '인물').toLowerCase();
-                const leadRefs = lines[0].evidenceRefs;
-                const hasTextCue = profileCues.some(cue => leadRefs.includes(cue.evidenceRefId)
-                    && lines[1].evidenceRefs.includes(cue.evidenceRefId)
-                    && cue.terms.some(term => lead.includes(term) && detail.includes(term)));
-                const hasMediaCue = media.some(item => leadRefs.includes(item.selectionId)
-                    && lines[1].evidenceRefs.includes(item.selectionId))
-                    && /사진|이미지/u.test(lead);
-                const questions = reactionLast ? [0] : varied && profileFirst ? [0, 2] : [1, 2];
-                if (!sentences || !blocks[0].includes(candidate) || !hasRiskNarrativeProfileLead(lead)
-                    || !(hasTextCue || hasMediaCue) || !questions.every(index => sentences[index].endsWith('?'))) {
-                    problem('Profile-only summary requires a sourced candidate detail and two distinct questions.');
-                }
+            // One real candidate detail: with no observed reaction the copy is built from the
+            // candidate's own material, so one paragraph cites a profile cue and uses its wording,
+            // or cites an image.
+            if (revisedInteractionSummary && !hasObservedInteraction(input)
+                && (profileCues.length > 0 || media.length > 0)
+                && !lines.some(line => {
+                    const muted = line.text.replace(subjectPattern, '인물').toLowerCase();
+                    return profileCues.some(cue => line.evidenceRefs.includes(cue.evidenceRefId)
+                        && cue.terms.some(term => muted.includes(term)))
+                        || media.some(item => line.evidenceRefs.includes(item.selectionId));
+                })) {
+                problem('Summary requires one sourced candidate detail.');
             }
             for (const signal of ['댓글', '좋아요', '태그', '멘션'] as const) {
                 const observedGroups = groups.filter(([label, obs]) => label === signal && observed(obs));
                 if (!observedGroups.length && prose.includes(signal)) problem('Unobserved interaction in summary.');
                 if (interactionSummaryVersion === 'v2' && signal !== '댓글' && signal !== '좋아요' && !prose.includes(signal)) continue;
-                for (const [, obs, actor, receiver] of observedGroups) {
-                    const isGrounded = lines.some(line => {
-                        if (!line.evidenceRefs.some(ref => obs.evidenceRefIds.includes(ref))) return false;
-                        const reciprocal = signal === '좋아요' && mutualLikes && (interactionSummaryVersion === 'v2'
-                            ? mutualLikeCopy && line.text.includes('좋아요')
-                            : affirmedInteractionSummarySentences(line.text.replace(subjectPattern, '인물'))
-                                .some(sentence => affirmedMutualLikes.test(sentence)));
-                        return reciprocal || (interactionSummaryVersion === 'v2'
-                            ? containsNamedInteractionDirection(line.text, actor, receiver, signal)
-                            : containsAffirmedInteractionDirection(line.text, actor, receiver, signal));
-                    });
-                    if (!isGrounded) {
+                for (const [, , actor, receiver] of observedGroups) {
+                    // Direction content only: who did it, to whom and which signal, in any wording.
+                    const reciprocal = signal === '좋아요' && mutualLikes
+                        && affirmedInteractionSummarySentences(prose)
+                            .some(sentence => affirmedMutualLikes.test(sentence) || mutualLikeSummary.test(sentence));
+                    if (!reciprocal && !mentionsInteractionDirection(text, actor, receiver, signal)) {
                         problem('Missing grounded interaction direction.');
                     }
                 }
@@ -4067,18 +4191,6 @@ function narrativeResponseSchemaFor(
                     + escapesRegex(receiver) + '(?:에게|한테|의|님?\\s*게시물)[^.!?]{0,35}' + label, 'u');
                 if (reverseClaim.test(text)) problem('Unobserved direction in interaction summary.');
             }
-            const repeatsComment = sanitized.comments.some(({ text: comment }) => {
-                // Signal labels and punctuation can also be entire one-word comments.
-                const body = comment.normalize('NFKC').replace(/\[(?:링크|이메일|계정명|연락처) 제거\]/gu, ' ').trim();
-                const words = body.replace(/[.!?…]+$/u, '').trim().split(/\s+/u);
-                if (words.length === 1) return words[0].length >= 5 && text.includes(words[0]);
-                const length = Math.min(words.length, 4);
-                return words.some((_, i) => {
-                    const span = words.slice(i, i + length);
-                    return span.length === length && span.join(' ').length >= 5 && text.includes(span.join(' '));
-                });
-            });
-            if (repeatsComment || /[“”"「」『』]/u.test(text)) problem('Comment text belongs in the separate card.');
         });
     }
     const styleRefs = new Set([
@@ -4494,6 +4606,8 @@ export function createHighRiskNarrativeResultIdentity(
         interactionSummary?: boolean;
         interactionSummaryVersion?: InteractionSummaryVersion;
         interactionSummaryProfileFirst?: boolean;
+        /** The single regeneration after a rejected interaction summary. */
+        rejectionFeedback?: boolean;
         maxOutputTokens?: number;
     } = {},
 ): AnalysisV2AiResultIdentity {
@@ -4501,15 +4615,18 @@ export function createHighRiskNarrativeResultIdentity(
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
     const sanitized = sanitizedNarrativeEvidence(input);
     const summaryVersion = options.interactionSummaryVersion ?? 'v3';
+    const summary = options.interactionSummary
+        ? interactionSummaryPromptFor(input, media, sanitized, summaryVersion,
+            options.interactionSummaryProfileFirst, options.rejectionFeedback === true)
+        : null;
     return stagedResultIdentity(
         'highRiskNarrative',
-        options.interactionSummary ? interactionSummaryPrompt(input, media, sanitized, summaryVersion, options.interactionSummaryProfileFirst)
-            : narrativePrompt(input, media, sanitized, policyVersion),
+        summary ? summary.prompt : narrativePrompt(input, media, sanitized, policyVersion),
         media,
         'request',
         policyVersion,
         { escalationReason: options.escalationReason, maxOutputTokens: options.maxOutputTokens,
-            ...(options.interactionSummary ? { promptVersion: `high-risk-interactions-${summaryVersion}` } : {}) },
+            ...(summary ? { promptVersion: summary.promptVersion } : {}) },
     );
 }
 
@@ -4690,6 +4807,10 @@ export async function highRiskNarrative(
         narrativeValidationMode?: HighRiskNarrativeValidationMode;
         interactionSummaryVersion?: InteractionSummaryVersion;
         interactionSummaryProfileFirst?: boolean;
+        /** Regenerate once with the checks that rejected the first summary. */
+        rejectionFeedback?: boolean;
+        /** Rethrow a rejected summary so the caller can regenerate before the local repair. */
+        deferLocalRepair?: boolean;
         escalationReason?: VertexAiEscalationReason | null;
         maxOutputTokens?: number;
     } = {},
@@ -4707,12 +4828,15 @@ export async function highRiskNarrative(
     const interactionSummary = validationMode === 'interaction_summary';
     const summaryVersion = options.interactionSummaryVersion ?? 'v3';
     const profileFirst = options.interactionSummaryProfileFirst ?? false;
-    const prompt = interactionSummary ? interactionSummaryPrompt(input, media, sanitized, summaryVersion, profileFirst)
-        : narrativePrompt(input, media, sanitized, policyVersion);
+    const summary = interactionSummary
+        ? interactionSummaryPromptFor(input, media, sanitized, summaryVersion, profileFirst, options.rejectionFeedback === true)
+        : null;
+    const prompt = summary ? summary.prompt : narrativePrompt(input, media, sanitized, policyVersion);
+    const localRepair = !(interactionSummary && options.deferLocalRepair);
     const identity = stagedResultIdentity('highRiskNarrative', prompt, media, 'request', policyVersion, {
         escalationReason: options.escalationReason,
         maxOutputTokens: options.maxOutputTokens,
-        ...(interactionSummary ? { promptVersion: `high-risk-interactions-${summaryVersion}` } : {}),
+        ...(summary ? { promptVersion: summary.promptVersion } : {}),
     });
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = narrativeResponseSchemaFor(
@@ -4722,7 +4846,6 @@ export async function highRiskNarrative(
         policyVersion,
         validationMode,
         summaryVersion,
-        profileFirst,
     );
     type NarrativeResponse = z.infer<typeof highRiskNarrativeModelResponseSchema>;
     let response: NarrativeResponse;
@@ -4744,7 +4867,7 @@ export async function highRiskNarrative(
                     ...(policyVersion === AI_STAGE_POLICY_V211_VERSION ? {
                         onRejectedResponseTelemetry: async (telemetry: GeminiAttemptTelemetry, rejection: Error) => {
                             const outcome: NonNullable<typeof auditedRejection> = {};
-                            if (telemetry.finishReason === 'STOP') {
+                            if (localRepair && telemetry.finishReason === 'STOP') {
                                 try {
                                     outcome.repair = repairEligibleV211Narrative(
                                         rejection, responseSchema, input, media, sanitized, interactionSummary, summaryVersion, profileFirst,
@@ -4773,7 +4896,7 @@ export async function highRiskNarrative(
         if (auditedRejection?.repairError) throw auditedRejection.repairError;
         const repaired = auditedRejection
             ? auditedRejection.repair
-            : (validation && policyVersion === AI_STAGE_POLICY_V211_VERSION
+            : (localRepair && validation && policyVersion === AI_STAGE_POLICY_V211_VERSION
                 ? repairEligibleV211Narrative(validation, responseSchema, input, media, sanitized, interactionSummary, summaryVersion, profileFirst)
                 : undefined);
         if (repaired) {

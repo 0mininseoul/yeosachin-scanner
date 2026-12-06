@@ -71,12 +71,11 @@ function orderAuditHistory(state: { orderAudit?: OrderAuditHistory } | null): Or
     return state?.orderAudit;
 }
 
-function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab, orderEntry?: OrderAuditHistory, push = false, orderSearch?: string) {
+function writeLocation(view: View, requestId: string | null, usersTab?: UsersTab, orderEntry?: OrderAuditHistory, push = false, orderSearch?: string, orderId?: string | null) {
     const url = new URL(window.location.href);
     if (view === 'overview' && !requestId) url.searchParams.delete('view'); else url.searchParams.set('view', view);
-    if (requestId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
-    if (!requestId && orderEntry && orderEntry !== 'list' && orderEntry.orderId) url.searchParams.set('orderId', orderEntry.orderId);
-    else url.searchParams.delete('orderId');
+    if (requestId && !orderId) url.searchParams.set('requestId', requestId); else url.searchParams.delete('requestId');
+    if (orderId) url.searchParams.set('orderId', orderId); else url.searchParams.delete('orderId');
     if (view === 'users' && usersTab) url.searchParams.set('tab', usersTab); else url.searchParams.delete('tab');
     url.searchParams.delete('customerOrderId');
     if (view === 'orders' && orderSearch) url.searchParams.set('orderSearch', orderSearch);
@@ -321,12 +320,13 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
         if (resetScroll) scrollTop();
     }, [scrollTop]);
 
-    const openDetail = useCallback((target: Selection) => {
+    const openDetail = useCallback((target: Selection, pushHistory = false) => {
         saveOrderScroll();
         const entry = { orderId: target.orderId, requestId: target.requestId };
         const previousEntry = orderAuditHistory(window.history.state);
         if (showingOrderList) writeLocation('orders', null, undefined, 'list', false, exactOrderSearchId);
-        writeLocation('orders', target.requestId, undefined, showingOrderList || previousEntry ? entry : undefined, showingOrderList, exactOrderSearchId);
+        const push = showingOrderList || pushHistory;
+        writeLocation('orders', target.requestId, undefined, push || previousEntry ? entry : undefined, push, exactOrderSearchId, target.orderId);
         showDetail(target);
     }, [exactOrderSearchId, saveOrderScroll, showDetail, showingOrderList]);
 
@@ -415,6 +415,11 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             onRetry={() => setDetailAttempt(value => value + 1)}
         />;
         else body = <div className="ac-stack">
+            {currentOrder && !selectedOrderId
+                ? <div className="ac-row"><button type="button" className="ac-btn ac-btn--sm"
+                    onClick={() => openDetail({ orderId: currentOrder.orderId, requestId: currentOrder.requestId, order: currentOrder }, true)}>
+                    현재 주문 감사 열기
+                </button></div> : null}
             {currentOrder && !currentOrder.retainedOrder && ['paid', 'analysis_in_progress'].includes(currentOrder.orderStatus)
                 ? <OrderLiveProgress key={currentOrder.orderId} orderId={currentOrder.orderId} /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}

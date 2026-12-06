@@ -23,6 +23,7 @@ export interface PreparedGenderResolutionGeneration<T> {
     maxOutputTokens?: number;
     maxAttempts?: number;
     retryResponseRejections?: boolean;
+    singleProviderCall?: true;
 }
 
 async function run<T>(
@@ -56,6 +57,7 @@ async function run<T>(
                 maxAttempts: input.maxAttempts,
                 retryResponseRejections: input.retryResponseRejections,
             } : {}),
+            ...(input.singleProviderCall ? { maxAttempts: 1, disableSdkRetries: true } : {}),
             ...(input.replayCapability
                 ? { replayCapability: input.replayCapability }
                 : {}),

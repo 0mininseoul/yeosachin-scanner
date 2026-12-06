@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
@@ -36,7 +37,121 @@ import {
     parseApifyCoregentFollowingDataset,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
+    parseBoundApifyTargetPost,
 } from '../../../../../lib/services/instagram/providers/apify';
+
+it('validates the official direct reel row with its documented post alias and cover', () => {
+    const shortcode = 'reelExample';
+    const cover = 'https://scontent.cdninstagram.com/cover.jpg';
+    const row = {
+        ownerUsername: 'target', shortCode: shortcode, type: 'Video', productType: 'clips',
+        id: '111', url: `https://www.instagram.com/p/${shortcode}/`,
+        inputUrl: `https://www.instagram.com/reel/${shortcode}/`,
+        displayUrl: cover, images: [cover], videoUrl: 'https://scontent.cdninstagram.com/video.mp4',
+        timestamp: '2026-12-05T10:00:00.000Z',
+    };
+    expect(parseBoundApifyTargetPost(row, 'target', shortcode, 'reel')).toMatchObject({ id: '111', type: 'reel', shortCode: shortcode });
+    expect(() => parseBoundApifyTargetPost({ ...row, ownerUsername: 'different' }, 'target', shortcode, 'reel'))
+        .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+    expect(() => parseBoundApifyTargetPost({ ...row, url: 'https://www.instagram.com/p/different/' }, 'target', shortcode, 'reel'))
+        .toThrow('ANALYSIS_V2_STANDARD_TARGET_POST_ATTRIBUTION_DRIFT');
+});
+
+it('reads the same finished direct Reel run on reconciliation replay without starting an actor', async () => {
+    const runId = 'ReelRun123456';
+    const datasetId = 'ReelDataset123456';
+    const shortcode = 'reelExample';
+    const cover = 'https://scontent.cdninstagram.com/cover.jpg';
+    const row = {
+        ownerUsername: 'target', shortCode: shortcode, type: 'Video', productType: 'clips',
+        id: '111', url: `https://www.instagram.com/p/${shortcode}/`,
+        inputUrl: `https://www.instagram.com/reel/${shortcode}/`,
+        displayUrl: cover, images: [cover], videoUrl: 'https://scontent.cdninstagram.com/video.mp4',
+        timestamp: '2026-12-05T10:00:00.000Z',
+    };
+    const update = vi.fn(async () => ({ generalAccess: 'RESTRICTED' }));
+    const waitForFinish = vi.fn(async () => ({
+        id: runId, status: 'SUCCEEDED', defaultDatasetId: datasetId,
+        buildNumber: PAID_TARGET_POST_BUILD, generalAccess: 'RESTRICTED',
+    }));
+    const run = vi.fn(() => ({
+        update, waitForFinish, dataset: () => ({ update }),
+        keyValueStore: () => ({ update }), requestQueue: () => ({ update }),
+    }));
+    const actor = vi.fn();
+    const listItems = vi.fn(async () => ({ total: 1, items: [row] }));
+    const dataset = vi.fn(() => ({ listItems }));
+    const onCostRunFinished = vi.fn();
+    const input = {
+        target: 'target',
+        reference: {
+            kind: 'reel' as const, shortcode, shortcodeSha: createHash('sha256').update(shortcode).digest('hex'),
+        },
+        checkpoint: {
+            logicalProvider: 'apify' as const, actorId: PAID_TARGET_POST_ACTOR,
+            credentialSlot: 'secondary' as const, maxChargeUsd: PAID_TARGET_POST_CAP,
+            resumeRunId: runId, onCostRunFinished,
+        },
+        env: {},
+        client: { actor, run, dataset } as unknown as ApifyClientLike,
+    };
+
+    await expect(runPaidTargetSinglePost(input)).resolves.toMatchObject({ id: '111', shortCode: shortcode });
+    expect(actor).not.toHaveBeenCalled();
+    expect(run.mock.calls).toEqual([[runId], [runId]]);
+    expect(waitForFinish).toHaveBeenCalledOnce();
+    expect(dataset).toHaveBeenCalledExactlyOnceWith(datasetId);
+    expect(listItems).toHaveBeenCalledExactlyOnceWith({ limit: 2 });
+    expect(onCostRunFinished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        runId, status: 'succeeded', usageTotalUsd: null,
+    }));
+});
+
+it('reads only the restricted, pinned Details dataset when reusing the retained target post', async () => {
+    const runId = 'RetainedDetails123';
+    const datasetId = 'RetainedDataset123';
+    const shortcode = 'retainedCode';
+    const detailsRun = {
+        id: runId, status: 'SUCCEEDED', defaultDatasetId: datasetId,
+        buildNumber: PAID_TARGET_POST_BUILD, generalAccess: 'RESTRICTED',
+    };
+    const get = vi.fn(async () => detailsRun);
+    const run = vi.fn(() => ({ get }));
+    const actor = vi.fn();
+    const listItems = vi.fn(async () => ({ total: 1, items: [{
+        ...profileItem('target'), postsCount: 2,
+        latestPosts: [{
+            type: 'Image', id: '111', shortCode: shortcode,
+            url: `https://www.instagram.com/p/${shortcode}/`,
+            displayUrl: 'https://scontent.cdninstagram.com/post.jpg',
+            timestamp: '2026-12-05T10:00:00.000Z',
+        }],
+    }] }));
+    const dataset = vi.fn(() => ({ listItems }));
+    const input = {
+        target: 'target', retainedRunId: runId, env: {},
+        client: { actor, run, dataset } as unknown as ApifyClientLike,
+    };
+
+    await expect(readPaidTargetSinglePostProfile(input)).resolves.toMatchObject({
+        postsCount: 2, latestPosts: [{ id: '111', shortCode: shortcode }],
+    });
+    expect(run).toHaveBeenCalledExactlyOnceWith(runId);
+    expect(dataset).toHaveBeenCalledExactlyOnceWith(datasetId);
+    expect(actor).not.toHaveBeenCalled();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+        get.mockResolvedValueOnce({ ...detailsRun, generalAccess: 'PUBLIC' });
+        await expect(readPaidTargetSinglePostProfile(input)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        expect(dataset).toHaveBeenCalledOnce();
+        expect(warn).toHaveBeenCalledExactlyOnceWith(JSON.stringify({
+            event: 'analysis_v2_retained_target_profile_read', outcome: 'blocked', reason: 'run_access',
+        }));
+    } finally {
+        warn.mockRestore();
+    }
+});
 
 it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
     expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
@@ -107,6 +222,10 @@ it('binds partial supplemental rows to their target count and verified summary',
         [account, { ...summary, listType: 'following' }], 'target', 'following', 100,
     )).toThrow('SCRAPING_SCHEMA_ERROR');
 });
+import {
+    PAID_TARGET_POST_ACTOR, PAID_TARGET_POST_BUILD, PAID_TARGET_POST_CAP,
+    readPaidTargetSinglePostProfile, runPaidTargetSinglePost,
+} from '@/lib/services/instagram/providers/apify-paid-target-post';
 import type { ApifyClientLike } from '../../../../../lib/services/instagram/providers/apify-relationship';
 import {
     selectAnalysisV2ApifyCredentialSlot,
@@ -3219,6 +3338,61 @@ describe('apifyProvider', () => {
                     timestamp: '2026-01-01T00:00:00.000Z',
                 }],
             });
+    });
+
+    it.each([
+        { shape: 'empty', posts: [] },
+        { shape: 'short', posts: [{
+            id: '1',
+            shortCode: 'abcde',
+            type: 'Image',
+            displayUrl: 'https://example.com/post.jpg',
+            timestamp: 1_767_225_600,
+        }] },
+    ])('projects admission counts from the same succeeded dataset with $shape posts', async ({ posts }) => {
+        const { client, call, listItems } = mockClient([{
+            ...profileItem('target'),
+            postsCount: 2,
+            latestPosts: posts,
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+        const context = {
+            resumeRunId: 'StoredRun12345678',
+            logicalProvider: 'apify' as const,
+            actorId: APIFY_PROFILE_ACTOR_ID,
+            credentialSlot: 'quinary' as const,
+            maxChargeUsd: APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
+            recordUsage: vi.fn(),
+        };
+
+        const summary = await provider.getProfile('target', context, { allowIncompletePostsForAdmission: true });
+        expect(summary).toMatchObject({ username: 'target', followersCount: 1, followingCount: 1, isPrivate: false });
+        expect(summary).not.toHaveProperty('latestPosts');
+        expect(call).not.toHaveBeenCalled();
+        expect(listItems).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { failure: 'invalid profile counts', row: { followersCount: -1 } },
+        { failure: 'invalid posts', row: { latestPosts: [{ type: 'unexpected' }] } },
+        { failure: 'mismatched target', row: { username: 'different' } },
+    ])('rejects $failure when rereading a succeeded run for admission', async ({ row }) => {
+        const { client, call, listItems } = mockClient([{
+            ...profileItem('target'),
+            postsCount: 2,
+            ...row,
+        }]);
+        const provider = makeApifyProvider({ client, env: {} });
+
+        await expect(provider.getProfile('target', {
+            resumeRunId: 'StoredRun12345678',
+            credentialSlot: 'quinary',
+            maxChargeUsd: APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
+            recordUsage: vi.fn(),
+        }, { allowIncompletePostsForAdmission: true })).rejects.toThrow('SCRAPING_SCHEMA_ERROR');
+
+        expect(call).not.toHaveBeenCalled();
+        expect(listItems).toHaveBeenCalledOnce();
     });
 
     it('exports the full-profile wrapper without stripping latest posts', async () => {
