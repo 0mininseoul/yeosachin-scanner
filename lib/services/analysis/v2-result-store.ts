@@ -23,6 +23,7 @@ import {
     paginateAnalysisResults,
 } from '@/lib/domain/analysis/result-pagination';
 import {
+    REVERSE_LIKE_WEIGHTS,
     RISK_POLICY_VERSION,
     isRiskBandCompatibleWithDisplayScore,
     type AccountContext,
@@ -622,12 +623,18 @@ const featureRowSchema = z.object({
     }
 });
 
+/** Live v2.4/v2.5 rows add five reverse-like points; v2.6 rows add ten. */
+function reverseLikeUpperBounds(preScore: number): number[] {
+    return [...new Set(Object.values(REVERSE_LIKE_WEIGHTS))]
+        .map(weight => Math.min(preScore + weight, 100));
+}
+
 const scoreComponentsSchema = z.object({
     candidateToTargetLikes: z.number().finite().min(0).max(24),
     candidateToTargetComments: z.number().finite().min(0).max(30),
     candidateToTargetTagOrCaptionMention: z.number().finite().min(0).max(12),
     targetToCandidateTagOrCaptionMention: z.number().finite().min(0).max(8),
-    targetToCandidateLike: z.number().finite().min(0).max(5),
+    targetToCandidateLike: z.number().finite().min(0).max(10),
     recentMutual: z.number().finite().min(0).max(5),
     appearanceExposure: z.number().finite().min(0).max(16),
 }).strict();
@@ -648,7 +655,10 @@ const preliminaryScoreRowSchema = z.object({
     if (Math.abs(value.preScore - componentTotal) > 1e-6) {
         context.addIssue({ code: 'custom', path: ['preScore'], message: 'Preliminary score components drifted.' });
     }
-    if (Math.abs(value.possibleUpperBound - Math.min(value.preScore + 5, 100)) > 1e-6) {
+    // The row carries no policy version; the database checkpoint fences the exact weight.
+    if (!reverseLikeUpperBounds(value.preScore).some(
+        expected => Math.abs(value.possibleUpperBound - expected) <= 1e-6
+    )) {
         context.addIssue({ code: 'custom', path: ['possibleUpperBound'], message: 'Invalid upper bound.' });
     }
 });
@@ -803,8 +813,8 @@ const scoreRowSchema = z.object({
     }
     const possibleUpperBounds = value.components.targetToCandidateLike === 0
         ? value.verificationShortlistRank === null
-            ? [Math.min(value.preScore + 5, 100)]
-            : [value.rawScore, Math.min(value.preScore + 5, 100)]
+            ? reverseLikeUpperBounds(value.preScore)
+            : [value.rawScore, ...reverseLikeUpperBounds(value.preScore)]
         : [value.rawScore];
     if (!possibleUpperBounds.some(
         expected => Math.abs(value.possibleUpperBound - expected) <= 1e-6

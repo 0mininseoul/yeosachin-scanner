@@ -63,6 +63,7 @@ import type { AnalysisV2ProgressCandidateMediaPreview } from './progress-candida
 import type { ProgressCallPhase } from '@/lib/contracts/analysis-v2';
 import { AnalysisV2AiDurableNarrativeRejectionError } from './v2-ai-result-store';
 import { analysisV2ResultStore } from './v2-result-store';
+import { isRiskPolicyVersion, type RiskPolicyVersion } from '@/lib/domain/analysis/risk-policy';
 import { assertSupportedAiStagePolicyVersion, type AiStagePolicyVersion } from '@/lib/services/ai/stage-policy';
 import {
     parseAiSchedulerPolicySnapshot,
@@ -212,7 +213,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
         schedulerCapability: AiSchedulerCapability;
         followupOutputHeadroom?: boolean;
     }>;
-    riskPolicyVersion: 'risk-policy-v2.3' | 'risk-policy-v2.4' | 'risk-policy-v2.5' | null;
+    riskPolicyVersion: 'risk-policy-v2.3' | RiskPolicyVersion | null;
     handlerDeadlineAtMs?: number;
     /** Reports the exact profile whose work is starting; persistence masks the handle. */
     reportActiveProfile?: (
@@ -736,13 +737,12 @@ export async function executeAnalysisV2DagJob(
     dependencies.onPhase?.('policy_load');
     const aiPolicy = AI_PROVIDER_STAGES.has(current.stage) ? await loadAiPolicy() : null;
     let riskPolicyVersion:
-        'risk-policy-v2.3' | 'risk-policy-v2.4' | 'risk-policy-v2.5' | null = null;
+        'risk-policy-v2.3' | RiskPolicyVersion | null = null;
     if (RISK_POLICY_STAGES.has(current.stage)) {
         const loaded = await aiPolicyStore.loadRiskPolicyVersion(claim.requestId);
         if (
             loaded !== 'risk-policy-v2.3'
-            && loaded !== 'risk-policy-v2.4'
-            && loaded !== 'risk-policy-v2.5'
+            && !isRiskPolicyVersion(loaded)
         ) {
             executionError('ANALYSIS_V2_LEGACY_POLICY_INVALID', 'permanent');
         }

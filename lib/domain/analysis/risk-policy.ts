@@ -1,10 +1,17 @@
 export const RISK_POLICY_V24_VERSION = 'risk-policy-v2.4' as const;
-export const RISK_POLICY_VERSION = 'risk-policy-v2.5' as const;
+export const RISK_POLICY_V25_VERSION = 'risk-policy-v2.5' as const;
+export const RISK_POLICY_VERSION = 'risk-policy-v2.6' as const;
 export const RISK_POLICY_VERSIONS = [
     RISK_POLICY_V24_VERSION,
+    RISK_POLICY_V25_VERSION,
     RISK_POLICY_VERSION,
 ] as const;
 export type RiskPolicyVersion = typeof RISK_POLICY_VERSIONS[number];
+
+export function isRiskPolicyVersion(value: unknown): value is RiskPolicyVersion {
+    return typeof value === 'string'
+        && (RISK_POLICY_VERSIONS as readonly string[]).includes(value);
+}
 
 export const RISK_BANDS = ['normal', 'caution', 'high_risk'] as const;
 
@@ -13,10 +20,17 @@ export const RISK_COMPONENT_WEIGHTS = Object.freeze({
     candidateToTargetComments: 30,
     candidateToTargetTagOrCaptionMention: 12,
     targetToCandidateTagOrCaptionMention: 8,
-    targetToCandidateLike: 5,
+    targetToCandidateLike: 10,
     recentMutual: 5,
     appearanceExposure: 16,
 } as const);
+
+/** Immutable v2.4/v2.5 requests keep the five-point reverse like; v2.6 doubles it. */
+export const REVERSE_LIKE_WEIGHTS = Object.freeze({
+    [RISK_POLICY_V24_VERSION]: 5,
+    [RISK_POLICY_V25_VERSION]: 5,
+    [RISK_POLICY_VERSION]: RISK_COMPONENT_WEIGHTS.targetToCandidateLike,
+} satisfies Record<RiskPolicyVersion, number>);
 
 export const APPEARANCE_GRADE_POINTS = Object.freeze({
     1: 0,
@@ -183,8 +197,19 @@ export function scoreCandidateToTargetComments(boundedCommentCount: number): num
     );
 }
 
-export function scoreReverseLike(status: ReverseLikeStatus): number {
-    return status === 'observed' ? RISK_COMPONENT_WEIGHTS.targetToCandidateLike : 0;
+export function reverseLikeWeight(policyVersion: RiskPolicyVersion = RISK_POLICY_VERSION): number {
+    const weight = REVERSE_LIKE_WEIGHTS[policyVersion];
+    if (weight === undefined) {
+        throw new Error('RISK_POLICY_ERROR: unsupported risk policy version.');
+    }
+    return weight;
+}
+
+export function scoreReverseLike(
+    status: ReverseLikeStatus,
+    policyVersion: RiskPolicyVersion = RISK_POLICY_VERSION
+): number {
+    return status === 'observed' ? reverseLikeWeight(policyVersion) : 0;
 }
 
 export function scoreCandidateToTargetTagOrCaptionMention(observed: boolean): number {
@@ -283,7 +308,7 @@ export function calculateRiskPolicy(
     const candidateToTargetComments = scoreCandidateToTargetComments(
         input.boundedCandidateCommentsOnTarget
     );
-    const targetToCandidateLike = scoreReverseLike(input.reverseLikeStatus);
+    const targetToCandidateLike = scoreReverseLike(input.reverseLikeStatus, policyVersion);
     const candidateToTargetTagOrCaptionMention = scoreCandidateToTargetTagOrCaptionMention(
         input.hasCandidateToTargetTagOrCaptionMention
     );
@@ -318,7 +343,7 @@ export function calculateRiskPolicy(
     );
     const rawScore = clamp(preScore + targetToCandidateLike, 0, RAW_SCORE_MAX);
     const possibleUpperBound = input.reverseLikeStatus === 'not_collected'
-        ? clamp(preScore + RISK_COMPONENT_WEIGHTS.targetToCandidateLike, 0, RAW_SCORE_MAX)
+        ? clamp(preScore + reverseLikeWeight(policyVersion), 0, RAW_SCORE_MAX)
         : rawScore;
     const publicScore = rawScoreToPublicScore(rawScore, input.hasStrongPartnerEvidence);
     const possibleUpperPublicScore = rawScoreToPublicScore(
@@ -369,7 +394,7 @@ function compareFeatureCandidates(
 /**
  * Freezes the global reverse-like verification scope before the paid liker lookup runs.
  * This is deliberately named a shortlist because uncollected candidates can still have
- * a possible upper bound five points above their preliminary score.
+ * a possible upper bound one reverse-like weight above their preliminary score.
  */
 export function assignVerificationShortlist<T extends VerificationShortlistCandidate>(
     candidates: readonly T[]

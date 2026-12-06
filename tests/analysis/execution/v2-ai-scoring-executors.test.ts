@@ -6212,7 +6212,7 @@ describe('V2 final score invariants', () => {
 
         expect(shortlist).toHaveLength(10);
         expect(final.find(row => row.candidateId === observedId)!.risk.components.targetToCandidateLike)
-            .toBe(5);
+            .toBe(10);
         expect(final.filter(row => row.riskBand === 'high_risk' && row.featuredRank !== null))
             .toHaveLength(FEATURED_RISK_LIMITS.high_risk);
         expect(final.filter(row => row.riskBand === 'caution' && row.featuredRank !== null).length)

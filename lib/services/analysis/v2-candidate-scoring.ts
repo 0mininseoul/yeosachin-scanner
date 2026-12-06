@@ -16,6 +16,7 @@ import {
 import {
     assignRelativeRiskTiers,
     assignRelativeRiskTiersV25,
+    assignRelativeRiskTiersV26,
 } from '@/lib/domain/analysis/relative-risk-policy';
 
 export interface V2FemaleCandidateEvidence {
@@ -91,7 +92,7 @@ function recentAssignmentIndex(
     return new Map(assignments.map(assignment => [assignment.username, assignment]));
 }
 
-/** Freeze the global Top 10 before the five-point reverse-like lookup runs. */
+/** Freeze the global Top 10 before the reverse-like lookup runs. */
 export function calculateV2PreliminaryScores(input: {
     candidates: readonly V2FemaleCandidateEvidence[];
     orderedMutualUsernames: readonly string[];
@@ -223,7 +224,9 @@ export function calculateV2FinalScores(input: {
     }));
     const relativeAssignments = input.riskPolicyVersion === 'risk-policy-v2.4'
         ? assignRelativeRiskTiers(relativeCandidates)
-        : assignRelativeRiskTiersV25(relativeCandidates);
+        : input.riskPolicyVersion === 'risk-policy-v2.5'
+            ? assignRelativeRiskTiersV25(relativeCandidates)
+            : assignRelativeRiskTiersV26(relativeCandidates);
     const relativeById = new Map(
         relativeAssignments.map(assignment => [assignment.candidateId, assignment])
     );

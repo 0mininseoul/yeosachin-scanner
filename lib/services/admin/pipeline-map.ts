@@ -14,6 +14,10 @@ import {
     WEAK_PARTNER_RAW_ADJUSTMENT,
 } from '@/lib/domain/analysis/risk-policy';
 import {
+    RISK_POLICY_V26_CAUTION_SLOTS,
+    RISK_POLICY_V26_HIGH_RISK_SLOTS,
+} from '@/lib/domain/analysis/relative-risk-policy';
+import {
     ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT,
     ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT,
     ANALYSIS_V2_PROFILE_BATCH_LIMIT,
@@ -423,6 +427,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         col: 2, row: 6, kind: 'join', title: '최종 점수', subtitle: 'final_score',
         does: [
             `${points(RAW_SCORE_MAX)} 만점 점수를 1.0~10.0으로 바꾸고 위험 구간을 나눕니다.`,
+            `구간 안에서는 원래 점수 순위대로 표시 점수를 나눕니다. 고위험은 ${RISK_POLICY_V26_HIGH_RISK_SLOTS.map(value => value.toFixed(1)).join('·')}, 주의는 ${RISK_POLICY_V26_CAUTION_SLOTS[0]!.toFixed(1)}부터 ${RISK_POLICY_V26_CAUTION_SLOTS.at(-1)!.toFixed(1)}까지입니다. 원래 점수가 더 높으면 원래 점수를, 같은 점수는 같은 표시 점수를 씁니다.`,
             '대표 후보를 고릅니다.',
         ],
         services: '없음',

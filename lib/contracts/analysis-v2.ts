@@ -805,6 +805,7 @@ export const analysisResultSummaryV1Schema = z.object({
         'risk-policy-v2.2',
         'risk-policy-v2.3',
         'risk-policy-v2.4',
+        'risk-policy-v2.5',
         RISK_POLICY_VERSION,
     ]),
 }).strip().superRefine((value, context) => {
