@@ -4583,10 +4583,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         dependencies.normalizeMedia,
                         fence.aiStagePolicyVersion,
                     );
+                    // Refetched media may miss an image; its caption must then leave the input too.
+                    const suppliedIds = new Set(media.map(item => item.selectionId));
                     const input = narrativeInput({
                         targetUsername: target.username,
                         targetFullName: target.fullName ?? null,
-                        outcome,
+                        outcome: bundle ? outcome : {
+                            ...outcome,
+                            captions: outcome.captions.filter(caption => suppliedIds.has(caption.selectionId)),
+                        },
                         media,
                         carouselCaptionDossier: captionPolicy.dossier,
                         targetEvidence,
