@@ -35,7 +35,7 @@ describe('deleteAccountPermanently', () => {
     it('does not delete Auth when the database purge fails', async () => {
         const rpc = vi.fn(async (name: string) => (name === 'begin_account_deletion_v1'
             ? { data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null }
-            : { data: null, error: { message: 'ACCOUNT_DELETION_ANALYSIS_ACTIVE' } }));
+            : { data: null, error: { message: 'database unavailable' } }));
         const deleteAuthUser = vi.fn();
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {

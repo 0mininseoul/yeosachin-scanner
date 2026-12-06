@@ -133,8 +133,8 @@ export async function deleteAccountPermanently(
     }
 
     if (parsed.data.state !== 'database_purged') {
-        // Result images are queued in the database transaction below. This runtime holds
-        // only a read credential; the paid worker deletes queued images from R2.
+        // Withdrawal erases only the member's name, phone, email and profile photo.
+        // Analyses, results and result images are kept.
         await recordLifecycle('database_purged', 'prepared:database', {
             phase: 'database',
             object_count: parsed.data.objectKeys.length,

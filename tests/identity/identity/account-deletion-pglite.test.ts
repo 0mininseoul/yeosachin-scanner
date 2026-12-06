@@ -60,8 +60,8 @@ const buyerMatchGuard = groblePhoneMatching.slice(
     groblePhoneMatching.indexOf('EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();')
         + 'EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();'.length,
 );
-const phoneBuyerDeletionMigration = readFileSync(new URL(
-    '../../../supabase/migrations/20261206180000_finish_account_deletion_for_phone_buyers.sql',
+const keepWithdrawnDataMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261206180000_keep_withdrawn_account_data_except_contacts.sql',
     import.meta.url,
 ), 'utf8');
 const db = await PGlite.create({ extensions: { pgcrypto } });
@@ -113,10 +113,7 @@ CREATE TABLE public.analysis_v2_result_image_objects (
  candidate_locator text not null, status text not null default 'ready', object_key text unique,
  primary key(request_id, kind, candidate_locator)
 );
-CREATE TABLE public.analysis_v2_result_image_purge_outbox (
- object_key text primary key, request_id uuid not null, kind text not null, candidate_locator text not null,
- reason text not null check (reason in ('owner_delete', 'expired')), status text not null default 'pending'
-);
+CREATE TABLE public.paid_result_email_recipients (order_id uuid primary key, sealed_recipient text not null, expires_at timestamptz);
 CREATE TABLE public.analysis_result_share_observations (id uuid primary key, request_id uuid references public.analysis_requests(id));
 CREATE TABLE public.analysis_preflights (
  id uuid primary key, user_id uuid references public.users(id), target_instagram_id text not null,
@@ -255,16 +252,17 @@ await db.exec(finalFailureMigration);
 await db.exec(timelineStatusMigration);
 await db.exec(precisionReviewHistoryMigration);
 await db.exec(appendPrecisionReviewHistoryMigration);
-await db.exec(phoneBuyerDeletionMigration);
+await db.exec(keepWithdrawnDataMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
 
-    it('retires, purges results/shares and anonymizes orders without changing payment status', async () => {
+    it('retires the account, turns shares off and erases only contacts, keeping results and orders', async () => {
         await db.query(`INSERT INTO public.users(id,email,provider,name,phone_number,account_class,traffic_class,lifecycle)
             VALUES ($1,'owner@example.test','kakao','Owner','01012345678','production','external','active'),
                    ($2,'other@example.test','kakao','Other','01087654321','production','external','active')`, [owner, other]);
-        await db.query(`UPDATE public.users SET gender='female',birthyear='1997',signup_attribution_label='UTM: 카카오' WHERE id=$1`, [owner]);
+        await db.query(`UPDATE public.users SET gender='female',birthyear='1997',signup_attribution_label='UTM: 카카오',
+            nickname='오너',profile_image='https://example.test/owner.jpg',analysis_count=2 WHERE id=$1`, [owner]);
         await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,share_enabled,share_token)
             VALUES ($1,$2,'target_owner',true,'secret'),($3,$4,'target_other',true,'other-secret')`, [ownerRequest, owner, otherRequest, other]);
         await db.query(`INSERT INTO public.result_feedback(id,user_id,request_id,body)
@@ -313,14 +311,19 @@ describe('account deletion migration', () => {
         await db.query(`SELECT public.begin_account_deletion_v1($1)`, [owner]);
         await db.query(`SELECT public.finalize_account_deletion_database_v1($1, '[]'::jsonb)`, [owner]);
 
-        const account = (await db.query<{ lifecycle: string; name: string | null; phone_number: string | null }>(
-            `SELECT lifecycle,name,phone_number FROM public.users WHERE id=$1`, [owner],
+        const account = (await db.query(
+            `SELECT lifecycle,email,provider,name,phone_number,profile_image,nickname,gender,birthyear,signup_attribution_label,analysis_count
+             FROM public.users WHERE id=$1`, [owner],
         )).rows[0];
         const order = (await db.query<{ status: string; target_instagram_id: string; groble_buyer_email: string | null }>(
             `SELECT status,target_instagram_id,groble_buyer_email FROM public.earlybird_orders WHERE user_id=$1 AND status='payment_pending'`, [owner],
         )).rows[0];
-        expect(account).toEqual({ lifecycle: 'retired', name: null, phone_number: null });
-        expect(order).toEqual({ status: 'payment_pending', target_instagram_id: 'deleted', groble_buyer_email: null });
+        expect(account).toEqual({
+            lifecycle: 'retired', email: `retired+${owner.replaceAll('-', '')}@deleted.invalid`, provider: 'kakao',
+            name: null, phone_number: null, profile_image: null, nickname: '오너', gender: 'female', birthyear: '1997',
+            signup_attribution_label: 'UTM: 카카오', analysis_count: 2,
+        });
+        expect(order).toEqual({ status: 'payment_pending', target_instagram_id: 'target_owner', groble_buyer_email: null });
         expect((await db.query(`SELECT status,actual_amount_krw,payment_id,paid_at,groble_buyer_email
             FROM public.earlybird_orders WHERE user_id=$1 AND status='refunded'`, [owner])).rows[0]).toEqual({
             status: 'refunded', actual_amount_krw: 14900, payment_id: 'test-payment',
@@ -331,24 +334,58 @@ describe('account deletion migration', () => {
             .toEqual({ state: 'completed', completed_at: expect.any(Date) });
         expect((await db.query(`SELECT request_id,body FROM public.result_feedback WHERE user_id=$1`, [owner])).rows)
             .toEqual([{ request_id: ownerRequest, body: '결과 검토를 요청합니다.' }]);
+        expect((await db.query(`SELECT result_request_id,disclosure_text FROM public.earlybird_orders WHERE user_id=$1 ORDER BY id`, [owner])).rows)
+            .toEqual([
+                { result_request_id: ownerRequest, disclosure_text: 'accepted' },
+                { result_request_id: ownerRequest, disclosure_text: 'accepted' },
+            ]);
+        expect((await db.query(`SELECT request_id,order_id FROM public.admin_retained_order_request_links`)).rows).toEqual([]);
+        expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
+            .toEqual([]);
+        expect((await db.query(`SELECT public.load_admin_users_with_withdrawal($1,NULL,NULL,NULL,1)->'rows' AS rows`, [owner])).rows[0])
+            .toMatchObject({ rows: [{ withdrawal_state: 'completed', gender: 'female', birthyear: '1997' }] });
+        expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [ownerRequest])).rows)
+            .toEqual([{ suspect_instagram_id: 'candidate_owner' }]);
+        expect((await db.query(`SELECT target_instagram_id,share_enabled,share_token FROM public.analysis_requests WHERE id=$1`, [ownerRequest])).rows[0])
+            .toEqual({ target_instagram_id: 'target_owner', share_enabled: false, share_token: null });
+        expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [otherRequest])).rows[0]).toEqual({ suspect_instagram_id: 'candidate_other' });
+        expect((await db.query(`SELECT target_instagram_id,target_full_name,target_bio,target_profile_image_url,pii_scrubbed_at
+            FROM public.analysis_preflights WHERE user_id=$1`, [owner])).rows[0]).toEqual({
+            target_instagram_id: 'target_owner',
+            target_full_name: 'Target',
+            target_bio: 'private bio',
+            target_profile_image_url: 'https://example.test/profile.jpg',
+            pii_scrubbed_at: null,
+        });
+        expect((await db.query(`SELECT
+            (SELECT count(*)::int FROM public.precheckout_blite_sources
+             WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS sources,
+            (SELECT count(*)::int FROM public.precheckout_blite_cache
+             WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS caches`)).rows[0])
+            .toEqual({ sources: 1, caches: 1 });
+    });
+
+    it('still opens orders and demographics retained by the earlier full purge', async () => {
+        const retainedOrder = '3d809496-1cb8-4e4f-a081-8efc14a7a64d';
+        // The purge before 2026-12-06 unlinked the report and moved demographics aside.
+        await db.query(`UPDATE public.earlybird_orders SET result_request_id=NULL,disclosure_text='retained_order_ledger'
+            WHERE id=$1`, [retainedOrder]);
+        await db.query(`INSERT INTO public.admin_retained_withdrawal_demographics(account_id,gender,birthyear)
+            VALUES ($1,'female','1997')`, [owner]);
         expect((await db.query(`SELECT request_id,order_id FROM public.admin_retained_order_request_links`)).rows)
-            .toEqual([{ request_id: ownerRequest, order_id: '3d809496-1cb8-4e4f-a081-8efc14a7a64d' }]);
+            .toEqual([{ request_id: ownerRequest, order_id: retainedOrder }]);
         await db.exec('SET ROLE service_role');
         try {
             expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows)
-                .toMatchObject([{ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d', requestId: null, bundle: null,
+                .toMatchObject([{ rows: [{ orderId: retainedOrder, requestId: null, bundle: null,
                     retainedOrder: true, resultPublished: false, preflightId: null, preflightScreenArchived: false,
                     costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50, complete: false, usageUnknown: false, costStatus: 'partial' } }] }]);
             expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link($1,NULL,1)->'rows' AS rows`,
-                ['3d809496-1cb8-4e4f-a081-8efc14a7a64d'])).rows[0])
+                [retainedOrder])).rows[0])
                 .toMatchObject({ rows: [{ costSnapshot: { knownUsd: 0.30, conservativeUsd: 0.50 } }] });
         } finally {
             await db.exec('RESET ROLE');
         }
-        expect((await db.query(`SELECT gender,birthyear,signup_attribution_label FROM public.users WHERE id=$1`, [owner])).rows)
-            .toEqual([{ gender: null, birthyear: null, signup_attribution_label: 'UTM: 카카오' }]);
-        expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
-            .toEqual([{ gender: 'female', birthyear: '1997' }]);
         expect((await db.query(`SELECT public.load_admin_users_with_withdrawal($1,NULL,NULL,NULL,1)->'rows' AS rows`, [owner])).rows[0])
             .toMatchObject({ rows: [{ retained_demographics: true, gender: 'female', birthyear: '1997' }] });
         await db.query(`SET ROLE service_role`);
@@ -360,24 +397,7 @@ describe('account deletion migration', () => {
         expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
             .toEqual([]);
         expect((await db.query(`SELECT public.load_admin_order_detail_with_retained_link(NULL,$1,1)->'rows' AS rows`, [ownerRequest])).rows[0])
-            .toMatchObject({ rows: [{ orderId: '3d809496-1cb8-4e4f-a081-8efc14a7a64d' }] });
-        expect((await db.query(`SELECT 1 FROM public.analysis_results WHERE request_id=$1`, [ownerRequest])).rows).toHaveLength(0);
-        expect((await db.query(`SELECT share_token FROM public.analysis_requests WHERE id=$1`, [ownerRequest])).rows[0]).toEqual({ share_token: null });
-        expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [otherRequest])).rows[0]).toEqual({ suspect_instagram_id: 'candidate_other' });
-        expect((await db.query(`SELECT target_instagram_id,target_full_name,target_bio,target_profile_image_url,pii_scrubbed_at
-            FROM public.analysis_preflights WHERE user_id=$1`, [owner])).rows[0]).toEqual({
-            target_instagram_id: 'deleted',
-            target_full_name: null,
-            target_bio: null,
-            target_profile_image_url: null,
-            pii_scrubbed_at: expect.any(Date),
-        });
-        expect((await db.query(`SELECT
-            (SELECT count(*)::int FROM public.precheckout_blite_sources
-             WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS sources,
-            (SELECT count(*)::int FROM public.precheckout_blite_cache
-             WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS caches`)).rows[0])
-            .toEqual({ sources: 0, caches: 0 });
+            .toMatchObject({ rows: [{ orderId: retainedOrder }] });
     });
 
     it('uses the verified fulfillment link when an older retained order has no saved request link', async () => {
@@ -629,45 +649,54 @@ describe('account deletion migration', () => {
             .rejects.toThrow('analysis_preflights_timestamp_order_check');
     });
 
-    it('purges a phone-matched paid buyer and hands result images to the worker purge outbox', async () => {
+    it('finishes a phone-matched paid buyer, erasing contacts and keeping the order, results and images', async () => {
         const buyer = 'b1000000-0000-4000-8000-000000000001';
         const request = 'b1000000-0000-4000-8000-000000000002';
         const order = 'b1000000-0000-4000-8000-000000000003';
-        const keys = [`v1/${'a'.repeat(32)}/female/${'1'.repeat(32)}.webp`, `v1/${'a'.repeat(32)}/target/${'2'.repeat(32)}.webp`];
-        await db.query(`INSERT INTO public.users(id,email,provider,phone_number,account_class,traffic_class,lifecycle)
-            VALUES ($1,'buyer@example.test','kakao','01012345678','production','external','active')`, [buyer]);
+        const imageKey = `v1/${'a'.repeat(32)}/female/${'1'.repeat(32)}.webp`;
+        await db.query(`INSERT INTO public.users(id,email,provider,name,nickname,profile_image,gender,birthyear,
+            phone_number,phone_number_normalized,phone_number_verification_source,phone_number_verified_at,
+            account_class,traffic_class,lifecycle)
+            VALUES ($1,'buyer@example.test','kakao','구매자','닉네임','https://example.test/buyer.jpg','male','1995',
+                '01012345678','+821012345678','kakao_rest_api','2026-12-01T00:00:00Z','production','external','active')`, [buyer]);
         await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status)
             VALUES ($1,$2,'buyer_target','completed')`, [request, buyer]);
+        await db.query(`INSERT INTO public.analysis_results(id,request_id,suspect_instagram_id)
+            VALUES ('b1000000-0000-4000-8000-000000000004',$1,'candidate_buyer')`, [request]);
         await db.query(`INSERT INTO public.analysis_v2_result_image_objects(request_id,kind,candidate_locator,status,object_key)
-            VALUES ($1,'female','c1','ready',$2),($1,'target','target','ready',$3),($1,'private','c2','capture_failed',NULL)`,
-        [request, keys[0], keys[1]]);
+            VALUES ($1,'female','c1','ready',$2)`, [request, imageKey]);
         await db.query(`INSERT INTO public.earlybird_orders(id,user_id,target_instagram_id,target_followers_count,target_following_count,
             exclusion_decision,buyer_match_policy,expected_buyer_phone_number_normalized,expected_buyer_phone_verification_source,
             expected_buyer_phone_verified_at,disclosure_text,status,result_request_id,paid_at,actual_amount_krw,payment_id)
             VALUES ($1,$2,'buyer_target',10,11,'skip','verified_kakao_phone','+821012345678','kakao_rest_api',
                 '2026-12-03T00:00:00Z','accepted','completed',$3,'2026-12-03T00:00:00Z',14900,'phone-payment')`, [order, buyer, request]);
+        await db.query(`INSERT INTO public.paid_result_email_recipients(order_id,sealed_recipient) VALUES ($1,$2)`, [order, 'x'.repeat(40)]);
 
         await db.query(`SELECT public.begin_account_deletion_v1($1)`, [buyer]);
         expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
             .toEqual({ result: { state: 'database_purged' } });
 
+        expect((await db.query(`SELECT name,nickname,profile_image,gender,birthyear,phone_number,phone_number_normalized,
+            phone_number_verification_source,phone_number_verified_at,email FROM public.users WHERE id=$1`, [buyer])).rows[0]).toEqual({
+            name: null, nickname: '닉네임', profile_image: null, gender: 'male', birthyear: '1995',
+            phone_number: null, phone_number_normalized: null, phone_number_verification_source: null,
+            phone_number_verified_at: null, email: `retired+${buyer.replaceAll('-', '')}@deleted.invalid`,
+        });
         expect((await db.query(`SELECT buyer_match_policy,expected_buyer_phone_number_normalized,expected_buyer_phone_verification_source,
             expected_buyer_phone_verified_at,disclosure_text,status,payment_id,actual_amount_krw,target_instagram_id,result_request_id
             FROM public.earlybird_orders WHERE id=$1`, [order])).rows[0]).toEqual({
             buyer_match_policy: 'legacy_email', expected_buyer_phone_number_normalized: null,
             expected_buyer_phone_verification_source: null, expected_buyer_phone_verified_at: null,
-            disclosure_text: 'retained_order_ledger', status: 'completed', payment_id: 'phone-payment',
-            actual_amount_krw: 14900, target_instagram_id: 'deleted', result_request_id: null,
+            disclosure_text: 'accepted', status: 'completed', payment_id: 'phone-payment',
+            actual_amount_krw: 14900, target_instagram_id: 'buyer_target', result_request_id: request,
         });
-        expect((await db.query(`SELECT object_key,request_id,reason,status FROM public.analysis_v2_result_image_purge_outbox
-            WHERE request_id=$1 ORDER BY object_key`, [request])).rows).toEqual(keys.map(objectKey => ({
-            object_key: objectKey, request_id: request, reason: 'owner_delete', status: 'pending',
-        })));
-        expect((await db.query(`SELECT 1 FROM public.analysis_v2_result_image_objects WHERE request_id=$1`, [request])).rows)
-            .toHaveLength(0);
-        expect((await db.query(`SELECT state FROM public.account_deletion_jobs WHERE account_id=$1`, [buyer])).rows[0])
-            .toEqual({ state: 'database_purged' });
-        expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
+        expect((await db.query(`SELECT 1 FROM public.paid_result_email_recipients WHERE order_id=$1`, [order])).rows).toHaveLength(0);
+        expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [request])).rows)
+            .toEqual([{ suspect_instagram_id: 'candidate_buyer' }]);
+        expect((await db.query(`SELECT object_key FROM public.analysis_v2_result_image_objects WHERE request_id=$1`, [request])).rows)
+            .toEqual([{ object_key: imageKey }]);
+        expect((await db.query(`SELECT finalize_account_deletion_database_v1 AS result
+            FROM public.finalize_account_deletion_database_v1($1, '[]'::jsonb)`, [buyer])).rows[0])
             .toEqual({ result: { state: 'database_purged' } });
     });
 
@@ -690,26 +719,5 @@ describe('account deletion migration', () => {
         await expect(db.query(scrub, [order])).rejects.toThrow('EARLYBIRD_BUYER_MATCH_SNAPSHOT_IMMUTABLE');
         await expect(db.query(`UPDATE public.earlybird_orders SET expected_buyer_phone_number_normalized='+821099999999'
             WHERE id=$1`, [order])).rejects.toThrow('EARLYBIRD_BUYER_MATCH_SNAPSHOT_IMMUTABLE');
-    });
-
-    it('waits for a running analysis before purging the account', async () => {
-        const buyer = 'b3000000-0000-4000-8000-000000000001';
-        const request = 'b3000000-0000-4000-8000-000000000002';
-        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
-            VALUES ($1,'running-buyer@example.test','kakao','production','external','active')`, [buyer]);
-        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status)
-            VALUES ($1,$2,'running_target','processing')`, [request, buyer]);
-        await db.query(`SELECT public.begin_account_deletion_v1($1)`, [buyer]);
-
-        await expect(db.query(`SELECT public.finalize_account_deletion_database_v2($1)`, [buyer]))
-            .rejects.toThrow('ACCOUNT_DELETION_ANALYSIS_ACTIVE');
-        expect((await db.query(`SELECT state FROM public.account_deletion_jobs WHERE account_id=$1`, [buyer])).rows[0])
-            .toEqual({ state: 'requested' });
-        expect((await db.query(`SELECT target_instagram_id FROM public.analysis_requests WHERE id=$1`, [request])).rows[0])
-            .toEqual({ target_instagram_id: 'running_target' });
-
-        await db.query(`UPDATE public.analysis_requests SET status='failed' WHERE id=$1`, [request]);
-        expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
-            .toEqual({ result: { state: 'database_purged' } });
     });
 });
