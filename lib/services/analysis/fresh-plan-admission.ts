@@ -48,6 +48,8 @@ export const ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES = Object.freeze({
     dispatchRecoveryListRpc: 'list_analysis_v2_preflight_admission_dispatch_recovery_v2',
     claimRpc: 'claim_analysis_v2_preflight_admission_v4',
     completeRpc: 'complete_analysis_v2_preflight_admission',
+    completeFromRecentPreflightRpc:
+        'complete_analysis_v2_preflight_admission_from_recent_preflight_v1',
     blockRpc: 'block_analysis_v2_preflight_admission',
     releaseRpc: 'release_analysis_v2_preflight_admission',
     failureRpc: 'record_analysis_v2_preflight_admission_failure',
@@ -798,6 +800,41 @@ async function blockAnalysisV2FreshAdmission(
     return 'blocked';
 }
 
+/**
+ * A preflight that finished this recently already read the same counts the
+ * fresh admission would re-read, so the admission reuses them (median gap 21s).
+ */
+export const ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS = 600;
+const recentPreflightResultSchema = z.array(z.object({
+    admission_status: z.enum(['ready', 'blocked']),
+    admission_error_code: terminalAdmissionErrorSchema.nullable(),
+}).strict()).max(1);
+const MISSING_RPC_CODES = new Set(['PGRST202', '42883']);
+
+/** Returns null when the database declines the reuse; the caller then fetches. */
+async function completeAnalysisV2FreshAdmissionFromRecentPreflight(
+    client: AnalysisV2FreshAdmissionRpcClient,
+    claim: ClaimedAnalysisV2FreshAdmission,
+): Promise<'ready' | 'blocked' | null> {
+    const { data, error } = await client.rpc(
+        ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeFromRecentPreflightRpc,
+        {
+            p_preflight_id: claim.preflightId,
+            p_admission_generation: claim.generation,
+            p_claim_token: claim.claimToken,
+            p_max_age_seconds: ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS,
+        }
+    );
+    // A worker that ships before its migration keeps the fetch path.
+    if (error && MISSING_RPC_CODES.has(error.code ?? '')) return null;
+    if (error) throwRpcError(error, 'complete from recent preflight');
+    const parsed = recentPreflightResultSchema.safeParse(data);
+    if (!parsed.success) {
+        throw new Error('ANALYSIS_V2_FRESH_ADMISSION_ERROR: invalid recent preflight result.');
+    }
+    return parsed.data[0]?.admission_status ?? null;
+}
+
 async function completeAnalysisV2FreshAdmission(
     client: AnalysisV2FreshAdmissionRpcClient,
     claim: ClaimedAnalysisV2FreshAdmission,
@@ -843,6 +880,8 @@ export async function processAnalysisV2FreshAdmission(
         onClaimed?: () => Promise<void>;
         /** True only for roleless tasks created before the paid queue split. */
         legacyDrain?: boolean;
+        /** Paid worker only: complete from a preflight that finished minutes ago. */
+        reuseRecentPreflightProfile?: boolean;
     } = {}
 ): Promise<'noop' | 'ready' | 'blocked' | 'capacity_pending'> {
     const legacyDrain = dependencies.legacyDrain === true;
@@ -963,6 +1002,25 @@ export async function processAnalysisV2FreshAdmission(
             });
         } catch (error) {
             return await settleFailure(error);
+        }
+        if (
+            dependencies.reuseRecentPreflightProfile === true
+            && !existingRun
+            && !betaHold
+            && !archive
+            && !claim.legacyDrain
+            && claim.accessMode === 'production'
+            && claim.analysisEntryChannel === 'standard'
+        ) {
+            const reused = await completeAnalysisV2FreshAdmissionFromRecentPreflight(client, claim);
+            if (reused !== null) {
+                claimSettled = true;
+                console.info(JSON.stringify({
+                    event: 'fresh_admission_recent_preflight_profile_used',
+                    outcome: reused,
+                }));
+                return reused;
+            }
         }
         const assertClaimedProfile = (
             value: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>

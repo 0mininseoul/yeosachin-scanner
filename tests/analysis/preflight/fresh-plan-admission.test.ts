@@ -4,6 +4,7 @@ import type { InstagramProfile } from '@/lib/types/instagram';
 import type { ProviderCallContext } from '@/lib/services/instagram/providers/types';
 import {
     ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES,
+    ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS,
     AnalysisV2FreshAdmissionError,
     AnalysisV2FreshAdmissionLeaseBusyError,
     processAnalysisV2FreshAdmission,
@@ -666,6 +667,101 @@ describe('durable fresh V2 admission worker', () => {
         );
         expect(getProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).not.toHaveBeenCalled();
+    });
+
+    describe('recent preflight profile reuse', () => {
+        const names = ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES;
+        const productionClaim = (overrides: Record<string, unknown> = {}) => ({
+            data: [{
+                claimed: true, admission_status: 'processing', target_instagram_id: 'target.account',
+                access_mode: 'production', analysis_entry_channel: 'standard', ...overrides,
+            }],
+            error: null,
+        });
+        const readyResult = { data: [{ admission_status: 'ready', admission_error_code: null }], error: null };
+        const run = (
+            recent: { data: unknown; error: { code?: string; message?: string } | null },
+            options: {
+                claim?: ReturnType<typeof productionClaim>;
+                existing?: StoredPreflightProviderRun | null;
+                reuse?: boolean;
+            } = {},
+        ) => {
+            const { client, rpc } = clientWith(async name => {
+                if (name === names.claimRpc) return options.claim ?? productionClaim();
+                if (name === names.completeFromRecentPreflightRpc) return recent;
+                if (name === names.completeRpc) return readyResult;
+                throw new Error(`unexpected RPC ${name}`);
+            });
+            const getProfile = vi.fn().mockResolvedValue(profile());
+            const getAuthenticatedProfile = vi.fn();
+            const getFallbackProfile = vi.fn().mockResolvedValue(profile());
+            const runs = providerRunStore(options.existing ?? null);
+            const outcome = processAnalysisV2FreshAdmission(client, workerInput(), {
+                getProfile, getAuthenticatedProfile, getFallbackProfile,
+                providerRunStore: runs, env: FRESH_ENV, createClaimToken: () => CLAIM_TOKEN,
+                reuseRecentPreflightProfile: options.reuse ?? true,
+            });
+            return { outcome, rpc, getProfile, getAuthenticatedProfile, getFallbackProfile, runs };
+        };
+
+        it.each(['ready', 'blocked'] as const)(
+            'settles a %s admission from the stored preflight counts without any profile I/O', async status => {
+                const { outcome, rpc, getProfile, getAuthenticatedProfile, getFallbackProfile, runs } = run({
+                    data: [{
+                        admission_status: status,
+                        admission_error_code: status === 'blocked' ? 'ANALYSIS_V2_PLAN_NOT_ALLOWED' : null,
+                    }],
+                    error: null,
+                });
+                await expect(outcome).resolves.toBe(status);
+                expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+                    names.claimRpc, names.completeFromRecentPreflightRpc,
+                ]);
+                expect(rpc).toHaveBeenLastCalledWith(names.completeFromRecentPreflightRpc, {
+                    p_preflight_id: PREFLIGHT_ID,
+                    p_admission_generation: 2,
+                    p_claim_token: CLAIM_TOKEN,
+                    p_max_age_seconds: ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS,
+                });
+                expect(runs.load).toHaveBeenCalledOnce();
+                for (const hook of [
+                    getProfile, getAuthenticatedProfile, getFallbackProfile,
+                    runs.reserve, runs.reserveFree, runs.markReusableProfileSchemaV1,
+                ]) expect(hook).not.toHaveBeenCalled();
+            },
+        );
+
+        it.each([
+            ['declined (no row)', { data: [], error: null }],
+            ['not yet migrated', { data: null, error: { code: 'PGRST202', message: 'missing' } }],
+        ] as const)('fetches a fresh profile when the reuse is %s', async (_label, recent) => {
+            const { outcome, rpc, getProfile } = run(recent);
+            await expect(outcome).resolves.toBe('ready');
+            expect(getProfile).toHaveBeenCalledOnce();
+            expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+                names.claimRpc, names.completeFromRecentPreflightRpc, names.completeRpc,
+            ]);
+        });
+
+        it('fails closed on an unexpected database error or result shape', async () => {
+            const failed = run({ data: null, error: { code: '40001', message: 'serialization failure' } });
+            await expect(failed.outcome).rejects.toThrow('ANALYSIS_V2_FRESH_ADMISSION_ERROR');
+            expect(failed.getProfile).not.toHaveBeenCalled();
+            const malformed = run({ data: [{ admission_status: 'ready' }], error: null });
+            await expect(malformed.outcome).rejects.toThrow('invalid recent preflight result');
+            expect(malformed.rpc).toHaveBeenCalledWith(names.releaseRpc, expect.anything());
+        });
+
+        it.each([
+            ['the caller did not opt in', { reuse: false }],
+            ['this generation already started a provider run', { existing: storedProviderRun('succeeded') }],
+            ['the claim is a test entitlement', { claim: productionClaim({ access_mode: 'test_entitlement' }) }],
+        ] as const)('never asks the database when %s', async (_label, options) => {
+            const { outcome, rpc } = run({ data: [], error: null }, options);
+            await outcome.catch(() => undefined);
+            expect(rpc.mock.calls.map(([name]) => name)).not.toContain(names.completeFromRecentPreflightRpc);
+        });
     });
 
     it('uses a durable Apify fresh-admission run for a test-entitlement claim despite self-hosted collection selectors', async () => {

@@ -284,7 +284,10 @@ describe('analysis V2 worker route', () => {
             generation: freshAdmissionPayload.generation,
             dispatchGeneration: freshAdmissionPayload.dispatchGeneration,
             dispatchToken: freshAdmissionPayload.dispatchToken,
-        }, expect.objectContaining({ betaCreditCoordinator: expect.anything() }));
+        }, expect.objectContaining({
+            betaCreditCoordinator: expect.anything(),
+            reuseRecentPreflightProfile: true,
+        }));
         expect(mocks.process).not.toHaveBeenCalled();
     });
 

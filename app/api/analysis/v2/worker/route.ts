@@ -302,6 +302,7 @@ async function handlePOST(
                 {
                     ...(approval?.planId === 'standard' && process.env.DEV_LIVE_STANDARD_EVAL_SLOT
                         ? { onClaimed: () => bindDevStandardEvalRun(approval) } : {}),
+                    reuseRecentPreflightProfile: true,
                     betaCreditCoordinator: createBetaApifyPreflightCoordinator({
                         store: createBetaApifyCreditPoolStore(supabaseAdmin),
                         clientForSlot: createServerBetaApifyCreditClientFactory(),

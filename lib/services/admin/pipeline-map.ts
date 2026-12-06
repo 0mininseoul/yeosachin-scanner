@@ -37,6 +37,7 @@ import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/
 import { RESULT_IMAGE_RETENTION_MS } from '@/lib/services/media/result-image-capture';
 import { BLITE_PRODUCTION_SOURCE_CUTOFF_MS } from '@/lib/services/precheckout/blite-deadline';
 import { FREE_PREFLIGHT_DAILY_LIMIT } from '@/lib/domain/analysis/free-preflight-limit';
+import { ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS } from '@/lib/services/analysis/fresh-plan-admission';
 
 /**
  * Operator-console map of the analysis pipeline, from the target-account input
@@ -204,6 +205,7 @@ const PAYMENT: Record<string, NodeSpec> = {
             '결제된 주문에 Apify 자격을 연결합니다. Basic·Standard·Plus는 같은 분석 자리 한도를 씁니다. 빈자리에는 첫 분석을 기다리는 결제 주문을 접수 순서대로 먼저 배정하고, 이어서 복구 주문을 배정합니다.',
             '자리 대기 중에는 구매자에게 순번과 예상 대기 시간을 표시합니다. 분석이 시작되면 구매 내역에서 진행 화면으로 이어집니다.',
             '사전 확인이 끝나면 자리를 배정받은 주문에 분석 요청을 만들고 첫 작업을 Cloud Tasks에 등록합니다.',
+            `분석 요청을 만들기 직전에 대상 계정의 팔로워·팔로잉 수로 플랜 용량을 다시 확인합니다. preflight가 끝난 지 ${n(ANALYSIS_V2_FRESH_ADMISSION_RECENT_PREFLIGHT_MAX_AGE_SECONDS / 60)}분 안이고 공개 계정이면 그때 읽은 숫자를 그대로 쓰고, 그보다 오래됐으면 프로필을 다시 읽습니다.`,
             '같은 구매자의 별도 유료 주문도 대상 계정이 다르고 각각 자리를 배정받으면 함께 진행됩니다.',
             '분석 자리를 받은 주문들의 수집·AI 작업은 유료 작업 큐 하나를 함께 쓰며, 큐는 작업을 동시에 8개까지 실행합니다. 같은 주문의 프로필 수집과 프로필 AI 배치도 동시에 진행됩니다.',
             '외부 호출 한도는 큐가 아니라 DB가 막습니다. Apify는 동시 8개·분당 30회입니다. v2.11 유료 주문의 Gemini 호출은 유료 전용 32슬롯을 나눠 쓰고(특징 분석 최대 24, 성별 판정 최대 8, 비공개 이름 최대 2), 슬롯마다 키 하나가 분당 15회까지 호출합니다. 워커 한 대는 특징 분석을 동시에 5개까지 돌립니다. 한도에 차면 실패하지 않고 잠시 뒤 다시 시도합니다.',
