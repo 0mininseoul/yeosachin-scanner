@@ -23,7 +23,11 @@ export interface CherryNotificationRow {
     attempts: number;
 }
 
-export interface CherryMessage { subject: string; text: string; variables: Record<string, string> }
+/**
+ * `text` never carries the link. A text message sends the link alone right after it, because a bare URL is
+ * what phones turn into a tappable preview; e-mail appends it, and Alimtalk will carry it on a button.
+ */
+export interface CherryMessage { subject: string; text: string; link: string | null; variables: Record<string, string> }
 export interface CherryEmailConfig { apiKey: string; from: string }
 
 const won = new Intl.NumberFormat('ko-KR');
@@ -57,16 +61,17 @@ export function buildCherryMessage(
     const id = `@${target}`;
     switch (kind) {
         case 'new_mutual': {
+            // One fixed shape for every report, so a single Alimtalk template matches it. Uncertain accounts are
+            // marked on the report page instead.
             const count = Number(payload.count ?? context.accounts.length);
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);
-            const unsure = payload.confirmed === 0 ? '\n앞선 목록에서 빠졌던 계정일 수 있어 리포트에 표시했어요.' : '';
             const list = rest > 0 ? [...listed, `외 ${rest}명`].join('\n') : listed.join('\n');
             const link = `${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`;
             return {
                 subject: '체리 새 맞팔 알림',
-                text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}${unsure ? `\n${unsure}` : ''}\n\n리포트 보기\n${link}`,
-                variables: { target: id, count: String(count), accounts: list, link },
+                text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}`,
+                link, variables: { target: id, count: String(count), accounts: list, link },
             };
         }
         case 'baseline_ready': {
@@ -76,44 +81,44 @@ export function buildCherryMessage(
             const link = context.subscriptionId ? `${CANONICAL_APP_ORIGIN}/cherry/reports/${context.subscriptionId}` : home;
             const split = counts ? `\n공개 ${won.format(counts.public)}명 · 비공개 ${won.format(counts.private)}명` : '';
             return { subject: '체리 맞팔 계정 리포트',
-                text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.\n\n리포트 보기\n${link}`,
-                variables: { target: id, date: day, count: String(total), public: String(counts?.public ?? ''),
+                text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.`,
+                link, variables: { target: id, date: day, count: String(total), public: String(counts?.public ?? ''),
                     private: String(counts?.private ?? ''), link } };
         }
         case 'baseline_delayed':
             return { subject: '체리 준비 지연 안내',
-                text: `[체리] 기다리게 해서 죄송해요. ${id} 계정의 첫 목록을 아직 저장하지 못했어요. 계속 준비하거나 전액 환불을 받을 수 있어요.\n\n전액 환불 받기\n${home}`,
-                variables: { target: id, link: home } };
+                text: `[체리] 기다리게 해서 죄송해요. ${id} 계정의 첫 목록을 아직 저장하지 못했어요. 계속 준비하거나 전액 환불을 받을 수 있어요.`,
+                link: home, variables: { target: id, link: home } };
         case 'welcome':
             return { subject: '체리 구독 시작',
-                text: `[체리] 체리 구독이 시작됐어요. 새 맞팔이 생기면 이 번호로 알려드려요.\n\n내 서비스\n${home}`,
-                variables: { link: home } };
+                text: `[체리] 체리 구독이 시작됐어요. ${id}의 새 맞팔이 생기면 이 번호로 알려드려요.`,
+                link: home, variables: { target: id, link: home } };
         case 'target_unavailable': {
             const refund = Number(payload.refundKrw ?? 0);
             const reason = UNAVAILABLE_REASONS[String(payload.code)] ?? UNAVAILABLE_REASONS.not_found;
             return { subject: '체리 이용 중지 안내',
-                text: `[체리] ${id} 계정이 ${reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.${refund > 0 ? `\n남은 기간 요금 ${won.format(refund)}원을 환불해 드려요.` : ''}\n\n내 서비스\n${home}`,
-                variables: { target: id, reason, refund: won.format(refund), link: home } };
+                text: `[체리] ${id} 계정이 ${reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.${refund > 0 ? `\n남은 기간 요금 ${won.format(refund)}원을 환불해 드려요.` : ''}`,
+                link: home, variables: { target: id, reason, refund: won.format(refund), link: home } };
         }
         case 'renewal_due':
             return { subject: '체리 이용권 만료 예정',
-                text: `[체리] 이용권이 ${date(payload.periodEnd)}에 끝나요. 이어서 이용하려면 연장해 주세요.\n\n연장하기\n${home}`,
-                variables: { date: date(payload.periodEnd), link: home } };
+                text: `[체리] 이용권이 ${date(payload.periodEnd)}에 끝나요. 이어서 이용하려면 연장해 주세요.`,
+                link: home, variables: { date: date(payload.periodEnd), link: home } };
         case 'subscription_lapsed':
             return { subject: '체리 이용권 만료',
-                text: `[체리] 이용권이 끝나 ${id} 계정 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.\n\n연장하기\n${home}`,
-                variables: { target: id, link: home } };
+                text: `[체리] 이용권이 끝나 ${id} 계정 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.`,
+                link: home, variables: { target: id, link: home } };
         case 'payment_failed':
             return { subject: '체리 결제 실패',
-                text: `[체리] 정기 결제가 승인되지 않았어요. 결제 수단을 확인해 주세요.\n\n확인하기\n${home}`, variables: { link: home } };
+                text: '[체리] 정기 결제가 승인되지 않았어요. 결제 수단을 확인해 주세요.', link: home, variables: { link: home } };
         case 'price_change':
             return { subject: '체리 요금 안내',
-                text: `[체리] 혜택 기간이 끝나 ${date(payload.periodEnd)} 이후 결제부터 월 ${won.format(Number(payload.priceKrw ?? 0))}원이 적용돼요. 원하지 않으면 그 전에 해지할 수 있어요.\n\n내 서비스\n${home}`,
-                variables: { date: date(payload.periodEnd), price: won.format(Number(payload.priceKrw ?? 0)), link: home } };
+                text: `[체리] 혜택 기간이 끝나 ${date(payload.periodEnd)} 이후 결제부터 월 ${won.format(Number(payload.priceKrw ?? 0))}원이 적용돼요. 원하지 않으면 그 전에 해지할 수 있어요.`,
+                link: home, variables: { date: date(payload.periodEnd), price: won.format(Number(payload.priceKrw ?? 0)), link: home } };
         case 'refund_done':
             return { subject: '체리 환불 완료',
-                text: `[체리] ${won.format(Number(payload.refundKrw ?? 0))}원 환불을 마쳤어요. 카드사에 따라 3~4영업일이 걸릴 수 있어요.\n\n내 서비스\n${home}`,
-                variables: { refund: won.format(Number(payload.refundKrw ?? 0)), link: home } };
+                text: `[체리] ${won.format(Number(payload.refundKrw ?? 0))}원 환불을 마쳤어요. 카드사에 따라 3~4영업일이 걸릴 수 있어요.`,
+                link: home, variables: { refund: won.format(Number(payload.refundKrw ?? 0)), link: home } };
     }
 }
 
@@ -122,12 +127,26 @@ export interface CherryDeliveryDeps {
     email: CherryEmailConfig | null;
     sendSolapi: typeof sendSolapi;
     sendEmail(config: CherryEmailConfig, input: { to: string; subject: string; text: string; key: string }): Promise<string>;
+    /** Gap before the follow-up link text, so it lands after the notice. */
+    pause(ms: number): Promise<void>;
 }
+
+const LINK_FOLLOW_UP_GAP_MS = 2_000;
 
 export type CherryDelivery =
     | { status: 'sent'; channel: 'alimtalk' | 'sms' | 'email'; messageId: string }
     | { status: 'failed'; code: string }
     | { status: 'unconfirmed'; channel: 'alimtalk' | 'sms'; code: string };
+
+/** The notice already went out, so a failed link text does not turn it into a failure or a retry. */
+async function sendLinkFollowUp(deps: CherryDeliveryDeps, config: SolapiConfig, phone: string, message: CherryMessage): Promise<void> {
+    try {
+        await deps.pause(LINK_FOLLOW_UP_GAP_MS);
+        await deps.sendSolapi(config, { to: phone, subject: message.subject, text: message.link ?? '' });
+    } catch {
+        // Nothing to undo: the reader still has the notice and can open the service from the home page.
+    }
+}
 
 /** Moves to the next channel only after a clear refusal; an unknown outcome stops for an operator. */
 export async function deliverCherryMessage(
@@ -143,6 +162,7 @@ export async function deliverCherryMessage(
                     to: input.phone, subject: input.message.subject, text: input.message.text,
                     ...(channel === 'alimtalk' && templateId ? { kakao: { templateId, variables: input.message.variables } } : {}),
                 });
+                if (channel === 'sms' && input.message.link) await sendLinkFollowUp(deps, deps.solapi, input.phone, input.message);
                 return { status: 'sent', channel, messageId: result.groupId };
             } catch (error) {
                 if (error instanceof SolapiUnknownError) return { status: 'unconfirmed', channel, code: 'provider_unknown' };
@@ -153,7 +173,8 @@ export async function deliverCherryMessage(
     if (deps.email && input.email) {
         try {
             const messageId = await deps.sendEmail(deps.email, {
-                to: input.email, subject: input.message.subject, text: input.message.text, key: `cherry-${input.id}`,
+                to: input.email, subject: input.message.subject, key: `cherry-${input.id}`,
+                text: input.message.link ? `${input.message.text}\n\n${input.message.link}` : input.message.text,
             });
             return { status: 'sent', channel: 'email', messageId };
         } catch {
@@ -176,7 +197,10 @@ async function sendEmailWithResend(
 }
 
 export function cherryDeliveryDeps(env: Record<string, string | undefined> = process.env): CherryDeliveryDeps {
-    return { solapi: readSolapiConfig(env), email: readCherryEmailConfig(env), sendSolapi, sendEmail: sendEmailWithResend };
+    return {
+        solapi: readSolapiConfig(env), email: readCherryEmailConfig(env), sendSolapi, sendEmail: sendEmailWithResend,
+        pause: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    };
 }
 
 async function accountsForReport(reportId: string | null): Promise<string[]> {
