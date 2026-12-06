@@ -23,7 +23,7 @@ import type {
     GenderTriageResult,
     PartnerSafetyResult,
 } from '@/lib/services/ai/v2-staged-analysis';
-import { createFeatureAnalysisResultIdentity, createPartnerSafetyResultIdentity, featureAnalysisInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
+import { createFeatureAnalysisResultIdentity, createPartnerSafetyResultIdentity, featureAnalysisInputSchema, highRiskNarrativeInputSchema, prepareGenderTriagePlanAccount } from '@/lib/services/ai/v2-staged-analysis';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import {
     AI_STAGE_POLICY_LATEST_VERSION,
@@ -4972,6 +4972,108 @@ describe('V2 AI and scoring executors', () => {
         expect(narrativeInput.carouselCaptionDossier?.text).toContain('[슬라이드 1]');
         expect(narrativeInput.carouselCaptionDossier?.text.length).toBeLessThanOrEqual(2_000);
         expect(memoryState.narrative?.rows[0].lines[1]).toContain(actualComment);
+    });
+
+    it.each([
+        { fetched: true, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).' },
+        { fetched: false, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).' },
+        { fetched: true, readError: 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (503).' },
+    ])('refetches narrative media only when the saved bundle aged out ($readError, fetched: $fetched)', async ({ fetched, readError }) => {
+        const memoryState = memory();
+        const candidate = completeCarouselOutcome('woman.one');
+        memoryState.outcomes = [candidate];
+        memoryState.reverse = {
+            revision: 1, resultHash: digest('reverse'),
+            rows: [{ candidateId: candidate.candidateId, shortlistRank: 1, status: 'observed_not_found', operationKey: 'provider-op' }],
+        };
+        memoryState.final = {
+            revision: 1, resultHash: digest('final'), candidates: [],
+            narrativeCandidateIds: [candidate.candidateId], narrativeBatchHash: digest('narrative-batch'),
+        };
+        const normalizeMedia = fetched
+            ? vi.fn(async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]))
+            : vi.fn(async () => { throw new Error('IMAGE_FETCH_HTTP_403'); });
+        const narrative = vi.fn(async (input: Parameters<AnalysisV2AiStageRuntime['narrative']>[0]) => {
+            void input;
+            return ({
+                result: {
+                    lines: ['차분한 일상을 기록하는 계정이에요.', '프로필 소개가 눈에 띄네요.'] as [string, string],
+                    evidenceRefs: [['profile:bio'], ['profile:bio']] as [string[], string[]],
+                    source: 'gemini' as const,
+                },
+                operationKey: `high-risk-narrative:${digest('narrative')}`,
+                resultHash: digest('narrative-result'),
+                source: 'checkpoint' as const,
+            });
+        });
+        const deps = dependencies(memoryState, { normalizeMedia });
+        deps.ai.narrative = narrative;
+        deps.mediaStore.loadBundle = vi.fn(async () => { throw new Error(readError); });
+        const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
+        const run = registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        if (readError.endsWith('(503).')) {
+            await expect(run).rejects.toThrow(readError);
+            expect(normalizeMedia).not.toHaveBeenCalled();
+            return;
+        }
+        await run;
+        expect(normalizeMedia).toHaveBeenCalled();
+        const media = narrative.mock.calls[0]![0].media;
+        expect(media.map(item => item.selectionId)).toEqual(
+            fetched ? candidate.feature!.analyzedSelectionIds.filter(id => media.some(item => item.selectionId === id)) : [],
+        );
+        if (fetched) expect(media.length).toBeGreaterThan(0);
+    });
+
+    it('drops the caption of an image that could not be fetched again so the narrative input stays valid', async () => {
+        const memoryState = memory();
+        const candidate = completeCarouselOutcome('woman.one');
+        const analyzed = [0, 10].map(index => `post:carousel-post:media:${index}:frame-${index + 1}`);
+        candidate.feature = { ...candidate.feature!, analyzedSelectionIds: analyzed };
+        candidate.normalizedSelectionIds = analyzed;
+        candidate.captions = analyzed.map((selectionId, index) => ({
+            evidenceRefId: `caption:${digest(`aged-caption-${index}`)}`,
+            selectionId,
+            text: `caption ${index + 1}`,
+        }));
+        memoryState.outcomes = [candidate];
+        memoryState.reverse = {
+            revision: 1, resultHash: digest('reverse'),
+            rows: [{ candidateId: candidate.candidateId, shortlistRank: 1, status: 'observed_not_found', operationKey: 'provider-op' }],
+        };
+        memoryState.final = {
+            revision: 1, resultHash: digest('final'), candidates: [],
+            narrativeCandidateIds: [candidate.candidateId], narrativeBatchHash: digest('narrative-batch'),
+        };
+        const lost = analyzed[1]!;
+        const normalizeMedia = vi.fn(async (media: { selectionId: string }) => {
+            if (media.selectionId === lost) throw new Error('IMAGE_FETCH_HTTP_403');
+            return Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+        });
+        const narrative = vi.fn(async (input: Parameters<AnalysisV2AiStageRuntime['narrative']>[0]) => {
+            highRiskNarrativeInputSchema.parse(input);
+            return ({
+                result: {
+                    lines: ['차분한 일상을 기록하는 계정이에요.', '프로필 소개가 눈에 띄네요.'] as [string, string],
+                    evidenceRefs: [['profile:bio'], ['profile:bio']] as [string[], string[]],
+                    source: 'gemini' as const,
+                },
+                operationKey: `high-risk-narrative:${digest('narrative')}`,
+                resultHash: digest('narrative-result'),
+                source: 'checkpoint' as const,
+            });
+        });
+        const deps = dependencies(memoryState, { normalizeMedia });
+        deps.ai.narrative = narrative;
+        deps.mediaStore.loadBundle = vi.fn(async () => {
+            throw new Error('ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).');
+        });
+        const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
+        await registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        const input = narrative.mock.calls[0]![0];
+        expect(input.media.map(item => item.selectionId)).not.toContain(lost);
+        expect(input.captions.map(caption => caption.selectionId)).toEqual(input.media.map(item => item.selectionId)
+            .filter(id => analyzed.includes(id)));
     });
 
     it('keeps revenue retry bundle order aligned with the narrative reload contract', async () => {

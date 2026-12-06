@@ -948,6 +948,37 @@ export interface AnalysisV2AiScoringExecutorDependencies {
     revenueResolverCapacity?: AnalysisV2RevenueResolverCapacity;
 }
 
+// A saved feature bundle lives under the media bucket's one-day prefix. A run resumed later
+// finds its object gone (GCS 404) while the registry row remains.
+function isAgedOutMediaObjectError(error: unknown): boolean {
+    return error instanceof Error
+        && /^ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed \(404\)\.$/.test(error.message);
+}
+
+// Fetch the analysed selections again for the narrative. Whatever cannot be fetched is left
+// out, and the narrative then relies on the profile text evidence it already receives.
+async function refetchAgedOutNarrativeMedia(
+    analyzedSelectionIds: readonly string[],
+    featureMedia: readonly SelectedAnalysisMedia[],
+    normalizeMedia: (media: SelectedAnalysisMedia) => Promise<Buffer>,
+    aiStagePolicyVersion: string,
+): Promise<NormalizedAiMediaSelection[]> {
+    const order = new Map(analyzedSelectionIds.map((selectionId, index) => [selectionId, index]));
+    const wanted = featureMedia.filter(item => order.has(item.selectionId));
+    if (wanted.length === 0) return [];
+    try {
+        const normalized = await normalizeAnalysisV2MediaSelections(wanted, normalizeMedia, aiStagePolicyVersion);
+        return [...normalized.media].sort((left, right) => (
+            order.get(left.selectionId)! - order.get(right.selectionId)!
+        ));
+    } catch (error) {
+        console.warn('Analysis V2 narrative media could not be fetched again', {
+            error: error instanceof Error ? error.name : 'unknown',
+        });
+        return [];
+    }
+}
+
 export function buildAnalysisV2ResultImageSources(input: {
     targetProfileImageUrl: string | null;
     stage: AnalysisV2ResultStageSnapshot;
@@ -4511,14 +4542,21 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     ) {
                         throw new Error('ANALYSIS_V2_NARRATIVE_FEATURE_MISSING');
                     }
-                    const bundle = await dependencies.mediaStore.loadBundle({
-                        requestId: context.claim.requestId,
-                        jobKey: context.claim.jobKey,
-                        claimToken: context.claim.claimToken,
-                        bundleId: analysisV2CandidateBundleId(candidateId),
-                        expectedSelectionIds: outcome.feature.analyzedSelectionIds,
-                    });
-                    if (!bundle) throw new Error('ANALYSIS_V2_NARRATIVE_BUNDLE_MISSING');
+                    let bundle: Awaited<ReturnType<typeof dependencies.mediaStore.loadBundle>> = null;
+                    let bundleAgedOut = false;
+                    try {
+                        bundle = await dependencies.mediaStore.loadBundle({
+                            requestId: context.claim.requestId,
+                            jobKey: context.claim.jobKey,
+                            claimToken: context.claim.claimToken,
+                            bundleId: analysisV2CandidateBundleId(candidateId),
+                            expectedSelectionIds: outcome.feature.analyzedSelectionIds,
+                        });
+                    } catch (error) {
+                        if (!isAgedOutMediaObjectError(error)) throw error;
+                        bundleAgedOut = true;
+                    }
+                    if (!bundle && !bundleAgedOut) throw new Error('ANALYSIS_V2_NARRATIVE_BUNDLE_MISSING');
                     const selected = mediaPolicy(
                         outcome.profile,
                         policySupports(aiJobFence(context).aiStagePolicyVersion, 'inputQualityV28'),
@@ -4531,7 +4569,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     });
                     const postBySelection = new Map(selected.feature.media
                         .map(media => [media.selectionId, media]));
-                    const media: NormalizedAiMediaSelection[] = bundle.map(item => {
+                    const media: NormalizedAiMediaSelection[] = bundle ? bundle.map(item => {
                         const selected = postBySelection.get(item.selectionId);
                         return {
                             selectionId: item.selectionId,
@@ -4539,11 +4577,21 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             normalizedJpegBase64: item.normalizedJpeg.toString('base64'),
                             ...(selected?.postId ? { postId: selected.postId } : {}),
                         };
-                    });
+                    }) : await refetchAgedOutNarrativeMedia(
+                        outcome.feature.analyzedSelectionIds,
+                        selected.feature.media,
+                        dependencies.normalizeMedia,
+                        fence.aiStagePolicyVersion,
+                    );
+                    // Refetched media may miss an image; its caption must then leave the input too.
+                    const suppliedIds = new Set(media.map(item => item.selectionId));
                     const input = narrativeInput({
                         targetUsername: target.username,
                         targetFullName: target.fullName ?? null,
-                        outcome,
+                        outcome: bundle ? outcome : {
+                            ...outcome,
+                            captions: outcome.captions.filter(caption => suppliedIds.has(caption.selectionId)),
+                        },
                         media,
                         carouselCaptionDossier: captionPolicy.dossier,
                         targetEvidence,
