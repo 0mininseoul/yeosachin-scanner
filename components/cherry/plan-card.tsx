@@ -175,8 +175,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
 
         {/* The landing shows KakaoTalk notices; until Alimtalk is approved, members learn before paying that texts come instead. */}
         <aside className="chp-beta">
-            <b>베타 기간에는 문자로 알려드려요</b>
-            <p>카카오 알림톡이 준비될 때까지 새 맞팔 알림과 리포트 링크를 문자로 보내드려요. 알림톡이 열리면 알림톡으로 바꿔 드릴게요.</p>
+            <b>12월까지는 문자로 알려드려요</b>
+            <p>12월은 베타 기간이라 새 맞팔 알림과 리포트 링크를 문자로 보내드려요. 카카오 알림톡이 열리면 알림톡으로 바꿔 드릴게요.</p>
         </aside>
 
         <div className="chp-consents" role="group" aria-label="결제 전 동의">

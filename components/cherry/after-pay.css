@@ -85,6 +85,7 @@
 .ch-sender h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }
 .ch-sender p { margin-top: 4px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
 .ch-sender p b { color: var(--ink); font-family: var(--digits); font-weight: 700; white-space: nowrap; }
+.ch-sender p.ch-sender-promise { margin-top: 6px; color: var(--ink); font-size: 13px; font-weight: 700; }
 .ch-sender .ch-button { margin-top: 14px; }
 .ch-sender-copy { display: block; margin: 10px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 

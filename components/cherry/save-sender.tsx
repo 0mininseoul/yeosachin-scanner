@@ -24,6 +24,7 @@ export function CherrySaveSender() {
             <div>
                 <h2>알림 번호를 저장해 주세요</h2>
                 <p>새 맞팔 알림은 <b>{CHERRY_NOTICE_NUMBER}</b> 문자로 보내드려요. 연락처에 저장해 두면 문자 속 링크를 바로 열 수 있어요.</p>
+                <p className="ch-sender-promise">맞팔 리포트와 구독 안내 말고는 문자를 보내지 않아요.</p>
             </div>
         </div>
         <a className="ch-button" href={CHERRY_CONTACT_CARD_PATH}>체리 번호 연락처에 저장</a>
