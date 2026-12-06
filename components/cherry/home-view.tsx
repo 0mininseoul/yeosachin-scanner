@@ -2,7 +2,8 @@ import Link from 'next/link';
 import { cherryDottedDate } from '@/lib/services/cherry/kst-dates';
 import type { MemberOverview } from '@/lib/services/cherry/member';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
-import { CherryAfterPay, CherryChannelButton, CherryProgressSteps, cherryCycleMonths, type CherryProgressInput } from './after-pay';
+import { CherryAfterPay, CherryProgressSteps, cherryCycleMonths, type CherryProgressInput } from './after-pay';
+import { CherrySaveSender } from './save-sender';
 import { koreanDayTime } from './format';
 import { CherryActionButton, CherryPaymentWatch, CherryRenewButton } from './home-actions';
 import { CherryFace, CherryPair } from './shell';
@@ -107,7 +108,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
         {ended ? <div className="ch-form"><Link href="/cherry/start" className="ch-button">계정 다시 등록하기</Link></div> : null}
 
         {onboarding ? <CherryProgressSteps {...onboarding} /> : null}
-        {onboarding ? <CherryChannelButton /> : null}
+        {onboarding ? <CherrySaveSender /> : null}
 
         {subscription.baseline_at && !suspended ? <section className="ch-section">
             <h2 className="ch-heading">맞팔 계정 리포트</h2>

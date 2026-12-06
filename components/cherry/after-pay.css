@@ -39,33 +39,11 @@
 .ch-steps small { display: block; margin-top: 3px; color: var(--muted); font-size: 13px; }
 .ch-steps .ch-tag { display: inline-block; margin-top: 6px; padding: 4px 10px; border-radius: 10px; background: #fff; border: 1px solid var(--line); color: var(--ink); font-size: 12.5px; font-weight: 800; }
 .is-run b::after { content: '진행 중'; margin-left: 8px; padding: 2px 8px; border-radius: 999px; background: #fde7e6; color: var(--cherry); font-size: 11.5px; vertical-align: 2px; }
-.ch-channel { margin-top: 4px; }
-.ch-channel .ch-button { gap: 10px; }
-.ch-channel .ch-note { margin-top: 9px; text-align: center; font-size: 12.5px; }
 .ch-preview { margin-top: 30px; }
-.ch-preview-frame { margin-top: 12px; border-radius: 24px; overflow: hidden; box-shadow: 0 26px 50px -30px #54442b88; background: #b8cbd9; }
+.ch-preview-frame { margin-top: 12px; border-radius: 24px; overflow: hidden; box-shadow: 0 26px 50px -30px #54442b88; background: #fff; border: 1px solid var(--line); }
 .ch-home-link { margin-top: 22px; }
 @media (prefers-reduced-motion: reduce) { .is-run .ch-mark { animation-duration: 4s; } }
 
-/* KakaoTalk chat preview */
-.k-body { padding: 18px 14px 28px; }
-.k-date { width: fit-content; margin: 4px auto 18px; padding: 4px 12px; border-radius: 999px; background: #1f2a331f; color: #2b3a46; font-size: 11.5px; }
-.k-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 9px; }
-.k-avatar { width: 38px; height: 38px; border-radius: 13px; background: #fff; }
-.k-name { margin-bottom: 5px; color: #2b3a46; font-size: 12px; }
-.k-card { overflow: hidden; width: min(100%, 290px); border-radius: 15px; background: #fffdfa; color: var(--ink); }
-.k-card-top { display: flex; align-items: center; gap: 7px; padding: 9px 13px; background: #fee500; font-size: 12px; font-weight: 800; color: #191600; }
-.k-card-body { padding: 16px 14px 14px; }
-.k-kicker { color: var(--muted); font-size: 12px; }
-.k-card h3 { margin-top: 5px; font-size: 19px; line-height: 1.3; letter-spacing: -0.04em; font-weight: 800; }
-.k-button { display: grid; place-items: center; min-height: 42px; margin-top: 12px; border-radius: 10px; background: #f3ece4; font-size: 13.5px; font-weight: 800; }
-.k-time { margin-top: 5px; color: #40515e; font-size: 11px; }
-.k-accounts { margin-top: 10px; }
-.k-accounts li { display: flex; align-items: center; gap: 10px; padding-block: 9px; }
-.k-accounts li + li { border-top: 1px solid var(--line); }
-.k-accounts img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; }
-.k-accounts b { display: block; font-size: 13px; }
-.k-accounts small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
 
 /* Mutual report (07) */
 .ch-report .ch-mutual-title { margin-top: 18px; font-size: 25px; line-height: 1.35; }
@@ -99,3 +77,28 @@
 .ch-mutual-link { display: block; margin-top: 14px; padding: 16px 18px; border-radius: 18px; background: var(--hero); }
 .ch-mutual-link:hover strong { color: var(--cherry); }
 .ch-mutual-link strong { display: block; font-weight: 800; transition: color 150ms ease; }
+
+/* Save the notice sender, so iPhone opens the links in our texts */
+.ch-sender { margin-top: 6px; margin-bottom: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 22px; background: #fff; }
+.ch-sender-head { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: start; }
+.ch-sender-head img { width: 48px; height: 48px; border-radius: 50%; }
+.ch-sender h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }
+.ch-sender p { margin-top: 4px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.ch-sender p b { color: var(--ink); font-family: var(--digits); font-weight: 700; white-space: nowrap; }
+.ch-sender p.ch-sender-promise { margin-top: 6px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.ch-sender .ch-button { margin-top: 14px; }
+.ch-sender-copy { display: block; margin: 10px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+
+/* Text message preview: the notice body, then the report link alone */
+.s-head { display: grid; justify-items: center; gap: 4px; padding: 14px 0 10px; border-bottom: 1px solid #efe7de; background: #fbf8f4; }
+.s-head img { width: 40px; height: 40px; border-radius: 50%; }
+.s-head p { font-size: 12px; font-weight: 700; color: var(--ink); }
+.s-body { display: grid; gap: 6px; padding: 14px 14px 22px; }
+.s-date { justify-self: center; margin-bottom: 6px; color: #8e8e93; font-size: 11.5px; }
+.s-bubble { justify-self: start; max-width: 82%; padding: 9px 13px; border-radius: 18px; background: #e9e9eb; color: #1c1c1e; font-size: 14px; line-height: 1.42; }
+.s-link { overflow: hidden; width: 82%; padding: 0; }
+.s-link img { display: block; width: 100%; aspect-ratio: 1200 / 630; object-fit: cover; }
+.s-link p { padding: 9px 13px 10px; }
+.s-link b { display: block; font-size: 13px; font-weight: 700; }
+.s-link small { display: block; margin-top: 1px; color: #6c6c70; font-size: 12px; }
+.s-caption { margin-top: 10px; text-align: center; font-size: 12.5px; }

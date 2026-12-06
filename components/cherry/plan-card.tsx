@@ -13,7 +13,7 @@ import { openTossBilling } from './toss-billing';
 import './plan-card.css';
 
 const won = new Intl.NumberFormat('ko-KR');
-const INCLUDED = ['등록 계정 1개 매일 확인', '새 맞팔이 생기면 카카오톡 알림', '새 맞팔 계정 상세 리포트'];
+const INCLUDED = ['등록 계정 1개 매일 확인', '새 맞팔이 생기면 바로 알림', '새 맞팔 계정 상세 리포트'];
 const RESERVATION_DEADLINE = '혜택가는 2027년 11월 30일까지 시작 가능';
 
 const OUTCOME_MESSAGES: Record<string, string> = {
@@ -172,6 +172,12 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 언제든 해지할 수 있어요
             </p>
         </div>
+
+        {/* The landing shows KakaoTalk notices; until Alimtalk is approved, members learn before paying that texts come instead. */}
+        <aside className="chp-beta">
+            <b>12월까지는 문자로 알려드려요</b>
+            <p>12월은 베타 기간이라 새 맞팔 알림과 리포트 링크를 문자로 보내드려요. 카카오 알림톡이 열리면 알림톡으로 바꿔 드릴게요.</p>
+        </aside>
 
         <div className="chp-consents" role="group" aria-label="결제 전 동의">
             <div className="chp-row chp-all">

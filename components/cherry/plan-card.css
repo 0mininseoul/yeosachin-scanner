@@ -96,3 +96,9 @@
 .chp-resv-submit { flex: none; min-height: 48px; padding: 0 16px; border-radius: 12px; background: var(--ink); color: #fffaf6; font-size: 14.5px; font-weight: 800; }
 .chp-resv-submit:disabled { opacity: 0.45; }
 .chp-resv-form .ch-error { margin-top: 10px; }
+
+/* Beta notice: texts instead of the KakaoTalk notices the landing shows */
+.chp-beta { margin-top: 20px; padding: 14px 16px; border-radius: 16px; background: #fff6e0; border: 1px solid #f3dca3; }
+.chp-beta b { display: flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 800; letter-spacing: -0.02em; }
+.chp-beta b::before { content: 'BETA'; padding: 2px 7px; border-radius: 999px; background: var(--ink); color: #fff; font-size: 10.5px; font-weight: 800; letter-spacing: 0.04em; }
+.chp-beta p { margin-top: 5px; color: var(--muted); font-size: 13px; line-height: 1.55; }
