@@ -5,8 +5,6 @@ import { koreanDayTime } from './format';
 import { CherrySaveSender } from './save-sender';
 
 const won = new Intl.NumberFormat('ko-KR');
-/** Cherry's KakaoTalk channel @cherry (public id _aBIeX, capital I). */
-export const CHERRY_KAKAO_CHANNEL_URL = 'https://pf.kakao.com/_aBIeX/friend';
 
 /**
  * Months one charge pays for. Groble subscriptions carry their cycle once the billing track adds
@@ -56,47 +54,37 @@ export function CherryProgressSteps({ subscription, mutuals, paid, firstCheckAt 
                     ? <small>마지막 확인 {koreanDayTime(subscription.last_checked_at)}</small>
                     : <><small>첫 확인 예정</small>{firstCheckAt ? <span className="ch-tag">{cherryCheckTime(firstCheckAt)}</span> : null}</>}
             </Step>
-            <Step state={checked ? 'run' : 'wait'} number={4} title="④ 새 맞팔이 생기면 카톡 알림">
+            <Step state={checked ? 'run' : 'wait'} number={4} title="④ 새 맞팔이 생기면 문자 알림">
                 <small>새로 맞팔한 계정과 리포트 링크를 보내드려요.</small>
             </Step>
         </ol>
     </section>;
 }
 
-function KakaoSymbol() {
-    // eslint-disable-next-line @next/next/no-img-element
-    return <img src="/cherry/assets/kakao-symbol.svg" width={22} height={22} alt="" />;
-}
-
-/** The example the mockup shows. Fixed sample accounts, so it can never be read as a real result. */
+/**
+ * The example the mockup shows: the two texts a new-mutual notice sends (body, then the report link alone).
+ * Fixed sample accounts, so it can never be read as a real result.
+ */
 function CherryAlertPreview() {
     return <section className="ch-preview">
-        <h2>이런 알림이 와요</h2>
-        <div className="ch-preview-frame"><div className="k-body">
-            <p className="k-date">예시</p>
-            <div className="k-row">
+        <h2>이런 문자가 와요</h2>
+        <div className="ch-preview-frame s-frame">
+            <div className="s-head">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className="k-avatar" src="/cherry/logo.png" alt="" />
-                <div>
-                    <p className="k-name">체리</p>
-                    <div className="k-card">
-                        <p className="k-card-top"><KakaoSymbol />알림톡 도착</p>
-                        <div className="k-card-body">
-                            <p className="k-kicker">@maru.onair_의 맞팔 변화</p>
-                            <h3>새 맞팔 2명을<br />확인했어요.</h3>
-                            <ul className="k-accounts">
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <li><img src="/cherry/assets/hero/seoa-profile.jpg" alt="" /><span><b>@seoa.ondo_</b><small>박서아</small></span></li>
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <li><img src="/cherry/assets/hero/rina-profile.jpg" alt="" /><span><b>@rina.wknd_</b><small>리나</small></span></li>
-                            </ul>
-                            <span className="k-button">리포트 보기</span>
-                        </div>
-                    </div>
-                    <p className="k-time">오전 9:07</p>
+                <img src="/cherry/logo.png" alt="" />
+                <p>체리</p>
+            </div>
+            <div className="s-body">
+                <p className="s-date">예시 · 오전 9:07</p>
+                <p className="s-bubble">[체리] 등록하신 @maru.onair_ 계정에서 새 맞팔 2명을 확인했어요.<br /><br />@seoa.ondo_<br />@rina.wknd_</p>
+                <div className="s-bubble s-link">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src="/cherry/og-report.jpg" alt="" />
+                    <p><b>새 맞팔 리포트 · 체리</b><small>yeosachin.com</small></p>
                 </div>
             </div>
-        </div></div>
+        </div>
+        <p className="ch-note s-caption">리포트 링크는 본문 바로 뒤에 한 통 더 보내드려요.</p>
     </section>;
 }
 
@@ -122,15 +110,7 @@ export function CherryAfterPay({ progress, late }: { progress: CherryProgressInp
         {late}
         <CherryProgressSteps {...progress} />
         <CherrySaveSender />
-        <CherryChannelButton />
         <CherryAlertPreview />
         <Link className="ch-button ch-button--quiet ch-home-link" href="/cherry/home" prefetch={false}>내 서비스로 가기</Link>
     </>;
-}
-
-export function CherryChannelButton() {
-    return <div className="ch-channel">
-        <a className="ch-button ch-button--kakao" href={CHERRY_KAKAO_CHANNEL_URL} target="_blank" rel="noopener noreferrer"><KakaoSymbol />카카오톡 채널 @cherry 추가</a>
-        <p className="ch-note">채널을 추가해 두면 알림을 바로 찾을 수 있어요</p>
-    </div>;
 }
