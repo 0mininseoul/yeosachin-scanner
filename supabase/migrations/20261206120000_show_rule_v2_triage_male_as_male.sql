@@ -8,9 +8,18 @@
 --     verdicts are left as they are),
 --   * the saved profile-AI outcome for that exact triage (operation key and result hash) reads
 --     inferredGender 'male' with confidence 'medium', from the name or the images,
---   * no operator review decision, no pre-feature nonpersonal admission, no corroborated official.
+--   * neither the feature analysis nor the gender resolver read the account as female,
+--   * the order has no applied operator review (its gate uses the review floor, not rule v2),
+--     no pre-feature nonpersonal admission and no corroborated official.
+-- The display set is narrower than the gate count on purpose: an account a later stage read as
+-- female stays in "기타".
 -- Feature rows, candidate selection, scoring and the female path are unchanged: only the summary
--- trigger and the audit assembly read the helper below.
+-- trigger and the audit assembly read the helper below. No backfill: finalized orders keep their
+-- saved counts and audits.
+--
+-- Audit rows relabelled here carry final reason 'gender_rule_v2_triage_male' and the triage model.
+-- They are a display rule, not a signed male verdict: recovery or review tools that read
+-- final_gender_output must not treat that reason as a verified non-female classification.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '25s';
@@ -21,40 +30,51 @@ LANGUAGE sql
 STABLE
 SET search_path = ''
 AS $$
+    WITH rule_v2_request AS MATERIALIZED (
+        SELECT request.id
+        FROM public.analysis_requests AS request
+        WHERE request.id = p_request_id
+          AND (request.paid_gender_rule_v2 OR EXISTS (
+              SELECT FROM public.paid_analysis_resumes AS resumed
+              WHERE resumed.request_id = request.id AND resumed.gender_rule = 'v2'
+          ))
+          AND NOT EXISTS (
+              SELECT FROM public.analysis_v2_paid_gender_applications AS applied
+              WHERE applied.request_id = request.id
+          )
+    ), outcome AS MATERIALIZED (
+        SELECT checkpoint.batch_key, entry.value AS outcome
+        FROM rule_v2_request
+        JOIN public.analysis_v2_ai_scoring_stage_checkpoints AS checkpoint
+          ON checkpoint.request_id = rule_v2_request.id
+         AND checkpoint.stage_kind = 'profile_ai_batch'
+        CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
+            CASE WHEN pg_catalog.jsonb_typeof(checkpoint.payload->'outcomes') = 'array'
+                THEN checkpoint.payload->'outcomes' ELSE '[]'::jsonb END
+        ) AS entry(value)
+        WHERE pg_catalog.jsonb_typeof(entry.value) = 'object'
+          AND entry.value->'triage'->'assessment'->>'inferredGender' = 'male'
+          AND entry.value->'triage'->'assessment'->>'confidence' = 'medium'
+          AND NOT entry.value ? 'paidGenderReviewDecision'
+          AND entry.value->>'v29FeatureAdmission' IS DISTINCT FROM 'nonpersonal_or_official'
+          AND entry.value->>'officialScreeningStatus' IS DISTINCT FROM 'corroborated_official'
+          AND entry.value->'feature'->'features'->>'gender' IS DISTINCT FROM 'female'
+    )
     SELECT COALESCE(pg_catalog.jsonb_agg(DISTINCT feature.candidate_id), '[]'::jsonb)
-    FROM public.analysis_requests AS request
+    FROM outcome
     JOIN public.analysis_v2_candidate_feature_rows AS feature
-      ON feature.request_id = request.id
-    JOIN public.analysis_v2_ai_scoring_stage_checkpoints AS checkpoint
-      ON checkpoint.request_id = feature.request_id
-     AND checkpoint.stage_kind = 'profile_ai_batch'
-     AND checkpoint.batch_key = feature.batch
-    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(
-        CASE WHEN pg_catalog.jsonb_typeof(checkpoint.payload->'outcomes') = 'array'
-            THEN checkpoint.payload->'outcomes' ELSE '[]'::jsonb END
-    ) AS entry(outcome)
-    LEFT JOIN public.analysis_v2_paid_gender_applications AS applied
-      ON applied.request_id = request.id
-    LEFT JOIN public.analysis_v2_paid_gender_reviews AS review
-      ON (review.request_id, review.revision) = (applied.request_id, applied.revision)
-    WHERE request.id = p_request_id
-      AND (request.paid_gender_rule_v2 OR EXISTS (
-          SELECT FROM public.paid_analysis_resumes AS resumed
-          WHERE resumed.request_id = request.id AND resumed.gender_rule = 'v2'
-      ))
-      AND feature.terminal_classification = 'unresolved'
+      ON feature.request_id = p_request_id
+     AND feature.batch = outcome.batch_key
+     AND feature.candidate_id = outcome.outcome->>'candidateId'
+     AND feature.gender_operation_key = outcome.outcome->>'genderOperationKey'
+     AND feature.gender_result_hash = outcome.outcome->>'genderResultHash'
+    LEFT JOIN public.analysis_v2_ai_result_checkpoints AS resolver
+      ON resolver.request_id = feature.request_id
+     AND resolver.operation_key = feature.gender_resolution_operation_key
+    WHERE feature.terminal_classification = 'unresolved'
       AND feature.classification_source IS DISTINCT FROM 'manual_review'
       AND feature.pre_feature_admission IS DISTINCT FROM 'nonpersonal_or_official'
-      AND NOT COALESCE(review.decisions ? feature.candidate_id, false)
-      AND pg_catalog.jsonb_typeof(entry.outcome) = 'object'
-      AND entry.outcome->>'candidateId' = feature.candidate_id
-      AND entry.outcome->>'genderOperationKey' = feature.gender_operation_key
-      AND entry.outcome->>'genderResultHash' = feature.gender_result_hash
-      AND entry.outcome->'triage'->'assessment'->>'inferredGender' = 'male'
-      AND entry.outcome->'triage'->'assessment'->>'confidence' = 'medium'
-      AND NOT entry.outcome ? 'paidGenderReviewDecision'
-      AND entry.outcome->>'v29FeatureAdmission' IS DISTINCT FROM 'nonpersonal_or_official'
-      AND entry.outcome->>'officialScreeningStatus' IS DISTINCT FROM 'corroborated_official';
+      AND resolver.result_json->'assessment'->>'inferredGender' IS DISTINCT FROM 'female';
 $$;
 REVOKE ALL ON FUNCTION public.analysis_v2_paid_gender_rule_v2_triage_male(uuid)
     FROM PUBLIC, anon, authenticated, service_role;
@@ -77,7 +97,7 @@ BEGIN$new$, 1),
          $new$            WHEN raw.terminal_classification = 'unresolved'
                 AND v_rule_v2_triage_male ? raw.candidate_id::text THEN 'verified_non_female'
             ELSE raw.terminal_classification END AS terminal_classification,$new$, 1),
-        -- Order audit: the final gender column and the hashed source set.
+        -- Order audit: the final gender columns and the hashed source set.
         ('public.assemble_analysis_order_audit_bundle(uuid)',
          $old$    v_nonpersonal_evidence JSONB := '{}'::JSONB;$old$,
          $new$    v_nonpersonal_evidence JSONB := '{}'::JSONB;
@@ -112,7 +132,9 @@ BEGIN$new$, 1),
                 WHEN 'media_unavailable' THEN 'unavailable'
                 ELSE 'unknown'
             END END,
-            final_checkpoint.model_name,
+            CASE WHEN feature.terminal_classification = 'unresolved'
+                    AND v_rule_v2_triage_male ? feature.candidate_id::text THEN initial_checkpoint.model_name
+                ELSE final_checkpoint.model_name END,
             CASE WHEN feature.terminal_classification = 'unresolved'
                     AND v_rule_v2_triage_male ? feature.candidate_id::text THEN 'medium'
                 ELSE final_checkpoint.result_json->'assessment'->>'confidence' END,
