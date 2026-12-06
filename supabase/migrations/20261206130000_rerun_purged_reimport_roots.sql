@@ -53,7 +53,7 @@ DECLARE
 BEGIN
     IF NEW.stage_kind IN ('relationships', 'target_evidence') AND EXISTS (
         SELECT FROM public.paid_purged_apify_reimports x
-        WHERE x.request_id = NEW.request_id AND x.roots_rerun_at IS NOT NULL
+        WHERE x.request_id = NEW.request_id AND x.roots_rerun_at IS NOT NULL AND x.advanced_at IS NULL
     ) THEN
         archived := public.paid_purged_apify_reimport_archived_root_v1(NEW.request_id, NEW.stage_kind);
         IF archived IS NULL OR (to_jsonb(NEW) - 'created_at') IS DISTINCT FROM (archived - 'created_at') THEN
@@ -524,7 +524,7 @@ BEGIN
     ) AS saved;
     DELETE FROM public.analysis_v2_dag_batch_topology t WHERE t.request_id = enrollment.request_id;
     DELETE FROM public.analysis_v2_dag_stage_manifests d WHERE d.request_id = enrollment.request_id;
-    UPDATE public.analysis_pipeline_jobs j SET scheduler_not_before_at = greatest(j.scheduler_not_before_at, now_at + interval '6 hours'),
+    UPDATE public.analysis_pipeline_jobs j SET scheduler_not_before_at = timestamptz '2099-01-01 00:00:00+00',
         updated_at = now_at
     WHERE j.request_id = enrollment.request_id AND j.job_key ~ '^track:private-names:batch:[0-9]+$';
 
