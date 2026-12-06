@@ -215,6 +215,17 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
         }
     }, []);
 
+    // Re-reads one order and swaps it into the loaded list, keeping the pages already open.
+    const refreshOrderRow = useCallback(async (orderId: string) => {
+        try {
+            const page = await requestJson(`/api/admin/orders?${new URLSearchParams({ orderId })}`, adminOrdersSchema);
+            const fresh = page.rows[0];
+            if (fresh) setOrders(previous => previous.map(row => (row.orderId === orderId ? fresh : row)));
+        } catch {
+            // The list keeps its row until the next refresh.
+        }
+    }, []);
+
     const refreshAll = useCallback((includeOrderList = true) => {
         const requests = [loadOverview(), loadInventory()];
         if (includeOrderList) requests.push(loadOrders(null));
@@ -432,7 +443,8 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                     onChanged={() => {
                         setDetailAttempt(value => value + 1);
                         setOrderListRefreshVersion(version => version + 1);
-                        refreshAll(true);
+                        void loadOverview();
+                        void refreshOrderRow(currentOrder.orderId);
                     }}
                 /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
