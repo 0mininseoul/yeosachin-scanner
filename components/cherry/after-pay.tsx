@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { cherryCheckTime } from '@/lib/services/cherry/kst-dates';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
 import { koreanDayTime } from './format';
+import { CherrySaveSender } from './save-sender';
 
 const won = new Intl.NumberFormat('ko-KR');
 /** Cherry's KakaoTalk channel @cherry (public id _aBIeX, capital I). */
@@ -120,6 +121,7 @@ export function CherryAfterPay({ progress, late }: { progress: CherryProgressInp
         </section>
         {late}
         <CherryProgressSteps {...progress} />
+        <CherrySaveSender />
         <CherryChannelButton />
         <CherryAlertPreview />
         <Link className="ch-button ch-button--quiet ch-home-link" href="/cherry/home" prefetch={false}>내 서비스로 가기</Link>
