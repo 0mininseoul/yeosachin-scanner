@@ -2881,11 +2881,28 @@ export function createPaidBasic1601FeatureReplayIdentity(
     return paidBasicFeatureReplayIdentity(source, PAID_BASIC_1601_FEATURE_REPLAY_PROMPT_VERSION);
 }
 
+/**
+ * Production feature thinking override, pinned per paid order
+ * (analysis_requests.feature_thinking_low). Only v2.11 accepts it; everything
+ * else in the v2.11 feature call stays as is.
+ */
+export type FeatureProductionThinkingLevel = 'LOW';
+
+function assertFeatureProductionThinkingLevel(
+    policyVersion: AiStagePolicyVersion,
+    thinkingLevel: unknown,
+): asserts thinkingLevel is FeatureProductionThinkingLevel | undefined {
+    if (thinkingLevel === undefined) return;
+    if (thinkingLevel !== 'LOW' || policyVersion !== AI_STAGE_POLICY_V211_VERSION) {
+        throw new Error('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+    }
+}
+
 function projectFeatureAnalysis(
     rawInput: FeatureAnalysisInput,
     policyVersion: AiStagePolicyVersion,
     escalationOverride?: VertexAiEscalationReason | null,
-    thinkingLevel?: FeatureEvalThinkingLevel,
+    thinkingLevel?: FeatureEvalThinkingLevel | FeatureProductionThinkingLevel,
 ) {
     const input = featureAnalysisInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
@@ -2906,9 +2923,15 @@ function projectFeatureAnalysis(
 export function createFeatureAnalysisResultIdentity(
     rawInput: FeatureAnalysisInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_VERSION,
-    options: { escalationReason?: VertexAiEscalationReason | null } = {},
+    options: {
+        escalationReason?: VertexAiEscalationReason | null;
+        featureThinkingLevel?: FeatureProductionThinkingLevel;
+    } = {},
 ): AnalysisV2AiResultIdentity {
-    return projectFeatureAnalysis(rawInput, policyVersion, options.escalationReason).identity;
+    assertFeatureProductionThinkingLevel(policyVersion, options.featureThinkingLevel);
+    return projectFeatureAnalysis(
+        rawInput, policyVersion, options.escalationReason, options.featureThinkingLevel,
+    ).identity;
 }
 
 function featureSchemaForProjection(
@@ -3215,6 +3238,11 @@ export async function featureAnalysis(
         replayCapability?: ReplayStatelessCapability;
         escalationReason?: VertexAiEscalationReason | null;
         replayThinkingLevel?: FeatureEvalThinkingLevel;
+        /**
+         * Production per-order override. Unlike replayThinkingLevel it keeps the v2.11
+         * attempt budget, response retries and oneLineOverview repair.
+         */
+        featureThinkingLevel?: FeatureProductionThinkingLevel;
         paidBasic2047Replay?: PaidBasic2047FeatureReplay & { repeatFeatureReplay?: true };
         paidBasic1601Replay?: PaidBasic2047FeatureReplay;
         paidBasic010351Replay?: PaidBasic2047FeatureReplay;
@@ -3229,7 +3257,18 @@ export async function featureAnalysis(
     )) {
         throw new Error('DEV_STANDARD_EVAL_FEATURE_POLICY_INVALID');
     }
-    const projection = projectFeatureAnalysis(rawInput, policyVersion, options.escalationReason, thinkingLevel);
+    const productionThinkingLevel = options.featureThinkingLevel;
+    assertFeatureProductionThinkingLevel(policyVersion, productionThinkingLevel);
+    if (productionThinkingLevel !== undefined && (
+        thinkingLevel !== undefined || options.replayCapability !== undefined
+        || options.escalationReason !== undefined || options.paidBasic2047Replay
+        || options.paidBasic1601Replay || options.paidBasic010351Replay
+    )) {
+        throw new Error('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+    }
+    const projection = projectFeatureAnalysis(
+        rawInput, policyVersion, options.escalationReason, thinkingLevel ?? productionThinkingLevel,
+    );
     const { input, media, escalationReason, prompt } = projection;
     const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay ?? options.paidBasic010351Replay;
     const replayName = options.paidBasic010351Replay ? 'PAID_BASIC_010351_FEATURE'
@@ -3278,6 +3317,9 @@ export async function featureAnalysis(
                         maxAttempts: conciergeBatchFeatureAnalysisMaxAttempts(),
                         retryResponseRejections: true,
                     }
+                    : {}),
+                ...(productionThinkingLevel !== undefined
+                    ? { thinkingLevel: productionThinkingLevel }
                     : {}),
                 ...(prepared.singleProviderCall
                     ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false }

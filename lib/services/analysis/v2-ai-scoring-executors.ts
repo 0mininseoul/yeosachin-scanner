@@ -1271,7 +1271,9 @@ async function captureDevStandardEval(
     if (!capture || context.riskPolicyVersion !== 'risk-policy-v2.5') return;
     try {
         const policy = await context.loadAiPolicy?.() ?? context;
-        if (policy.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION) await capture(build);
+        // The evaluation compares HIGH and MEDIUM against a HIGH production key.
+        if (policy.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
+            && policy.featureThinkingLevel === undefined) await capture(build);
     } catch {
         // The optional evaluation must never block either score checkpoint.
         console.warn('DEV_STANDARD_EVAL_CAPTURE_FAILED');
@@ -2345,7 +2347,8 @@ async function resolveStrictPrimaryRevenueOutcomes(
 
 function aiJobFence(
     context: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>,
-    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'> = context,
+    policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'
+        | 'featureThinkingLevel'> = context,
 ) {
     if (!policy.aiStagePolicyVersion) {
         throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
@@ -2355,6 +2358,7 @@ function aiJobFence(
         aiStagePolicyVersion: policy.aiStagePolicyVersion,
         schedulerCapability: policy.schedulerCapability,
         followupOutputHeadroom: policy.followupOutputHeadroom,
+        ...(policy.featureThinkingLevel ? { featureThinkingLevel: policy.featureThinkingLevel } : {}),
         paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
         publicDisplayNameAdvisory: context.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: context.retainedStandard0956UnavailableResolvers,
@@ -2693,6 +2697,15 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || scopedProfileReplay)) {
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
+            // Pinned only on new paid orders. The archived and order-specific recoveries
+            // replay HIGH feature keys, so a LOW order must never reach them.
+            const featureThinkingLow = aiFence.featureThinkingLevel === 'LOW';
+            if (featureThinkingLow && (aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || aiFence.schedulerCapability !== 'scheduler-v1' || plusArchiveRecovery || incidentRecovery
+                || scopedProfileReplay || retainedBasic)) {
+                throw new Error('ANALYSIS_V2_FEATURE_THINKING_POLICY_MISMATCH');
+            }
+            const featureIdentityOptions = featureThinkingLow ? { featureThinkingLevel: 'LOW' as const } : {};
             const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
                 && (context.state.planId === 'standard' || displayNameTriage
                     || (plusArchiveRecovery && !protectedPlusArchiveBatch))
@@ -3182,7 +3195,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                     };
                     const retainedProfile = scopedProfileReplay?.get(candidateId);
                     const featureKey = inputStore || retainedFeaturesOnly
-                        ? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey : null;
+                        ? createFeatureAnalysisResultIdentity(
+                            featureInput, inputQualityPolicyVersion, featureIdentityOptions,
+                        ).operationKey : null;
                     if (retainedProfile && featureKey !== retainedProfile.featureOperationKey) {
                         throw new Error(scopedProfileReplayDrift);
                     }
@@ -3222,7 +3237,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         // A reused feature has no fresh dispatch boundary. Its resolver still
                         // reads the exact checkpoint before deciding whether to call the provider.
                         if (admittedResolver && shouldStartResolver && !resolverHandle) {
-                            const expectedKey = featureKey ?? createFeatureAnalysisResultIdentity(featureInput, inputQualityPolicyVersion).operationKey;
+                            const expectedKey = featureKey ?? createFeatureAnalysisResultIdentity(
+                                featureInput, inputQualityPolicyVersion, featureIdentityOptions,
+                            ).operationKey;
                             startResolver(!featureReservedThisDelivery && features.source === 'checkpoint'
                                 && !!features.resultHash && features.operationKey === expectedKey);
                         }

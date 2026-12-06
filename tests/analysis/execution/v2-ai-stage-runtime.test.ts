@@ -880,6 +880,50 @@ describe('durable V2 AI stage runtime', () => {
         expect(canIsolatePaidFeatureForbidden).toHaveBeenCalledTimes(status === 403 && !flag ? 1 : 0);
     });
 
+    it('binds a pinned LOW feature fence to the LOW identity and leaves unflagged calls unchanged', async () => {
+        const input = {
+            triage: {
+                assessment: {
+                    inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: ['profile:fixture'],
+                },
+                routingDecision: 'route_to_feature_analysis',
+                routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: ['profile:fixture'],
+            },
+            bio: null,
+            media: [{ selectionId: 'profile:fixture', kind: 'profile', normalizedJpegBase64: '/9j/2Q==' }],
+            captions: [],
+        } as const;
+        const stop = new Error('stop after capture');
+        const runFeatures = vi.fn().mockRejectedValue(stop);
+        const baseAudit = cachedAuditFactory({}).createAudit;
+        const audits: Parameters<typeof baseAudit>[0][] = [];
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            runFeatures,
+            createAudit: options => {
+                audits.push(options);
+                return baseAudit(options);
+            },
+        });
+        const v211Fence = { ...fence, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION };
+        await expect(runtime.features(structuredClone(input) as never, v211Fence)).rejects.toBe(stop);
+        await expect(runtime.features(structuredClone(input) as never, {
+            ...v211Fence, featureThinkingLevel: 'LOW',
+        })).rejects.toBe(stop);
+
+        const high = createFeatureAnalysisResultIdentity(structuredClone(input) as never, AI_STAGE_POLICY_V211_VERSION);
+        const low = createFeatureAnalysisResultIdentity(structuredClone(input) as never, AI_STAGE_POLICY_V211_VERSION, {
+            featureThinkingLevel: 'LOW',
+        });
+        expect(audits.map(options => options.resultIdentity)).toEqual([high, low]);
+        expect(runFeatures.mock.calls[0]?.[2]).toStrictEqual({ aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION });
+        expect(runFeatures.mock.calls[1]?.[2]).toStrictEqual({
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            featureThinkingLevel: 'LOW',
+        });
+    });
+
     it('permits only the pinned paid feature correction as a single provider call', async () => {
         const input = {
             triage: {
