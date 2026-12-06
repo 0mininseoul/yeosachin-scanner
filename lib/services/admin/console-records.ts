@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { SIGNUP_ATTRIBUTION_LABELS } from '@/lib/services/identity/kakao-signup-attribution';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
+import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
 } from '@/lib/contracts/admin-user-order-history';
@@ -160,6 +161,8 @@ const adminOrderRowSchema = z.object({
     requestId: z.string().uuid().nullable(),
     orderStatus: adminPaidOrderStatusSchema,
     recoveryWaiting: z.boolean().optional(),
+    hold: adminOrderHoldSchema.nullable().optional(),
+    holdable: z.boolean().optional(),
     resultPublished: z.boolean().optional(),
     preflightId: z.string().uuid().nullable(),
     preflightScreenArchived: z.boolean(),

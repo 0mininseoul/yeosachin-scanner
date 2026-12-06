@@ -23,6 +23,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView, OrderTimeline } from './order-detail-view';
+import { OrderHoldControl } from './order-hold-control';
 import { OrderLiveProgress } from './order-live-progress';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
@@ -211,6 +212,17 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             setOrdersError(errorMessage(caught, '주문 목록을 불러오지 못했습니다.'));
         } finally {
             if (ordersSequence.current === sequence) setOrdersLoading(false);
+        }
+    }, []);
+
+    // Re-reads one order and swaps it into the loaded list, keeping the pages already open.
+    const refreshOrderRow = useCallback(async (orderId: string) => {
+        try {
+            const page = await requestJson(`/api/admin/orders?${new URLSearchParams({ orderId })}`, adminOrdersSchema);
+            const fresh = page.rows[0];
+            if (fresh) setOrders(previous => previous.map(row => (row.orderId === orderId ? fresh : row)));
+        } catch {
+            // The list keeps its row until the next refresh.
         }
     }, []);
 
@@ -422,6 +434,19 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                 </button></div> : null}
             {currentOrder && !currentOrder.retainedOrder && ['paid', 'analysis_in_progress'].includes(currentOrder.orderStatus)
                 ? <OrderLiveProgress key={currentOrder.orderId} orderId={currentOrder.orderId} /> : null}
+            {currentOrder
+                ? <OrderHoldControl
+                    key={`hold:${currentOrder.orderId}:${currentOrder.hold?.heldAt ?? 'none'}`}
+                    orderId={currentOrder.orderId}
+                    hold={currentOrder.hold ?? null}
+                    holdable={currentOrder.holdable === true}
+                    onChanged={() => {
+                        setDetailAttempt(value => value + 1);
+                        setOrderListRefreshVersion(version => version + 1);
+                        void loadOverview();
+                        void refreshOrderRow(currentOrder.orderId);
+                    }}
+                /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
             <OrderDetailView
                 key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}

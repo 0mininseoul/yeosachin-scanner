@@ -42,7 +42,7 @@ export async function GET(request: Request) {
             return privateJson({ ...page, rows: page.rows.map(row => ({ ...row, appliedAnalysisStatus: status })) });
         }
         const activePaidOrders = page.rows.flatMap(row => (
-            row.orderStatus === 'analysis_in_progress' && row.requestId
+            row.orderStatus === 'analysis_in_progress' && row.requestId && !row.hold
             && row.paidAmountKrw !== null && row.paidAmountKrw > 0 ? [row.orderId] : []
         ));
         const precisionReviewOrders = await loadEarlybirdFinalAnalysisFailures(activePaidOrders, null, requestId ?? null);
