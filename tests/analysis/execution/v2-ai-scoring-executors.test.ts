@@ -5025,6 +5025,57 @@ describe('V2 AI and scoring executors', () => {
         if (fetched) expect(media.length).toBeGreaterThan(0);
     });
 
+    it.each([
+        { reviewed: true },
+        { reviewed: false },
+    ])('fetches the images of an operator-confirmed woman who has no saved bundle (reviewed: $reviewed)', async ({ reviewed }) => {
+        const memoryState = memory();
+        const candidate = {
+            ...completeCarouselOutcome('woman.one'),
+            mediaBundlePersisted: false,
+            ...(reviewed ? { paidGenderReviewDecision: 'female' as const } : {}),
+        };
+        memoryState.outcomes = [candidate];
+        memoryState.reverse = {
+            revision: 1, resultHash: digest('reverse'),
+            rows: [{ candidateId: candidate.candidateId, shortlistRank: 1, status: 'observed_not_found', operationKey: 'provider-op' }],
+        };
+        memoryState.final = {
+            revision: 1, resultHash: digest('final'), candidates: [],
+            narrativeCandidateIds: [candidate.candidateId], narrativeBatchHash: digest('narrative-batch'),
+        };
+        const normalizeMedia = vi.fn(async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+        const narrative = vi.fn(async (input: Parameters<AnalysisV2AiStageRuntime['narrative']>[0]) => {
+            highRiskNarrativeInputSchema.parse(input);
+            return ({
+                result: {
+                    lines: ['차분한 일상을 기록하는 계정이에요.', '프로필 소개가 눈에 띄네요.'] as [string, string],
+                    evidenceRefs: [['profile:bio'], ['profile:bio']] as [string[], string[]],
+                    source: 'gemini' as const,
+                },
+                operationKey: `high-risk-narrative:${digest('narrative')}`,
+                resultHash: digest('narrative-result'),
+                source: 'checkpoint' as const,
+            });
+        });
+        const deps = dependencies(memoryState, { normalizeMedia });
+        deps.ai.narrative = narrative;
+        deps.mediaStore.loadBundle = vi.fn(async () => null);
+        const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
+        const run = registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        if (!reviewed) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_NARRATIVE_FEATURE_MISSING');
+            expect(narrative).not.toHaveBeenCalled();
+            return;
+        }
+        await run;
+        expect(deps.mediaStore.loadBundle).not.toHaveBeenCalled();
+        expect(normalizeMedia).toHaveBeenCalled();
+        const media = narrative.mock.calls[0]![0].media;
+        expect(media.length).toBeGreaterThan(0);
+        expect(media.every(item => candidate.feature!.analyzedSelectionIds.includes(item.selectionId))).toBe(true);
+    });
+
     it('drops the caption of an image that could not be fetched again so the narrative input stays valid', async () => {
         const memoryState = memory();
         const candidate = completeCarouselOutcome('woman.one');
