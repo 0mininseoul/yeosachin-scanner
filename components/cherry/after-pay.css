@@ -99,3 +99,13 @@
 .ch-mutual-link { display: block; margin-top: 14px; padding: 16px 18px; border-radius: 18px; background: var(--hero); }
 .ch-mutual-link:hover strong { color: var(--cherry); }
 .ch-mutual-link strong { display: block; font-weight: 800; transition: color 150ms ease; }
+
+/* Save the notice sender, so iPhone opens the links in our texts */
+.ch-sender { margin-top: 6px; margin-bottom: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 22px; background: #fff; }
+.ch-sender-head { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: start; }
+.ch-sender-head img { width: 48px; height: 48px; border-radius: 50%; }
+.ch-sender h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }
+.ch-sender p { margin-top: 4px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.ch-sender p b { color: var(--ink); font-family: var(--digits); font-weight: 700; white-space: nowrap; }
+.ch-sender .ch-button { margin-top: 14px; }
+.ch-sender-copy { display: block; margin: 10px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

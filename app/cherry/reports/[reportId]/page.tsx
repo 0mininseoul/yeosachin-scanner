@@ -1,3 +1,4 @@
+import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { CherryMutualReportView, CherryReportView, CherrySuspendedReport } from '@/components/cherry/report-view';
@@ -5,10 +6,12 @@ import { CherryBar } from '@/components/cherry/shell';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberReport } from '@/lib/services/cherry/member';
 import { loadMutualReport } from '@/lib/services/cherry/mutual-report';
+import { cherryOpenGraph } from '@/lib/services/cherry/link-preview';
 import { isCherrySubscriptionSuspended } from '@/lib/services/cherry/target-reports';
 import { cherryUser } from '@/lib/services/cherry/session';
 
 export const dynamic = 'force-dynamic';
+export const metadata: Metadata = cherryOpenGraph('report');
 
 export default async function CherryReportPage({ params }: { params: Promise<{ reportId: string }> }) {
     const { reportId } = await params;
