@@ -42,6 +42,14 @@ export class AccountDeletionError extends Error {
     }
 }
 
+// A retry after a failed completion finds the Auth user already deleted. That is the
+// state this step is meant to reach, so it counts as done.
+export function isAuthUserAlreadyDeleted(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const { status, code } = error as { status?: unknown; code?: unknown };
+    return code === 'user_not_found' || status === 404;
+}
+
 export async function deleteAccountPermanently(
     accountId: string,
     dependencies: Dependencies = {},
@@ -134,7 +142,8 @@ export async function deleteAccountPermanently(
 
     if (parsed.data.state !== 'database_purged') {
         // Withdrawal erases only the member's name, phone, email and profile photo.
-        // Analyses, results and result images are kept.
+        // Analyses, results and result images are kept. object_count is the number of
+        // retained images; the key stays so a retried step keeps its evidence hash.
         await recordLifecycle('database_purged', 'prepared:database', {
             phase: 'database',
             object_count: parsed.data.objectKeys.length,
@@ -170,7 +179,7 @@ export async function deleteAccountPermanently(
             await dependencies.deleteAuthUser(id);
         } else {
             const { error } = await supabaseAdmin.auth.admin.deleteUser(id, false);
-            if (error) throw error;
+            if (error && !isAuthUserAlreadyDeleted(error)) throw error;
         }
     } catch {
         throw new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED');

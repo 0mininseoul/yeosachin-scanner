@@ -1,10 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { AccountDeletionError, deleteAccountPermanently } from '../../../lib/services/identity/account-deletion';
+import {
+    AccountDeletionError,
+    deleteAccountPermanently,
+    isAuthUserAlreadyDeleted,
+} from '../../../lib/services/identity/account-deletion';
 import { parseAccountDeletionRetryArgs, runAccountDeletionRetry } from '../../../scripts/retry-account-deletions';
 import { CANONICAL_MIRROR_TIMEOUT_MS } from '@/lib/services/operations/canonical-operations-store';
 
 describe('deleteAccountPermanently', () => {
-    it('queues result images inside the database purge before Auth deletion', async () => {
+    it('runs the database step before Auth deletion and deletes no result image', async () => {
         const calls: string[] = [];
         const rpc = vi.fn(async (name: string) => {
             calls.push(`rpc:${name}`);
@@ -46,6 +50,14 @@ describe('deleteAccountPermanently', () => {
 
         expect(rpc).toHaveBeenCalledTimes(2);
         expect(deleteAuthUser).not.toHaveBeenCalled();
+    });
+
+    it('treats an Auth user that is already gone as deleted, and nothing else', () => {
+        expect(isAuthUserAlreadyDeleted({ status: 404, code: 'user_not_found' })).toBe(true);
+        expect(isAuthUserAlreadyDeleted({ status: 404 })).toBe(true);
+        expect(isAuthUserAlreadyDeleted({ status: 500, code: 'unexpected_failure' })).toBe(false);
+        expect(isAuthUserAlreadyDeleted(new Error('network'))).toBe(false);
+        expect(isAuthUserAlreadyDeleted(null)).toBe(false);
     });
 
     it('stops before any analyzer deletion when Cherry data cannot be removed', async () => {
