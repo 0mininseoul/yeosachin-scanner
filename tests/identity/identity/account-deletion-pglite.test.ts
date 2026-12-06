@@ -77,7 +77,7 @@ const landingRetirementFence = sliceBetween(
     'REVOKE EXECUTE ON FUNCTION public.create_or_replay_landing_lead_capture',
 );
 const keepWithdrawnDataMigration = readFileSync(new URL(
-    '../../../supabase/migrations/20261206180000_keep_withdrawn_account_data_except_contacts.sql',
+    '../../../supabase/migrations/20261206230000_keep_withdrawn_account_data_except_contacts.sql',
     import.meta.url,
 ), 'utf8');
 const db = await PGlite.create({ extensions: { pgcrypto } });
