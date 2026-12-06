@@ -439,13 +439,6 @@ export const ADMISSIBLE_AI_STAGE_POLICY_VERSIONS = Object.freeze([
 ] as const);
 export type AdmissibleAiStagePolicyVersion = typeof ADMISSIBLE_AI_STAGE_POLICY_VERSIONS[number];
 
-export function isAdmissibleAiStagePolicyVersion(
-    value: unknown
-): value is AdmissibleAiStagePolicyVersion {
-    return typeof value === 'string'
-        && (ADMISSIBLE_AI_STAGE_POLICY_VERSIONS as readonly string[]).includes(value);
-}
-
 export function selectAiStagePolicyVersion({
     costOptimizationV212RolloutMode,
     accessMode,

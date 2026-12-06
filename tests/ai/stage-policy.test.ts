@@ -24,7 +24,6 @@ import {
     paidFollowupOutputLimit,
     selectAiStagePolicyVersion,
     ADMISSIBLE_AI_STAGE_POLICY_VERSIONS,
-    isAdmissibleAiStagePolicyVersion,
 } from '../../lib/services/ai/stage-policy';
 
 const V26_POLICY_SNAPSHOT = {
@@ -442,14 +441,12 @@ describe('V2 AI stage policy', () => {
                 accessMode: 'test_entitlement',
             })).toBe(AI_STAGE_POLICY_V211_VERSION);
         }
-        expect(isAdmissibleAiStagePolicyVersion(AI_STAGE_POLICY_V211_VERSION)).toBe(true);
-        expect(isAdmissibleAiStagePolicyVersion(AI_STAGE_POLICY_V212_VERSION)).toBe(true);
         for (const legacy of [
             'ai-stage-policy-v2.6', 'ai-stage-policy-v2.7', 'ai-stage-policy-v2.8',
             'ai-stage-policy-v2.9', 'ai-stage-policy-v2.10',
         ] as const) {
             // Not admissible for new requests, but still readable for stored ones.
-            expect(isAdmissibleAiStagePolicyVersion(legacy)).toBe(false);
+            expect(ADMISSIBLE_AI_STAGE_POLICY_VERSIONS).not.toContain(legacy);
             expect(() => getAiStagePolicy(legacy, 'featureAnalysis')).not.toThrow();
         }
     });
