@@ -10,10 +10,6 @@ import {
     type AccountLifecycleInput,
 } from '@/lib/services/operations/canonical-operations-store';
 import { accountDeletionCanonicalAdapter } from './account-deletion-canonical-adapter';
-import {
-    createResultImageR2Writer,
-    loadResultImageR2Config,
-} from '@/lib/services/media/r2-result-image-store';
 import { purgeCherryAccount } from '@/lib/services/cherry/account';
 
 const beginResultSchema = z.object({
@@ -24,7 +20,6 @@ const beginResultSchema = z.object({
 type RpcResult = Promise<{ data: unknown; error: unknown }>;
 type Dependencies = {
     rpc?: (name: string, params: Record<string, unknown>) => RpcResult;
-    deleteObject?: (objectKey: string) => Promise<void>;
     deleteAuthUser?: (accountId: string) => Promise<void>;
     purgeCherry?: (accountId: string) => Promise<void>;
     dualWrite?: boolean;
@@ -38,7 +33,6 @@ export class AccountDeletionError extends Error {
     constructor(readonly code:
         | 'ACCOUNT_DELETION_BEGIN_FAILED'
         | 'ACCOUNT_DELETION_RESULT_INVALID'
-        | 'ACCOUNT_DELETION_OBJECT_PURGE_FAILED'
         | 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED'
         | 'ACCOUNT_DELETION_AUTH_DELETE_FAILED'
         | 'ACCOUNT_DELETION_COMPLETION_FAILED'
@@ -139,46 +133,8 @@ export async function deleteAccountPermanently(
     }
 
     if (parsed.data.state !== 'database_purged') {
-        await recordLifecycle('deletion_requested', 'prepared:objects', {
-            phase: 'objects',
-            object_count: parsed.data.objectKeys.length,
-        });
-        let deleteObject = dependencies.deleteObject;
-        if (!deleteObject && parsed.data.objectKeys.length > 0) {
-            const writer = createResultImageR2Writer(loadResultImageR2Config(process.env));
-            deleteObject = (key) => writer.delete(key);
-        }
-        try {
-            for (const [index, objectKey] of parsed.data.objectKeys.entries()) {
-                const objectKeyHash = canonicalJsonHash('account-delete-object', objectKey);
-                await recordLifecycle('objects_purged', `prepared:object:${index}`, {
-                    phase: 'object',
-                    index,
-                    object_key_hash: objectKeyHash,
-                });
-                await recordLifecycle('objects_purged', `started:object:${index}`, {
-                    phase: 'object',
-                    index,
-                    object_key_hash: objectKeyHash,
-                });
-                if (!deleteObject) throw new Error('missing object writer');
-                await deleteObject(objectKey);
-                await recordLifecycle('objects_purged', `completed:object:${index}`, {
-                    phase: 'object',
-                    index,
-                    object_key_hash: objectKeyHash,
-                });
-            }
-        } catch (error) {
-            if (
-                error instanceof AccountDeletionError
-                && error.code === 'ACCOUNT_DELETION_LIFECYCLE_UNAVAILABLE'
-            ) {
-                throw error;
-            }
-            throw new AccountDeletionError('ACCOUNT_DELETION_OBJECT_PURGE_FAILED');
-        }
-
+        // Result images are queued in the database transaction below. This runtime holds
+        // only a read credential; the paid worker deletes queued images from R2.
         await recordLifecycle('database_purged', 'prepared:database', {
             phase: 'database',
             object_count: parsed.data.objectKeys.length,
@@ -187,10 +143,7 @@ export async function deleteAccountPermanently(
             phase: 'database',
             object_count: parsed.data.objectKeys.length,
         });
-        const finalized = await rpc('finalize_account_deletion_database_v1', {
-            p_account_id: id,
-            p_deleted_object_keys: parsed.data.objectKeys,
-        });
+        const finalized = await rpc('finalize_account_deletion_database_v2', { p_account_id: id });
         if (finalized.error) {
             throw new AccountDeletionError('ACCOUNT_DELETION_DATABASE_PURGE_FAILED');
         }

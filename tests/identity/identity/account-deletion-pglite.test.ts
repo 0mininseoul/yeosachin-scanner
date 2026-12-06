@@ -51,6 +51,19 @@ const bliteMigration = readFileSync(new URL(
     `../../../supabase/migrations/${bliteMigrationName}`,
     import.meta.url,
 ), 'utf8');
+const groblePhoneMatching = readFileSync(new URL(
+    '../../../supabase/migrations/20260719131000_add_groble_phone_matching.sql',
+    import.meta.url,
+), 'utf8');
+const buyerMatchGuard = groblePhoneMatching.slice(
+    groblePhoneMatching.indexOf('CREATE OR REPLACE FUNCTION public.protect_earlybird_order_buyer_match_snapshot()'),
+    groblePhoneMatching.indexOf('EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();')
+        + 'EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();'.length,
+);
+const phoneBuyerDeletionMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261206180000_finish_account_deletion_for_phone_buyers.sql',
+    import.meta.url,
+), 'utf8');
 const db = await PGlite.create({ extensions: { pgcrypto } });
 
 const owner = '6d809496-1cb8-4e4f-a081-8efc14a7a64c';
@@ -95,7 +108,15 @@ CREATE TABLE public.analysis_v2_score_audit_sources (request_id uuid references 
 CREATE TABLE public.analysis_v2_score_audit_scan_locators (request_id uuid primary key references public.analysis_requests(id));
 CREATE TABLE public.analysis_v2_result_coverage_telemetry (request_id uuid primary key references public.analysis_requests(id));
 CREATE TABLE public.analysis_v2_result_image_manifests (request_id uuid primary key references public.analysis_requests(id));
-CREATE TABLE public.analysis_v2_result_image_objects (request_id uuid references public.analysis_requests(id), object_key text, primary key(request_id, object_key));
+CREATE TABLE public.analysis_v2_result_image_objects (
+ request_id uuid references public.analysis_requests(id), kind text not null default 'female',
+ candidate_locator text not null, status text not null default 'ready', object_key text unique,
+ primary key(request_id, kind, candidate_locator)
+);
+CREATE TABLE public.analysis_v2_result_image_purge_outbox (
+ object_key text primary key, request_id uuid not null, kind text not null, candidate_locator text not null,
+ reason text not null check (reason in ('owner_delete', 'expired')), status text not null default 'pending'
+);
 CREATE TABLE public.analysis_result_share_observations (id uuid primary key, request_id uuid references public.analysis_requests(id));
 CREATE TABLE public.analysis_preflights (
  id uuid primary key, user_id uuid references public.users(id), target_instagram_id text not null,
@@ -222,6 +243,7 @@ ALTER TABLE public.earlybird_fulfillments ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.earlybird_fulfillments FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT ON public.earlybird_orders,public.analysis_requests,public.users TO service_role;
 `);
+await db.exec(buyerMatchGuard);
 await db.exec(migration);
 await db.exec(hotfixMigration);
 await db.exec(bliteMigration);
@@ -233,6 +255,7 @@ await db.exec(finalFailureMigration);
 await db.exec(timelineStatusMigration);
 await db.exec(precisionReviewHistoryMigration);
 await db.exec(appendPrecisionReviewHistoryMigration);
+await db.exec(phoneBuyerDeletionMigration);
 
 describe('account deletion migration', () => {
     afterAll(async () => db.close());
@@ -604,5 +627,89 @@ describe('account deletion migration', () => {
         await expect(db.query(`UPDATE public.analysis_preflights
             SET pii_scrubbed_at = now() WHERE id = '5d809496-1cb8-4e4f-a081-8efc14a7a64c'`))
             .rejects.toThrow('analysis_preflights_timestamp_order_check');
+    });
+
+    it('purges a phone-matched paid buyer and hands result images to the worker purge outbox', async () => {
+        const buyer = 'b1000000-0000-4000-8000-000000000001';
+        const request = 'b1000000-0000-4000-8000-000000000002';
+        const order = 'b1000000-0000-4000-8000-000000000003';
+        const keys = [`v1/${'a'.repeat(32)}/female/${'1'.repeat(32)}.webp`, `v1/${'a'.repeat(32)}/target/${'2'.repeat(32)}.webp`];
+        await db.query(`INSERT INTO public.users(id,email,provider,phone_number,account_class,traffic_class,lifecycle)
+            VALUES ($1,'buyer@example.test','kakao','01012345678','production','external','active')`, [buyer]);
+        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status)
+            VALUES ($1,$2,'buyer_target','completed')`, [request, buyer]);
+        await db.query(`INSERT INTO public.analysis_v2_result_image_objects(request_id,kind,candidate_locator,status,object_key)
+            VALUES ($1,'female','c1','ready',$2),($1,'target','target','ready',$3),($1,'private','c2','capture_failed',NULL)`,
+        [request, keys[0], keys[1]]);
+        await db.query(`INSERT INTO public.earlybird_orders(id,user_id,target_instagram_id,target_followers_count,target_following_count,
+            exclusion_decision,buyer_match_policy,expected_buyer_phone_number_normalized,expected_buyer_phone_verification_source,
+            expected_buyer_phone_verified_at,disclosure_text,status,result_request_id,paid_at,actual_amount_krw,payment_id)
+            VALUES ($1,$2,'buyer_target',10,11,'skip','verified_kakao_phone','+821012345678','kakao_rest_api',
+                '2026-12-03T00:00:00Z','accepted','completed',$3,'2026-12-03T00:00:00Z',14900,'phone-payment')`, [order, buyer, request]);
+
+        await db.query(`SELECT public.begin_account_deletion_v1($1)`, [buyer]);
+        expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
+            .toEqual({ result: { state: 'database_purged' } });
+
+        expect((await db.query(`SELECT buyer_match_policy,expected_buyer_phone_number_normalized,expected_buyer_phone_verification_source,
+            expected_buyer_phone_verified_at,disclosure_text,status,payment_id,actual_amount_krw,target_instagram_id,result_request_id
+            FROM public.earlybird_orders WHERE id=$1`, [order])).rows[0]).toEqual({
+            buyer_match_policy: 'legacy_email', expected_buyer_phone_number_normalized: null,
+            expected_buyer_phone_verification_source: null, expected_buyer_phone_verified_at: null,
+            disclosure_text: 'retained_order_ledger', status: 'completed', payment_id: 'phone-payment',
+            actual_amount_krw: 14900, target_instagram_id: 'deleted', result_request_id: null,
+        });
+        expect((await db.query(`SELECT object_key,request_id,reason,status FROM public.analysis_v2_result_image_purge_outbox
+            WHERE request_id=$1 ORDER BY object_key`, [request])).rows).toEqual(keys.map(objectKey => ({
+            object_key: objectKey, request_id: request, reason: 'owner_delete', status: 'pending',
+        })));
+        expect((await db.query(`SELECT 1 FROM public.analysis_v2_result_image_objects WHERE request_id=$1`, [request])).rows)
+            .toHaveLength(0);
+        expect((await db.query(`SELECT state FROM public.account_deletion_jobs WHERE account_id=$1`, [buyer])).rows[0])
+            .toEqual({ state: 'database_purged' });
+        expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
+            .toEqual({ result: { state: 'database_purged' } });
+    });
+
+    it('keeps the buyer phone snapshot immutable outside an account deletion', async () => {
+        const buyer = 'b2000000-0000-4000-8000-000000000001';
+        const order = 'b2000000-0000-4000-8000-000000000003';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
+            VALUES ($1,'active-buyer@example.test','kakao','production','external','active')`, [buyer]);
+        await db.query(`INSERT INTO public.earlybird_orders(id,user_id,target_instagram_id,target_followers_count,target_following_count,
+            exclusion_decision,buyer_match_policy,expected_buyer_phone_number_normalized,expected_buyer_phone_verification_source,
+            expected_buyer_phone_verified_at,disclosure_text,status)
+            VALUES ($1,$2,'buyer_target',10,11,'skip','verified_kakao_phone','+821012345678','kakao_rest_api',
+                '2026-12-03T00:00:00Z','accepted','payment_pending')`, [order, buyer]);
+        const scrub = `UPDATE public.earlybird_orders SET buyer_match_policy='legacy_email',
+            expected_buyer_phone_number_normalized=NULL,expected_buyer_phone_verification_source=NULL,
+            expected_buyer_phone_verified_at=NULL,disclosure_text='retained_order_ledger' WHERE id=$1`;
+
+        await expect(db.query(scrub, [order])).rejects.toThrow('EARLYBIRD_BUYER_MATCH_SNAPSHOT_IMMUTABLE');
+        await db.query(`SELECT public.begin_account_deletion_v1($1)`, [buyer]);
+        await expect(db.query(scrub, [order])).rejects.toThrow('EARLYBIRD_BUYER_MATCH_SNAPSHOT_IMMUTABLE');
+        await expect(db.query(`UPDATE public.earlybird_orders SET expected_buyer_phone_number_normalized='+821099999999'
+            WHERE id=$1`, [order])).rejects.toThrow('EARLYBIRD_BUYER_MATCH_SNAPSHOT_IMMUTABLE');
+    });
+
+    it('waits for a running analysis before purging the account', async () => {
+        const buyer = 'b3000000-0000-4000-8000-000000000001';
+        const request = 'b3000000-0000-4000-8000-000000000002';
+        await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle)
+            VALUES ($1,'running-buyer@example.test','kakao','production','external','active')`, [buyer]);
+        await db.query(`INSERT INTO public.analysis_requests(id,user_id,target_instagram_id,status)
+            VALUES ($1,$2,'running_target','processing')`, [request, buyer]);
+        await db.query(`SELECT public.begin_account_deletion_v1($1)`, [buyer]);
+
+        await expect(db.query(`SELECT public.finalize_account_deletion_database_v2($1)`, [buyer]))
+            .rejects.toThrow('ACCOUNT_DELETION_ANALYSIS_ACTIVE');
+        expect((await db.query(`SELECT state FROM public.account_deletion_jobs WHERE account_id=$1`, [buyer])).rows[0])
+            .toEqual({ state: 'requested' });
+        expect((await db.query(`SELECT target_instagram_id FROM public.analysis_requests WHERE id=$1`, [request])).rows[0])
+            .toEqual({ target_instagram_id: 'running_target' });
+
+        await db.query(`UPDATE public.analysis_requests SET status='failed' WHERE id=$1`, [request]);
+        expect((await db.query(`SELECT public.finalize_account_deletion_database_v2($1) AS result`, [buyer])).rows[0])
+            .toEqual({ result: { state: 'database_purged' } });
     });
 });
