@@ -9,6 +9,7 @@ import {
     RISK_BANDS,
     RISK_COMPONENT_WEIGHTS,
     RISK_POLICY_VERSION,
+    REVERSE_LIKE_WEIGHTS,
     STRONG_PARTNER_PUBLIC_SCORE_CAP,
     VERIFICATION_SHORTLIST_LIMIT,
     WEAK_PARTNER_RAW_ADJUSTMENT,
@@ -38,19 +39,25 @@ const maximumInput = {
 
 describe('risk policy components', () => {
     it('keeps the final component weights at exactly 100 points', () => {
-        expect(RISK_POLICY_VERSION).toBe('risk-policy-v2.5');
+        expect(RISK_POLICY_VERSION).toBe('risk-policy-v2.6');
         expect(RISK_BANDS).toEqual(['normal', 'caution', 'high_risk']);
         expect(RISK_COMPONENT_WEIGHTS).toEqual({
             candidateToTargetLikes: 24,
             candidateToTargetComments: 30,
             candidateToTargetTagOrCaptionMention: 12,
             targetToCandidateTagOrCaptionMention: 8,
-            targetToCandidateLike: 5,
+            targetToCandidateLike: 10,
             recentMutual: 5,
             appearanceExposure: 16,
         });
+        expect(REVERSE_LIKE_WEIGHTS).toEqual({
+            'risk-policy-v2.4': 5,
+            'risk-policy-v2.5': 5,
+            'risk-policy-v2.6': 10,
+        });
+        // v2.6 doubles the reverse like; the extra five points are clipped at 100.
         expect(Object.values(RISK_COMPONENT_WEIGHTS).reduce((sum, value) => sum + value, 0))
-            .toBe(RAW_SCORE_MAX);
+            .toBe(RAW_SCORE_MAX + 5);
     });
 
     it('normalizes appearance grade plus exposure from 18 raw points to 16', () => {
@@ -99,7 +106,7 @@ describe('risk policy components', () => {
         }
     );
 
-    it('caps pre-score at 95 and reserves five points for reverse-like evidence', () => {
+    it('caps pre-score at 95 and clips the reverse-like bonus at 100', () => {
         const notCollected = calculateRiskPolicy({
             ...maximumInput,
             reverseLikeStatus: 'not_collected',
@@ -118,6 +125,39 @@ describe('risk policy components', () => {
         expect(observed.possibleUpperBound).toBe(RAW_SCORE_MAX);
         expect(notObserved.rawScore).toBe(PRE_SCORE_MAX);
         expect(notObserved.possibleUpperBound).toBe(PRE_SCORE_MAX);
+    });
+
+    it('adds ten reverse-like points for v2.6 and keeps five for immutable v2.5 requests', () => {
+        const middle = {
+            ...maximumInput,
+            uniqueTargetPostsLikedByCandidate: 1,
+            boundedCandidateCommentsOnTarget: 0,
+            hasCandidateToTargetTagOrCaptionMention: false,
+            hasTargetToCandidateTagOrCaptionMention: false,
+            recentFemaleMutualRank: null,
+            appearanceGrade: 1 as const,
+            exposureScore: 0,
+        };
+        const v26 = calculateRiskPolicy(middle, 'risk-policy-v2.6');
+        const v25 = calculateRiskPolicy(middle, 'risk-policy-v2.5');
+        const v26NotCollected = calculateRiskPolicy(
+            { ...middle, reverseLikeStatus: 'not_collected' },
+            'risk-policy-v2.6'
+        );
+        const v25NotCollected = calculateRiskPolicy(
+            { ...middle, reverseLikeStatus: 'not_collected' },
+            'risk-policy-v2.5'
+        );
+
+        expect(v26.preScore).toBe(6);
+        expect(v26.components.targetToCandidateLike).toBe(10);
+        expect(v26.rawScore).toBe(16);
+        expect(v26.policyVersion).toBe('risk-policy-v2.6');
+        expect(v25.components.targetToCandidateLike).toBe(5);
+        expect(v25.rawScore).toBe(11);
+        expect(v26NotCollected.possibleUpperBound).toBe(16);
+        expect(v25NotCollected.possibleUpperBound).toBe(11);
+        expect(calculateRiskPolicy(middle).rawScore).toBe(16);
     });
 
     it('applies one bounded weak-partner adjustment without mixing it into evidence components', () => {

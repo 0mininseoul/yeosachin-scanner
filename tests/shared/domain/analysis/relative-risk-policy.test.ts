@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     assignRelativeRiskTiers,
     assignRelativeRiskTiersV25,
+    assignRelativeRiskTiersV26,
     type RelativeRiskCandidate,
 } from '../../../../lib/domain/analysis/relative-risk-policy';
 
@@ -251,5 +252,112 @@ describe('relative risk tier policy v2.5', () => {
 
         expect(assignRelativeRiskTiers(input).filter(row => row.riskBand === 'high_risk'))
             .toHaveLength(1);
+    });
+});
+
+function natural(candidateId: string, publicScore: number, isInbound = true): RelativeRiskCandidate {
+    return candidate(
+        candidateId,
+        Math.round((publicScore + Number.EPSILON) * 10) / 10,
+        publicScore < 4.2 ? 'normal' : publicScore < 6.8 ? 'caution' : 'high_risk',
+        false,
+        publicScore,
+        isInbound
+    );
+}
+
+function scores(rows: ReturnType<typeof assignRelativeRiskTiersV26>) {
+    return Object.fromEntries(rows.map(row => [row.candidateId, [row.riskBand, row.displayScore]]));
+}
+
+describe('relative risk tier policy v2.6', () => {
+    it('spreads promoted high-risk and caution rows by rank instead of the band floor', () => {
+        const input = [6.6, 6.4, 6.2, 6.0, 5.8, 5.6, 5.4, 5.2, 5.0, 4.8, 4.6, 4.4, 4.2, 4.0]
+            .map((score, index) => natural(`c${String(index).padStart(2, '0')}`, score));
+        const v25 = assignRelativeRiskTiersV25(input);
+        const v26 = assignRelativeRiskTiersV26(input);
+
+        expect(v26.map(row => row.riskBand)).toEqual(v25.map(row => row.riskBand));
+        expect(v25.filter(row => row.riskBand === 'high_risk').map(row => row.displayScore))
+            .toEqual([6.8, 6.8, 6.8]);
+        expect(v26.filter(row => row.riskBand === 'high_risk').map(row => row.displayScore))
+            .toEqual([9.1, 8.2, 7.3]);
+        expect(v26.filter(row => row.riskBand === 'caution').map(row => row.displayScore))
+            .toEqual([6.5, 6.3, 6.0, 5.8, 5.5, 5.3, 5.0, 4.8, 4.5, 4.3]);
+        expect(v26.filter(row => row.riskBand === 'normal').map(row => row.displayScore))
+            .toEqual([4.0]);
+    });
+
+    it('keeps a natural score above its slot and caps at the band maximum', () => {
+        const rows = scores(assignRelativeRiskTiersV26([
+            natural('top', 9.64),
+            natural('second', 8.0),
+            natural('third', 6.9),
+            natural('outbound-high', 8.5, false),
+            natural('caution', 4.4),
+            natural('low', 1.2),
+        ]));
+
+        expect(rows.top).toEqual(['high_risk', 9.6]);
+        expect(rows.second).toEqual(['high_risk', 8.2]);
+        expect(rows.third).toEqual(['high_risk', 7.3]);
+        expect(rows['outbound-high']).toEqual(['caution', 6.7]);
+        expect(rows.caution).toEqual(['caution', 6.3]);
+    });
+
+    it('gives equal natural scores one displayed score using competition ranks', () => {
+        const rows = scores(assignRelativeRiskTiersV26([
+            natural('a', 7.5),
+            natural('b', 7.5),
+            natural('c', 7.0),
+            natural('d', 5.0),
+            natural('e', 5.0),
+            natural('f', 4.5),
+            natural('g', 1.0),
+        ]));
+
+        expect(rows.a).toEqual(['high_risk', 9.1]);
+        expect(rows.b).toEqual(['high_risk', 9.1]);
+        expect(rows.c).toEqual(['high_risk', 7.3]);
+        expect(rows.d).toEqual(['caution', 6.5]);
+        expect(rows.e).toEqual(['caution', 6.5]);
+        expect(rows.f).toEqual(['caution', 6.0]);
+    });
+
+    it('leaves official, strong-partner, and normal rows exactly as v2.5 shows them', () => {
+        const input = [
+            natural('a', 5.0),
+            natural('b', 3.0),
+            natural('c', 2.0),
+            natural('d', 1.5),
+            candidate('official', 9.0, 'high_risk', false, 9.0, true, false),
+            candidate('partner', 3.4, 'normal', true, 3.4, true),
+        ];
+        const v25 = assignRelativeRiskTiersV25(input);
+        const v26 = assignRelativeRiskTiersV26(input);
+        for (const id of ['official', 'partner']) {
+            expect(v26.find(row => row.candidateId === id))
+                .toEqual(v25.find(row => row.candidateId === id));
+        }
+        expect(v26.filter(row => row.riskBand === 'normal'))
+            .toEqual(v25.filter(row => row.riskBand === 'normal'));
+    });
+
+    it('keeps display order monotonic with the natural score inside each band', () => {
+        const input = Array.from({ length: 40 }, (_, index) => natural(
+            `r${String(index).padStart(2, '0')}`,
+            1 + ((index * 37) % 90) / 10,
+            index % 3 !== 0
+        ));
+        const rows = assignRelativeRiskTiersV26(input);
+        const byId = new Map(input.map(row => [row.candidateId, row]));
+        for (const band of ['high_risk', 'caution'] as const) {
+            const banded = rows.filter(row => row.riskBand === band)
+                .sort((left, right) => byId.get(right.candidateId)!.naturalPublicScore
+                    - byId.get(left.candidateId)!.naturalPublicScore);
+            for (let index = 1; index < banded.length; index += 1) {
+                expect(banded[index]!.displayScore).toBeLessThanOrEqual(banded[index - 1]!.displayScore);
+            }
+        }
     });
 });

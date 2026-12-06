@@ -104,7 +104,7 @@ const accountContextSchema = z.enum([
     'uncertain',
 ]);
 const riskBandSchema = z.enum(['normal', 'caution', 'high_risk']);
-const liveRiskPolicyVersionSchema = z.enum(['risk-policy-v2.4', 'risk-policy-v2.5']);
+const liveRiskPolicyVersionSchema = z.enum(['risk-policy-v2.4', 'risk-policy-v2.5', 'risk-policy-v2.6']);
 const nullableRankSchema = z.number().int().min(1).max(900).nullable();
 
 const mediaCoverageSchema = z.object({
@@ -520,7 +520,7 @@ const scoreComponentsSchema = z.object({
     candidateToTargetComments: z.number().finite().min(0).max(30),
     candidateToTargetTagOrCaptionMention: z.number().finite().min(0).max(12),
     targetToCandidateTagOrCaptionMention: z.number().finite().min(0).max(8),
-    targetToCandidateLike: z.number().finite().min(0).max(5),
+    targetToCandidateLike: z.number().finite().min(0).max(10),
     recentMutual: z.number().finite().min(0).max(5),
     appearanceExposure: z.number().finite().min(0).max(16),
 }).strict();

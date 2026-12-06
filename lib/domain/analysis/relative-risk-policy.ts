@@ -78,9 +78,11 @@ function calibratedScore(naturalDisplayScore: number, riskBand: RiskBand): numbe
     return roundToOneDecimal(clamp(naturalDisplayScore, minimum, maximum));
 }
 
+type RelativeTierVersion = 'risk-policy-v2.4' | 'risk-policy-v2.5';
+
 function assignRelativeRiskTiersForVersion(
     candidates: readonly RelativeRiskCandidate[],
-    version: 'risk-policy-v2.4' | 'risk-policy-v2.5'
+    version: RelativeTierVersion
 ): RelativeRiskAssignment[] {
     validateCandidates(candidates);
     const eligible = candidates
@@ -187,4 +189,60 @@ export function assignRelativeRiskTiersV25(
         naturalDisplayScore: Number(databaseDisplayFormat.format(candidate.naturalPublicScore)),
     }));
     return assignRelativeRiskTiersForVersion(canonicalCandidates, 'risk-policy-v2.5');
+}
+
+/**
+ * v2.6 display slots by competition rank inside each band. Rank 1 of three
+ * high-risk accounts shows at least 9.1; caution steps from 6.5 down to 4.3.
+ */
+export const RISK_POLICY_V26_HIGH_RISK_SLOTS = Object.freeze([9.1, 8.2, 7.3] as const);
+export const RISK_POLICY_V26_CAUTION_SLOTS = Object.freeze(
+    [6.5, 6.3, 6.0, 5.8, 5.5, 5.3, 5.0, 4.8, 4.5, 4.3] as const
+);
+
+function v26Slot(riskBand: RiskBand, rank: number): number {
+    const slots = riskBand === 'high_risk'
+        ? RISK_POLICY_V26_HIGH_RISK_SLOTS
+        : RISK_POLICY_V26_CAUTION_SLOTS;
+    return slots[rank - 1] ?? DISPLAY_BOUNDS[riskBand][0];
+}
+
+/**
+ * Forward-only v2.6 successor. Band membership is exactly v2.5; inside the
+ * high-risk and caution bands each personal candidate shows the larger of its
+ * natural score and its rank slot, capped at the band maximum. Rank is the
+ * competition rank of the natural public score inside the band, so equal
+ * natural scores always share one displayed score.
+ */
+export function assignRelativeRiskTiersV26(
+    candidates: readonly RelativeRiskCandidate[]
+): RelativeRiskAssignment[] {
+    const tiered = assignRelativeRiskTiersV25(candidates);
+    const byId = new Map(candidates.map(candidate => [candidate.candidateId, candidate]));
+    const spread = (candidate: RelativeRiskCandidate) => (
+        candidate.personalRiskEligible && !candidate.partnerCapApplied
+    );
+    const bandScores = new Map<RiskBand, number[]>();
+    for (const assignment of tiered) {
+        const candidate = byId.get(assignment.candidateId)!;
+        if (assignment.riskBand === 'normal' || !spread(candidate)) continue;
+        const scores = bandScores.get(assignment.riskBand) ?? [];
+        scores.push(candidate.naturalPublicScore);
+        bandScores.set(assignment.riskBand, scores);
+    }
+    return tiered.map(assignment => {
+        const candidate = byId.get(assignment.candidateId)!;
+        if (assignment.riskBand === 'normal' || !spread(candidate)) return assignment;
+        const rank = 1 + (bandScores.get(assignment.riskBand) ?? [])
+            .filter(score => score > candidate.naturalPublicScore)
+            .length;
+        const maximum = DISPLAY_BOUNDS[assignment.riskBand][1];
+        return {
+            ...assignment,
+            displayScore: roundToOneDecimal(Math.min(
+                Math.max(assignment.displayScore, v26Slot(assignment.riskBand, rank)),
+                maximum
+            )),
+        };
+    });
 }
