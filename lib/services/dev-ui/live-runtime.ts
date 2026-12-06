@@ -104,14 +104,8 @@ function assertLiveFlags(env: DeploymentEnvironment): void {
 
 function assertLiveWebPolicy(env: DeploymentEnvironment): void {
     // Preflight creation records these policy versions for the downstream worker.
-    const productionRollouts = [
-        env.ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT,
-        env.ANALYSIS_V2_NARRATIVE_V28_ROLLOUT,
-        env.ANALYSIS_V2_AI_MICROBATCH_V29_ROLLOUT,
-        env.ANALYSIS_V2_GENDER_SUMMARY_QUALITY_V211_ROLLOUT,
-        env.ANALYSIS_V2_AI_SCHEDULER_ROLLOUT,
-    ];
-    if (productionRollouts.some(value => value !== 'production')
+    // The AI stage policy is v2.11 unless the v2.12 gate is open; see selectAiStagePolicyVersion.
+    if (env.ANALYSIS_V2_AI_SCHEDULER_ROLLOUT !== 'production'
         || env.ANALYSIS_V2_VERTEX_AI_COST_OPTIMIZATION_V212_ROLLOUT !== 'off'
         || env.ANALYSIS_V2_ADMISSION_ENABLED !== 'true'
         || (env.LANDING_LEAD_CAPTURE_SECRET?.trim().length ?? 0) < 32) reject();
