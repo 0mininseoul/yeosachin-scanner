@@ -17,6 +17,7 @@ import {
     purgeConfiguredResultImages,
 } from '@/lib/services/media/result-image-purge';
 import { deliverPaidResultEmails } from '@/lib/services/earlybird/result-email';
+import { deliverPaidAnalysisAlerts } from '@/lib/services/analysis/paid-analysis-alerts';
 import { observeRoute } from '@/lib/observability/request';
 import { assertAnalysisWorkerWorkloadRole } from '@/lib/services/analysis/workload-role';
 import { devLiveWorkerRequestBoundary } from '@/lib/services/dev-ui/live-runtime';
@@ -66,12 +67,14 @@ async function handlePOST(request: Request) {
         generalRecovery = Promise.reject(error);
     }
 
-    const [generalResult, canaryResult, resultImagePurgeResult, emailResult] =
+    const [generalResult, canaryResult, resultImagePurgeResult, emailResult, alertResult] =
         await Promise.allSettled([
             generalRecovery,
             recoverExpiredProfileProviderCanaries(),
             purgeConfiguredResultImages(),
             deliverPaidResultEmails(),
+            // Operator alerts never throw and never change this sweep's status.
+            deliverPaidAnalysisAlerts(),
         ]);
     if (
         generalResult.status === 'rejected'
@@ -86,7 +89,13 @@ async function handlePOST(request: Request) {
     const profileProviderCanary = canaryResult.value;
     const resultImagePurge = resultImagePurgeResult.value;
     return NextResponse.json(
-        { ...summary, profileProviderCanary, resultImagePurge, resultEmails: emailResult.value },
+        {
+            ...summary,
+            profileProviderCanary,
+            resultImagePurge,
+            resultEmails: emailResult.value,
+            paidAnalysisAlerts: alertResult.status === 'fulfilled' ? alertResult.value : null,
+        },
         {
             status: summary.failed === 0
                 && profileProviderCanary.failed === 0
