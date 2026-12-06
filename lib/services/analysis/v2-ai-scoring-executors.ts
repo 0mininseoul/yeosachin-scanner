@@ -4534,27 +4534,35 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 narrativeConcurrency,
                 async (candidateId, index) => {
                     const outcome = outcomeById.get(candidateId);
+                    // An operator confirmed this woman after her run left her unresolved. Her
+                    // feature analysis ran, but unresolved accounts never save a media bundle,
+                    // so the narrative fetches her analysed images again.
+                    const reviewedWithoutBundle = outcome?.paidGenderReviewDecision === 'female'
+                        && !outcome.mediaBundlePersisted;
                     if (
                         !outcome?.profile
                         || !outcome.feature
                         || (!outcome.mediaBundlePersisted
+                            && !reviewedWithoutBundle
                             && !hasStrictRevenueRelationshipSelection(context))
                     ) {
                         throw new Error('ANALYSIS_V2_NARRATIVE_FEATURE_MISSING');
                     }
                     let bundle: Awaited<ReturnType<typeof dependencies.mediaStore.loadBundle>> = null;
-                    let bundleAgedOut = false;
-                    try {
-                        bundle = await dependencies.mediaStore.loadBundle({
-                            requestId: context.claim.requestId,
-                            jobKey: context.claim.jobKey,
-                            claimToken: context.claim.claimToken,
-                            bundleId: analysisV2CandidateBundleId(candidateId),
-                            expectedSelectionIds: outcome.feature.analyzedSelectionIds,
-                        });
-                    } catch (error) {
-                        if (!isAgedOutMediaObjectError(error)) throw error;
-                        bundleAgedOut = true;
+                    let bundleAgedOut = reviewedWithoutBundle;
+                    if (!reviewedWithoutBundle) {
+                        try {
+                            bundle = await dependencies.mediaStore.loadBundle({
+                                requestId: context.claim.requestId,
+                                jobKey: context.claim.jobKey,
+                                claimToken: context.claim.claimToken,
+                                bundleId: analysisV2CandidateBundleId(candidateId),
+                                expectedSelectionIds: outcome.feature.analyzedSelectionIds,
+                            });
+                        } catch (error) {
+                            if (!isAgedOutMediaObjectError(error)) throw error;
+                            bundleAgedOut = true;
+                        }
                     }
                     if (!bundle && !bundleAgedOut) throw new Error('ANALYSIS_V2_NARRATIVE_BUNDLE_MISSING');
                     const selected = mediaPolicy(
