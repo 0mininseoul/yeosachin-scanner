@@ -1,11 +1,5 @@
+import { CHERRY_NOTICE_NUMBER } from './notice-number';
 import { CHERRY_CONTACT_PHOTO_JPEG_BASE64 } from './contact-photo';
-
-/**
- * The number Cherry's text notices come from. It must match `CHERRY_SOLAPI_SENDER` on the cherry-worker
- * Cloud Run service; change both together.
- */
-export const CHERRY_NOTICE_NUMBER = '010-5756-3484';
-export const CHERRY_CONTACT_CARD_PATH = '/cherry/contact.vcf';
 
 /** vCard lines longer than 75 octets continue on the next line after a single space (RFC 2426). */
 function fold(line: string): string {

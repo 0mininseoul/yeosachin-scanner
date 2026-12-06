@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { CHERRY_CONTACT_CARD_PATH, CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/contact-card';
+import { CHERRY_CONTACT_CARD_PATH, CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/notice-number';
 
 /**
  * iPhone keeps links in texts from unknown numbers untappable, so members save the sender first.
