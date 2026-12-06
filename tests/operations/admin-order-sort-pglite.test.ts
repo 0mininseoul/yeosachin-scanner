@@ -194,7 +194,7 @@ it('opens the currently linked audit for a paid order and preserves direct acces
 });
 
 it('parks a manual-review order as 분석 보류 without touching the order, and releases it back', async () => {
-    type HoldRow = Row & { hold: { reason: string; heldAt: string } | null };
+    type HoldRow = Row & { hold: { reason: string; heldAt: string } | null; holdable: boolean };
     const list = async (status: string | null) => {
         const { rows } = await db.query<{ data: { rows: HoldRow[] } }>(
             "SELECT public.load_admin_orders_sorted(NULL,NULL,10,$1,NULL,NULL,NULL,NULL,'paidAt',NULL) AS data",
@@ -235,17 +235,19 @@ it('parks a manual-review order as 분석 보류 without touching the order, and
         expect(orderNumbers(await list('precision_review'))).toEqual([1]);
         expect(await list('analysis_on_hold')).toEqual([]);
         expect(await alerted()).toEqual([1]);
+        expect((await list(null)).filter(row => row.holdable).map(row => Number(row.orderId.at(-1)))).toEqual([1]);
 
         const held = await setHold(1, 'hold', 'buyer_withdrawn');
         expect(held.rows[0].data).toMatchObject({ hold: { reason: 'buyer_withdrawn' } });
         expect(await list('precision_review')).toEqual([]);
-        expect(orderNumbers(await list('analysis_in_progress'))).not.toContain(1);
+        expect(orderNumbers(await list('analysis_delayed'))).not.toContain(1);
         const parked = await list('analysis_on_hold');
         expect(orderNumbers(parked)).toEqual([1]);
         expect(adminOrderHoldSchema.parse(parked[0].hold)).toMatchObject({ reason: 'buyer_withdrawn' });
         const all = await list(null);
         expect(all.find(row => row.orderId.endsWith('1'))?.hold).toMatchObject({ reason: 'buyer_withdrawn' });
         expect(all.filter(row => !row.orderId.endsWith('1')).every(row => row.hold === null)).toBe(true);
+        expect(all.some(row => row.holdable)).toBe(false);
         expect(await alerted()).toEqual([]);
         const { rows: order } = await db.query<{ status: string; fulfillment: string }>(`
             SELECT o.status, f.status AS fulfillment FROM earlybird_orders o JOIN earlybird_fulfillments f ON f.order_id=o.id
@@ -261,6 +263,35 @@ it('parks a manual-review order as 분석 보류 without touching the order, and
         expect(orderNumbers(await list('precision_review'))).toEqual([1]);
         expect(await alerted()).toEqual([1]);
         expect(await refused(1, 'release', null)).toContain('ADMIN_ORDER_HOLD_NOT_HELD');
+
+        // A hold lasts only for the manual-review stop it was placed in.
+        await setHold(1, 'hold', 'awaiting_customer');
+        await db.exec(`
+            UPDATE earlybird_fulfillments SET status='analysis_in_progress', manual_review_at=NULL
+            WHERE order_id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+        `);
+        expect(await list('analysis_on_hold')).toEqual([]);
+        expect(orderNumbers(await list('analysis_delayed'))).toContain(1);
+        expect((await list(null)).find(row => row.orderId.endsWith('1'))).toMatchObject({ hold: null, holdable: false });
+        await db.exec(`
+            UPDATE earlybird_fulfillments SET status='manual_review', manual_review_at=clock_timestamp() + interval '1 second'
+            WHERE order_id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+        `);
+        expect(orderNumbers(await list('precision_review'))).toEqual([1]);
+        expect(await alerted()).toEqual([1]);
+        expect((await list(null)).find(row => row.orderId.endsWith('1'))).toMatchObject({ hold: null, holdable: true });
+        await db.exec(`
+            UPDATE earlybird_fulfillments SET manual_review_at=clock_timestamp() - interval '1 minute'
+            WHERE order_id=(SELECT order_id FROM order_sort_fixture WHERE n=1);
+            UPDATE paid_order_holds SET held_at=clock_timestamp() - interval '2 minutes'
+            WHERE released_at IS NULL;
+        `);
+        expect((await setHold(1, 'hold', 'other')).rows[0].data).toMatchObject({ hold: { reason: 'other' } });
+        const { rows: history } = await db.query<{ total: number; active: number }>(`
+            SELECT count(*)::int AS total, count(*) FILTER (WHERE released_at IS NULL)::int AS active FROM paid_order_holds
+        `);
+        expect(history[0]).toEqual({ total: 3, active: 1 });
+        expect(orderNumbers(await list('analysis_on_hold'))).toEqual([1]);
 
         const { rows: grants } = await db.query<{ client: boolean; service: boolean; table: boolean }>(`
             SELECT pg_catalog.has_function_privilege('authenticated', 'public.set_admin_order_hold_v1(uuid,uuid,text,text)', 'EXECUTE') AS client,

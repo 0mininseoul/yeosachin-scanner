@@ -154,6 +154,7 @@ export const adminOrdersSchema = z.object({
         ]),
         recoveryWaiting: z.boolean().optional(),
         hold: adminOrderHoldSchema.nullable().optional(),
+        holdable: z.boolean().optional(),
         precisionReviewRequired: z.literal(true).optional(),
         appliedAnalysisStatus: z.enum(['analysis_in_progress', 'analysis_delayed', 'precision_review']).optional(),
         resultPublished: z.boolean().optional(),

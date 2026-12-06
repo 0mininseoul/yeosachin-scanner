@@ -24,7 +24,8 @@ function holdErrorMessage(caught: unknown): string {
 /**
  * Operator hold for a paid order that stopped in manual review. Holding parks it as
  * "분석 보류": the order stays paid (revenue unchanged), nothing is refunded, and it
- * drops out of the 정밀 분석 필요 list and the paid-order alerts until released.
+ * drops out of the 정밀 분석 필요 list and the paid-order alerts until it is released or
+ * the order leaves this manual review (a resume, or a later stop that needs a new hold).
  */
 export function OrderHoldControl({ orderId, hold, holdable, onChanged }: {
     orderId: string;
@@ -49,6 +50,8 @@ export function OrderHoldControl({ orderId, hold, holdable, onChanged }: {
             onChanged();
         } catch (caught) {
             setError(holdErrorMessage(caught));
+            // Another operator or a resume may have changed the order; show where it stands.
+            if (caught instanceof ConsoleRequestError && caught.status === 409) onChanged();
         } finally {
             setBusy(false);
         }

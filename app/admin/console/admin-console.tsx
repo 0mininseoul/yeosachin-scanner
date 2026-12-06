@@ -423,15 +423,16 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                 </button></div> : null}
             {currentOrder && !currentOrder.retainedOrder && ['paid', 'analysis_in_progress'].includes(currentOrder.orderStatus)
                 ? <OrderLiveProgress key={currentOrder.orderId} orderId={currentOrder.orderId} /> : null}
-            {currentOrder && !currentOrder.retainedOrder
+            {currentOrder
                 ? <OrderHoldControl
-                    key={`hold:${currentOrder.orderId}`}
+                    key={`hold:${currentOrder.orderId}:${currentOrder.hold?.heldAt ?? 'none'}`}
                     orderId={currentOrder.orderId}
                     hold={currentOrder.hold ?? null}
-                    holdable={currentOrder.precisionReviewRequired === true}
+                    holdable={currentOrder.holdable === true}
                     onChanged={() => {
                         setDetailAttempt(value => value + 1);
                         setOrderListRefreshVersion(version => version + 1);
+                        refreshAll(true);
                     }}
                 /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}

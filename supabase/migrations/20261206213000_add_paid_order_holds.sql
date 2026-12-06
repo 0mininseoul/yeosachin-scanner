@@ -2,6 +2,13 @@
 -- worked on for now (for example, the buyer withdrew). A hold is only a marker: it
 -- leaves the order, its fulfillment and its payment untouched, never refunds, keeps
 -- the order in revenue, and can be released to put it back in the precision-review list.
+-- A hold only counts while the order is still stopped in the same manual-review episode
+-- it was placed in: once the fulfillment leaves manual review (a resume) or stops again
+-- later, the order shows and alerts as usual and needs a new hold.
+
+BEGIN;
+SET LOCAL statement_timeout = '15s';
+SET LOCAL lock_timeout = '2s';
 
 CREATE TABLE public.paid_order_holds (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -41,6 +48,7 @@ AS $$
 DECLARE
     v_order public.earlybird_orders%ROWTYPE;
     v_fulfillment_status text;
+    v_manual_review_at timestamptz;
     v_operator_hash text;
     v_hold public.paid_order_holds%ROWTYPE;
 BEGIN
@@ -60,12 +68,17 @@ BEGIN
     END IF;
 
     IF p_action = 'hold' THEN
-        SELECT f.status INTO v_fulfillment_status
+        SELECT f.status, f.manual_review_at INTO v_fulfillment_status, v_manual_review_at
         FROM public.earlybird_fulfillments f WHERE f.order_id = p_order_id FOR UPDATE;
         IF v_order.paid_at IS NULL OR v_order.status NOT IN ('paid', 'analysis_in_progress')
            OR v_fulfillment_status IS DISTINCT FROM 'manual_review' THEN
             RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'ADMIN_ORDER_HOLD_NOT_HOLDABLE';
         END IF;
+        -- A hold from an earlier manual-review episode no longer counts; close it.
+        UPDATE public.paid_order_holds h
+        SET released_at = greatest(clock_timestamp(), h.held_at), released_by_hash = v_operator_hash
+        WHERE h.order_id = p_order_id AND h.released_at IS NULL
+          AND h.held_at < v_manual_review_at;
         IF EXISTS (SELECT FROM public.paid_order_holds h
                    WHERE h.order_id = p_order_id AND h.released_at IS NULL) THEN
             RAISE EXCEPTION USING ERRCODE = '55000', MESSAGE = 'ADMIN_ORDER_HOLD_ALREADY_HELD';
@@ -90,8 +103,9 @@ $$;
 REVOKE ALL ON FUNCTION public.set_admin_order_hold_v1(uuid, uuid, text, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.set_admin_order_hold_v1(uuid, uuid, text, text) TO service_role;
 
--- The console order list: show the active hold on paid and in-progress orders, add an
--- 'analysis_on_hold' filter, and keep held orders out of the paid / in-progress /
+-- The console order list: show the hold that still counts on paid and in-progress orders,
+-- say whether the order can be held now ('holdable'), add an 'analysis_on_hold' filter,
+-- and keep held orders out of the paid / in-progress /
 -- precision-review filters. The detail loader reads through this function too.
 DO $hold$
 DECLARE
@@ -109,8 +123,15 @@ $a$,
             $b$) ELSE FALSE END AS precision_review,
             (orders.status IN ('paid', 'analysis_in_progress') AND EXISTS (
                 SELECT 1 FROM public.paid_order_holds AS hold
+                JOIN public.earlybird_fulfillments AS hold_fulfillment ON hold_fulfillment.order_id = hold.order_id
                 WHERE hold.order_id = orders.id AND hold.released_at IS NULL
-            )) AS held
+                  AND hold_fulfillment.status = 'manual_review'
+                  AND hold.held_at >= COALESCE(hold_fulfillment.manual_review_at, '-infinity'::timestamptz)
+            )) AS held,
+            (orders.status IN ('paid', 'analysis_in_progress') AND orders.paid_at IS NOT NULL AND EXISTS (
+                SELECT 1 FROM public.earlybird_fulfillments AS hold_fulfillment
+                WHERE hold_fulfillment.order_id = orders.id AND hold_fulfillment.status = 'manual_review'
+            )) AS hold_eligible
 $b$),
         (3, $a$WHEN 'precision_review' THEN 'analysis_in_progress'
               ELSE p_status END)$a$,
@@ -132,6 +153,7 @@ $a$,
             FROM public.paid_order_holds AS hold
             WHERE hold.order_id = page.id AND hold.released_at IS NULL
         ) END,
+        'holdable', page.hold_eligible AND NOT page.held,
 $b$)
     ) AS p(n, anchor, replacement) ORDER BY n
     LOOP
@@ -161,8 +183,10 @@ AS $$
       -- Paid orders, and fully discounted coupon orders that run the same automatic path.
       AND (o.actual_amount_krw > 0
            OR (o.actual_amount_krw = 0 AND o.disclosure_version = 'earlybird-auto-email-v4'))
-      AND NOT EXISTS (SELECT FROM public.paid_order_holds h
-                      WHERE h.order_id = o.id AND h.released_at IS NULL)
+      AND NOT (f.status = 'manual_review' AND EXISTS (
+          SELECT FROM public.paid_order_holds h
+          WHERE h.order_id = o.id AND h.released_at IS NULL
+            AND h.held_at >= COALESCE(f.manual_review_at, '-infinity'::timestamptz)))
       AND (
           -- Stopped in the last two days, however old the payment, so a resumed order
           -- that stops again alerts again. Old backlogs never flood the channel.
@@ -178,3 +202,5 @@ AS $$
 $$;
 
 REVOKE ALL ON FUNCTION public.paid_analysis_alert_candidates_v1() FROM PUBLIC, anon, authenticated, service_role;
+
+COMMIT;
