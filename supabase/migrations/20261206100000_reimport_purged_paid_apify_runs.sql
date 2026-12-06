@@ -360,6 +360,12 @@ BEGIN
         RETURN 'blocked';
     END IF;
 
+    -- Every pinned run must belong to a job that stays; the job delete below would take it along.
+    IF EXISTS (SELECT FROM public.paid_purged_apify_reimport_runs a
+               WHERE a.request_id = request_row.id AND a.job_key = ANY(drop_keys)) THEN
+        RETURN 'blocked';
+    END IF;
+
     SELECT encode(sha256(convert_to(coalesce(string_agg(j.dispatch_task_name, chr(10)
                ORDER BY j.dispatch_task_name COLLATE "C"), ''), 'UTF8')), 'hex')
       INTO stored_tasks_sha
