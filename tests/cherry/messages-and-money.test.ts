@@ -12,7 +12,7 @@ const message = buildCherryMessage('new_mutual', 'target', { count: 5 }, { repor
 const input = { id: 'n1', kind: 'new_mutual' as const, phone: '+821012345678', email: 'me@example.com', message };
 const deps = (overrides: Partial<CherryDeliveryDeps>): CherryDeliveryDeps => ({
     solapi, email: { apiKey: 'k', from: 'cherry@example.com' }, sendSolapi: vi.fn(async () => ({ groupId: 'G' })),
-    sendEmail: vi.fn(async () => 'email-id'), pause: async () => {}, ...overrides,
+    sendEmail: vi.fn(async () => 'email-id'), ...overrides,
 });
 const json = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
 
@@ -52,15 +52,11 @@ describe('cherry notices', () => {
         expect(await deliverCherryMessage(input, deps({ solapi: null, email: null }))).toEqual({ status: 'failed', code: 'no_channel' });
     });
 
-    it('sends the link alone after a text message, and appends it to e-mail', async () => {
+    it('puts the link in the same text message and e-mail', async () => {
         const sms = vi.fn(async () => ({ groupId: 'G' }));
-        const pause = vi.fn(async () => {});
         const textOnly = { ...solapi, templates: {} };
-        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: sms, pause }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
-        expect(sms.mock.calls.map(call => (call as unknown as [unknown, { text: string }])[1].text)).toEqual([message.text, message.link]);
-        expect(pause).toHaveBeenCalledOnce();
-        const linkRefused = vi.fn().mockResolvedValueOnce({ groupId: 'G3' }).mockRejectedValueOnce(new SolapiRejectedError('x'));
-        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: linkRefused }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G3' });
+        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: sms }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
+        expect(sms.mock.calls.map(call => (call as unknown as [unknown, { text: string }])[1].text)).toEqual([`${message.text}\n\n${message.link}`]);
         const sendEmail = vi.fn(async () => 'email-id');
         await deliverCherryMessage(input, deps({ solapi: null, sendEmail }));
         expect((sendEmail.mock.calls[0] as unknown as [unknown, { text: string }])[1].text).toBe(`${message.text}\n\n${message.link}`);
