@@ -12,7 +12,7 @@ const message = buildCherryMessage('new_mutual', 'target', { count: 5 }, { repor
 const input = { id: 'n1', kind: 'new_mutual' as const, phone: '+821012345678', email: 'me@example.com', message };
 const deps = (overrides: Partial<CherryDeliveryDeps>): CherryDeliveryDeps => ({
     solapi, email: { apiKey: 'k', from: 'cherry@example.com' }, sendSolapi: vi.fn(async () => ({ groupId: 'G' })),
-    sendEmail: vi.fn(async () => 'email-id'), ...overrides,
+    sendEmail: vi.fn(async () => 'email-id'), pause: async () => {}, ...overrides,
 });
 const json = (status: number, body: unknown) => vi.fn(async () => new Response(JSON.stringify(body), { status }));
 
@@ -20,9 +20,10 @@ describe('cherry notices', () => {
     it('lists at most three accounts and links to the report', () => {
         expect(message.text).toContain('새 맞팔 5명');
         expect(message.variables.accounts).toBe('@a\n@b\n@c\n외 2명');
-        expect(message.text).toContain('https://yeosachin.com/cherry/reports/r1');
+        expect(message.link).toBe('https://yeosachin.com/cherry/reports/r1');
+        expect(message.text).not.toContain('http');
         const possible = buildCherryMessage('new_mutual', 'target', { count: 1, confirmed: 0 }, { reportId: 'r2', accounts: ['a'] });
-        expect(possible.text).toBe('[체리] 등록하신 @target 계정에서 새 맞팔 1명을 확인했어요.\n\n@a\n\n리포트 보기\nhttps://yeosachin.com/cherry/reports/r2');
+        expect(possible.text).toBe('[체리] 등록하신 @target 계정에서 새 맞팔 1명을 확인했어요.\n\n@a');
     });
 
     it('sends the mutual report as one page with its date and public and private counts', () => {
@@ -33,11 +34,11 @@ describe('cherry notices', () => {
         expect(report.text).toContain('현재 맞팔 318명을 저장했어요.');
         expect(report.text).toContain('공개 251명 · 비공개 67명');
         expect(report.text).toContain('내일부터 매일 새 맞팔을 확인해요.');
-        expect(report.text).toContain('https://yeosachin.com/cherry/reports/s1');
+        expect(report.link).toBe('https://yeosachin.com/cherry/reports/s1');
         expect(report.variables).toMatchObject({ date: '2026.11.30', count: '318', public: '251', private: '67' });
         const welcome = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [] });
-        expect(welcome.text).toContain('체리 구독이 시작됐어요. 새 맞팔이 생기면 이 번호로 알려드려요.');
-        expect(welcome.text).toContain('https://yeosachin.com/cherry/home');
+        expect(welcome.text).toBe('[체리] 체리 구독이 시작됐어요. @maru.onair_의 새 맞팔이 생기면 이 번호로 알려드려요.');
+        expect(welcome.link).toBe('https://yeosachin.com/cherry/home');
     });
 
     it('uses the next channel only after a clear refusal', async () => {
@@ -49,6 +50,31 @@ describe('cherry notices', () => {
         const email = deps({ sendSolapi: vi.fn().mockRejectedValue(new SolapiRejectedError('x')) });
         expect(await deliverCherryMessage(input, email)).toMatchObject({ status: 'sent', channel: 'email' });
         expect(await deliverCherryMessage(input, deps({ solapi: null, email: null }))).toEqual({ status: 'failed', code: 'no_channel' });
+    });
+
+    it('sends the link alone after a text message, and appends it to e-mail', async () => {
+        const sms = vi.fn(async () => ({ groupId: 'G' }));
+        const pause = vi.fn(async () => {});
+        const textOnly = { ...solapi, templates: {} };
+        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: sms, pause }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
+        expect(sms.mock.calls.map(call => (call as unknown as [unknown, { text: string }])[1].text)).toEqual([message.text, message.link]);
+        expect(pause).toHaveBeenCalledOnce();
+        const linkRefused = vi.fn().mockResolvedValueOnce({ groupId: 'G3' }).mockRejectedValueOnce(new SolapiRejectedError('x'));
+        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: linkRefused }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G3' });
+        const sendEmail = vi.fn(async () => 'email-id');
+        await deliverCherryMessage(input, deps({ solapi: null, sendEmail }));
+        expect((sendEmail.mock.calls[0] as unknown as [unknown, { text: string }])[1].text).toBe(`${message.text}\n\n${message.link}`);
+    });
+
+    it('sends up to 90 bytes as a short text without a subject', async () => {
+        const request = json(200, { groupInfo: { groupId: 'G1', count: { total: 1, registeredFailed: 0 } }, failedMessageList: [] });
+        const textOnly = { ...solapi, channelId: null };
+        await sendSolapi(textOnly, { to: '01012345678', subject: 's', text: 'https://yeosachin.com/cherry/reports/r1' }, request as never);
+        await sendSolapi(textOnly, { to: '01012345678', subject: 's', text: '가'.repeat(46) }, request as never);
+        const bodies = request.mock.calls.map(call => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[0]);
+        expect(bodies[0]).toMatchObject({ type: 'SMS' });
+        expect(bodies[0].subject).toBeUndefined();
+        expect(bodies[1]).toMatchObject({ type: 'LMS', subject: 's' });
     });
 
     it('sends Alimtalk with a text fallback, and reads refusals from the answer', async () => {
