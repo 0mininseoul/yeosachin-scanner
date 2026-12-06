@@ -4,7 +4,8 @@ SET LOCAL statement_timeout = '2min';
 
 -- Withdrawal now erases only the member's name, phone number, email and profile photo.
 -- Everything else stays: nickname, gender, birth year, signup source, analysis count,
--- analyses, results, result images, targets, preflights and orders as they are.
+-- analyses, results, result images, targets, preflights, the admin preflight log and orders
+-- as they are.
 -- begin_account_deletion_v1 still retires the account and turns share links off, and the
 -- application still deletes the Auth user (its email, phone and Kakao identity).
 --
@@ -134,5 +135,23 @@ BEGIN
     RETURN public.finalize_account_deletion_database_v2(p_account_id);
 END;
 $$;
+
+-- The admin preflight log (landing_leads) stays linked to the member. Until now a trigger
+-- cut the link when the account retired, so the member's preflights dropped out of their
+-- admin record. Another account still cannot take these rows over:
+-- claim_landing_lead_journey rejects rows already linked to a different account.
+DROP TRIGGER IF EXISTS landing_leads_account_retirement_fence ON public.users;
+
+-- Re-link the rows that earlier withdrawals cut, where the preflight still names its owner.
+-- The original link time was not kept, so linked_at stays empty.
+UPDATE public.landing_leads AS lead
+SET auth_user_id = preflight.user_id,
+    mapping_status = 'authenticated_user',
+    mapping_source = 'preflight_v1'
+FROM public.analysis_preflights AS preflight
+JOIN public.account_deletion_jobs AS job ON job.account_id = preflight.user_id
+WHERE lead.source_preflight_id = preflight.id
+  AND lead.mapping_status = 'unlinked_after_deletion'
+  AND lead.mapping_source = 'account_deletion_v1';
 
 COMMIT;

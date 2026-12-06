@@ -60,6 +60,22 @@ const buyerMatchGuard = groblePhoneMatching.slice(
     groblePhoneMatching.indexOf('EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();')
         + 'EXECUTE FUNCTION public.protect_earlybird_order_buyer_match_snapshot();'.length,
 );
+const landingJourneyMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20260909095950_add_landing_lead_journey_contract.sql',
+    import.meta.url,
+), 'utf8');
+const sliceBetween = (source: string, start: string, end: string) =>
+    source.slice(source.indexOf(start), source.indexOf(end));
+// The retirement trigger that used to unlink the member's preflight log, exactly as deployed.
+const landingRetirementFence = sliceBetween(
+    landingJourneyMigration,
+    'CREATE OR REPLACE FUNCTION public.unlink_landing_lead_journey_after_deletion(',
+    'CREATE OR REPLACE FUNCTION public.load_landing_lead_admin_projection(',
+) + sliceBetween(
+    landingJourneyMigration,
+    'CREATE OR REPLACE FUNCTION public.fence_landing_leads_on_account_retirement()',
+    'REVOKE EXECUTE ON FUNCTION public.create_or_replay_landing_lead_capture',
+);
 const keepWithdrawnDataMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261206180000_keep_withdrawn_account_data_except_contacts.sql',
     import.meta.url,
@@ -226,7 +242,10 @@ RETURNS jsonb LANGUAGE sql STABLE AS $$
     ))
 $$;
 CREATE TABLE public.cherry_members (user_id uuid, signed_up_via_cherry boolean);
-CREATE TABLE public.landing_leads (auth_user_id uuid, input_context text);
+CREATE TABLE public.landing_leads (
+ id uuid primary key, journey_id uuid, auth_user_id uuid, input_context text not null default 'target',
+ source_preflight_id uuid, mapping_status text not null, mapping_source text, linked_at timestamptz
+);
 CREATE VIEW public.admin_user_paid_orders AS
  SELECT user_id,status,false AS partially_refunded,actual_amount_krw,paid_at FROM public.earlybird_orders WHERE paid_at IS NOT NULL;
 CREATE FUNCTION public.load_admin_users_filtered(
@@ -241,6 +260,7 @@ REVOKE ALL ON public.earlybird_fulfillments FROM PUBLIC, anon, authenticated, se
 GRANT SELECT ON public.earlybird_orders,public.analysis_requests,public.users TO service_role;
 `);
 await db.exec(buyerMatchGuard);
+await db.exec(landingRetirementFence);
 await db.exec(migration);
 await db.exec(hotfixMigration);
 await db.exec(bliteMigration);
@@ -252,6 +272,22 @@ await db.exec(finalFailureMigration);
 await db.exec(timelineStatusMigration);
 await db.exec(precisionReviewHistoryMigration);
 await db.exec(appendPrecisionReviewHistoryMigration);
+
+// A member withdrawn before this release, whose preflight log the retirement trigger unlinked.
+const former = 'cd809496-1cb8-4e4f-a081-8efc14a7a64c';
+const formerPreflight = 'dd809496-1cb8-4e4f-a081-8efc14a7a64c';
+await db.query(`INSERT INTO public.users(id,email,provider,account_class,traffic_class,lifecycle,created_at)
+    VALUES ($1,'retired@deleted.invalid','retired','production','external','retired','2025-06-01')`, [former]);
+await db.query(`INSERT INTO public.account_deletion_jobs(account_id,state,objects_purged_at,database_purged_at,completed_at)
+    VALUES ($1,'completed',now(),now(),now())`, [former]);
+await db.query(`INSERT INTO public.analysis_preflights(id,user_id,target_instagram_id,status)
+    VALUES ($1,$2,'deleted','consumed')`, [formerPreflight, former]);
+await db.query(`INSERT INTO public.landing_leads(id,input_context,source_preflight_id,mapping_status,mapping_source) VALUES
+    ('e0000000-0000-4000-8000-000000000001','target',$1,'unlinked_after_deletion','account_deletion_v1'),
+    ('e0000000-0000-4000-8000-000000000002','excluded',$1,'unlinked_after_deletion','account_deletion_v1'),
+    ('e0000000-0000-4000-8000-000000000003','target','ed809496-1cb8-4e4f-a081-8efc14a7a64c','unlinked_after_deletion','account_deletion_v1')`,
+    [formerPreflight]);
+
 await db.exec(keepWithdrawnDataMigration);
 
 describe('account deletion migration', () => {
@@ -308,9 +344,19 @@ describe('account deletion migration', () => {
             0,clock_timestamp(),clock_timestamp()
         )`);
 
+        await db.query(`INSERT INTO public.landing_leads(id,journey_id,auth_user_id,input_context,source_preflight_id,
+            mapping_status,mapping_source,linked_at)
+            VALUES ('e0000000-0000-4000-8000-000000000010','f0000000-0000-4000-8000-000000000010',$1,'target',
+                '4d809496-1cb8-4e4f-a081-8efc14a7a64c','authenticated_user','preflight_v1','2026-08-01T00:00:00Z')`, [owner]);
+
         await db.query(`SELECT public.begin_account_deletion_v1($1)`, [owner]);
         await db.query(`SELECT public.finalize_account_deletion_database_v1($1, '[]'::jsonb)`, [owner]);
 
+        expect((await db.query(`SELECT auth_user_id,mapping_status,mapping_source,linked_at
+            FROM public.landing_leads WHERE id='e0000000-0000-4000-8000-000000000010'`)).rows).toEqual([{
+            auth_user_id: owner, mapping_status: 'authenticated_user', mapping_source: 'preflight_v1',
+            linked_at: new Date('2026-08-01T00:00:00Z'),
+        }]);
         const account = (await db.query(
             `SELECT lifecycle,email,provider,name,phone_number,profile_image,nickname,gender,birthyear,signup_attribution_label,analysis_count
              FROM public.users WHERE id=$1`, [owner],
@@ -343,7 +389,7 @@ describe('account deletion migration', () => {
         expect((await db.query(`SELECT gender,birthyear FROM public.admin_retained_withdrawal_demographics WHERE account_id=$1`, [owner])).rows)
             .toEqual([]);
         expect((await db.query(`SELECT public.load_admin_users_with_withdrawal($1,NULL,NULL,NULL,1)->'rows' AS rows`, [owner])).rows[0])
-            .toMatchObject({ rows: [{ withdrawal_state: 'completed', gender: 'female', birthyear: '1997' }] });
+            .toMatchObject({ rows: [{ withdrawal_state: 'completed', gender: 'female', birthyear: '1997', lead_input_count: 1 }] });
         expect((await db.query(`SELECT suspect_instagram_id FROM public.analysis_results WHERE request_id=$1`, [ownerRequest])).rows)
             .toEqual([{ suspect_instagram_id: 'candidate_owner' }]);
         expect((await db.query(`SELECT target_instagram_id,share_enabled,share_token FROM public.analysis_requests WHERE id=$1`, [ownerRequest])).rows[0])
@@ -363,6 +409,21 @@ describe('account deletion migration', () => {
             (SELECT count(*)::int FROM public.precheckout_blite_cache
              WHERE preflight_id='4d809496-1cb8-4e4f-a081-8efc14a7a64c') AS caches`)).rows[0])
             .toEqual({ sources: 1, caches: 1 });
+    });
+
+    it('re-links the preflight log that earlier withdrawals unlinked, where the preflight names its owner', async () => {
+        expect((await db.query(`SELECT id,auth_user_id,mapping_status,mapping_source,linked_at
+            FROM public.landing_leads WHERE id::text LIKE 'e0000000-0000-4000-8000-00000000000_' ORDER BY id`)).rows).toEqual([
+            { id: 'e0000000-0000-4000-8000-000000000001', auth_user_id: former, mapping_status: 'authenticated_user',
+                mapping_source: 'preflight_v1', linked_at: null },
+            { id: 'e0000000-0000-4000-8000-000000000002', auth_user_id: former, mapping_status: 'authenticated_user',
+                mapping_source: 'preflight_v1', linked_at: null },
+            // Its preflight is gone, so nothing says whose it was.
+            { id: 'e0000000-0000-4000-8000-000000000003', auth_user_id: null, mapping_status: 'unlinked_after_deletion',
+                mapping_source: 'account_deletion_v1', linked_at: null },
+        ]);
+        expect((await db.query(`SELECT count(*)::int AS fences FROM pg_trigger
+            WHERE tgname='landing_leads_account_retirement_fence'`)).rows[0]).toEqual({ fences: 0 });
     });
 
     it('still opens orders and demographics retained by the earlier full purge', async () => {
