@@ -431,60 +431,25 @@ export function isAiStageName(value: unknown): value is AiStageName {
 export type AiStagePolicyRolloutMode = 'off' | 'test_entitlement' | 'production';
 export type AiStagePolicyAccessMode = 'test_entitlement' | 'production';
 
+// New requests are admitted only as v2.11, or as v2.12 where its rollout gate allows.
+// Older versions stay registered so stored requests, recovery and replay keep working.
+export const ADMISSIBLE_AI_STAGE_POLICY_VERSIONS = Object.freeze([
+    AI_STAGE_POLICY_V211_VERSION,
+    AI_STAGE_POLICY_V212_VERSION,
+] as const);
+export type AdmissibleAiStagePolicyVersion = typeof ADMISSIBLE_AI_STAGE_POLICY_VERSIONS[number];
+
 export function selectAiStagePolicyVersion({
-    rolloutMode,
-    narrativeV28RolloutMode,
-    microbatchV29RolloutMode,
-    genderSummaryQualityV211RolloutMode,
     costOptimizationV212RolloutMode,
     accessMode,
 }: {
-    rolloutMode: string | undefined;
-    narrativeV28RolloutMode?: string | undefined;
-    microbatchV29RolloutMode?: string | undefined;
-    genderSummaryQualityV211RolloutMode?: string | undefined;
     costOptimizationV212RolloutMode?: string | undefined;
     accessMode: AiStagePolicyAccessMode;
-}): AiStagePolicyVersion {
-    const v27Eligible = rolloutMode === 'production'
-        || (rolloutMode === 'test_entitlement' && accessMode === 'test_entitlement');
-    const v28Eligible = narrativeV28RolloutMode === 'production'
-        || (
-            narrativeV28RolloutMode === 'test_entitlement'
-            && accessMode === 'test_entitlement'
-        );
-    const v29Eligible = microbatchV29RolloutMode === 'production'
-        || (
-            microbatchV29RolloutMode === 'test_entitlement'
-            && accessMode === 'test_entitlement'
-        );
-    const v211Eligible = genderSummaryQualityV211RolloutMode === 'production'
-        || (
-            genderSummaryQualityV211RolloutMode === 'test_entitlement'
-            && accessMode === 'test_entitlement'
-        );
+}): AdmissibleAiStagePolicyVersion {
     const v212Eligible = costOptimizationV212RolloutMode === 'production'
         || (
             costOptimizationV212RolloutMode === 'test_entitlement'
             && accessMode === 'test_entitlement'
         );
-    if (v212Eligible) {
-        return AI_STAGE_POLICY_V212_VERSION;
-    }
-    if (v27Eligible && v28Eligible && v29Eligible && v211Eligible) {
-        return AI_STAGE_POLICY_V211_VERSION;
-    }
-    if (v27Eligible && v28Eligible && v29Eligible) {
-        return AI_STAGE_POLICY_V210_VERSION;
-    }
-    if (v27Eligible && v28Eligible) {
-        return AI_STAGE_POLICY_V28_VERSION;
-    }
-    if (rolloutMode === 'production') {
-        return AI_STAGE_POLICY_LATEST_VERSION;
-    }
-    if (rolloutMode === 'test_entitlement' && accessMode === 'test_entitlement') {
-        return AI_STAGE_POLICY_LATEST_VERSION;
-    }
-    return AI_STAGE_POLICY_VERSION;
+    return v212Eligible ? AI_STAGE_POLICY_V212_VERSION : AI_STAGE_POLICY_V211_VERSION;
 }

@@ -8,7 +8,7 @@ import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/pro
 import { makeWebProfileFetcher } from '@/lib/services/instagram/providers/selfhosted/web-client';
 import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
-import { AI_STAGE_POLICY_LATEST_VERSION } from '@/lib/services/ai/stage-policy';
+import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { AI_SCHEDULER_POLICY_ID } from '@/lib/services/ai/scheduler-policy';
 
 import {
@@ -1446,35 +1446,34 @@ function workerStore(claimed: ClaimedPreflight | null = claim()) {
 describe('preflight persistence adapter', () => {
     it.each([
         ['off', 'production', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
         }],
         ['test_entitlement', 'production', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
         }],
         ['test_entitlement', 'test_entitlement', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
             scheduler: AI_SCHEDULER_POLICY_ID,
         }],
         ['production', 'production', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
             scheduler: AI_SCHEDULER_POLICY_ID,
         }],
         ['production', 'test_entitlement', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
             scheduler: AI_SCHEDULER_POLICY_ID,
         }],
         [undefined, 'production', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
         }],
         ['invalid', 'production', {
-            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+            pipeline: 'v2', risk: RISK_POLICY_VERSION, aiStage: AI_STAGE_POLICY_V211_VERSION,
         }],
     ] as const)('builds the exact scheduler snapshot for %s rollout and %s access', (
         rolloutMode,
         accessMode,
         expected,
     ) => {
-        vi.stubEnv('ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT', 'production');
         vi.stubEnv('ANALYSIS_V2_AI_SCHEDULER_ROLLOUT', rolloutMode ?? '');
 
         expect(preflightPolicyVersions(accessMode)).toStrictEqual(expected);
@@ -1509,7 +1508,6 @@ describe('preflight persistence adapter', () => {
     });
 
     it('keeps RPC names centralized and sends authenticated identity to create/replay', async () => {
-        vi.stubEnv('ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT', 'test_entitlement');
         vi.stubEnv('ANALYSIS_V2_AI_SCHEDULER_ROLLOUT', 'off');
         const rpc = vi.fn(async () => ({
             data: [{
@@ -1573,10 +1571,9 @@ describe('preflight persistence adapter', () => {
             p_policy_versions_snapshot: {
                 pipeline: 'v2',
                 risk: RISK_POLICY_VERSION,
-                aiStage: AI_STAGE_POLICY_LATEST_VERSION,
+                aiStage: AI_STAGE_POLICY_V211_VERSION,
             },
         });
-        vi.stubEnv('ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT', 'off');
     });
 
     it('owner-filters reads and reconstructs ready DTO state from decomposed columns', async () => {

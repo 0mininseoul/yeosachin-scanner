@@ -163,15 +163,7 @@ function configure() {
         SCRAPER_FOLLOWING: 'apify',
     };
     for (const name of Object.values(APIFY_CREDENTIAL_TOKEN_ENV)) env[name] = 'offline-fixture';
-    for (const policy of [
-        'GENDER_RESOLUTION',
-        'NARRATIVE_V28',
-        'AI_MICROBATCH_V29',
-        'GENDER_SUMMARY_QUALITY_V211',
-        'AI_SCHEDULER',
-    ]) {
-        env['ANALYSIS_V2_' + policy + '_ROLLOUT'] = 'test_entitlement';
-    }
+    env.ANALYSIS_V2_AI_SCHEDULER_ROLLOUT = 'test_entitlement';
     for (const [prefix, path] of [
         ['PREFLIGHT', 'preflight'],
         ['ANALYSIS_V2', 'v2'],

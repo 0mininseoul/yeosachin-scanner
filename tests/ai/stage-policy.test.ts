@@ -23,6 +23,7 @@ import {
     isAiStageName,
     paidFollowupOutputLimit,
     selectAiStagePolicyVersion,
+    ADMISSIBLE_AI_STAGE_POLICY_VERSIONS,
 } from '../../lib/services/ai/stage-policy';
 
 const V26_POLICY_SNAPSHOT = {
@@ -294,10 +295,6 @@ describe('V2 AI stage policy', () => {
         expect(aiStagePolicySupports(AI_STAGE_POLICY_V211_VERSION, 'genderSummaryQualityV211'))
             .toBe(true);
         expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
-            narrativeV28RolloutMode: 'production',
-            microbatchV29RolloutMode: 'production',
-            genderSummaryQualityV211RolloutMode: 'production',
             accessMode: 'production',
         })).toBe(AI_STAGE_POLICY_V211_VERSION);
     });
@@ -318,20 +315,14 @@ describe('V2 AI stage policy', () => {
         expect(aiStagePolicySupports(AI_STAGE_POLICY_V211_VERSION, 'vertexAiCostGuardV1'))
             .toBe(false);
         expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
             costOptimizationV212RolloutMode: 'production',
             accessMode: 'production',
         })).toBe(AI_STAGE_POLICY_V212_VERSION);
         expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
-            narrativeV28RolloutMode: 'production',
-            microbatchV29RolloutMode: 'production',
-            genderSummaryQualityV211RolloutMode: 'production',
             costOptimizationV212RolloutMode: 'test_entitlement',
             accessMode: 'production',
         })).toBe(AI_STAGE_POLICY_V211_VERSION);
         expect(selectAiStagePolicyVersion({
-            rolloutMode: 'test_entitlement',
             costOptimizationV212RolloutMode: 'test_entitlement',
             accessMode: 'test_entitlement',
         })).toBe(AI_STAGE_POLICY_V212_VERSION);
@@ -435,46 +426,28 @@ describe('V2 AI stage policy', () => {
         }
     });
 
-    it('selects v2.7 only for newly eligible rollout requests', () => {
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'off',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.6');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
-            narrativeV28RolloutMode: 'production',
-            microbatchV29RolloutMode: 'production',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.10');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'test_entitlement',
-            narrativeV28RolloutMode: 'test_entitlement',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.6');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'test_entitlement',
-            narrativeV28RolloutMode: 'test_entitlement',
-            accessMode: 'test_entitlement',
-        })).toBe('ai-stage-policy-v2.8');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'test_entitlement',
-            accessMode: 'test_entitlement',
-        })).toBe('ai-stage-policy-v2.7');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'test_entitlement',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.6');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.7');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'production',
-            accessMode: 'test_entitlement',
-        })).toBe('ai-stage-policy-v2.7');
-        expect(selectAiStagePolicyVersion({
-            rolloutMode: 'unexpected',
-            accessMode: 'production',
-        })).toBe('ai-stage-policy-v2.6');
+    it('admits new requests only as v2.11, or v2.12 behind its gate', () => {
+        expect(ADMISSIBLE_AI_STAGE_POLICY_VERSIONS)
+            .toEqual([AI_STAGE_POLICY_V211_VERSION, AI_STAGE_POLICY_V212_VERSION]);
+        for (const costOptimizationV212RolloutMode of [undefined, 'off', 'unexpected', 'test_entitlement']) {
+            expect(selectAiStagePolicyVersion({
+                costOptimizationV212RolloutMode,
+                accessMode: 'production',
+            })).toBe(AI_STAGE_POLICY_V211_VERSION);
+        }
+        for (const costOptimizationV212RolloutMode of [undefined, 'off']) {
+            expect(selectAiStagePolicyVersion({
+                costOptimizationV212RolloutMode,
+                accessMode: 'test_entitlement',
+            })).toBe(AI_STAGE_POLICY_V211_VERSION);
+        }
+        for (const legacy of [
+            'ai-stage-policy-v2.6', 'ai-stage-policy-v2.7', 'ai-stage-policy-v2.8',
+            'ai-stage-policy-v2.9', 'ai-stage-policy-v2.10',
+        ] as const) {
+            // Not admissible for new requests, but still readable for stored ones.
+            expect(ADMISSIBLE_AI_STAGE_POLICY_VERSIONS).not.toContain(legacy);
+            expect(() => getAiStagePolicy(legacy, 'featureAnalysis')).not.toThrow();
+        }
     });
 });

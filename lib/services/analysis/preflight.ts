@@ -222,11 +222,6 @@ export function preflightPolicyVersions(accessMode: PlanAccessMode): PreflightPo
         pipeline: CURRENT_ANALYSIS_PIPELINE_VERSION,
         risk: RISK_POLICY_VERSION,
         aiStage: selectAiStagePolicyVersion({
-            rolloutMode: process.env.ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT,
-            narrativeV28RolloutMode: process.env.ANALYSIS_V2_NARRATIVE_V28_ROLLOUT,
-            microbatchV29RolloutMode: process.env.ANALYSIS_V2_AI_MICROBATCH_V29_ROLLOUT,
-            genderSummaryQualityV211RolloutMode:
-                process.env.ANALYSIS_V2_GENDER_SUMMARY_QUALITY_V211_ROLLOUT,
             costOptimizationV212RolloutMode:
                 process.env.ANALYSIS_V2_VERTEX_AI_COST_OPTIMIZATION_V212_ROLLOUT,
             accessMode,

@@ -61,7 +61,7 @@ Dev 유료 작업 복구는 공통 DB 마이그레이션과 운영자 Standard �
 
 같은 5분 주기의 복구는 별도 트랜잭션에서 과거 Dev Standard 승인에 연결된 슬롯도 확인한다. 요청과 모든 작업이 종료되고 요청 종료와 두 작업권 만료 후 각각 15분이 지났으며 슬롯·공급자 작업권·감사 시도가 일치하면 이전 슬롯 세대를 무효화하고 자리를 반환한다. 진행 중인 승인 건은 해당 작업이 이미 완료됐거나 스케줄러가 같은 연산을 최종 처리하여 더 발급할 수 없다는 증거가 있는 경우에만 회수한다. 미결 감사와 예산 예약은 보존하며, 회수한 자리는 새 작업이 새 세대 번호로 획득한다. Dev와 운영에 이 마이그레이션을 적용할 때는 SDK 진입 전과 인증 후 HTTP 전송 직전에 시한을 검사하는 유료 워커로 먼저 전환한다. 그 검사가 없던 리비전이 발급한 작업권은 배포 전 해당 리비전이 트래픽과 실행 인스턴스 모두 0인지 확인한다. 운영 전체 복구, 카나리 복구, 이미지 보존 정리 및 사전 점검 유지보수는 해당 Dev 경로에 묶지 않는다.
 
-Dev 웹은 `ANALYSIS_V2_ADMISSION_ENABLED=true`로 설정하고, 사전 점검에 기록할 정책을 운영과 맞춘다. `ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT`, `ANALYSIS_V2_NARRATIVE_V28_ROLLOUT`, `ANALYSIS_V2_AI_MICROBATCH_V29_ROLLOUT`, `ANALYSIS_V2_GENDER_SUMMARY_QUALITY_V211_ROLLOUT`, `ANALYSIS_V2_AI_SCHEDULER_ROLLOUT`에는 `production`을 지정하고, `ANALYSIS_V2_VERTEX_AI_COST_OPTIMIZATION_V212_ROLLOUT`에는 `off`를 지정한다.
+Dev 웹은 `ANALYSIS_V2_ADMISSION_ENABLED=true`로 설정하고, 사전 점검에 기록할 정책을 운영과 맞춘다. `ANALYSIS_V2_AI_SCHEDULER_ROLLOUT`에는 `production`을, `ANALYSIS_V2_VERTEX_AI_COST_OPTIMIZATION_V212_ROLLOUT`에는 `off`를 지정한다. 새 요청의 AI 단계 정책은 v2.12 게이트가 열리지 않는 한 항상 v2.11이다. `ANALYSIS_V2_GENDER_RESOLUTION_ROLLOUT`, `ANALYSIS_V2_NARRATIVE_V28_ROLLOUT`, `ANALYSIS_V2_AI_MICROBATCH_V29_ROLLOUT`, `ANALYSIS_V2_GENDER_SUMMARY_QUALITY_V211_ROLLOUT`은 더 이상 읽지 않으므로, 이 플래그로 옛 AI 정책에 되돌릴 수 없다.
 
 두 Dev 워커는 `ANALYSIS_PROVIDER_ADMISSION_ENABLED=true`, `ANALYSIS_V2_INSTAGRAM_ROUTE=apify_v1`, `VERTEX_AI_BUDGET_GUARD_ENABLED=true`, `VERTEX_AI_BUDGET_STORE=supabase`를 요구한다. 정식 분석 워커는 `ANALYSIS_V2_WORKER_ENABLED=true`가 필요하다. 아래 개별 보호 한도도 승인값을 초과하지 않아야 한다.
 
