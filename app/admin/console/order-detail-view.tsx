@@ -504,7 +504,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
             && order.bundle.relationshipCountGapWithinTolerance,
     });
     let status = auditStatus;
-    if (order && (order.precisionReviewRequired || (order.orderStatus === 'paid' && order.recoveryWaiting))) {
+    if (order && (order.hold || order.precisionReviewRequired || (order.orderStatus === 'paid' && order.recoveryWaiting))) {
         status = adminOrderStatus(order);
     } else if (order?.orderStatus === 'completed' && order.resultPublished) {
         status = publishedOrderStatus(auditStatus);

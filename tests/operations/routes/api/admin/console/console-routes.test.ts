@@ -38,6 +38,7 @@ vi.mock('@/lib/services/earlybird/order-status', async importOriginal => ({
 }));
 
 import { GET as getOrderProgress } from '@/app/api/admin/orders/[orderId]/progress/route';
+import { POST as setOrderHold } from '@/app/api/admin/orders/[orderId]/hold/route';
 import { GET as getOverview } from '../../../../../../app/api/admin/overview/route';
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
@@ -594,6 +595,71 @@ describe('operator console routes', () => {
             reason: expect.stringContaining('1영업일 이내에'),
         });
         expect(ongoing.precisionReviewRequired).toBeUndefined();
+    });
+
+    it('labels a held order 분석 보류 and leaves it out of the precision review check', async () => {
+        const held = {
+            ...orderRow('30000000-0000-4000-8000-000000000001'),
+            requestId,
+            orderStatus: 'analysis_in_progress',
+            hold: { reason: 'buyer_withdrawn', heldAt: '2026-12-06T12:30:00.123456+00:00' },
+        };
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders'
+            ? { data: { rows: [held] }, error: null }
+            : { data: [{ order_id: held.orderId, outcome: 'refund_required' }], error: null });
+
+        const response = await getOrders(new Request('https://example.test/api/admin/orders'));
+        const [row] = adminOrdersSchema.parse(await response.json()).rows;
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_earlybird_final_analysis_failures', expect.anything());
+        expect(row.precisionReviewRequired).toBeUndefined();
+        expect(row.orderStatus).toBe('analysis_in_progress');
+        expect(adminOrderStatus(row)).toMatchObject({
+            tone: 'none', label: '분석 보류', reason: expect.stringContaining('구매자 탈퇴 · 환불 없음'),
+        });
+        expect(adminOrderStatus({ ...row, orderStatus: 'completed' }).label).not.toBe('분석 보류');
+    });
+
+    it('holds and releases a paid order only through a same-origin operator request', async () => {
+        const orderId = '30000000-0000-4000-8000-000000000001';
+        const context = { params: Promise.resolve({ orderId }) };
+        const post = (body: unknown, origin = 'https://example.test') => setOrderHold(new Request(
+            `https://example.test/api/admin/orders/${orderId}/hold`,
+            { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) },
+        ), context);
+        const hold = { reason: 'buyer_withdrawn', heldAt: '2026-12-06T12:30:00.123456+00:00' };
+
+        expect((await post({ action: 'hold', reason: 'buyer_withdrawn' }, 'https://other.test')).status).toBe(403);
+        expect(mocks.getUser).not.toHaveBeenCalled();
+        expect((await post({ action: 'hold', reason: 'refund' })).status).toBe(400);
+        expect((await post({ action: 'release', reason: 'other' })).status).toBe(400);
+        expect((await setOrderHold(new Request(`https://example.test/api/admin/orders/not-a-uuid/hold`, {
+            method: 'POST', headers: { Origin: 'https://example.test', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'release' }),
+        }), { params: Promise.resolve({ orderId: 'not-a-uuid' }) })).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        mocks.rpc.mockResolvedValueOnce({ data: { hold }, error: null });
+        const held = await post({ action: 'hold', reason: 'buyer_withdrawn' });
+        expect(held.headers.get('Cache-Control')).toContain('no-store');
+        expect(await held.json()).toEqual({ hold });
+        expect(mocks.rpc).toHaveBeenLastCalledWith('set_admin_order_hold_v1', {
+            p_order_id: orderId, p_operator_id: operatorId, p_action: 'hold', p_reason: 'buyer_withdrawn',
+        });
+
+        mocks.rpc.mockResolvedValueOnce({ data: { hold: null }, error: null });
+        expect(await (await post({ action: 'release' })).json()).toEqual({ hold: null });
+        expect(mocks.rpc).toHaveBeenLastCalledWith('set_admin_order_hold_v1', {
+            p_order_id: orderId, p_operator_id: operatorId, p_action: 'release', p_reason: null,
+        });
+
+        for (const [code, status] of [['55000', 409], ['22023', 400], ['42501', 503]] as const) {
+            mocks.rpc.mockResolvedValueOnce({ data: null, error: { code, message: 'ADMIN_ORDER_HOLD_NOT_HOLDABLE' } });
+            const refused = await post({ action: 'hold', reason: 'other' });
+            expect(refused.status).toBe(status);
+            expect(JSON.stringify(await refused.json())).not.toContain('ADMIN_ORDER_HOLD');
+        }
+        mocks.decision.mockReturnValue('forbidden');
+        expect((await post({ action: 'release' })).status).toBe(403);
     });
 
     it('checks precision review for the specific request when opening an audit link', async () => {

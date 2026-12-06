@@ -23,6 +23,7 @@ import {
 import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView, OrderTimeline } from './order-detail-view';
+import { OrderHoldControl } from './order-hold-control';
 import { OrderLiveProgress } from './order-live-progress';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
@@ -422,6 +423,17 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                 </button></div> : null}
             {currentOrder && !currentOrder.retainedOrder && ['paid', 'analysis_in_progress'].includes(currentOrder.orderStatus)
                 ? <OrderLiveProgress key={currentOrder.orderId} orderId={currentOrder.orderId} /> : null}
+            {currentOrder && !currentOrder.retainedOrder
+                ? <OrderHoldControl
+                    key={`hold:${currentOrder.orderId}`}
+                    orderId={currentOrder.orderId}
+                    hold={currentOrder.hold ?? null}
+                    holdable={currentOrder.precisionReviewRequired === true}
+                    onChanged={() => {
+                        setDetailAttempt(value => value + 1);
+                        setOrderListRefreshVersion(version => version + 1);
+                    }}
+                /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
             <OrderDetailView
                 key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}

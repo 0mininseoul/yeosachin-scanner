@@ -3,6 +3,7 @@
 import { z } from 'zod';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
+import { ADMIN_ORDER_HOLD_REASON_LABEL, adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
 import { paidAnalysisQueueEstimateSchema } from '@/lib/contracts/paid-analysis-queue';
 import {
     apifyAccountCreditInventorySchema,
@@ -152,6 +153,7 @@ export const adminOrdersSchema = z.object({
             'overflow_refund_required', 'cancelled', 'refund_pending', 'refunded',
         ]),
         recoveryWaiting: z.boolean().optional(),
+        hold: adminOrderHoldSchema.nullable().optional(),
         precisionReviewRequired: z.literal(true).optional(),
         appliedAnalysisStatus: z.enum(['analysis_in_progress', 'analysis_delayed', 'precision_review']).optional(),
         resultPublished: z.boolean().optional(),
@@ -241,6 +243,13 @@ export function adminOrderStatus(row: AdminOrderRow, now = Date.now()): OrderSta
     if (refund) {
         const actionable = row.orderStatus === 'overflow_refund_required' || row.orderStatus === 'refund_pending';
         return { tone: actionable ? 'warn' : 'none', label: refund, reason: actionable ? '환불 처리가 남아 있습니다' : '환불·취소된 주문' };
+    }
+    if (row.hold && (row.orderStatus === 'paid' || row.orderStatus === 'analysis_in_progress')) {
+        return {
+            tone: 'none',
+            label: '분석 보류',
+            reason: `운영자가 보류함 · ${ADMIN_ORDER_HOLD_REASON_LABEL[row.hold.reason]} · 환불 없음`,
+        };
     }
     if (row.orderStatus === 'paid' && row.recoveryWaiting) {
         return { tone: 'warn', label: '복구 대기', reason: '이전 분석이 중단돼 복구를 기다리고 있습니다.' };
