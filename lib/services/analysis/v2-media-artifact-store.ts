@@ -1487,7 +1487,11 @@ export function createAnalysisV2MediaArtifactStore(input: {
                     // A legacy v1 row is keyed only by bundle id. Keep that immutable row intact
                     // when retry normalization changes its ordered selection set, then continue
                     // with the selection-scoped key instead of terminalizing the paid job.
-                    const verifiedExpiredGeneration = value.verifiedExpiredLegacyBundle === legacyArtifactKey
+                    // The bucket lifecycle deletes bundle objects after a day, so a resumed order
+                    // finds its own earlier rows without objects. Byte-identical content is
+                    // re-registered on the selection key without an explicit repair key.
+                    const verifiedExpiredGeneration = (value.verifiedExpiredLegacyBundle === undefined
+                            || value.verifiedExpiredLegacyBundle === legacyArtifactKey)
                         && legacy.contentSha256 === sha256(bytes) && legacy.byteSize === bytes.length
                         && error instanceof Error
                         && error.message === 'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR: object read failed (404).';
