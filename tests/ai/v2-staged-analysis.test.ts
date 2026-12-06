@@ -4816,6 +4816,40 @@ describe('V2 staged AI services', () => {
             .toContain('1차 결과는 표시 이름·아이디와 프로필 사진으로 추정한 값입니다.');
     });
 
+    it('clears unused owner, evidence and context fields from a profile-text answer', async () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const input = { media: media().slice(0, 1), profileText: { fullName: '김정민', username: 'jm.kim' } };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const accounts = [{ accountId, input }];
+        const identity = createGenderTriageMicrobatchResultIdentity(accounts, policy);
+        mocks.analyzeWithGemini.mockResolvedValueOnce({
+            accounts: [{ accountId, status: 'ok', accountContext: 'personal', assessment: {
+                inferredGender: 'male', confidence: 'high', ownerConsistency: 'same_person',
+                evidenceSelectionIds: [`batch-media:${accountId.slice(-16)}:1`],
+            } }],
+        });
+        const [result] = await genderTriageMicrobatch(accounts, {
+            requestId,
+            operationKey: identity.operationKey,
+            resultIdentity: identity,
+            prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        }, { aiStagePolicyVersion: policy, preserveDisplayNameAdvisory: true });
+        expect(result).toEqual({
+            accountId,
+            source: 'checkpoint',
+            result: {
+                assessment: { inferredGender: 'male', confidence: 'high', ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
+                routingDecision: 'exclude_high_confidence_male',
+                routingReason: 'profile_text_high_confidence_male',
+                analyzedSelectionIds: ['profile:candidate'],
+                v29AccountContext: 'uncertain',
+                evidenceBasis: 'profile_text',
+            },
+        });
+    });
+
     it('keeps profile-text triage to the names and one profile picture', () => {
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const profileText = { fullName: '김정민', username: 'jm.kim' };
@@ -4831,13 +4865,11 @@ describe('V2 staged AI services', () => {
         };
         const row = { accountId, status: 'ok', accountContext: 'uncertain', assessment };
         expect(schema.safeParse({ accounts: [row] }).success).toBe(true);
-        for (const invalid of [
-            { assessment: { ...assessment, ownerConsistency: 'same_person' } },
-            { assessment: { ...assessment, evidenceSelectionIds: ['profile:candidate'] } },
-            { accountContext: 'personal' },
-        ]) {
-            expect(schema.safeParse({ accounts: [{ ...row, ...invalid }] }).success).toBe(false);
-        }
+        // Fields the profile-text pass does not use never reject a paid response; they are cleared.
+        expect(schema.safeParse({ accounts: [{
+            ...row, accountContext: 'personal',
+            assessment: { ...assessment, ownerConsistency: 'same_person', evidenceSelectionIds: ['profile:candidate'] },
+        }] }).success).toBe(true);
         const nameInput = { media: [], displayNameOnly: { candidateId: 'candidate:opaque-fixture', fullName: '김정민' } };
         const imageInput = { media: media().slice(0, 2) };
         for (const other of [nameInput, imageInput]) {

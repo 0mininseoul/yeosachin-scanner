@@ -2432,16 +2432,6 @@ function genderTriageMicrobatchResponseSchemaFor(
                     message: 'Display-name triage cannot carry visual evidence.',
                 });
             }
-            if (evidenceKind === 'profile_text' && row.status === 'ok' && (
-                row.assessment.ownerConsistency !== 'not_visible'
-                || row.assessment.evidenceSelectionIds.length > 0
-                || row.accountContext !== 'uncertain'
-            )) {
-                context.addIssue({
-                    code: 'custom', path: ['accounts', index],
-                    message: 'Profile-text triage selects no image evidence.',
-                });
-            }
         });
     });
 }
@@ -2677,10 +2667,15 @@ function microbatchTriageResult(
     preserveDisplayNameAdvisory: boolean,
 ): GenderTriageResult {
     if (row.status === 'uncertain') return uncertainGenderTriageResult(account);
-    // The response schema has already checked that a name-only or profile-text estimate carries no
-    // image evidence. A profile-text estimate keeps its confidence: it reads the names and the
-    // profile picture together, so the two-image rule for "high" does not apply to it.
-    const assessment = account.input.profileText || (preserveDisplayNameAdvisory && account.input.displayNameOnly)
+    // A profile-text estimate keeps its gender and confidence: it reads the names and the profile
+    // picture together, so the two-image rule for "high" does not apply. Owner consistency, image
+    // evidence and account context are not used from it, so a paid response that sets them anyway
+    // is kept with those fields cleared rather than rejected for both accounts in the batch.
+    if (account.input.profileText) {
+        return profileTextTriageResult(account, row.assessment);
+    }
+    // The response schema has already checked that a name-only estimate carries no image evidence.
+    const assessment = preserveDisplayNameAdvisory && account.input.displayNameOnly
         ? row.assessment
         : genderResponseSchemaFor(account.projectedMedia).parse(row.assessment);
     const originalEvidence = assessment.evidenceSelectionIds.map(selectionId => {
@@ -2689,18 +2684,36 @@ function microbatchTriageResult(
         return original;
     });
     const originalAssessment = { ...assessment, evidenceSelectionIds: originalEvidence };
-    const profileText = account.input.profileText !== undefined;
     const exclude = originalAssessment.inferredGender === 'male'
         && originalAssessment.confidence === 'high'
-        && (profileText || originalAssessment.ownerConsistency === 'same_person');
+        && originalAssessment.ownerConsistency === 'same_person';
     return genderTriageResultSchema.parse({
         assessment: originalAssessment,
         routingDecision: exclude ? 'exclude_high_confidence_male' : 'route_to_feature_analysis',
-        routingReason: !exclude ? 'conserve_female_recall'
-            : profileText ? 'profile_text_high_confidence_male' : 'high_confidence_same_owner_male',
+        routingReason: exclude ? 'high_confidence_same_owner_male' : 'conserve_female_recall',
         analyzedSelectionIds: account.media.map(item => item.selectionId),
         v29AccountContext: row.accountContext,
         ...triageEvidenceBasis(account.input),
+    });
+}
+
+function profileTextTriageResult(
+    account: ProjectedGenderTriageMicrobatchAccount,
+    assessment: z.infer<typeof genderAssessmentSchema>,
+): GenderTriageResult {
+    const exclude = assessment.inferredGender === 'male' && assessment.confidence === 'high';
+    return genderTriageResultSchema.parse({
+        assessment: {
+            inferredGender: assessment.inferredGender,
+            confidence: assessment.confidence,
+            ownerConsistency: 'not_visible',
+            evidenceSelectionIds: [],
+        },
+        routingDecision: exclude ? 'exclude_high_confidence_male' : 'route_to_feature_analysis',
+        routingReason: exclude ? 'profile_text_high_confidence_male' : 'conserve_female_recall',
+        analyzedSelectionIds: account.media.map(item => item.selectionId),
+        v29AccountContext: 'uncertain',
+        evidenceBasis: 'profile_text',
     });
 }
 

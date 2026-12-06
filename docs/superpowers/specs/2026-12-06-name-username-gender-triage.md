@@ -140,6 +140,7 @@ Written 2026-12-06. Scope: new paid orders only, with the policy version pinned 
   - An unnamed account keeps the image first pass.
 - Decision: male/high excludes the account (routing reason `profile_text_high_confidence_male`). Anything else goes to feature analysis with the full feature media, the profile picture included.
   - Arm C keeps the model's confidence as returned. The rule that "high" needs two images does not apply, because the model reads the names and the picture together.
+  - Arm C uses only the gender and confidence. If the answer also sets owner consistency, image evidence or account context, those fields are cleared (not_visible, none, uncertain) and the answer is kept, so a paid response is not rejected for both accounts in the call.
   - Feature analysis is told that the first pass came from the display name, username and profile picture.
 - Stored data: the triage result carries `evidenceBasis: 'profile_text'`. Result rows keep the image-triage shape (one triage selection, the profile picture), so no result validator changes.
 - Batches: name-only, arm C and image accounts are never mixed in one model call. The gender triage plan pins them in separate groups. Arm C groups need no new plan marker, because their operation key already binds the arm C prompt.
