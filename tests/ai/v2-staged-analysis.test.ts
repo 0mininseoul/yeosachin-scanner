@@ -65,6 +65,7 @@ import {
     genderResolutionModelResponseSchemaFor,
     genderTriage,
     genderTriageMicrobatch,
+    genderTriageResultSchema,
     genderNameOnlyBatch,
     plannedGenderTriageOperationKey,
     prepareGenderTriagePlanAccount,
@@ -4747,6 +4748,120 @@ describe('V2 staged AI services', () => {
         }));
         const result = await featureAnalysis(input, audit('featureAnalysis', input));
         expect(result.finalGenderDecision).toBe('unresolved');
+    });
+
+    it.each([
+        { inferredGender: 'male', confidence: 'high', routingDecision: 'exclude_high_confidence_male',
+            routingReason: 'profile_text_high_confidence_male' },
+        { inferredGender: 'male', confidence: 'medium', routingDecision: 'route_to_feature_analysis',
+            routingReason: 'conserve_female_recall' },
+        { inferredGender: 'female', confidence: 'high', routingDecision: 'route_to_feature_analysis',
+            routingReason: 'conserve_female_recall' },
+    ])('reads a named account from its names and profile picture ($inferredGender, $confidence)', async ({
+        inferredGender, confidence, routingDecision, routingReason,
+    }) => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const profilePicture = media().slice(0, 1);
+        const input = { media: profilePicture, profileText: { fullName: '김정민', username: 'jm.kim' } };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const accounts = [{ accountId, input }];
+        const identity = createGenderTriageMicrobatchResultIdentity(accounts, policy);
+        expect(identity.promptVersion).toBe('gender-triage-name-username-profile-v1');
+        expect(plannedGenderTriageOperationKey([prepareGenderTriagePlanAccount(input, policy)], policy))
+            .toBe(identity.operationKey);
+        const imageInput = { media: profilePicture };
+        expect(createGenderTriageMicrobatchResultIdentity([
+            { accountId: createGenderTriageMicrobatchAccountId(imageInput, policy), input: imageInput },
+        ], policy).operationKey).not.toBe(identity.operationKey);
+
+        mocks.analyzeWithGemini.mockResolvedValueOnce({
+            accounts: [{ accountId, status: 'ok', accountContext: 'uncertain', assessment: {
+                inferredGender, confidence, ownerConsistency: 'not_visible', evidenceSelectionIds: [],
+            } }],
+        });
+        const result = await genderTriageMicrobatch(accounts, {
+            requestId,
+            operationKey: identity.operationKey,
+            resultIdentity: identity,
+            prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        }, { aiStagePolicyVersion: policy, preserveDisplayNameAdvisory: true });
+
+        expect(result).toEqual([{
+            accountId,
+            source: 'checkpoint',
+            result: {
+                assessment: { inferredGender, confidence, ownerConsistency: 'not_visible', evidenceSelectionIds: [] },
+                routingDecision,
+                routingReason,
+                analyzedSelectionIds: ['profile:candidate'],
+                v29AccountContext: 'uncertain',
+                evidenceBasis: 'profile_text',
+            },
+        }]);
+        const [prompt, images, options] = mocks.analyzeWithGemini.mock.calls[0]!;
+        expect(prompt).toContain(JSON.stringify([
+            { accountId, fullName: '김정민', username: 'jm.kim', profileImage: 1 },
+        ]));
+        expect(prompt).not.toMatch(/mediaManifest|hasProfileImage|bio/);
+        expect(images).toEqual([profilePicture[0]!.normalizedJpegBase64]);
+        expect(options).toMatchObject({ promptVersion: identity.promptVersion, stage: 'genderTriage' });
+        if (routingDecision !== 'route_to_feature_analysis') return;
+
+        const detail = featureInput(result[0]!.result);
+        mocks.analyzeWithGemini.mockResolvedValueOnce(featureResponse());
+        await featureAnalysis(detail, audit('featureAnalysis', detail, policy), { aiStagePolicyVersion: policy });
+        expect(mocks.analyzeWithGemini.mock.calls[1]?.[0])
+            .toContain('1차 결과는 표시 이름·아이디와 프로필 사진으로 추정한 값입니다.');
+    });
+
+    it('keeps profile-text triage to the names and one profile picture', () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const profileText = { fullName: '김정민', username: 'jm.kim' };
+        for (const invalidMedia of [[], media().slice(0, 2), media().slice(1, 2)]) {
+            expect(() => createGenderTriageMicrobatchAccountId({ media: invalidMedia, profileText }, policy))
+                .toThrow('Profile-text triage accepts the names and one profile image.');
+        }
+        const input = { media: media().slice(0, 1), profileText };
+        const accountId = createGenderTriageMicrobatchAccountId(input, policy);
+        const schema = createGenderTriageMicrobatchResponseSchema([{ accountId, input }]);
+        const assessment = {
+            inferredGender: 'male', confidence: 'high', ownerConsistency: 'not_visible', evidenceSelectionIds: [],
+        };
+        const row = { accountId, status: 'ok', accountContext: 'uncertain', assessment };
+        expect(schema.safeParse({ accounts: [row] }).success).toBe(true);
+        for (const invalid of [
+            { assessment: { ...assessment, ownerConsistency: 'same_person' } },
+            { assessment: { ...assessment, evidenceSelectionIds: ['profile:candidate'] } },
+            { accountContext: 'personal' },
+        ]) {
+            expect(schema.safeParse({ accounts: [{ ...row, ...invalid }] }).success).toBe(false);
+        }
+        const nameInput = { media: [], displayNameOnly: { candidateId: 'candidate:opaque-fixture', fullName: '김정민' } };
+        const imageInput = { media: media().slice(0, 2) };
+        for (const other of [nameInput, imageInput]) {
+            expect(() => createGenderTriageMicrobatchResultIdentity([
+                { accountId, input },
+                { accountId: createGenderTriageMicrobatchAccountId(other, policy), input: other },
+            ], policy)).toThrow('ANALYSIS_V2_GENDER_TRIAGE_MIXED_EVIDENCE');
+        }
+        const excluded = {
+            assessment,
+            routingDecision: 'exclude_high_confidence_male',
+            routingReason: 'profile_text_high_confidence_male',
+            analyzedSelectionIds: ['profile:candidate'],
+            v29AccountContext: 'uncertain',
+            evidenceBasis: 'profile_text',
+        };
+        expect(genderTriageResultSchema.safeParse(excluded).success).toBe(true);
+        for (const invalid of [
+            { analyzedSelectionIds: [] },
+            { routingReason: 'high_confidence_same_owner_male' },
+            { evidenceBasis: undefined },
+        ]) {
+            expect(genderTriageResultSchema.safeParse({ ...excluded, ...invalid }).success).toBe(false);
+        }
     });
 
     describe('CONCIERGE_BATCH_NAME_GENDER_ASSERTIVE flag', () => {

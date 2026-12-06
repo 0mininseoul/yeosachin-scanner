@@ -626,7 +626,8 @@ export function createDurableAnalysisV2AiStageRuntime(
                         throw new Error('ANALYSIS_V2_GENDER_TRIAGE_MICROBATCH_RESULT_MISSING');
                     }
                     if (result.candidateId !== plan.input.displayNameOnly?.candidateId
-                        || (result.result.evidenceBasis === 'display_name_only') !== Boolean(plan.input.displayNameOnly)) {
+                        || (result.result.evidenceBasis === 'display_name_only') !== Boolean(plan.input.displayNameOnly)
+                        || (result.result.evidenceBasis === 'profile_text') !== Boolean(plan.input.profileText)) {
                         throw new Error('ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT');
                     }
                     const completedResult = {
@@ -690,7 +691,8 @@ export function createDurableAnalysisV2AiStageRuntime(
                 const result = saved.results.find(row => row.accountId === accountId);
                 if (!result) throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_SOURCE_UNAVAILABLE');
                 if (result.candidateId !== input.displayNameOnly?.candidateId
-                    || (result.result.evidenceBasis === 'display_name_only') !== Boolean(input.displayNameOnly)) {
+                    || (result.result.evidenceBasis === 'display_name_only') !== Boolean(input.displayNameOnly)
+                    || (result.result.evidenceBasis === 'profile_text') !== Boolean(input.profileText)) {
                     throw new Error('PAID_VERTEX_INCIDENT_TRIAGE_INPUT_DRIFT');
                 }
                 return {

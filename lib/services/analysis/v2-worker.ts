@@ -199,6 +199,8 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     publicDisplayNameAdvisory?: true;
     /** Paid gender rule v2: name-only male exclusion, zero-post denominator, 20% gate. */
     paidGenderRuleV2?: true;
+    /** Named public accounts get a first pass from the display name, username and profile picture. */
+    publicProfileTextTriage?: true;
     /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
     loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -725,6 +727,7 @@ export async function executeAnalysisV2DagJob(
             publicDisplayNameTriage: runtimePolicy?.publicDisplayNameTriage,
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
             paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
+            publicProfileTextTriage: runtimePolicy?.publicProfileTextTriage,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -802,6 +805,7 @@ export async function executeAnalysisV2DagJob(
         publicDisplayNameTriage: aiPolicy?.publicDisplayNameTriage,
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
         paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
+        publicProfileTextTriage: aiPolicy?.publicProfileTextTriage,
         ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
             loadPaidGenderRuleV2: async () => (
                 await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)
