@@ -64,7 +64,11 @@ import type { ProgressCallPhase } from '@/lib/contracts/analysis-v2';
 import { AnalysisV2AiDurableNarrativeRejectionError } from './v2-ai-result-store';
 import { analysisV2ResultStore } from './v2-result-store';
 import { isRiskPolicyVersion, type RiskPolicyVersion } from '@/lib/domain/analysis/risk-policy';
-import { assertSupportedAiStagePolicyVersion, type AiStagePolicyVersion } from '@/lib/services/ai/stage-policy';
+import {
+    AI_STAGE_POLICY_V211_VERSION,
+    assertSupportedAiStagePolicyVersion,
+    type AiStagePolicyVersion,
+} from '@/lib/services/ai/stage-policy';
 import {
     parseAiSchedulerPolicySnapshot,
     type AiSchedulerCapability,
@@ -202,6 +206,8 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     paidGenderRuleV2?: true;
     /** Named public accounts get a first pass from the display name, username and profile picture. */
     publicProfileTextTriage?: true;
+    /** Pinned per paid order: v2.11 featureAnalysis runs with LOW instead of HIGH thinking. */
+    featureThinkingLevel?: 'LOW';
     /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
     loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -212,6 +218,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
         aiStagePolicyVersion: AiStagePolicyVersion;
         schedulerCapability: AiSchedulerCapability;
         followupOutputHeadroom?: boolean;
+        featureThinkingLevel?: 'LOW';
     }>;
     riskPolicyVersion: 'risk-policy-v2.3' | RiskPolicyVersion | null;
     handlerDeadlineAtMs?: number;
@@ -716,6 +723,11 @@ export async function executeAnalysisV2DagJob(
                 executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
             }
         }
+        // The database pins LOW only on v2.11 scheduler-v1 paid orders.
+        if (runtimePolicy?.featureThinkingLevel && (aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+            || schedulerCapability !== 'scheduler-v1')) {
+            executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
+        }
         return {
             aiStagePolicyVersion,
             schedulerCapability,
@@ -729,6 +741,7 @@ export async function executeAnalysisV2DagJob(
             publicDisplayNameAdvisory: runtimePolicy?.publicDisplayNameAdvisory,
             paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
             publicProfileTextTriage: runtimePolicy?.publicProfileTextTriage,
+            featureThinkingLevel: runtimePolicy?.featureThinkingLevel,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -806,6 +819,7 @@ export async function executeAnalysisV2DagJob(
         publicDisplayNameAdvisory: aiPolicy?.publicDisplayNameAdvisory,
         paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
         publicProfileTextTriage: aiPolicy?.publicProfileTextTriage,
+        ...(aiPolicy?.featureThinkingLevel ? { featureThinkingLevel: aiPolicy.featureThinkingLevel } : {}),
         ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
             loadPaidGenderRuleV2: async () => (
                 await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)

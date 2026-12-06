@@ -99,6 +99,8 @@ export interface AnalysisV2AiJobFence {
     claimToken: string;
     aiStagePolicyVersion: string;
     followupOutputHeadroom?: boolean;
+    /** Pinned per paid order; changes only the v2.11 featureAnalysis thinking level and identity. */
+    featureThinkingLevel?: 'LOW';
     incidentTriageOperations?: ReadonlyMap<string, string>;
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
@@ -986,7 +988,10 @@ export function createDurableAnalysisV2AiStageRuntime(
 
         async features(input, fence, onAttemptReserved) {
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const identity = createFeatureAnalysisResultIdentity(input, policyVersion);
+            const featureOptions = fence.featureThinkingLevel
+                ? { featureThinkingLevel: fence.featureThinkingLevel }
+                : {};
+            const identity = createFeatureAnalysisResultIdentity(input, policyVersion, featureOptions);
             if (fence.retainedFeatureSingleProviderCall
                 && (!fence.paidVertexIncidentRecovery || fence.retainedFeatureSingleProviderCall !== identity.operationKey)) {
                 throw new Error('PAID_ARCHIVED_PROFILE_FEATURE_CORRECTION_DRIFT');
@@ -1014,6 +1019,7 @@ export function createDurableAnalysisV2AiStageRuntime(
                 } : audit;
                 const result = await runFeatures(input, featureAudit, {
                     aiStagePolicyVersion: policyVersion,
+                    ...featureOptions,
                 }).catch(async error => {
                     if (error instanceof GeminiGenerationRequestRejectedError && error.httpStatus === 403
                         && (activeFence.paidVertexIncidentRecovery || await audit.canIsolatePaidFeatureForbidden?.())) {

@@ -1456,6 +1456,151 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
     });
 
+    describe('pinned low-thinking v2.11 feature analysis', () => {
+        // Golden HIGH key of featureInput() under v2.11, computed on origin/main before
+        // featureThinkingLevel existed. An unflagged order must keep it byte for byte.
+        const V211_HIGH_FEATURE_KEY = 'feature-analysis:7bc0a5d1113cc3d0745d886709f6d71c05255e5929d7e70be6d4adc557ce8b9d';
+
+        const without = (value: object, keys: readonly string[]) => Object.fromEntries(
+            Object.entries(value).filter(([key]) => !keys.includes(key)),
+        );
+
+        function lowAudit(input: FeatureAnalysisInput): StagedAiAuditContext {
+            const resultIdentity = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, {
+                featureThinkingLevel: 'LOW',
+            });
+            return {
+                requestId,
+                operationKey: resultIdentity.operationKey,
+                resultIdentity,
+                prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+                onBeforeAttempt: vi.fn(),
+                onAttemptTelemetry: vi.fn(),
+            };
+        }
+
+        it('keeps the unflagged key and changes only the thinking level of a LOW identity', () => {
+            const high = createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION);
+            const low = createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                featureThinkingLevel: 'LOW',
+            });
+            expect(high.operationKey).toBe(V211_HIGH_FEATURE_KEY);
+            expect(createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {}))
+                .toEqual(high);
+            expect(high).toMatchObject({
+                modelName: 'gemini-3.7-flash', thinkingLevel: 'HIGH',
+                promptVersion: 'feature-analysis-v5', maxOutputTokens: 8_192,
+            });
+            expect(low.thinkingLevel).toBe('LOW');
+            const identityKeys = ['operationKey', 'cacheKey', 'thinkingLevel'];
+            expect(without(low, identityKeys)).toEqual(without(high, identityKeys));
+            expect(low.operationKey).toMatch(/^feature-analysis:[a-f0-9]{64}$/);
+            expect(low.operationKey).not.toBe(high.operationKey);
+            for (const policy of [AI_STAGE_POLICY_V210_VERSION, AI_STAGE_POLICY_V212_VERSION] as const) {
+                expect(() => createFeatureAnalysisResultIdentity(featureInput(), policy, {
+                    featureThinkingLevel: 'LOW',
+                })).toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+            }
+            expect(() => createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                featureThinkingLevel: 'MEDIUM' as never,
+            })).toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+        });
+
+        it('sends LOW with the v2.11 attempt budget and response retries', async () => {
+            const input = featureInput();
+            mocks.analyzeWithGemini.mockImplementationOnce(async (
+                _prompt: string,
+                _images: string[],
+                options: { schema: { parse(value: unknown): unknown } },
+            ) => options.schema.parse(featureResponse()));
+            const highInput = featureInput();
+            mocks.analyzeWithGemini.mockImplementationOnce(async (
+                _prompt: string,
+                _images: string[],
+                options: { schema: { parse(value: unknown): unknown } },
+            ) => options.schema.parse(featureResponse()));
+
+            await featureAnalysis(input, lowAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureThinkingLevel: 'LOW',
+            });
+            await featureAnalysis(highInput, audit('featureAnalysis', highInput, AI_STAGE_POLICY_V211_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            });
+
+            const [lowCall, highCall] = mocks.analyzeWithGemini.mock.calls;
+            expect(lowCall?.[2]).toMatchObject({
+                stage: 'featureAnalysis',
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                thinkingLevel: 'LOW',
+                maxAttempts: 2,
+                retryResponseRejections: true,
+                budgetOperationKey: lowAudit(input).operationKey,
+            });
+            expect(lowCall?.[2]).not.toHaveProperty('model');
+            expect(lowCall?.[2]).not.toHaveProperty('maxOutputTokens');
+            expect(highCall?.[2]).not.toHaveProperty('thinkingLevel');
+            expect(highCall?.[2]).toMatchObject({ maxAttempts: 2, retryResponseRejections: true });
+            const callKeys = ['thinkingLevel', 'budgetOperationKey', 'onBeforeAttempt', 'onAttemptTelemetry', 'schema'];
+            expect(without(lowCall![2] as object, callKeys)).toEqual(without(highCall![2] as object, callKeys));
+            expect(lowCall?.[0]).toBe(highCall?.[0]);
+        });
+
+        it('keeps the oneLineOverview repair without another Gemini call', async () => {
+            const invalid = featureResponse({
+                oneLineOverview:
+                    '공개 자료만으로는 단정하기 어렵지만, 여행 기록과 주말 산책이 또렷하게 남은 피드입니다.',
+            });
+            const validation = new GeminiResponseValidationError(
+                'schema rejected',
+                {
+                    category: 'schema_validation',
+                    issues: [{ path: 'oneLineOverview', code: 'custom' }],
+                    truncated: false,
+                },
+                {
+                    candidate: invalid,
+                    issues: [{
+                        code: 'custom',
+                        path: ['oneLineOverview'],
+                        message: 'v2.11 public overview must not expose a methodological disclaimer.',
+                    }],
+                },
+            );
+            mocks.analyzeWithGemini.mockRejectedValueOnce(new Error(
+                'AI_GENERATION_RESPONSE_REJECTED_ERROR: generated response failed strict validation.',
+                { cause: validation },
+            ));
+            const input = featureInput();
+            const result = await featureAnalysis(input, lowAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureThinkingLevel: 'LOW',
+            });
+            expect(result.features.oneLineOverview).toContain('여행');
+            expect(result.features.oneLineOverview).not.toContain('공개 자료만');
+            expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(1);
+        });
+
+        it('refuses LOW with a HIGH audit, another policy or a replay override', async () => {
+            const input = featureInput();
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureThinkingLevel: 'LOW',
+            })).rejects.toThrow('ANALYSIS_V2_AI_AUDIT_CONTEXT_INVALID');
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V212_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, featureThinkingLevel: 'LOW',
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+            const source = audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION);
+            await expect(featureAnalysis(input, lowAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                featureThinkingLevel: 'LOW',
+                paidBasic2047Replay: {
+                    sourceOperationKey: source.operationKey,
+                    recoveryOperationKey: createPaidBasic2047FeatureReplayIdentity(input, source.operationKey)
+                        .operationKey,
+                },
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+            expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        });
+    });
+
     it('does not repair an unrelated custom issue on a v2.11 overview', async () => {
         const invalid = featureResponse({
             oneLineOverview: '여행 사진과 짧은 기록이 일정표처럼 또렷하게 정돈된 피드입니다.',
