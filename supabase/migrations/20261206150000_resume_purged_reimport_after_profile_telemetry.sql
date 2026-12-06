@@ -267,6 +267,10 @@ BEGIN
                  IS DISTINCT FROM (public.paid_purged_apify_reimport_archived_root_v1(request_row.id, k.stage) - 'created_at'))
        OR public.paid_purged_apify_reimport_topology_v1(request_row.id, false)
           IS DISTINCT FROM public.paid_purged_apify_reimport_topology_v1(request_row.id, true)
+       OR EXISTS (SELECT FROM public.analysis_pipeline_jobs j WHERE j.request_id = request_row.id
+           AND j.status = 'completed' AND j.job_key ~ '^track:profiles:batch:[0-9]+$'
+           AND NOT EXISTS (SELECT FROM public.analysis_v2_profile_fetch_batches b
+               WHERE (b.request_id, b.job_key) = (j.request_id, j.job_key)))
        OR EXISTS (SELECT FROM public.analysis_v2_profile_fetch_batches b
            WHERE b.request_id = request_row.id AND b.job_key = ANY(rearm_keys))
        OR EXISTS (SELECT FROM public.analysis_v2_profile_fetch_outcomes b
