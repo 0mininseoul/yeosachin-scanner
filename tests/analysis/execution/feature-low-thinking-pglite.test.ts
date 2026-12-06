@@ -1,0 +1,281 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const liveFunctions = readFileSync(new URL(
+    './fixtures/feature-low-thinking-live-functions.sql',
+    import.meta.url,
+), 'utf8');
+const migration = readFileSync(new URL(
+    '../../../supabase/migrations/20261207030000_pin_feature_low_thinking.sql',
+    import.meta.url,
+), 'utf8');
+
+const V211 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}';
+const V212 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
+
+let sequence = 0;
+function uuid(): string {
+    sequence += 1;
+    return `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
+}
+
+describe('per-order low-thinking feature analysis pin', () => {
+    let db: PGlite;
+
+    async function order(paidAgo: string, options: { refunded?: boolean } = {}) {
+        const id = uuid();
+        const user = uuid();
+        const preflight = uuid();
+        const payment = `payment-${id}`;
+        await db.query(`
+            INSERT INTO public.earlybird_orders (id, user_id, preflight_id, plan_id, paid_at, status,
+                actual_amount_krw, expected_amount_krw, payment_id, expected_groble_product_id)
+            VALUES ($1, $2, $3, 'basic', statement_timestamp() - $4::interval, 'paid', 9900, 9900, $5, 'product')
+        `, [id, user, preflight, paidAgo, payment]);
+        await db.query(`
+            INSERT INTO public.earlybird_webhook_events (order_id, payment_id, product_id, amount_krw, event_type, disposition)
+            VALUES ($1, $2, 'product', 9900, 'payment.completed', 'accepted')
+        `, [id, payment]);
+        if (options.refunded) {
+            await db.query(`
+                INSERT INTO public.earlybird_webhook_events (order_id, payment_id, event_type, disposition, refund_amount_krw)
+                VALUES ($1, $2, 'payment.refunded', 'accepted', 9900)
+            `, [id, payment]);
+        }
+        return { id, user, preflight };
+    }
+
+    async function request(
+        paid: { id: string; user: string; preflight: string },
+        suffix = '',
+        policy = V211,
+    ): Promise<{ id: string; low: boolean }> {
+        const id = uuid();
+        const rows = await db.query<{ feature_thinking_low: boolean }>(`
+            INSERT INTO public.analysis_requests (id, user_id, preflight_id, idempotency_key, pipeline_version,
+                plan_access_mode_snapshot, selected_plan_id_snapshot, policy_versions_snapshot)
+            VALUES ($1, $2, $3, $4, 'v2', 'production', 'basic', $5::jsonb)
+            RETURNING feature_thinking_low
+        `, [id, paid.user, paid.preflight, `earlybird:${paid.id}${suffix}`, policy]);
+        return { id, low: rows.rows[0]!.feature_thinking_low };
+    }
+
+    async function setWindow(starts: string | null, ends: string | null) {
+        await db.query(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_low_thinking_starts_at = statement_timestamp() - $1::interval,
+                feature_low_thinking_ends_at = statement_timestamp() - $2::interval
+            WHERE singleton
+        `, [starts, ends]);
+    }
+
+    async function loadPolicy(id: string): Promise<Record<string, unknown>> {
+        const rows = await db.query<{ policy: Record<string, unknown> }>(
+            'SELECT public.load_analysis_v2_ai_runtime_policy_v1($1) AS policy', [id],
+        );
+        return rows.rows[0]!.policy;
+    }
+
+    beforeAll(async () => {
+        db = new PGlite();
+        await db.exec(`
+            CREATE ROLE anon NOLOGIN;
+            CREATE ROLE authenticated NOLOGIN;
+            CREATE ROLE service_role NOLOGIN;
+            CREATE TABLE public.analysis_v2_display_name_triage_rollout (
+                singleton boolean PRIMARY KEY CHECK (singleton),
+                starts_at timestamptz, advisory_starts_at timestamptz,
+                gender_rule_v2_starts_at timestamptz, profile_text_triage_starts_at timestamptz
+            );
+            INSERT INTO public.analysis_v2_display_name_triage_rollout (singleton) VALUES (true);
+            CREATE TABLE public.earlybird_orders (
+                id uuid PRIMARY KEY, user_id uuid, preflight_id uuid, plan_id text, paid_at timestamptz,
+                status text, result_request_id uuid, operator_paid_checkout_pilot boolean NOT NULL DEFAULT false,
+                actual_amount_krw integer, expected_amount_krw integer, payment_id text,
+                expected_groble_product_id text, followup_output_headroom boolean NOT NULL DEFAULT false
+            );
+            CREATE TABLE public.earlybird_webhook_events (
+                order_id uuid, payment_id text, product_id text, amount_krw integer, event_type text,
+                disposition text, refunded_at timestamptz, refund_amount_krw integer
+            );
+            CREATE TABLE public.earlybird_fulfillments (order_id uuid, request_id uuid);
+            CREATE TABLE public.analysis_requests (
+                id uuid PRIMARY KEY, user_id uuid, preflight_id uuid, idempotency_key text,
+                pipeline_version text, plan_access_mode_snapshot text, selected_plan_id_snapshot text,
+                policy_versions_snapshot jsonb, status text NOT NULL DEFAULT 'pending',
+                public_display_name_triage boolean NOT NULL DEFAULT false,
+                public_display_name_advisory boolean NOT NULL DEFAULT false,
+                paid_gender_rule_v2 boolean NOT NULL DEFAULT false,
+                public_profile_text_triage boolean NOT NULL DEFAULT false
+            );
+            CREATE TABLE public.paid_basic_profile_2047_recoveries (request_id uuid);
+            CREATE TABLE public.paid_basic_profile_0454_recoveries (request_id uuid);
+            CREATE TABLE public.paid_basic_profile_0152_recoveries (request_id uuid);
+            CREATE TABLE public.paid_basic_profile_142023_recoveries (request_id uuid);
+            CREATE TABLE public.paid_analysis_resumes (request_id uuid, gender_rule text);
+            CREATE TABLE public.analysis_v2_profile_gender_plans (request_id uuid, job_key text, groups jsonb);
+            CREATE TABLE public.analysis_v2_profile_media_inputs (
+                request_id uuid, job_key text, stage text, input jsonb
+            );
+            CREATE TABLE public.analysis_v2_ai_attempts (
+                request_id uuid, job_key text, operation_key text, stage text, thinking_level text,
+                media_count smallint NOT NULL DEFAULT 0
+            );
+            CREATE TABLE public.analysis_v2_scheduler_operations (
+                request_id uuid, job_key text, operation_key text, stage text
+            );
+            CREATE FUNCTION public.analysis_v2_scheduler_reader_valid_policy_snapshot_v1(jsonb)
+                RETURNS boolean LANGUAGE sql AS 'SELECT true';
+            CREATE FUNCTION public.earlybird_standard_0956_resumed_at(uuid)
+                RETURNS timestamptz LANGUAGE sql AS 'SELECT NULL::timestamptz';
+            CREATE FUNCTION public.earlybird_standard_0956_unavailable_resolvers(uuid)
+                RETURNS jsonb LANGUAGE sql AS 'SELECT NULL::jsonb';
+            CREATE FUNCTION public.paid_plus_010417_archive_was_registered_v1(uuid)
+                RETURNS boolean LANGUAGE sql AS 'SELECT false';
+            CREATE FUNCTION public.earlybird_vertex_incident_checkpoint_source(uuid)
+                RETURNS uuid LANGUAGE sql AS 'SELECT NULL::uuid';
+            CREATE FUNCTION public.paid_basic_204532_archive_was_registered_v1(uuid)
+                RETURNS boolean LANGUAGE sql AS 'SELECT false';
+            CREATE FUNCTION public.earlybird_basic_010351_scope(uuid)
+                RETURNS TABLE(order_id uuid, source_request_id uuid) LANGUAGE sql AS 'SELECT NULL::uuid, NULL::uuid WHERE false';
+            CREATE FUNCTION public.earlybird_standard_005408_scope(uuid)
+                RETURNS TABLE(order_id uuid, source_request_id uuid) LANGUAGE sql AS 'SELECT NULL::uuid, NULL::uuid WHERE false';
+            CREATE FUNCTION public.earlybird_standard_1053_profile_resume_started(uuid)
+                RETURNS timestamptz LANGUAGE sql AS 'SELECT NULL::timestamptz';
+            CREATE FUNCTION public.earlybird_standard_1053_profile_replay_rows(uuid)
+                RETURNS jsonb LANGUAGE sql AS 'SELECT NULL::jsonb';
+            CREATE FUNCTION public.earlybird_plus_1037_profile_marker(uuid)
+                RETURNS TABLE(opened_at timestamptz, virgin_groups jsonb) LANGUAGE sql
+                AS 'SELECT NULL::timestamptz, NULL::jsonb WHERE false';
+            CREATE FUNCTION public.earlybird_plus_1037_profile_replay_rows(uuid, timestamptz, jsonb)
+                RETURNS jsonb LANGUAGE sql AS 'SELECT NULL::jsonb';
+            CREATE FUNCTION public.paid_purged_apify_reimport_reopened_v1(uuid)
+                RETURNS boolean LANGUAGE sql AS 'SELECT false';
+        `);
+        await db.exec(liveFunctions);
+        await db.exec(`
+            CREATE TRIGGER pin_original_paid_public_display_name_triage
+                BEFORE INSERT OR UPDATE OF public_display_name_triage, public_display_name_advisory,
+                    paid_gender_rule_v2, public_profile_text_triage
+                ON public.analysis_requests
+                FOR EACH ROW EXECUTE FUNCTION public.pin_original_paid_public_display_name_triage();
+            CREATE TRIGGER analysis_v2_enforce_profile_gender_plan
+                BEFORE INSERT ON public.analysis_v2_ai_attempts FOR EACH ROW
+                WHEN (NEW.stage IN ('genderTriage', 'featureAnalysis'))
+                EXECUTE FUNCTION public.analysis_v2_enforce_profile_gender_plan();
+            CREATE TRIGGER analysis_v2_enforce_profile_gender_plan
+                BEFORE INSERT ON public.analysis_v2_scheduler_operations FOR EACH ROW
+                WHEN (NEW.stage IN ('genderTriage', 'featureAnalysis'))
+                EXECUTE FUNCTION public.analysis_v2_enforce_profile_gender_plan();
+        `);
+        await db.exec(migration);
+    }, 30_000);
+
+    afterAll(async () => {
+        await db.close();
+    });
+
+    it('patches the live bodies exactly once and refuses a second patch pass', async () => {
+        const patchPass = migration.slice(
+            migration.indexOf('CREATE TEMPORARY TABLE feature_low_thinking_patches'),
+            migration.indexOf('$migration$;') + '$migration$;'.length,
+        );
+        await expect(db.exec(`BEGIN; ${patchPass}`))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_LOW_THINKING_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+        const trigger = await db.query<{ definition: string }>(`
+            SELECT pg_get_triggerdef(oid) AS definition FROM pg_trigger
+            WHERE tgname = 'pin_original_paid_public_display_name_triage'
+        `);
+        expect(trigger.rows[0]!.definition).toContain('public_profile_text_triage, feature_thinking_low ON');
+        await expect(db.exec(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_low_thinking_starts_at = now(), feature_low_thinking_ends_at = now() - interval '1 second'
+        `)).rejects.toThrow('analysis_v2_feature_low_thinking_window_check');
+    });
+
+    it('pins LOW on the first request only for orders paid inside the window', async () => {
+        await setWindow(null, null);
+        const beforeAnyWindow = await request(await order('5 minutes'));
+        expect(beforeAnyWindow.low).toBe(false);
+
+        await setWindow('1 hour', null);
+        expect((await request(await order('30 minutes'))).low).toBe(true);
+        expect((await request(await order('2 hours'))).low).toBe(false);
+        expect((await request(await order('30 minutes'), '', V212)).low).toBe(false);
+        expect((await request(await order('30 minutes', { refunded: true }))).low).toBe(false);
+
+        await setWindow('1 hour', '10 minutes');
+        expect((await request(await order('20 minutes'))).low).toBe(true);
+        expect((await request(await order('5 minutes'))).low).toBe(false);
+    });
+
+    it('rejects any change to the pinned marker', async () => {
+        await setWindow('1 hour', null);
+        const flagged = await request(await order('30 minutes'));
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET feature_thinking_low = false WHERE id = $1', [flagged.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        const plain = await request(await order('2 hours'));
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET feature_thinking_low = true WHERE id = $1', [plain.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        await db.query("UPDATE public.analysis_requests SET status = 'processing' WHERE id = $1", [flagged.id]);
+        const kept = await db.query<{ feature_thinking_low: boolean }>(
+            'SELECT feature_thinking_low FROM public.analysis_requests WHERE id = $1', [flagged.id],
+        );
+        expect(kept.rows[0]!.feature_thinking_low).toBe(true);
+    });
+
+    it('lets a successor of the same order copy the first request marker', async () => {
+        await setWindow('1 hour', null);
+        const lowOrder = await order('30 minutes');
+        const highOrder = await order('2 hours');
+        expect((await request(lowOrder)).low).toBe(true);
+        expect((await request(highOrder)).low).toBe(false);
+
+        // The window closes before the LOW order's replacement and opens over the HIGH order's.
+        await setWindow('3 hours', '90 minutes');
+        expect((await request(lowOrder, '.r1')).low).toBe(true);
+        expect((await request(lowOrder, '.r2')).low).toBe(true);
+        expect((await request(highOrder, '.r1')).low).toBe(false);
+        // A successor still restates the base conditions.
+        expect((await request(lowOrder, '.r3', V212)).low).toBe(false);
+        expect((await request({ ...lowOrder, user: uuid() }, '.r4')).low).toBe(false);
+    });
+
+    it('adds featureThinkingLevel LOW to the runtime policy only for a flagged request', async () => {
+        await setWindow('1 hour', null);
+        const flagged = await request(await order('30 minutes'));
+        const plain = await request(await order('2 hours'));
+        expect(await loadPolicy(flagged.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+        });
+        expect(await loadPolicy(plain.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+        });
+    });
+
+    it('refuses a featureAnalysis attempt whose thinking level disagrees with the flag', async () => {
+        await setWindow('1 hour', null);
+        const flagged = await request(await order('30 minutes'));
+        const plain = await request(await order('2 hours'));
+        const insertAttempt = (requestId: string, stage: string, thinking: string) => db.query(`
+            INSERT INTO public.analysis_v2_ai_attempts (request_id, job_key, operation_key, stage, thinking_level)
+            VALUES ($1, 'track:profile-ai:batch:0', $2, $3, $4)
+        `, [requestId, `op-${uuid()}`, stage, thinking]);
+        await expect(insertAttempt(flagged.id, 'featureAnalysis', 'HIGH'))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_DRIFT');
+        await insertAttempt(flagged.id, 'featureAnalysis', 'LOW');
+        await insertAttempt(flagged.id, 'genderTriage', 'MEDIUM');
+        await insertAttempt(plain.id, 'featureAnalysis', 'HIGH');
+        await db.query(`
+            INSERT INTO public.analysis_v2_scheduler_operations (request_id, job_key, operation_key, stage)
+            VALUES ($1, 'track:profile-ai:batch:0', 'op-scheduler', 'featureAnalysis')
+        `, [flagged.id]);
+    });
+});
