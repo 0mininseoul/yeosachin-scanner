@@ -152,7 +152,7 @@ BEGIN
       INTO rejected
     FROM public.analysis_v2_ai_attempts a
     WHERE (a.request_id, a.job_key) = (request_row.id, narrative_job);
-    IF cardinality(rejected) NOT BETWEEN 1 AND 8
+    IF coalesce(cardinality(rejected), 0) NOT BETWEEN 1 AND 8
        OR EXISTS (SELECT FROM public.analysis_v2_ai_attempts a
            WHERE (a.request_id, a.job_key) = (request_row.id, narrative_job)
              AND (a.attempt <> 1 OR a.status NOT IN ('success', 'response_rejected')
