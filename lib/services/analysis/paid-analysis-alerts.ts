@@ -100,7 +100,8 @@ function operationalFailure(code: string): void {
 }
 
 function retryAfterSeconds(response: Response): number {
-    const seconds = Number(response.headers.get('retry-after'));
+    const header = response.headers.get('retry-after');
+    const seconds = header === null || header.trim() === '' ? Number.NaN : Number(header);
     return Number.isFinite(seconds) ? Math.min(900, Math.max(1, Math.ceil(seconds))) : 60;
 }
 
@@ -130,6 +131,14 @@ async function sendClaimedItem(
     config: DiscordConfig,
     fetcher: typeof fetch,
 ): Promise<boolean> {
+    let body: string;
+    try {
+        body = JSON.stringify(buildPaidAnalysisAlertPayload(item));
+    } catch {
+        await finish(item, 'failed', 'ALERT_PAYLOAD_INVALID');
+        operationalFailure('ALERT_PAYLOAD_INVALID');
+        return false;
+    }
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS);
     try {
@@ -138,7 +147,7 @@ async function sendClaimedItem(
             {
                 method: 'POST',
                 headers: { Authorization: `Bot ${config.botToken}`, 'content-type': 'application/json' },
-                body: JSON.stringify(buildPaidAnalysisAlertPayload(item)),
+                body,
                 signal: controller.signal,
             },
         );
@@ -150,7 +159,9 @@ async function sendClaimedItem(
             await finish(item, 'retry', 'RATE_LIMITED', retryAfterSeconds(response));
             return false;
         }
-        const code = response.status >= 500 ? 'DISCORD_5XX_AMBIGUOUS' : 'DISCORD_REJECTED';
+        const code = response.status >= 500
+            ? 'DISCORD_5XX_AMBIGUOUS'
+            : response.status === 429 ? 'DISCORD_RATE_LIMITED' : 'DISCORD_REJECTED';
         await finish(item, response.status >= 500 ? 'ambiguous_failed' : 'failed', code);
         operationalFailure(code);
         return false;

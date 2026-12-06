@@ -7,10 +7,11 @@ CREATE TABLE public.paid_analysis_alert_outbox (
     order_id uuid NOT NULL REFERENCES public.earlybird_orders(id) ON DELETE CASCADE,
     kind text NOT NULL CHECK (kind IN ('manual_review', 'slow')),
     -- manual_review: the fulfillment's manual_review_at, so a resumed order that stops
-    -- again alerts again. slow: the order's paid_at, so it alerts once.
+    -- again alerts again. slow: the order's paid_at, so it alerts once per order.
     episode_at timestamptz NOT NULL,
     status text NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'ambiguous_failed')),
+        -- superseded: the order moved on before the alert's turn came, so it was not sent.
+        CHECK (status IN ('pending', 'sending', 'sent', 'failed', 'ambiguous_failed', 'superseded')),
     attempts integer NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 3),
     claim_token uuid,
     claimed_at timestamptz,
@@ -30,6 +31,36 @@ CREATE INDEX paid_analysis_alert_outbox_pending_idx
 ALTER TABLE public.paid_analysis_alert_outbox ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.paid_analysis_alert_outbox FORCE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.paid_analysis_alert_outbox FROM PUBLIC, anon, authenticated, service_role;
+
+-- The alert episodes an operator should hear about right now.
+CREATE FUNCTION public.paid_analysis_alert_candidates_v1()
+RETURNS TABLE (order_id uuid, kind text, episode_at timestamptz)
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+    SELECT o.id,
+           CASE WHEN f.status = 'manual_review' THEN 'manual_review' ELSE 'slow' END,
+           CASE WHEN f.status = 'manual_review' THEN f.manual_review_at ELSE o.paid_at END
+    FROM public.earlybird_orders o
+    JOIN public.earlybird_fulfillments f ON f.order_id = o.id
+    WHERE o.status IN ('paid', 'analysis_in_progress')
+      -- Paid orders, and fully discounted coupon orders that run the same automatic path.
+      AND (o.actual_amount_krw > 0
+           OR (o.actual_amount_krw = 0 AND o.disclosure_version = 'earlybird-auto-email-v4'))
+      AND (
+          -- Stopped in the last two days, however old the payment, so a resumed order
+          -- that stops again alerts again. Old backlogs never flood the channel.
+          (f.status = 'manual_review' AND f.manual_review_at > clock_timestamp() - interval '2 days')
+          -- Still not done 30 minutes after a payment from the last two days. An automatic
+          -- order can also wait in awaiting_operator when its admission call failed.
+          OR (o.paid_at > clock_timestamp() - interval '2 days'
+              AND o.paid_at < clock_timestamp() - interval '30 minutes'
+              AND (f.status IN ('admission_pending', 'analysis_in_progress', 'retryable_failure')
+                   OR (f.status = 'awaiting_operator'
+                       AND o.disclosure_version = 'earlybird-auto-email-v4')))
+      )
+$$;
 
 CREATE FUNCTION public.claim_paid_analysis_alerts_v1(p_limit integer)
 RETURNS TABLE (
@@ -61,20 +92,20 @@ BEGIN
         claim_token = NULL, claimed_at = NULL, updated_at = clock_timestamp()
     WHERE a.status = 'sending' AND a.claimed_at < clock_timestamp() - interval '5 minutes';
 
-    -- Only paid orders from the last two days, so old backlogs never flood the channel.
     INSERT INTO public.paid_analysis_alert_outbox (order_id, kind, episode_at)
-    SELECT o.id,
-           CASE WHEN f.status = 'manual_review' THEN 'manual_review' ELSE 'slow' END,
-           CASE WHEN f.status = 'manual_review' THEN f.manual_review_at ELSE o.paid_at END
-    FROM public.earlybird_orders o
-    JOIN public.earlybird_fulfillments f ON f.order_id = o.id
-    WHERE o.status IN ('paid', 'analysis_in_progress')
-      AND coalesce(o.actual_amount_krw, 0) > 0
-      AND o.paid_at > clock_timestamp() - interval '2 days'
-      AND (f.status = 'manual_review'
-           OR (f.status IN ('admission_pending', 'analysis_in_progress', 'retryable_failure')
-               AND o.paid_at < clock_timestamp() - interval '30 minutes'))
+    SELECT c.order_id, c.kind, c.episode_at
+    FROM public.paid_analysis_alert_candidates_v1() c
     ON CONFLICT ON CONSTRAINT paid_analysis_alert_outbox_episode_key DO NOTHING;
+
+    -- An alert still waiting for its turn (a backlog or a rate-limit retry) is dropped once
+    -- its order moved on, so a late send never reports a state the order already left.
+    UPDATE public.paid_analysis_alert_outbox a
+    SET status = 'superseded', updated_at = clock_timestamp()
+    WHERE a.status = 'pending'
+      AND NOT EXISTS (
+          SELECT FROM public.paid_analysis_alert_candidates_v1() c
+          WHERE (c.order_id, c.kind, c.episode_at) = (a.order_id, a.kind, a.episode_at)
+      );
 
     RETURN QUERY
     WITH picked AS (
@@ -149,6 +180,7 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.paid_analysis_alert_candidates_v1() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.claim_paid_analysis_alerts_v1(integer) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.complete_paid_analysis_alert_v1(uuid, uuid, text, text, integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_paid_analysis_alerts_v1(integer) TO service_role;

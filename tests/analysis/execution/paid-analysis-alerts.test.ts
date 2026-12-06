@@ -76,6 +76,24 @@ describe('paid analysis alerts', () => {
         expect(init.headers.Authorization).toBe('Bot bot-token');
     });
 
+    it('waits a minute when a rate limit names no delay and gives up after the third', async () => {
+        const claimed = [item(), item({ id: 'alert-2', claim_token: 'claim-2', attempts: 3 })];
+        mocks.rpc.mockImplementation(async (name: string) => (
+            name === 'claim_paid_analysis_alerts_v1' ? { data: claimed, error: null } : { data: null, error: null }
+        ));
+        const fetcher = vi.fn(async () => new Response('{}', { status: 429 }));
+
+        await deliverPaidAnalysisAlerts({ env, fetcher });
+
+        const completions = mocks.rpc.mock.calls
+            .filter(([name]) => name === 'complete_paid_analysis_alert_v1')
+            .map(([, args]) => [args.p_id, args.p_outcome, args.p_failure_code, args.p_retry_after_seconds]);
+        expect(completions).toEqual(expect.arrayContaining([
+            ['alert-1', 'retry', 'RATE_LIMITED', 60],
+            ['alert-2', 'failed', 'DISCORD_RATE_LIMITED', 0],
+        ]));
+    });
+
     it('never throws when the claim fails', async () => {
         mocks.rpc.mockRejectedValue(new Error('db down'));
         await expect(deliverPaidAnalysisAlerts({ env, fetcher: vi.fn() }))
