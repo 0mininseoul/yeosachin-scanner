@@ -289,12 +289,18 @@ export async function deliverClaimedCherryNotification(
     return result.status;
 }
 
+/** The longest one text notice can take: the body send, the gap, and the link send, each bounded by its timeout. */
+const NOTICE_WORST_CASE_MS = 35_000;
+
 export async function processCherryNotifications(
-    limit: number, deps = cherryDeliveryDeps(), store: CherryNotificationStore = cherryNotificationStore,
+    limit: number, deadlineAtMs = Number.POSITIVE_INFINITY, deps = cherryDeliveryDeps(),
+    store: CherryNotificationStore = cherryNotificationStore,
 ): Promise<number> {
     if (!deps.solapi && !deps.email) return 0;
     // One at a time: a claimed row that was never sent must not look like an unknown delivery.
     for (let sent = 0; sent < limit; sent += 1) {
+        // A notice cut off by the tick's end is left unconfirmed, so none starts without room to finish.
+        if (Date.now() + NOTICE_WORST_CASE_MS > deadlineAtMs) return sent;
         const row = await store.claim();
         if (!row) return sent;
         await deliverClaimedCherryNotification(row, store, deps);
