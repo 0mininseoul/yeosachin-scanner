@@ -1,9 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { deleteAccountPermanently } from '../../../lib/services/identity/account-deletion';
+import {
+    AccountDeletionError,
+    deleteAccountPermanently,
+    isAuthUserAlreadyDeleted,
+} from '../../../lib/services/identity/account-deletion';
+import { parseAccountDeletionRetryArgs, runAccountDeletionRetry } from '../../../scripts/retry-account-deletions';
 import { CANONICAL_MIRROR_TIMEOUT_MS } from '@/lib/services/operations/canonical-operations-store';
 
 describe('deleteAccountPermanently', () => {
-    it('purges every result object before database and Auth deletion', async () => {
+    it('runs the database step before Auth deletion and deletes no result image', async () => {
         const calls: string[] = [];
         const rpc = vi.fn(async (name: string) => {
             calls.push(`rpc:${name}`);
@@ -16,71 +21,73 @@ describe('deleteAccountPermanently', () => {
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             purgeCherry: async () => { calls.push('cherry'); },
             rpc,
-            deleteObject: vi.fn(async (key: string) => { calls.push(`object:${key}`); }),
             deleteAuthUser: vi.fn(async () => { calls.push('auth'); }),
         });
 
         expect(calls).toEqual([
             'rpc:begin_account_deletion_v1',
             'cherry',
-            'object:v1/a.webp',
-            'object:v1/b.webp',
-            'rpc:finalize_account_deletion_database_v1',
+            'rpc:finalize_account_deletion_database_v2',
             'auth',
             'rpc:complete_account_deletion_v1',
         ]);
-        expect(rpc).toHaveBeenNthCalledWith(2, 'finalize_account_deletion_database_v1', {
+        expect(rpc).toHaveBeenNthCalledWith(2, 'finalize_account_deletion_database_v2', {
             p_account_id: '6d809496-1cb8-4e4f-a081-8efc14a7a64c',
-            p_deleted_object_keys: ['v1/a.webp', 'v1/b.webp'],
         });
     });
 
-    it('does not finalize or delete Auth when an object purge fails', async () => {
-        const rpc = vi.fn(async () => ({
-            data: { state: 'requested', objectKeys: ['v1/a.webp'] },
-            error: null,
-        }));
+    it('does not delete Auth when the database purge fails', async () => {
+        const rpc = vi.fn(async (name: string) => (name === 'begin_account_deletion_v1'
+            ? { data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null }
+            : { data: null, error: { message: 'database unavailable' } }));
         const deleteAuthUser = vi.fn();
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             purgeCherry: async () => undefined,
             rpc,
-            deleteObject: vi.fn(async () => { throw new Error('secret provider body'); }),
             deleteAuthUser,
-        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_OBJECT_PURGE_FAILED' });
+        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
 
-        expect(rpc).toHaveBeenCalledTimes(1);
+        expect(rpc).toHaveBeenCalledTimes(2);
         expect(deleteAuthUser).not.toHaveBeenCalled();
     });
 
-    it('stops before any analyzer deletion when Cherry data cannot be removed', async () => {
-        const deleteObject = vi.fn();
-        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => { throw new Error('unavailable'); },
-            rpc: vi.fn(async () => ({ data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null })),
-            deleteObject,
-        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
-        expect(deleteObject).not.toHaveBeenCalled();
+    it('treats an Auth user that is already gone as deleted, and nothing else', () => {
+        expect(isAuthUserAlreadyDeleted({ status: 404, code: 'user_not_found' })).toBe(true);
+        expect(isAuthUserAlreadyDeleted({ status: 404 })).toBe(true);
+        expect(isAuthUserAlreadyDeleted({ status: 500, code: 'unexpected_failure' })).toBe(false);
+        expect(isAuthUserAlreadyDeleted(new Error('network'))).toBe(false);
+        expect(isAuthUserAlreadyDeleted(null)).toBe(false);
     });
 
-    it('resumes database-purged work without touching objects again', async () => {
+    it('stops before any analyzer deletion when Cherry data cannot be removed', async () => {
+        const rpc = vi.fn(async () => ({ data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null }));
+        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
+            purgeCherry: async () => { throw new Error('unavailable'); },
+            rpc,
+        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
+        expect(rpc).toHaveBeenCalledTimes(1);
+    });
+
+    it('resumes database-purged work without purging the database again', async () => {
         const rpc = vi.fn(async (name: string) => ({
             data: name === 'begin_account_deletion_v1'
                 ? { state: 'database_purged', objectKeys: [] }
                 : true,
             error: null,
         }));
-        const deleteObject = vi.fn();
         const deleteAuthUser = vi.fn();
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             purgeCherry: async () => undefined,
             rpc,
-            deleteObject,
             deleteAuthUser,
         });
 
-        expect(deleteObject).not.toHaveBeenCalled();
+        expect(rpc.mock.calls.map(([name]) => name)).toEqual([
+            'begin_account_deletion_v1',
+            'complete_account_deletion_v1',
+        ]);
         expect(deleteAuthUser).toHaveBeenCalledOnce();
     });
 
@@ -101,7 +108,6 @@ describe('deleteAccountPermanently', () => {
             rpc,
             dualWrite: true,
             appendLifecycle,
-            deleteObject: vi.fn(),
             deleteAuthUser: vi.fn(),
         });
 
@@ -128,7 +134,6 @@ describe('deleteAccountPermanently', () => {
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             purgeCherry: async () => undefined,
             rpc,
-            deleteObject: vi.fn(async () => undefined),
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: true,
             appendLifecycle: vi.fn(async input => {
@@ -139,10 +144,6 @@ describe('deleteAccountPermanently', () => {
         expect(lifecycle).toEqual([
             'deletion_requested:started:begin',
             'deletion_requested:completed:begin',
-            'deletion_requested:prepared:objects',
-            'objects_purged:prepared:object:0',
-            'objects_purged:started:object:0',
-            'objects_purged:completed:object:0',
             'database_purged:prepared:database',
             'database_purged:started:database',
             'database_purged:completed:database',
@@ -160,7 +161,6 @@ describe('deleteAccountPermanently', () => {
             data: { state: 'requested', objectKeys: ['v1/a.webp'] },
             error: null,
         }));
-        const deleteObject = vi.fn();
         const appendLifecycle = vi.fn(async () => {
             throw new Error('canonical lifecycle unavailable');
         });
@@ -168,14 +168,12 @@ describe('deleteAccountPermanently', () => {
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             purgeCherry: async () => undefined,
             rpc,
-            deleteObject,
             deleteAuthUser: vi.fn(),
             dualWrite: true,
             appendLifecycle,
         })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_LIFECYCLE_UNAVAILABLE' });
 
         expect(rpc).not.toHaveBeenCalled();
-        expect(deleteObject).not.toHaveBeenCalled();
     });
 
     it('bounds a never-settling lifecycle append before any irreversible step', async () => {
@@ -187,8 +185,7 @@ describe('deleteAccountPermanently', () => {
                 rpc,
                 dualWrite: true,
                 appendLifecycle: vi.fn(() => new Promise<never>(() => undefined)),
-                deleteObject: vi.fn(),
-                deleteAuthUser: vi.fn(),
+                    deleteAuthUser: vi.fn(),
             });
             const outcome = expect(pending).rejects.toMatchObject({
                 code: 'ACCOUNT_DELETION_LIFECYCLE_UNAVAILABLE',
@@ -214,8 +211,7 @@ describe('deleteAccountPermanently', () => {
                     throw new Error('canonical lifecycle unavailable');
                 }),
                 queueMaintenanceJob,
-                deleteObject: vi.fn(),
-                deleteAuthUser: vi.fn(),
+                    deleteAuthUser: vi.fn(),
             });
             const outcome = expect(pending).rejects.toMatchObject({
                 code: 'ACCOUNT_DELETION_LIFECYCLE_UNAVAILABLE',
@@ -227,5 +223,57 @@ describe('deleteAccountPermanently', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+});
+
+describe('retry-account-deletions script', () => {
+    const jobs = [
+        { account_id: '6d809496-1cb8-4e4f-a081-8efc14a7a64c', state: 'requested' as const, requested_at: '2026-08-12T14:59:04Z' },
+        { account_id: '7d809496-1cb8-4e4f-a081-8efc14a7a64c', state: 'requested' as const, requested_at: '2026-12-03T04:32:00Z' },
+    ];
+
+    it('lists unfinished jobs without deleting anything unless --apply is given', async () => {
+        const lines: string[] = [];
+        const deleteAccount = vi.fn();
+        expect(parseAccountDeletionRetryArgs([])).toEqual({ apply: false, limit: 50 });
+
+        await runAccountDeletionRetry({ apply: false, limit: 50 }, {
+            loadPendingJobs: async () => jobs,
+            deleteAccount,
+            writeStdout: line => lines.push(line),
+            now: () => new Date('2026-12-06T13:00:00Z'),
+        });
+
+        expect(deleteAccount).not.toHaveBeenCalled();
+        expect(lines).toEqual([
+            'dry-run: 2 unfinished deletion job(s)',
+            '#1 requested 2026-08-12 23:59 KST (115d) state=requested',
+            '#2 requested 2026-12-03 13:32 KST (3d) state=requested',
+        ]);
+    });
+
+    it('retries each job on --apply and reports only a failure code', async () => {
+        const lines: string[] = [];
+        const deleteAccount = vi.fn(async (accountId: string) => {
+            if (accountId === jobs[1].account_id) {
+                throw new AccountDeletionError('ACCOUNT_DELETION_DATABASE_PURGE_FAILED');
+            }
+        });
+        expect(parseAccountDeletionRetryArgs(['--apply', '--limit', '2'])).toEqual({ apply: true, limit: 2 });
+
+        const summary = await runAccountDeletionRetry({ apply: true, limit: 2 }, {
+            loadPendingJobs: async () => jobs,
+            deleteAccount,
+            writeStdout: line => lines.push(line),
+            now: () => new Date('2026-12-06T13:00:00Z'),
+        });
+
+        expect(summary).toEqual({ pending: 2, completed: 1, failed: 1 });
+        expect(deleteAccount.mock.calls).toEqual([[jobs[0].account_id], [jobs[1].account_id]]);
+        expect(lines.slice(1)).toEqual([
+            '#1 requested 2026-08-12 23:59 KST (115d) state=requested -> completed',
+            '#2 requested 2026-12-03 13:32 KST (3d) state=requested -> failed ACCOUNT_DELETION_DATABASE_PURGE_FAILED',
+        ]);
+        expect(lines.join('\n')).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
     });
 });

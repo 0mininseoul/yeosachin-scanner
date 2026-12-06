@@ -19,6 +19,7 @@
     "account-ledger:rollout": "tsx --conditions=react-server --env-file=.env.local scripts/run-account-ledger-rollout.ts",
     "report:earlybird-demand": "tsx --env-file=.env.local scripts/report-earlybird-demand.ts",
     "earlybird:reconcile-no-sale": "tsx --env-file=.env.local scripts/reconcile-earlybird-checkout-no-sale.ts",
+    "account-deletion:retry": "tsx --conditions=react-server --env-file=.env.local scripts/retry-account-deletions.ts",
     "earlybird:fulfill": "tsx --env-file=.env.local scripts/fulfill-earlybird-order.ts",
     "earlybird:recover-schema-failed": "tsx --conditions=react-server scripts/recover-earlybird-schema-failed-fulfillment.ts",
     "earlybird:recover-fresh-admission": "tsx --conditions=react-server --env-file=.env.local scripts/recover-earlybird-fresh-admission-provider-failure.ts",
