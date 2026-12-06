@@ -5026,13 +5026,14 @@ describe('V2 AI and scoring executors', () => {
     });
 
     it.each([
-        { reviewed: true },
-        { reviewed: false },
-    ])('fetches the images of an operator-confirmed woman who has no saved bundle (reviewed: $reviewed)', async ({ reviewed }) => {
+        { reviewed: true, persisted: false },
+        { reviewed: false, persisted: false },
+        { reviewed: true, persisted: true },
+    ])('fetches the images of an operator-confirmed woman only when she has no saved bundle (reviewed: $reviewed, persisted: $persisted)', async ({ reviewed, persisted }) => {
         const memoryState = memory();
         const candidate = {
             ...completeCarouselOutcome('woman.one'),
-            mediaBundlePersisted: false,
+            mediaBundlePersisted: persisted,
             ...(reviewed ? { paidGenderReviewDecision: 'female' as const } : {}),
         };
         memoryState.outcomes = [candidate];
@@ -5060,9 +5061,24 @@ describe('V2 AI and scoring executors', () => {
         });
         const deps = dependencies(memoryState, { normalizeMedia });
         deps.ai.narrative = narrative;
-        deps.mediaStore.loadBundle = vi.fn(async () => null);
+        deps.mediaStore.loadBundle = vi.fn(async (
+            input: Parameters<AnalysisV2MediaArtifactStore['loadBundle']>[0]
+        ) => (persisted
+            ? input.expectedSelectionIds.map((selectionId: string) => ({
+                selectionId,
+                normalizedJpeg: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+            }))
+            : null));
         const registry = createAnalysisV2AiScoringExecutorRegistry(deps);
         const run = registry.narrative!(context('narrative', { aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION }));
+        if (persisted) {
+            // A reviewed woman whose bundle was kept still reads the saved images.
+            await run;
+            expect(deps.mediaStore.loadBundle).toHaveBeenCalledOnce();
+            expect(normalizeMedia).not.toHaveBeenCalled();
+            expect(narrative).toHaveBeenCalledOnce();
+            return;
+        }
         if (!reviewed) {
             await expect(run).rejects.toThrow('ANALYSIS_V2_NARRATIVE_FEATURE_MISSING');
             expect(narrative).not.toHaveBeenCalled();
