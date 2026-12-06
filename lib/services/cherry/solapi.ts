@@ -57,6 +57,15 @@ export function solapiAuthorization(config: Pick<SolapiConfig, 'apiKey' | 'apiSe
     return `HMAC-SHA256 apiKey=${config.apiKey}, date=${date}, salt=${salt}, signature=${signature}`;
 }
 
+const SMS_MAX_BYTES = 90;
+
+/** Carriers count Korean as two bytes (EUC-KR); up to 90 bytes goes as a cheaper short text without a subject. */
+export function solapiTextBytes(text: string): number {
+    let bytes = 0;
+    for (const char of text) bytes += char.codePointAt(0)! <= 0x7f ? 1 : 2;
+    return bytes;
+}
+
 export function localKoreanNumber(phone: string): string {
     return phone.replace(/^\+82/, '0').replace(/\D/g, '');
 }
@@ -71,7 +80,7 @@ export async function sendSolapi(
                 pfId: config.channelId, templateId: message.kakao.templateId, disableSms: false,
                 variables: Object.fromEntries(Object.entries(message.kakao.variables).map(([key, value]) => [`#{${key}}`, value])),
             } }
-            : { type: 'LMS', subject: message.subject }),
+            : solapiTextBytes(message.text) <= SMS_MAX_BYTES ? { type: 'SMS' } : { type: 'LMS', subject: message.subject }),
     }], allowDuplicates: false };
     let response: Response;
     let data: Record<string, unknown>;
