@@ -157,6 +157,8 @@ BEGIN
            WHERE (a.request_id, a.job_key) = (request_row.id, narrative_job)
              AND (a.attempt <> 1 OR a.status NOT IN ('success', 'response_rejected')
                   OR a.operation_key !~ '^high-risk-narrative:[0-9a-f]+$'))
+       OR EXISTS (SELECT FROM public.analysis_v2_ai_result_checkpoints c
+           WHERE c.request_id = request_row.id AND c.operation_key = ANY(rejected))
     THEN RETURN 'blocked'; END IF;
 
     SELECT c.* INTO intent FROM public.analysis_v2_provider_cleanup_intents c
@@ -261,5 +263,30 @@ AS $function$
                WHERE (a.request_id, a.operation_key) = (x.request_id, p_operation_key)) = 1
     );
 $function$;
+
+-- While the retry runs, the narrative job may reserve nothing but attempt 2 of a recorded
+-- rejected operation. A changed operation key or a third attempt is refused instead of billed.
+DO $migration$
+DECLARE
+    signature constant text := 'public.reserve_analysis_v2_ai_attempt(uuid,text,uuid,text,smallint,uuid,jsonb)';
+    original constant text := $old$    ) AND (p_attempt <> 2 OR NOT public.can_retry_rejected_paid_narrative(p_request_id, p_operation_key)) THEN
+        RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE', ERRCODE = 'P0001';
+    END IF;$old$;
+    replacement constant text := $new$    ) AND (p_attempt <> 2 OR NOT public.can_retry_rejected_paid_narrative(p_request_id, p_operation_key)) THEN
+        RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE', ERRCODE = 'P0001';
+    ELSIF p_job_key = 'track:narratives:batch:0' AND EXISTS (
+        SELECT FROM public.paid_rejected_narrative_retries x
+        WHERE x.request_id = p_request_id AND x.resumed_at IS NOT NULL
+    ) AND (p_attempt <> 2 OR NOT public.can_retry_rejected_paid_narrative(p_request_id, p_operation_key)) THEN
+        RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE', ERRCODE = 'P0001';
+    END IF;$new$;
+    definition text := pg_get_functiondef(signature::regprocedure);
+BEGIN
+    IF cardinality(string_to_array(definition, original)) <> 2 THEN
+        RAISE EXCEPTION 'PAID_REJECTED_NARRATIVE_RESERVE_ROUTINE_DRIFT';
+    END IF;
+    EXECUTE replace(definition, original, replacement);
+END;
+$migration$;
 
 COMMIT;
