@@ -13,6 +13,13 @@ const migration = readFileSync(
     ),
     'utf8'
 );
+const boundMigration = readFileSync(
+    new URL(
+        '../../../supabase/migrations/20261207050000_preliminary_upper_bound_accepts_risk_v26.sql',
+        import.meta.url
+    ),
+    'utf8'
+);
 const v25Migration = readFileSync(
     new URL(
         '../../../supabase/migrations/20260728180000_add_risk_policy_v25.sql',
@@ -240,6 +247,42 @@ describe('risk-policy v2.6 migration', () => {
             await expect(patchDb.exec(patchBlock())).rejects.toThrow('RISK_POLICY_V26_ANCHOR_MISMATCH');
         } finally {
             await patchDb.close();
+        }
+    });
+
+    it('widens the preliminary table bound to the ten-point reverse like', async () => {
+        const boundDb = await PGlite.create();
+        try {
+            await boundDb.exec(`
+                CREATE TABLE public.analysis_v2_preliminary_score_rows (
+                    candidate_id TEXT PRIMARY KEY,
+                    pre_score NUMERIC NOT NULL,
+                    possible_upper_bound NUMERIC NOT NULL
+                );
+                ALTER TABLE public.analysis_v2_preliminary_score_rows
+                    ADD CONSTRAINT analysis_v2_preliminary_score_rows_possible_upper_bound_check
+                    CHECK (possible_upper_bound BETWEEN pre_score AND pre_score + 5
+                        AND possible_upper_bound <= 100) NOT VALID;
+                INSERT INTO public.analysis_v2_preliminary_score_rows VALUES ('v25', 40, 45);
+            `);
+            await expect(boundDb.exec(
+                `INSERT INTO public.analysis_v2_preliminary_score_rows VALUES ('early', 40, 50)`
+            )).rejects.toThrow('possible_upper_bound_check');
+
+            await boundDb.exec(boundMigration);
+            await boundDb.exec(`
+                INSERT INTO public.analysis_v2_preliminary_score_rows VALUES
+                    ('v26', 40, 50), ('capped', 95, 100);
+            `);
+            for (const [id, pre, upper] of [['over', 40, 51], ['below', 40, 39], ['high', 95, 105]] as const) {
+                await expect(boundDb.exec(
+                    `INSERT INTO public.analysis_v2_preliminary_score_rows VALUES ('${id}', ${pre}, ${upper})`
+                ), id).rejects.toThrow('possible_upper_bound_check');
+            }
+            await expect(boundDb.exec(boundMigration))
+                .rejects.toThrow('ANALYSIS_V2_PRELIMINARY_V26_BOUND_SCHEMA_DRIFT');
+        } finally {
+            await boundDb.close();
         }
     });
 });
