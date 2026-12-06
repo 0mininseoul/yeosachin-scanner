@@ -195,6 +195,10 @@ describe('risk-policy v2.6 migration', () => {
         }
         expect(migration).toContain("WHERE p_risk_policy_version = 'risk-policy-v2.6'");
         expect(migration).not.toMatch(/UPDATE public\.analysis_requests/);
+        // Raw score = clamp(preliminary clamp + reverse like), as the worker computes it.
+        expect(migration).toMatch(
+            /component_sum\.preliminary_component_total\s+\+ \(item\.value->>'weakPartnerAdjustment'\)::NUMERIC,\s+CASE WHEN p_risk_policy_version = 'risk-policy-v2\.3'\s+THEN 97 ELSE 95 END\s+\)\)\s+\+ \(item\.value->'components'->>'targetToCandidateLike'\)::NUMERIC,\s+100\s+\)\) AS expected_raw_score\$patch\$/
+        );
     });
 
     it('patches each anchor exactly once and refuses a second apply', async () => {

@@ -801,8 +801,9 @@ const scoreRowSchema = z.object({
             + value.weakPartnerAdjustment,
         0
     ), 95);
+    // The reverse like is added after the preliminary clamp, as the worker scores it.
     const expectedRawScore = Math.min(Math.max(
-        componentTotal + value.weakPartnerAdjustment,
+        expectedPreScore + value.components.targetToCandidateLike,
         0
     ), 100);
     if (Math.abs(value.rawScore - expectedRawScore) > 1e-6) {

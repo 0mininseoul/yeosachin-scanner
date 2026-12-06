@@ -546,6 +546,37 @@ describe('analysis V2 result checkpoint store', () => {
         })).resolves.toMatchObject({ rowCount: 1 });
     });
 
+    it('adds an observed reverse like after a weak-partner preliminary score clamps at zero', async () => {
+        for (const reverseLike of [5, 10]) {
+            const fake = rpcClient({ data: manifest('coordinator:join:final-score', null), error: null });
+            const store = createSupabaseAnalysisV2ResultStore(fake.client);
+            const rawScore = reverseLike;
+            const publicScore = 1 + 9 * rawScore / 100;
+            await expect(store.checkpointScores({
+                ...claim('coordinator:join:final-score'),
+                rows: [{
+                    candidateId: 'candidate-1', accountContext: 'personal',
+                    displayScore: Math.round(publicScore * 10) / 10, riskBand: 'normal',
+                    featuredRank: null, recentMutualRank: null,
+                    verificationShortlistRank: 1,
+                    partnerSafetySource: 'not_collected',
+                    partnerSafetyOperationKey: null, partnerSafetyResultHash: null,
+                    components: {
+                        candidateToTargetLikes: 3, candidateToTargetComments: 0,
+                        candidateToTargetTagOrCaptionMention: 0,
+                        targetToCandidateTagOrCaptionMention: 0,
+                        targetToCandidateLike: reverseLike,
+                        recentMutual: 0, appearanceExposure: 0,
+                    },
+                    weakPartnerAdjustment: -5,
+                    preScore: 0, rawScore, possibleUpperBound: rawScore,
+                    publicScore, possibleUpperPublicScore: publicScore,
+                    partnerCapApplied: false, partnerEvidenceSelectionIds: [],
+                }],
+            }), `reverse like ${reverseLike}`).resolves.toMatchObject({ rowCount: 1 });
+        }
+    });
+
     it('passes relative-tier display scores through validation to the score RPC', async () => {
         const fake = rpcClient({
             data: {

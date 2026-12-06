@@ -2,6 +2,10 @@
 -- bands, and a ten-point reverse like. Band membership is exactly v2.5.
 -- Forward-only: immutable v2.3/v2.4/v2.5 requests keep their exact score paths;
 -- only requests whose policy snapshot names risk-policy-v2.6 use the new math.
+-- One fix applies to every version: the candidate checkpoint now expects
+-- raw = clamp(clamp(pre + weak, 0, 95) + reverse like, 0, 100), the formula the
+-- worker has always used. The old clamp(total + weak) rejected a weak-partner
+-- candidate whose pre score clamped at 0 and whose reverse like was observed.
 BEGIN;
 SET LOCAL statement_timeout = '30s';
 SET LOCAL lock_timeout = '3s';
@@ -209,6 +213,22 @@ INSERT INTO risk_policy_v26_patches (target, ordinal, old_text, new_text) VALUES
      $patch$THEN 3 ELSE 5 END$patch$,
      $patch$THEN 3
                         WHEN p_risk_policy_version = 'risk-policy-v2.6' THEN 10 ELSE 5 END$patch$),
+    ('public.checkpoint_analysis_v2_candidate_scores(uuid,text,uuid,text,jsonb,text)'::REGPROCEDURE, 5,
+     $patch$                GREATEST(0, LEAST(
+                    component_sum.component_total
+                        + (item.value->>'weakPartnerAdjustment')::NUMERIC,
+                    100
+                )) AS expected_raw_score$patch$,
+     $patch$                GREATEST(0, LEAST(
+                    GREATEST(0, LEAST(
+                        component_sum.preliminary_component_total
+                            + (item.value->>'weakPartnerAdjustment')::NUMERIC,
+                        CASE WHEN p_risk_policy_version = 'risk-policy-v2.3'
+                            THEN 97 ELSE 95 END
+                    ))
+                        + (item.value->'components'->>'targetToCandidateLike')::NUMERIC,
+                    100
+                )) AS expected_raw_score$patch$),
     ('public.materialize_analysis_v2_score_audit(uuid,uuid)'::REGPROCEDURE, 1,
      $patch$IF v_run.risk_policy_version NOT IN ('risk-policy-v2.4', 'risk-policy-v2.5')$patch$,
      $patch$IF v_run.risk_policy_version NOT IN ('risk-policy-v2.4', 'risk-policy-v2.5', 'risk-policy-v2.6')$patch$),
