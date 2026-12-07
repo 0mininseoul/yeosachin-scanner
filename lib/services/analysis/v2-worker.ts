@@ -1221,6 +1221,33 @@ function executorErrorSite(error: unknown): string | undefined {
     }
 }
 
+/**
+ * Name the first schema issue by kind and field shape, never by value. Zod 4
+ * starts the error stack at the caller of `parse`, so `error_site` already
+ * names the failed parse; this adds which rule and which field broke.
+ */
+function schemaIssueFields(error: unknown): {
+    schema_issue_code?: string;
+    schema_issue_path?: string;
+} {
+    if (!(error instanceof Error) || error.name !== 'ZodError') return {};
+    const issues: unknown = (error as { issues?: unknown }).issues;
+    const first: unknown = Array.isArray(issues) ? issues[0] : undefined;
+    if (first === null || typeof first !== 'object') return {};
+    const { code, path } = first as { code?: unknown; path?: unknown };
+    const segments = Array.isArray(path)
+        ? path.slice(0, 12).map(segment => typeof segment === 'number'
+            ? '*'
+            // Schema keys are letter-only. Any other key, such as a record key,
+            // could carry an identifier and is masked.
+            : typeof segment === 'string' && /^[A-Za-z]{1,40}$/.test(segment) ? segment : '?')
+        : [];
+    return {
+        schema_issue_code: typeof code === 'string' ? code : undefined,
+        schema_issue_path: segments.length === 0 ? '$' : segments.join('.'),
+    };
+}
+
 function emitAnalysisV2ExecutorFailure(
     claim: ClaimedAnalysisV2Job,
     phase: AnalysisV2ExecutionPhase,
@@ -1253,7 +1280,9 @@ function emitAnalysisV2ExecutorFailure(
                 retryable: failure.retryable,
                 error_code: failure.code,
                 error_name: error instanceof Error ? error.name : 'NonErrorRejection',
-                error_site: generic || willRetry ? executorErrorSite(error) : undefined,
+                // Stable codes are thrown from several places, so every failure names its site.
+                error_site: executorErrorSite(error),
+                ...schemaIssueFields(error),
                 database_code: databaseCode,
                 failure_reason: sourceCode,
                 ...(vertexRateLimited ? { provider: 'gemini', status: 429 } : {}),
