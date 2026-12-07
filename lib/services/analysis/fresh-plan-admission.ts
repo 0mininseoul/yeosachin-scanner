@@ -2,22 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
-import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
-import { getSelfHostedAdmissionProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
-import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { getApifyProfile } from '@/lib/services/instagram/providers/apify';
 import { selectAnalysisV2ApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_CREDENTIAL_SLOTS, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
-import {
-    PREFLIGHT_PROVIDER_DEADLINE_MS,
-    assertPreflightRuntimePolicy,
-} from './preflight-runtime-policy';
+import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     PreflightWorkerRetryError,
     classifyPreflightError,
     fallbackCallContext,
-    logPreflightProfileFallbackEntry,
-    preflightSelfHostedAuthIdentity,
 } from './preflight';
 import {
     bindPreflightProviderRunCheckpoint,
@@ -297,10 +289,10 @@ const archivedFreshProfileSchema = z.object({
     isPrivate: z.literal(false),
 }).strict();
 
-export type AnalysisV2FreshProfileFetcher = typeof getSelfHostedAdmissionProfileSummary;
 export type AnalysisV2FreshFallbackProfileFetcher = typeof getApifyProfile;
-export type AnalysisV2FreshAuthenticatedProfileFetcher = NonNullable<
-    typeof selfHostedAuthProvider.getProfileSummary
+type AnalysisV2FreshAdmissionProfile = Pick<
+    InstagramProfile,
+    'username' | 'followersCount' | 'followingCount' | 'isPrivate'
 >;
 
 export class AnalysisV2FreshAdmissionError extends Error {
@@ -801,7 +793,7 @@ async function blockAnalysisV2FreshAdmission(
 async function completeAnalysisV2FreshAdmission(
     client: AnalysisV2FreshAdmissionRpcClient,
     claim: ClaimedAnalysisV2FreshAdmission,
-    profile: NonNullable<Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>>
+    profile: AnalysisV2FreshAdmissionProfile
 ): Promise<'ready' | 'blocked'> {
     const { data, error } = await client.rpc(
         ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeRpc,
@@ -832,8 +824,6 @@ export async function processAnalysisV2FreshAdmission(
         dispatchToken: string;
     },
     dependencies: {
-        getProfile?: AnalysisV2FreshProfileFetcher;
-        getAuthenticatedProfile?: AnalysisV2FreshAuthenticatedProfileFetcher;
         getFallbackProfile?: AnalysisV2FreshFallbackProfileFetcher;
         providerRunStore?: FreshAdmissionProviderRunStore;
         providerAdmissionStore?: import('./provider-admission-store').AnalysisProviderAdmissionStore;
@@ -945,10 +935,8 @@ export async function processAnalysisV2FreshAdmission(
                 return await settleFailure(error);
             }
         }
-        let profile: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>;
+        let profile: Awaited<ReturnType<AnalysisV2FreshFallbackProfileFetcher>>;
         let reusableProfileInputHash: string | null = null;
-        let useAuthenticatedProfile = false;
-        let paidProfileFirst = false;
         const paidInputHash = preflightTargetInputHash(
             claim.targetInstagramId,
             dependencies.env
@@ -966,7 +954,7 @@ export async function processAnalysisV2FreshAdmission(
             return await settleFailure(error);
         }
         const assertClaimedProfile = (
-            value: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>
+            value: AnalysisV2FreshAdmissionProfile | null
         ): void => {
             if (
                 value
@@ -985,10 +973,8 @@ export async function processAnalysisV2FreshAdmission(
         const freeProfilePath = testProfilePath
             && !claim.orderScopedCredentialSlot
             && !betaHold;
-        const fetchPaidProfile = async (
-            fallbackFailure?: ReturnType<typeof classifyPreflightError>
-        ): Promise<Readonly<{
-            profile: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>;
+        const fetchPaidProfile = async (): Promise<Readonly<{
+            profile: Awaited<ReturnType<AnalysisV2FreshFallbackProfileFetcher>>;
             reusableInputHash: string | null;
         }>> => {
             if (
@@ -1000,13 +986,6 @@ export async function processAnalysisV2FreshAdmission(
             }
             if (existingRun?.status === 'rejected') {
                 throw new Error('SCRAPING_PROVIDER_START_REJECTED_ERROR');
-            }
-            if (fallbackFailure) {
-                logPreflightProfileFallbackEntry({
-                    operation: 'fresh_admission',
-                    failure: fallbackFailure,
-                    existingRun: existingRun !== null,
-                });
             }
             const identity = preflightProviderIdentity(
                 existingRun?.credentialSlot
@@ -1051,73 +1030,15 @@ export async function processAnalysisV2FreshAdmission(
                 reusableInputHash: paidProfile && !summaryOnly ? paidInputHash : null,
             });
         };
+        // Every admission reads the target straight from Apify. A full read is
+        // still marked schema v1 below; no application code reads that marker
+        // since the beta/test target-profile reuse path was removed.
         try {
-            const forcePaidProfile = testProfilePath;
-            useAuthenticatedProfile = !existingRun
-                && !forcePaidProfile
-                && claim.analysisEntryChannel !== 'betatest'
-                && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
-            // Paid production orders read the target straight from Apify. The
-            // anonymous self-hosted read was rate limited by Instagram on almost
-            // every paid order and then fell back to this same Apify read, so it
-            // only added about nine seconds. An Apify read also leaves a full
-            // profile that target evidence can reuse. Only the dev paid worker
-            // still exercises the self-hosted read, with test entitlements. Beta
-            // entries keep their old route.
-            paidProfileFirst = existingRun !== null
-                || forcePaidProfile
-                || (
-                    claim.accessMode === 'production'
-                    && claim.analysisEntryChannel === 'standard'
-                    && !useAuthenticatedProfile
-                );
-            if (paidProfileFirst) {
-                const paid = await fetchPaidProfile();
-                profile = paid.profile;
-                reusableProfileInputHash = paid.reusableInputHash;
-            } else if (useAuthenticatedProfile) {
-                const authenticatedProvider = dependencies.getAuthenticatedProfile
-                    ?? selfHostedAuthProvider.getProfileSummary;
-                if (!authenticatedProvider) {
-                    throw new Error(
-                        'SCRAPING_CONFIG_ERROR: authenticated profile summary is unavailable.'
-                    );
-                }
-                profile = await authenticatedProvider(claim.targetInstagramId, {
-                    selfHostedAuthIdentity: preflightSelfHostedAuthIdentity({
-                        preflightId: claim.preflightId,
-                        inputHash: paidInputHash,
-                    }),
-                    invocationDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
-                    recordUsage: () => undefined,
-                });
-            } else {
-                assertPreflightRuntimePolicy(dependencies.env);
-                profile = await (
-                    dependencies.getProfile ?? getSelfHostedAdmissionProfileSummary
-                )(claim.targetInstagramId, {
-                    invocationDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
-                });
-            }
-            assertClaimedProfile(profile);
-        } catch (primaryError) {
-            const primaryFailure = classifyPreflightError(primaryError);
-            if (
-                existingRun
-                || testProfilePath
-                || paidProfileFirst
-                || useAuthenticatedProfile
-                || !primaryFailure.paidFallbackEligible
-            ) {
-                return await settleFailure(primaryError);
-            }
-            try {
-                const paid = await fetchPaidProfile(primaryFailure);
-                profile = paid.profile;
-                reusableProfileInputHash = paid.reusableInputHash;
-            } catch (fallbackError) {
-                return await settleFailure(fallbackError);
-            }
+            const paid = await fetchPaidProfile();
+            profile = paid.profile;
+            reusableProfileInputHash = paid.reusableInputHash;
+        } catch (error) {
+            return await settleFailure(error);
         }
         if (!profile) {
             const outcome = await blockAnalysisV2FreshAdmission(

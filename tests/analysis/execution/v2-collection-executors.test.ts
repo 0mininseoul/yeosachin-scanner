@@ -49,16 +49,12 @@ import type {
     StoredAnalysisV2ProviderRun,
 } from '../../../lib/services/analysis/v2-provider-run-store';
 import type { AnalysisV2ProviderRunAdoptionStore } from '../../../lib/services/analysis/v2-provider-run-adoption-store';
-import type { AnalysisV2TargetProfileReuseStore } from '../../../lib/services/analysis/v2-target-profile-reuse';
-import type { AnalysisV2SelfHostedAuthRunReceipt } from '../../../lib/services/analysis/v2-selfhosted-auth-run-store';
 import { RevenueCostOperationStore } from '../../../lib/services/analysis/revenue-cost-operation-store';
-import type { FreshProvenanceStore } from '../../../lib/services/analysis/fresh-provenance-store';
 import type {
     AnalysisV2GenderRoutingManifestPublishInput,
     AnalysisV2GenderRoutingManifestStore,
 } from '../../../lib/services/analysis/gender-routing-manifest-store';
 import type { RevenueGenderRoutingModelCandidate } from '../../../lib/services/analysis/revenue-routing-runtime';
-import { SelfHostedAuthWorkerError } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
     AnalysisV2CollectionContextFenceError,
     type AnalysisV2CollectionRequestContext,
@@ -122,7 +118,6 @@ const authorizedProviderPolicy = {
 } as const;
 
 const authorizedProviderEnv = {
-    SELFHOSTED_AUTH_ENABLED: 'false',
     SCRAPER_FALLBACK: 'false',
     SCRAPER_PROFILE: 'apify',
     SCRAPER_PROFILES_BATCH: 'apify',
@@ -412,23 +407,6 @@ function completedFallbackResume(
     };
 }
 
-/**
- * A repair attempt exactly as the resume carries it: the server-derived rows, the frozen
- * repair username set, and the completion timestamp. The merge under test must read these
- * rows rather than re-deriving the repair set from the primary and fallback outcomes.
- */
-function withRepair(
-    resume: AnalysisV2ProfileFetchResume,
-    repairResults: readonly AnalysisV2ProfileFetchResume['repairResults'][number][]
-): AnalysisV2ProfileFetchResume {
-    return {
-        ...resume,
-        repairResults: [...repairResults],
-        repairUsernames: repairResults.map(result => result.outcome.requestedUsername),
-        repairCapturedAt: capturedAt,
-    };
-}
-
 /** An Apify success whose profile is distinguishable from the primary attempt's. */
 function repairSuccess(username: string) {
     return {
@@ -437,61 +415,10 @@ function repairSuccess(username: string) {
     };
 }
 
-/**
- * The one durable observable of the merge: the batch result hash is taken over the merged
- * results in requested order, so a different winner for any username is a different hash.
- */
-async function profileBatchResultHashOf(
-    resume: AnalysisV2ProfileFetchResume
-): Promise<string> {
-    const usernames = resume.requestedUsernames;
-    const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-    const outcome = await createAnalysisV2ProfileFetchExecutor({
-        requestContextStore: contextStore(betaRequestContext()),
-        evidenceStore: relationshipEvidence(usernames),
-        profileCheckpointStore: inMemoryProfileStore(resume).store,
-        // The merge is what is under test, not the seam. A resume that already carries a repair
-        // attempt short-circuits before the runner; one that does not and fails the gate would
-        // trigger a real paid run, so a runner that resolves nothing keeps the gate observable.
-        runProfileRepair: repairRunner(),
-        providerRunStore: providerStore().value,
-        env: betaProviderEnv,
-    })(stageContext(
-        'profile_fetch',
-        state({ relationships: relationshipManifest(topology) }),
-        0
-    ));
-    return outcome.checkpoint.manifest.resultHash;
-}
-
 function inMemoryProfileStore(initial: AnalysisV2ProfileFetchResume | null) {
     let current = initial;
     const store: AnalysisV2ProfileFetchCheckpointStore = {
         load: vi.fn(async () => current),
-        checkpointPrimary: vi.fn(async (input: {
-            requestId: string;
-            jobKey: string;
-            claimToken: string;
-            jobInputHash: string;
-            requestedUsernames: readonly string[];
-            results: readonly AnalysisV2ProfileAttemptResultInput[];
-        }) => {
-            const unresolved = input.results
-                .filter(result => result.outcome.status !== 'success')
-                .map(result => result.outcome.requestedUsername);
-            current = {
-                requestId: input.requestId,
-                jobKey: input.jobKey,
-                requestedUsernames: [...input.requestedUsernames],
-                frozenUnresolvedUsernames: unresolved,
-                primaryResults: input.results as AnalysisV2ProfileFetchResume['primaryResults'],
-                fallbackResults: [],
-                primaryCapturedAt: capturedAt,
-                fallbackCapturedAt: null,
-                ...unrepaired(),
-            };
-            return current;
-        }),
         checkpointFreshApify: vi.fn(async (input: {
             requestId: string;
             jobKey: string;
@@ -611,18 +538,28 @@ function providerStore(callOrder: string[] = []) {
     };
 }
 
-function reusableTargetProfileRunStore(
-    value: Awaited<ReturnType<AnalysisV2TargetProfileReuseStore['load']>> = {
-        runId: 'FreshAdmissionRun123',
-        inputHash: 'f'.repeat(64),
-        logicalProvider: 'apify',
-        actorId: 'apify/instagram-profile-scraper',
-        credentialSlot: 'quinary',
-        maxChargeUsd: 0.0026,
-    }
-) {
-    const load = vi.fn(async () => value);
-    return { load, value: { load } as AnalysisV2TargetProfileReuseStore };
+/** Ordinary paid requests read profiles directly from Apify on the deployment-wide slot. */
+const directApifyEnv = { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' };
+
+/** A direct Apify batch read that durably checkpoints exactly `results` before returning. */
+function directApifyFetcher(results: readonly ProfileAttemptResult[]) {
+    return vi.fn<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>(
+        async (requested, options) => {
+            await options.persistAttemptOutcomes({
+                attempt: 'fresh_apify',
+                source: 'apify',
+                requestedUsernames: requested,
+                results,
+            });
+            return {
+                results,
+                profiles: results.flatMap(result => ('profile' in result ? [result.profile] : [])),
+                frozenUnresolvedUsernames: results
+                    .filter(result => result.outcome.status !== 'success')
+                    .map(result => result.outcome.requestedUsername),
+            };
+        },
+    );
 }
 
 describe('analysis V2 concrete collection executors', () => {
@@ -750,7 +687,7 @@ describe('analysis V2 concrete collection executors', () => {
         const getProfilesBatchV2 = vi.fn<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>(
             async () => {
                 const results = scenario.completeOriginal ? [complete] : [failed];
-                return { results, primaryResults: results, fallbackResults: [],
+                return { results,
                     profiles: scenario.completeOriginal ? [complete.profile] : [],
                     frozenUnresolvedUsernames: scenario.completeOriginal ? [] : ['target'] };
             },
@@ -758,8 +695,6 @@ describe('analysis V2 concrete collection executors', () => {
         const runProfileRepair = vi.fn(async () => [complete]);
         const getPostComments = vi.fn(async () => []);
         const getPostLikers = vi.fn(async () => []);
-        const bypassInteraction = vi.fn(() => { throw new Error('Unexpected authenticated worker dispatch.'); });
-        const authReceiptLookup = vi.fn(async () => null);
         const checkpointTargetEvidence = vi.fn(async () => ({
             revision: 1, resultHash, interactorCount: 0,
         }));
@@ -768,12 +703,10 @@ describe('analysis V2 concrete collection executors', () => {
                 planId: 'standard', detailedMutualLimit: 600, orderScopedCredentialSlot: 'secondary',
                 paidStandardSungTargetRecovery: scenario.mode,
             })),
-            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1', SELFHOSTED_AUTH_ENABLED: 'true' },
+            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1' },
             profileCheckpointStore: initial.store, providerRunStore: providers.value,
             getProfilesBatchV2, runProfileRepair,
             interactionAdapter: { getPostComments, getPostLikers },
-            selfHostedAuthInteractionAdapter: { getPostLikers: bypassInteraction, getPostComments: bypassInteraction },
-            selfHostedAuthRunStore: { load: authReceiptLookup, checkpoint: vi.fn() },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
         });
 
@@ -783,7 +716,7 @@ describe('analysis V2 concrete collection executors', () => {
             await expect(executor(stateForTarget)).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
         }
         expect(getProfilesBatchV2).toHaveBeenCalledExactlyOnceWith(['target'], expect.objectContaining({
-            freshApifyOnly: true, allowApifyFallback: false, providerRun: {
+            providerRun: {
                 resumeRunId: original.runId, logicalProvider: 'apify', actorId: original.actorId,
                 credentialSlot: 'secondary', maxChargeUsd: 0.0026,
             },
@@ -797,8 +730,6 @@ describe('analysis V2 concrete collection executors', () => {
         expect(initial.store.checkpointFallback).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
         expect(getPostComments).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
         expect(getPostLikers).toHaveBeenCalledTimes(scenario.finishes ? 1 : 0);
-        expect(authReceiptLookup).not.toHaveBeenCalled();
-        expect(bypassInteraction).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint.mock.calls.map(([call]) => call.operationKey.split(':')[0]).sort())
             .toEqual(scenario.startsRepair ? ['profile-repair', 'target-comments', 'target-likers']
                 : scenario.finishes ? ['target-comments', 'target-likers'] : []);
@@ -1404,156 +1335,16 @@ describe('analysis V2 concrete collection executors', () => {
         expect(followerOptions).not.toHaveProperty('session');
     });
 
-    it('reuses one cached selfhosted_auth result per relationship side without paid runs', async () => {
+    it('pins beta relationships to free Apify despite a global fallback flag', async () => {
         const rows = [
             { username: 'alice', isPrivate: false, isVerified: false },
             { username: 'bob', isPrivate: false, isVerified: false },
         ];
-        const receipts = new Map<string, AnalysisV2SelfHostedAuthRunReceipt>();
-        const receiptStore = {
-            load: vi.fn(async (value) => receipts.get(value.operationKey) ?? null),
-            checkpoint: vi.fn(async (value) => {
-                const receipt = {
-                schemaVersion: 1 as const,
-                provider: 'selfhosted_auth' as const,
-                ...value,
-                };
-                receipts.set(value.operationKey, receipt);
-                return receipt;
-            }),
-        };
-        const getter = vi.fn(async (
-            _username: string,
-            _limit?: number,
+        const getter = vi.fn<(
+            username: string,
+            limit?: number,
             options?: ScrapeRequestOptions
-        ) => {
-            expect(options).toMatchObject({
-                provider: 'selfhosted_auth',
-                fallback: false,
-                expectedResultCount: 2,
-            });
-            await options?.onSelfHostedAuthRunFinished?.({
-                provider: 'selfhosted_auth',
-                runId: options === undefined
-                    ? 'unreachable'
-                    : `0123456789abcdef0123456789abcde${getter.mock.calls.length}`,
-                accountSlot: 'primary',
-            });
-            return rows;
-        });
-        const checkpointRelationshipSide = vi.fn(async (value) => ({
-            side: value.side,
-            sourceStatus: value.source.status,
-            revision: 1,
-            declaredCount: value.declaredCount,
-            collectedCount: value.rows.length,
-            coverageBps: 10_000,
-            inputHash: value.source.inputHash,
-            resultHash,
-        }));
-        const providers = providerStore();
-        const executor = createAnalysisV2RelationshipsExecutor({
-            requestContextStore: contextStore(requestContext()),
-            providerRunStore: providers.value,
-            selfHostedAuthRunStore: receiptStore,
-            getFollowers: getter,
-            getFollowing: getter,
-            evidenceStore: {
-                checkpointRelationshipSide,
-                freezeRelationships: vi.fn(async () => ({
-                    revision: 1,
-                    resultHash,
-                    exclusionDecisionHash: 'f'.repeat(64),
-                    followersResultHash: resultHash,
-                    followingResultHash: resultHash,
-                    mutualCount: 2,
-                    publicCount: 2,
-                    privateCount: 0,
-                    detailedPublicCount: 2,
-                    unscreenedPublicCount: 0,
-                })),
-                loadRelationshipStaging: vi.fn(async () => ({
-                    excludedUsername: 'girlfriend',
-                    detailedPublicUsernames: ['alice', 'bob'],
-                    privateMutualUsernames: [],
-                })),
-            } as unknown as AnalysisV2EvidenceStore,
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-
-        await expect(executor(stageContext('relationships', state()))).resolves.toBeDefined();
-        await expect(executor(stageContext('relationships', state()))).resolves.toBeDefined();
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
-        expect(receiptStore.checkpoint).toHaveBeenCalledTimes(2);
-        expect(getter).toHaveBeenCalledTimes(2);
-        expect(getter.mock.calls.map(call => call[2]?.selfHostedAuthIdentity)).toEqual(expect.arrayContaining([
-            expect.objectContaining({
-                operationKey: expect.stringMatching(/^relationship-followers:[a-f0-9]{64}$/),
-                inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            }),
-            expect.objectContaining({
-                operationKey: expect.stringMatching(/^relationship-following:[a-f0-9]{64}$/),
-                inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            }),
-        ]));
-        expect(checkpointRelationshipSide).toHaveBeenCalledTimes(4);
-        expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
-            source: expect.objectContaining({ provider: 'selfhosted_auth' }),
-        }));
-    });
-
-    it('does not spend Apify after a paid selfhosted_auth relationship failure', async () => {
-        const getter = vi.fn(async (
-            _username: string,
-            _limit?: number,
-            options?: ScrapeRequestOptions
-        ) => {
-            if (options?.provider === 'selfhosted_auth') {
-                throw new SelfHostedAuthWorkerError('queue_timeout', true, 503);
-            }
-            throw new Error('paid selfhosted_auth must not call Apify');
-        });
-        const providers = providerStore();
-        const executor = createAnalysisV2RelationshipsExecutor({
-            requestContextStore: contextStore(requestContext()),
-            providerRunStore: providers.value,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async () => null),
-                checkpoint: vi.fn(),
-            },
-            getFollowers: getter,
-            getFollowing: getter,
-            evidenceStore: {} as AnalysisV2EvidenceStore,
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-
-        await expect(executor(stageContext('relationships', state())))
-            .rejects.toThrow('SELFHOSTED_AUTH_WORKER_ERROR: queue_timeout');
-        expect(getter.mock.calls.filter(call => call[2]?.provider === 'apify')).toHaveLength(0);
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
-    });
-
-    it('pins beta relationships to free Apify despite selfhosted_auth global selectors', async () => {
-        const rows = [
-            { username: 'alice', isPrivate: false, isVerified: false },
-            { username: 'bob', isPrivate: false, isVerified: false },
-        ];
-        const getter = vi.fn(async (
-            _username: string,
-            _limit?: number,
-            options?: ScrapeRequestOptions
-        ) => {
-            if (options?.provider === 'selfhosted_auth') {
-                throw new SelfHostedAuthWorkerError('queue_timeout', true, 503);
-            }
-            return rows;
-        });
+        ) => Promise<typeof rows>>(async () => rows);
         const providers = providerStore();
         const checkpointRelationshipSide = vi.fn(async (value) => ({
             side: value.side,
@@ -1577,10 +1368,6 @@ describe('analysis V2 concrete collection executors', () => {
                 },
             })),
             providerRunStore: providers.value,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async () => null),
-                checkpoint: vi.fn(),
-            },
             getFollowers: getter,
             getFollowing: getter,
             evidenceStore: {
@@ -1605,16 +1392,11 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
             env: {
                 ...betaProviderEnv,
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
                 SCRAPER_FALLBACK: 'true',
-                SELFHOSTED_AUTH_ENABLED: 'true',
             },
         });
 
         await expect(executor(stageContext('relationships', state()))).resolves.toBeDefined();
-        expect(getter.mock.calls.filter(call => call[2]?.provider === 'selfhosted_auth'))
-            .toHaveLength(0);
         expect(getter.mock.calls.filter(call => call[2]?.provider === 'apify'))
             .toHaveLength(2);
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(2);
@@ -1783,7 +1565,6 @@ describe('analysis V2 concrete collection executors', () => {
                 })),
             } as unknown as AnalysisV2EvidenceStore,
             env: {
-                SELFHOSTED_AUTH_ENABLED: 'false',
                 SCRAPER_FALLBACK: 'false',
                 SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FOLLOWING: 'apify',
@@ -1833,41 +1614,6 @@ describe('analysis V2 concrete collection executors', () => {
         expect(getFollowersMock).toHaveBeenCalledOnce();
         expect(getFollowingMock).toHaveBeenCalledOnce();
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledTimes(2);
-    });
-
-    it('does not open an Apify replacement for a retained run in the named auth route', async () => {
-        const providers = providerStore();
-        const incomplete = new Error(
-            'SCRAPING_INCOMPLETE_ERROR: legacy relationship dataset is incomplete.'
-        );
-        providers.load.mockResolvedValue({
-            status: 'succeeded',
-            runId: 'LEGACYRUN123',
-            actualUsageUsd: 0.01,
-            usageReconciledAt: capturedAt,
-        } as unknown as StoredAnalysisV2ProviderRun);
-        const getter = vi.fn(async (): Promise<InstagramFollower[]> => { throw incomplete; });
-        const executor = createAnalysisV2RelationshipsExecutor({
-            requestContextStore: contextStore(requestContext()),
-            providerRunStore: providers.value,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async () => null),
-                checkpoint: vi.fn(),
-            },
-            getFollowers: getter,
-            getFollowing: getter,
-            evidenceStore: {
-                checkpointRelationshipSide: vi.fn(),
-                freezeRelationships: vi.fn(),
-            } as unknown as AnalysisV2EvidenceStore,
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-
-        await expect(executor(stageContext('relationships', state()))).rejects.toBe(incomplete);
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -3537,7 +3283,7 @@ describe('analysis V2 concrete collection executors', () => {
                 throw new RelationshipCoverageIncompleteError(primaryCount, 100);
             },
             evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
-            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1', SELFHOSTED_AUTH_ENABLED: 'true' },
+            env: { ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1' },
         });
         await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
             expectedCount ? 'stop after checkpoint' : '99% coverage is required',
@@ -3995,8 +3741,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results,
                 profiles: [target],
-                primaryResults: results,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -4133,122 +3877,6 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
-    it('collects target interactions through selfhosted_auth without reserving paid runs', async () => {
-        const target = profile('target', [post(0)]);
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [{ ...success('target'), profile: target }]),
-            jobKey: 'track:target-evidence:collect',
-        });
-        const providers = providerStore();
-        const receiptCache = new Map<string, AnalysisV2SelfHostedAuthRunReceipt>();
-        const checkpointReceipt = vi.fn(async (receipt) => {
-            const stored = {
-                schemaVersion: 1 as const,
-                provider: 'selfhosted_auth' as const,
-                operationKey: receipt.operationKey,
-                inputHash: receipt.inputHash,
-                runId: receipt.runId,
-                accountSlot: 'primary' as const,
-                items: receipt.items,
-            };
-            receiptCache.set(receipt.operationKey, stored);
-            return stored;
-        });
-        const getPostLikers = vi.fn(async (urls: string[], _limit: number, context) => {
-            await context?.onSelfHostedAuthRunFinished?.({
-                provider: 'selfhosted_auth',
-                runId: '11111111111111111111111111111111',
-                accountSlot: 'primary',
-            });
-            return [{
-                postUrl: urls[0]!,
-                id: 'like-0',
-                username: 'woman_0',
-                profilePicUrl: 'https://images.example/woman-0.jpg',
-                isPrivate: false,
-                isVerified: false,
-                totalLikes: 1,
-            }];
-        });
-        const getPostComments = vi.fn(async (urls: string[], _limit: number, context) => {
-            await context?.onSelfHostedAuthRunFinished?.({
-                provider: 'selfhosted_auth',
-                runId: '22222222222222222222222222222222',
-                accountSlot: 'primary',
-            });
-            return [{
-                postUrl: urls[0]!,
-                id: 'comment-0',
-                text: 'comment 0',
-                ownerUsername: 'commenter_0',
-                timestamp: capturedAt,
-            }];
-        });
-        const checkpointTargetEvidence = vi.fn(async (
-            value: AnalysisV2TargetEvidenceCheckpointInput
-        ) => ({
-            revision: 1,
-            resultHash,
-            inputHash: value.inputHash,
-            interactorCount: value.rows.length,
-            likerCount: 1,
-            commentCount: 1,
-        }));
-        const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(requestContext()),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providers.value,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async value => receiptCache.get(value.operationKey) ?? null),
-                checkpoint: checkpointReceipt,
-            },
-            selfHostedAuthInteractionAdapter: { getPostLikers, getPostComments },
-            interactionAdapter: {
-                getPostLikers: vi.fn(() => { throw new Error('unexpected Apify liker call'); }),
-                getPostComments: vi.fn(() => { throw new Error('unexpected Apify comment call'); }),
-            },
-            evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-        await executor(stageContext('target_evidence', state()));
-        await executor(stageContext('target_evidence', state()));
-
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
-        expect(checkpointReceipt).toHaveBeenCalledTimes(2);
-        expect(getPostLikers).toHaveBeenCalledOnce();
-        expect(getPostComments).toHaveBeenCalledOnce();
-        expect(getPostLikers.mock.calls[0]![2]).toMatchObject({
-            selfHostedAuthIdentity: {
-                operationKey: expect.stringMatching(/^target-likers:[a-f0-9]{64}$/),
-                inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            },
-        });
-        expect(getPostComments.mock.calls[0]![2]).toMatchObject({
-            selfHostedAuthIdentity: {
-                operationKey: expect.stringMatching(/^target-comments:[a-f0-9]{64}$/),
-                inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            },
-        });
-        const saved = checkpointTargetEvidence.mock.calls[0]![0];
-        if (saved.likerSource.status !== 'collected' || saved.commentSource.status !== 'collected') {
-            throw new Error('expected collected target evidence');
-        }
-        expect(saved.likerSource).toMatchObject({
-            provider: 'selfhosted_auth',
-            providerRunId: '11111111111111111111111111111111',
-            providerCredentialSlot: 'primary',
-        });
-        expect(saved.commentSource).toMatchObject({
-            provider: 'selfhosted_auth',
-            providerRunId: '22222222222222222222222222222222',
-            providerCredentialSlot: 'primary',
-        });
-    });
-
     it.each([
         { category: 'incomplete' as const, proceeds: true },
         { category: 'schema' as const, proceeds: true },
@@ -4260,21 +3888,20 @@ describe('analysis V2 concrete collection executors', () => {
             ...failure('target', 'apify'),
             outcome: { ...failure('target', 'apify').outcome, failureCategory: category, httpStatus: null },
         };
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [missed]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const getPostLikers = vi.fn();
         const getPostComments = vi.fn();
         const checkpointTargetEvidence = vi.fn(async (value: AnalysisV2TargetEvidenceCheckpointInput) => ({
             revision: 1, resultHash, inputHash: value.inputHash, interactorCount: 0, likerCount: 0, commentCount: 0,
         }));
         const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
+            providerRunStore: providerStore().value,
             interactionAdapter: { getPostLikers, getPostComments },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
+            getProfilesBatchV2: directApifyFetcher([missed]),
+            env: directApifyEnv,
         });
 
         const run = executor(stageContext('target_evidence', state()));
@@ -4305,19 +3932,16 @@ describe('analysis V2 concrete collection executors', () => {
             throw commentFailure;
         });
         const target = profile('target', [post(0)]);
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [{ ...success('target'), profile: target }]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const checkpointTargetEvidence = vi.fn();
         const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providerStore().value,
             interactionAdapter: { getPostLikers, getPostComments },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
-            env: betaProviderEnv,
+            getProfilesBatchV2: directApifyFetcher([{ ...success('target', 'apify'), profile: target }]),
+            env: directApifyEnv,
         });
 
         const execution = executor(stageContext('target_evidence', state()));
@@ -4365,19 +3989,16 @@ describe('analysis V2 concrete collection executors', () => {
             rejectComments = reject;
         }));
         const target = profile('target', [post(0)]);
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [{ ...success('target'), profile: target }]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const checkpointTargetEvidence = vi.fn();
         const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providerStore().value,
             interactionAdapter: { getPostLikers, getPostComments },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
-            env: betaProviderEnv,
+            getProfilesBatchV2: directApifyFetcher([{ ...success('target', 'apify'), profile: target }]),
+            env: directApifyEnv,
         });
 
         const execution = executor(stageContext('target_evidence', state()));
@@ -4408,20 +4029,17 @@ describe('analysis V2 concrete collection executors', () => {
             resolveComments = resolve;
         }));
         const target = profile('target', [post(0)]);
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [{ ...success('target'), profile: target }]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
         const checkpointTargetEvidence = vi.fn();
         const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
             interactionAdapter: { getPostLikers, getPostComments },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
-            env: betaProviderEnv,
+            getProfilesBatchV2: directApifyFetcher([{ ...success('target', 'apify'), profile: target }]),
+            env: directApifyEnv,
         });
 
         const execution = executor(stageContext('target_evidence', state()));
@@ -4461,10 +4079,7 @@ describe('analysis V2 concrete collection executors', () => {
 
     it('proves zero-post target interactions as not applicable without starting paid actors', async () => {
         const empty = profile('target', []);
-        const profileStore = inMemoryProfileStore({
-            ...completedResume(['target'], [{ ...success('target'), profile: empty }]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const checkpointTargetEvidence = vi.fn(async (
             input: AnalysisV2TargetEvidenceCheckpointInput
         ) => ({
@@ -4478,13 +4093,13 @@ describe('analysis V2 concrete collection executors', () => {
         const getPostLikers = vi.fn();
         const getPostComments = vi.fn();
         await createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providerStore().value,
             interactionAdapter: { getPostLikers, getPostComments },
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
-            getProfilesBatchV2: vi.fn(),
-            env: betaProviderEnv,
+            getProfilesBatchV2: directApifyFetcher([{ ...success('target', 'apify'), profile: empty }]),
+            env: directApifyEnv,
         })(stageContext('target_evidence', state()));
 
         expect(getPostLikers).not.toHaveBeenCalled();
@@ -4499,7 +4114,6 @@ describe('analysis V2 concrete collection executors', () => {
     it('rejects target-profile adoption for the trusted cohort and binds only a fresh provider source', async () => {
         const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
-        const reusable = reusableTargetProfileRunStore();
         const revenueRpc = vi.fn();
         const revenueCostOperationStore = new RevenueCostOperationStore({ rpc: revenueRpc });
         const fallbackProfile = profile('target', []);
@@ -4528,8 +4142,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: fallback,
                 profiles: [fallbackProfile],
-                primaryResults: fallback,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -4542,7 +4154,6 @@ describe('analysis V2 concrete collection executors', () => {
             })),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
-            targetProfileReuseStore: reusable.value,
             revenueCostOperationStore,
             env: authorizedProviderEnv,
             getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
@@ -4559,7 +4170,6 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
         })(stageContext('target_evidence', state()));
 
-        expect(reusable.load).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
             jobKey: 'track:target-evidence:collect',
             operationKey: expect.stringMatching(/^target-profile:/),
@@ -4574,7 +4184,6 @@ describe('analysis V2 concrete collection executors', () => {
     it('opts the authorized test cohort into the revenue cost binding', async () => {
         const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
-        const reusable = reusableTargetProfileRunStore(null);
         const revenueRpc = vi.fn();
         const revenueCostOperationStore = new RevenueCostOperationStore({ rpc: revenueRpc });
         const fallbackProfile = profile('target', []);
@@ -4596,8 +4205,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: fallback,
                 profiles: [fallbackProfile],
-                primaryResults: fallback,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -4610,7 +4217,6 @@ describe('analysis V2 concrete collection executors', () => {
             })),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
-            targetProfileReuseStore: reusable.value,
             revenueCostOperationStore,
             env: authorizedProviderEnv,
             getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
@@ -4627,7 +4233,6 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
         })(stageContext('target_evidence', state()));
 
-        expect(reusable.load).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledOnce();
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
             jobKey: 'track:target-evidence:collect',
@@ -4639,345 +4244,71 @@ describe('analysis V2 concrete collection executors', () => {
         expect(revenueRpc).not.toHaveBeenCalled();
     });
 
-    it('keeps beta fallback calls free of revenue-cost RPCs and binding state', async () => {
+    it.each([
+        {
+            route: 'beta free-pool',
+            request: betaRequestContext(),
+            planState: {},
+            env: betaProviderEnv,
+        },
+        {
+            route: 'non-revenue authorized test (Plus)',
+            request: requestContext({
+                accessMode: 'test_entitlement',
+                providerExecutionPolicy: authorizedProviderPolicy,
+                planId: 'plus',
+                detailedMutualLimit: 900,
+            }),
+            planState: { planId: 'plus' } as const,
+            env: authorizedProviderEnv,
+        },
+    ])('stops $route target and candidate profiles at the retired legacy route before provider work', async ({
+        request, planState, env,
+    }) => {
+        const usernames = ['alice', 'bob'];
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
         const profileStore = inMemoryProfileStore(null);
         const providers = providerStore();
-        const reusable = reusableTargetProfileRunStore(null);
-        const revenueRpc = vi.fn();
-        const revenueCostOperationStore = new RevenueCostOperationStore({ rpc: revenueRpc });
-        const freshProvenanceStore = {
-            assertProviderAdmission: vi.fn(),
-            recordProviderRun: vi.fn(),
-            bindProviderDataset: vi.fn(),
-        } as unknown as FreshProvenanceStore;
-        const primary = [failure('target')] as ProfileAttemptResult[];
-        const fallbackProfile = profile('target', []);
-        const fallback = [{
-            outcome: success('target', 'apify').outcome,
-            profile: fallbackProfile,
-        }] as ProfileAttemptResult[];
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            await options.persistAttemptOutcomes({
-                attempt: 'primary',
-                source: 'selfhosted',
-                requestedUsernames: requested,
-                results: primary,
-            });
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: ['target'],
-                results: fallback,
-            });
-            return {
-                results: fallback,
-                profiles: [fallbackProfile],
-                primaryResults: primary,
-                fallbackResults: fallback,
-                frozenUnresolvedUsernames: ['target'],
-            };
-        });
+        const getProfilesBatchV2 = vi.fn();
+        const runProfileRepair = repairRunner();
+        const getPostLikers = vi.fn();
+        const getPostComments = vi.fn();
+        const checkpointTargetEvidence = vi.fn();
 
-        await createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+        await expect(createAnalysisV2TargetEvidenceExecutor({
+            requestContextStore: contextStore(request),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
-            targetProfileReuseStore: reusable.value,
-            revenueCostOperationStore,
-            freshProvenanceStore,
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            interactionAdapter: { getPostLikers: vi.fn(), getPostComments: vi.fn() },
-            env: betaProviderEnv,
-            evidenceStore: {
-                checkpointTargetEvidence: vi.fn(async () => ({
-                    revision: 1,
-                    resultHash,
-                    inputHash,
-                    interactorCount: 0,
-                    likerCount: 0,
-                    commentCount: 0,
-                })),
-            } as unknown as AnalysisV2EvidenceStore,
-        })(stageContext('target_evidence', state()));
-
-        expect(providers.bindAdapterCheckpoint).toHaveBeenCalledOnce();
-        expect(providers.bindAdapterCheckpoint.mock.calls[0]).toHaveLength(1);
-        expect(revenueRpc).not.toHaveBeenCalled();
-        expect(freshProvenanceStore.assertProviderAdmission).not.toHaveBeenCalled();
-        expect(freshProvenanceStore.recordProviderRun).not.toHaveBeenCalled();
-        expect(freshProvenanceStore.bindProviderDataset).not.toHaveBeenCalled();
-    });
-
-    it('reuses the same fresh run when a target job retries after its primary checkpoint', async () => {
-        const profileStore = inMemoryProfileStore(null);
-        const providers = providerStore();
-        const reusable = reusableTargetProfileRunStore();
-        const primary = [failure('target')] as ProfileAttemptResult[];
-        const fallbackProfile = profile('target', []);
-        const fallback = [{
-            outcome: success('target', 'apify').outcome,
-            profile: fallbackProfile,
-        }] as ProfileAttemptResult[];
-        const observedRunIds: Array<string | undefined> = [];
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            if (!options.resume) {
-                await options.persistAttemptOutcomes({
-                    attempt: 'primary',
-                    source: 'selfhosted',
-                    requestedUsernames: requested,
-                    results: primary,
-                });
-                observedRunIds.push(options.providerRun?.resumeRunId);
-                throw new Error('SCRAPING_RUN_PENDING_ERROR: replay later');
-            }
-            observedRunIds.push(options.providerRun?.resumeRunId);
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: ['target'],
-                results: fallback,
-            });
-            return {
-                results: fallback,
-                profiles: [fallbackProfile],
-                primaryResults: primary,
-                fallbackResults: fallback,
-                frozenUnresolvedUsernames: ['target'],
-            };
-        });
-        const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            getProfilesBatchV2,
+            runProfileRepair,
+            interactionAdapter: { getPostLikers, getPostComments },
+            evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
+            env,
+        })(stageContext('target_evidence', state(planState))))
+            .rejects.toThrow('ANALYSIS_V2_LEGACY_PROFILE_ROUTE_CONFIG_ERROR');
+        await expect(createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(request),
             profileCheckpointStore: profileStore.store,
             providerRunStore: providers.value,
-            targetProfileReuseStore: reusable.value,
-            env: betaProviderEnv,
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            interactionAdapter: { getPostLikers: vi.fn(), getPostComments: vi.fn() },
-            evidenceStore: {
-                checkpointTargetEvidence: vi.fn(async () => ({
-                    revision: 1,
-                    resultHash,
-                    inputHash,
-                    interactorCount: 0,
-                    likerCount: 0,
-                    commentCount: 0,
-                })),
-            } as unknown as AnalysisV2EvidenceStore,
-        });
+            getProfilesBatchV2,
+            runProfileRepair,
+            evidenceStore: relationshipEvidence(usernames),
+            env,
+        })(stageContext(
+            'profile_fetch',
+            state({ ...planState, relationships: relationshipManifest(topology) }),
+            0
+        ))).rejects.toThrow('ANALYSIS_V2_LEGACY_PROFILE_ROUTE_CONFIG_ERROR');
 
-        await expect(executor(stageContext('target_evidence', state())))
-            .rejects.toThrow('SCRAPING_RUN_PENDING_ERROR');
-        await expect(executor(stageContext('target_evidence', state()))).resolves.toBeDefined();
-
-        expect(observedRunIds).toEqual([
-            'FreshAdmissionRun123',
-            'FreshAdmissionRun123',
-        ]);
-        expect(profileStore.store.checkpointPrimary).toHaveBeenCalledOnce();
-        expect(reusable.load).toHaveBeenCalledTimes(2);
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
-    });
-
-    it('seals a malformed reusable replay and never retries or binds a replacement Actor', async () => {
-        const primary = [failure('target')] as AnalysisV2ProfileFetchResume['primaryResults'];
-        const profileStore = inMemoryProfileStore({
-            requestId,
-            jobKey: 'track:target-evidence:collect',
-            requestedUsernames: ['target'],
-            frozenUnresolvedUsernames: ['target'],
-            primaryResults: primary,
-            fallbackResults: [],
-            primaryCapturedAt: capturedAt,
-            fallbackCapturedAt: null,
-            ...unrepaired(),
-        });
-        const providers = providerStore();
-        const reusable = reusableTargetProfileRunStore();
-        const fallbackSchemaFailure = [{
-            outcome: {
-                requestedUsername: 'target',
-                source: 'apify' as const,
-                status: 'failed' as const,
-                failureCategory: 'schema' as const,
-                httpStatus: null,
-                requestCount: 1,
-                latencyMs: 10,
-                capturedAt,
-            },
-        }] as ProfileAttemptResult[];
-        const settledMissEvidence = vi.fn(async (value: AnalysisV2TargetEvidenceCheckpointInput) => ({
-            revision: 1, resultHash, inputHash: value.inputHash, interactorCount: 0, likerCount: 0, commentCount: 0,
-        }));
-        const observedProviderRuns: Array<Parameters<
-            typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2
-        >[1]['providerRun']> = [];
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            observedProviderRuns.push(options.providerRun);
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: requested,
-                results: fallbackSchemaFailure,
-            });
-            return {
-                results: fallbackSchemaFailure,
-                profiles: [],
-                primaryResults: primary,
-                fallbackResults: fallbackSchemaFailure,
-                frozenUnresolvedUsernames: ['target'],
-            };
-        });
-        const executor = createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providers.value,
-            targetProfileReuseStore: reusable.value,
-            env: betaProviderEnv,
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            evidenceStore: { checkpointTargetEvidence: settledMissEvidence } as unknown as AnalysisV2EvidenceStore,
-        });
-
-        // A settled schema miss proceeds with no target interactions, and redelivery
-        // reuses the sealed fallback instead of fetching again.
-        await expect(executor(stageContext('target_evidence', state())))
-            .resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
-        await expect(executor(stageContext('target_evidence', state())))
-            .resolves.toMatchObject({ checkpoint: { kind: 'target_evidence' } });
-        expect(settledMissEvidence.mock.calls.map(([call]) => call.likerSource.status))
-            .toEqual(['not_applicable', 'not_applicable']);
-
-        expect(fetcher).toHaveBeenCalledOnce();
-        expect(profileStore.store.checkpointFallback).toHaveBeenCalledOnce();
-        expect(profileStore.current()?.fallbackResults).toEqual(fallbackSchemaFailure);
-        expect(observedProviderRuns).toEqual([expect.objectContaining({
-            resumeRunId: 'FreshAdmissionRun123',
-            logicalProvider: 'apify',
-            actorId: 'apify/instagram-profile-scraper',
-            credentialSlot: 'quinary',
-            maxChargeUsd: 0.0026,
-        })]);
-        expect(observedProviderRuns[0]?.startReserved).toBeUndefined();
-        expect(observedProviderRuns[0]?.onBeforeRunStart).toBeUndefined();
-        expect(observedProviderRuns[0]?.onRunStarted).toBeUndefined();
-        expect(reusable.load).toHaveBeenCalledOnce();
+        expect(getProfilesBatchV2).not.toHaveBeenCalled();
+        expect(runProfileRepair).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
         expect(providers.load).not.toHaveBeenCalled();
-    });
-
-    it('never loads target reuse for a non-target profile batch', async () => {
-        const usernames = ['alice'];
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const primary = [failure('alice')] as ProfileAttemptResult[];
-        const profileStore = inMemoryProfileStore({
-            requestId,
-            jobKey: 'track:profiles:batch:0',
-            requestedUsernames: usernames,
-            frozenUnresolvedUsernames: usernames,
-            primaryResults: primary as AnalysisV2ProfileFetchResume['primaryResults'],
-            fallbackResults: [],
-            primaryCapturedAt: capturedAt,
-            fallbackCapturedAt: null,
-            ...unrepaired(),
-        });
-        const reusable = reusableTargetProfileRunStore();
-        const fallback = [success('alice', 'apify')] as ProfileAttemptResult[];
-        const fetcher = vi.fn(async (
-            _requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: usernames,
-                results: fallback,
-            });
-            return {
-                results: fallback,
-                profiles: [profile('alice')],
-                primaryResults: primary,
-                fallbackResults: fallback,
-                frozenUnresolvedUsernames: usernames,
-            };
-        });
-
-        await createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providerStore().value,
-            targetProfileReuseStore: reusable.value,
-            evidenceStore: relationshipEvidence(usernames),
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            env: betaProviderEnv,
-        })(stageContext(
-            'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
-            0
-        ));
-
-        expect(reusable.load).not.toHaveBeenCalled();
-    });
-
-    it('routes a named paid authenticated profile route to the worker without an Apify binding', async () => {
-        const usernames = ['alice'];
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const profileStore = inMemoryProfileStore(null);
-        const providers = providerStore();
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            expect(requested).toEqual(usernames);
-            expect(options).toMatchObject({
-                primaryProvider: 'selfhosted_auth',
-                allowApifyFallback: false,
-                selfHostedAuthIdentity: {
-                    operationKey: expect.stringMatching(/^target-profile:[a-f0-9]{64}$/),
-                    inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-                },
-            });
-            const primary = [success('alice')] as ProfileAttemptResult[];
-            await options.persistAttemptOutcomes({
-                attempt: 'primary',
-                source: 'selfhosted',
-                requestedUsernames: requested,
-                results: primary,
-            });
-            return {
-                results: primary,
-                profiles: [profile('alice')],
-                primaryResults: primary,
-                fallbackResults: [],
-                frozenUnresolvedUsernames: [],
-            };
-        });
-
-        await createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(requestContext()),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providers.value,
-            evidenceStore: relationshipEvidence(usernames),
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        })(stageContext(
-            'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
-            0
-        ));
-
-        expect(fetcher).toHaveBeenCalledOnce();
-        expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
+        expect(profileStore.store.load).not.toHaveBeenCalled();
+        expect(profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
+        expect(getPostLikers).not.toHaveBeenCalled();
+        expect(getPostComments).not.toHaveBeenCalled();
+        expect(checkpointTargetEvidence).not.toHaveBeenCalled();
     });
 
     it('hydrates an ordinary paid Apify profile batch directly with the immutable secondary binding', async () => {
@@ -4994,15 +4325,11 @@ describe('analysis V2 concrete collection executors', () => {
         ) => {
             expect(requested).toEqual(usernames);
             expect(options).toMatchObject({
-                freshApifyOnly: true,
-                allowApifyFallback: false,
                 providerRun: {
                     logicalProvider: 'apify',
                     credentialSlot: 'secondary',
                 },
             });
-            expect(options).not.toHaveProperty('primaryProvider');
-            expect(options).not.toHaveProperty('selfHostedAuthIdentity');
             const result = [success('alice', 'apify')] as ProfileAttemptResult[];
             await options.persistAttemptOutcomes({
                 attempt: 'fresh_apify',
@@ -5013,8 +4340,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: result,
                 profiles: [profile('alice')],
-                primaryResults: result,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -5029,11 +4354,10 @@ describe('analysis V2 concrete collection executors', () => {
                 ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary',
                 SCRAPER_PROFILE: 'selfhosted',
                 SCRAPER_PROFILES_BATCH: 'selfhosted',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
+                SCRAPER_FOLLOWERS: 'apify',
+                SCRAPER_FOLLOWING: 'apify',
+                SCRAPER_LIKERS: 'apify',
                 SCRAPER_COMMENTS: 'apify',
-                SELFHOSTED_AUTH_ENABLED: 'true',
             },
         })(stageContext(
             'profile_fetch',
@@ -5044,7 +4368,6 @@ describe('analysis V2 concrete collection executors', () => {
         expect(fetcher).toHaveBeenCalledOnce();
         expect(profileStore.store.load).toHaveBeenCalledOnce();
         expect(profileStore.store.checkpointFreshApify).toHaveBeenCalledOnce();
-        expect(profileStore.store.checkpointPrimary).not.toHaveBeenCalled();
         expect(providers.bindAdapterCheckpoint).toHaveBeenCalledWith(
             expect.objectContaining({ credentialSlot: 'secondary' })
         );
@@ -5072,8 +4395,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: [success('alice', 'apify')],
                 profiles: [profile('alice')],
-                primaryResults: [],
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -5088,11 +4409,10 @@ describe('analysis V2 concrete collection executors', () => {
                 ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary',
                 SCRAPER_PROFILE: 'selfhosted',
                 SCRAPER_PROFILES_BATCH: 'selfhosted',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
+                SCRAPER_FOLLOWERS: 'apify',
+                SCRAPER_FOLLOWING: 'apify',
+                SCRAPER_LIKERS: 'apify',
                 SCRAPER_COMMENTS: 'apify',
-                SELFHOSTED_AUTH_ENABLED: 'true',
             },
         });
         const stage = stageContext(
@@ -5163,8 +4483,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: result,
                 profiles: result.flatMap(row => 'profile' in row ? [row.profile] : []),
-                primaryResults: result,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -5789,8 +5107,6 @@ describe('analysis V2 concrete collection executors', () => {
             options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
         ) => {
             expect(options).toMatchObject({
-                freshApifyOnly: true,
-                allowApifyFallback: false,
                 providerRun: { credentialSlot: 'secondary' },
             });
             await options.persistAttemptOutcomes({
@@ -5802,8 +5118,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results: primary,
                 profiles: [profile('alice')],
-                primaryResults: primary,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: ['bob'],
             };
         });
@@ -5820,12 +5134,11 @@ describe('analysis V2 concrete collection executors', () => {
             env: {
                 ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1',
                 ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary',
-                SELFHOSTED_AUTH_ENABLED: 'true',
                 SCRAPER_PROFILE: 'selfhosted',
                 SCRAPER_PROFILES_BATCH: 'selfhosted',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
+                SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FOLLOWING: 'apify',
-                SCRAPER_LIKERS: 'selfhosted_auth',
+                SCRAPER_LIKERS: 'apify',
                 SCRAPER_COMMENTS: 'apify',
             },
         });
@@ -5887,213 +5200,23 @@ describe('analysis V2 concrete collection executors', () => {
         expect(providers.bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
-    it('persists all primary outcomes before binding and freezes exactly unresolved fallback input', async () => {
-        const usernames = ['alice', 'bob'];
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const callOrder: string[] = [];
-        const profileStore = inMemoryProfileStore(null);
-        vi.mocked(profileStore.store.checkpointPrimary).mockImplementation(async (input) => {
-            callOrder.push('primary-persisted');
-            const unresolved = input.results
-                .filter(result => result.outcome.status !== 'success')
-                .map(result => result.outcome.requestedUsername);
-            const next: AnalysisV2ProfileFetchResume = {
-                requestId,
-                jobKey: input.jobKey,
-                requestedUsernames: [...input.requestedUsernames],
-                frozenUnresolvedUsernames: unresolved,
-                primaryResults: input.results as AnalysisV2ProfileFetchResume['primaryResults'],
-                fallbackResults: [],
-                primaryCapturedAt: capturedAt,
-                fallbackCapturedAt: null,
-                ...unrepaired(),
-            };
-            const replacement = inMemoryProfileStore(next);
-            vi.mocked(profileStore.store.load).mockImplementation(replacement.store.load);
-            vi.mocked(profileStore.store.checkpointFallback).mockImplementation(
-                replacement.store.checkpointFallback
-            );
-            return next;
-        });
-        const providers = providerStore(callOrder);
-        const snapshots: ProfilesBatchSnapshot[] = [];
-        const reportActiveProfile = vi.fn(async () => undefined);
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            await options.onProfileStart?.('alice');
-            await options.onProfileResolved?.(profile('alice'));
-            await options.onProfileStart?.('bob');
-            const primary = [success('alice'), failure('bob')] as ProfileAttemptResult[];
-            snapshots.push({ attempt: 'primary', requested: [...requested] });
-            await options.persistAttemptOutcomes({
-                attempt: 'primary',
-                source: 'selfhosted',
-                requestedUsernames: requested,
-                results: primary,
-            });
-            expect(callOrder).toEqual([
-                'primary-persisted',
-                'bind:profile-fallback',
-            ]);
-            await options.onProfileStart?.('bob');
-            const fallback = [{ ...success('bob', 'apify'), profile: profile('bob') }];
-            snapshots.push({ attempt: 'fallback', requested: ['bob'] });
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: ['bob'],
-                results: fallback,
-            });
-            return {
-                results: [primary[0]!, fallback[0]!],
-                profiles: [profile('alice'), profile('bob')],
-                primaryResults: primary,
-                fallbackResults: fallback,
-                frozenUnresolvedUsernames: ['bob'],
-            };
-        });
-        const executor = createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(requestContext({
-                accessMode: 'test_entitlement',
-                providerExecutionPolicy: authorizedProviderPolicy,
-                planId: 'plus',
-                detailedMutualLimit: 900,
-            })),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providers.value,
-            env: authorizedProviderEnv,
-            evidenceStore: relationshipEvidence(usernames),
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-        });
-        const dagState = state({
-            planId: 'plus',
-            relationships: relationshipManifest(topology),
-        });
-
-        await expect(executor({
-            ...stageContext('profile_fetch', dagState, 0),
-            reportActiveProfile,
-        })).resolves.toMatchObject({
-            checkpoint: { manifest: { itemCount: 2, producerInputHash: inputHash } },
-        });
-        expect(reportActiveProfile.mock.calls).toEqual([
-            ['alice', undefined, { currentOrdinal: 1, totalCount: 2, callPhase: 'fetching' }],
-            ['alice', {
-                profilePicUrl: 'https://images.example/alice.jpg',
-                feedImageUrls: ['https://images.example/0.jpg'],
-            }, { currentOrdinal: 1, totalCount: 2, callPhase: 'persisting' }],
-            ['bob', undefined, { currentOrdinal: 2, totalCount: 2, callPhase: 'fetching' }],
-            ['bob', undefined, { currentOrdinal: 2, totalCount: 2, callPhase: 'fetching' }],
-        ]);
-        expect(snapshots).toEqual([
-            { attempt: 'primary', requested: ['alice', 'bob'] },
-            { attempt: 'fallback', requested: ['bob'] },
-        ]);
-        expect(profileStore.store.checkpointFallback).toHaveBeenCalledWith(expect.objectContaining({
-            results: [expect.objectContaining({ outcome: expect.objectContaining({
-                requestedUsername: 'bob',
-            }) })],
-        }));
-        expect(profileStore.store.checkpointPrimary).toHaveBeenCalledWith(
-            expect.objectContaining({
-                results: expect.arrayContaining([
-                    expect.objectContaining({
-                        outcome: expect.objectContaining({
-                            requestedUsername: 'bob',
-                            status: 'failed',
-                            failureCategory: 'timeout',
-                            httpStatus: 504,
-                        }),
-                    }),
-                ]),
-            })
-        );
-        expect(providers.bindAdapterCheckpoint).toHaveBeenCalledWith(
-            expect.objectContaining({ credentialSlot: 'tertiary' })
-        );
-    });
-
-    it('reports only the unresolved fallback profile when resuming a durable primary attempt', async () => {
-        const usernames = ['alice', 'bob'];
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const primary = [success('alice'), failure('bob')] as ProfileAttemptResult[];
-        const profileStore = inMemoryProfileStore({
-            requestId,
-            jobKey: 'track:profiles:batch:0',
-            requestedUsernames: usernames,
-            frozenUnresolvedUsernames: ['bob'],
-            primaryResults: primary as AnalysisV2ProfileFetchResume['primaryResults'],
-            fallbackResults: [],
-            primaryCapturedAt: capturedAt,
-            fallbackCapturedAt: null,
-            ...unrepaired(),
-        });
-        const reportActiveProfile = vi.fn(async () => undefined);
-        const fetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            expect(requested).toEqual(usernames);
-            expect(options.resume?.frozenUnresolvedUsernames).toEqual(['bob']);
-            await options.onProfileStart?.('bob');
-            const fallback = [{ ...success('bob', 'apify'), profile: profile('bob') }];
-            await options.persistAttemptOutcomes({
-                attempt: 'fallback',
-                source: 'apify',
-                requestedUsernames: ['bob'],
-                results: fallback,
-            });
-            return {
-                results: [primary[0]!, fallback[0]!],
-                profiles: [profile('alice'), profile('bob')],
-                primaryResults: primary,
-                fallbackResults: fallback,
-                frozenUnresolvedUsernames: ['bob'],
-            };
-        });
-        const executor = createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            profileCheckpointStore: profileStore.store,
-            providerRunStore: providerStore().value,
-            evidenceStore: relationshipEvidence(usernames),
-            getProfilesBatchV2: fetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            env: betaProviderEnv,
-        });
-
-        await executor({
-            ...stageContext(
-                'profile_fetch',
-                state({ relationships: relationshipManifest(topology) }),
-                0
-            ),
-            reportActiveProfile,
-        });
-
-        expect(fetcher).toHaveBeenCalledOnce();
-        expect(reportActiveProfile.mock.calls).toEqual([[
-            'bob',
-            undefined,
-            { currentOrdinal: 2, totalCount: 2, callPhase: 'fetching' },
-        ]]);
-        expect(profileStore.store.checkpointPrimary).not.toHaveBeenCalled();
-        expect(profileStore.store.checkpointFallback).toHaveBeenCalledOnce();
-    });
-
     it('accepts exactly 90 percent candidate coverage with three incomplete failures in 30', async () => {
-        const capture = captureNextInput(3);
+        // The direct Apify read also captures its source proof before the candidate batch.
+        const capture = captureNextInput(4);
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
         const failures = usernames.slice(-3).map(username => incompleteFailure(username));
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
 
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(
-                completedFallbackResume(usernames, failures)
-            ).store,
-            env: betaProviderEnv,
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            providerRunStore: providerStore().value,
+            getProfilesBatchV2: directApifyFetcher([
+                ...usernames.slice(0, -3).map(username => success(username, 'apify')),
+                ...failures,
+            ]),
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(topology) }),
@@ -6101,8 +5224,15 @@ describe('analysis V2 concrete collection executors', () => {
         ))).resolves.toMatchObject({
             checkpoint: { manifest: { itemCount: 30 } },
         });
-        expect(capture).toHaveBeenCalledExactlyOnceWith(
-            'candidate-profile-batch-v1', ['target', 0, ...usernames], [
+        expect(capture).toHaveBeenCalledTimes(2);
+        expect(capture).toHaveBeenNthCalledWith(
+            1, 'source-profile-proof-v1', ['target', 'track:profiles:batch:0', ...usernames], {
+                providerOperationKey: expect.stringMatching(/^profile-fallback:/),
+                providerInputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+            },
+        );
+        expect(capture).toHaveBeenNthCalledWith(
+            2, 'candidate-profile-batch-v1', ['target', 0, ...usernames], [
                 ...usernames.slice(0, -3).map(username => expect.objectContaining({
                     outcome: expect.objectContaining({ requestedUsername: username, status: 'success' }),
                 })),
@@ -6117,12 +5247,15 @@ describe('analysis V2 concrete collection executors', () => {
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
 
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(
-                completedFallbackResume(usernames, failures)
-            ).store,
-            env: betaProviderEnv,
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            providerRunStore: providerStore().value,
+            getProfilesBatchV2: directApifyFetcher([
+                ...usernames.slice(0, -2).map(username => success(username, 'apify')),
+                ...failures,
+            ]),
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(topology) }),
@@ -6132,48 +5265,50 @@ describe('analysis V2 concrete collection executors', () => {
         });
     });
 
-    it('rejects candidate coverage below 90 percent even after a repair that resolves nothing', async () => {
+    it('rejects candidate coverage below 90 percent without opening a repair', async () => {
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
         const failures = usernames.slice(-4).map(username => incompleteFailure(username));
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const runProfileRepair = repairRunner();
 
-        // Four failures in thirty exceed the three-failure budget. The seam attempts a repair
-        // that comes back still failing, so the gate must still reject: repair adds a route to
-        // success, never budget.
+        // Four failures in thirty exceed the three-failure budget. An ordinary paid batch has
+        // no repair admission, so the gate rejects it without buying back any budget.
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(
-                completedFallbackResume(usernames, failures)
-            ).store,
-            runProfileRepair: repairRunner(),
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            getProfilesBatchV2: directApifyFetcher([
+                ...usernames.slice(0, -4).map(username => success(username, 'apify')),
+                ...failures,
+            ]),
+            runProfileRepair,
             providerRunStore: providerStore().value,
-            env: betaProviderEnv,
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(topology) }),
             0
         ))).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        expect(runProfileRepair).not.toHaveBeenCalled();
     });
 
     it('rejects a non-incomplete candidate profile failure within the numeric bound', async () => {
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
         const failedUsername = usernames.at(-1)!;
-        const resume = completedFallbackResume(usernames, [
-            failure(failedUsername, 'apify') as AnalysisV2ProfileFetchResume['fallbackResults'][number],
-        ]);
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
 
         // A single non-incomplete failure sits inside the numeric bound but is not `incomplete`,
-        // so the gate rejects it; the repair likewise returns a non-incomplete failure and cannot
-        // launder it into a pass.
+        // so the gate rejects it.
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(resume).store,
-            runProfileRepair: repairRunner(),
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            getProfilesBatchV2: directApifyFetcher([
+                ...usernames.slice(0, -1).map(username => success(username, 'apify')),
+                failure(failedUsername, 'apify'),
+            ]),
             providerRunStore: providerStore().value,
-            env: betaProviderEnv,
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(topology) }),
@@ -6182,10 +5317,7 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it('proceeds without repair for a terminal incomplete target outcome', async () => {
-        const profileStore = inMemoryProfileStore({
-            ...completedFallbackResume(['target'], [incompleteFailure('target')]),
-            jobKey: 'track:target-evidence:collect',
-        });
+        const profileStore = inMemoryProfileStore(null);
         const getPostLikers = vi.fn();
         const getPostComments = vi.fn();
         const runProfileRepair = repairRunner();
@@ -6194,11 +5326,13 @@ describe('analysis V2 concrete collection executors', () => {
         }));
 
         await expect(createAnalysisV2TargetEvidenceExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             profileCheckpointStore: profileStore.store,
+            providerRunStore: providerStore().value,
+            getProfilesBatchV2: directApifyFetcher([incompleteFailure('target')]),
             interactionAdapter: { getPostLikers, getPostComments },
             runProfileRepair,
-            env: betaProviderEnv,
+            env: directApifyEnv,
             evidenceStore: { checkpointTargetEvidence } as unknown as AnalysisV2EvidenceStore,
         })(stageContext('target_evidence', state()))).resolves.toMatchObject({
             checkpoint: { kind: 'target_evidence' },
@@ -6333,163 +5467,6 @@ describe('analysis V2 concrete collection executors', () => {
         expect(result.satisfied).toBe(false);
     });
 
-    it('keeps a primary success ahead of a repair row for the same username', async () => {
-        const usernames = ['alice', 'bob', 'carol'];
-        // Bob is the only unresolved username and his fallback already succeeded, so nothing
-        // else in this batch depends on the repair route. The server only ever repairs a
-        // merged failure, so a repair row for alice cannot arise in production; the ordering
-        // is pinned regardless, because primary evidence outranks every later attempt.
-        const base = {
-            ...completedFallbackResume(usernames, [failure('bob', 'apify')]),
-            fallbackResults: [success('bob', 'apify')],
-        };
-
-        await expect(profileBatchResultHashOf(withRepair(base, [failure('alice', 'apify')])))
-            .resolves.toBe(await profileBatchResultHashOf(base));
-        await expect(profileBatchResultHashOf(withRepair(base, [repairSuccess('alice')])))
-            .resolves.toBe(await profileBatchResultHashOf(base));
-    });
-
-    it('promotes a repair success over a failed fallback for the same username', async () => {
-        const usernames = ['alice', 'bob', 'carol'];
-        const base = completedFallbackResume(usernames, [failure('bob', 'apify')]);
-        const repaired = { ...base, primaryResults: [
-            base.primaryResults[0]!,
-            repairSuccess('bob'),
-            base.primaryResults[2]!,
-        ], frozenUnresolvedUsernames: [], fallbackResults: [], fallbackCapturedAt: null };
-
-        // Without the repair row the merged outcome is a non-incomplete failure and the gate
-        // rejects the whole batch, so the promotion is the only thing that can pass it.
-        await expect(profileBatchResultHashOf(base))
-            .rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
-        await expect(profileBatchResultHashOf(withRepair(base, [repairSuccess('bob')])))
-            .resolves.toBe(await profileBatchResultHashOf(repaired));
-    });
-
-    it('keeps a failed repair as the terminal outcome over a failed fallback', async () => {
-        const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const failedUsername = usernames.at(-1)!;
-        const base = completedFallbackResume(usernames, [incompleteFailure(failedUsername)]);
-
-        // One incomplete failure in ten sits inside the 90 percent gate.
-        await expect(profileBatchResultHashOf(base)).resolves.toBeTypeOf('string');
-        // The repair attempt is the most recent terminal evidence and it timed out, so the
-        // merged outcome is a non-incomplete failure and the gate must still reject.
-        await expect(profileBatchResultHashOf(
-            withRepair(base, [failure(failedUsername, 'apify')])
-        )).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
-    });
-
-    it('counts every repaired failure against the 90 percent gate', async () => {
-        const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const failedUsernames = usernames.slice(-2);
-        const failures = failedUsernames.map(username => incompleteFailure(username));
-        const base = completedFallbackResume(usernames, failures);
-
-        // Two incomplete failures in ten exceed allowedFailures of one whether the terminal
-        // evidence came from the fallback or the repair: a repair never buys back budget.
-        await expect(profileBatchResultHashOf(withRepair(base, failures)))
-            .rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
-        expect(evaluateProfileBatchCompleteness(
-            usernames.map(username => (
-                failedUsernames.includes(username) ? incompleteFailure(username) : success(username)
-            )),
-            usernames
-        )).toMatchObject({ satisfied: false, allowedFailures: 1, failedUsernames });
-    });
-
-    it('leaves an unrepaired batch byte-identical to the fallback-only merge', async () => {
-        const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const base = completedFallbackResume(usernames, [incompleteFailure(usernames.at(-1)!)]);
-
-        expect(base.repairResults).toEqual([]);
-        // Golden captured at 592aa50, before the repair route entered the merge at all.
-        await expect(profileBatchResultHashOf(base)).resolves.toBe(
-            '7fcd6fb24e9d7ed7bb89ab13e821d1141fe95040053d4454abed6cc5f20c0813'
-        );
-    });
-
-    it('hashes a repaired batch identically across two evaluations of one checkpoint', async () => {
-        const usernames = ['alice', 'bob', 'carol'];
-        const resume = withRepair(
-            completedFallbackResume(usernames, [failure('bob', 'apify')]),
-            [repairSuccess('bob')]
-        );
-
-        await expect(profileBatchResultHashOf(resume))
-            .resolves.toBe(await profileBatchResultHashOf(resume));
-    });
-
-    it('never binds an Apify profile fallback or repair for paid selfhosted_auth', async () => {
-        const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const failed = usernames.slice(-2);
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const store = inMemoryProfileStore(
-            completedFallbackResume(usernames, failed.map(username => incompleteFailure(username)))
-        );
-        const runProfileRepair = repairRunner(repairSuccess);
-        const runs = providerStore();
-
-        await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(requestContext()),
-            evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: store.store,
-            runProfileRepair,
-            providerRunStore: runs.value,
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
-                SCRAPER_COMMENTS: 'selfhosted_auth',
-                SCRAPER_FALLBACK: 'false',
-            },
-        })(stageContext(
-            'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
-            0
-        ))).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
-
-        expect(runProfileRepair).not.toHaveBeenCalled();
-        expect(runs.bindAdapterCheckpoint).not.toHaveBeenCalled();
-    });
-
-    it('repairs a below-gate batch and passes once the repair succeeds', async () => {
-        const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const failed = usernames.slice(-2);
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const store = inMemoryProfileStore(
-            completedFallbackResume(usernames, failed.map(username => incompleteFailure(username)))
-        );
-        const runProfileRepair = repairRunner(repairSuccess);
-        const runs = providerStore();
-
-        // Two incomplete failures in ten exceed the one-failure budget, so the fallback-only
-        // merge fails the gate. The repair resolves both, and only then does the batch pass.
-        await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: store.store,
-            runProfileRepair,
-            providerRunStore: runs.value,
-            env: betaProviderEnv,
-        })(stageContext(
-            'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
-            0
-        ))).resolves.toMatchObject({ checkpoint: { manifest: { itemCount: 10 } } });
-
-        expect(runProfileRepair).toHaveBeenCalledTimes(1);
-        expect(runProfileRepair.mock.calls[0]![0].usernames).toEqual(failed);
-        // The repair reserves its own ledger row under the profile-repair operation key while
-        // resolving its slot through the profile-fallback slot policy.
-        expect(runs.bindAdapterCheckpoint).toHaveBeenCalledTimes(1);
-        expect(runs.bindAdapterCheckpoint.mock.calls[0]![0].operationKey)
-            .toMatch(/^profile-repair:[0-9a-f]{64}$/);
-    });
-
     it('fails closed instead of opening an unauthorized profile-repair source for the trusted cohort', async () => {
         const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
         const failed = new Set(usernames.slice(-2));
@@ -6568,66 +5545,69 @@ describe('analysis V2 concrete collection executors', () => {
         expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
-    it('never repairs a batch the fallback-only merge already clears', async () => {
+    it('never repairs a revenue test batch the direct read already clears', async () => {
         const usernames = Array.from({ length: 10 }, (_, index) => `user${index}`);
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const mutualRows = usernames.map((username, index) => ({
+            username,
+            isPrivate: false,
+            mutualOrdinal: index + 1,
+        }));
         const runProfileRepair = repairRunner();
+        const providers = providerStore();
 
         // One incomplete failure in ten is inside the gate, so there is nothing to repair and
         // nothing to spend.
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(
-                completedFallbackResume(usernames, [incompleteFailure(usernames.at(-1)!)])
-            ).store,
+            requestContextStore: contextStore(requestContext({
+                accessMode: 'test_entitlement',
+                planId: 'basic',
+                providerExecutionPolicy: authorizedProviderPolicy,
+            })),
+            evidenceStore: {
+                loadRelationshipStaging: vi.fn(async () => ({
+                    detailedPublicUsernames: usernames,
+                    mutualRows,
+                })),
+            } as unknown as AnalysisV2EvidenceStore,
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            providerRunStore: providers.value,
+            genderRoutingManifestStore: {
+                loadSelectedUsernames: vi.fn(async () => usernames.map((username, index) => ({
+                    username,
+                    mutualOrdinal: index + 1,
+                    candidateKey: `mutual:${index + 1}`,
+                    ordinal: index + 1,
+                }))),
+            } as unknown as AnalysisV2GenderRoutingManifestStore,
+            getProfilesBatchV2: directApifyFetcher([
+                ...usernames.slice(0, -1).map(username => success(username, 'apify')),
+                incompleteFailure(usernames.at(-1)!),
+            ]),
             runProfileRepair,
-            providerRunStore: providerStore().value,
-            env: betaProviderEnv,
+            env: authorizedProviderEnv,
         })(stageContext(
             'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
+            state({ relationships: relationshipManifest(createAnalysisV2CollectionTopology('profiles', usernames)) }),
             0
         ))).resolves.toMatchObject({ checkpoint: { manifest: { itemCount: 10 } } });
 
         expect(runProfileRepair).not.toHaveBeenCalled();
-    });
-
-    it('never starts a second repair for a batch whose repair already completed', async () => {
-        const usernames = ['alice', 'bob', 'carol'];
-        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const runProfileRepair = repairRunner();
-        // The repair already ran and did NOT resolve bob, so the batch still fails the gate. This
-        // is the case the idempotency guard exists for: a completed-but-insufficient repair must
-        // fail terminally rather than start a second paid run. (A repair that succeeded would be
-        // caught by the gate-satisfied guard instead, so it cannot prove this on its own.)
-        const resume = withRepair(
-            completedFallbackResume(usernames, [failure('bob', 'apify')]),
-            [failure('bob', 'apify')]
-        );
-
-        await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
-            evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(resume).store,
-            runProfileRepair,
-            providerRunStore: providerStore().value,
-            env: betaProviderEnv,
-        })(stageContext(
-            'profile_fetch',
-            state({ relationships: relationshipManifest(topology) }),
-            0
-        ))).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
-
-        expect(runProfileRepair).not.toHaveBeenCalled();
+        expect(providers.bindAdapterCheckpoint.mock.calls.map(([call]) => call.operationKey.split(':', 1)[0]))
+            .toEqual(['profile-fallback']);
     });
 
     it('does not checkpoint a repair that threw before returning outcomes', async () => {
-        const usernames = ['alice', 'bob', 'carol'];
+        const retained = ['first', 'second', 'third', 'fourth'];
+        const usernames = [...Array.from({ length: 60 }, (_, index) => 'candidate' + index), ...retained];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const store = inMemoryProfileStore(
-            completedFallbackResume(usernames, [failure('bob', 'apify')])
-        );
+        const store = inMemoryProfileStore({
+            requestId, jobKey: 'track:profiles:batch:2', requestedUsernames: retained,
+            frozenUnresolvedUsernames: ['first', 'second'],
+            primaryResults: [incompleteFailure('first', 'apify'), incompleteFailure('second', 'apify'),
+                success('third', 'apify'), success('fourth', 'apify')],
+            fallbackResults: [success('first', 'apify'), incompleteFailure('second', 'apify')],
+            primaryCapturedAt: capturedAt, fallbackCapturedAt: capturedAt, ...unrepaired(),
+        });
         // The adapter throws on a RESTRICTED-pin failure or a still-pending run; the error must
         // propagate and no repair checkpoint may be written.
         const runProfileRepair = vi.fn(async () => {
@@ -6635,18 +5615,26 @@ describe('analysis V2 concrete collection executors', () => {
         });
 
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext({
+                paidVertexIncidentRecovery: true,
+                paidBasicProfileShortfall: true,
+                paidBasicProfileFinalRepair: true,
+                orderScopedCredentialSlot: 'secondary',
+            })),
             evidenceStore: relationshipEvidence(usernames),
             profileCheckpointStore: store.store,
             runProfileRepair,
             providerRunStore: providerStore().value,
-            env: betaProviderEnv,
+            providerRunAdoptionStore: adoptedRelationshipStore().value,
+            getProfilesBatchV2: vi.fn(),
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(topology) }),
-            0
+            2
         ))).rejects.toThrow('SCRAPING_ACCESS_ERROR');
 
+        expect(runProfileRepair).toHaveBeenCalledOnce();
         expect(store.store.checkpointRepair).not.toHaveBeenCalled();
     });
 
@@ -6654,22 +5642,22 @@ describe('analysis V2 concrete collection executors', () => {
         const usernames = ['alice', 'bob'];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
         const dagState = state({ relationships: relationshipManifest(topology) });
-        const complete = inMemoryProfileStore(completedResume(usernames));
+        const untouched = inMemoryProfileStore(null);
 
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: complete.store,
-            env: betaProviderEnv,
+            profileCheckpointStore: untouched.store,
+            env: directApifyEnv,
         })(stageContext('profile_fetch', dagState, 1))).rejects.toThrow(
             'ANALYSIS_V2_PROFILE_BATCH_MISMATCH'
         );
 
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(['alice', 'girlfriend']),
-            profileCheckpointStore: complete.store,
-            env: betaProviderEnv,
+            profileCheckpointStore: untouched.store,
+            env: directApifyEnv,
         })(stageContext(
             'profile_fetch',
             state({ relationships: relationshipManifest(
@@ -6677,82 +5665,85 @@ describe('analysis V2 concrete collection executors', () => {
             ) }),
             0
         ))).rejects.toThrow('ANALYSIS_V2_GIRLFRIEND_EXCLUSION_LEAK');
+        expect(untouched.store.load).not.toHaveBeenCalled();
 
-        const verifiedUnavailable = inMemoryProfileStore({
-            ...completedResume(usernames, [success('alice'), failure('bob')]),
-            frozenUnresolvedUsernames: ['bob'],
-            fallbackResults: [
-                unavailable('bob') as AnalysisV2ProfileFetchResume['fallbackResults'][number],
-            ],
-            fallbackCapturedAt: capturedAt,
-        });
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: verifiedUnavailable.store,
-            env: betaProviderEnv,
+            profileCheckpointStore: inMemoryProfileStore(null).store,
+            providerRunStore: providerStore().value,
+            getProfilesBatchV2: directApifyFetcher([
+                success('alice', 'apify'),
+                unavailable('bob') as ProfileAttemptResult,
+            ]),
+            env: directApifyEnv,
         })(stageContext('profile_fetch', dagState, 0))).resolves.toMatchObject({
             checkpoint: { manifest: { itemCount: 2 } },
         });
 
-        const ambiguousTerminal = inMemoryProfileStore({
-            ...completedResume(usernames, [success('alice'), failure('bob')]),
-            frozenUnresolvedUsernames: ['bob'],
-            fallbackResults: [
-                failure('bob', 'apify') as AnalysisV2ProfileFetchResume['fallbackResults'][number],
-            ],
-            fallbackCapturedAt: capturedAt,
-        });
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: ambiguousTerminal.store,
-            runProfileRepair: repairRunner(),
+            profileCheckpointStore: inMemoryProfileStore(null).store,
             providerRunStore: providerStore().value,
-            env: betaProviderEnv,
+            getProfilesBatchV2: directApifyFetcher([
+                success('alice', 'apify'),
+                failure('bob', 'apify'),
+            ]),
+            env: directApifyEnv,
         })(stageContext('profile_fetch', dagState, 0))).rejects.toThrow(
             'ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE'
         );
 
-        const primaryOnly = inMemoryProfileStore(null);
-        const ambiguousFetcher = vi.fn(async (
-            requested: readonly string[],
-            options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1]
-        ) => {
-            await options.persistAttemptOutcomes({
-                attempt: 'primary',
-                source: 'selfhosted',
-                requestedUsernames: requested,
-                results: [success('alice'), failure('bob')],
-            });
+        const ambiguousStart = inMemoryProfileStore(null);
+        const ambiguousFetcher = vi.fn(async () => {
             throw new Error('SCRAPING_AMBIGUOUS_START_ERROR: unknown Actor start');
         });
         await expect(createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: primaryOnly.store,
+            profileCheckpointStore: ambiguousStart.store,
             providerRunStore: providerStore().value,
-            getProfilesBatchV2: ambiguousFetcher as unknown as typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2,
-            env: betaProviderEnv,
+            getProfilesBatchV2: ambiguousFetcher,
+            env: directApifyEnv,
         })(stageContext('profile_fetch', dagState, 0))).rejects.toThrow(
             'SCRAPING_AMBIGUOUS_START_ERROR'
         );
-        expect(primaryOnly.store.checkpointPrimary).toHaveBeenCalledOnce();
-        expect(primaryOnly.store.checkpointFallback).not.toHaveBeenCalled();
+        expect(ambiguousFetcher).toHaveBeenCalledOnce();
+        expect(ambiguousStart.store.checkpointFreshApify).not.toHaveBeenCalled();
     });
 
     it('derives a stable batch result hash from the durable canonical checkpoint', async () => {
         const usernames = ['alice', 'bob'];
         const topology = createAnalysisV2CollectionTopology('profiles', usernames);
-        const complete = inMemoryProfileStore(completedResume(usernames));
+        const complete = inMemoryProfileStore(completedResume(
+            usernames,
+            usernames.map(username => success(username, 'apify')),
+        ));
+        const providers = providerStore();
+        // A retained direct-Apify checkpoint is reused only against its own durable provider row.
+        providers.bindAdapterCheckpoint.mockImplementation(async input => {
+            const stored = storedRun(input);
+            return {
+                stored,
+                checkpoint: {
+                    logicalProvider: stored.logicalProvider,
+                    actorId: stored.actorId,
+                    credentialSlot: stored.credentialSlot,
+                    maxChargeUsd: stored.maxChargeUsd,
+                    resumeRunId: stored.runId!,
+                },
+            };
+        });
         const fetcher = vi.fn();
         const reportActiveProfile = vi.fn(async () => undefined);
         const executor = createAnalysisV2ProfileFetchExecutor({
-            requestContextStore: contextStore(betaRequestContext()),
+            requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
             profileCheckpointStore: complete.store,
+            providerRunStore: providers.value,
             getProfilesBatchV2: fetcher,
-            env: betaProviderEnv,
+            env: directApifyEnv,
         });
         const dagState = state({ relationships: relationshipManifest(topology) });
 
@@ -6768,6 +5759,7 @@ describe('analysis V2 concrete collection executors', () => {
         expect(first.checkpoint.manifest.resultHash).toMatch(/^[a-f0-9]{64}$/);
         expect(fetcher).not.toHaveBeenCalled();
         expect(reportActiveProfile).not.toHaveBeenCalled();
+        expect(complete.store.checkpointFreshApify).not.toHaveBeenCalled();
     });
 
     it('routes Basic from the fresh public mutual snapshot, persists its durable selection, and schedules exactly 100 profiles', async () => {
@@ -6861,8 +5853,6 @@ describe('analysis V2 concrete collection executors', () => {
             return {
                 results,
                 profiles: requested.map(username => profile(username)),
-                primaryResults: results,
-                fallbackResults: [],
                 frozenUnresolvedUsernames: [],
             };
         });
@@ -7188,11 +6178,6 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 });
-
-interface ProfilesBatchSnapshot {
-    attempt: 'primary' | 'fallback';
-    requested: string[];
-}
 
 function relationshipManifest(profileBatches: readonly {
     batch: number;

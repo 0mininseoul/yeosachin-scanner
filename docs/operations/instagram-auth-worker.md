@@ -2,7 +2,9 @@
 
 `services/instagram-auth-worker` is a private Cloud Run service used only when the application enables `selfhosted_auth`. It is an additive path: the existing Apify relationship route remains the rollback target.
 
-## Current status: decommissioned (2026-11-22)
+## Current status: decommissioned (2026-11-22), analysis integration removed
+
+The analysis application no longer has a `selfhosted_auth` integration. Its provider client, run store, preflight/admission/collection branches, and Analysis V2 deploy contract were removed after production moved every paid read to Apify. `SELFHOSTED_AUTH_*` keys still present on running services or in manifests are ignored. Selecting `selfhosted_auth` as a provider is a configuration error, and the Analysis V2 deploy tooling accepts only the `apify_v1` route. The worker source in `services/instagram-auth-worker`, its deploy script, and the session bootstrap script are kept as the starting point for Cherry's planned per-member private-account connection. The application-side setup sections below are historical.
 
 The production worker and its egress path were removed on 2026-11-22. The burner account had been permanently quarantined since 2026-08-05, and the worker had served no requests after that.
 
@@ -144,7 +146,7 @@ Do not use bearer mode in production. It is a local-development compatibility pa
 
 Analysis V2 treats the four paid collection selectors as one route: `followers`, `following`, `likers`, and `comments` must all be `selfhosted_auth` or all be `apify`. Mixed values are rejected before collection. With `selfhosted_auth`, `SCRAPER_FALLBACK=false` is required and an authenticated-worker error fails the paid request without creating an Apify run. That route requires the worker URL, matching OIDC audience, 1,000–300,000 ms timeout, and enabled `SELFHOSTED_AUTH_ENABLED` kill switch in the generated non-secret runtime manifest. An all-Apify rollback instead requires `SELFHOSTED_AUTH_ENABLED=false` and does not require worker URL, audience, or timeout configuration.
 
-Beta requests carrying `providerExecutionPolicy.mode=betatest_free_pool` are separate: relationship and interaction calls always use their request-frozen free Apify slots and budgets regardless of these global paid selectors. Their existing selfhosted profile primary may still use the frozen free Apify profile fallback.
+Beta requests carrying `providerExecutionPolicy.mode=betatest_free_pool` are separate: relationship and interaction calls always use their request-frozen free Apify slots and budgets regardless of these global paid selectors. Their profile stage used the retired self-hosted public primary and now stops with `ANALYSIS_V2_LEGACY_PROFILE_ROUTE_CONFIG_ERROR`.
 
 Apply `20260803140000_add_authenticated_selfhosted_scraper_receipts.sql` through the repository's reviewed migration workflow before enabling the selectors. Start with a low-volume canary. Suspension risk cannot be eliminated; rate-limit responses trigger a durable cooldown, while challenges and authentication failures create a durable account quarantine and require the explicit recovery procedure above.
 

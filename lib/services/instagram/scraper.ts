@@ -19,7 +19,6 @@ import type {
     ScraperProvider,
     ScraperTelemetryEvent,
     ScraperTelemetryHook,
-    SelfHostedAuthOperationIdentity,
 } from './providers/types';
 import {
     failedProfileAttempt,
@@ -29,10 +28,8 @@ import {
     validateProfileAttemptResults,
 } from './providers/profile-attempt';
 import {
-    AUTOMATIC_FALLBACK,
     getScraperConfig,
     isProviderAllowed,
-    isSelfHostedAuthEnabled,
     type ScraperConfig,
 } from './config';
 import { apifyProvider } from './providers/apify';
@@ -48,8 +45,6 @@ import {
 import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
 import { flashApiProvider } from './providers/flashapi';
 import { rapidApiProvider } from './providers/rapidapi';
-import { selfHostedProvider } from './providers/selfhosted';
-import { selfHostedAuthProvider } from './providers/selfhosted-auth';
 import { isInstagramUsername } from './username';
 import {
     minimumCompleteRelationshipCount,
@@ -64,8 +59,6 @@ let providers: Record<ProviderName, ScraperProvider> = {
     coderx: coderXProvider,
     flashapi: flashApiProvider,
     rapidapi: rapidApiProvider,
-    selfhosted: selfHostedProvider,
-    selfhosted_auth: selfHostedAuthProvider,
 };
 let configOverride: Record<string, string | undefined> | null = null;
 
@@ -73,47 +66,28 @@ function config(): ScraperConfig {
     return getScraperConfig(configOverride ?? process.env);
 }
 
-const MAX_PAID_FALLBACKS = 1;
 export const MAX_V2_PROFILE_BATCH_SIZE = 30;
 
 export interface ProfilesBatchV2AttemptSnapshot {
-    attempt: 'primary' | 'fallback' | 'fresh_apify';
+    attempt: 'fresh_apify';
     source: ProfileAttemptProvider;
     requestedUsernames: readonly string[];
     results: readonly ProfileAttemptResult[];
 }
 
-export interface ProfilesBatchV2Resume {
-    primaryResults: readonly ProfileAttemptResult[];
-    frozenUnresolvedUsernames: readonly string[];
-}
-
 export interface ProfilesBatchV2Options {
     requestId?: string;
     onTelemetry?: ScrapeRequestOptions['onTelemetry'];
+    /** Required at runtime: every V2 profile batch is one durable Apify run. */
     providerRun?: ScrapeRequestOptions['providerRun'];
     onProfileStart?: ScrapeRequestOptions['onProfileStart'];
     onProfileResolved?: ScrapeRequestOptions['onProfileResolved'];
-    /** Paid selfhosted-auth collection disables the otherwise durable Apify fallback. */
-    allowApifyFallback?: boolean;
-    /** V2 selects authenticated profile collection only for the authenticated paid route. */
-    primaryProvider?: Extract<ProviderName, 'selfhosted' | 'selfhosted_auth'>;
-    /**
-     * Trusted Basic/Standard revenue runs take one exact live Apify source path.
-     * This is intentionally opt-in: ordinary V2 collection retains its free-primary route.
-     */
-    freshApifyOnly?: boolean;
-    /** Required by the authenticated profile worker; forwarded unchanged to its durable ledger. */
-    selfHostedAuthIdentity?: SelfHostedAuthOperationIdentity;
-    resume?: ProfilesBatchV2Resume;
     persistAttemptOutcomes(snapshot: ProfilesBatchV2AttemptSnapshot): Promise<void>;
 }
 
 export interface ProfilesBatchV2Result {
     results: readonly ProfileAttemptResult[];
     profiles: readonly InstagramProfile[];
-    primaryResults: readonly ProfileAttemptResult[];
-    fallbackResults: readonly ProfileAttemptResult[];
     frozenUnresolvedUsernames: readonly string[];
 }
 
@@ -247,14 +221,6 @@ function validateProfileBatchAttempt(
     return validateProfileBatchCompleteness(result, usernames);
 }
 
-function missingProfileUsernames(
-    result: InstagramProfile[],
-    usernames: string[]
-): string[] {
-    const returned = new Set(result.map((profile) => profile.username.trim().toLowerCase()));
-    return usernames.filter((username) => !returned.has(username.trim().toLowerCase()));
-}
-
 async function emitTelemetry(
     options: ScrapeRequestOptions | undefined,
     event: ScraperTelemetryEvent
@@ -335,7 +301,6 @@ async function runAttempt<T>(
     capability: Capability,
     provider: ScraperProvider,
     call: (p: ScraperProvider, context: ProviderCallContext) => Promise<T> | undefined,
-    fallback: boolean,
     options?: ScrapeRequestOptions,
     valueResultCount: (value: T) => number = inferResultCount
 ): Promise<T> {
@@ -376,8 +341,6 @@ async function runAttempt<T>(
         onProviderDatasetResolved: options?.providerRun?.onProviderDatasetResolved,
         onProfileStart: options?.onProfileStart,
         onProfileResolved: options?.onProfileResolved,
-        onSelfHostedAuthRunFinished: options?.onSelfHostedAuthRunFinished,
-        selfHostedAuthIdentity: options?.selfHostedAuthIdentity,
         onCostRunStarted: options?.providerRun?.onCostRunStarted,
         onCostRunFinished: options?.providerRun?.onCostRunFinished,
         recordUsage: (delta) => addUsage(usage, delta),
@@ -424,7 +387,7 @@ async function runAttempt<T>(
             unique_ratio: usage.raw_result_count > 0
                 ? usage.unique_result_count / usage.raw_result_count
                 : 1,
-            fallback,
+            fallback: false,
             latency_ms: Math.max(0, Date.now() - startedAt),
             status,
             ...(options?.expectedResultCount !== undefined
@@ -463,21 +426,6 @@ function canonicalV2ProfileUsernames(usernames: readonly string[]): string[] {
         || new Set(normalized).size !== normalized.length
     ) {
         throw new Error('SCRAPING_CONFIG_ERROR: V2 profile usernames are invalid or duplicated.');
-    }
-    return normalized;
-}
-
-function canonicalFrozenSubset(
-    frozenUsernames: readonly string[],
-    requestedUsernames: readonly string[]
-): string[] {
-    const normalized = frozenUsernames.map(username => username.trim().toLowerCase());
-    const requested = new Set(requestedUsernames);
-    if (
-        normalized.some(username => !isInstagramUsername(username) || !requested.has(username))
-        || new Set(normalized).size !== normalized.length
-    ) {
-        throw new Error('SCRAPING_CONFIG_ERROR: frozen unresolved usernames are invalid.');
     }
     return normalized;
 }
@@ -557,7 +505,6 @@ async function runProfileOutcomeAttempt(
     provider: ScraperProvider,
     source: ProfileAttemptProvider,
     requestedUsernames: readonly string[],
-    fallback: boolean,
     options: ScrapeRequestOptions
 ): Promise<{
     results: readonly ProfileAttemptResult[];
@@ -586,7 +533,6 @@ async function runProfileOutcomeAttempt(
                     startedAt
                 ));
             },
-            fallback,
             options,
             value => value.filter(result => result.outcome.status === 'success').length
         );
@@ -654,38 +600,16 @@ async function persistProfileAttempt(
     }
 }
 
-/** Execute one primary and, when configured, at most one paid fallback. */
+/** Execute exactly one provider attempt. No capability has an automatic fallback. */
 async function route<T>(
     capability: Capability,
     selected: ProviderName,
     call: (p: ScraperProvider, context: ProviderCallContext) => Promise<T> | undefined,
-    fallbackEnabled: boolean,
     options?: ScrapeRequestOptions
 ): Promise<T> {
-    const primary = providers[selected];
-    if (!primary) throw new Error(`SCRAPING_CONFIG_ERROR: 알 수 없는 프로바이더 '${selected}'입니다.`);
-
-    try {
-        return await runAttempt(capability, primary, call, false, options);
-    } catch (error) {
-        const fallbackName = AUTOMATIC_FALLBACK[capability]?.[selected];
-        const fallbackProvider = fallbackName ? providers[fallbackName] : undefined;
-        let paidFallbacks = 0;
-        if (
-            fallbackEnabled &&
-            fallbackName &&
-            fallbackProvider &&
-            fallbackName !== selected &&
-            paidFallbacks < MAX_PAID_FALLBACKS
-        ) {
-            if (fallbackProvider.paid !== false) paidFallbacks++;
-            console.warn(
-                `[scraper] ${selected} ${capability} 실패 → ${fallbackName}로 폴백 (${safeFailureCategory(error)})`
-            );
-            return runAttempt(capability, fallbackProvider, call, true, options);
-        }
-        throw error;
-    }
+    const provider = providers[selected];
+    if (!provider) throw new Error(`SCRAPING_CONFIG_ERROR: 알 수 없는 프로바이더 '${selected}'입니다.`);
+    return runAttempt(capability, provider, call, options);
 }
 
 function selectedProvider(
@@ -694,9 +618,8 @@ function selectedProvider(
     options?: ScrapeRequestOptions,
     relationshipLimit?: number
 ): ProviderName {
-    // Durable run IDs in analysis_provider_runs are explicitly Apify-owned. A retry
-    // must wait/read that Actor even if the original operation reached Apify only as
-    // a fallback from the self-hosted provider.
+    // Durable run IDs in analysis_provider_runs are explicitly provider-owned. A retry
+    // must wait/read that Actor regardless of the currently configured selector.
     const resumeProvider = options?.providerRun?.logicalProvider;
     if (options?.providerRun?.requireVerifiedActorInput) {
         const scopedFollowers = capability === 'followers' && relationshipLimit === 694
@@ -724,14 +647,6 @@ function selectedProvider(
             `SCRAPING_CONFIG_ERROR: '${options.provider}'는 '${capability}'에 사용할 수 없습니다.`
         );
     }
-    if (
-        options.provider === 'selfhosted_auth'
-        && !isSelfHostedAuthEnabled(configOverride ?? process.env)
-    ) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true before selecting selfhosted_auth.'
-        );
-    }
     return options.provider;
 }
 
@@ -744,7 +659,6 @@ export async function getInstagramProfile(
         'profile',
         selectedProvider('profile', c.profile, options),
         (p, context) => p.getProfile?.(username, context),
-        options?.fallback ?? c.fallback,
         options
     );
 }
@@ -776,7 +690,6 @@ export async function getFollowers(
                 }
             });
         },
-        options?.fallback ?? c.fallback,
         options
     );
 }
@@ -800,7 +713,6 @@ export async function getFollowing(
                     result, options.expectedResultCount, options.relationshipCoveragePolicy
                 ));
         },
-        options?.fallback ?? c.fallback,
         options
     );
 }
@@ -811,95 +723,18 @@ export async function getProfilesBatch(
     options?: ScrapeRequestOptions
 ): Promise<InstagramProfile[]> {
     const c = config();
-    const selected = selectedProvider('profilesBatch', c.profilesBatch, options);
-    const fallbackEnabled = options?.fallback ?? c.fallback;
-    const fallbackName = AUTOMATIC_FALLBACK.profilesBatch?.[selected];
-
-    if (fallbackEnabled && fallbackName && fallbackName !== selected) {
-        const primary = providers[selected];
-        const fallback = providers[fallbackName];
-        if (!primary || !fallback) {
-            throw new Error('SCRAPING_CONFIG_ERROR: profile batch provider routing is incomplete.');
-        }
-
-        let primaryResult: InstagramProfile[];
-        try {
-            primaryResult = await runAttempt(
-                'profilesBatch',
-                primary,
-                (p, context) => p.getProfilesBatch?.(usernames, batchSize, context)
-                    .then(result => validateProfileBatchSubset(result, usernames)),
-                false,
-                options
-            );
-        } catch (error) {
-            console.warn(
-                `[scraper] ${selected} profilesBatch 실패 → ${fallbackName}로 폴백 (${safeFailureCategory(error)})`
-            );
-            return runAttempt(
-                'profilesBatch',
-                fallback,
-                (p, context) => p.getProfilesBatch?.(usernames, usernames.length, context)
-                    .then(result => validateProfileBatchAttempt(
-                        result,
-                        usernames,
-                        p,
-                        options
-                    )),
-                true,
-                options
-            );
-        }
-
-        const missing = missingProfileUsernames(primaryResult, usernames);
-        if (missing.length === 0) return primaryResult;
-
-        // The analysis route freezes `usernames` before a paid Actor starts. If that
-        // Actor outlives the invocation, a retry can only reconstruct the full frozen
-        // input; free-provider partial rows have not been committed independently.
-        // Therefore the durable path sends the full bounded batch to the fallback.
-        const fallbackUsernames = options?.providerRun ? usernames : missing;
-        console.warn(
-            `[scraper] ${selected} profilesBatch 누락 ${missing.length}건 → ${fallbackName}로 보충`
-        );
-        const supplement = await runAttempt(
-            'profilesBatch',
-            fallback,
-            (p, context) => p.getProfilesBatch?.(
-                fallbackUsernames,
-                fallbackUsernames.length,
-                context
-            ).then(result => validateProfileBatchAttempt(
-                result,
-                fallbackUsernames,
-                p,
-                options
-            )),
-            true,
-            options
-        );
-        if (options?.providerRun && fallback.paid === true) {
-            return validateProfileBatchSubset(supplement, fallbackUsernames);
-        }
-        return validateProfileBatchCompleteness(
-            [...primaryResult, ...supplement],
-            usernames
-        );
-    }
-
     return route(
         'profilesBatch',
-        selected,
+        selectedProvider('profilesBatch', c.profilesBatch, options),
         (p, context) => p.getProfilesBatch?.(usernames, batchSize, context)
             .then(result => validateProfileBatchAttempt(result, usernames, p, options)),
-        options?.fallback ?? c.fallback,
         options
     );
 }
 
 /**
- * V2 profile path. Free-provider outcomes are durably acknowledged before the paid
- * input is frozen, and a retry must supply that frozen snapshot instead of rerunning free work.
+ * V2 profile path: one durable Apify run per batch. The caller persists the
+ * per-username outcomes through `persistAttemptOutcomes` before this resolves.
  */
 export async function getProfilesBatchV2(
     usernames: readonly string[],
@@ -909,237 +744,62 @@ export async function getProfilesBatchV2(
         throw new Error('SCRAPING_CONFIG_ERROR: V2 profile persistence callback is required.');
     }
     const requestedUsernames = Object.freeze(canonicalV2ProfileUsernames(usernames));
-    const allowApifyFallback = options.allowApifyFallback ?? true;
-    const primaryProvider = options.primaryProvider ?? 'selfhosted';
     const onTelemetry = v2TelemetryHook(options);
-    let candidateFailureEvents = 0;
-    const primary = providers[primaryProvider];
-    const fallback = providers.apify;
-    if (options.freshApifyOnly === true) {
-        if (
-            options.resume
-            || options.primaryProvider !== undefined
-            || options.selfHostedAuthIdentity !== undefined
-            || !fallback
-            || fallback.name !== 'apify'
-            || fallback.paid !== true
-            || !options.providerRun
-            || (
-                !options.providerRun.resumeRunId
-                && !options.providerRun.startReserved
-                && (
-                    typeof options.providerRun.onBeforeRunStart !== 'function'
-                    || typeof options.providerRun.onRunStarted !== 'function'
-                )
-            )
-        ) {
-            throw new Error(
-                'FRESH_PROVENANCE_CONFIG_ERROR: direct Apify profile collection requires one durable live provider checkpoint.'
-            );
-        }
-        const directAttempt = await runProfileOutcomeAttempt(
-            fallback,
-            'apify',
-            requestedUsernames,
-            false,
-            {
-                requestId: options.requestId,
-                onTelemetry,
-                onProfileStart: options.onProfileStart,
-                onProfileResolved: options.onProfileResolved,
-                providerRun: options.providerRun,
-            }
-        );
-        if (directAttempt.paidRunBarrierError) throw directAttempt.paidRunBarrierError;
-        await persistProfileAttempt(options, Object.freeze({
-            attempt: 'fresh_apify',
-            source: 'apify' as const,
-            requestedUsernames,
-            results: directAttempt.results,
-        }));
-        candidateFailureEvents += emitV2CandidateFailures(
-            directAttempt.results,
-            MAX_BATCH_EXCEPTION_EVENTS - candidateFailureEvents,
-        );
-        const frozenUnresolvedUsernames = Object.freeze(
-            summarizeProfileFetchOutcomes(
-                requestedUsernames,
-                directAttempt.results.map(result => result.outcome)
-            ).unresolvedUsernames
-        );
-        const profiles = directAttempt.results.flatMap(result => (
-            'profile' in result ? [result.profile] : []
-        ));
-        return Object.freeze({
-            results: directAttempt.results,
-            profiles: Object.freeze(profiles),
-            primaryResults: directAttempt.results,
-            fallbackResults: Object.freeze([]),
-            frozenUnresolvedUsernames,
-        });
-    }
+    const apify = providers.apify;
     if (
-        !primary
-        || primary.name !== primaryProvider
-        || primary.paid !== false
-        || !fallback
-        || fallback.name !== 'apify'
-        || fallback.paid !== true
+        !apify
+        || apify.name !== 'apify'
+        || apify.paid !== true
+        || !options.providerRun
+        || (
+            !options.providerRun.resumeRunId
+            && !options.providerRun.startReserved
+            && (
+                typeof options.providerRun.onBeforeRunStart !== 'function'
+                || typeof options.providerRun.onRunStarted !== 'function'
+            )
+        )
     ) {
         throw new Error(
-            'SCRAPING_CONFIG_ERROR: V2 profiles require a free primary and paid Apify fallback.'
+            'FRESH_PROVENANCE_CONFIG_ERROR: direct Apify profile collection requires one durable live provider checkpoint.'
         );
     }
-    if (primaryProvider === 'selfhosted_auth' && allowApifyFallback) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: selfhosted_auth profile collection cannot bind an Apify fallback.'
-        );
-    }
-    if (options.providerRun?.logicalProvider && options.providerRun.logicalProvider !== 'apify') {
-        throw new Error('SCRAPING_CONFIG_ERROR: V2 profile fallback can only resume Apify.');
-    }
-    if (
-        (options.providerRun?.resumeRunId || options.providerRun?.startReserved)
-        && !options.resume
-    ) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: a resumed paid profile run requires the frozen primary snapshot.'
-        );
-    }
-
-    let primaryResults: readonly ProfileAttemptResult[];
-    let frozenUnresolvedUsernames: readonly string[];
-    if (options.resume) {
-        primaryResults = immutableAttemptResults(validateProfileAttemptResults(
-            requestedUsernames,
-            'selfhosted',
-            options.resume.primaryResults
-        ));
-        const derived = summarizeProfileFetchOutcomes(
-            requestedUsernames,
-            primaryResults.map(result => result.outcome)
-        ).unresolvedUsernames;
-        const supplied = canonicalFrozenSubset(
-            options.resume.frozenUnresolvedUsernames,
-            requestedUsernames
-        );
-        if (
-            supplied.length !== derived.length
-            || supplied.some((username, index) => username !== derived[index])
-        ) {
-            throw new Error(
-                'PROFILE_FETCH_OUTCOME_ERROR: frozen unresolved usernames differ from primary outcomes.'
-            );
-        }
-        frozenUnresolvedUsernames = Object.freeze(supplied);
-    } else {
-        const primaryAttempt = await runProfileOutcomeAttempt(
-            primary,
-            'selfhosted',
-            requestedUsernames,
-            false,
-            {
-                requestId: options.requestId,
-                onTelemetry,
-                onProfileStart: options.onProfileStart,
-                onProfileResolved: options.onProfileResolved,
-                selfHostedAuthIdentity: options.selfHostedAuthIdentity,
-            }
-        );
-        if (primaryAttempt.paidRunBarrierError) throw primaryAttempt.paidRunBarrierError;
-        primaryResults = primaryAttempt.results;
-        await persistProfileAttempt(options, Object.freeze({
-            attempt: 'primary',
-            source: 'selfhosted',
-            requestedUsernames,
-            results: primaryResults,
-        }));
-        candidateFailureEvents += emitV2CandidateFailures(
-            primaryResults,
-            MAX_BATCH_EXCEPTION_EVENTS - candidateFailureEvents,
-        );
-        frozenUnresolvedUsernames = Object.freeze(
-            summarizeProfileFetchOutcomes(
-                requestedUsernames,
-                primaryResults.map(result => result.outcome)
-            ).unresolvedUsernames
-        );
-    }
-
-    let fallbackResults: readonly ProfileAttemptResult[] = Object.freeze([]);
-    if (allowApifyFallback && frozenUnresolvedUsernames.length > 0) {
-        if (
-            !options.providerRun
-            || (
-                !options.providerRun.resumeRunId
-                && !options.providerRun.startReserved
-                && (
-                    typeof options.providerRun.onBeforeRunStart !== 'function'
-                    || typeof options.providerRun.onRunStarted !== 'function'
-                )
-            )
-        ) {
-            throw new Error(
-                'SCRAPING_CONFIG_ERROR: V2 paid fallback requires a durable provider-run checkpoint.'
-            );
-        }
-        const fallbackAttempt = await runProfileOutcomeAttempt(
-            fallback,
-            'apify',
-            frozenUnresolvedUsernames,
-            true,
-            {
-                requestId: options.requestId,
-                onTelemetry,
-                onProfileStart: options.onProfileStart,
-                onProfileResolved: options.onProfileResolved,
-                providerRun: options.providerRun,
-            }
-        );
-        fallbackResults = fallbackAttempt.results;
-        // A run/checkpoint barrier is not a terminal per-username provider outcome. Persisting
-        // synthetic failures here would seal the frozen fallback set and make a same-run retry
-        // conflict when the Actor later succeeds.
-        if (fallbackAttempt.paidRunBarrierError) throw fallbackAttempt.paidRunBarrierError;
-        await persistProfileAttempt(options, Object.freeze({
-            attempt: 'fallback',
-            source: 'apify',
-            requestedUsernames: frozenUnresolvedUsernames,
-            results: fallbackResults,
-        }));
-        emitV2CandidateFailures(
-            fallbackResults,
-            MAX_BATCH_EXCEPTION_EVENTS - candidateFailureEvents,
-        );
-    }
-
-    const fallbackByUsername = new Map(
-        fallbackResults.map(result => [result.outcome.requestedUsername, result])
-    );
-    const finalResults = immutableAttemptResults(primaryResults.map((primaryResult) => {
-        if (primaryResult.outcome.status === 'success') return primaryResult;
-        const fallbackResult = fallbackByUsername.get(primaryResult.outcome.requestedUsername);
-        if (!fallbackResult && allowApifyFallback) {
-            throw new Error(
-                'PROFILE_FETCH_OUTCOME_ERROR: unresolved username has no fallback result.'
-            );
-        }
-        return fallbackResult ?? primaryResult;
-    }));
-    summarizeProfileFetchOutcomes(
+    const attempt = await runProfileOutcomeAttempt(
+        apify,
+        'apify',
         requestedUsernames,
-        finalResults.map(result => result.outcome)
+        {
+            requestId: options.requestId,
+            onTelemetry,
+            onProfileStart: options.onProfileStart,
+            onProfileResolved: options.onProfileResolved,
+            providerRun: options.providerRun,
+        }
     );
-
-    return {
-        results: finalResults,
-        profiles: Object.freeze(finalResults.flatMap(result =>
+    // A run/checkpoint barrier is not a terminal per-username provider outcome. Persisting
+    // synthetic failures here would seal the batch and make a same-run retry conflict
+    // when the Actor later succeeds.
+    if (attempt.paidRunBarrierError) throw attempt.paidRunBarrierError;
+    await persistProfileAttempt(options, Object.freeze({
+        attempt: 'fresh_apify',
+        source: 'apify' as const,
+        requestedUsernames,
+        results: attempt.results,
+    }));
+    emitV2CandidateFailures(attempt.results, MAX_BATCH_EXCEPTION_EVENTS);
+    const frozenUnresolvedUsernames = Object.freeze(
+        summarizeProfileFetchOutcomes(
+            requestedUsernames,
+            attempt.results.map(result => result.outcome)
+        ).unresolvedUsernames
+    );
+    return Object.freeze({
+        results: attempt.results,
+        profiles: Object.freeze(attempt.results.flatMap(result =>
             isSuccessfulProfileAttempt(result) ? [result.profile] : []
         )),
-        primaryResults,
-        fallbackResults,
         frozenUnresolvedUsernames,
-    };
+    });
 }
 
 // ── 프로바이더 무관 순수 헬퍼 ──
@@ -1177,7 +837,5 @@ export function __resetProvidersForTest(): void {
         coderx: coderXProvider,
         flashapi: flashApiProvider,
         rapidapi: rapidApiProvider,
-        selfhosted: selfHostedProvider,
-        selfhosted_auth: selfHostedAuthProvider,
     };
 }

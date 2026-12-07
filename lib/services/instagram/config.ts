@@ -19,49 +19,20 @@ export interface InteractionScraperConfig {
     fallback: boolean;
 }
 
-export type AnalysisV2InstagramRoute = 'apify_v1' | 'selfhosted_auth_v1';
-export type AnalysisV2PaidCollectionProvider = 'apify' | 'selfhosted_auth';
-
-const ANALYSIS_V2_INSTAGRAM_ROUTES: readonly AnalysisV2InstagramRoute[] = [
-    'apify_v1',
-    'selfhosted_auth_v1',
-];
-
 /** 기능별 생산 기본 프로바이더. */
 export const DEFAULT_PROVIDERS: Record<Capability, ProviderName> = {
-    profile: 'selfhosted',
-    profilesBatch: 'selfhosted',
+    profile: 'apify',
+    profilesBatch: 'apify',
     followers: 'apify',
     following: 'apify',
 };
 
-/** Explicit single-hop fallback pairs. Manual providers never gain an automatic successor. */
-export const AUTOMATIC_FALLBACK: Partial<
-    Record<Capability, Partial<Record<ProviderName, ProviderName>>>
-> = {
-    profile: { selfhosted: 'apify' },
-    profilesBatch: { selfhosted: 'apify' },
-    followers: { selfhosted_auth: 'apify' },
-    following: { selfhosted_auth: 'apify' },
-};
-
 export const VALID_PROVIDERS: Record<Capability, readonly ProviderName[]> = {
-    profile: ['apify', 'selfhosted', 'selfhosted_auth'],
-    profilesBatch: ['apify', 'selfhosted', 'selfhosted_auth'],
-    followers: ['flashapi', 'apify', 'coderx', 'selfhosted_auth'],
-    following: ['flashapi', 'apify', 'coderx', 'rapidapi', 'selfhosted_auth'],
+    profile: ['apify'],
+    profilesBatch: ['apify'],
+    followers: ['flashapi', 'apify', 'coderx'],
+    following: ['flashapi', 'apify', 'coderx', 'rapidapi'],
 };
-
-export function isSelfHostedAuthEnabled(
-    env: Record<string, string | undefined> = process.env
-): boolean {
-    const raw = env.SELFHOSTED_AUTH_ENABLED;
-    if (raw === undefined || raw === 'false') return false;
-    if (raw === 'true') return true;
-    throw new Error(
-        'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true or false.'
-    );
-}
 
 function pick(capability: Capability, raw: string | undefined): ProviderName {
     if (raw === undefined) return DEFAULT_PROVIDERS[capability];
@@ -85,7 +56,7 @@ function interactionProviderSetting(
 ): Exclude<InteractionProviderName, 'disabled'> {
     if (raw === undefined) return 'apify';
     const value = raw.trim();
-    if (value === 'apify' || value === 'selfhosted_auth') return value;
+    if (value === 'apify') return value;
     throw new Error(
         `SCRAPING_CONFIG_ERROR: '${raw}'는 '${capability}'에 사용할 수 없습니다.`
     );
@@ -129,7 +100,7 @@ export function parseScraperProviderSelection(raw: unknown): ScraperProviderSele
     for (const capability of ['likers', 'comments'] as const) {
         const value = input[capability];
         if (value === undefined) continue;
-        if (value !== 'apify' && value !== 'selfhosted_auth' && value !== 'disabled') {
+        if (value !== 'apify' && value !== 'disabled') {
             throw new Error(
                 `SCRAPING_CONFIG_ERROR: '${String(value)}'는 '${capability}'에 사용할 수 없습니다.`
             );
@@ -148,81 +119,26 @@ export function parseScraperProviderSelection(raw: unknown): ScraperProviderSele
 export function getScraperConfig(
     env: Record<string, string | undefined> = process.env
 ): ScraperConfig {
-    const selfHostedAuthEnabled = isSelfHostedAuthEnabled(env);
-    const parsed = {
-        profile: pick('profile', env.SCRAPER_PROFILE),
-        profilesBatch: pick('profilesBatch', env.SCRAPER_PROFILES_BATCH),
+    // Profiles are Apify-only. SCRAPER_PROFILE and SCRAPER_PROFILES_BATCH are no longer
+    // read, so a leftover value on a running service (such as the retired `selfhosted`)
+    // is ignored rather than failing startup.
+    return {
+        profile: DEFAULT_PROVIDERS.profile,
+        profilesBatch: DEFAULT_PROVIDERS.profilesBatch,
         followers: pick('followers', env.SCRAPER_FOLLOWERS),
         following: pick('following', env.SCRAPER_FOLLOWING),
         fallback: booleanSetting(env.SCRAPER_FALLBACK),
     };
-    if (
-        !selfHostedAuthEnabled
-        && (
-            parsed.profile === 'selfhosted_auth'
-            || parsed.profilesBatch === 'selfhosted_auth'
-            || parsed.followers === 'selfhosted_auth'
-            || parsed.following === 'selfhosted_auth'
-        )
-    ) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true before selecting selfhosted_auth.'
-        );
-    }
-    return parsed;
 }
 
 export function getInteractionScraperConfig(
     env: Record<string, string | undefined> = process.env
 ): InteractionScraperConfig {
-    const parsed: InteractionScraperConfig = {
+    return {
         likers: interactionProviderSetting('likers', env.SCRAPER_LIKERS),
         comments: interactionProviderSetting('comments', env.SCRAPER_COMMENTS),
         fallback: booleanSetting(env.SCRAPER_FALLBACK),
     };
-    if (
-        !isSelfHostedAuthEnabled(env)
-        && (parsed.likers === 'selfhosted_auth' || parsed.comments === 'selfhosted_auth')
-    ) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true before selecting selfhosted_auth.'
-        );
-    }
-    return parsed;
-}
-
-/**
- * Paid Analysis V2 is selected by one immutable whole-request route. Legacy per-capability
- * selectors remain available to preflight/legacy callers but cannot alter this decision.
- */
-export function getAnalysisV2InstagramRoute(
-    env: Record<string, string | undefined> = process.env
-): AnalysisV2InstagramRoute {
-    const route = env.ANALYSIS_V2_INSTAGRAM_ROUTE;
-    if (route === undefined) return 'apify_v1';
-    if (!ANALYSIS_V2_INSTAGRAM_ROUTES.includes(route as AnalysisV2InstagramRoute)) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1 or selfhosted_auth_v1.'
-        );
-    }
-    if (route === 'selfhosted_auth_v1' && !isSelfHostedAuthEnabled(env)) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true before selecting selfhosted_auth_v1.'
-        );
-    }
-    return route as AnalysisV2InstagramRoute;
-}
-
-/**
- * Preserve the provider-oriented name used by callers while deriving it solely from the named
- * paid route. The legacy SCRAPER_* selectors are intentionally not read here.
- */
-export function getAnalysisV2PaidCollectionProvider(
-    env: Record<string, string | undefined> = process.env
-): AnalysisV2PaidCollectionProvider {
-    return getAnalysisV2InstagramRoute(env) === 'apify_v1'
-        ? 'apify'
-        : 'selfhosted_auth';
 }
 
 /**
@@ -244,13 +160,12 @@ export function assertAnalysisV2FreshProvenanceConfiguration(
         interactions.comments,
     ];
     if (
-        isSelfHostedAuthEnabled(env)
-        || collection.fallback
+        collection.fallback
         || interactions.fallback
         || selectors.some(selector => selector !== 'apify')
     ) {
         throw new Error(
-            'FRESH_PROVENANCE_CONFIG_ERROR: trusted revenue collection requires all-Apify selectors, disabled selfhosted auth, and no fallback.'
+            'FRESH_PROVENANCE_CONFIG_ERROR: trusted revenue collection requires all-Apify selectors and no fallback.'
         );
     }
 }

@@ -34,7 +34,7 @@ supabase db reset
 - **Styling**: Tailwind CSS 4
 - **Database/Auth**: Supabase (PostgreSQL + Auth + Realtime)
 - **AI**: Google Gemini API (성별/외모/친밀도 분석)
-- **Instagram Scraping**: 기능별 전환 가능 (Apify / RapidAPI / 자체 크롤러) — 아래 "Instagram Scraping (전환 가능)" 참고
+- **Instagram Scraping**: Apify (관계·상호작용 수집기만 env로 선택) — 아래 "Instagram Scraping" 참고
 - **Email**: Resend
 - **Analytics**: Amplitude
 - **Deployment**: Vercel
@@ -79,15 +79,14 @@ yeosachin-scanner/
 - `lib/supabase/server.ts`: 서버 컴포넌트/API Route에서 인증된 사용자 컨텍스트
 - `lib/supabase/admin.ts`: Service Role 키 사용, RLS 우회 필요시
 
-### Instagram Scraping (전환 가능)
+### Instagram Scraping
 
-스크래핑은 4개 수집 기능(profile / profilesBatch / followers / following)을 각각 **env로 전환**한다. `lib/services/instagram/scraper.ts`는 라우터이고, 실제 구현은 `lib/services/instagram/providers/*`에 있다(외부 코드는 지우지 않고 보존).
+`lib/services/instagram/scraper.ts`는 라우터이고, 실제 구현은 `lib/services/instagram/providers/*`에 있다.
 
-- 스위치: `SCRAPER_PROFILE` / `SCRAPER_PROFILES_BATCH` / `SCRAPER_FOLLOWERS` / `SCRAPER_FOLLOWING` = `apify` | `rapidapi` | `selfhosted` (기본은 현행 apify/apify/apify/rapidapi).
-- `SCRAPER_FALLBACK=true`면 selfhosted 실패 시 외부로 자동 폴백. 공개 함수 시그니처는 고정이라 파이프라인은 무수정.
-- 자체 크롤러(selfhosted)는 `web_profile_info`(로그인 불필요)로 프로필+게시물을 수집하며, `IG_TRANSPORT`(direct/scrape-api/http-proxy)로 무료 경로부터 지원.
-- 팔로워/팔로잉 자체 수집(2단계)도 구현되어 있으나 **기본 OFF**다. 세션 쿠키(`IG_SESSIONS` 등)를 넣고 `SCRAPER_FOLLOWERS/FOLLOWING=selfhosted`로 바꿔야 작동하며, 쿠키를 넣은 계정은 밴 리스크가 있어 **버너 계정만** 써야 한다(개인 계정 금지).
-- **전환 방법 상세: `lib/services/instagram/README.md`**
+- 프로필(profile / profilesBatch)은 항상 Apify로 읽는다. `SCRAPER_PROFILE` / `SCRAPER_PROFILES_BATCH`는 더 이상 읽지 않으며, 서비스에 남아 있는 값은 무시된다.
+- 관계·상호작용 수집기는 `SCRAPER_FOLLOWERS` / `SCRAPER_FOLLOWING` / `SCRAPER_LIKERS` / `SCRAPER_COMMENTS`로 고르며 기본은 모두 `apify`다. 유료 수집은 모두 Apify여야 하고 `SCRAPER_FALLBACK=false`여야 한다.
+- 로그인 없는 자체 크롤러(`selfhosted`, `web_profile_info`)와 인증 크롤러(`selfhosted_auth`)는 분석 코드에서 제거했다. `SELFHOSTED_*`·`IG_TRANSPORT` env는 무시된다. 인증 worker 소스(`services/instagram-auth-worker/`)는 체리 비공개 계정 연결용으로 남겨 둔다.
+- **상세: `lib/services/instagram/README.md`**
 
 ### Database Tables
 - `users`: 사용자 정보, 분석 횟수

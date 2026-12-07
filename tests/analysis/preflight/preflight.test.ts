@@ -5,7 +5,6 @@ import type { InstagramProfile } from '@/lib/types/instagram';
 import type { ProviderCallContext } from '@/lib/services/instagram/providers/types';
 import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
-import { makeWebProfileFetcher } from '@/lib/services/instagram/providers/selfhosted/web-client';
 import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
@@ -80,7 +79,7 @@ describe('betatest preflight credit fence', () => {
             await expect(processPreflight(preflightId, {
                 store,
                 providerRunStore: providerRunStore(),
-                getProfile: async () => { throw new Error('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE'); },
+                getFallbackProfile: async () => { throw new Error('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE'); },
             })).resolves.toBe('blocked');
             expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
         }
@@ -108,7 +107,6 @@ describe('betatest preflight credit fence', () => {
         const outcome = await processPreflight(preflightId, {
             store,
             betaCreditCoordinator: coordinator,
-            getProfile: vi.fn(() => { throw new Error('beta must not use public selfhosted'); }),
             getFallbackProfile: apifyProfile,
             providerRunStore: providerRunStore(),
         });
@@ -233,7 +231,7 @@ describe('betatest preflight credit fence', () => {
     it('blocks beta capacity before profile collection and releases the claim', async () => {
         const claimed = claim({ analysisEntryChannel: 'betatest' });
         const store = workerStore(claimed);
-        const getProfile = vi.fn();
+        const getFallbackProfile = vi.fn();
         const settleBetaCredit = vi.fn(async () => true);
         const refreshBetaCredit = vi.fn(async () => undefined);
         await expect(processPreflight(preflightId, {
@@ -242,11 +240,11 @@ describe('betatest preflight credit fence', () => {
                 reuse: async () => { throw new Error('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE'); },
                 prepare: async () => { throw new Error('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE'); },
             },
-            getProfile,
+            getFallbackProfile,
             settleBetaCredit,
             refreshBetaCredit,
         })).resolves.toBe('blocked');
-        expect(getProfile).not.toHaveBeenCalled();
+        expect(getFallbackProfile).not.toHaveBeenCalled();
         expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'BETA_CAPACITY_UNAVAILABLE');
         expect(settleBetaCredit).toHaveBeenCalledWith(preflightId);
         expect(refreshBetaCredit).toHaveBeenCalledOnce();
@@ -329,7 +327,7 @@ describe('B-lite single-collection preflight', () => {
         const store = workerStore(claimed);
         const activateBliteCohort = vi.fn();
         const getFullProfile = vi.fn();
-        const getProfile = vi.fn(async () => profile());
+        const getFallbackProfile = vi.fn(async () => profile());
         const bliteObservability = {
             completed: vi.fn(),
             profileCollectionFailed: vi.fn(),
@@ -350,7 +348,7 @@ describe('B-lite single-collection preflight', () => {
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: providerRunStore(),
-            getProfile,
+            getFallbackProfile,
             getFullProfile,
             activateBliteCohort,
             bliteObservability,
@@ -359,7 +357,7 @@ describe('B-lite single-collection preflight', () => {
 
         expect(activateBliteCohort).not.toHaveBeenCalled();
         expect(getFullProfile).not.toHaveBeenCalled();
-        expect(getProfile).toHaveBeenCalledOnce();
+        expect(getFallbackProfile).toHaveBeenCalledOnce();
         expect(store.finalizeReady).toHaveBeenCalledOnce();
     });
 
@@ -468,7 +466,9 @@ describe('B-lite single-collection preflight', () => {
         );
     });
 
-    it.each(['secondary', 'tenth'] as const)(
+    // The free pool is the only preflight mode, so a stored non-pool slot such as
+    // `secondary` is blocked before bind (see the stored-secondary worker tests).
+    it.each(['tenth'] as const)(
         'resumes a persisted B-lite run on its stored %s slot without the new pool',
         async credentialSlot => {
             const claimed = claim();
@@ -567,7 +567,6 @@ describe('B-lite single-collection preflight', () => {
             category: 'persistence',
             retryable: true,
             httpStatus: null,
-            paidFallbackEligible: false,
         });
     });
 
@@ -1084,7 +1083,6 @@ describe('B-lite single-collection preflight', () => {
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: runs,
-            getProfile: vi.fn(() => { throw new Error('cohort must not use selfhosted'); }),
             getFullProfile: fullProfile,
             getFallbackProfile: fallback,
             activateBliteCohort,
@@ -1253,7 +1251,6 @@ it('classifies a definite provider start rejection as non-retryable', () => {
         category: 'provider',
         retryable: false,
         httpStatus: null,
-        paidFallbackEligible: false,
     });
 });
 
@@ -1264,30 +1261,27 @@ it('classifies an immutable B-lite fence loss as non-retryable persistence', () 
         category: 'persistence',
         retryable: false,
         httpStatus: null,
-        paidFallbackEligible: false,
     });
 });
 
 it.each([
     'ANALYSIS_V2_PROVIDER_RUN_REJECTION_PERSISTENCE_ERROR',
     'DEV_STANDARD_ARCHIVE_STORAGE_RETRY',
-])('classifies %s as retryable persistence without an Apify fallback', code => {
+])('classifies %s as retryable persistence', code => {
     expect(classifyPreflightError(new Error(code))).toEqual({
         category: 'persistence',
         retryable: true,
         httpStatus: null,
-        paidFallbackEligible: false,
     });
 });
 
-it('classifies provider admission persistence and identity failures without opening fallback', () => {
+it('classifies provider admission persistence and identity failures', () => {
     expect(classifyPreflightError(
         new Error('ANALYSIS_PROVIDER_ADMISSION_PERSISTENCE_ERROR: acquire failed.'),
     )).toEqual({
         category: 'persistence',
         retryable: true,
         httpStatus: null,
-        paidFallbackEligible: false,
     });
     expect(classifyPreflightError(
         new Error('ANALYSIS_PROVIDER_ADMISSION_IDENTITY_CONFLICT'),
@@ -1295,7 +1289,6 @@ it('classifies provider admission persistence and identity failures without open
         category: 'persistence',
         retryable: false,
         httpStatus: null,
-        paidFallbackEligible: false,
     });
 });
 
@@ -2115,7 +2108,7 @@ describe('preflight persistence adapter', () => {
 
 describe('preflight worker domain', () => {
     it.each([
-        { label: 'classic authenticated', blite: false, hash: preflightInputHash, paidRoute: 'selfhosted_auth_v1' },
+        { label: 'classic', blite: false, hash: preflightInputHash, paidRoute: 'apify_v1' },
         { label: 'hashless legacy', blite: true, hash: null, paidRoute: 'apify_v1' },
         { label: 'expired B-lite fence', blite: true, hash: preflightInputHash, paidRoute: 'apify_v1' },
     ])('uses Apify free-pool summary for $label work', async ({ blite, hash, paidRoute }) => {
@@ -2124,8 +2117,6 @@ describe('preflight worker domain', () => {
             leaseExpiresAt: new Date(Date.now() + 180_000).toISOString(),
         });
         const runs = providerRunStore();
-        const getProfile = vi.fn(async () => profile());
-        const getAuthenticatedProfile = vi.fn(async () => profile());
         const getFallbackProfile = vi.fn(async () => profile());
         const activateBliteCohort = vi.fn(async () => {
             throw new Error('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST');
@@ -2134,8 +2125,6 @@ describe('preflight worker domain', () => {
         await expect(processPreflight(preflightId, {
             store: workerStore(claimed),
             providerRunStore: runs,
-            getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             activateBliteCohort,
             env: {
@@ -2144,14 +2133,11 @@ describe('preflight worker domain', () => {
                 PRECHECKOUT_BLITE_ENABLED: String(blite),
                 PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
                 ANALYSIS_V2_INSTAGRAM_ROUTE: paidRoute,
-                SELFHOSTED_AUTH_ENABLED: 'true',
                 ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
             },
         })).resolves.toBe('ready');
 
         expect(activateBliteCohort).toHaveBeenCalledTimes(blite && hash ? 1 : 0);
-        expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith(
             claimed.targetInstagramId,
             expect.objectContaining({ credentialSlot: 'quinary' }),
@@ -2173,20 +2159,17 @@ describe('preflight worker domain', () => {
                 ...storedRun('running'),
                 credentialSlot: 'secondary',
             });
-            const getProfile = vi.fn(async () => profile());
             const getFallbackProfile = vi.fn(async () => profile());
 
             await expect(processPreflight(preflightId, {
                 store,
                 providerRunStore: runs,
-                getProfile,
                 getFallbackProfile,
                 recordPreflightFailure: vi.fn(),
                 env: { PREFLIGHT_PROFILE_PROVIDER: 'apify_pool' },
             })).resolves.toBe('blocked');
 
             expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
-            expect(getProfile).not.toHaveBeenCalled();
             expect(getFallbackProfile).not.toHaveBeenCalled();
             expect(runs.reserveFree).not.toHaveBeenCalled();
             expect(runs.reserve).not.toHaveBeenCalled();
@@ -2197,22 +2180,16 @@ describe('preflight worker domain', () => {
         const store = { ...workerStore(), deferProviderCapacity: vi.fn(async () => true) };
         const runs = providerRunStore();
         vi.mocked(runs.reserveFree!).mockRejectedValue(new AnalysisProviderAdmissionCapacityPendingError());
-        const getProfile = vi.fn(async () => profile());
-        const getAuthenticatedProfile = vi.fn(async () => profile());
         const getFallbackProfile = vi.fn(async () => profile());
 
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: runs,
-            getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             env: { PREFLIGHT_PROFILE_PROVIDER: 'apify_pool' },
         })).resolves.toBe('capacity_pending');
 
         expect(store.deferProviderCapacity).toHaveBeenCalledOnce();
-        expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).not.toHaveBeenCalled();
         expect(runs.reserve).not.toHaveBeenCalled();
     });
@@ -2220,21 +2197,26 @@ describe('preflight worker domain', () => {
     it('fails closed before collection for an unknown preflight provider setting', async () => {
         const store = workerStore();
         const runs = providerRunStore();
-        const getProfile = vi.fn(async () => profile());
         const getFallbackProfile = vi.fn(async () => profile());
+        const observer = vi.fn();
 
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: runs,
-            getProfile,
             getFallbackProfile,
             recordPreflightFailure: vi.fn(),
+            observer,
             env: { PREFLIGHT_PROFILE_PROVIDER: 'unknown' },
         })).resolves.toBe('blocked');
 
-        expect(getProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).not.toHaveBeenCalled();
         expect(runs.reserveFree).not.toHaveBeenCalled();
+        expect(observer).toHaveBeenCalledWith(expect.objectContaining({
+            type: 'completed',
+            outcome: 'blocked',
+            errorCode: 'ANALYSIS_FAILED',
+            failureCategory: 'configuration',
+        }));
     });
 
     it('uses the database-selected free-pool slot for a new anonymous fallback', async () => {
@@ -2300,7 +2282,7 @@ describe('preflight worker domain', () => {
         }));
     });
 
-    it('uses the database-selected free-pool slot for a new standard fallback', async () => {
+    it('uses the database-selected free-pool slot for a new standard claim', async () => {
         const selectedPreflightId = '123e4567-e89b-42d3-a456-000000000001';
         const env = {
             ...preflightApifyPoolEnv,
@@ -2334,9 +2316,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(selectedPreflightId, {
             store: workerStore(selectedClaim),
-            getProfile: vi.fn(async () => {
-                throw new Error('SCRAPING_SCHEMA_ERROR: force paid fallback');
-            }),
             getFallbackProfile: apify,
             providerRunStore: runs,
             env,
@@ -2355,9 +2334,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => {
-                throw new Error('SCRAPING_SCHEMA_ERROR: trigger paid fallback');
-            }),
             getFallbackProfile: fallback,
             providerRunStore: runs,
             env: {
@@ -2446,12 +2422,10 @@ describe('preflight worker domain', () => {
                 .mockResolvedValueOnce(profile()),
             store: vi.fn(async () => true),
         };
-        const authenticated = vi.fn(async () => profile());
         const apify = vi.fn(async () => profile());
 
         await expect(processPreflight(preflightId, {
             store: firstStore,
-            getProfile: authenticated,
             getFallbackProfile: apify,
             providerRunStore: providerRunStore(),
             anonymousProfileCache: cache,
@@ -2459,7 +2433,6 @@ describe('preflight worker domain', () => {
         })).resolves.toBe('ready');
         await expect(processPreflight(preflightId, {
             store: secondStore,
-            getProfile: authenticated,
             getFallbackProfile: apify,
             providerRunStore: providerRunStore(),
             anonymousProfileCache: cache,
@@ -2467,7 +2440,6 @@ describe('preflight worker domain', () => {
         })).resolves.toBe('ready');
 
         expect(apify).toHaveBeenCalledOnce();
-        expect(authenticated).not.toHaveBeenCalled();
         expect(cache.store).toHaveBeenCalledOnce();
         expect(firstStore.finalizeReady).toHaveBeenCalledWith(
             anonymousClaim,
@@ -2480,7 +2452,7 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store: workerStore(),
-            getProfile: vi.fn(async () => profile()),
+            getFallbackProfile: vi.fn(async () => profile()),
             providerRunStore: providerRunStore(),
             observer,
         })).resolves.toBe('ready');
@@ -2518,7 +2490,7 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => profile()),
+            getFallbackProfile: vi.fn(async () => profile()),
             providerRunStore: providerRunStore(),
             observer,
         })).resolves.toBe('ready');
@@ -2532,7 +2504,7 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store: workerStore(),
-            getProfile: vi.fn(async () => profile({
+            getFallbackProfile: vi.fn(async () => profile({
                 isPrivate: true,
                 followersCount: 401,
                 followingCount: 302,
@@ -2573,7 +2545,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => {
                 throw new Error('SCRAPING_RUN_PENDING_ERROR: private-provider-body');
             }),
@@ -2595,24 +2566,29 @@ describe('preflight worker domain', () => {
         expect(JSON.stringify(observer.mock.calls)).not.toContain('private-provider-body');
     });
 
-    it('uses only the self-hosted profile provider without fallback and stores a ready quote', async () => {
+    it('reads a new claim through the free Apify pool when the provider is unset and stores a ready quote', async () => {
         const store = workerStore();
-        const getProfile = vi.fn<(
+        const runs = providerRunStore();
+        const getFallbackProfile = vi.fn<(
             username: string,
-            options?: { invocationDeadlineAtMs?: number }
+            context?: ProviderCallContext
         ) => Promise<InstagramProfile>>(async () => profile());
         const workerStartedAt = Date.now();
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile,
-            providerRunStore: providerRunStore(),
+            getFallbackProfile,
+            providerRunStore: runs,
+            env: { ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret },
         }))
             .resolves.toBe('ready');
-        expect(getProfile).toHaveBeenCalledWith('target.name', {
+        expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith('target.name', expect.objectContaining({
+            credentialSlot: 'quinary',
             invocationDeadlineAtMs: expect.any(Number),
-        });
-        const invocationDeadlineAtMs = getProfile.mock.calls[0][1]?.invocationDeadlineAtMs;
+        }));
+        expect(runs.reserveFree).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
+        const invocationDeadlineAtMs = getFallbackProfile.mock.calls[0][1]?.invocationDeadlineAtMs;
         expect(invocationDeadlineAtMs).toBeGreaterThanOrEqual(
             workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS
         );
@@ -2645,7 +2621,7 @@ describe('preflight worker domain', () => {
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: providerRunStore(),
-            getProfile: async () => profile({
+            getFallbackProfile: async () => profile({
                 followersCount: 475,
                 profilePicUrl: avatar,
                 bio: 'bio https://elsewhere.example/path?token=synthetic-bio-secret',
@@ -2668,23 +2644,21 @@ describe('preflight worker domain', () => {
 
     it('ties archive binding to the current preflight claim before collection', async () => {
         const store = workerStore();
-        const getProfile = vi.fn(async () => profile());
-        const getFallbackProfile = vi.fn();
+        const getFallbackProfile = vi.fn(async () => profile());
         vi.mocked(beginDevStandardArchivePreflight).mockImplementationOnce(async () => {
             expect(store.claim).toHaveBeenCalledOnce();
             throw new Error('DEV_STANDARD_ARCHIVE_UNAVAILABLE');
         });
         await expect(processPreflight(preflightId, {
-            store, getProfile, getFallbackProfile, providerRunStore: providerRunStore(),
+            store, getFallbackProfile, providerRunStore: providerRunStore(),
         })).resolves.toBe('blocked');
-        expect(getProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).not.toHaveBeenCalled();
     });
 
     it('blocks readiness on archive capture failure without another provider call', async () => {
         const store = workerStore();
-        const getProfile = vi.fn(async () => profile());
-        const getFallbackProfile = vi.fn();
+        const runs = providerRunStore();
+        const getFallbackProfile = vi.fn(async () => profile());
         const capture = vi.fn(async () => { throw new Error('DEV_STANDARD_ARCHIVE_UNAVAILABLE'); });
         vi.mocked(currentDevStandardArchive).mockReturnValueOnce({
             mode: 'capture', capture, load: vi.fn(), seal: vi.fn(), find: vi.fn(),
@@ -2693,12 +2667,11 @@ describe('preflight worker domain', () => {
         });
         await expect(processPreflight(preflightId, {
             store,
-            getProfile,
             getFallbackProfile,
-            providerRunStore: providerRunStore(),
+            providerRunStore: runs,
         })).resolves.toBe('blocked');
-        expect(getProfile).toHaveBeenCalledOnce();
-        expect(getFallbackProfile).not.toHaveBeenCalled();
+        expect(getFallbackProfile).toHaveBeenCalledOnce();
+        expect(runs.reserveFree).toHaveBeenCalledOnce();
         expect(store.finalizeReady).not.toHaveBeenCalled();
         expect(store.finalizeBlocked).toHaveBeenCalledOnce();
     });
@@ -2707,7 +2680,6 @@ describe('preflight worker domain', () => {
         const claimed = claim({ analysisEntryChannel: 'standard' });
         const store = workerStore(claimed);
         const runs = providerRunStore();
-        const getProfile = vi.fn();
         const getFallbackProfile = vi.fn();
         const getFullProfile = vi.fn();
         const refreshFreePoolCredits = vi.fn();
@@ -2724,7 +2696,7 @@ describe('preflight worker domain', () => {
         });
 
         await expect(processPreflight(preflightId, {
-            store, providerRunStore: runs, getProfile, getFallbackProfile, getFullProfile,
+            store, providerRunStore: runs, getFallbackProfile, getFullProfile,
             refreshFreePoolCredits, settleBetaCredit, env: {
                 DEV_LIVE_WORKLOAD: 'preflight', K_SERVICE: 'dev-live-preflight',
                 PREFLIGHT_PROFILE_PROVIDER: 'apify_pool', PRECHECKOUT_BLITE_ENABLED: 'true',
@@ -2743,7 +2715,7 @@ describe('preflight worker domain', () => {
             pricingVersion: claimed.catalogSnapshot.pricingVersion,
         }));
         for (const hook of [
-            getProfile, getFallbackProfile, getFullProfile, refreshFreePoolCredits, settleBetaCredit,
+            getFallbackProfile, getFullProfile, refreshFreePoolCredits, settleBetaCredit,
             runs.load, runs.reserve, runs.reserveFree,
         ]) expect(hook).not.toHaveBeenCalled();
     });
@@ -2884,7 +2856,7 @@ describe('preflight worker domain', () => {
         const recordFailure = vi.fn(async () => true);
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => result),
+            getFallbackProfile: vi.fn(async () => result),
             providerRunStore: providerRunStore(),
             recordPreflightFailure: recordFailure,
         })).resolves.toBe('blocked');
@@ -2905,7 +2877,7 @@ describe('preflight worker domain', () => {
         const store = workerStore(claim({ accessMode: 'production' }));
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => profile()),
+            getFallbackProfile: vi.fn(async () => profile()),
             providerRunStore: providerRunStore(),
         })).resolves.toBe('blocked');
         expect(store.finalizeBlocked).toHaveBeenCalledWith(
@@ -2916,18 +2888,18 @@ describe('preflight worker domain', () => {
 
     it('does nothing when an idempotent worker delivery cannot claim the row', async () => {
         const store = workerStore(null);
-        const getProfile = vi.fn();
+        const getFallbackProfile = vi.fn();
         const settleBetaCredit = vi.fn(async () => true);
         const refreshBetaCredit = vi.fn(async () => undefined);
         await expect(processPreflight(preflightId, {
             store,
-            getProfile,
+            getFallbackProfile,
             providerRunStore: providerRunStore(),
             settleBetaCredit,
             refreshBetaCredit,
         }))
             .resolves.toBe('noop');
-        expect(getProfile).not.toHaveBeenCalled();
+        expect(getFallbackProfile).not.toHaveBeenCalled();
         expect(settleBetaCredit).toHaveBeenCalledWith(preflightId);
         expect(refreshBetaCredit).toHaveBeenCalledOnce();
     });
@@ -2944,20 +2916,20 @@ describe('preflight worker domain', () => {
         expect(refreshBetaCredit).not.toHaveBeenCalled();
     });
 
-    it('blocks an unclassified primary failure without starting paid work', async () => {
+    it('blocks an unclassified free-pool read failure without a retry or paid reservation', async () => {
         const store = workerStore();
         const runs = providerRunStore();
-        const failure = new Error('transient self-hosted failure');
-        const fallback = vi.fn();
+        const failure = new Error('unclassified provider failure');
+        const reader = vi.fn(async () => { throw failure; });
         const observer = vi.fn();
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => { throw failure; }),
-            getFallbackProfile: fallback,
+            getFallbackProfile: reader,
             providerRunStore: runs,
             observer,
         })).resolves.toBe('blocked');
-        expect(fallback).not.toHaveBeenCalled();
+        expect(reader).toHaveBeenCalledOnce();
+        expect(runs.reserveFree).toHaveBeenCalledOnce();
         expect(runs.reserve).not.toHaveBeenCalled();
         expect(store.releaseClaim).not.toHaveBeenCalled();
         expect(store.finalizeReady).not.toHaveBeenCalled();
@@ -2970,8 +2942,7 @@ describe('preflight worker domain', () => {
         }));
     });
 
-    it('falls back exactly once for a self-hosted 429 and persists the paid run', async () => {
-        const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    it('persists one free-pool run lifecycle for a new standard claim', async () => {
         const store = workerStore();
         const runs = providerRunStore();
         vi.mocked(runs.reserveFree!).mockResolvedValue({ created: true, run: storedRun('starting') });
@@ -2983,23 +2954,7 @@ describe('preflight worker domain', () => {
             ...storedRun('succeeded'),
             runId: 'StartedRun1234567',
         });
-        const fetchProfile = makeWebProfileFetcher({
-            env: {
-                SELFHOSTED_PROFILE_TIMEOUT_MS: '1000',
-                SELFHOSTED_PROFILE_RETRIES: '0',
-                SELFHOSTED_PROFILE_RETRY_BASE_DELAY_MS: '0',
-                SELFHOSTED_PROFILE_MIN_INTERVAL_MS: '0',
-                SELFHOSTED_PROFILE_CIRCUIT_COOLDOWN_MS: '1000',
-                SELFHOSTED_PROFILE_SCHEMA_FAILURE_THRESHOLD: '2',
-                SELFHOSTED_PROFILE_TRANSIENT_FAILURE_THRESHOLD: '3',
-                SELFHOSTED_PROFILE_MAX_RETRY_AFTER_MS: '60000',
-            },
-            fetchFn: vi.fn<typeof fetch>(async () => new Response('', {
-                status: 429,
-                headers: { 'content-type': 'text/plain' },
-            })),
-        });
-        const fallback = vi.fn(async (
+        const reader = vi.fn(async (
             _username: string,
             context?: ProviderCallContext
         ) => {
@@ -3011,42 +2966,26 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: async username => {
-                await fetchProfile(username);
-                return null;
-            },
-            getFallbackProfile: fallback,
+            getFallbackProfile: reader,
             providerRunStore: runs,
             env: {
                 ...preflightApifyPoolEnv,
-                ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'quinary',
                 ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
             },
         })).resolves.toBe('ready');
 
-        expect(fallback).toHaveBeenCalledOnce();
+        expect(reader).toHaveBeenCalledOnce();
         expect(runs.reserveFree).toHaveBeenCalledOnce();
         expect(runs.checkpointStarted).toHaveBeenCalledOnce();
         expect(runs.checkpointTerminal).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
         expect(JSON.stringify(vi.mocked(runs.reserveFree!).mock.calls[0])).not.toContain('target.name');
-        const record = String(info.mock.calls[0]?.[0]);
-        expect(JSON.parse(record)).toEqual({
-            event: 'preflight_profile_fallback_entered',
-            operation: 'profile',
-            category: 'rate_limit',
-            httpStatus: 429,
-            existingRun: false,
-        });
-        expect(record).not.toContain('target.name');
-        expect(record).not.toContain('StartedRun1234567');
-        info.mockRestore();
     });
 
-    it('resumes an existing paid run without calling self-hosted or starting another Actor', async () => {
+    it('resumes an existing provider run without starting another Actor', async () => {
         const store = workerStore(claim({ workerAttemptCount: 2 }));
         const runs = providerRunStore();
         vi.mocked(runs.load).mockResolvedValue(storedRun('running'));
-        const primary = vi.fn();
         const fallback = vi.fn(async (
             _username: string,
             context?: ProviderCallContext
@@ -3061,14 +3000,13 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: primary,
             getFallbackProfile: fallback,
             providerRunStore: runs,
         })).resolves.toBe('ready');
 
-        expect(primary).not.toHaveBeenCalled();
         expect(fallback).toHaveBeenCalledOnce();
         expect(runs.reserve).not.toHaveBeenCalled();
+        expect(runs.reserveFree).not.toHaveBeenCalled();
     });
 
     it('releases only a checkpointed RUN_PENDING result for same-run task retry', async () => {
@@ -3078,7 +3016,6 @@ describe('preflight worker domain', () => {
 
         const result = processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => {
                 throw new Error('SCRAPING_RUN_PENDING_ERROR: still running');
             }),
@@ -3098,37 +3035,37 @@ describe('preflight worker domain', () => {
 
     it.each([
         'SCRAPING_CONFIG_ERROR: local configuration is invalid.',
-        'PREFLIGHT_TASKS_CONFIG_ERROR: runtime budget is invalid.',
+        'PREFLIGHT_TASKS_CONFIG_ERROR: queue configuration is invalid.',
         'PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: invalid stored run.',
-    ])('never starts paid work for deterministic local failure: %s', async message => {
+    ])('blocks a deterministic local failure without a retry or paid reservation: %s', async message => {
         const store = workerStore();
         const runs = providerRunStore();
-        const fallback = vi.fn();
+        const reader = vi.fn(async () => { throw new Error(message); });
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => { throw new Error(message); }),
-            getFallbackProfile: fallback,
+            getFallbackProfile: reader,
             providerRunStore: runs,
         })).resolves.toBe('blocked');
 
-        expect(fallback).not.toHaveBeenCalled();
+        expect(reader).toHaveBeenCalledOnce();
         expect(runs.reserve).not.toHaveBeenCalled();
+        expect(store.releaseClaim).not.toHaveBeenCalled();
+        expect(store.finalizeBlocked).toHaveBeenCalledWith(expect.anything(), 'ANALYSIS_FAILED');
     });
 
     it.each([
         'PREFLIGHT_PERSISTENCE_ERROR: finalize failed (08006).',
         'PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: load failed (08006).',
         'ANALYSIS_PERSISTENCE_ERROR: provider checkpoint is temporarily unavailable.',
-    ])('releases transient persistence failures without paid fallback: %s', async message => {
+    ])('releases transient persistence failures without a paid reservation: %s', async message => {
         const store = workerStore(claim({ workerAttemptCount: 4 }));
         const runs = providerRunStore();
-        const fallback = vi.fn();
+        const reader = vi.fn(async () => { throw new Error(message); });
 
         const result = processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => { throw new Error(message); }),
-            getFallbackProfile: fallback,
+            getFallbackProfile: reader,
             providerRunStore: runs,
         });
 
@@ -3140,30 +3077,31 @@ describe('preflight worker domain', () => {
                 workerAttemptCount: 4,
             },
         });
-        expect(fallback).not.toHaveBeenCalled();
+        expect(reader).toHaveBeenCalledOnce();
         expect(runs.reserve).not.toHaveBeenCalled();
         expect(store.releaseClaim).toHaveBeenCalledOnce();
         expect(store.finalizeBlocked).not.toHaveBeenCalled();
     });
 
-    it('releases a transient provider-ledger load failure before self-hosted work', async () => {
+    it('releases a transient provider-ledger load failure before profile work', async () => {
         const store = workerStore();
         const runs = providerRunStore();
         vi.mocked(runs.load).mockRejectedValue(
             new Error('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR: load failed (08006).')
         );
-        const primary = vi.fn();
+        const reader = vi.fn();
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: primary,
+            getFallbackProfile: reader,
             providerRunStore: runs,
         })).rejects.toMatchObject({
             message: 'PREFLIGHT_WORKER_RETRY',
             classification: { category: 'persistence' },
         });
 
-        expect(primary).not.toHaveBeenCalled();
+        expect(reader).not.toHaveBeenCalled();
+        expect(runs.reserveFree).not.toHaveBeenCalled();
         expect(store.releaseClaim).toHaveBeenCalledOnce();
         expect(store.finalizeBlocked).not.toHaveBeenCalled();
     });
@@ -3176,7 +3114,7 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => profile()),
+            getFallbackProfile: vi.fn(async () => profile()),
             providerRunStore: providerRunStore(),
         })).rejects.toMatchObject({
             message: 'PREFLIGHT_WORKER_RETRY',
@@ -3187,23 +3125,6 @@ describe('preflight worker domain', () => {
         expect(store.finalizeBlocked).not.toHaveBeenCalled();
     });
 
-    it('keeps an explicit self-hosted null free and terminal', async () => {
-        const store = workerStore();
-        const runs = providerRunStore();
-        const fallback = vi.fn();
-
-        await expect(processPreflight(preflightId, {
-            store,
-            getProfile: vi.fn(async () => null),
-            getFallbackProfile: fallback,
-            providerRunStore: runs,
-        })).resolves.toBe('blocked');
-
-        expect(fallback).not.toHaveBeenCalled();
-        expect(runs.reserve).not.toHaveBeenCalled();
-        expect(store.finalizeBlocked).toHaveBeenCalledWith(expect.anything(), 'TARGET_NOT_FOUND');
-    });
-
     it('acknowledges a preflight that expires while its blocked result is finalized', async () => {
         const store = workerStore();
         vi.mocked(store.finalizeBlocked).mockRejectedValue(
@@ -3212,7 +3133,7 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(async () => null),
+            getFallbackProfile: vi.fn(async () => null),
             providerRunStore: providerRunStore(),
         })).resolves.toBe('noop');
 
@@ -3284,7 +3205,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: fallback,
             providerRunStore: runs,
         })).resolves.toBe('blocked');
@@ -3302,7 +3222,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: fallback,
             providerRunStore: runs,
         })).resolves.toBe('blocked');
@@ -3319,7 +3238,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store: workerStore(),
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(),
             providerRunStore: runs,
             recordPreflightFailure: recordFailure,
@@ -3343,7 +3261,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: readProfile,
             providerRunStore: runs,
             recordPreflightFailure: recordFailure,
@@ -3370,7 +3287,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => { throw providerFailure; }),
             providerRunStore: runs,
             observer,
@@ -3399,7 +3315,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => { throw providerFailure; }),
             providerRunStore: runs,
         })).rejects.toMatchObject({
@@ -3423,7 +3338,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => {
                 throw new Error('PREFLIGHT_PERSISTENCE_ERROR: profile extraction failed (08006).');
             }),
@@ -3449,7 +3363,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => profile()),
             providerRunStore: runs,
         })).resolves.toBe('ready');
@@ -3472,7 +3385,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => { throw providerFailure; }),
             providerRunStore: runs,
         })).resolves.toBe('noop');
@@ -3514,7 +3426,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store,
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(async () => {
                 throw new Error('SCRAPING_RUN_PENDING_ERROR: provider returned no valid profile');
             }),
@@ -3564,7 +3475,6 @@ describe('preflight worker domain', () => {
 
         await expect(processPreflight(preflightId, {
             store: workerStore(),
-            getProfile: vi.fn(),
             getFallbackProfile: vi.fn(),
             providerRunStore: runs,
             observer,

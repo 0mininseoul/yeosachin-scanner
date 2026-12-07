@@ -330,9 +330,6 @@ it.each(['first', 'second', 'timeout'])(
             const fresh = runtime.queue.shift()!;
             vi.stubEnv('DEV_LIVE_WORKLOAD', 'paid');
             vi.stubEnv('K_SERVICE', 'dev-live-paid');
-            const getProfile = vi.fn(async () => {
-                throw new Error('SCRAPING_SCHEMA_ERROR: synthetic public profile unavailable');
-            });
             const freshJob = () =>
                 withDevLiveProviderApproval(approval, () =>
                     processAnalysisV2FreshAdmission(
@@ -343,12 +340,10 @@ it.each(['first', 'second', 'timeout'])(
                             dispatchGeneration: Number(fresh.dispatchGeneration),
                             dispatchToken: String(fresh.dispatchToken),
                         },
-                        { getProfile },
                     ),
                 );
             expect(await freshJob()).toBe('ready');
             expect(await freshJob()).toBe('noop');
-            expect(getProfile).toHaveBeenCalledTimes(1);
             const accepted = await consume();
             const result = await accepted.json();
             expect(accepted.status, result.code).toBe(201);

@@ -24,29 +24,20 @@ Required source dotenv keys:
   ANALYSIS_V2_MEDIA_ARTIFACT_BUCKET
   ANALYSIS_V2_APIFY_API_TOKEN_SLOT
   PREFLIGHT_APIFY_API_TOKEN_SLOTS=primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth
-  ANALYSIS_V2_INSTAGRAM_ROUTE=apify_v1|selfhosted_auth_v1
+  ANALYSIS_V2_INSTAGRAM_ROUTE=apify_v1
   ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED=true|false
   BETATEST_FREE_POOL_ENABLED=true|false
   BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS=1..900
   BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS=1..900
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100
-  SELFHOSTED_AUTH_ENABLED=true|false
-  SCRAPER_FOLLOWERS=apify|selfhosted_auth
-  SCRAPER_FOLLOWING=apify|selfhosted_auth
-  SCRAPER_LIKERS=apify|selfhosted_auth
-  SCRAPER_COMMENTS=apify|selfhosted_auth
+  SCRAPER_FOLLOWERS=apify
+  SCRAPER_FOLLOWING=apify
+  SCRAPER_LIKERS=apify
+  SCRAPER_COMMENTS=apify
   SCRAPER_FALLBACK=true|false
 
-Required when ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1 or when all four
-SCRAPER_* selectors above use selfhosted_auth:
-  SELFHOSTED_AUTH_WORKER_URL=https://private-worker-origin
-  SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=https://private-worker-origin
-  SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=1000..300000
-
-For an all-Apify rollback, set SELFHOSTED_AUTH_ENABLED=false and omit the
-worker URL, audience, and timeout keys.
+The retired crawler keys (SELFHOSTED_AUTH_*, SELFHOSTED_PROFILE_*, SCRAPER_PROFILE,
+SCRAPER_PROFILES_BATCH) are ignored and are never written to the generated
+runtime manifest. Profiles are always read through Apify.
 
 Generated files:
   analysis-v2-runtime.yaml  Non-secret worker runtime manifest.
@@ -158,10 +149,6 @@ const betaFreePoolMaxSnapshotAgeSeconds = required(
 const betaFreePoolRefreshIntervalSeconds = required(
   'BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS',
 );
-const globalGateEnabled = required('SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED');
-const globalMinIntervalMs = required('SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS');
-const globalResponseGuardMs = required('SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS');
-const selfHostedAuthEnabled = required('SELFHOSTED_AUTH_ENABLED');
 const scraperFollowers = required('SCRAPER_FOLLOWERS');
 const scraperFollowing = required('SCRAPER_FOLLOWING');
 const scraperLikers = required('SCRAPER_LIKERS');
@@ -186,8 +173,8 @@ if (!apifyCredentialSlots.includes(slot)) {
 if (process.env.PREFLIGHT_APIFY_API_TOKEN_SLOTS !== preflightApifyCredentialSlotsValue) {
   throw new Error(`PREFLIGHT_APIFY_API_TOKEN_SLOTS must be exactly ${preflightApifyCredentialSlotsValue}`);
 }
-if (!['apify_v1', 'selfhosted_auth_v1'].includes(instagramRoute)) {
-  throw new Error('ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1 or selfhosted_auth_v1');
+if (instagramRoute !== 'apify_v1') {
+  throw new Error('ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1');
 }
 if (!['true', 'false'].includes(authorizedTestShardingEnabled)) {
   throw new Error('ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED must be true or false');
@@ -203,100 +190,18 @@ for (const [name, value] of [
     throw new Error(`${name} must be an integer from 1 through 900`);
   }
 }
-if (globalGateEnabled !== 'true') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED must be true');
-}
-if (globalMinIntervalMs !== '750') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS must be 750');
-}
-if (globalResponseGuardMs !== '100') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS must be 100');
-}
-if (!['true', 'false'].includes(selfHostedAuthEnabled)) {
-  throw new Error('SELFHOSTED_AUTH_ENABLED must be true or false');
-}
-const privateHttpsOrigin = (value, name) => {
-  let parsed;
-  try { parsed = new URL(value); } catch {
-    throw new Error(`${name} must be a private HTTPS origin`);
-  }
-  if (parsed.protocol !== 'https:' || parsed.username || parsed.password
-    || parsed.search || parsed.hash || (parsed.pathname !== '' && parsed.pathname !== '/')) {
-    throw new Error(`${name} must be a private HTTPS origin`);
-  }
-  return parsed.origin;
-};
 const paidCollectionProviders = [
   scraperFollowers,
   scraperFollowing,
   scraperLikers,
   scraperComments,
 ];
-if (!paidCollectionProviders.every(value => value === 'apify')
-  && !paidCollectionProviders.every(value => value === 'selfhosted_auth')) {
-  throw new Error('SCRAPER_FOLLOWERS, SCRAPER_FOLLOWING, SCRAPER_LIKERS, and SCRAPER_COMMENTS must select one paid provider');
+if (!paidCollectionProviders.every(value => value === 'apify')) {
+  throw new Error('SCRAPER_FOLLOWERS, SCRAPER_FOLLOWING, SCRAPER_LIKERS, and SCRAPER_COMMENTS must be apify');
 }
 if (!['true', 'false'].includes(scraperFallback)) {
   throw new Error('SCRAPER_FALLBACK must be true or false');
 }
-if (scraperFollowers === 'selfhosted_auth' && scraperFallback !== 'false') {
-  throw new Error('SCRAPER_FALLBACK must be false for selfhosted_auth paid collection');
-}
-const validateSelfHostedAuthWorker = (errorPrefix) => {
-  const failContract = () => {
-    throw new Error(errorPrefix);
-  };
-  if (selfHostedAuthEnabled !== 'true') {
-    failContract();
-  }
-  let workerOrigin;
-  let audienceOrigin;
-  let timeout;
-  try {
-    workerOrigin = privateHttpsOrigin(
-      required('SELFHOSTED_AUTH_WORKER_URL'),
-      'SELFHOSTED_AUTH_WORKER_URL'
-    );
-    audienceOrigin = privateHttpsOrigin(
-      required('SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE'),
-      'SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE'
-    );
-    timeout = required('SELFHOSTED_AUTH_WORKER_TIMEOUT_MS');
-  } catch {
-    failContract();
-  }
-  if (audienceOrigin !== workerOrigin) {
-    failContract();
-  }
-  if (process.env.SELFHOSTED_AUTH_WORKER_AUTH_MODE !== undefined
-    && process.env.SELFHOSTED_AUTH_WORKER_AUTH_MODE !== 'oidc') {
-    failContract();
-  }
-  if (!/^[1-9][0-9]*$/.test(timeout) || Number(timeout) < 1000 || Number(timeout) > 300000) {
-    failContract();
-  }
-  return {
-    SELFHOSTED_AUTH_WORKER_URL: workerOrigin,
-    SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE: workerOrigin,
-    SELFHOSTED_AUTH_WORKER_TIMEOUT_MS: timeout,
-  };
-};
-let selfHostedAuthWorker: Record<string, string> = {};
-if (instagramRoute === 'selfhosted_auth_v1') {
-  selfHostedAuthWorker = validateSelfHostedAuthWorker(
-    'selfhosted_auth_v1 requires SELFHOSTED_AUTH_ENABLED=true and a complete HTTPS OIDC worker contract'
-  );
-} else if (scraperFollowers === 'selfhosted_auth') {
-  if (selfHostedAuthEnabled !== 'true') {
-    throw new Error('SELFHOSTED_AUTH_ENABLED must be true for selfhosted_auth paid collection');
-  }
-  selfHostedAuthWorker = validateSelfHostedAuthWorker(
-    'selfhosted_auth paid collection requires a complete HTTPS OIDC worker contract'
-  );
-} else if (selfHostedAuthEnabled !== 'false') {
-  throw new Error('SELFHOSTED_AUTH_ENABLED must be false for Apify paid collection');
-}
-
 const runtime = {
   NEXT_PUBLIC_SUPABASE_URL: supabaseUrl,
   GOOGLE_CLOUD_PROJECT: project,
@@ -310,13 +215,6 @@ const runtime = {
   BETATEST_FREE_POOL_ENABLED: betaFreePoolEnabled,
   BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS: betaFreePoolMaxSnapshotAgeSeconds,
   BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS: betaFreePoolRefreshIntervalSeconds,
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED: globalGateEnabled,
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS: globalMinIntervalMs,
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS: globalResponseGuardMs,
-  SELFHOSTED_AUTH_ENABLED: selfHostedAuthEnabled,
-  ...selfHostedAuthWorker,
-  SCRAPER_PROFILE: 'selfhosted',
-  SCRAPER_PROFILES_BATCH: 'selfhosted',
   SCRAPER_FOLLOWERS: scraperFollowers,
   SCRAPER_FOLLOWING: scraperFollowing,
   SCRAPER_LIKERS: scraperLikers,

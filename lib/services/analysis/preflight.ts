@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { beginDevStandardArchivePreflight, currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
@@ -46,7 +46,6 @@ import {
     analysisTestEntitlementsEnabled,
     assertAnalysisTestEntitlementConfiguration,
 } from './test-entitlement';
-import { getSelfHostedProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
 import {
     APIFY_PROFILE_NO_ITEMS_ERROR,
     getApifyOrdinaryPreflightProfile,
@@ -54,12 +53,6 @@ import {
     getApifyProfileSummary,
     type OrdinaryPreflightProfile,
 } from '@/lib/services/instagram/providers/apify';
-import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
-import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
-import {
-    classifyWebProfileFailure,
-    type WebProfileFailureKind,
-} from '@/lib/services/instagram/providers/selfhosted/web-client';
 import { isInstagramUsername } from '@/lib/services/instagram/username';
 import {
     canonicalizeImageProxyUrl,
@@ -68,13 +61,11 @@ import {
 import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_FREE_CREDENTIAL_SLOTS,
-    type ProviderCallContext,
     type ProviderRunCheckpoint,
 } from '@/lib/services/instagram/providers/types';
 import {
     PREFLIGHT_PROVIDER_DEADLINE_MS,
     PREFLIGHT_WORKER_LEASE_SECONDS,
-    assertPreflightRuntimePolicy,
 } from './preflight-runtime-policy';
 import {
     bindPreflightProviderRunCheckpoint,
@@ -303,7 +294,17 @@ export interface ClaimedPreflight {
 }
 
 export interface PreflightWorkerFailureClassification {
-    category: WebProfileFailureKind
+    /**
+     * `auth` through `transport` were produced by the retired self-hosted profile
+     * reader. Stored failure rows can still carry them, so the union keeps them.
+     */
+    category: 'auth'
+        | 'circuit'
+        | 'http'
+        | 'rate_limit'
+        | 'schema'
+        | 'timeout'
+        | 'transport'
         | 'configuration'
         | 'persistence'
         | 'provider'
@@ -1796,41 +1797,17 @@ export interface ClassifiedPreflightError {
     category: PreflightWorkerFailureClassification['category'];
     retryable: boolean;
     httpStatus: number | null;
-    paidFallbackEligible: boolean;
-}
-
-export function preflightSelfHostedAuthIdentity(input: {
-    preflightId: string;
-    inputHash: string;
-}): NonNullable<ProviderCallContext['selfHostedAuthIdentity']> {
-    const digest = createHash('sha256').update([
-        'analysis-v2-preflight-selfhosted-auth-profile-v1',
-        input.preflightId.toLowerCase(),
-        input.inputHash,
-    ].join('\n'), 'utf8').digest('hex');
-    return {
-        operationKey: `target-profile:${digest}`,
-        inputHash: input.inputHash,
-    };
 }
 
 const PREFLIGHT_FALLBACK_MAX_WAIT_SECONDS = 75;
 
 export function classifyPreflightError(error: unknown): ClassifiedPreflightError {
-    const webFailure = classifyWebProfileFailure(error);
-    if (webFailure) return {
-        category: webFailure.kind,
-        retryable: webFailure.retryable,
-        httpStatus: webFailure.httpStatus,
-        paidFallbackEligible: true,
-    };
     const message = error instanceof Error ? error.message : '';
     if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR' || message === APIFY_PROFILE_NO_ITEMS_ERROR) {
         return {
             category: 'provider',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (message.startsWith('SCRAPING_RUN_PENDING_ERROR:')) {
@@ -1838,7 +1815,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'run_pending',
             retryable: true,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (message === 'ANALYSIS_PROVIDER_ADMISSION_CAPACITY_PENDING') {
@@ -1846,7 +1822,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'run_pending',
             retryable: true,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (
@@ -1859,7 +1834,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'persistence',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (
@@ -1872,7 +1846,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'persistence',
             retryable: true,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (message === PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST) {
@@ -1880,7 +1853,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'persistence',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (
@@ -1892,7 +1864,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'configuration',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (
@@ -1907,7 +1878,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'persistence',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (
@@ -1922,7 +1892,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'persistence',
             retryable: true,
             httpStatus: null,
-            paidFallbackEligible: false,
         };
     }
     if (message.startsWith('SCRAPING_SCHEMA_ERROR:')) {
@@ -1930,14 +1899,12 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
             category: 'schema',
             retryable: false,
             httpStatus: null,
-            paidFallbackEligible: true,
         };
     }
     return {
         category: 'unknown',
         retryable: false,
         httpStatus: null,
-        paidFallbackEligible: false,
     };
 }
 
@@ -1950,20 +1917,6 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
 function isBliteSourceFinalizerSchemaCacheMiss(error: unknown): boolean {
     return error instanceof Error
         && error.message === 'PRECHECKOUT_BLITE_SOURCE_PERSISTENCE_ERROR (PGRST202)';
-}
-
-export function logPreflightProfileFallbackEntry(input: {
-    operation: 'profile' | 'fresh_admission';
-    failure: ClassifiedPreflightError;
-    existingRun: boolean;
-}): void {
-    console.info(JSON.stringify({
-        event: 'preflight_profile_fallback_entered',
-        operation: input.operation,
-        category: input.failure.category,
-        httpStatus: input.failure.httpStatus,
-        existingRun: input.existingRun,
-    }));
 }
 
 function canFailOpenExpiredBliteFence(
@@ -2118,11 +2071,6 @@ export async function processPreflight(
     preflightId: string,
     dependencies: {
         store?: PreflightStore;
-        getProfile?: typeof getSelfHostedProfileSummary;
-        getAuthenticatedProfile?: (
-            username: string,
-            context: ProviderCallContext
-        ) => Promise<InstagramProfile | null>;
         getFallbackProfile?: typeof getApifyOrdinaryPreflightProfile;
         /** Full profile collection for the B-lite single-collection cohort path. */
         getFullProfile?: typeof getApifyOrdinaryPreflightProfile;
@@ -2165,7 +2113,9 @@ export async function processPreflight(
     const providerRuns = dependencies.providerRunStore ?? preflightProviderRunStore;
     const runtime = dependencies.env ?? process.env;
     const profileProvider = runtime.PREFLIGHT_PROFILE_PROVIDER;
-    const useFreeApifyPool = profileProvider === 'apify_pool';
+    // The free Apify pool is the only ordinary preflight reader. An unset provider
+    // means the same pool; any other value is a configuration error below.
+    const useFreeApifyPool = profileProvider === undefined || profileProvider === 'apify_pool';
     const assertPoolSlot = (credentialSlot: ProviderRunCheckpoint['credentialSlot']) => {
         if (useFreeApifyPool && !APIFY_FREE_CREDENTIAL_SLOTS.some(slot => slot === credentialSlot)) {
             throw new Error('SCRAPING_CONFIG_ERROR: stored preflight credential is outside the free pool.');
@@ -2460,11 +2410,6 @@ export async function processPreflight(
             inputHash,
         });
         if (existingRun) assertPoolSlot(existingRun.credentialSlot);
-        const useAuthenticatedProfile = !useFreeApifyPool
-            && !existingRun
-            && !isAnonymousPreflight
-            && !isBetatest
-            && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
 
         let profile: OrdinaryPreflightProfile | null;
         let bliteProviderRun: StoredPreflightProviderRun | null = null;
@@ -2630,7 +2575,7 @@ export async function processPreflight(
                     await releaseCache(inputHash, cacheLease).catch(() => undefined);
                 }
             }
-        } else if (existingRun && !useAuthenticatedProfile) {
+        } else if (existingRun) {
             if (
                 betaHold
                 && existingRun.credentialSlot !== betaHold.credentialSlot
@@ -2676,7 +2621,7 @@ export async function processPreflight(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
-        } else if (isBetatest || useFreeApifyPool) {
+        } else {
             const bound = await bindProviderRun({
                 store: providerRuns,
                 claim,
@@ -2694,55 +2639,6 @@ export async function processPreflight(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
-        } else if (useAuthenticatedProfile) {
-            const authenticatedProvider = dependencies.getAuthenticatedProfile
-                ?? selfHostedAuthProvider.getProfileSummary;
-            if (!authenticatedProvider) {
-                throw new Error('SCRAPING_CONFIG_ERROR: authenticated profile summary is unavailable.');
-            }
-            profile = await authenticatedProvider(claim.targetInstagramId, {
-                selfHostedAuthIdentity: preflightSelfHostedAuthIdentity({
-                    preflightId: claim.preflightId,
-                    inputHash,
-                }),
-                recordUsage: () => undefined,
-            });
-            if (profile) assertMatchingProfile(profile, claim.targetInstagramId);
-        } else {
-            assertPreflightRuntimePolicy(dependencies.env);
-            try {
-                profile = await (dependencies.getProfile ?? getSelfHostedProfileSummary)(
-                    claim.targetInstagramId,
-                    {
-                        invocationDeadlineAtMs:
-                            workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
-                    }
-                );
-                if (profile) assertMatchingProfile(profile, claim.targetInstagramId);
-            } catch (error) {
-                const failure = classifyPreflightError(error);
-                if (!failure.paidFallbackEligible) throw error;
-                logPreflightProfileFallbackEntry({
-                    operation: 'profile',
-                    failure,
-                    existingRun: false,
-                });
-                const identity = preflightProviderIdentity(
-                    betaHold?.credentialSlot
-                    ?? 'primary'
-                );
-                const bound = await bindProviderRun({
-                    store: providerRuns,
-                    claim,
-                    inputHash,
-                    identity,
-                    freePool: !betaHold,
-                });
-                profile = await readSummary(
-                    claim.targetInstagramId,
-                    fallbackCallContext(bound.checkpoint, workerStartedAt)
-                );
-            }
         }
         if (!profile) {
             await store.finalizeBlocked(claim, 'TARGET_NOT_FOUND');

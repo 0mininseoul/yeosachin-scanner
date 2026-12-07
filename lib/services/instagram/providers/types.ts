@@ -11,10 +11,8 @@ export type ProviderName =
     | 'apify'
     | 'coderx'
     | 'flashapi'
-    | 'rapidapi'
-    | 'selfhosted'
-    | 'selfhosted_auth';
-export type InteractionProviderName = 'apify' | 'selfhosted_auth' | 'disabled';
+    | 'rapidapi';
+export type InteractionProviderName = 'apify' | 'disabled';
 export const APIFY_CREDENTIAL_SLOTS = [
     'primary',
     'secondary',
@@ -178,22 +176,7 @@ export interface ScrapeRequestOptions {
     onProfileStart?(username: string): void | Promise<void>;
     /** Internal-only profile handoff for a presentation heartbeat after collection. */
     onProfileResolved?(profile: InstagramProfile): void | Promise<void>;
-    onSelfHostedAuthRunFinished?(receipt: SelfHostedAuthRunReceipt): void | Promise<void>;
-    /** Required for `selfhosted_auth`; callers must forward a V2-derived identity verbatim. */
-    selfHostedAuthIdentity?: SelfHostedAuthOperationIdentity;
     providerRun?: ProviderRunCheckpoint;
-}
-
-export interface SelfHostedAuthRunReceipt {
-    provider: 'selfhosted_auth';
-    runId: string;
-    accountSlot: 'primary';
-}
-
-/** Stable V2 identity forwarded verbatim to the authenticated worker for one operation. */
-export interface SelfHostedAuthOperationIdentity {
-    operationKey: string;
-    inputHash: string;
 }
 
 /** Durable hand-off for paid provider runs that may outlive one serverless invocation. */
@@ -290,13 +273,10 @@ export interface ProviderCallContext
     adoptedRelationshipSourceDeclaredCount?: number;
     onProfileStart?(username: string): void | Promise<void>;
     onProfileResolved?(profile: InstagramProfile): void | Promise<void>;
-    onSelfHostedAuthRunFinished?(receipt: SelfHostedAuthRunReceipt): void | Promise<void>;
-    /** Required for authenticated worker calls; never derive a content-only replacement. */
-    selfHostedAuthIdentity?: SelfHostedAuthOperationIdentity;
     recordUsage(delta: ProviderUsageDelta): void;
 }
 
-export type ProfileAttemptProvider = Extract<ProfileFetchSource, 'selfhosted' | 'apify'>;
+export type ProfileAttemptProvider = Extract<ProfileFetchSource, 'apify'>;
 export type ProfileAttemptSuccessOutcome = Extract<ProfileFetchOutcome, { status: 'success' }>;
 export type ProfileAttemptUnavailableOutcome = Extract<
     ProfileFetchOutcome,
@@ -315,7 +295,7 @@ export type ProfileAttemptResult =
 
 /**
  * 스크래핑 프로바이더. 각 프로바이더는 지원하는 기능만 구현한다.
- * (예: rapidapi는 getFollowing만, selfhosted는 getProfile/getProfilesBatch만)
+ * (예: rapidapi는 getFollowing만)
  */
 export interface ScraperProvider {
     readonly name: ProviderName;

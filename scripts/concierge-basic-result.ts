@@ -153,7 +153,6 @@ async function collectProfiles(targetUsername: string, rows: readonly EvidenceRo
         let snapshot: ProfilesBatchV2AttemptSnapshot | null = null;
         const result = await getProfilesBatchV2(batch, {
             requestId: OLD_REQUEST_ID,
-            freshApifyOnly: true,
             providerRun: binding.checkpoint,
             persistAttemptOutcomes: async value => { snapshot = value; },
         });

@@ -735,9 +735,6 @@ case "$command_line" in
           and .BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS == "60"
           and .PRECHECKOUT_BLITE_ENABLED == $blite_enabled
           and .PRECHECKOUT_BLITE_ROLLOUT_PERCENT == $blite_rollout_percent
-          and .SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED == "true"
-          and .SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS == "750"
-          and .SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS == "100"
           and .ANALYSIS_V2_RESULT_IMAGES_ENABLED == "false"
           and (keys | all(test("(TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY)$") | not))
       ' "$runtime_manifest" >/dev/null || exit 93
@@ -1753,45 +1750,21 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
-SELFHOSTED_AUTH_ENABLED="true"
-SELFHOSTED_AUTH_WORKER_URL="https://instagram-auth-worker.example.run.app"
-SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE="https://instagram-auth-worker.example.run.app"
-SELFHOSTED_AUTH_WORKER_TIMEOUT_MS="240000"
-SCRAPER_FOLLOWERS="selfhosted_auth"
-SCRAPER_FOLLOWING="selfhosted_auth"
-SCRAPER_LIKERS="selfhosted_auth"
-SCRAPER_COMMENTS="selfhosted_auth"
+SELFHOSTED_AUTH_ENABLED="false"
+SCRAPER_PROFILE="selfhosted"
+SCRAPER_PROFILES_BATCH="selfhosted"
+SCRAPER_FOLLOWERS="apify"
+SCRAPER_FOLLOWING="apify"
+SCRAPER_LIKERS="apify"
+SCRAPER_COMMENTS="apify"
 SCRAPER_FALLBACK="false"
 EOF
 
-# The route is authoritative for Analysis V2 paid collection. Keep a direct
-# selfhosted route fixture with all-Apify legacy selectors to prove the deploy
-# contract is validated independently of those selectors.
-sed \
-  -e 's/^ANALYSIS_V2_INSTAGRAM_ROUTE=.*/ANALYSIS_V2_INSTAGRAM_ROUTE="selfhosted_auth_v1"/' \
-  -e 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS="apify"/' \
-  -e 's/^SCRAPER_FOLLOWING=.*/SCRAPER_FOLLOWING="apify"/' \
-  -e 's/^SCRAPER_LIKERS=.*/SCRAPER_LIKERS="apify"/' \
-  -e 's/^SCRAPER_COMMENTS=.*/SCRAPER_COMMENTS="apify"/' \
-  "$temp_dir/runtime.env" >"$temp_dir/runtime-selfhosted-route.env"
-sed \
-  -e '/^SELFHOSTED_AUTH_WORKER_URL=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=/d' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-missing-worker.env"
-sed 's/^SELFHOSTED_AUTH_ENABLED=.*/SELFHOSTED_AUTH_ENABLED="false"/' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-auth-disabled.env"
-sed 's|^SELFHOSTED_AUTH_WORKER_URL=.*|SELFHOSTED_AUTH_WORKER_URL="https://:"|' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-bad-url.env"
-sed 's|^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=.*|SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE="https://different-auth-worker.example.run.app"|' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-bad-audience.env"
-sed 's/^SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=.*/SELFHOSTED_AUTH_WORKER_TIMEOUT_MS="999"/' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-bad-timeout.env"
+# The retired authenticated crawler can no longer be selected for paid
+# collection. Leftover keys of the retired crawlers above (SELFHOSTED_AUTH_ENABLED,
+# SCRAPER_PROFILE, SCRAPER_PROFILES_BATCH) stay harmless.
 sed 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS="selfhosted_auth"/' \
-  "$temp_dir/runtime-selfhosted-route.env" >"$temp_dir/runtime-selfhosted-route-mixed-selectors.env"
+  "$temp_dir/runtime.env" >"$temp_dir/runtime-retired-auth-selector.env"
 
 cat >"$temp_dir/runtime-provider-secret.env" <<'EOF'
 ANALYSIS_V2_MEDIA_ARTIFACT_BUCKET="test-project-analysis-v2-media"
@@ -1832,9 +1805,6 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -1851,9 +1821,6 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="true"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -1872,9 +1839,6 @@ BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
 NEXT_PUBLIC_SUPABASE_URL="https://abcdefghijklmnopqrst.supabase.co"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -2066,6 +2030,7 @@ for invalid_instagram_route in \
   'apify' \
   'APIFY_V1' \
   'selfhosted_auth' \
+  'selfhosted_auth_v1' \
   'selfhosted_auth_v2'; do
   if env "${common_env[@]}" \
     "ANALYSIS_V2_INSTAGRAM_ROUTE=$invalid_instagram_route" \
@@ -2076,84 +2041,46 @@ for invalid_instagram_route in \
   fi
   if [[ -n "$invalid_instagram_route" ]]; then
     assert_contains "$temp_dir/invalid-instagram-route-${#invalid_instagram_route}.out" \
-      "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1 or selfhosted_auth_v1"
+      "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1"
   else
     assert_contains "$temp_dir/invalid-instagram-route-${#invalid_instagram_route}.out" \
       "ANALYSIS_V2_INSTAGRAM_ROUTE is required"
   fi
 done
 
-# A selfhosted-auth route must carry a complete nonsecret worker contract even
-# when every legacy selector remains Apify. The deployment script validates the
-# supplied manifest itself and reuses its projection during a real state check.
-: >"$temp_dir/worker-selfhosted-route-explicit-events.out"
+# A runtime manifest that still selects the retired authenticated crawler is
+# rejected before any Cloud Run mutation.
+: >"$temp_dir/runtime-retired-auth-selector-events.out"
+if env "${common_env[@]}" \
+  'FAKE_GCLOUD_STATE=prerequisites_ready' \
+  "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-retired-auth-selector.env" \
+  "FAKE_GCLOUD_EVENT_LOG=$temp_dir/runtime-retired-auth-selector-events.out" \
+  bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
+  >"$temp_dir/runtime-retired-auth-selector.out" 2>&1; then
+  fail "runtime manifest selecting the retired selfhosted_auth provider was accepted"
+fi
+assert_contains "$temp_dir/runtime-retired-auth-selector.out" \
+  'runtime env file must select apify for followers, following, likers, and comments'
+assert_not_contains "$temp_dir/runtime-retired-auth-selector.out" 'SECRET_SENTINEL'
+[[ ! -s "$temp_dir/runtime-retired-auth-selector-events.out" ]] \
+  || fail "retired selfhosted_auth runtime manifest reached a Cloud Run mutation"
+
+# Leftover keys of the retired authenticated crawler on a running service are
+# ignored: a check against such a service still verifies cleanly.
+: >"$temp_dir/worker-retired-auth-leftover-events.out"
 env "${common_env[@]}" \
   'FAKE_GCLOUD_STATE=ready' \
-  'ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1' \
   'FAKE_GCLOUD_SELFHOSTED_AUTH_ENABLED=true' \
   'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_URL=https://instagram-auth-worker.example.run.app' \
   'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_AUDIENCE=https://instagram-auth-worker.example.run.app' \
   'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=240000' \
-  'FAKE_GCLOUD_SCRAPER_FOLLOWERS=apify' \
-  'FAKE_GCLOUD_SCRAPER_FOLLOWING=apify' \
-  'FAKE_GCLOUD_SCRAPER_LIKERS=apify' \
-  'FAKE_GCLOUD_SCRAPER_COMMENTS=apify' \
-  'FAKE_GCLOUD_SCRAPER_FALLBACK=false' \
-  "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-selfhosted-route.env" \
-  "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-selfhosted-route-explicit-events.out" \
+  "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-retired-auth-leftover-events.out" \
   bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-  >"$temp_dir/worker-selfhosted-route-explicit.out"
-assert_contains "$temp_dir/worker-selfhosted-route-explicit.out" \
+  >"$temp_dir/worker-retired-auth-leftover.out"
+assert_contains "$temp_dir/worker-retired-auth-leftover.out" \
   'Analysis V2 Cloud Run worker and Cloud Tasks integration verified'
-[[ ! -s "$temp_dir/worker-selfhosted-route-explicit-events.out" ]] \
-  || fail "explicit selfhosted-auth check reached a Cloud Run mutation"
-
-for invalid_selfhosted_route in \
-  missing-worker \
-  auth-disabled \
-  bad-url \
-  bad-audience \
-  bad-timeout \
-  mixed-selectors; do
-  : >"$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route-events.out"
-  if env "${common_env[@]}" \
-    'FAKE_GCLOUD_STATE=prerequisites_ready' \
-    'ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1' \
-    "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-selfhosted-route-$invalid_selfhosted_route.env" \
-    "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route-events.out" \
-    bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
-    >"$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route.out" 2>&1; then
-    fail "invalid selfhosted-auth route manifest was accepted: $invalid_selfhosted_route"
-  fi
-  assert_not_contains "$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route.out" \
-    'SECRET_SENTINEL'
-  [[ ! -s "$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route-events.out" ]] \
-    || fail "invalid selfhosted-auth route manifest reached a Cloud Run mutation: $invalid_selfhosted_route"
-done
-for invalid_selfhosted_route in missing-worker auth-disabled bad-url bad-audience bad-timeout; do
-  assert_contains "$temp_dir/worker-selfhosted-route-$invalid_selfhosted_route.out" \
-    'runtime env file must set selfhosted_auth_v1 with SELFHOSTED_AUTH_ENABLED=true'
-done
-assert_contains "$temp_dir/worker-selfhosted-route-mixed-selectors.out" \
-  'runtime env file must select one paid provider across followers, following, likers, and comments'
-
-# A canonical first deployment cannot infer a selfhosted worker contract from
-# defaults. With no service and no runtime manifest it fails before a deploy or
-# any other Cloud Run mutation.
-: >"$temp_dir/worker-selfhosted-route-first-deploy-events.out"
-if env "${common_env[@]}" \
-  'FAKE_GCLOUD_STATE=prerequisites_ready' \
-  'ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1' \
-  'ANALYSIS_V2_WORKER_ENV_VARS_FILE=' \
-  "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-selfhosted-route-first-deploy-events.out" \
-  bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
-  >"$temp_dir/worker-selfhosted-route-first-deploy.out" 2>&1; then
-  fail "canonical first selfhosted-auth deployment without a manifest was accepted"
-fi
-assert_contains "$temp_dir/worker-selfhosted-route-first-deploy.out" \
-  'selfhosted_auth_v1 requires a complete runtime manifest for a first deployment'
-[[ ! -s "$temp_dir/worker-selfhosted-route-first-deploy-events.out" ]] \
-  || fail "first selfhosted-auth deployment without a manifest reached a Cloud Run mutation"
+[[ ! -s "$temp_dir/worker-retired-auth-leftover-events.out" ]] \
+  || fail "check against leftover selfhosted-auth keys reached a Cloud Run mutation"
 
 if env "${common_env[@]}" \
   'FAKE_GCLOUD_STATE=ready' \
@@ -4733,62 +4660,16 @@ fi
 assert_contains "$temp_dir/runtime-wrong-slot.out" \
   "runtime env file must set the exact selected ANALYSIS_V2_APIFY_API_TOKEN_SLOT"
 
-sed 's/^SCRAPER_FALLBACK=.*/SCRAPER_FALLBACK="true"/' \
-  "$temp_dir/runtime.env" >"$temp_dir/runtime-auth-fallback.env"
+sed 's/^SCRAPER_FALLBACK=.*/SCRAPER_FALLBACK="maybe"/' \
+  "$temp_dir/runtime.env" >"$temp_dir/runtime-invalid-fallback.env"
 if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=prerequisites_ready' \
-  "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-auth-fallback.env" \
+  "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-invalid-fallback.env" \
   bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
-  >"$temp_dir/runtime-auth-fallback.out" 2>&1; then
-  fail "runtime manifest accepted selfhosted_auth with Apify fallback enabled"
+  >"$temp_dir/runtime-invalid-fallback.out" 2>&1; then
+  fail "runtime manifest accepted an invalid SCRAPER_FALLBACK value"
 fi
-assert_contains "$temp_dir/runtime-auth-fallback.out" \
-  "runtime env file must keep SCRAPER_FALLBACK=false for selfhosted_auth"
-
-sed \
-  -e 's|^SELFHOSTED_AUTH_WORKER_URL=.*|SELFHOSTED_AUTH_WORKER_URL="https://user:pass@instagram-auth-worker.example.run.app"|' \
-  -e 's|^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=.*|SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE="https://user:pass@instagram-auth-worker.example.run.app"|' \
-  "$temp_dir/runtime.env" >"$temp_dir/runtime-auth-userinfo.env"
-if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=prerequisites_ready' \
-  "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-auth-userinfo.env" \
-  bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
-  >"$temp_dir/runtime-auth-userinfo.out" 2>&1; then
-  fail "runtime manifest accepted userinfo in selfhosted-auth worker URL"
-fi
-assert_contains "$temp_dir/runtime-auth-userinfo.out" \
-  "runtime env file must set a private HTTPS selfhosted-auth worker URL"
-
-# Legacy Apify-route manifests may still select selfhosted_auth for the
-# profile/relationship providers. They must use the same strict worker
-# origin/auth-mode contract as the named selfhosted route, before any mutation.
-cp "$temp_dir/runtime.env" "$temp_dir/runtime-legacy-selfhosted.env"
-printf '%s\n' \
-  'SCRAPER_PROFILE="selfhosted_auth"' \
-  'SCRAPER_PROFILES_BATCH="selfhosted_auth"' \
-  >>"$temp_dir/runtime-legacy-selfhosted.env"
-sed \
-  -e 's|^SELFHOSTED_AUTH_WORKER_URL=.*|SELFHOSTED_AUTH_WORKER_URL="https://:"|' \
-  -e 's|^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=.*|SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE="https://:"|' \
-  "$temp_dir/runtime-legacy-selfhosted.env" \
-  >"$temp_dir/runtime-legacy-selfhosted-bad-origin.env"
-cp "$temp_dir/runtime-legacy-selfhosted.env" \
-  "$temp_dir/runtime-legacy-selfhosted-bad-mode.env"
-printf '%s\n' 'SELFHOSTED_AUTH_WORKER_AUTH_MODE=bearer' \
-  >>"$temp_dir/runtime-legacy-selfhosted-bad-mode.env"
-for invalid_legacy_selfhosted in bad-origin bad-mode; do
-  : >"$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted-events.out"
-  if env "${common_env[@]}" \
-    'FAKE_GCLOUD_STATE=prerequisites_ready' \
-    "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted.env" \
-    "FAKE_GCLOUD_EVENT_LOG=$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted-events.out" \
-    bash "$script_dir/deploy-analysis-v2-worker.sh" --dry-run \
-    >"$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted.out" 2>&1; then
-    fail "invalid legacy selfhosted-auth runtime contract was accepted: $invalid_legacy_selfhosted"
-  fi
-  assert_contains "$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted.out" \
-    'runtime env file must set a private HTTPS selfhosted-auth worker URL'
-  [[ ! -s "$temp_dir/runtime-legacy-selfhosted-$invalid_legacy_selfhosted-events.out" ]] \
-    || fail "invalid legacy selfhosted-auth runtime reached a mutation: $invalid_legacy_selfhosted"
-done
+assert_contains "$temp_dir/runtime-invalid-fallback.out" \
+  "runtime env file must set SCRAPER_FALLBACK to true or false"
 
 if env "${common_env[@]}" 'FAKE_GCLOUD_STATE=prerequisites_ready' \
   "ANALYSIS_V2_WORKER_ENV_VARS_FILE=$temp_dir/runtime.env" \
@@ -4943,77 +4824,6 @@ assert_contains "$temp_dir/worker-check.out" \
   "task OIDC identity has exact actAs principals and no token-creator role"
 assert_contains "$temp_dir/worker-check.out" \
   "Analysis V2 recovery and preflight retention schedulers verified"
-
-# A no-manifest update/check retains the service's nonsecret selfhosted-auth
-# contract. The active known-good revision must carry the exact same projection.
-retained_selfhosted_env=(
-  "${common_env[@]}"
-  'FAKE_GCLOUD_STATE=ready'
-  'ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1'
-  'ANALYSIS_V2_WORKER_ENV_VARS_FILE='
-  'FAKE_GCLOUD_SERVICE_INSTAGRAM_ROUTE=selfhosted_auth_v1'
-  'FAKE_GCLOUD_ACTIVE_INSTAGRAM_ROUTE=selfhosted_auth_v1'
-  'FAKE_GCLOUD_SELFHOSTED_AUTH_ENABLED=true'
-  'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_URL=https://instagram-auth-worker.example.run.app'
-  'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_AUDIENCE=https://instagram-auth-worker.example.run.app'
-  'FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=240000'
-  'FAKE_GCLOUD_SCRAPER_FOLLOWERS=apify'
-  'FAKE_GCLOUD_SCRAPER_FOLLOWING=apify'
-  'FAKE_GCLOUD_SCRAPER_LIKERS=apify'
-  'FAKE_GCLOUD_SCRAPER_COMMENTS=apify'
-  'FAKE_GCLOUD_SCRAPER_FALLBACK=false'
-  'FAKE_GCLOUD_ACTIVE_SCRAPER_FOLLOWERS=apify'
-  'FAKE_GCLOUD_ACTIVE_SCRAPER_FOLLOWING=apify'
-  'FAKE_GCLOUD_ACTIVE_SCRAPER_LIKERS=apify'
-  'FAKE_GCLOUD_ACTIVE_SCRAPER_COMMENTS=apify'
-  'FAKE_GCLOUD_ACTIVE_SCRAPER_FALLBACK=false'
-)
-env "${retained_selfhosted_env[@]}" \
-  bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-  >"$temp_dir/worker-selfhosted-route-retained-check.out"
-assert_contains "$temp_dir/worker-selfhosted-route-retained-check.out" \
-  'Analysis V2 Cloud Run worker and Cloud Tasks integration verified'
-
-for retained_selfhosted_invalid in \
-  missing-worker \
-  bad-url; do
-  case "$retained_selfhosted_invalid" in
-    missing-worker)
-      retained_override='FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_URL='
-      ;;
-    bad-url)
-      retained_override='FAKE_GCLOUD_SELFHOSTED_AUTH_WORKER_URL=https://:'
-      ;;
-    *) fail "unknown retained selfhosted-auth fixture: $retained_selfhosted_invalid" ;;
-  esac
-  : >"$temp_dir/worker-selfhosted-route-retained-$retained_selfhosted_invalid-events.out"
-  if env "${retained_selfhosted_env[@]}" \
-    "$retained_override" \
-    "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-selfhosted-route-retained-$retained_selfhosted_invalid-events.out" \
-    bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-    >"$temp_dir/worker-selfhosted-route-retained-$retained_selfhosted_invalid.out" 2>&1; then
-    fail "invalid retained selfhosted-auth service contract was accepted: $retained_selfhosted_invalid"
-  fi
-  assert_contains "$temp_dir/worker-selfhosted-route-retained-$retained_selfhosted_invalid.out" \
-    'retained Cloud Run service template must set selfhosted_auth_v1 with SELFHOSTED_AUTH_ENABLED=true'
-  [[ ! -s "$temp_dir/worker-selfhosted-route-retained-$retained_selfhosted_invalid-events.out" ]] \
-    || fail "invalid retained selfhosted-auth service reached a mutation: $retained_selfhosted_invalid"
-done
-
-# A service/revision mismatch is unsafe even when each individual contract is
-# valid, because rollback would restore a different auth worker.
-: >"$temp_dir/worker-selfhosted-route-retained-mismatch-events.out"
-if env "${retained_selfhosted_env[@]}" \
-  'FAKE_GCLOUD_ACTIVE_SELFHOSTED_AUTH_WORKER_AUDIENCE=https://different-auth-worker.example.run.app' \
-  "FAKE_GCLOUD_EVENT_LOG=$temp_dir/worker-selfhosted-route-retained-mismatch-events.out" \
-  bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-  >"$temp_dir/worker-selfhosted-route-retained-mismatch.out" 2>&1; then
-  fail "retained selfhosted-auth service/revision contract mismatch was accepted"
-fi
-assert_contains "$temp_dir/worker-selfhosted-route-retained-mismatch.out" \
-  'retained Cloud Run known-good revision must set selfhosted_auth_v1 with SELFHOSTED_AUTH_ENABLED=true'
-[[ ! -s "$temp_dir/worker-selfhosted-route-retained-mismatch-events.out" ]] \
-  || fail "retained selfhosted-auth mismatch reached a mutation"
 
 printf 'ENABLED\n' >"$temp_dir/recovery-scheduler-state"
 : >"$temp_dir/recovery-scheduler-mutations.out"
@@ -5386,17 +5196,22 @@ fi
 assert_contains "$temp_dir/recovery-gate-drift.out" \
   "Cloud Run worker queue, gate, target, or OIDC runtime configuration has drifted"
 
+# Leftover global gate keys of the retired self-hosted crawler on a running
+# service are ignored, whatever their value.
 for selfhosted_global_drift_state in \
   runtime_selfhosted_global_gate_drift \
   runtime_selfhosted_global_interval_drift \
   runtime_selfhosted_response_guard_drift; do
-  if env "${common_env[@]}" "FAKE_GCLOUD_STATE=$selfhosted_global_drift_state" \
+  : >"$temp_dir/$selfhosted_global_drift_state-events.out"
+  env "${common_env[@]}" "FAKE_GCLOUD_STATE=$selfhosted_global_drift_state" \
+    "FAKE_GCLOUD_EVENT_LOG=$temp_dir/$selfhosted_global_drift_state-events.out" \
     bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-    >"$temp_dir/$selfhosted_global_drift_state.out" 2>&1; then
-    fail "Cloud Run self-hosted global profile gate drift was accepted: $selfhosted_global_drift_state"
-  fi
+    >"$temp_dir/$selfhosted_global_drift_state.out" 2>&1 \
+    || fail "leftover self-hosted global profile gate value was rejected: $selfhosted_global_drift_state"
   assert_contains "$temp_dir/$selfhosted_global_drift_state.out" \
-    "Cloud Run worker runtime, scaling, egress, or artifact config has drifted"
+    'Analysis V2 Cloud Run worker and Cloud Tasks integration verified'
+  [[ ! -s "$temp_dir/$selfhosted_global_drift_state-events.out" ]] \
+    || fail "check against leftover self-hosted global keys reached a Cloud Run mutation"
 done
 
 for forbidden_runtime_gate in runtime_admission_env runtime_legacy_gate_env; do

@@ -23,7 +23,7 @@ import {
 afterEach(() => __resetProvidersForTest());
 
 function providerWith(over: Partial<ScraperProvider>): ScraperProvider {
-    return { name: 'selfhosted', ...over } as ScraperProvider;
+    return { name: 'apify', ...over } as ScraperProvider;
 }
 
 describe('라우팅', () => {
@@ -46,17 +46,36 @@ describe('라우팅', () => {
         }));
     });
 
-    it('SCRAPER_PROFILE=selfhosted면 selfhosted.getProfile을 쓴다', async () => {
+    it('남은 SCRAPER_PROFILE/SCRAPER_PROFILES_BATCH=selfhosted 값은 무시하고 Apify를 쓴다', async () => {
         const getProfile = vi.fn().mockResolvedValue({ username: 'x' });
+        const profilesBatch = vi.fn().mockResolvedValue([{ username: 'x' }]);
         __setProvidersForTest(
-            { SCRAPER_PROFILE: 'selfhosted' },
-            { selfhosted: providerWith({ name: 'selfhosted', getProfile }) }
+            { SCRAPER_PROFILE: 'selfhosted', SCRAPER_PROFILES_BATCH: 'selfhosted' },
+            { apify: providerWith({ name: 'apify', getProfile, getProfilesBatch: profilesBatch }) }
         );
         const p = await getInstagramProfile('x');
         expect(p).toEqual({ username: 'x' });
         expect(getProfile).toHaveBeenCalledWith('x', expect.objectContaining({
             recordUsage: expect.any(Function),
         }));
+        await expect(getProfilesBatch(['x'], 1)).resolves.toEqual([{ username: 'x' }]);
+        expect(profilesBatch).toHaveBeenCalledOnce();
+    });
+
+    it('명시적 selfhosted 프로필 provider 요청은 provider 호출 전에 거부한다', async () => {
+        const getProfile = vi.fn().mockResolvedValue({ username: 'x' });
+        const profilesBatch = vi.fn().mockResolvedValue([{ username: 'x' }]);
+        __setProvidersForTest(
+            {},
+            { apify: providerWith({ name: 'apify', getProfile, getProfilesBatch: profilesBatch }) }
+        );
+
+        await expect(getInstagramProfile('x', { provider: 'selfhosted' as never }))
+            .rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        await expect(getProfilesBatch(['x'], 1, { provider: 'selfhosted' as never }))
+            .rejects.toThrow('SCRAPING_CONFIG_ERROR');
+        expect(getProfile).not.toHaveBeenCalled();
+        expect(profilesBatch).not.toHaveBeenCalled();
     });
 
     it('optional trailing options로 요청별 프로바이더를 고른다', async () => {
@@ -76,29 +95,21 @@ describe('라우팅', () => {
         expect(flash).not.toHaveBeenCalled();
     });
 
-    it('kill switch가 꺼진 request override는 provider 호출과 Apify 폴백 전에 거부한다', async () => {
-        const selfhostedAuth = vi.fn().mockRejectedValue(new Error('must not run'));
+    it('rejects a stored retired selfhosted_auth override before any provider call', async () => {
         const apify = vi.fn().mockResolvedValue([]);
         __setProvidersForTest(
             {
                 SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FALLBACK: 'true',
-                SELFHOSTED_AUTH_ENABLED: 'false',
+                SELFHOSTED_AUTH_ENABLED: 'true',
             },
-            {
-                selfhosted_auth: providerWith({
-                    name: 'selfhosted_auth',
-                    getFollowers: selfhostedAuth,
-                }),
-                apify: providerWith({ name: 'apify', getFollowers: apify }),
-            }
+            { apify: providerWith({ name: 'apify', getFollowers: apify }) }
         );
 
         await expect(getFollowers('x', 1, {
-            provider: 'selfhosted_auth',
+            provider: 'selfhosted_auth' as never,
             fallback: true,
-        })).rejects.toThrow('SELFHOSTED_AUTH_ENABLED');
-        expect(selfhostedAuth).not.toHaveBeenCalled();
+        })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         expect(apify).not.toHaveBeenCalled();
     });
 
@@ -158,33 +169,37 @@ describe('라우팅', () => {
     });
 
     it('stored Apify run ID가 있으면 원래 primary 대신 같은 run을 재개한다', async () => {
-        const selfhosted = vi.fn().mockResolvedValue({ username: 'selfhosted-result' });
-        const apify = vi.fn().mockResolvedValue({ username: 'apify-result' });
+        const flash = vi.fn().mockResolvedValue([]);
+        const apify = vi.fn().mockResolvedValue([
+            { username: 'apify-result', isPrivate: false, isVerified: false },
+        ]);
         const onCostRunStarted = vi.fn();
         const onCostRunFinished = vi.fn();
         __setProvidersForTest(
-            { SCRAPER_PROFILE: 'selfhosted', SCRAPER_FALLBACK: 'true' },
+            { SCRAPER_FOLLOWERS: 'flashapi', SCRAPER_FALLBACK: 'true' },
             {
-                selfhosted: providerWith({ name: 'selfhosted', getProfile: selfhosted }),
-                apify: providerWith({ name: 'apify', getProfile: apify }),
+                flashapi: providerWith({ name: 'flashapi', getFollowers: flash }),
+                apify: providerWith({ name: 'apify', getFollowers: apify }),
             }
         );
 
-        await expect(getInstagramProfile('x', {
+        await expect(getFollowers('x', 1, {
             providerRun: {
                 resumeRunId: 'StoredRun12345678',
                 logicalProvider: 'apify',
-                actorId: 'apify/profile-scraper',
+                actorId: 'apify/relationship-scraper',
                 credentialSlot: 'secondary',
                 maxChargeUsd: 0.25,
                 onRunStarted: vi.fn(),
                 onCostRunStarted,
                 onCostRunFinished,
             },
-        })).resolves.toEqual({ username: 'apify-result' });
+        })).resolves.toEqual([
+            { username: 'apify-result', isPrivate: false, isVerified: false },
+        ]);
 
-        expect(selfhosted).not.toHaveBeenCalled();
-        expect(apify).toHaveBeenCalledWith('x', expect.objectContaining({
+        expect(flash).not.toHaveBeenCalled();
+        expect(apify).toHaveBeenCalledWith('x', 1, expect.objectContaining({
             resumeRunId: 'StoredRun12345678',
             credentialSlot: 'secondary',
             maxChargeUsd: 0.25,
@@ -305,29 +320,14 @@ describe('라우팅', () => {
 });
 
 describe('폴백', () => {
-    it('fallback=true면 selfhosted 실패 시 외부(apify)로 폴백한다', async () => {
-        const selfFail = vi.fn().mockRejectedValue(new Error('SCRAPING_ERROR: blocked'));
-        const apifyOk = vi.fn().mockResolvedValue({ username: 'fallback' });
+    it('프로필 실패는 SCRAPER_FALLBACK=true여도 자동 폴백 없이 그대로 throw된다', async () => {
+        const apifyFail = vi.fn().mockRejectedValue(new Error('SCRAPING_ERROR: blocked'));
         __setProvidersForTest(
-            { SCRAPER_PROFILE: 'selfhosted', SCRAPER_FALLBACK: 'true' },
-            {
-                selfhosted: providerWith({ name: 'selfhosted', getProfile: selfFail }),
-                apify: providerWith({ name: 'apify', getProfile: apifyOk }),
-            }
-        );
-        const p = await getInstagramProfile('x');
-        expect(p).toEqual({ username: 'fallback' });
-        expect(selfFail).toHaveBeenCalled();
-        expect(apifyOk).toHaveBeenCalled();
-    });
-
-    it('fallback=false면 selfhosted 실패가 그대로 throw된다', async () => {
-        const selfFail = vi.fn().mockRejectedValue(new Error('SCRAPING_ERROR: blocked'));
-        __setProvidersForTest(
-            { SCRAPER_PROFILE: 'selfhosted', SCRAPER_FALLBACK: 'false' },
-            { selfhosted: providerWith({ name: 'selfhosted', getProfile: selfFail }) }
+            { SCRAPER_FALLBACK: 'true' },
+            { apify: providerWith({ name: 'apify', getProfile: apifyFail }) }
         );
         await expect(getInstagramProfile('x')).rejects.toThrow('blocked');
+        expect(apifyFail).toHaveBeenCalledOnce();
     });
 
     it('수동 FlashAPI relationship 실패는 자동 폴백 없이 telemetry를 남긴다', async () => {
@@ -548,71 +548,19 @@ describe('폴백', () => {
         expect(flash).not.toHaveBeenCalled();
     });
 
-    it('프로필 배치의 primary 성공분을 보존하고 누락만 fallback으로 보충한다', async () => {
+    it('일반 프로필 배치의 누락은 보충 호출 없이 SCRAPING_INCOMPLETE_ERROR로 거부한다', async () => {
         const incomplete = vi.fn().mockResolvedValue([{ username: 'alice' }]);
-        const complete = vi.fn().mockResolvedValue([{ username: 'bob' }]);
         __setProvidersForTest(
-            { SCRAPER_PROFILES_BATCH: 'selfhosted', SCRAPER_FALLBACK: 'true' },
-            {
-                selfhosted: providerWith({ name: 'selfhosted', getProfilesBatch: incomplete }),
-                apify: providerWith({ name: 'apify', getProfilesBatch: complete }),
-            }
+            { SCRAPER_FALLBACK: 'true' },
+            { apify: providerWith({ name: 'apify', paid: true, getProfilesBatch: incomplete }) }
         );
 
-        await expect(getProfilesBatch(['alice', 'bob'])).resolves.toHaveLength(2);
-        expect(incomplete).toHaveBeenCalledOnce();
-        expect(complete).toHaveBeenCalledOnce();
-        expect(complete).toHaveBeenCalledWith(
-            ['bob'],
-            1,
-            expect.objectContaining({ recordUsage: expect.any(Function) })
-        );
-
-        complete.mockResolvedValue([]);
         await expect(getProfilesBatch(['alice', 'bob']))
             .rejects.toThrow('SCRAPING_INCOMPLETE_ERROR');
+        expect(incomplete).toHaveBeenCalledOnce();
     });
 
-    it('durable 프로필 fallback은 재개 가능한 고정 배치 전체를 실행한다', async () => {
-        const makeProfile = (username: string): InstagramProfile => ({
-            username,
-            followersCount: 0,
-            followingCount: 0,
-            postsCount: 0,
-            isPrivate: false,
-            isVerified: false,
-        });
-        const primary = vi.fn(async () => [makeProfile('first')]);
-        const fallback = vi.fn(async (usernames: string[]) => usernames.map(makeProfile));
-        __setProvidersForTest({
-            SCRAPER_PROFILES_BATCH: 'selfhosted',
-            SCRAPER_FALLBACK: 'true',
-        }, {
-            selfhosted: providerWith({
-                name: 'selfhosted',
-                paid: false,
-                getProfilesBatch: primary,
-            }),
-            apify: providerWith({
-                name: 'apify',
-                paid: true,
-                getProfilesBatch: fallback,
-            }),
-        });
-
-        const result = await getProfilesBatch(['first', 'second'], 2, {
-            providerRun: {},
-        });
-
-        expect(fallback).toHaveBeenCalledWith(
-            ['first', 'second'],
-            2,
-            expect.any(Object)
-        );
-        expect(result.map(item => item.username)).toEqual(['first', 'second']);
-    });
-
-    it('durable 프로필 fallback은 완전성 기준을 통과한 부분 결과를 재결제 없이 반환한다', async () => {
+    it('durable 유료 프로필 배치는 한 계정 누락까지 재결제 없이 반환한다', async () => {
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
         const makeProfile = (username: string): InstagramProfile => ({
             username,
@@ -622,15 +570,7 @@ describe('폴백', () => {
             isPrivate: false,
             isVerified: false,
         });
-        __setProvidersForTest({
-            SCRAPER_PROFILES_BATCH: 'selfhosted',
-            SCRAPER_FALLBACK: 'true',
-        }, {
-            selfhosted: providerWith({
-                name: 'selfhosted',
-                paid: false,
-                getProfilesBatch: vi.fn().mockResolvedValue([]),
-            }),
+        __setProvidersForTest({ SCRAPER_FALLBACK: 'true' }, {
             apify: providerWith({
                 name: 'apify',
                 paid: true,
@@ -642,16 +582,8 @@ describe('폴백', () => {
             .resolves.toHaveLength(29);
     });
 
-    it('durable paid fallback은 작은 tail에서 unavailable 계정을 누락해도 반환한다', async () => {
-        __setProvidersForTest({
-            SCRAPER_PROFILES_BATCH: 'selfhosted',
-            SCRAPER_FALLBACK: 'true',
-        }, {
-            selfhosted: providerWith({
-                name: 'selfhosted',
-                paid: false,
-                getProfilesBatch: vi.fn().mockRejectedValue(new Error('primary failed')),
-            }),
+    it('durable 유료 프로필 배치는 작은 tail에서 unavailable 계정을 누락해도 반환한다', async () => {
+        __setProvidersForTest({ SCRAPER_FALLBACK: 'true' }, {
             apify: providerWith({
                 name: 'apify',
                 paid: true,
@@ -663,17 +595,9 @@ describe('폴백', () => {
             .resolves.toEqual([]);
     });
 
-    it('durable paid fallback도 batch에서 여러 계정 누락은 거부한다', async () => {
+    it('durable 유료 프로필 배치도 여러 계정 누락은 거부한다', async () => {
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
-        __setProvidersForTest({
-            SCRAPER_PROFILES_BATCH: 'selfhosted',
-            SCRAPER_FALLBACK: 'true',
-        }, {
-            selfhosted: providerWith({
-                name: 'selfhosted',
-                paid: false,
-                getProfilesBatch: vi.fn().mockRejectedValue(new Error('primary failed')),
-            }),
+        __setProvidersForTest({ SCRAPER_FALLBACK: 'true' }, {
             apify: providerWith({
                 name: 'apify',
                 paid: true,

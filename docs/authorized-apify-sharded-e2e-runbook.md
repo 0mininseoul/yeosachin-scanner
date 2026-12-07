@@ -107,7 +107,7 @@ intake와 worker의 모든 runtime에서 유지한다.
 9. 정상 공개 preflight/얼리버드 intake는 staging 전체에서 `ANALYSIS_V2_ADMISSION_ENABLED=true`이고 normal no-header 요청은 `production`에 남는지 확인한다. paid webhook은 `awaiting_operator`까지만 만들고 outbox/operator approval 전에는 분석 요청이나 task를 자동 생성하지 않아야 한다. 별도의 signed `test_entitlement`는 exact owner/target 한 건만 허용해야 한다. 예상 밖 ordinary preflight 또는 work가 관측되면 시작을 중단하고 그 작업이 terminal/empty가 된 뒤 empty-work gate를 처음부터 다시 실행한다.
 10. In the browser session, confirm the Supabase user email is exactly `ym1113@kakao.com` and record its UUID.
 11. Confirm the preflight target is exactly `0_min._.00`, the selected plan is exactly Standard and eligible, and the girlfriend exclusion decision is explicit. Do not substitute Plus.
-12. Confirm both Vercel and Cloud Run use `SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true`, `SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750`, and `SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100`. A coordination failure or guard overrun must stop the direct Instagram request; it must not be bypassed for an E2E.
+12. No self-hosted gate check is needed. The self-hosted public crawler and its global gate were removed on 2026-12-07, and leftover `SELFHOSTED_PROFILE_*` keys are ignored.
 13. Confirm Cloud Run has no traffic-tagged revision and exactly one revision receives 100% traffic. The deploy script rejects even a zero-percent tagged revision while Gemini concurrency remains process-local.
 14. Immediately before this canary, confirm there are no processing V2 requests, no claimed/running V2 jobs, no active provider runs, and no queued task from an earlier request. Wait for any old revision request to finish before promotion.
 
