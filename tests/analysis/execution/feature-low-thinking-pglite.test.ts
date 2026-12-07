@@ -10,6 +10,10 @@ const migration = readFileSync(new URL(
     '../../../supabase/migrations/20261207030000_pin_feature_low_thinking.sql',
     import.meta.url,
 ), 'utf8');
+const subjectMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261208000500_pin_feature_subject_screen.sql',
+    import.meta.url,
+), 'utf8');
 
 const V211 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}';
 const V212 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
@@ -20,7 +24,7 @@ function uuid(): string {
     return `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
 }
 
-describe('per-order low-thinking feature analysis pin', () => {
+describe('per-order feature analysis pins (LOW thinking, subject screen)', () => {
     let db: PGlite;
 
     async function order(paidAgo: string, options: { refunded?: boolean } = {}) {
@@ -50,15 +54,15 @@ describe('per-order low-thinking feature analysis pin', () => {
         paid: { id: string; user: string; preflight: string },
         suffix = '',
         policy = V211,
-    ): Promise<{ id: string; low: boolean }> {
+    ): Promise<{ id: string; low: boolean; subject: boolean }> {
         const id = uuid();
-        const rows = await db.query<{ feature_thinking_low: boolean }>(`
+        const rows = await db.query<{ feature_thinking_low: boolean; feature_subject_screen: boolean }>(`
             INSERT INTO public.analysis_requests (id, user_id, preflight_id, idempotency_key, pipeline_version,
                 plan_access_mode_snapshot, selected_plan_id_snapshot, policy_versions_snapshot)
             VALUES ($1, $2, $3, $4, 'v2', 'production', 'basic', $5::jsonb)
-            RETURNING feature_thinking_low
+            RETURNING feature_thinking_low, feature_subject_screen
         `, [id, paid.user, paid.preflight, `earlybird:${paid.id}${suffix}`, policy]);
-        return { id, low: rows.rows[0]!.feature_thinking_low };
+        return { id, low: rows.rows[0]!.feature_thinking_low, subject: rows.rows[0]!.feature_subject_screen };
     }
 
     async function setWindow(starts: string | null, ends: string | null) {
@@ -66,6 +70,15 @@ describe('per-order low-thinking feature analysis pin', () => {
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_low_thinking_starts_at = statement_timestamp() - $1::interval,
                 feature_low_thinking_ends_at = statement_timestamp() - $2::interval
+            WHERE singleton
+        `, [starts, ends]);
+    }
+
+    async function setSubjectWindow(starts: string | null, ends: string | null) {
+        await db.query(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_subject_screen_starts_at = statement_timestamp() - $1::interval,
+                feature_subject_screen_ends_at = statement_timestamp() - $2::interval
             WHERE singleton
         `, [starts, ends]);
     }
@@ -120,7 +133,7 @@ describe('per-order low-thinking feature analysis pin', () => {
             );
             CREATE TABLE public.analysis_v2_ai_attempts (
                 request_id uuid, job_key text, operation_key text, stage text, thinking_level text,
-                media_count smallint NOT NULL DEFAULT 0
+                media_count smallint NOT NULL DEFAULT 0, prompt_version text NOT NULL DEFAULT 'feature-analysis-v5'
             );
             CREATE TABLE public.analysis_v2_scheduler_operations (
                 request_id uuid, job_key text, operation_key text, stage text
@@ -170,6 +183,7 @@ describe('per-order low-thinking feature analysis pin', () => {
                 EXECUTE FUNCTION public.analysis_v2_enforce_profile_gender_plan();
         `);
         await db.exec(migration);
+        await db.exec(subjectMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -188,7 +202,8 @@ describe('per-order low-thinking feature analysis pin', () => {
             SELECT pg_get_triggerdef(oid) AS definition FROM pg_trigger
             WHERE tgname = 'pin_original_paid_public_display_name_triage'
         `);
-        expect(trigger.rows[0]!.definition).toContain('public_profile_text_triage, feature_thinking_low ON');
+        expect(trigger.rows[0]!.definition)
+            .toContain('public_profile_text_triage, feature_thinking_low, feature_subject_screen ON');
         await expect(db.exec(`
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_low_thinking_starts_at = now(), feature_low_thinking_ends_at = now() - interval '1 second'
@@ -277,5 +292,84 @@ describe('per-order low-thinking feature analysis pin', () => {
             INSERT INTO public.analysis_v2_scheduler_operations (request_id, job_key, operation_key, stage)
             VALUES ($1, 'track:profile-ai:batch:0', 'op-scheduler', 'featureAnalysis')
         `, [flagged.id]);
+    });
+
+    it('patches the subject screen once and keeps its window ordered', async () => {
+        const patchPass = subjectMigration.slice(
+            subjectMigration.indexOf('CREATE TEMPORARY TABLE feature_subject_screen_patches'),
+            subjectMigration.indexOf('$migration$;') + '$migration$;'.length,
+        );
+        await expect(db.exec(`BEGIN; ${patchPass}`))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_SCREEN_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+        await expect(db.exec(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_subject_screen_starts_at = now(), feature_subject_screen_ends_at = now() - interval '1 second'
+        `)).rejects.toThrow('analysis_v2_feature_subject_screen_window_check');
+    });
+
+    it('pins the subject screen by its own window and copies it to successors', async () => {
+        await setWindow(null, null);
+        await setSubjectWindow(null, null);
+        expect((await request(await order('5 minutes'))).subject).toBe(false);
+
+        await setSubjectWindow('1 hour', null);
+        const screened = await request(await order('30 minutes'));
+        expect(screened).toMatchObject({ low: false, subject: true });
+        expect((await request(await order('2 hours'))).subject).toBe(false);
+        expect((await request(await order('30 minutes'), '', V212)).subject).toBe(false);
+        expect((await request(await order('30 minutes', { refunded: true }))).subject).toBe(false);
+
+        const screenedOrder = await order('30 minutes');
+        const plainOrder = await order('2 hours');
+        expect((await request(screenedOrder)).subject).toBe(true);
+        expect((await request(plainOrder)).subject).toBe(false);
+        await setSubjectWindow('3 hours', '90 minutes');
+        expect((await request(screenedOrder, '.r1')).subject).toBe(true);
+        expect((await request(plainOrder, '.r1')).subject).toBe(false);
+        expect((await request(screenedOrder, '.r2', V212)).subject).toBe(false);
+
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET feature_subject_screen = false WHERE id = $1', [screened.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+    });
+
+    it('adds featureSubjectScreen to the runtime policy next to the LOW marker', async () => {
+        await setWindow('1 hour', null);
+        await setSubjectWindow('1 hour', null);
+        const both = await request(await order('30 minutes'));
+        await setWindow(null, null);
+        const subjectOnly = await request(await order('30 minutes'));
+        expect(await loadPolicy(both.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+        });
+        expect(await loadPolicy(subjectOnly.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+        });
+    });
+
+    it('refuses a featureAnalysis attempt whose prompt version disagrees with the subject flag', async () => {
+        await setWindow(null, null);
+        await setSubjectWindow('1 hour', null);
+        const screened = await request(await order('30 minutes'));
+        await setSubjectWindow(null, null);
+        const plain = await request(await order('30 minutes'));
+        const insertAttempt = (requestId: string, stage: string, promptVersion: string) => db.query(`
+            INSERT INTO public.analysis_v2_ai_attempts
+                (request_id, job_key, operation_key, stage, thinking_level, prompt_version)
+            VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'HIGH', $4)
+        `, [requestId, `op-${uuid()}`, stage, promptVersion]);
+        await expect(insertAttempt(screened.id, 'featureAnalysis', 'feature-analysis-v5'))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_DRIFT');
+        await expect(insertAttempt(plain.id, 'featureAnalysis', 'feature-analysis-v5-subject-v1'))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_DRIFT');
+        await insertAttempt(screened.id, 'featureAnalysis', 'feature-analysis-v5-subject-v1');
+        await insertAttempt(plain.id, 'featureAnalysis', 'feature-analysis-v5');
+        await insertAttempt(screened.id, 'genderTriage', 'gender-triage-microbatch-v2');
     });
 });
