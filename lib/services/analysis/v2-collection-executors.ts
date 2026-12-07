@@ -168,10 +168,6 @@ export {
     relationshipMaximumCharge,
 } from './v2-apify-operation-costs';
 import { extractRawTargetInteractions } from './v2-target-interactions';
-import {
-    analysisV2TargetProfileReuseStore,
-    type AnalysisV2TargetProfileReuseStore,
-} from './v2-target-profile-reuse';
 import type {
     AnalysisV2StageExecutor,
     AnalysisV2StageExecutorRegistry,
@@ -219,7 +215,6 @@ export interface AnalysisV2CollectionExecutorDependencies {
     revenueCostOperationStore?: RevenueCostOperationStore;
     freshProvenanceStore?: FreshProvenanceStore;
     providerRunAdoptionStore?: AnalysisV2ProviderRunAdoptionStore;
-    targetProfileReuseStore?: AnalysisV2TargetProfileReuseStore;
     getFollowers?: RelationshipGetter;
     getFollowing?: RelationshipGetter;
     loadPaidBasicRetainedRelationships?: typeof loadPaidBasicRetainedRelationships;
@@ -255,7 +250,6 @@ interface ResolvedDependencies {
     /** Deliberately absent for normal/Plus production requests. */
     freshProvenanceStore?: FreshProvenanceStore;
     providerRunAdoptionStore: AnalysisV2ProviderRunAdoptionStore | null;
-    targetProfileReuseStore: AnalysisV2TargetProfileReuseStore;
     getFollowers: RelationshipGetter;
     getFollowing: RelationshipGetter;
     loadPaidBasicRetainedRelationships: typeof loadPaidBasicRetainedRelationships;
@@ -293,8 +287,6 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         freshProvenanceStore: input.freshProvenanceStore,
         providerRunAdoptionStore: input.providerRunAdoptionStore
             ?? (input.providerRunStore ? null : analysisV2ProviderRunAdoptionStore),
-        targetProfileReuseStore:
-            input.targetProfileReuseStore ?? analysisV2TargetProfileReuseStore,
         getFollowers: input.getFollowers ?? getFollowers,
         getFollowing: input.getFollowing ?? getFollowing,
         loadPaidBasicRetainedRelationships: input.loadPaidBasicRetainedRelationships
@@ -1749,14 +1741,6 @@ function checkpointAttemptResults(
         : { outcome: result.outcome }));
 }
 
-function resumeAttemptResults(
-    resume: AnalysisV2ProfileFetchResume
-): readonly ProfileAttemptResult[] {
-    return resume.primaryResults.map(result => ('profile' in result
-        ? { outcome: result.outcome, profile: result.profile as InstagramProfile }
-        : { outcome: result.outcome })) as readonly ProfileAttemptResult[];
-}
-
 /**
  * Attempt precedence for one username: primary success, then repair, then fallback, then the
  * primary row itself. The later attempt wins only where the primary did not already succeed,
@@ -2061,8 +2045,6 @@ async function durableFreshApifyProfiles(input: {
     let stored: AnalysisV2ProfileFetchResume | undefined;
     await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
-        freshApifyOnly: true,
-        allowApifyFallback: false,
         providerRun: binding.checkpoint,
         onProfileStart,
         onProfileResolved,
@@ -2130,8 +2112,6 @@ async function completeRetainedBasicProfileBatch(input: {
     let stored: AnalysisV2ProfileFetchResume | undefined;
     await dependencies.getProfilesBatchV2(missing, {
         requestId: claim.requestId,
-        freshApifyOnly: true,
-        allowApifyFallback: false,
         providerRun: binding.checkpoint,
         persistAttemptOutcomes: async snapshot => {
             if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
@@ -2158,14 +2138,7 @@ async function durableProfiles(input: {
     onProfileStart?: (username: string) => Promise<void>;
     onProfileResolved?: (profile: InstagramProfile) => Promise<void>;
 }): Promise<AnalysisV2ProfileFetchResume> {
-    const {
-        dependencies,
-        claim,
-        request,
-        usernames,
-        onProfileStart,
-        onProfileResolved,
-    } = input;
+    const { dependencies, claim, request, usernames } = input;
     if (currentDevStandardArchive()?.mode === 'replay') {
         if (request.accessMode !== 'test_entitlement' || request.planId !== 'standard') {
             throw new DevStandardArchiveError();
@@ -2190,113 +2163,16 @@ async function durableProfiles(input: {
     ) {
         return durableFreshApifyProfiles(input);
     }
-    // Only beta free-pool and non-revenue authorized test requests reach the legacy
-    // free-primary path, and both always settle unresolved usernames through Apify.
-    const allowApifyFallback = true;
-    const identity = profileIdentity(claim);
-    let resume = await dependencies.profileCheckpointStore.load(identity);
-    if (
-        resume
-        && (!allowApifyFallback || resume.frozenUnresolvedUsernames.length === 0
-            || resume.fallbackCapturedAt !== null)
-    ) return resume;
-
-    const mutableProviderRun: ProviderRunCheckpoint = {};
-    let adoptedFallback = false;
-    const bindFallback = async (unresolved: readonly string[]) => {
-        if (unresolved.length === 0) return;
-        if (
-            !isRevenueCostLedgerRequest(request)
-            && claim.jobKey === 'track:target-evidence:collect'
-        ) {
-            if (
-                unresolved.length !== 1
-                || unresolved[0] !== request.targetUsername
-                || usernames.length !== 1
-                || usernames[0] !== request.targetUsername
-            ) {
-                throw new Error('ANALYSIS_V2_TARGET_PROFILE_REUSE_IDENTITY_DRIFT');
-            }
-            const reusable = await dependencies.targetProfileReuseStore.load({
-                requestId: claim.requestId,
-                jobKey: claim.jobKey,
-                claimToken: claim.claimToken,
-                jobInputHash: claim.jobInputHash,
-                targetUsername: request.targetUsername,
-            });
-            if (reusable) {
-                Object.assign(mutableProviderRun, {
-                    resumeRunId: reusable.runId,
-                    logicalProvider: reusable.logicalProvider,
-                    actorId: reusable.actorId,
-                    credentialSlot: reusable.credentialSlot,
-                    maxChargeUsd: reusable.maxChargeUsd,
-                });
-                return;
-            }
-        }
-        const canonicalInput = profileFallbackIdentity(unresolved);
-        const binding = await bindApifyRun({
-            dependencies,
-            claim,
-            request,
-            operation: 'profile-fallback',
-            operationKey: createAnalysisV2ProviderOperationKey('profile-fallback', canonicalInput),
-            inputHash: createAnalysisV2ProviderInputHash(canonicalInput),
-            actorId: PROFILE_ACTOR_ID,
-            maxChargeUsd: profileMaximumCharge(unresolved.length, dependencies.env),
-        });
-        Object.assign(mutableProviderRun, binding.checkpoint);
-        adoptedFallback = binding.evidenceRun !== null;
-    };
-
-    if (resume && allowApifyFallback) await bindFallback(resume.frozenUnresolvedUsernames);
-
-    try {
-        await dependencies.getProfilesBatchV2(usernames, {
-        requestId: claim.requestId,
-        allowApifyFallback,
-        onProfileStart,
-        onProfileResolved,
-        providerRun: mutableProviderRun,
-        ...(resume ? {
-            resume: {
-                primaryResults: resumeAttemptResults(resume),
-                frozenUnresolvedUsernames: resume.frozenUnresolvedUsernames,
-            },
-        } : {}),
-        persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
-            if (snapshot.attempt === 'primary') {
-                resume = await dependencies.profileCheckpointStore.checkpointPrimary({
-                    ...identity,
-                    requestedUsernames: snapshot.requestedUsernames,
-                    results: checkpointAttemptResults(snapshot.results),
-                });
-                if (allowApifyFallback) {
-                    await bindFallback(resume.frozenUnresolvedUsernames);
-                }
-                return;
-            }
-            resume = await dependencies.profileCheckpointStore.checkpointFallback({
-                ...identity,
-                results: checkpointAttemptResults(snapshot.results),
-            });
-        },
-        });
-    } catch (error) {
-        if (adoptedFallback) throw adoptionDatasetUnavailable(error);
-        throw error;
-    }
-
-    const stored = await dependencies.profileCheckpointStore.load(identity);
-    if (!stored) throw new Error('ANALYSIS_V2_PROFILE_CHECKPOINT_MISSING');
-    return stored;
+    // Beta free-pool and non-revenue authorized test requests (such as Plus) used the
+    // retired self-hosted primary. The direct Apify checkpoint RPCs do not admit them,
+    // so their profile batches stop here instead of starting provider work.
+    throw new Error('ANALYSIS_V2_LEGACY_PROFILE_ROUTE_CONFIG_ERROR');
 }
 
 /**
- * One at-most-once repair pass over a legacy beta/test profile batch that the primary+fallback
- * merge left short of the 90% gate. A single enrolled paid batch can also use this path.
- * The repair runs only over the still-failed
+ * One at-most-once repair pass over a scoped paid recovery profile batch that is still short
+ * of the 90% gate. Authorized revenue tests enter only to fail closed when a repair would be
+ * needed. The repair runs only over the still-failed
  * frozen-unresolved subset, checkpoints those outcomes as the third `repair` attempt, and returns
  * the merged resume for the gate to re-evaluate.
  */
@@ -2316,14 +2192,15 @@ async function repairProfileBatch(input: {
     // The 12-hour paid Earlybird launch intentionally has no profile repair
     // admission.  The direct fresh batch remains durable and the shared
     // completeness gate fails closed until an operator retry/recovery policy
-    // is introduced. Beta and authorized test requests retain their legacy
-    // repair behavior below.
-    if (!scopedFinalRepair && !retained && !isBetaFreePoolRequest(request)
-        && !isAuthorizedTestOperationRequest(request)) {
+    // is introduced. Authorized revenue test requests keep their previous
+    // behavior below: a shortfall with repair candidates stops with
+    // FRESH_PROVENANCE_PROFILE_REPAIR_UNAUTHORIZED. Beta and other test
+    // requests stop in durableProfiles and never reach a profile batch.
+    if (!scopedFinalRepair && !retained && !isRevenueCostLedgerRequest(request)) {
         return resume;
     }
-    // A completed repair is terminal for the batch. This short-circuit mirrors durableProfiles'
-    // fallback guard so a retried job never starts a second paid repair run.
+    // A completed repair is terminal for the batch, so a retried job never starts a second
+    // paid repair run.
     if (resume.repairCapturedAt !== null) return resume;
     // Repair is triggered by the single shared 90% predicate only: if the merged primary+fallback
     // evidence already clears the gate there is nothing to repair and nothing to spend.
@@ -2643,8 +2520,6 @@ async function restorePaidStandardTargetProfile(
     // Read the original run without cost callbacks. Its existing ledger owner is untouched.
     const retained = await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
-        freshApifyOnly: true,
-        allowApifyFallback: false,
         providerRun: {
             resumeRunId: originalRun.runId,
             logicalProvider: 'apify',

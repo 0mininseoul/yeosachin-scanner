@@ -10,8 +10,8 @@ describe('completed analysis state compaction', () => {
     it('keeps only result-display fields and drops raw profiles, posts, captions, and AI state', () => {
         const stepData: StepData = {
             scraperOptions: {
-                profile: 'selfhosted',
-                profilesBatch: 'selfhosted',
+                profile: 'apify',
+                profilesBatch: 'apify',
                 followers: 'apify',
                 following: 'apify',
                 comments: 'apify',

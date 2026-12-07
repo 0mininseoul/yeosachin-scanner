@@ -29,17 +29,15 @@ Required source dotenv keys:
   BETATEST_FREE_POOL_ENABLED=true|false
   BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS=1..900
   BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS=1..900
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100
   SCRAPER_FOLLOWERS=apify
   SCRAPER_FOLLOWING=apify
   SCRAPER_LIKERS=apify
   SCRAPER_COMMENTS=apify
   SCRAPER_FALLBACK=true|false
 
-The retired authenticated crawler keys (SELFHOSTED_AUTH_*) are ignored and are
-never written to the generated runtime manifest.
+The retired crawler keys (SELFHOSTED_AUTH_*, SELFHOSTED_PROFILE_*, SCRAPER_PROFILE,
+SCRAPER_PROFILES_BATCH) are ignored and are never written to the generated
+runtime manifest. Profiles are always read through Apify.
 
 Generated files:
   analysis-v2-runtime.yaml  Non-secret worker runtime manifest.
@@ -151,9 +149,6 @@ const betaFreePoolMaxSnapshotAgeSeconds = required(
 const betaFreePoolRefreshIntervalSeconds = required(
   'BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS',
 );
-const globalGateEnabled = required('SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED');
-const globalMinIntervalMs = required('SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS');
-const globalResponseGuardMs = required('SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS');
 const scraperFollowers = required('SCRAPER_FOLLOWERS');
 const scraperFollowing = required('SCRAPER_FOLLOWING');
 const scraperLikers = required('SCRAPER_LIKERS');
@@ -195,15 +190,6 @@ for (const [name, value] of [
     throw new Error(`${name} must be an integer from 1 through 900`);
   }
 }
-if (globalGateEnabled !== 'true') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED must be true');
-}
-if (globalMinIntervalMs !== '750') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS must be 750');
-}
-if (globalResponseGuardMs !== '100') {
-  throw new Error('SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS must be 100');
-}
 const paidCollectionProviders = [
   scraperFollowers,
   scraperFollowing,
@@ -229,11 +215,6 @@ const runtime = {
   BETATEST_FREE_POOL_ENABLED: betaFreePoolEnabled,
   BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS: betaFreePoolMaxSnapshotAgeSeconds,
   BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS: betaFreePoolRefreshIntervalSeconds,
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED: globalGateEnabled,
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS: globalMinIntervalMs,
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS: globalResponseGuardMs,
-  SCRAPER_PROFILE: 'selfhosted',
-  SCRAPER_PROFILES_BATCH: 'selfhosted',
   SCRAPER_FOLLOWERS: scraperFollowers,
   SCRAPER_FOLLOWING: scraperFollowing,
   SCRAPER_LIKERS: scraperLikers,

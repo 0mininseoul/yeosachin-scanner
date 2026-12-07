@@ -203,10 +203,6 @@ export type AnalysisV2FreshApifyAdmission =
     | 'paid_earlybird';
 
 export interface AnalysisV2ProfileFetchCheckpointStore {
-    checkpointPrimary(input: AnalysisV2ProfileFetchCheckpointIdentity & {
-        requestedUsernames: readonly string[];
-        results: readonly AnalysisV2ProfileAttemptResultInput[];
-    }): Promise<AnalysisV2ProfileFetchResume>;
     checkpointFreshApify(input: AnalysisV2ProfileFetchCheckpointIdentity & {
         requestedUsernames: readonly string[];
         results: readonly AnalysisV2ProfileAttemptResultInput[];
@@ -252,7 +248,6 @@ export interface AnalysisV2ProfileFetchSupabaseClient {
 export const ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES = Object.freeze({
     batchTable: 'analysis_v2_profile_fetch_batches',
     outcomeTable: 'analysis_v2_profile_fetch_outcomes',
-    primaryRpc: 'checkpoint_analysis_v2_profile_primary',
     freshApifyRpc: 'checkpoint_analysis_v2_profile_fresh_apify_v1',
     freshApifyEarlybirdRpc: 'checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1',
     fallbackRpc: 'checkpoint_analysis_v2_profile_fallback',
@@ -553,29 +548,6 @@ export function createAnalysisV2ProfileFetchCheckpointStore(
     };
 
     return {
-        async checkpointPrimary(input) {
-            validateIdentity(input);
-            const requestedUsernames = canonicalRequestedUsernames(input.requestedUsernames);
-            const results = canonicalResults(
-                requestedUsernames,
-                input.results,
-                ['cache', 'selfhosted']
-            );
-            const { data, error } = await client.rpc(
-                ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES.primaryRpc,
-                {
-                    p_request_id: input.requestId,
-                    p_job_key: input.jobKey,
-                    p_claim_token: input.claimToken,
-                    p_job_input_hash: input.jobInputHash,
-                    p_requested_usernames: requestedUsernames,
-                    p_outcomes: databaseOutcomes(results),
-                }
-            );
-            if (error) throwRpcError(error, 'primary checkpoint');
-            return parseResume(data, 'primary checkpoint');
-        },
-
         async checkpointFreshApify(input) {
             validateIdentity(input);
             const freshAdmission = input.freshAdmission ?? 'strict_test_entitlement';

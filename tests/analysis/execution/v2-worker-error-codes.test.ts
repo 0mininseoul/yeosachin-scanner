@@ -239,8 +239,10 @@ describe('analysis V2 worker error codes', () => {
         });
     });
 
-    it('classifies a definite provider start rejection as permanent', () => {
-        const code = 'SCRAPING_PROVIDER_START_REJECTED_ERROR';
+    it.each([
+        'SCRAPING_PROVIDER_START_REJECTED_ERROR',
+        'ANALYSIS_V2_LEGACY_PROFILE_ROUTE_CONFIG_ERROR',
+    ])('classifies %s as a registered permanent failure', code => {
         expect(isAnalysisV2WorkerErrorCode(code)).toBe(true);
         expect(classifyAnalysisV2JobFailure(new Error(code))).toMatchObject({
             code,

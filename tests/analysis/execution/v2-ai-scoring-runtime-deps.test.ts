@@ -483,7 +483,7 @@ describe('analysis V2 reverse-like production collector', () => {
         expect(resolve).not.toHaveBeenCalled();
     });
 
-    it('rejects a strict cohort selfhosted/fallback configuration before the candidate-liker provider boundary', async () => {
+    it('rejects a strict cohort fallback configuration before the candidate-liker provider boundary', async () => {
         const bindAdapterCheckpoint = vi.fn();
         const getPostLikers = vi.fn();
         const collector = createAnalysisV2ReverseLikeCollector({
@@ -492,7 +492,7 @@ describe('analysis V2 reverse-like production collector', () => {
             adapter: { getPostLikers, getPostComments: vi.fn() },
             env: {
                 SCRAPER_FALLBACK: 'true',
-                SCRAPER_PROFILE: 'selfhosted',
+                SCRAPER_PROFILE: 'apify',
                 SCRAPER_PROFILES_BATCH: 'apify',
                 SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FOLLOWING: 'apify',

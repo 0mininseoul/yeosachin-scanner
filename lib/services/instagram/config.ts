@@ -21,23 +21,15 @@ export interface InteractionScraperConfig {
 
 /** 기능별 생산 기본 프로바이더. */
 export const DEFAULT_PROVIDERS: Record<Capability, ProviderName> = {
-    profile: 'selfhosted',
-    profilesBatch: 'selfhosted',
+    profile: 'apify',
+    profilesBatch: 'apify',
     followers: 'apify',
     following: 'apify',
 };
 
-/** Explicit single-hop fallback pairs. Manual providers never gain an automatic successor. */
-export const AUTOMATIC_FALLBACK: Partial<
-    Record<Capability, Partial<Record<ProviderName, ProviderName>>>
-> = {
-    profile: { selfhosted: 'apify' },
-    profilesBatch: { selfhosted: 'apify' },
-};
-
 export const VALID_PROVIDERS: Record<Capability, readonly ProviderName[]> = {
-    profile: ['apify', 'selfhosted'],
-    profilesBatch: ['apify', 'selfhosted'],
+    profile: ['apify'],
+    profilesBatch: ['apify'],
     followers: ['flashapi', 'apify', 'coderx'],
     following: ['flashapi', 'apify', 'coderx', 'rapidapi'],
 };
@@ -127,9 +119,12 @@ export function parseScraperProviderSelection(raw: unknown): ScraperProviderSele
 export function getScraperConfig(
     env: Record<string, string | undefined> = process.env
 ): ScraperConfig {
+    // Profiles are Apify-only. SCRAPER_PROFILE and SCRAPER_PROFILES_BATCH are no longer
+    // read, so a leftover value on a running service (such as the retired `selfhosted`)
+    // is ignored rather than failing startup.
     return {
-        profile: pick('profile', env.SCRAPER_PROFILE),
-        profilesBatch: pick('profilesBatch', env.SCRAPER_PROFILES_BATCH),
+        profile: DEFAULT_PROVIDERS.profile,
+        profilesBatch: DEFAULT_PROVIDERS.profilesBatch,
         followers: pick('followers', env.SCRAPER_FOLLOWERS),
         following: pick('following', env.SCRAPER_FOLLOWING),
         fallback: booleanSetting(env.SCRAPER_FALLBACK),
