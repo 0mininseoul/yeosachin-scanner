@@ -108,7 +108,7 @@ export const cherryManualAlertStore: CherryManualAlertStore = {
     due: async nowMs => {
         const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, kind').eq('status', 'queued')
             .lte('send_after', new Date(nowMs).toISOString()).gte('send_after', new Date(nowMs - EXPIRE_MS).toISOString())
-            .order('send_after').limit(200);
+            .order('send_after').order('id').limit(200);
         assertNoDatabaseError('manual_alert_due', error);
         return (data ?? []) as { id: string; kind: CherryNotificationKind }[];
     },
