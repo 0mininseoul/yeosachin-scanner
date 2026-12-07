@@ -1681,7 +1681,7 @@ describe('analysis V2 concrete collection executors', () => {
 
     it.each([
         'primary-complete', 'official-complete', 'both-incomplete',
-        'official-unsettled', 'official-schema-error', 'order-scoped',
+        'official-unsettled', 'official-schema-error', 'order-scoped', 'other-slot',
     ] as const)('fences the paid Coregent fallback for %s', async (scenario) => {
         const providers = providerStore();
         const load = providers.load.getMockImplementation()!;
@@ -1705,7 +1705,8 @@ describe('analysis V2 concrete collection executors', () => {
         const executor = createAnalysisV2RelationshipsExecutor({
             requestContextStore: contextStore(requestContext({
                 followersDeclaredCount: 0, followingDeclaredCount: 100,
-                ...(scenario === 'order-scoped' ? { orderScopedCredentialSlot: 'secondary' as const } : {}),
+                ...(scenario === 'order-scoped' ? { orderScopedCredentialSlot: 'secondary' as const }
+                    : scenario === 'other-slot' ? { orderScopedCredentialSlot: 'primary' as const } : {}),
             })),
             providerRunStore: providers.value,
             getFollowing: async (_username, _count, options) => {
@@ -1730,17 +1731,20 @@ describe('analysis V2 concrete collection executors', () => {
         const expected = scenario === 'official-unsettled'
             ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
             : scenario === 'official-schema-error' ? schemaError.message
-                : scenario === 'order-scoped' ? incomplete.message : 'stop after checkpoint';
+                : scenario === 'other-slot' ? incomplete.message : 'stop after checkpoint';
         const context = stageContext('relationships', state());
         await expect(executor(context)).rejects.toThrow(expected);
         await expect(executor(context)).rejects.toThrow(expected);
         const actors = [APIFY_RELATIONSHIP_ACTOR_ID];
         if (scenario !== 'primary-complete') actors.push(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID);
-        if (scenario === 'both-incomplete') actors.push(APIFY_COREGENT_FOLLOWING_ACTOR_ID);
+        const coregent = scenario === 'both-incomplete' || scenario === 'order-scoped';
+        if (coregent) actors.push(APIFY_COREGENT_FOLLOWING_ACTOR_ID);
         const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
         expect(bindings.map(binding => binding.actorId)).toEqual([...actors, ...actors]);
         expect(new Set(bindings.map(binding => binding.operationKey)).size).toBe(actors.length);
-        if (scenario === 'both-incomplete') {
+        expect(new Set(bindings.map(binding => binding.credentialSlot)))
+            .toEqual(new Set([scenario === 'other-slot' ? 'primary' : 'secondary']));
+        if (coregent) {
             expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
                 side: 'following',
                 declaredCount: 100,
@@ -3187,8 +3191,9 @@ describe('analysis V2 concrete collection executors', () => {
         { scenario: 'official-complete', coveragePolicy: undefined },
         { scenario: 'both-incomplete', coveragePolicy: undefined },
         { scenario: 'both-incomplete', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
+        { scenario: 'both-incomplete', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY, orderScoped: true },
     ] as const)('falls back from a short paid follower list to official, then Coregent ($scenario)', async ({
-        scenario, coveragePolicy,
+        scenario, coveragePolicy, ...variant
     }) => {
         const rows = Array.from({ length: 100 }, (_, index) => ({
             username: `account_${index}`,
@@ -3202,6 +3207,7 @@ describe('analysis V2 concrete collection executors', () => {
             requestContextStore: contextStore(requestContext({
                 followersDeclaredCount: 100, followingDeclaredCount: 0,
                 relationshipCoveragePolicy: coveragePolicy,
+                ...('orderScoped' in variant ? { orderScopedCredentialSlot: 'secondary' as const } : {}),
             })),
             providerRunStore: providers.value,
             getFollowers: async (_username, _count, options) => {
