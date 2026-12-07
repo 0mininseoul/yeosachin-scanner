@@ -33,11 +33,11 @@ export type BliteStatusV1 = z.infer<typeof bliteStatusV1Schema>;
 
 export const BLITE_PROFILE_RESULT_HEADER = 'x-precheckout-blite-profile-result';
 /**
- * Header values a browser sends to say which profile result it can parse. Version 1 browsers
- * strictly parse the counts alone; only version 2 browsers receive `postsCount`.
+ * Sent alongside the profile-result header by browsers that can parse `postsCount`. Older
+ * browsers strictly parse the counts alone, and a server without this change ignores the
+ * extra header, so either side can be rolled back without breaking the other.
  */
-export const BLITE_PROFILE_RESULT_VERSION = '2';
-export const BLITE_PROFILE_RESULT_VERSIONS = ['1', BLITE_PROFILE_RESULT_VERSION] as const;
+export const BLITE_PROFILE_POSTS_COUNT_HEADER = 'x-precheckout-blite-profile-posts-count';
 export const bliteViewedScreenSchema = z.enum(['result', 'profile', 'fallback_plans', 'fallback_retry']);
 export type BliteViewedScreen = z.infer<typeof bliteViewedScreenSchema>;
 

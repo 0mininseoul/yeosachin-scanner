@@ -459,7 +459,7 @@ describe('PrecheckoutImmersive', () => {
         expect(container.querySelector('[data-precheckout-fallback]')).toBeNull();
         expect(onBliteResultShown).toHaveBeenCalledOnce();
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0 },
+            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0, empty_feed: false },
         );
         expect(analyticsMocks.trackPrecheckoutEvent).not.toHaveBeenCalledWith(
             'precheckout_blite_result_viewed', PREFLIGHT_ID, expect.anything(),
@@ -485,7 +485,9 @@ describe('PrecheckoutImmersive', () => {
         await settleUi();
         await advance(20_000);
 
-        expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-precheckout-blite-profile-result')).toBe('2');
+        const sent = new Headers(fetchMock.mock.calls[0][1]?.headers);
+        expect(sent.get('x-precheckout-blite-profile-result')).toBe('1');
+        expect(sent.get('x-precheckout-blite-profile-posts-count')).toBe('1');
         const sheet = container.querySelector('[data-precheckout-empty-feed]');
         expect(sheet?.textContent).toContain('@target_account');
         expect(sheet?.textContent).toContain('게시물 0개 계정도');
@@ -493,7 +495,7 @@ describe('PrecheckoutImmersive', () => {
         expect(sheet?.textContent).toContain('287명');
         expect(sheet?.textContent).toContain('위험도 1위');
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
-            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0 },
+            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0, empty_feed: true },
         );
         clickButton(container, '누군지 확인하기');
         expect(onGoToPlans).toHaveBeenCalledOnce();

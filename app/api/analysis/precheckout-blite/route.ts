@@ -15,9 +15,8 @@ import {
 import { readAnonymousAnalysisV2Preflight } from '@/lib/services/analysis/anonymous-preflight';
 import { precheckoutBliteTerminalStore } from '@/lib/services/precheckout/blite-store';
 import {
+    BLITE_PROFILE_POSTS_COUNT_HEADER,
     BLITE_PROFILE_RESULT_HEADER,
-    BLITE_PROFILE_RESULT_VERSION,
-    BLITE_PROFILE_RESULT_VERSIONS,
     bliteViewedScreenSchema,
     parseBliteBrowserStatusV1,
     toBliteStatusV1,
@@ -163,14 +162,12 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     if (body.state === 'complete') return NextResponse.json(body, { status: 200, headers: noStoreHeaders });
 
     const snapshot = stored.readySnapshot;
-    const profileResultVersion = request.headers.get(BLITE_PROFILE_RESULT_HEADER);
-    const offersProfileResult = (BLITE_PROFILE_RESULT_VERSIONS as readonly (string | null)[])
-        .includes(profileResultVersion)
+    const offersProfileResult = request.headers.get(BLITE_PROFILE_RESULT_HEADER) === '1'
         && !verifiedDevUserId && snapshot?.accessMode === 'production'
         && snapshot.target.isPrivate === false;
     const profileResult = async () => {
         if (!offersProfileResult || !snapshot) return null;
-        const postsCount = profileResultVersion === BLITE_PROFILE_RESULT_VERSION
+        const postsCount = request.headers.get(BLITE_PROFILE_POSTS_COUNT_HEADER) === '1'
             ? await recordedTargetPostsCount(preflightId)
             : null;
         return {

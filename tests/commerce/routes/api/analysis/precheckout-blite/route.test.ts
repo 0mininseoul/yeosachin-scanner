@@ -40,7 +40,7 @@ vi.mock('@/lib/services/dev-ui/live-analysis', () => ({
 }));
 vi.mock('@/lib/services/dev-ui/routes', () => ({ shouldHandleDevUiRequest: mocks.shouldHandleDevUiRequest }));
 
-import { BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
+import { BLITE_PROFILE_POSTS_COUNT_HEADER, BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
 import { POST, PUT, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -352,7 +352,7 @@ describe('POST /api/analysis/precheckout-blite', () => {
             .mockResolvedValueOnce({ data: { target_posts_count: null }, error: null })
             .mockRejectedValueOnce(new Error('unavailable'));
 
-        const versioned = { [BLITE_PROFILE_RESULT_HEADER]: '2' };
+        const versioned = { [BLITE_PROFILE_RESULT_HEADER]: '1', [BLITE_PROFILE_POSTS_COUNT_HEADER]: '1' };
         expect(await (await POST(request(versioned))).json()).toEqual({
             state: 'profile_result',
             profile: { followersCount: 312, followingCount: 287, postsCount: 0 },

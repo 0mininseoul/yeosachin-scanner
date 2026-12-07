@@ -34,6 +34,7 @@ type PropertyName =
     | 'duration_ms'
     | 'after_graph_ms'
     | 'duration_range'
+    | 'empty_feed'
     | 'estimate_version'
     | 'error_code'
     | 'followers_bucket'
@@ -188,6 +189,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     duration_ms: integerValidator(0, 86_400_000),
     after_graph_ms: integerValidator(0, 86_400_000),
     duration_range: enumValidator(['4_6', '5_8', '8_12', '10_15', '60_90_seconds']),
+    empty_feed: (value) => typeof value === 'boolean' ? value : undefined,
     error_code: registeredErrorCodeValidator,
     estimate_version: enumValidator(['v1', 'demo-v1']),
     followers_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', 'over_1200']),
@@ -282,7 +284,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [EVENTS.RESULT_FEEDBACK_SUBMITTED]: ['request_id'],
     [PRECHECKOUT_EVENTS.BLITE_AVAILABLE]: ['preflight_id'],
     [PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED]: ['preflight_id', 'duration_ms', 'after_graph_ms'],
-    [PRECHECKOUT_EVENTS.BLITE_PROFILE_RESULT_VIEWED]: ['preflight_id', 'duration_ms', 'after_graph_ms'],
+    [PRECHECKOUT_EVENTS.BLITE_PROFILE_RESULT_VIEWED]: ['preflight_id', 'duration_ms', 'after_graph_ms', 'empty_feed'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_SELECTED]: ['preflight_id', 'fallback_reason'],
     [PRECHECKOUT_EVENTS.BLITE_FALLBACK_CTA_CLICKED]: [
         'preflight_id',

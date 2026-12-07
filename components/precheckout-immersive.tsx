@@ -8,8 +8,8 @@ import {
 } from '@/lib/services/precheckout/blite-contract';
 import { BliteProfileResultScreen, BliteResultScreen, PrecheckoutFallbackScreen } from '@/components/blite-result';
 import {
+    BLITE_PROFILE_POSTS_COUNT_HEADER,
     BLITE_PROFILE_RESULT_HEADER,
-    BLITE_PROFILE_RESULT_VERSION,
     bliteProfileResultSchema,
     type BliteProfileResult,
     type BliteViewedScreen,
@@ -98,7 +98,8 @@ async function fetchPrecheckoutBlite(
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    [BLITE_PROFILE_RESULT_HEADER]: BLITE_PROFILE_RESULT_VERSION,
+                    [BLITE_PROFILE_RESULT_HEADER]: '1',
+                    [BLITE_PROFILE_POSTS_COUNT_HEADER]: '1',
                     ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}),
                 },
                 body: JSON.stringify({ preflightId }),
@@ -530,6 +531,7 @@ export function PrecheckoutImmersive({
             : PRECHECKOUT_EVENTS.BLITE_RESULT_VIEWED, {
             ...(durationMs === undefined ? {} : { duration_ms: durationMs }),
             after_graph_ms: afterGraphMs(now),
+            ...(profileResultRef.current ? { empty_feed: profileResultRef.current.postsCount === 0 } : {}),
         });
     }, [afterGraphMs, emitPrecheckoutEvent, submittedAtMs, view]);
 

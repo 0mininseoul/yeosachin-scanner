@@ -1442,7 +1442,7 @@ function workerStore(claimed: ClaimedPreflight | null = claim()) {
         markDispatched: vi.fn(),
         claim: vi.fn(async () => claimed),
         releaseClaim: vi.fn(async () => undefined),
-        recordTargetPostsCount: vi.fn(async () => undefined),
+        recordTargetPostsCount: vi.fn(async () => true),
         finalizeReady: vi.fn(async () => undefined),
         finalizeBlocked: vi.fn(async () => undefined),
         blockQueueUnavailable: vi.fn(async () => undefined),
