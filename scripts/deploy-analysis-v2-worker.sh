@@ -285,8 +285,8 @@ validate_preflight_apify_token_slots() {
 }
 
 validate_instagram_route() {
-  [[ "$1" == "apify_v1" || "$1" == "selfhosted_auth_v1" ]] \
-    || die "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1 or selfhosted_auth_v1"
+  [[ "$1" == "apify_v1" ]] \
+    || die "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1"
 }
 
 validate_numeric_version() {
@@ -596,9 +596,6 @@ service_runtime_config_matches() {
   local config="$1"
   # A ready --no-traffic revision advances latestCreated but not service-level latestReady.
   # The exact staged revision readiness and provenance are verified separately below.
-  if [[ "$instagram_route" == "selfhosted_auth_v1" ]]; then
-    selfhosted_auth_runtime_contract_matches_config "$config" || return 1
-  fi
   jq -e \
     --arg runtime_sa "$ANALYSIS_V2_WORKER_RUNTIME_SERVICE_ACCOUNT_EMAIL" \
     --arg bucket "$ANALYSIS_V2_MEDIA_ARTIFACT_BUCKET" \
@@ -1704,9 +1701,6 @@ verify_revision_provenance() {
 worker_endpoint_env_matches() {
   local config="$1"
   local origin="$2"
-  if [[ "$instagram_route" == "selfhosted_auth_v1" ]]; then
-    selfhosted_auth_runtime_contract_matches_config "$config" || return 1
-  fi
   jq -e \
     --arg v2_target "$origin/api/analysis/v2/worker" \
     --arg preflight_target "$origin/api/analysis/preflight/worker" \
@@ -1916,172 +1910,16 @@ env_json_value_equals() {
     <<<"$env_json" >/dev/null
 }
 
-runtime_env_json_from_config() {
-  local config="$1"
-  jq -cer '
-    def containers: (.spec.template.spec.containers // .spec.containers // []);
-    containers as $containers
-    | if ($containers | length) != 1 then
-        error("expected exactly one runtime container")
-      else
-        ($containers[0].env // []) as $entries
-        | ($entries | map(.name // "")) as $names
-        | if (($names | length) != ($names | unique | length)) then
-            error("duplicate runtime environment name")
-          else
-            reduce $entries[] as $entry ({};
-              .[$entry.name] = ($entry.value // ""))
-          end
-      end
-  ' <<<"$config"
-}
-
-selfhosted_auth_runtime_contract_projection() {
-  local env_json="$1"
-  local contract_kind="${2:-route}"
-  local normalized
-  normalized="$(printf '%s\n' "$env_json" | \
-    ANALYSIS_V2_SELFHOSTED_AUTH_CONTRACT_KIND="$contract_kind" node -e '
-    const fs = require("node:fs");
-    let env;
-    try {
-      env = JSON.parse(fs.readFileSync(0, "utf8"));
-    } catch {
-      process.exit(1);
-    }
-    const required = name => {
-      const value = env[name];
-      if (typeof value !== "string" || value.trim() === "" || /[\r\n]/.test(value)) {
-        throw new Error("invalid runtime value");
-      }
-      return value.trim();
-    };
-    const privateHttpsOrigin = name => {
-      let parsed;
-      try {
-        parsed = new URL(required(name));
-      } catch {
-        throw new Error("invalid HTTPS origin");
-      }
-      if (parsed.protocol !== "https:"
-        || parsed.username || parsed.password || parsed.search || parsed.hash
-        || (parsed.pathname !== "" && parsed.pathname !== "/")
-        || parsed.origin === "null") {
-        throw new Error("invalid HTTPS origin");
-      }
-      return parsed.origin;
-    };
-    try {
-      const contractKind = process.env.ANALYSIS_V2_SELFHOSTED_AUTH_CONTRACT_KIND;
-      const expectedRoute = contractKind === "legacy"
-        ? "apify_v1" : "selfhosted_auth_v1";
-      if ((contractKind !== "route" && contractKind !== "legacy")
-        || env.ANALYSIS_V2_INSTAGRAM_ROUTE !== expectedRoute
-        || env.SELFHOSTED_AUTH_ENABLED !== "true") {
-        throw new Error("invalid route or auth gate");
-      }
-      const workerUrl = privateHttpsOrigin("SELFHOSTED_AUTH_WORKER_URL");
-      const workerAudience = privateHttpsOrigin("SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE");
-      if (workerUrl !== workerAudience) throw new Error("audience mismatch");
-      const workerTimeout = required("SELFHOSTED_AUTH_WORKER_TIMEOUT_MS");
-      if (!/^[1-9][0-9]*$/.test(workerTimeout)
-        || Number(workerTimeout) < 1000 || Number(workerTimeout) > 300000) {
-        throw new Error("invalid timeout");
-      }
-      const workerAuthMode = env.SELFHOSTED_AUTH_WORKER_AUTH_MODE === undefined
-        ? "oidc" : env.SELFHOSTED_AUTH_WORKER_AUTH_MODE;
-      if (workerAuthMode !== "oidc") throw new Error("invalid auth mode");
-      const selector = name => env[name] === undefined ? "apify" : env[name];
-      const providers = [
-        selector("SCRAPER_FOLLOWERS"),
-        selector("SCRAPER_FOLLOWING"),
-        selector("SCRAPER_LIKERS"),
-        selector("SCRAPER_COMMENTS"),
-      ];
-      const allApify = providers.every(value => value === "apify");
-      const allSelfHosted = providers.every(value => value === "selfhosted_auth");
-      if ((!allApify && !allSelfHosted)
-        || (contractKind === "legacy" && !allSelfHosted)) {
-        throw new Error("mixed selectors");
-      }
-      const fallback = env.SCRAPER_FALLBACK === undefined ? "true" : env.SCRAPER_FALLBACK;
-      if (fallback !== "true" && fallback !== "false") throw new Error("invalid fallback");
-      if (allSelfHosted && fallback !== "false") throw new Error("selfhosted fallback");
-      process.stdout.write(JSON.stringify({
-        route: env.ANALYSIS_V2_INSTAGRAM_ROUTE,
-        enabled: "true",
-        workerUrl,
-        workerAudience,
-        workerTimeout,
-        workerAuthMode,
-        followers: providers[0],
-        following: providers[1],
-        likers: providers[2],
-        comments: providers[3],
-        fallback,
-      }));
-    } catch {
-      process.exit(1);
-    }
-  ' 2>/dev/null)" || return 1
-  printf '%s\n' "$normalized"
-}
-
-selfhosted_auth_runtime_contract_matches_env() {
-  local env_json="$1"
-  local contract_kind="${2:-route}"
-  selfhosted_auth_runtime_contract_projection "$env_json" "$contract_kind" >/dev/null 2>&1
-}
-
-validate_selfhosted_auth_runtime_contract() {
-  local env_json="$1"
-  local label="${2:-runtime env}"
-  local contract_kind="${3:-route}"
-  if [[ "$contract_kind" == "legacy" ]]; then
-    selfhosted_auth_runtime_contract_matches_env "$env_json" "$contract_kind" \
-      || die "$label must set a private HTTPS selfhosted-auth worker URL, matching OIDC audience, bounded timeout, and enabled kill switch"
-  else
-    selfhosted_auth_runtime_contract_matches_env "$env_json" "$contract_kind" \
-      || die "$label must set selfhosted_auth_v1 with SELFHOSTED_AUTH_ENABLED=true, a valid HTTPS worker URL, matching OIDC audience, bounded timeout, and consistent paid selectors"
-  fi
-}
-
-selfhosted_auth_runtime_contract_matches_config() {
-  local config="$1"
-  local env_json
-  local actual_projection
-  [[ "$instagram_route" == "selfhosted_auth_v1" ]] || return 0
-  [[ -n "${selfhosted_auth_expected_env_json:-}" ]] || return 1
-  env_json="$(runtime_env_json_from_config "$config")" || return 1
-  selfhosted_auth_runtime_contract_matches_env "$env_json" || return 1
-  actual_projection="$(selfhosted_auth_runtime_contract_projection "$env_json")" \
-    || return 1
-  [[ "$actual_projection" == "$selfhosted_auth_expected_env_json" ]]
-}
-
 validate_paid_collection_runtime_contract() {
   local env_json="$1"
   jq -e '
-    [.SCRAPER_FOLLOWERS, .SCRAPER_FOLLOWING, .SCRAPER_LIKERS, .SCRAPER_COMMENTS] as $providers
-    | ($providers | all(. == "apify")) or ($providers | all(. == "selfhosted_auth"))
+    [.SCRAPER_FOLLOWERS, .SCRAPER_FOLLOWING, .SCRAPER_LIKERS, .SCRAPER_COMMENTS]
+    | all(. == "apify")
   ' <<<"$env_json" >/dev/null \
-    || die "runtime env file must select one paid provider across followers, following, likers, and comments"
-  if jq -e '.ANALYSIS_V2_INSTAGRAM_ROUTE == "selfhosted_auth_v1"' \
-    <<<"$env_json" >/dev/null; then
-    validate_selfhosted_auth_runtime_contract "$env_json" "runtime env file"
-    return 0
-  fi
-  jq -e '
-    if .SCRAPER_FOLLOWERS == "selfhosted_auth" then .SCRAPER_FALLBACK == "false"
-    else (.SCRAPER_FALLBACK == "true" or .SCRAPER_FALLBACK == "false") end
-  ' <<<"$env_json" >/dev/null \
-    || die "runtime env file must keep SCRAPER_FALLBACK=false for selfhosted_auth"
-  if jq -e '.SCRAPER_FOLLOWERS == "selfhosted_auth"' <<<"$env_json" >/dev/null; then
-    validate_selfhosted_auth_runtime_contract "$env_json" "runtime env file" "legacy"
-  else
-    jq -e '.SELFHOSTED_AUTH_ENABLED == "false"' <<<"$env_json" >/dev/null \
-      || die "runtime env file must set SELFHOSTED_AUTH_ENABLED=false for Apify paid collection"
-  fi
+    || die "runtime env file must select apify for followers, following, likers, and comments"
+  jq -e '.SCRAPER_FALLBACK == "true" or .SCRAPER_FALLBACK == "false"' \
+    <<<"$env_json" >/dev/null \
+    || die "runtime env file must set SCRAPER_FALLBACK to true or false"
 }
 
 validate_runtime_env_keys() {
@@ -2263,31 +2101,11 @@ deploy_or_verify_service() {
   local config=""
   local latest_ready=""
   local lookup_status="0"
-  local retained_service_env_json=""
-  local retained_known_good_env_json=""
   if config="$(service_json)"; then
     existing="true"
     service_has_no_traffic_tags "$config" \
       || die "Cloud Run traffic tags are forbidden while Gemini concurrency is process-local"
-    if [[ "$instagram_route" == "selfhosted_auth_v1" && -z "$worker_env_file" ]]; then
-      retained_service_env_json="$(runtime_env_json_from_config "$config")" \
-        || die "retained Cloud Run service template could not be parsed as a single runtime container"
-      validate_selfhosted_auth_runtime_contract \
-        "$retained_service_env_json" "retained Cloud Run service template"
-      selfhosted_auth_expected_env_json="$(
-        selfhosted_auth_runtime_contract_projection "$retained_service_env_json"
-      )" || die "retained Cloud Run selfhosted-auth contract could not be normalized"
-    fi
     resolve_known_good_service_revision "$config"
-    if [[ "$instagram_route" == "selfhosted_auth_v1" && -z "$worker_env_file" ]]; then
-      retained_known_good_env_json="$(runtime_env_json_from_config "$known_good_config")" \
-        || die "retained Cloud Run known-good revision could not be parsed as a single runtime container"
-      validate_selfhosted_auth_runtime_contract \
-        "$retained_known_good_env_json" "retained Cloud Run known-good revision"
-      [[ "$(selfhosted_auth_runtime_contract_projection \
-        "$retained_known_good_env_json")" == "$selfhosted_auth_expected_env_json" ]] \
-        || die "retained Cloud Run selfhosted-auth contract differs between service template and known-good revision"
-    fi
     if [[ "$prune_apify_secret_refs_enabled" == "true" ]]; then
       verify_prune_apify_secret_inventory "$config" "$known_good_config"
       verify_prune_supabase_destination "$config" "$known_good_config"
@@ -2309,8 +2127,6 @@ deploy_or_verify_service() {
     if [[ "$lookup_status" == "$SERVICE_JSON_NOT_FOUND_STATUS" ]]; then
       [[ "$prune_apify_secret_refs_enabled" != "true" ]] \
         || die "--prune-apify-secret-refs requires an existing Cloud Run service"
-      [[ "$instagram_route" != "selfhosted_auth_v1" || -n "$worker_env_file" ]] \
-        || die "selfhosted_auth_v1 requires a complete runtime manifest for a first deployment"
       initial_deployment="true"
       prepare_apify_secret_assignments
       require_canonical_apify_secret_inventory
@@ -2880,7 +2696,6 @@ readonly worker_build_env_file="${ANALYSIS_V2_WORKER_BUILD_ENV_VARS_FILE:-}"
 manifest_snapshot_dir=""
 worker_env_deploy_file=""
 worker_build_env_deploy_file=""
-selfhosted_auth_expected_env_json=""
 trap '[[ -z "${manifest_snapshot_dir:-}" ]] || rm -rf "$manifest_snapshot_dir"' EXIT
 readonly worker_build_service_account="$ANALYSIS_V2_WORKER_BUILD_SERVICE_ACCOUNT"
 readonly worker_build_service_account_resource="projects/$ANALYSIS_V2_TASKS_PROJECT/serviceAccounts/$worker_build_service_account"
@@ -3114,11 +2929,6 @@ if [[ -n "$worker_env_file" ]]; then
     "$beta_free_pool_refresh_interval_seconds" \
     || die "runtime env file must set the exact BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS"
   validate_paid_collection_runtime_contract "$runtime_env_json"
-  if [[ "$instagram_route" == "selfhosted_auth_v1" ]]; then
-    selfhosted_auth_expected_env_json="$(
-      selfhosted_auth_runtime_contract_projection "$runtime_env_json"
-    )" || die "runtime env file selfhosted-auth contract could not be normalized"
-  fi
   runtime_env_json="$(jq -c \
     --arg enabled "$result_images_enabled" \
     --arg precheckout_blite_enabled "$precheckout_blite_enabled" \

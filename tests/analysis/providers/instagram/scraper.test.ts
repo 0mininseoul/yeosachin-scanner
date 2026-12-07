@@ -76,29 +76,21 @@ describe('라우팅', () => {
         expect(flash).not.toHaveBeenCalled();
     });
 
-    it('kill switch가 꺼진 request override는 provider 호출과 Apify 폴백 전에 거부한다', async () => {
-        const selfhostedAuth = vi.fn().mockRejectedValue(new Error('must not run'));
+    it('rejects a stored retired selfhosted_auth override before any provider call', async () => {
         const apify = vi.fn().mockResolvedValue([]);
         __setProvidersForTest(
             {
                 SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FALLBACK: 'true',
-                SELFHOSTED_AUTH_ENABLED: 'false',
+                SELFHOSTED_AUTH_ENABLED: 'true',
             },
-            {
-                selfhosted_auth: providerWith({
-                    name: 'selfhosted_auth',
-                    getFollowers: selfhostedAuth,
-                }),
-                apify: providerWith({ name: 'apify', getFollowers: apify }),
-            }
+            { apify: providerWith({ name: 'apify', getFollowers: apify }) }
         );
 
         await expect(getFollowers('x', 1, {
-            provider: 'selfhosted_auth',
+            provider: 'selfhosted_auth' as never,
             fallback: true,
-        })).rejects.toThrow('SELFHOSTED_AUTH_ENABLED');
-        expect(selfhostedAuth).not.toHaveBeenCalled();
+        })).rejects.toThrow('SCRAPING_CONFIG_ERROR');
         expect(apify).not.toHaveBeenCalled();
     });
 

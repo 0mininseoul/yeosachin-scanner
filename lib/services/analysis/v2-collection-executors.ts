@@ -47,7 +47,6 @@ import type {
     ProfileAttemptResult,
     ProviderCallContext,
     ProviderRunCheckpoint,
-    SelfHostedAuthRunReceipt,
 } from '@/lib/services/instagram/providers/types';
 import {
     APIFY_COMMENTS_ACTOR_ID,
@@ -61,12 +60,6 @@ import {
     getApifyClient,
     isApifyQueuedStartCancellation,
 } from '@/lib/services/instagram/providers/apify-relationship';
-import { selfHostedAuthInteractionAdapter } from '@/lib/services/instagram/providers/selfhosted-auth';
-import {
-    parseSelfHostedAuthCommentItems,
-    parseSelfHostedAuthLikerItems,
-    parseSelfHostedAuthRelationshipItems,
-} from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID,
     APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
@@ -101,10 +94,7 @@ import {
     getProfilesBatchV2,
     type ProfilesBatchV2AttemptSnapshot,
 } from '@/lib/services/instagram/scraper';
-import {
-    assertAnalysisV2FreshProvenanceConfiguration,
-    getAnalysisV2PaidCollectionProvider,
-} from '@/lib/services/instagram/config';
+import { assertAnalysisV2FreshProvenanceConfiguration } from '@/lib/services/instagram/config';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
 import { instagramPostUrl, selectRecentInteractionPosts } from './interaction-posts';
 import {
@@ -190,11 +180,6 @@ import {
     resolveAnalysisV2ApifyProviderBinding,
     type ProviderPolicyOperationKind,
 } from './authorized-test-provider-policy';
-import {
-    analysisV2SelfHostedAuthRunStore,
-    createAnalysisV2SelfHostedAuthWorkerIdentity,
-    type AnalysisV2SelfHostedAuthRunStore,
-} from './v2-selfhosted-auth-run-store';
 import { GENDER_ROUTING_CAPS, GenderRoutingError } from './gender-routing';
 import {
     analysisV2GenderRoutingManifestStore,
@@ -234,7 +219,6 @@ export interface AnalysisV2CollectionExecutorDependencies {
     revenueCostOperationStore?: RevenueCostOperationStore;
     freshProvenanceStore?: FreshProvenanceStore;
     providerRunAdoptionStore?: AnalysisV2ProviderRunAdoptionStore;
-    selfHostedAuthRunStore?: AnalysisV2SelfHostedAuthRunStore;
     targetProfileReuseStore?: AnalysisV2TargetProfileReuseStore;
     getFollowers?: RelationshipGetter;
     getFollowing?: RelationshipGetter;
@@ -253,7 +237,6 @@ export interface AnalysisV2CollectionExecutorDependencies {
     runPaidTargetSinglePost?: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile?: typeof loadRetainedAbortedProfile;
     interactionAdapter?: ApifyInteractionAdapter;
-    selfHostedAuthInteractionAdapter?: ApifyInteractionAdapter;
     genderRoutingManifestStore?: AnalysisV2GenderRoutingManifestStore;
     revenueGenderRoutingInputPreparer?: RevenueGenderRoutingInputPreparer;
     /** Created only after the strict request/job lineage is proven in the relationships executor. */
@@ -272,7 +255,6 @@ interface ResolvedDependencies {
     /** Deliberately absent for normal/Plus production requests. */
     freshProvenanceStore?: FreshProvenanceStore;
     providerRunAdoptionStore: AnalysisV2ProviderRunAdoptionStore | null;
-    selfHostedAuthRunStore: AnalysisV2SelfHostedAuthRunStore;
     targetProfileReuseStore: AnalysisV2TargetProfileReuseStore;
     getFollowers: RelationshipGetter;
     getFollowing: RelationshipGetter;
@@ -291,7 +273,6 @@ interface ResolvedDependencies {
     runPaidTargetSinglePost: typeof runPaidTargetSinglePost;
     loadRetainedAbortedProfile: typeof loadRetainedAbortedProfile;
     interactionAdapter: ApifyInteractionAdapter;
-    selfHostedAuthInteractionAdapter: ApifyInteractionAdapter;
     genderRoutingManifestStore: AnalysisV2GenderRoutingManifestStore;
     revenueGenderRoutingInputPreparer: RevenueGenderRoutingInputPreparer | undefined;
     revenueGenderRoutingAssessorFactory: RevenueGenderRoutingAssessorFactory | null;
@@ -312,8 +293,6 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         freshProvenanceStore: input.freshProvenanceStore,
         providerRunAdoptionStore: input.providerRunAdoptionStore
             ?? (input.providerRunStore ? null : analysisV2ProviderRunAdoptionStore),
-        selfHostedAuthRunStore:
-            input.selfHostedAuthRunStore ?? analysisV2SelfHostedAuthRunStore,
         targetProfileReuseStore:
             input.targetProfileReuseStore ?? analysisV2TargetProfileReuseStore,
         getFollowers: input.getFollowers ?? getFollowers,
@@ -337,8 +316,6 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         runPaidTargetSinglePost: input.runPaidTargetSinglePost ?? runPaidTargetSinglePost,
         loadRetainedAbortedProfile: input.loadRetainedAbortedProfile ?? loadRetainedAbortedProfile,
         interactionAdapter: input.interactionAdapter ?? apifyInteractionAdapter,
-        selfHostedAuthInteractionAdapter:
-            input.selfHostedAuthInteractionAdapter ?? selfHostedAuthInteractionAdapter,
         genderRoutingManifestStore:
             input.genderRoutingManifestStore ?? analysisV2GenderRoutingManifestStore,
         revenueGenderRoutingInputPreparer: input.revenueGenderRoutingInputPreparer,
@@ -435,19 +412,6 @@ function revenueGenderRoutingSecret(dependencies: ResolvedDependencies): string 
         throw new Error('ANALYSIS_V2_GENDER_ROUTING_SECRET_MISSING');
     }
     return secret;
-}
-
-function collectionProviderForRequest(
-    request: AnalysisV2CollectionRequestContext,
-    dependencies: ResolvedDependencies
-): 'apify' | 'selfhosted_auth' {
-    return request.paidCouponProfileReplay || request.paidVertexIncidentRecovery || request.paidBasicFollowerPair
-        || request.paidBasicCoregentExhaustedFollowerPair || request.paidStandardCoregentFollowers
-        || request.paidPlusCoregentFollowers
-        || request.paidStandardSungTargetRecovery
-        || isBetaFreePoolRequest(request)
-        ? 'apify'
-        : getAnalysisV2PaidCollectionProvider(dependencies.env);
 }
 
 function profileIdentity(claim: AnalysisV2CollectionJobClaim): AnalysisV2ProfileFetchCheckpointIdentity {
@@ -621,22 +585,6 @@ function canonicalApifyRelationshipIdentity(input: {
     ]);
 }
 
-function canonicalSelfHostedAuthRelationshipIdentity(input: {
-    side: 'followers' | 'following';
-    targetUsername: string;
-    declaredCount: number;
-    planId: string;
-}): string {
-    return canonicalProviderInput([
-        'relationship-v2',
-        input.side,
-        input.targetUsername,
-        String(input.declaredCount),
-        input.planId,
-        'selfhosted-auth-v1',
-    ]);
-}
-
 function relationshipIncompleteReplacementIdentity(canonicalInput: string): string {
     return canonicalProviderInput([
         'relationship-incomplete-replacement-v1',
@@ -684,7 +632,6 @@ export function createAnalysisV2RelationshipsExecutor(
         const basic0501Archive = request.paidBasic0501CoregentArchive === 'ready';
         const basic1332Archive = request.paidBasic1332CoregentArchive === 'ready';
         const coregentArchive = basic0501Archive || basic1332Archive;
-        const collectionProvider = collectionProviderForRequest(request, dependencies);
         const standard0416CoderX = request.paidStandard0416CoderXFollowing === 'ready';
         const standard0416Archive = request.paidStandard0416OfficialArchive === 'ready';
         if (request.paidStandard0416CoderXFollowing === 'blocked'
@@ -1194,74 +1141,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     }
                 }
             };
-            const executeSelfHostedAuth = async () => {
-                const providerInput = canonicalSelfHostedAuthRelationshipIdentity({
-                    side,
-                    targetUsername: request.targetUsername,
-                    declaredCount,
-                    planId: request.planId,
-                });
-                const operationKey = createAnalysisV2ProviderOperationKey(
-                    operation,
-                    providerInput
-                );
-                const providerInputHash = createAnalysisV2ProviderInputHash(providerInput);
-                const cached = await dependencies.selfHostedAuthRunStore.load({
-                    ...claim,
-                    operationKey,
-                    inputHash: providerInputHash,
-                });
-                if (cached) {
-                    return {
-                        provider: 'selfhosted_auth' as const,
-                        inputHash: providerInputHash,
-                        operationKey,
-                        rows: parseSelfHostedAuthRelationshipItems(cached.items),
-                        run: cached,
-                    };
-                }
-                const workerReceipt: { current: SelfHostedAuthRunReceipt | null } = {
-                    current: null,
-                };
-                const rows = await getter(request.targetUsername, declaredCount, {
-                    provider: 'selfhosted_auth',
-                    fallback: false,
-                    expectedResultCount: declaredCount,
-                    ...coverageOptions,
-                    requestId: claim.requestId,
-                    selfHostedAuthIdentity: createAnalysisV2SelfHostedAuthWorkerIdentity({
-                        requestId: claim.requestId,
-                        jobKey: claim.jobKey,
-                        operationKey,
-                        inputHash: providerInputHash,
-                    }),
-                    onSelfHostedAuthRunFinished: run => {
-                        workerReceipt.current = run;
-                    },
-                });
-                if (workerReceipt.current === null) {
-                    throw new Error('ANALYSIS_V2_SELFHOSTED_AUTH_RECEIPT_MISSING');
-                }
-                const receipt = await dependencies.selfHostedAuthRunStore.checkpoint({
-                    ...claim,
-                    operationKey,
-                    inputHash: providerInputHash,
-                    runId: workerReceipt.current.runId,
-                    accountSlot: workerReceipt.current.accountSlot,
-                    items: rows.map(row => ({ ...row })),
-                });
-                return {
-                    provider: 'selfhosted_auth' as const,
-                    inputHash: providerInputHash,
-                    operationKey,
-                    rows,
-                    run: receipt,
-                };
-            };
-
-            const selectedProvider = collectionProvider;
-            let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>
-                | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
+            let completed: Awaited<ReturnType<typeof executeApifyWithReplacement>>;
             if (sungOfficialPair) {
                 const input = canonicalProviderInput([
                     'relationship-paid-standard-2040-official-v1', apifyCanonicalInput,
@@ -1419,10 +1299,6 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('SCRAPING_BUDGET_ERROR: following charge exceeded the authorized cap.');
                 }
                 completed = { ...independent, rows: validateRelationshipCompleteness(independent.rows, declaredCount, coveragePolicy) };
-            } else if (selectedProvider === 'selfhosted_auth') {
-                // The named route is whole-request scoped. An authenticated-worker failure or
-                // a retained Apify row can never switch this operation to another provider.
-                completed = await executeSelfHostedAuth();
             } else {
                 completed = await executeApifyWithReplacement();
             }
@@ -1945,26 +1821,6 @@ function freshProfileOperation(input: {
     };
 }
 
-function selfHostedAuthProfileIdentity(
-    claim: AnalysisV2CollectionJobClaim,
-    usernames: readonly string[]
-) {
-    const operation = 'target-profile';
-    const providerInput = canonicalProviderInput([
-        'selfhosted-auth-profile-v1',
-        claim.jobInputHash,
-        ...usernames,
-    ]);
-    const operationKey = createAnalysisV2ProviderOperationKey(operation, providerInput);
-    const inputHash = createAnalysisV2ProviderInputHash(providerInput);
-    return createAnalysisV2SelfHostedAuthWorkerIdentity({
-        requestId: claim.requestId,
-        jobKey: claim.jobKey,
-        operationKey,
-        inputHash,
-    });
-}
-
 function isDirectApifyProfileResume(
     resume: AnalysisV2ProfileFetchResume,
 ): boolean {
@@ -2328,21 +2184,15 @@ async function durableProfiles(input: {
             freshAdmission: 'paid_earlybird',
         });
     }
-    const collectionProvider = collectionProviderForRequest(request, dependencies);
     if (
         isRevenueCostLedgerRequest(request)
-        || (
-            !isBetaFreePoolRequest(request)
-            && !isAuthorizedTestOperationRequest(request)
-            && collectionProvider === 'apify'
-        )
+        || (!isBetaFreePoolRequest(request) && !isAuthorizedTestOperationRequest(request))
     ) {
         return durableFreshApifyProfiles(input);
     }
-    const allowApifyFallback = isBetaFreePoolRequest(request)
-        || (isAuthorizedTestOperationRequest(request) && collectionProvider === 'apify');
-    const authenticatedProfiles = !isBetaFreePoolRequest(request)
-        && collectionProvider === 'selfhosted_auth';
+    // Only beta free-pool and non-revenue authorized test requests reach the legacy
+    // free-primary path, and both always settle unresolved usernames through Apify.
+    const allowApifyFallback = true;
     const identity = profileIdentity(claim);
     let resume = await dependencies.profileCheckpointStore.load(identity);
     if (
@@ -2406,10 +2256,6 @@ async function durableProfiles(input: {
         await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
         allowApifyFallback,
-        primaryProvider: authenticatedProfiles ? 'selfhosted_auth' : 'selfhosted',
-        ...(authenticatedProfiles ? {
-            selfHostedAuthIdentity: selfHostedAuthProfileIdentity(claim, usernames),
-        } : {}),
         onProfileStart,
         onProfileResolved,
         providerRun: mutableProviderRun,
@@ -2467,18 +2313,13 @@ async function repairProfileBatch(input: {
     // The retained 29 of 30 meet the existing gate. Even on checkpoint drift,
     // this paid scope cannot start a repair for the single omitted candidate.
     if (retained?.missing === 1) return resume;
-    if (!isBetaFreePoolRequest(request)
-        && collectionProviderForRequest(request, dependencies) === 'selfhosted_auth') {
-        return resume;
-    }
     // The 12-hour paid Earlybird launch intentionally has no profile repair
     // admission.  The direct fresh batch remains durable and the shared
     // completeness gate fails closed until an operator retry/recovery policy
     // is introduced. Beta and authorized test requests retain their legacy
     // repair behavior below.
     if (!scopedFinalRepair && !retained && !isBetaFreePoolRequest(request)
-        && !isAuthorizedTestOperationRequest(request)
-        && collectionProviderForRequest(request, dependencies) === 'apify') {
+        && !isAuthorizedTestOperationRequest(request)) {
         return resume;
     }
     // A completed repair is terminal for the batch. This short-circuit mirrors durableProfiles'
@@ -2872,7 +2713,6 @@ async function collectedTargetSource(input: {
     targetUsername: string;
     kind: 'likers' | 'comments';
     posts: readonly InstagramPost[];
-    collectionProvider: 'apify' | 'selfhosted_auth';
     startCancellationSignal: AbortSignal;
 }) {
     const limitPerPost = input.kind === 'likers' ? TARGET_LIKER_LIMIT : TARGET_COMMENT_LIMIT;
@@ -2937,83 +2777,7 @@ async function collectedTargetSource(input: {
             inputHash,
         };
     };
-    const executeSelfHostedAuth = async () => {
-        const canonicalInput = canonicalProviderInput([
-            `target-${input.kind}-v2`,
-            input.targetUsername,
-            String(limitPerPost),
-            ...postUrls,
-            'selfhosted-auth-v1',
-        ]);
-        const operationKey = createAnalysisV2ProviderOperationKey(operation, canonicalInput);
-        const inputHash = createAnalysisV2ProviderInputHash(canonicalInput);
-        const cached = await input.dependencies.selfHostedAuthRunStore.load({
-            ...input.claim,
-            operationKey,
-            inputHash,
-        });
-        if (cached) {
-            return {
-                rows: input.kind === 'likers'
-                    ? parseSelfHostedAuthLikerItems(cached.items)
-                    : parseSelfHostedAuthCommentItems(cached.items),
-                provider: 'selfhosted_auth' as const,
-                providerRunId: cached.runId,
-                providerCredentialSlot: cached.accountSlot,
-                operationKey,
-                inputHash,
-            };
-        }
-        const receiptHolder: { current: SelfHostedAuthRunReceipt | null } = { current: null };
-        const context: ProviderCallContext = {
-            startCancellationSignal: input.startCancellationSignal,
-            selfHostedAuthIdentity: createAnalysisV2SelfHostedAuthWorkerIdentity({
-                requestId: input.claim.requestId,
-                jobKey: input.claim.jobKey,
-                operationKey,
-                inputHash,
-            }),
-            recordUsage: () => undefined,
-            onSelfHostedAuthRunFinished: async run => {
-                receiptHolder.current = run;
-            },
-        };
-        const rows = input.kind === 'likers'
-            ? await input.dependencies.selfHostedAuthInteractionAdapter.getPostLikers(
-                postUrls,
-                limitPerPost,
-                context
-            )
-            : await input.dependencies.selfHostedAuthInteractionAdapter.getPostComments(
-                postUrls,
-                limitPerPost,
-                context
-            );
-        if (receiptHolder.current === null) {
-            throw new Error('ANALYSIS_V2_SELFHOSTED_AUTH_RECEIPT_MISSING');
-        }
-        const receipt = await input.dependencies.selfHostedAuthRunStore.checkpoint({
-            ...input.claim,
-            operationKey,
-            inputHash,
-            runId: receiptHolder.current.runId,
-            accountSlot: receiptHolder.current.accountSlot,
-            items: rows.map(row => ({ ...row })),
-        });
-        return {
-            rows,
-            provider: 'selfhosted_auth' as const,
-            providerRunId: receipt.runId,
-            providerCredentialSlot: receipt.accountSlot,
-            operationKey,
-            inputHash,
-        };
-    };
-
-    const selectedProvider = input.collectionProvider;
-    if (selectedProvider !== 'selfhosted_auth') return executeApify();
-
-    return executeSelfHostedAuth();
+    return executeApify();
 }
 
 export function createAnalysisV2TargetEvidenceExecutor(
@@ -3025,7 +2789,6 @@ export function createAnalysisV2TargetEvidenceExecutor(
         const request = await dependencies.requestContextStore.load(claim);
         assertFreshRevenueCollectionRuntime(request, dependencies);
         assertScopeMatchesState(request, context.state);
-        const collectionProvider = collectionProviderForRequest(request, dependencies);
         if (request.paidBasicRetainedRelationships === 'blocked') {
             throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
         }
@@ -3127,7 +2890,6 @@ export function createAnalysisV2TargetEvidenceExecutor(
                     targetUsername: request.targetUsername,
                     kind: 'likers',
                     posts: likerPosts,
-            collectionProvider,
                     startCancellationSignal: signal,
                 }),
                 signal => collectedTargetSource({
@@ -3137,7 +2899,6 @@ export function createAnalysisV2TargetEvidenceExecutor(
                     targetUsername: request.targetUsername,
                     kind: 'comments',
                     posts: commentPosts,
-                    collectionProvider,
                     startCancellationSignal: signal,
                 }),
             ] as const);

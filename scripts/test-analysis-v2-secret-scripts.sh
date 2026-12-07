@@ -230,14 +230,10 @@ BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS=60
 SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true
 SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750
 SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100
-SELFHOSTED_AUTH_ENABLED=true
-SELFHOSTED_AUTH_WORKER_URL=https://instagram-auth-worker.example.run.app
-SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=https://instagram-auth-worker.example.run.app
-SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=240000
-SCRAPER_FOLLOWERS=selfhosted_auth
-SCRAPER_FOLLOWING=selfhosted_auth
-SCRAPER_LIKERS=selfhosted_auth
-SCRAPER_COMMENTS=selfhosted_auth
+SCRAPER_FOLLOWERS=apify
+SCRAPER_FOLLOWING=apify
+SCRAPER_LIKERS=apify
+SCRAPER_COMMENTS=apify
 SCRAPER_FALLBACK=false
 SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SECRET_SENTINEL_0123456789
 APIFY_QUINARY_API_TOKEN=APIFY_QUINARY_SECRET_SENTINEL_0123456789
@@ -952,112 +948,31 @@ env \
 assert_contains "$temp_dir/generated/analysis-v2-runtime.yaml" \
   'ANALYSIS_V2_APIFY_API_TOKEN_SLOT: "septenary"'
 
-sed 's/^ANALYSIS_V2_INSTAGRAM_ROUTE=.*/ANALYSIS_V2_INSTAGRAM_ROUTE=selfhosted_auth_v1/' \
-  "$temp_dir/source.env" >"$temp_dir/selfhosted-route-manifest.env"
-env \
-  "PATH=$PATH" \
-  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/selfhosted-route-manifest.env" \
-  "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
-  "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
-  bash "$script_dir/generate-analysis-v2-env-files.sh" \
-  >"$temp_dir/selfhosted-route-generator.out"
-assert_contains "$temp_dir/generated/analysis-v2-runtime.yaml" \
-  'ANALYSIS_V2_INSTAGRAM_ROUTE: "selfhosted_auth_v1"'
-
-# The immutable V2 route owns paid collection independently of the legacy
-# selectors. An explicitly authenticated route with otherwise consistent
-# all-Apify legacy selectors is still valid, provided its worker contract is
-# complete and directly validated.
-sed \
-  -e 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS=apify/' \
-  -e 's/^SCRAPER_FOLLOWING=.*/SCRAPER_FOLLOWING=apify/' \
-  -e 's/^SCRAPER_LIKERS=.*/SCRAPER_LIKERS=apify/' \
-  -e 's/^SCRAPER_COMMENTS=.*/SCRAPER_COMMENTS=apify/' \
-  "$temp_dir/selfhosted-route-manifest.env" >"$temp_dir/selfhosted-route-apify-selectors.env"
-env \
-  "PATH=$PATH" \
-  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/selfhosted-route-apify-selectors.env" \
-  "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
-  "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
-  bash "$script_dir/generate-analysis-v2-env-files.sh" \
-  >"$temp_dir/selfhosted-route-apify-selectors-generator.out"
-assert_contains "$temp_dir/generated/analysis-v2-runtime.yaml" \
-  'SCRAPER_FOLLOWERS: "apify"'
-assert_contains "$temp_dir/generated/analysis-v2-runtime.yaml" \
-  'SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE: "https://instagram-auth-worker.example.run.app"'
-
-invalid_selfhosted_route_names=(
-  missing-worker-config
-  auth-disabled
-  bad-worker-url
-  bad-worker-audience
-  bad-worker-timeout
-  bad-worker-auth-mode
-  mixed-legacy-selectors
-)
-sed \
-  -e '/^SELFHOSTED_AUTH_WORKER_URL=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=/d' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-apify-missing-worker.env"
-sed 's/^SELFHOSTED_AUTH_ENABLED=.*/SELFHOSTED_AUTH_ENABLED=false/' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-apify-auth-disabled.env"
-sed 's|^SELFHOSTED_AUTH_WORKER_URL=.*|SELFHOSTED_AUTH_WORKER_URL=https://:|' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-apify-bad-url.env"
-sed 's|^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=.*|SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=https://different-auth-worker.example.run.app|' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-apify-bad-audience.env"
-sed 's/^SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=.*/SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=999/' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-apify-bad-timeout.env"
-cp "$temp_dir/selfhosted-route-apify-selectors.env" \
-  "$temp_dir/selfhosted-route-apify-bad-auth-mode.env"
-printf '%s\n' 'SELFHOSTED_AUTH_WORKER_AUTH_MODE=bearer' \
-  >>"$temp_dir/selfhosted-route-apify-bad-auth-mode.env"
-sed 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS=selfhosted_auth/' \
-  "$temp_dir/selfhosted-route-apify-selectors.env" \
-  >"$temp_dir/selfhosted-route-mixed-selectors.env"
-for invalid_selfhosted_route in "${invalid_selfhosted_route_names[@]}"; do
-  case "$invalid_selfhosted_route" in
-    missing-worker-config) invalid_source_file="$temp_dir/selfhosted-route-apify-missing-worker.env" ;;
-    auth-disabled) invalid_source_file="$temp_dir/selfhosted-route-apify-auth-disabled.env" ;;
-    bad-worker-url) invalid_source_file="$temp_dir/selfhosted-route-apify-bad-url.env" ;;
-    bad-worker-audience) invalid_source_file="$temp_dir/selfhosted-route-apify-bad-audience.env" ;;
-    bad-worker-timeout) invalid_source_file="$temp_dir/selfhosted-route-apify-bad-timeout.env" ;;
-    bad-worker-auth-mode) invalid_source_file="$temp_dir/selfhosted-route-apify-bad-auth-mode.env" ;;
-    mixed-legacy-selectors) invalid_source_file="$temp_dir/selfhosted-route-mixed-selectors.env" ;;
-    *) fail "unknown invalid selfhosted route fixture: $invalid_selfhosted_route" ;;
-  esac
-  invalid_output_name="$invalid_selfhosted_route"
+# The retired authenticated crawler can no longer be selected for paid
+# collection: each of the four paid selectors must stay on Apify.
+for retired_selector in SCRAPER_FOLLOWERS SCRAPER_FOLLOWING SCRAPER_LIKERS SCRAPER_COMMENTS; do
+  sed "s/^$retired_selector=.*/$retired_selector=selfhosted_auth/" \
+    "$temp_dir/source.env" >"$temp_dir/retired-$retired_selector.env"
   if env \
     "PATH=$PATH" \
-    "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$invalid_source_file" \
+    "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/retired-$retired_selector.env" \
     "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
     "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
     bash "$script_dir/generate-analysis-v2-env-files.sh" \
-    >"$temp_dir/selfhosted-route-$invalid_output_name.out" 2>&1; then
-    fail "invalid selfhosted_auth_v1 runtime contract was accepted: $invalid_selfhosted_route"
+    >"$temp_dir/retired-$retired_selector.out" 2>&1; then
+    fail "retired selfhosted_auth selector was accepted: $retired_selector"
   fi
-  assert_not_contains "$temp_dir/selfhosted-route-$invalid_output_name.out" \
-    'SECRET_SENTINEL'
+  assert_contains "$temp_dir/retired-$retired_selector.out" \
+    'SCRAPER_FOLLOWERS, SCRAPER_FOLLOWING, SCRAPER_LIKERS, and SCRAPER_COMMENTS must be apify'
+  assert_not_contains "$temp_dir/retired-$retired_selector.out" 'SECRET_SENTINEL'
 done
-for invalid_selfhosted_contract in \
-  missing-worker-config auth-disabled bad-worker-url bad-worker-audience \
-  bad-worker-timeout bad-worker-auth-mode; do
-  assert_contains "$temp_dir/selfhosted-route-$invalid_selfhosted_contract.out" \
-    'selfhosted_auth_v1 requires SELFHOSTED_AUTH_ENABLED=true and a complete HTTPS OIDC worker contract'
-done
-assert_contains "$temp_dir/selfhosted-route-mixed-legacy-selectors.out" \
-  'SCRAPER_FOLLOWERS, SCRAPER_FOLLOWING, SCRAPER_LIKERS, and SCRAPER_COMMENTS must select one paid provider'
 
 for invalid_instagram_route in \
   '' \
   'apify' \
   'APIFY_V1' \
   'selfhosted_auth' \
+  'selfhosted_auth_v1' \
   'selfhosted_auth_v2'; do
   invalid_route_source_file="$temp_dir/invalid-instagram-route-${#invalid_instagram_route}.env"
   sed "s/^ANALYSIS_V2_INSTAGRAM_ROUTE=.*/ANALYSIS_V2_INSTAGRAM_ROUTE=$invalid_instagram_route/" \
@@ -1073,7 +988,7 @@ for invalid_instagram_route in \
   fi
   if [[ -n "$invalid_instagram_route" ]]; then
     assert_contains "$temp_dir/invalid-instagram-route-${#invalid_instagram_route}.out" \
-      "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1 or selfhosted_auth_v1"
+      "ANALYSIS_V2_INSTAGRAM_ROUTE must be apify_v1"
   else
     assert_contains "$temp_dir/invalid-instagram-route-${#invalid_instagram_route}.out" \
       "required manifest value is missing or invalid: ANALYSIS_V2_INSTAGRAM_ROUTE"
@@ -1137,6 +1052,7 @@ runtime_keys="$(sed -n 's/^\([A-Z0-9_]*\):.*/\1/p' "$runtime_file" | sort)"
 expected_runtime_keys="$(printf '%s\n' \
   ANALYSIS_V2_APIFY_API_TOKEN_SLOT \
   PREFLIGHT_APIFY_API_TOKEN_SLOTS \
+  PREFLIGHT_PROFILE_PROVIDER \
   ANALYSIS_V2_INSTAGRAM_ROUTE \
   ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED \
   BETATEST_FREE_POOL_ENABLED \
@@ -1153,57 +1069,47 @@ expected_runtime_keys="$(printf '%s\n' \
   SCRAPER_LIKERS \
   SCRAPER_PROFILE \
   SCRAPER_PROFILES_BATCH \
-  SELFHOSTED_AUTH_ENABLED \
-  SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE \
-  SELFHOSTED_AUTH_WORKER_TIMEOUT_MS \
-  SELFHOSTED_AUTH_WORKER_URL \
   SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED \
   SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS \
   SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS | sort)"
 [[ "$runtime_keys" == "$expected_runtime_keys" ]] \
   || fail "generated runtime manifest key allowlist drifted"
-assert_contains "$runtime_file" 'SCRAPER_FOLLOWERS: "selfhosted_auth"'
-assert_contains "$runtime_file" 'SCRAPER_FOLLOWING: "selfhosted_auth"'
-assert_contains "$runtime_file" 'SCRAPER_LIKERS: "selfhosted_auth"'
-assert_contains "$runtime_file" 'SCRAPER_COMMENTS: "selfhosted_auth"'
+assert_contains "$runtime_file" 'SCRAPER_FOLLOWERS: "apify"'
+assert_contains "$runtime_file" 'SCRAPER_FOLLOWING: "apify"'
+assert_contains "$runtime_file" 'SCRAPER_LIKERS: "apify"'
+assert_contains "$runtime_file" 'SCRAPER_COMMENTS: "apify"'
 assert_contains "$runtime_file" 'SCRAPER_FALLBACK: "false"'
 
-sed \
-  -e 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS=apify/' \
-  -e 's/^SCRAPER_FOLLOWING=.*/SCRAPER_FOLLOWING=apify/' \
-  -e 's/^SCRAPER_LIKERS=.*/SCRAPER_LIKERS=apify/' \
-  -e 's/^SCRAPER_COMMENTS=.*/SCRAPER_COMMENTS=apify/' \
-  -e 's/^SCRAPER_FALLBACK=.*/SCRAPER_FALLBACK=true/' \
-  -e 's/^SELFHOSTED_AUTH_ENABLED=.*/SELFHOSTED_AUTH_ENABLED=false/' \
-  "$temp_dir/source.env" >"$temp_dir/apify-rollback-manifest.env"
+sed 's/^SCRAPER_FALLBACK=.*/SCRAPER_FALLBACK=true/' \
+  "$temp_dir/source.env" >"$temp_dir/apify-fallback-manifest.env"
 env \
   "PATH=$PATH" \
-  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/apify-rollback-manifest.env" \
+  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/apify-fallback-manifest.env" \
   "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
   "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
   bash "$script_dir/generate-analysis-v2-env-files.sh" \
-  >"$temp_dir/apify-rollback-generator.out"
+  >"$temp_dir/apify-fallback-generator.out"
 assert_contains "$runtime_file" 'SCRAPER_FOLLOWERS: "apify"'
 assert_contains "$runtime_file" 'SCRAPER_LIKERS: "apify"'
 assert_contains "$runtime_file" 'SCRAPER_FALLBACK: "true"'
 
-sed \
-  -e 's/^SELFHOSTED_AUTH_ENABLED=.*/SELFHOSTED_AUTH_ENABLED=false/' \
-  -e '/^SELFHOSTED_AUTH_WORKER_URL=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=/d' \
-  -e '/^SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=/d' \
-  "$temp_dir/apify-rollback-manifest.env" >"$temp_dir/apify-no-auth-manifest.env"
+# Leftover keys of the retired authenticated crawler in an operator source
+# file are ignored and never reach the generated runtime manifest.
+cp "$temp_dir/source.env" "$temp_dir/retired-auth-keys-manifest.env"
+printf '%s\n' \
+  'SELFHOSTED_AUTH_ENABLED=true' \
+  'SELFHOSTED_AUTH_WORKER_URL=https://instagram-auth-worker.example.run.app' \
+  'SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=https://instagram-auth-worker.example.run.app' \
+  'SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=240000' \
+  >>"$temp_dir/retired-auth-keys-manifest.env"
 env \
   "PATH=$PATH" \
-  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/apify-no-auth-manifest.env" \
+  "ANALYSIS_V2_MANIFEST_SOURCE_ENV_FILE=$temp_dir/retired-auth-keys-manifest.env" \
   "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
   "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
   bash "$script_dir/generate-analysis-v2-env-files.sh" \
-  >"$temp_dir/apify-no-auth-generator.out"
-assert_contains "$runtime_file" 'SELFHOSTED_AUTH_ENABLED: "false"'
-assert_not_contains "$runtime_file" 'SELFHOSTED_AUTH_WORKER_URL:'
-assert_not_contains "$runtime_file" 'SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE:'
-assert_not_contains "$runtime_file" 'SELFHOSTED_AUTH_WORKER_TIMEOUT_MS:'
+  >"$temp_dir/retired-auth-keys-generator.out"
+assert_not_contains "$runtime_file" 'SELFHOSTED_AUTH_'
 
 env \
   "PATH=$PATH" \
@@ -1211,7 +1117,7 @@ env \
   "ANALYSIS_V2_ENV_OUTPUT_DIR=$temp_dir/generated" \
   "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
   bash "$script_dir/generate-analysis-v2-env-files.sh" \
-  >"$temp_dir/auth-generator-restored.out"
+  >"$temp_dir/source-generator-restored.out"
 
 manifest_gate_keys=(
   ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { beginDevStandardArchivePreflight, currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
@@ -54,8 +54,6 @@ import {
     getApifyProfileSummary,
     type OrdinaryPreflightProfile,
 } from '@/lib/services/instagram/providers/apify';
-import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
-import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
 import {
     classifyWebProfileFailure,
     type WebProfileFailureKind,
@@ -68,7 +66,6 @@ import {
 import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_FREE_CREDENTIAL_SLOTS,
-    type ProviderCallContext,
     type ProviderRunCheckpoint,
 } from '@/lib/services/instagram/providers/types';
 import {
@@ -1799,21 +1796,6 @@ export interface ClassifiedPreflightError {
     paidFallbackEligible: boolean;
 }
 
-export function preflightSelfHostedAuthIdentity(input: {
-    preflightId: string;
-    inputHash: string;
-}): NonNullable<ProviderCallContext['selfHostedAuthIdentity']> {
-    const digest = createHash('sha256').update([
-        'analysis-v2-preflight-selfhosted-auth-profile-v1',
-        input.preflightId.toLowerCase(),
-        input.inputHash,
-    ].join('\n'), 'utf8').digest('hex');
-    return {
-        operationKey: `target-profile:${digest}`,
-        inputHash: input.inputHash,
-    };
-}
-
 const PREFLIGHT_FALLBACK_MAX_WAIT_SECONDS = 75;
 
 export function classifyPreflightError(error: unknown): ClassifiedPreflightError {
@@ -2119,10 +2101,6 @@ export async function processPreflight(
     dependencies: {
         store?: PreflightStore;
         getProfile?: typeof getSelfHostedProfileSummary;
-        getAuthenticatedProfile?: (
-            username: string,
-            context: ProviderCallContext
-        ) => Promise<InstagramProfile | null>;
         getFallbackProfile?: typeof getApifyOrdinaryPreflightProfile;
         /** Full profile collection for the B-lite single-collection cohort path. */
         getFullProfile?: typeof getApifyOrdinaryPreflightProfile;
@@ -2460,11 +2438,6 @@ export async function processPreflight(
             inputHash,
         });
         if (existingRun) assertPoolSlot(existingRun.credentialSlot);
-        const useAuthenticatedProfile = !useFreeApifyPool
-            && !existingRun
-            && !isAnonymousPreflight
-            && !isBetatest
-            && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
 
         let profile: OrdinaryPreflightProfile | null;
         let bliteProviderRun: StoredPreflightProviderRun | null = null;
@@ -2630,7 +2603,7 @@ export async function processPreflight(
                     await releaseCache(inputHash, cacheLease).catch(() => undefined);
                 }
             }
-        } else if (existingRun && !useAuthenticatedProfile) {
+        } else if (existingRun) {
             if (
                 betaHold
                 && existingRun.credentialSlot !== betaHold.credentialSlot
@@ -2694,20 +2667,6 @@ export async function processPreflight(
                 claim.targetInstagramId,
                 fallbackCallContext(bound.checkpoint, workerStartedAt)
             );
-        } else if (useAuthenticatedProfile) {
-            const authenticatedProvider = dependencies.getAuthenticatedProfile
-                ?? selfHostedAuthProvider.getProfileSummary;
-            if (!authenticatedProvider) {
-                throw new Error('SCRAPING_CONFIG_ERROR: authenticated profile summary is unavailable.');
-            }
-            profile = await authenticatedProvider(claim.targetInstagramId, {
-                selfHostedAuthIdentity: preflightSelfHostedAuthIdentity({
-                    preflightId: claim.preflightId,
-                    inputHash,
-                }),
-                recordUsage: () => undefined,
-            });
-            if (profile) assertMatchingProfile(profile, claim.targetInstagramId);
         } else {
             assertPreflightRuntimePolicy(dependencies.env);
             try {

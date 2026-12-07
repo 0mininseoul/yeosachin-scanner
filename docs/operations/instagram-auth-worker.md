@@ -2,7 +2,9 @@
 
 `services/instagram-auth-worker` is a private Cloud Run service used only when the application enables `selfhosted_auth`. It is an additive path: the existing Apify relationship route remains the rollback target.
 
-## Current status: decommissioned (2026-11-22)
+## Current status: decommissioned (2026-11-22), analysis integration removed
+
+The analysis application no longer has a `selfhosted_auth` integration. Its provider client, run store, preflight/admission/collection branches, and Analysis V2 deploy contract were removed after production moved every paid read to Apify. `SELFHOSTED_AUTH_*` keys still present on running services or in manifests are ignored. Selecting `selfhosted_auth` as a provider is a configuration error, and the Analysis V2 deploy tooling accepts only the `apify_v1` route. The worker source in `services/instagram-auth-worker`, its deploy script, and the session bootstrap script are kept as the starting point for Cherry's planned per-member private-account connection. The application-side setup sections below are historical.
 
 The production worker and its egress path were removed on 2026-11-22. The burner account had been permanently quarantined since 2026-08-05, and the worker had served no requests after that.
 
