@@ -101,6 +101,8 @@ export interface AnalysisV2AiJobFence {
     followupOutputHeadroom?: boolean;
     /** Pinned per paid order; changes only the v2.11 featureAnalysis thinking level and identity. */
     featureThinkingLevel?: 'LOW';
+    /** Pinned per paid order; adds the v2.11 business/pet subject screen and its own identity. */
+    featureSubjectScreen?: 'nonpersonal-subject-v1';
     incidentTriageOperations?: ReadonlyMap<string, string>;
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
@@ -988,9 +990,10 @@ export function createDurableAnalysisV2AiStageRuntime(
 
         async features(input, fence, onAttemptReserved) {
             const policyVersion = assertAiStagePolicyVersion(fence);
-            const featureOptions = fence.featureThinkingLevel
-                ? { featureThinkingLevel: fence.featureThinkingLevel }
-                : {};
+            const featureOptions = {
+                ...(fence.featureThinkingLevel ? { featureThinkingLevel: fence.featureThinkingLevel } : {}),
+                ...(fence.featureSubjectScreen ? { featureSubjectScreen: fence.featureSubjectScreen } : {}),
+            };
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion, featureOptions);
             if (fence.retainedFeatureSingleProviderCall
                 && (!fence.paidVertexIncidentRecovery || fence.retainedFeatureSingleProviderCall !== identity.operationKey)) {

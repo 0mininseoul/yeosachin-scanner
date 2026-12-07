@@ -29,6 +29,7 @@ import {
     createFeatureAnalysisResultIdentity,
     createGenderResolutionResultIdentity,
     createPartnerSafetyResultIdentity,
+    isNonpersonalFeatureSubject,
     prepareGenderTriagePlanAccount,
     type GenderTriagePlanAccount,
 } from '@/lib/services/ai/v2-staged-analysis';
@@ -1273,7 +1274,8 @@ async function captureDevStandardEval(
         const policy = await context.loadAiPolicy?.() ?? context;
         // The evaluation compares HIGH and MEDIUM against a HIGH production key.
         if (policy.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
-            && policy.featureThinkingLevel === undefined) await capture(build);
+            && policy.featureThinkingLevel === undefined
+            && policy.featureSubjectScreen === undefined) await capture(build);
     } catch {
         // The optional evaluation must never block either score checkpoint.
         console.warn('DEV_STANDARD_EVAL_CAPTURE_FAILED');
@@ -1406,7 +1408,23 @@ function analyzedPosts(outcome: AnalysisV2ProfileAiOutcome) {
     });
 }
 
+/**
+ * Final account context consumed by the risk policy. A screened request whose feature
+ * result names a business or pet subject (with evidence) is outside the personal ranking:
+ * it reuses the official context, so the scorer, the relative tiers and the database
+ * mirror exclude it exactly like a corroborated official account.
+ */
 function screenedAccountContext(
+    outcome: AnalysisV2ProfileAiOutcome,
+    exactV28Policy = false,
+): AccountContext {
+    if (exactV28Policy && outcome.feature && isNonpersonalFeatureSubject(outcome.feature.features)) {
+        return 'official_group_or_brand';
+    }
+    return screenedModelAccountContext(outcome, exactV28Policy);
+}
+
+function screenedModelAccountContext(
     outcome: AnalysisV2ProfileAiOutcome,
     exactV28Policy = false,
 ): AccountContext {
@@ -2348,7 +2366,7 @@ async function resolveStrictPrimaryRevenueOutcomes(
 function aiJobFence(
     context: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>,
     policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'
-        | 'featureThinkingLevel'> = context,
+        | 'featureThinkingLevel' | 'featureSubjectScreen'> = context,
 ) {
     if (!policy.aiStagePolicyVersion) {
         throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
@@ -2359,6 +2377,7 @@ function aiJobFence(
         schedulerCapability: policy.schedulerCapability,
         followupOutputHeadroom: policy.followupOutputHeadroom,
         ...(policy.featureThinkingLevel ? { featureThinkingLevel: policy.featureThinkingLevel } : {}),
+        ...(policy.featureSubjectScreen ? { featureSubjectScreen: policy.featureSubjectScreen } : {}),
         paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
         publicDisplayNameAdvisory: context.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: context.retainedStandard0956UnavailableResolvers,
@@ -2705,7 +2724,17 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || scopedProfileReplay || retainedBasic)) {
                 throw new Error('ANALYSIS_V2_FEATURE_THINKING_POLICY_MISMATCH');
             }
-            const featureIdentityOptions = featureThinkingLow ? { featureThinkingLevel: 'LOW' as const } : {};
+            // Same fence for the subject screen: its feature keys exist only on new paid orders.
+            const featureSubjectScreen = aiFence.featureSubjectScreen === 'nonpersonal-subject-v1';
+            if (featureSubjectScreen && (aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || aiFence.schedulerCapability !== 'scheduler-v1' || plusArchiveRecovery || incidentRecovery
+                || scopedProfileReplay || retainedBasic)) {
+                throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_MISMATCH');
+            }
+            const featureIdentityOptions = {
+                ...(featureThinkingLow ? { featureThinkingLevel: 'LOW' as const } : {}),
+                ...(featureSubjectScreen ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const } : {}),
+            };
             const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
                 && (context.state.planId === 'standard' || displayNameTriage
                     || (plusArchiveRecovery && !protectedPlusArchiveBatch))

@@ -89,6 +89,7 @@ import {
     PAID_GENDER_RULE_V2_MAXIMUM_UNRESOLVED_PERCENT,
     paidGenderRuleV2Counts,
     paidGenderRuleV2Exceeds,
+    publicFeatureRow,
     type AnalysisV2AiScoringExecutorDependencies,
     type AnalysisV2AiScoringStageStore,
     type AnalysisV2FinalScoreSnapshot,
@@ -4459,6 +4460,82 @@ describe('V2 AI and scoring executors', () => {
             { username: 'screening.fields.only', accountContext: 'uncertain' },
             { username: 'forged.coherent', accountContext: 'uncertain' },
         ]);
+    });
+
+    it('moves screened business and pet subjects out of the personal ranking input', async () => {
+        const provenance = {
+            triageSelectedCount: 3,
+            featureSelectedCount: 3,
+            selectedKinds: { profile: 1, postRepresentative: 2, carouselContext: 0 },
+        } as const;
+        const screenedOutcome = (
+            username: string,
+            subjectKind: 'person' | 'business' | 'pet' | 'uncertain',
+            subjectIds: string[],
+            modelContext: 'personal' | 'official_group_or_brand' = 'personal',
+        ) => {
+            const outcome = verifiedOutcome(username);
+            const features = outcome.feature!.features;
+            features.accountContext = modelContext;
+            features.subjectKind = subjectKind;
+            features.evidenceSelectionIds = { ...features.evidenceSelectionIds, subjectKind: subjectIds };
+            outcome.aiStagePolicyVersion = 'ai-stage-policy-v2.11';
+            outcome.inputQualityPolicy = 'input-quality-v2.8';
+            outcome.mediaSelectionProvenance = provenance;
+            outcome.accountContextOverride = modelContext === 'personal' ? 'personal' : 'uncertain';
+            outcome.officialScreeningStatus = modelContext === 'personal'
+                ? 'not_model_official' : 'uncorroborated_official';
+            outcome.officialExclusionReason = null;
+            return outcome;
+        };
+        const evidenceId = (outcome: ReturnType<typeof verifiedOutcome>) =>
+            outcome.feature!.analyzedSelectionIds[0]!;
+        const pet = screenedOutcome('pet.diary', 'pet', []);
+        pet.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(pet)];
+        // A model brand label that the name/bio check could not corroborate stays uncertain
+        // on its own; the screened business subject still removes it from the personal ranking.
+        const shop = screenedOutcome('beauty.shop', 'business', [], 'official_group_or_brand');
+        shop.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(shop)];
+        const person = screenedOutcome('person.daily', 'person', []);
+        const petWithoutEvidence = screenedOutcome('pet.unproven', 'pet', []);
+        const memoryState = memory();
+        memoryState.outcomes = [pet, shop, person, petWithoutEvidence];
+        memoryState.primary = {
+            revision: 1,
+            resultHash: digest('primary'),
+            candidates: memoryState.outcomes.map(outcome => ({
+                candidateId: outcome.candidateId,
+                instagramId: outcome.instagramId,
+                interactions: [],
+            })),
+        };
+        const deps = dependencies(memoryState, {
+            evidence: {
+                loadRelationships: vi.fn(async () => relationshipSnapshot({
+                    excluded: null,
+                    usernames: memoryState.outcomes.map(outcome => outcome.instagramId),
+                })),
+                loadTargetEvidence: vi.fn(async () => targetEvidence()),
+            },
+        });
+
+        await createAnalysisV2AiScoringExecutorRegistry(deps).screening!(context('screening', {
+            aiStagePolicyVersion: 'ai-stage-policy-v2.8',
+        }));
+
+        expect(memoryState.screening?.candidates.map(candidate => ({
+            username: candidate.username,
+            accountContext: candidate.accountContext,
+        }))).toEqual([
+            { username: 'pet.diary', accountContext: 'official_group_or_brand' },
+            { username: 'beauty.shop', accountContext: 'official_group_or_brand' },
+            { username: 'person.daily', accountContext: 'personal' },
+            { username: 'pet.unproven', accountContext: 'personal' },
+        ]);
+        expect(publicFeatureRow(pet, true).feature?.isBusinessAccount).toBe(true);
+        expect(publicFeatureRow(person, true).feature?.isBusinessAccount).toBe(false);
+        // Legacy requests never read the screened subject.
+        expect(publicFeatureRow(pet, false).feature?.isBusinessAccount).toBe(false);
     });
 
     it.each([

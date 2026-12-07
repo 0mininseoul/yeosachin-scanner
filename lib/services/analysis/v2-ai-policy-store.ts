@@ -64,6 +64,8 @@ export interface AnalysisV2AiPolicyStore {
         publicProfileTextTriage?: true;
         /** Pinned per paid order: v2.11 featureAnalysis runs with LOW thinking. */
         featureThinkingLevel?: 'LOW';
+        /** Pinned per paid order: v2.11 featureAnalysis also screens business and pet accounts. */
+        featureSubjectScreen?: 'nonpersonal-subject-v1';
         retainedStandard0956UnavailableResolvers?: readonly string[];
         retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
         retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
@@ -83,6 +85,7 @@ const runtimePolicySchema = z.object({
     paidGenderRuleV2: z.literal(true).optional(),
     publicProfileTextTriage: z.literal(true).optional(),
     featureThinkingLevel: z.literal('LOW').optional(),
+    featureSubjectScreen: z.literal('nonpersonal-subject-v1').optional(),
     retainedPlus1037ProfileBatches: z.array(retainedPlus1037Profiles).length(4)
         .refine(rows => new Set(rows.map(row => row.batch)).size === 4).optional(),
     retainedStandard1053Profiles: z.array(retainedStandard1053Profile).length(14)

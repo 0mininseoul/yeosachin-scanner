@@ -727,14 +727,40 @@ function publicLaughTokenCount(value: string): number {
     return value.normalize('NFKC').match(/(?:ㅋ|ᄏ)+/gu)?.length ?? 0;
 }
 
-const featureEvidenceIdsSchema = z.object({
+const featureEvidenceIdsShape = {
     gender: z.array(selectionIdSchema).max(5),
     appearance: z.array(selectionIdSchema).max(5),
     exposure: z.array(selectionIdSchema).max(5),
     business: z.array(selectionIdSchema).max(5),
     accountContext: z.array(selectionIdSchema).max(5),
     marriagePartner: z.array(selectionIdSchema).max(10),
-}).strict();
+};
+const featureEvidenceIdsSchema = z.object(featureEvidenceIdsShape).strict();
+
+/**
+ * Per-order production screen, pinned like the LOW thinking marker
+ * (analysis_requests.feature_subject_screen). A screened v2.11 feature call also
+ * names who the account is about; business and pet accounts leave the personal ranking.
+ */
+export const FEATURE_SUBJECT_SCREEN_V1 = 'nonpersonal-subject-v1' as const;
+export type FeatureSubjectScreen = typeof FEATURE_SUBJECT_SCREEN_V1;
+export const FEATURE_SUBJECT_SCREEN_PROMPT_VERSION = 'feature-analysis-v5-subject-v1';
+export const FEATURE_SUBJECT_SCREEN_SCHEMA_VERSION = 4;
+export const FEATURE_SUBJECT_KINDS = ['person', 'business', 'pet', 'uncertain'] as const;
+export type FeatureSubjectKind = typeof FEATURE_SUBJECT_KINDS[number];
+const subjectKindSchema = z.enum(FEATURE_SUBJECT_KINDS);
+const subjectEvidenceIdsSchema = z.array(selectionIdSchema).max(5);
+/** absent: unscreened model bytes. required: screened model bytes. optional: stored results of either. */
+type FeatureSubjectMode = 'absent' | 'required' | 'optional';
+
+/** True only for a screened result whose model named a business or pet account with evidence. */
+export function isNonpersonalFeatureSubject(features: {
+    subjectKind?: FeatureSubjectKind;
+    evidenceSelectionIds: { subjectKind?: readonly string[] };
+}): boolean {
+    return (features.subjectKind === 'business' || features.subjectKind === 'pet')
+        && (features.evidenceSelectionIds.subjectKind?.length ?? 0) > 0;
+}
 
 const featureAnalysisResponseShape = {
     gender: inferredGenderSchema,
@@ -756,19 +782,68 @@ const featureAnalysisResponseShape = {
     evidenceSelectionIds: featureEvidenceIdsSchema,
 };
 
+const featureAnalysisSubjectResponseShape = {
+    ...featureAnalysisResponseShape,
+    subjectKind: subjectKindSchema,
+    evidenceSelectionIds: z.object({
+        ...featureEvidenceIdsShape,
+        subjectKind: subjectEvidenceIdsSchema,
+    }).strict(),
+};
+const featureAnalysisStoredResponseShape = {
+    ...featureAnalysisResponseShape,
+    subjectKind: subjectKindSchema.optional(),
+    evidenceSelectionIds: z.object({
+        ...featureEvidenceIdsShape,
+        subjectKind: subjectEvidenceIdsSchema.optional(),
+    }).strict(),
+};
+
+/** Every mode parses into the stored shape; absent and required are its two exact wire forms. */
+function featureResponseShapeFor(subjectMode: FeatureSubjectMode) {
+    return (subjectMode === 'absent'
+        ? featureAnalysisResponseShape
+        : subjectMode === 'required'
+            ? featureAnalysisSubjectResponseShape
+            : featureAnalysisStoredResponseShape) as typeof featureAnalysisStoredResponseShape;
+}
+
 const featureAnalysisStructuralResponseSchema = z.object({
     ...featureAnalysisResponseShape,
+    oneLineOverview: z.string(),
+}).strict();
+
+const featureAnalysisSubjectStructuralResponseSchema = z.object({
+    ...featureAnalysisSubjectResponseShape,
     oneLineOverview: z.string(),
 }).strict();
 
 function featureAnalysisModelResponseSchemaFor(
     policyVersion: AiStagePolicyVersion,
     canonicalSubject?: string | null,
+    subjectMode: FeatureSubjectMode = 'absent',
 ) {
     return z.object({
-        ...featureAnalysisResponseShape,
+        ...featureResponseShapeFor(subjectMode),
         oneLineOverview: safeOverviewSchemaFor(policyVersion, canonicalSubject),
     }).strict().superRefine((value, context) => {
+    if ((value.subjectKind === undefined) !== (value.evidenceSelectionIds.subjectKind === undefined)) {
+        context.addIssue({
+            code: 'custom',
+            path: ['subjectKind'],
+            message: 'A screened subject and its evidence must be present together.',
+        });
+    }
+    if (
+        (value.subjectKind === 'business' || value.subjectKind === 'pet')
+        && (value.evidenceSelectionIds.subjectKind?.length ?? 0) === 0
+    ) {
+        context.addIssue({
+            code: 'custom',
+            path: ['evidenceSelectionIds', 'subjectKind'],
+            message: 'A business or pet subject requires attached evidence.',
+        });
+    }
     if (
         value.accountContext !== 'uncertain'
         && value.evidenceSelectionIds.accountContext.length === 0
@@ -809,9 +884,12 @@ function featureAnalysisModelResponseSchemaFor(
     });
 }
 
-/** Legacy exported schema stays exactly on the v2.6/v2.7 copy contract. */
+/**
+ * Legacy exported schema stays exactly on the v2.6/v2.7 copy contract. It validates stored
+ * results only, so it also accepts the screened subject fields of a screened request.
+ */
 export const featureAnalysisModelResponseSchema =
-    featureAnalysisModelResponseSchemaFor(AI_STAGE_POLICY_VERSION);
+    featureAnalysisModelResponseSchemaFor(AI_STAGE_POLICY_VERSION, undefined, 'optional');
 
 export const featureAnalysisInputSchema = z.object({
     triage: genderTriageResultSchema,
@@ -1612,7 +1690,8 @@ export function genderResolutionModelResponseSchemaFor(
 }
 
 function normalizeFeatureResponse(
-    value: z.infer<typeof featureAnalysisStructuralResponseSchema>,
+    value: z.infer<typeof featureAnalysisStructuralResponseSchema>
+        | z.infer<typeof featureAnalysisSubjectStructuralResponseSchema>,
     allowedIds: ReadonlySet<string>,
     policyVersion: AiStagePolicyVersion,
     evidence: {
@@ -1636,6 +1715,17 @@ function normalizeFeatureResponse(
             allowedIds
         ),
     };
+    // Screened requests only: a business or pet subject without usable evidence is uncertain.
+    const screenedSubject = 'subjectKind' in value ? value : null;
+    const subjectEvidenceIds = screenedSubject
+        ? distinctAllowedEvidenceIds(screenedSubject.evidenceSelectionIds.subjectKind, allowedIds)
+        : [];
+    const subjectKind: FeatureSubjectKind | undefined = !screenedSubject
+        ? undefined
+        : (screenedSubject.subjectKind === 'business' || screenedSubject.subjectKind === 'pet')
+            && subjectEvidenceIds.length === 0
+            ? 'uncertain'
+            : screenedSubject.subjectKind;
     let gender = value.gender;
     let genderConfidence = value.genderConfidence;
     let ownerConsistency = value.ownerConsistency;
@@ -1710,7 +1800,10 @@ function normalizeFeatureResponse(
         marriageEvidence,
         partnerEvidence,
         partnerExclusionContext,
-        evidenceSelectionIds,
+        evidenceSelectionIds: screenedSubject
+            ? { ...evidenceSelectionIds, subjectKind: subjectEvidenceIds }
+            : evidenceSelectionIds,
+        ...(subjectKind ? { subjectKind } : {}),
         oneLineOverview,
     };
 }
@@ -1724,12 +1817,15 @@ function featureResponseSchemaFor(
     },
     canonicalSubject?: string | null,
     repairOverview = false,
+    subjectScreen?: FeatureSubjectScreen,
 ) {
     const allowedIds = new Set(media.map(item => item.selectionId));
-    const groundedSchema = featureAnalysisModelResponseSchemaFor(policyVersion, canonicalSubject)
+    const groundedSchema = featureAnalysisModelResponseSchemaFor(
+        policyVersion, canonicalSubject, subjectScreen ? 'required' : 'absent',
+    )
         .superRefine((value, context) => {
         Object.entries(value.evidenceSelectionIds).forEach(([key, ids]) => {
-            assertEvidenceSelectionIds(ids, allowedIds, ['evidenceSelectionIds', key], context);
+            if (ids) assertEvidenceSelectionIds(ids, allowedIds, ['evidenceSelectionIds', key], context);
         });
         if (
             value.gender !== 'unknown'
@@ -1787,7 +1883,15 @@ function featureResponseSchemaFor(
             });
         }
         });
-    return featureAnalysisStructuralResponseSchema
+    // The wire schema of an unscreened request stays byte-identical; only a screened
+    // request asks the model for subjectKind.
+    const structuralSchema: z.ZodType<
+        z.infer<typeof featureAnalysisStructuralResponseSchema>
+        | z.infer<typeof featureAnalysisSubjectStructuralResponseSchema>
+    > = subjectScreen
+        ? featureAnalysisSubjectStructuralResponseSchema
+        : featureAnalysisStructuralResponseSchema;
+    return structuralSchema
         .transform(value => normalizeFeatureResponse(
             value, allowedIds, policyVersion, evidence, repairOverview, canonicalSubject,
         ))
@@ -2053,10 +2157,22 @@ evidence(JSON): ${JSON.stringify(evidence)}
 `.trim();
 }
 
+const FEATURE_SUBJECT_SCREEN_ANCHOR =
+    'accountContext가 uncertain이 아니면 실제 사용한 selectionId를 evidenceSelectionIds.accountContext에 하나 이상 넣으세요.';
+const FEATURE_SUBJECT_SCREEN_INSTRUCTIONS = Object.freeze([
+    'subjectKind는 이 계정이 주로 누구 또는 무엇을 보여 주는지 person, business, pet, uncertain 중 하나로 분류하세요.',
+    'business는 매장·시술·상품·서비스의 예약·판매·홍보가 bio와 피드의 중심인 계정입니다. 운영자나 직원이 사진에 나와도 영업 홍보가 중심이면 business입니다.',
+    'pet은 반려동물이 피드의 주인공이고 계정 주인의 셀카·일상 사진은 거의 없는 계정입니다. 반려동물이 자주 보여도 주인의 셀카·여행·일상이 중심이면 person입니다.',
+    'person은 한 사람의 셀카·일상·여행·취미가 중심인 개인 계정입니다. 개인 창작자나 가끔 홍보하는 개인도 개인 일상이 중심이면 person입니다. 근거가 부족하면 uncertain을 사용하세요.',
+    'subjectKind가 business나 pet이면 판단에 실제 사용한 selectionId를 evidenceSelectionIds.subjectKind에 하나 이상 넣고, person이나 uncertain이면 evidenceSelectionIds.subjectKind를 빈 배열로 두세요.',
+    'subjectKind가 business나 pet이면 oneLineOverview도 영업·반려동물 단서를 짚고, 개인 여성 위험처럼 묘사하지 마세요.',
+]);
+
 function featureAnalysisPromptV28(
     input: z.output<typeof featureAnalysisInputSchema>,
     media: readonly NormalizedAiMediaSelection[],
     decisiveSummary = false,
+    subjectScreen = false,
 ): string {
     const selectedIds = new Set(media.map(item => item.selectionId));
     const captions = input.captions.filter(caption => selectedIds.has(caption.selectionId))
@@ -2119,6 +2235,11 @@ function featureAnalysisPromptV28(
             'JSON 반환 직전에 oneLineOverview를 다시 검사하고, 관계 어휘가 어떤 언어·활용형·인용·부정문으로든 있으면 해당 필드를 관계 어휘 없이 다시 쓰세요.',
         );
     }
+    if (subjectScreen) {
+        const anchor = instructions.indexOf(FEATURE_SUBJECT_SCREEN_ANCHOR);
+        if (anchor < 0) throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_PROMPT_ANCHOR_MISSING');
+        instructions.splice(anchor + 1, 0, ...FEATURE_SUBJECT_SCREEN_INSTRUCTIONS);
+    }
     return [...instructions, `evidence(JSON): ${JSON.stringify(evidence)}`].join('\n');
 }
 
@@ -2126,12 +2247,17 @@ function featureAnalysisPrompt(
     input: z.output<typeof featureAnalysisInputSchema>,
     media: readonly NormalizedAiMediaSelection[],
     policyVersion: AiStagePolicyVersion,
+    subjectScreen?: FeatureSubjectScreen,
 ): string {
+    if (subjectScreen && !usesSafePublicPresentation(policyVersion)) {
+        throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+    }
     return usesSafePublicPresentation(policyVersion)
         ? featureAnalysisPromptV28(
             input,
             media,
             usesDecisiveSummaryPresentation(policyVersion),
+            subjectScreen !== undefined,
         )
         : featureAnalysisPromptLegacy(input, media);
 }
@@ -2898,26 +3024,47 @@ function assertFeatureProductionThinkingLevel(
     }
 }
 
+function assertFeatureSubjectScreen(
+    policyVersion: AiStagePolicyVersion,
+    subjectScreen: unknown,
+): asserts subjectScreen is FeatureSubjectScreen | undefined {
+    if (subjectScreen === undefined) return;
+    if (subjectScreen !== FEATURE_SUBJECT_SCREEN_V1 || policyVersion !== AI_STAGE_POLICY_V211_VERSION) {
+        throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+    }
+}
+
 function projectFeatureAnalysis(
     rawInput: FeatureAnalysisInput,
     policyVersion: AiStagePolicyVersion,
     escalationOverride?: VertexAiEscalationReason | null,
     thinkingLevel?: FeatureEvalThinkingLevel | FeatureProductionThinkingLevel,
+    subjectScreen?: FeatureSubjectScreen,
 ) {
+    assertFeatureSubjectScreen(policyVersion, subjectScreen);
     const input = featureAnalysisInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
     const escalationReason = escalationOverride
         ?? featureEscalationReason(input, policyVersion);
-    const prompt = featureAnalysisPrompt(input, media, policyVersion);
+    const prompt = featureAnalysisPrompt(input, media, policyVersion, subjectScreen);
     const identity = stagedResultIdentity(
         'featureAnalysis',
         prompt,
         media,
         'request',
         policyVersion,
-        { escalationReason, thinkingLevel },
+        {
+            escalationReason,
+            thinkingLevel,
+            ...(subjectScreen
+                ? {
+                    promptVersion: FEATURE_SUBJECT_SCREEN_PROMPT_VERSION,
+                    schemaVersion: FEATURE_SUBJECT_SCREEN_SCHEMA_VERSION,
+                }
+                : {}),
+        },
     );
-    return { input, media, escalationReason, prompt, identity };
+    return { input, media, escalationReason, prompt, identity, subjectScreen };
 }
 
 export function createFeatureAnalysisResultIdentity(
@@ -2926,11 +3073,13 @@ export function createFeatureAnalysisResultIdentity(
     options: {
         escalationReason?: VertexAiEscalationReason | null;
         featureThinkingLevel?: FeatureProductionThinkingLevel;
+        featureSubjectScreen?: FeatureSubjectScreen;
     } = {},
 ): AnalysisV2AiResultIdentity {
     assertFeatureProductionThinkingLevel(policyVersion, options.featureThinkingLevel);
     return projectFeatureAnalysis(
         rawInput, policyVersion, options.escalationReason, options.featureThinkingLevel,
+        options.featureSubjectScreen,
     ).identity;
 }
 
@@ -2943,7 +3092,7 @@ function featureSchemaForProjection(
     return featureResponseSchemaFor(media, policyVersion, {
         profileEvidence: input.bio,
         feedEvidence: input.captions.map(caption => caption.text),
-    }, input.accountProfile?.fullName, repairOverview);
+    }, input.accountProfile?.fullName, repairOverview, projection.subjectScreen);
 }
 
 function finalizeFeatureAnalysis(
@@ -3243,6 +3392,8 @@ export async function featureAnalysis(
          * attempt budget, response retries and oneLineOverview repair.
          */
         featureThinkingLevel?: FeatureProductionThinkingLevel;
+        /** Production per-order screen; asks the model for subjectKind under its own prompt version. */
+        featureSubjectScreen?: FeatureSubjectScreen;
         paidBasic2047Replay?: PaidBasic2047FeatureReplay & { repeatFeatureReplay?: true };
         paidBasic1601Replay?: PaidBasic2047FeatureReplay;
         paidBasic010351Replay?: PaidBasic2047FeatureReplay;
@@ -3266,8 +3417,18 @@ export async function featureAnalysis(
     )) {
         throw new Error('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
     }
+    const subjectScreen = options.featureSubjectScreen;
+    assertFeatureSubjectScreen(policyVersion, subjectScreen);
+    if (subjectScreen !== undefined && (
+        thinkingLevel !== undefined || options.replayCapability !== undefined
+        || options.escalationReason !== undefined || options.paidBasic2047Replay
+        || options.paidBasic1601Replay || options.paidBasic010351Replay
+    )) {
+        throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+    }
     const projection = projectFeatureAnalysis(
         rawInput, policyVersion, options.escalationReason, thinkingLevel ?? productionThinkingLevel,
+        subjectScreen,
     );
     const { input, media, escalationReason, prompt } = projection;
     const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay ?? options.paidBasic010351Replay;
@@ -3325,6 +3486,9 @@ export async function featureAnalysis(
                     ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false }
                     : {}),
                 ...(approvedReplay ? { promptVersion: identity.promptVersion } : {}),
+                ...(subjectScreen
+                    ? { promptVersion: identity.promptVersion, schemaVersion: identity.schemaVersion }
+                    : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }
                     : {}),

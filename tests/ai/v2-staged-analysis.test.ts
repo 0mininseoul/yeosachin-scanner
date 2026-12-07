@@ -58,8 +58,10 @@ import {
     createHighRiskNarrativeResultIdentity,
     conciergeBatchFeatureAnalysisMaxAttempts,
     createPartnerSafetyResultIdentity,
+    FEATURE_SUBJECT_SCREEN_V1,
     featureAnalysis,
     featureAnalysisModelResponseSchema,
+    isNonpersonalFeatureSubject,
     genderResolution,
     genderFirstPass,
     genderResolutionModelResponseSchemaFor,
@@ -1597,6 +1599,138 @@ describe('V2 staged AI services', () => {
                         .operationKey,
                 },
             })).rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_INVALID');
+            expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('pinned subject-screened v2.11 feature analysis', () => {
+        // Same golden key as the LOW block: an unscreened order keeps it byte for byte.
+        const V211_HIGH_FEATURE_KEY = 'feature-analysis:7bc0a5d1113cc3d0745d886709f6d71c05255e5929d7e70be6d4adc557ce8b9d';
+        const screen = { featureSubjectScreen: FEATURE_SUBJECT_SCREEN_V1 } as const;
+
+        function screenAudit(input: FeatureAnalysisInput): StagedAiAuditContext {
+            const resultIdentity = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, screen);
+            return {
+                requestId,
+                operationKey: resultIdentity.operationKey,
+                resultIdentity,
+                prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+                onBeforeAttempt: vi.fn(),
+                onAttemptTelemetry: vi.fn(),
+            };
+        }
+
+        function subjectResponse(subjectKind: string, subjectIds: string[]) {
+            const base = featureResponse();
+            return {
+                ...base,
+                subjectKind,
+                evidenceSelectionIds: { ...base.evidenceSelectionIds, subjectKind: subjectIds },
+            };
+        }
+
+        function respondWith(response: unknown) {
+            mocks.analyzeWithGemini.mockImplementationOnce(async (
+                _prompt: string,
+                _images: string[],
+                options: { schema: { parse(value: unknown): unknown } },
+            ) => options.schema.parse(response));
+        }
+
+        it('keeps the unscreened key and gives the screen its own prompt version', () => {
+            const plain = createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION);
+            const screened = createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, screen);
+            const both = createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                ...screen, featureThinkingLevel: 'LOW',
+            });
+            expect(plain.operationKey).toBe(V211_HIGH_FEATURE_KEY);
+            expect(screened).toMatchObject({
+                modelName: 'gemini-3.7-flash', thinkingLevel: 'HIGH', maxOutputTokens: 8_192,
+                promptVersion: 'feature-analysis-v5-subject-v1', schemaVersion: 4,
+            });
+            expect(both).toMatchObject({ thinkingLevel: 'LOW', promptVersion: 'feature-analysis-v5-subject-v1' });
+            expect(new Set([plain.operationKey, screened.operationKey, both.operationKey]).size).toBe(3);
+            for (const policy of [AI_STAGE_POLICY_V210_VERSION, AI_STAGE_POLICY_V212_VERSION] as const) {
+                expect(() => createFeatureAnalysisResultIdentity(featureInput(), policy, screen))
+                    .toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+            }
+            expect(() => createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                featureSubjectScreen: 'nonpersonal-subject-v2' as never,
+            })).toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+        });
+
+        it('asks for subjectKind only on a screened call', async () => {
+            const input = featureInput();
+            respondWith(subjectResponse('pet', ['post:1:thumbnail']));
+            respondWith(featureResponse());
+            const screened = await featureAnalysis(input, screenAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...screen,
+            });
+            const plain = await featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            });
+
+            const [screenedCall, plainCall] = mocks.analyzeWithGemini.mock.calls;
+            expect(screenedCall?.[2]).toMatchObject({
+                promptVersion: 'feature-analysis-v5-subject-v1', schemaVersion: 4,
+                maxAttempts: 2, retryResponseRejections: true,
+            });
+            expect(plainCall?.[2]).not.toHaveProperty('promptVersion');
+            expect(plainCall?.[2]).not.toHaveProperty('schemaVersion');
+            expect(screenedCall?.[0]).toContain('subjectKind는');
+            expect(plainCall?.[0]).not.toContain('subjectKind');
+            const wire = (call: unknown[] | undefined) => zodToGeminiResponseJsonSchema(
+                (call?.[2] as { schema: Parameters<typeof zodToGeminiResponseJsonSchema>[0] }).schema,
+            ) as { properties: Record<string, unknown>; required: string[] };
+            expect(wire(screenedCall).required).toContain('subjectKind');
+            expect(wire(plainCall).properties).not.toHaveProperty('subjectKind');
+            expect(screened.features).toMatchObject({ subjectKind: 'pet' });
+            expect(isNonpersonalFeatureSubject(screened.features)).toBe(true);
+            expect(plain.features).not.toHaveProperty('subjectKind');
+            expect(isNonpersonalFeatureSubject(plain.features)).toBe(false);
+            expect(featureAnalysisModelResponseSchema.parse(screened.features)).toEqual(screened.features);
+        });
+
+        it('treats a business or pet subject without usable evidence as uncertain', async () => {
+            const input = featureInput();
+            respondWith(subjectResponse('business', ['post:99:not-supplied']));
+            const result = await featureAnalysis(input, screenAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...screen,
+            });
+            expect(result.features).toMatchObject({
+                subjectKind: 'uncertain', evidenceSelectionIds: { subjectKind: [] },
+            });
+            expect(isNonpersonalFeatureSubject(result.features)).toBe(false);
+        });
+
+        it('rejects a screened response without subjectKind and a stored half-pair', async () => {
+            const input = featureInput();
+            respondWith(featureResponse());
+            await expect(featureAnalysis(input, screenAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...screen,
+            })).rejects.toThrow();
+            const stored = featureResponse({ subjectKind: 'person' });
+            expect(featureAnalysisModelResponseSchema.safeParse(stored).success).toBe(false);
+        });
+
+        it('refuses the screen with an unscreened audit, another policy or a replay override', async () => {
+            const input = featureInput();
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...screen,
+            })).rejects.toThrow('ANALYSIS_V2_AI_AUDIT_CONTEXT_INVALID');
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V212_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, ...screen,
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+            const source = audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION);
+            await expect(featureAnalysis(input, screenAudit(input), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                ...screen,
+                paidBasic2047Replay: {
+                    sourceOperationKey: source.operationKey,
+                    recoveryOperationKey: createPaidBasic2047FeatureReplayIdentity(input, source.operationKey)
+                        .operationKey,
+                },
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
             expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
         });
     });
