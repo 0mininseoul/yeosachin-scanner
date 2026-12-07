@@ -9,8 +9,12 @@
 -- rate_limited or response_rejected, decided in one statement, so an operation whose
 -- in-flight attempt just became rate_limited is still re-executed. Attempt 1 of a
 -- resumed paid order (resumed_forbidden_ai_attempt_v1) is ignored, as it already is
--- for v_has_unsafe_attempt. Reserved, success, ambiguous, rejected and cutoff
--- attempts keep the existing deadline.
+-- for v_has_unsafe_attempt. Only a later delivery ends it at once: every counted
+-- attempt must carry another job lease token. Each delivery claims the job with a
+-- fresh token and an earlier delivery can no longer commit, while the delivery that
+-- recorded the rejection may still save a repaired result (v2.11 overview repair),
+-- so a claim under that same token keeps the deadline. Reserved, success, ambiguous,
+-- rejected and cutoff attempts keep the existing deadline.
 BEGIN;
 SET LOCAL statement_timeout = '30s';
 SET LOCAL lock_timeout = '3s';
@@ -26,7 +30,8 @@ DECLARE
            OR (
                 SELECT COALESCE(
                     pg_catalog.bool_or(attempt.status = 'response_rejected')
-                    AND pg_catalog.bool_and(attempt.status IN ('rate_limited', 'response_rejected')),
+                    AND pg_catalog.bool_and(attempt.status IN ('rate_limited', 'response_rejected'))
+                    AND pg_catalog.bool_and(attempt.job_claim_token IS DISTINCT FROM p_job_claim_token),
                     FALSE
                 )
                 FROM public.analysis_v2_ai_attempts AS attempt

@@ -746,17 +746,19 @@ describe('analysis V2 live scheduler migration', () => {
                 $1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4, 330
             )
         `, [requestId, jobClaim, operation, token]);
-        // The delivery that saw the rejection yielded, and the next delivery claims while
-        // the first claim's operation lease and six-minute recovery deadline are both ahead.
-        const seed = async (operation: string, statuses: string[]) => {
+        // The delivery that saw the rejection yielded, and the next delivery (a new job
+        // lease token) claims while the first claim's operation lease and six-minute
+        // recovery deadline are both ahead.
+        const earlierDelivery = '523e4567-e89b-42d3-a456-426614174000';
+        const seed = async (operation: string, statuses: string[], attemptJobClaim = earlierDelivery) => {
             expect((await claim(operation, '133e4567-e89b-42d3-a456-426614174000')).rows)
                 .toMatchObject([{ decision: 'execute' }]);
             for (const [index, status] of statuses.entries()) {
                 await db.query(`
                     INSERT INTO public.analysis_v2_ai_attempts (
-                        request_id, job_key, operation_key, status, stage, attempt
-                    ) VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4)
-                `, [requestId, operation, status, index + 1]);
+                        request_id, job_key, operation_key, status, stage, attempt, job_claim_token
+                    ) VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4, $5)
+                `, [requestId, operation, status, index + 1, attemptJobClaim]);
             }
         };
 
@@ -775,6 +777,13 @@ describe('analysis V2 live scheduler migration', () => {
         await seed(resumed, ['rejected', 'response_rejected']);
         expect((await claim(resumed, '333e4567-e89b-42d3-a456-426614174000')).rows)
             .toEqual([{ decision: 'terminal_unavailable', recovery_only: true }]);
+
+        // A second claim by the delivery that recorded the rejection may race its own
+        // repaired result, so it still waits for the deadline.
+        const sameDelivery = `feature-analysis:${'5'.repeat(64)}`;
+        await seed(sameDelivery, ['response_rejected'], jobClaim);
+        expect((await claim(sameDelivery, '533e4567-e89b-42d3-a456-426614174000')).rows)
+            .toEqual([{ decision: 'deferred', recovery_only: false }]);
 
         const waiting: [string, string[]][] = [
             ['e', ['response_rejected', 'reserved']],
