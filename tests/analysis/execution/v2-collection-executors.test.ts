@@ -3079,6 +3079,76 @@ describe('analysis V2 concrete collection executors', () => {
         },
     );
 
+    it.each(['exact', 'short', 'duplicate', 'fresh-binding', 'declared-drift'] as const)(
+        'reads only the adopted primary following list for the approved 18:43 Basic shortfall (%s)', async scenario => {
+            const providers = providerStore();
+            const adopted = adoptedRelationshipStore();
+            const resolve = vi.fn(async (input: AnalysisV2ProviderRunReservationInput) => (
+                scenario === 'fresh-binding' && input.operationKey.startsWith('relationship-following')
+                    ? null : adopted.resolve(input)
+            ));
+            const followingDeclared = scenario === 'declared-drift' ? 210 : 209;
+            const makeRows = (count: number, prefix: string) => Array.from({ length: count }, (_, index) => ({
+                username: `${prefix}_${index}`, isPrivate: index % 2 === 0, isVerified: false,
+            }));
+            const getFollowers = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(204);
+                expect(options?.expectedResultCount).toBe(204);
+                return makeRows(204, 'follower');
+            });
+            const getFollowing = vi.fn(async (_target: string, limit?: number, options?: ScrapeRequestOptions) => {
+                expect(limit).toBe(followingDeclared);
+                expect(options).toMatchObject({ fallback: false, provider: 'apify' });
+                expect(options?.expectedResultCount).toBeUndefined();
+                expect(options?.relationshipCoveragePolicy).toBeUndefined();
+                expect(options?.providerRun).toMatchObject({ actorId: APIFY_RELATIONSHIP_ACTOR_ID });
+                expect(options?.providerRun?.resumeRunId).toMatch(/^adopted/);
+                expect(options?.providerRun?.onBeforeRunStart).toBeUndefined();
+                const rows = makeRows(scenario === 'short' ? 192 : 193, 'following');
+                if (scenario === 'duplicate') rows[192] = { ...rows[0]! };
+                return rows;
+            });
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const freezeRelationships = vi.fn(async () => { throw new Error('stop after freeze'); });
+            const execute = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    paidBasic1843FollowingShortfall: true, paidVertexIncidentRecovery: true,
+                    relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY, orderScopedCredentialSlot: 'secondary',
+                    followersDeclaredCount: 204, followingDeclaredCount: followingDeclared,
+                })),
+                providerRunStore: providers.value,
+                providerRunAdoptionStore: { resolve } as AnalysisV2ProviderRunAdoptionStore,
+                getFollowers,
+                getFollowing,
+                evidenceStore: { checkpointRelationshipSide, freezeRelationships } as unknown as AnalysisV2EvidenceStore,
+                env: { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
+            });
+            const exact = scenario === 'exact';
+            await expect(execute(stageContext('relationships', state()))).rejects.toThrow(
+                exact ? 'stop after freeze' : 'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'
+            );
+            // Official and Coregent are never bound; a missing adoption reaches only the primary fallback lookup.
+            expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId))
+                .toEqual(scenario === 'fresh-binding' ? [APIFY_RELATIONSHIP_ACTOR_ID] : []);
+            expect(getFollowing).toHaveBeenCalledTimes(scenario === 'fresh-binding' ? 0 : 1);
+            expect(checkpointRelationshipSide).toHaveBeenCalledTimes(exact ? 2 : 1);
+            const checkpoints = checkpointRelationshipSide.mock.calls.map(([input]) => input);
+            const followers = checkpoints.find(input => input.side === 'followers');
+            expect(followers).toMatchObject({ declaredCount: 204 });
+            expect(followers).not.toHaveProperty('paidBasic1843FollowingShortfall');
+            if (exact) {
+                const following = checkpoints.find(input => input.side === 'following');
+                expect(following).toMatchObject({
+                    side: 'following', declaredCount: 209, paidBasic1843FollowingShortfall: true,
+                    relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                    source: { status: 'collected', providerRunId: expect.stringMatching(/^adopted/) },
+                });
+                expect(following.rows).toHaveLength(193);
+            }
+            expect(freezeRelationships).toHaveBeenCalledTimes(exact ? 1 : 0);
+        },
+    );
+
     it.each(['ready', 'blocked', 'waiting_target', 'missing_archive'] as const)(
         'uses only verified stored relationship evidence on the scoped Basic recovery (%s)', async scenario => {
             const providers = providerStore();

@@ -219,6 +219,36 @@ describe('analysis V2 public contracts', () => {
         }
     });
 
+    it('accepts the approved 18:43 Basic following shortfall only at its exact counts', () => {
+        const followers = {
+            declared: 204, collected: 204, coverageRatio: 1, meetsCoverageGate: true, exactCountMatch: true,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const following = {
+            declared: 209, collected: 193, coverageRatio: 193 / 209, meetsCoverageGate: false, exactCountMatch: false,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY, coverageWaiver: 'approved_following_shortfall',
+        };
+        const summary = {
+            targetInstagramId: 'target', targetProfileImage: null, planId: 'basic', followers, following,
+            detectedMutuals: 3, publicMutuals: 2, privateMutuals: 1, screenedMutuals: 2,
+            genderStats: { male: 1, female: 1, unknown: 0 }, notScreenedMutuals: 0,
+            exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.5',
+        };
+        expect(analysisResultSummaryV1Schema.parse(summary)).toMatchObject({ followers, following });
+
+        for (const invalid of [
+            { ...summary, planId: 'standard' },
+            { ...summary, following: { ...following, coverageWaiver: undefined } },
+            { ...summary, following: { ...following, relationshipCoveragePolicy: undefined } },
+            { ...summary, following: { ...following, collected: 192, coverageRatio: 192 / 209 } },
+            { ...summary, following: { ...following, declared: 210, coverageRatio: 193 / 210 } },
+            { ...summary, followers: { ...followers, collected: 203, coverageRatio: 203 / 204, exactCountMatch: false } },
+            { ...summary, followers: { ...followers, coverageWaiver: 'approved_following_shortfall' } },
+        ]) {
+            expect(analysisResultSummaryV1Schema.safeParse(invalid).success).toBe(false);
+        }
+    });
+
     it('rejects a materially wrong coverage ratio even when the other coverage fields match', () => {
         expect(analysisResultSummaryV1Schema.safeParse({
             targetInstagramId: 'target',

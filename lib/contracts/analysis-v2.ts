@@ -750,7 +750,7 @@ const relationshipCoverageSchema = z.object({
     coverageRatio: z.number().min(0).max(1),
     meetsCoverageGate: z.boolean(),
     exactCountMatch: z.boolean(),
-    coverageWaiver: z.enum(['one_follower_shortfall', 'approved_follower_union']).optional(),
+    coverageWaiver: z.enum(['one_follower_shortfall', 'approved_follower_union', 'approved_following_shortfall']).optional(),
     relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
 }).strict().superRefine((value, context) => {
     const expected = assessRelationshipCoverage(value.declared, value.collected, value.relationshipCoveragePolicy);
@@ -828,8 +828,14 @@ export const analysisResultSummaryV1Schema = z.object({
             && value.following.declared === 318 && value.following.collected === 315
             || value.planId === 'plus' && value.followers.declared === 1080 && value.followers.collected === 1044
             && value.following.declared === 340 && value.following.collected === 339);
+    // One Basic order whose target went private after payment: the operator accepted the saved list.
+    const approvedFollowingShortfall = value.following.coverageWaiver === 'approved_following_shortfall'
+        && value.following.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+        && value.planId === 'basic' && value.followers.declared === 204 && value.followers.collected === 204
+        && value.following.declared === 209 && value.following.collected === 193;
     for (const side of ['followers', 'following'] as const) {
-        const approved = side === 'followers' && (approvedFollowerShortfall || approvedFollowerUnion);
+        const approved = side === 'followers'
+            ? approvedFollowerShortfall || approvedFollowerUnion : approvedFollowingShortfall;
         if (value[side].coverageWaiver && !approved) {
             context.addIssue({
                 code: 'custom',
