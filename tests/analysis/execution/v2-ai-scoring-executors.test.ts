@@ -4162,6 +4162,62 @@ describe('V2 AI and scoring executors', () => {
     });
 
     it.each([
+        // 10 verified, 9 unknown, 1 screened pet: 9/20 = 45% stays at the limit.
+        { subject: 'pet', evidence: true, ruleV2: false, blocked: false },
+        { subject: 'business', evidence: true, ruleV2: false, blocked: false },
+        // Without evidence (or as a person) the account stays unresolved: 10/20 = 50%.
+        { subject: 'pet', evidence: false, ruleV2: false, blocked: true },
+        { subject: 'person', evidence: true, ruleV2: false, blocked: true },
+        // Rule v2 shares the same verified/nonpersonal rule: 6 of 20 settled leaves 30%.
+        { subject: 'pet', evidence: true, ruleV2: true, blocked: false, unknown: 6 },
+        { subject: 'person', evidence: true, ruleV2: true, blocked: true, unknown: 6 },
+    ])('settles a screened $subject subject only with evidence in the paid gender gate (evidence $evidence, v2 $ruleV2, blocked $blocked)', async ({
+        subject, evidence, ruleV2, blocked, unknown = 9,
+    }) => {
+        const memoryState = memory();
+        const verified = 20 - unknown - 1;
+        const usernames = Array.from({ length: 20 }, (_, index) => `account.${index}`);
+        memoryState.outcomes = usernames.map((username, index) => {
+            const base = verifiedOutcome(username);
+            if (index < verified) return base;
+            const unresolved = {
+                ...base,
+                status: 'unresolved' as const,
+                baselineClassification: 'unresolved' as const,
+                classificationSource: 'unknown' as const,
+            };
+            if (index < 19) return unresolved;
+            const features = unresolved.feature!.features;
+            features.subjectKind = subject as 'pet' | 'business' | 'person';
+            features.evidenceSelectionIds = {
+                ...features.evidenceSelectionIds,
+                subjectKind: evidence && subject !== 'person' ? [unresolved.feature!.analyzedSelectionIds[0]!] : [],
+            };
+            return unresolved;
+        });
+        const deps = dependencies(memoryState, {
+            isAutomaticPaidOrder: vi.fn(async () => true),
+            evidence: {
+                loadRelationships: vi.fn(async () => relationshipSnapshot({ usernames })),
+                loadTargetEvidence: vi.fn(async () => targetEvidence([])),
+            },
+        });
+        const initial = state();
+        const relationships = { ...initial.relationships!, detailedSelectedPublicCount: 20 };
+        const run = createAnalysisV2AiScoringExecutorRegistry(deps).primary_join!({
+            ...context('primary_join', { state: { ...initial, relationships } }),
+            loadPaidGenderRuleV2: vi.fn(async () => ruleV2),
+        });
+        if (blocked) {
+            await expect(run).rejects.toThrow('ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE');
+        } else {
+            await expect(run).resolves.toMatchObject({ checkpoint: { kind: 'primary_join' } });
+            // Settled for coverage only: the subject is not a verified woman, so it is not joined.
+            expect(memoryState.primary?.candidates).toHaveLength(verified);
+        }
+    });
+
+    it.each([
         // 20 verified, 10 name-male, 5 zero-post unknown, 5 unknown: 5/35 = 14% unresolved.
         { verified: 20, nameMale: 10, zeroPost: 5, unknown: 5, ruleV2: true, blocked: false },
         // 20 verified, 0 name-male, 5 zero-post, 15 unknown: 15/35 = 43% unresolved.
@@ -4498,8 +4554,16 @@ describe('V2 AI and scoring executors', () => {
         shop.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(shop)];
         const person = screenedOutcome('person.daily', 'person', []);
         const petWithoutEvidence = screenedOutcome('pet.unproven', 'pet', []);
+        // A corroborated official account is excluded by its own context, so the audit keeps
+        // the official reason and no screened subject.
+        const officialShop = screenedOutcome('official.shop', 'business', [], 'official_group_or_brand');
+        officialShop.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(officialShop)];
+        officialShop.profile = { ...officialShop.profile!, fullName: 'Black Cherry Club', bio: 'Single [콜드브루] Out now' };
+        officialShop.accountContextOverride = 'official_group_or_brand';
+        officialShop.officialScreeningStatus = 'corroborated_official';
+        officialShop.officialExclusionReason = 'model_group_context_plus_profile_signals';
         const memoryState = memory();
-        memoryState.outcomes = [pet, shop, person, petWithoutEvidence];
+        memoryState.outcomes = [pet, shop, person, petWithoutEvidence, officialShop];
         memoryState.primary = {
             revision: 1,
             resultHash: digest('primary'),
@@ -4526,12 +4590,25 @@ describe('V2 AI and scoring executors', () => {
         expect(memoryState.screening?.candidates.map(candidate => ({
             username: candidate.username,
             accountContext: candidate.accountContext,
+            nonpersonalSubject: candidate.nonpersonalSubject,
         }))).toEqual([
-            { username: 'pet.diary', accountContext: 'official_group_or_brand' },
-            { username: 'beauty.shop', accountContext: 'official_group_or_brand' },
-            { username: 'person.daily', accountContext: 'personal' },
-            { username: 'pet.unproven', accountContext: 'personal' },
+            {
+                username: 'pet.diary', accountContext: 'official_group_or_brand',
+                nonpersonalSubject: { kind: 'pet', modelAccountContext: 'personal' },
+            },
+            // The model's uncorroborated brand label would have scored as uncertain.
+            {
+                username: 'beauty.shop', accountContext: 'official_group_or_brand',
+                nonpersonalSubject: { kind: 'business', modelAccountContext: 'uncertain' },
+            },
+            { username: 'person.daily', accountContext: 'personal', nonpersonalSubject: undefined },
+            { username: 'pet.unproven', accountContext: 'personal', nonpersonalSubject: undefined },
+            { username: 'official.shop', accountContext: 'official_group_or_brand', nonpersonalSubject: undefined },
         ]);
+        // Unscreened candidates carry no new key, so their checkpoint bytes are unchanged.
+        expect(memoryState.screening?.candidates
+            .filter(candidate => candidate.nonpersonalSubject === undefined)
+            .every(candidate => !('nonpersonalSubject' in candidate))).toBe(true);
         expect(publicFeatureRow(pet, true).feature?.isBusinessAccount).toBe(true);
         expect(publicFeatureRow(person, true).feature?.isBusinessAccount).toBe(false);
         // Legacy requests never read the screened subject.
@@ -6015,17 +6092,29 @@ describe('V2 retained result image finalization', () => {
     });
 
     it.each([
-        { verified: 11, official: 0, passed: true, loadOutcomes: false },
-        { verified: 10, official: 1, passed: true, loadOutcomes: true },
-        { verified: 10, official: 0, passed: false, loadOutcomes: true },
-    ])('checks the 45% paid threshold again when resuming an existing finalizer ($verified verified, $official official)', async ({ verified, official, passed, loadOutcomes }) => {
+        { verified: 11, official: 0, pet: 0, passed: true, loadOutcomes: false },
+        { verified: 10, official: 1, pet: 0, passed: true, loadOutcomes: true },
+        { verified: 10, official: 0, pet: 0, passed: false, loadOutcomes: true },
+        { verified: 10, official: 0, pet: 1, passed: true, loadOutcomes: true },
+    ])('checks the 45% paid threshold again when resuming an existing finalizer ($verified verified, $official official, $pet screened pet)', async ({ verified, official, pet, passed, loadOutcomes }) => {
         const memoryState = memory();
         const outcomes = Array.from({ length: 20 }, (_, index) => verifiedOutcome(`resumed.${index}`));
-        memoryState.outcomes = outcomes.slice(verified, verified + official).map(outcome => ({
-            ...outcome,
-            status: 'unresolved',
-            officialScreeningStatus: 'corroborated_official',
-        }));
+        memoryState.outcomes = [
+            ...outcomes.slice(verified, verified + official).map(outcome => ({
+                ...outcome,
+                status: 'unresolved' as const,
+                officialScreeningStatus: 'corroborated_official' as const,
+            })),
+            ...outcomes.slice(verified + official, verified + official + pet).map(outcome => {
+                const features = outcome.feature!.features;
+                features.subjectKind = 'pet';
+                features.evidenceSelectionIds = {
+                    ...features.evidenceSelectionIds,
+                    subjectKind: [outcome.feature!.analyzedSelectionIds[0]!],
+                };
+                return { ...outcome, status: 'unresolved' as const };
+            }),
+        ];
         const deps = dependencies(memoryState, { isAutomaticPaidOrder: vi.fn(async () => true) });
         const readOutcomes = vi.spyOn(deps.stageStore, 'loadProfileAiOutcomes');
         vi.mocked(deps.resultStore.loadStageSnapshot).mockResolvedValue({

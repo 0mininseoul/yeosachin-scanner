@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { applyNonpersonalSubjectMigration } from '../analysis/execution/fixtures/nonpersonal-subject-migration';
 
 const migration = readFileSync(new URL(
     '../../supabase/migrations/20260904130000_add_permanent_order_audit_bundle.sql',
@@ -671,6 +672,7 @@ describe('permanent order audit bundle SQL behavior', () => {
             '20260905100000_add_operator_console_audit_projection.sql', 'analysis_order_audit_summary_counts',
         ));
         await db.exec(sqlMigration('20261204052000_preserve_verified_nonpersonal_order_audit.sql'));
+        await applyNonpersonalSubjectMigration(db);
     });
 
     afterAll(async () => {
@@ -767,6 +769,111 @@ describe('permanent order audit bundle SQL behavior', () => {
         await db.query('DELETE FROM public.analysis_v2_mutual_rows WHERE request_id = $1', [request]);
         await assemble();
         expect(await evidence()).toEqual(expected);
+    });
+
+    it.each([
+        { screened: true, request: '80000000-0000-4000-8000-0000000000a1' },
+        { screened: false, request: '80000000-0000-4000-8000-0000000000a2' },
+    ])('counts evidenced business and pet subjects as nonpersonal only on a screened request (screened=$screened)', async ({ screened, request }) => {
+        const policy = 'ai-stage-policy-v2.11';
+        await db.exec(`
+            ALTER TABLE public.analysis_requests
+                ADD COLUMN IF NOT EXISTS paid_gender_rule_v2 BOOLEAN NOT NULL DEFAULT false;
+            CREATE TABLE IF NOT EXISTS public.paid_analysis_resumes (request_id UUID, gender_rule TEXT);
+            CREATE TABLE IF NOT EXISTS public.analysis_v2_paid_gender_applications (request_id UUID);
+        `);
+        await db.query(`
+            INSERT INTO public.analysis_requests(id, selected_plan_id_snapshot, plan_access_mode_snapshot,
+                status, policy_versions_snapshot, created_at, feature_subject_screen, paid_gender_rule_v2)
+            VALUES ($1, 'basic', 'production', 'completed', jsonb_build_object('aiStage', $2::text), $3, $4, true)
+        `, [request, policy, NOW, screened]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_result_summaries(request_id, target_instagram_id, plan_id)
+            VALUES ($1, 'target.screened', 'basic')
+        `, [request]);
+        await db.query(`
+            INSERT INTO public.analysis_v2_relationship_manifests(
+                request_id, job_key, result_hash, mutual_count, public_count, private_count, detailed_public_count
+            ) VALUES ($1, 'coordinator:relationships', $2, 6, 6, 0, 6)
+        `, [request, HASH_A]);
+        const names = ['pet.diary', 'beauty.shop', 'official.shop', 'pet.unproven', 'person.daily', 'pet.male'];
+        await db.query(`
+            INSERT INTO public.analysis_v2_mutual_rows(
+                request_id, job_key, mutual_ordinal, following_ordinal, username,
+                is_private, is_verified, detailed_ordinal
+            )
+            SELECT $1, 'coordinator:relationships', ordinal::int, ordinal::int, name, false, false, ordinal::int
+            FROM unnest($2::text[]) WITH ORDINALITY AS input(name, ordinal)
+        `, [request, names]);
+        const operation = (name: string) => `feature-analysis:${name}`;
+        const genderOperation = (name: string) => `profile-triage:${name}`;
+        await db.query(`
+            INSERT INTO public.analysis_v2_candidate_feature_rows(
+                request_id, candidate_id, instagram_id, terminal_classification,
+                feature_operation_key, feature_result_hash, gender_operation_key, gender_result_hash
+            )
+            SELECT $1, 'candidate:' || name, name, 'unresolved',
+                'feature-analysis:' || name, $3, 'profile-triage:' || name, $3
+            FROM unnest($2::text[]) AS input(name)
+        `, [request, names, HASH_B]);
+        const outcome = (name: string, features: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+            aiStagePolicyVersion: policy,
+            candidateId: `candidate:${name}`,
+            instagramId: name,
+            featureOperationKey: operation(name),
+            featureResultHash: HASH_B,
+            genderOperationKey: genderOperation(name),
+            genderResultHash: HASH_B,
+            profile: { isPrivate: false },
+            triage: { assessment: { inferredGender: 'male', confidence: 'medium' } },
+            feature: { features: { accountContext: 'personal', gender: 'unknown', ...features } },
+            ...extra,
+        });
+        const evidenced = (subjectKind: string) => ({ subjectKind, evidenceSelectionIds: { subjectKind: ['post:1'] } });
+        await db.query(`
+            INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints(request_id, stage_kind, batch_key, result_hash, payload)
+            VALUES ($1, 'profile_ai_batch', 0, $2, $3::jsonb)
+        `, [request, HASH_C, JSON.stringify({ aiStagePolicyVersion: policy, outcomes: [
+            outcome('pet.diary', evidenced('pet')),
+            outcome('beauty.shop', { ...evidenced('business'), accountContext: 'uncertain' }),
+            outcome('official.shop', { ...evidenced('business'), accountContext: 'official_group_or_brand' }, {
+                officialScreeningStatus: 'corroborated_official',
+                officialExclusionReason: 'model_group_context_plus_profile_signals',
+                accountContextOverride: 'official_group_or_brand',
+            }),
+            outcome('pet.unproven', { subjectKind: 'pet', evidenceSelectionIds: { subjectKind: [] } }),
+            outcome('person.daily', evidenced('person')),
+            outcome('pet.male', { subjectKind: 'pet' }),
+        ] })]);
+        const assembled = (await db.query<{ payload: { version: number } }>(
+            'SELECT public.assemble_analysis_order_audit_bundle($1) AS payload', [request],
+        )).rows[0].payload;
+        const rows = (await db.query<{ payload: { rows: { candidateId: string; nonpersonalEvidence?: string }[] } }>(
+            `SELECT public.load_analysis_order_audit_bundle($1, 'gender', 0, 20, 'all') AS payload`, [request],
+        )).rows[0].payload.rows;
+        const evidence = rows.filter(row => row.nonpersonalEvidence)
+            .map(row => [row.candidateId, row.nonpersonalEvidence]).sort();
+        expect(evidence).toEqual(screened
+            ? [
+                ['candidate:beauty.shop', 'nonpersonal_subject_business'],
+                ['candidate:official.shop', 'corroborated_official'],
+                ['candidate:pet.diary', 'nonpersonal_subject_pet'],
+            ]
+            : [['candidate:official.shop', 'corroborated_official']]);
+        const counts = await db.query<{ payload: { gender: { publicNonpersonalConfirmed: number; publicUnresolved: number } } }>(
+            'SELECT public.analysis_order_audit_summary_counts($1, $2) AS payload', [request, assembled.version],
+        );
+        expect(counts.rows[0].payload.gender).toMatchObject(screened
+            ? { publicNonpersonalConfirmed: 3, publicUnresolved: 3 }
+            : { publicNonpersonalConfirmed: 1, publicUnresolved: 5 });
+        // Rule v2 shows a "male, medium" triage as male, but never a screened business or pet.
+        const male = await db.query<{ ids: string[] }>(
+            'SELECT public.analysis_v2_paid_gender_rule_v2_triage_male($1) AS ids', [request],
+        );
+        expect([...male.rows[0].ids].sort()).toEqual(screened
+            ? ['candidate:person.daily', 'candidate:pet.male', 'candidate:pet.unproven']
+            : ['candidate:beauty.shop', 'candidate:person.daily', 'candidate:pet.diary', 'candidate:pet.male',
+                'candidate:pet.unproven']);
     });
 
     it('validates pre-limit returned post counts without weakening the old profile contract', async () => {
