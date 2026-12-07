@@ -5,7 +5,12 @@
 -- checkpoint, and the scheduler never re-executes an operation with such an
 -- attempt, so waiting only delays the same terminal outcome. On 12-07, two
 -- profile-ai batches of one paid Standard order idled about five minutes this way.
--- Reserved, success, cutoff and other attempt states keep the existing deadline.
+-- The rule needs at least one response_rejected attempt and no attempt other than
+-- rate_limited or response_rejected, decided in one statement, so an operation whose
+-- in-flight attempt just became rate_limited is still re-executed. Attempt 1 of a
+-- resumed paid order (resumed_forbidden_ai_attempt_v1) is ignored, as it already is
+-- for v_has_unsafe_attempt. Reserved, success, ambiguous, rejected and cutoff
+-- attempts keep the existing deadline.
 BEGIN;
 SET LOCAL statement_timeout = '30s';
 SET LOCAL lock_timeout = '3s';
@@ -18,13 +23,18 @@ DECLARE
         IF v_operation.recovery_deadline_at <= v_now THEN$old$;
     v_new CONSTANT TEXT := $new$    IF v_has_unsafe_attempt THEN
         IF v_operation.recovery_deadline_at <= v_now
-           OR NOT EXISTS (
-                SELECT 1
+           OR (
+                SELECT COALESCE(
+                    pg_catalog.bool_or(attempt.status = 'response_rejected')
+                    AND pg_catalog.bool_and(attempt.status IN ('rate_limited', 'response_rejected')),
+                    FALSE
+                )
                 FROM public.analysis_v2_ai_attempts AS attempt
                 WHERE attempt.request_id = p_request_id
                   AND attempt.job_key = p_job_key
                   AND attempt.operation_key = p_operation_key
-                  AND attempt.status NOT IN ('rate_limited', 'response_rejected')
+                  AND NOT (attempt.attempt = 1
+                      AND public.resumed_forbidden_ai_attempt_v1(p_request_id, p_operation_key))
            ) THEN$new$;
     v_definition TEXT;
     v_occurrences INTEGER;

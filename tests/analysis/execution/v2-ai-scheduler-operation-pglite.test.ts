@@ -181,6 +181,13 @@ beforeAll(async () => {
     await db.exec(await readFile(v210ClaimPolicyMigrationPath, 'utf8'));
     await db.exec(await readFile(path.join(process.cwd(),
         'supabase/migrations/20261122120000_pin_profile_gender_microbatches.sql'), 'utf8'));
+    // 20261206070000 (not replayed here) adds this helper; the stub marks one resumed operation.
+    await db.exec(`
+        CREATE FUNCTION public.resumed_forbidden_ai_attempt_v1(p_request_id UUID, p_operation_key TEXT)
+        RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+            SELECT p_operation_key = 'feature-analysis:' || repeat('f', 64)
+        $$;
+    `);
     await db.exec(await readFile(rejectedTerminalMigrationPath, 'utf8'));
     await db.query(`
         INSERT INTO public.analysis_requests (
@@ -739,8 +746,8 @@ describe('analysis V2 live scheduler migration', () => {
                 $1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4, 330
             )
         `, [requestId, jobClaim, operation, token]);
-        // The delivery that saw the rejection yielded: its operation lease has ended,
-        // while the six-minute recovery deadline from its first claim is still ahead.
+        // The delivery that saw the rejection yielded, and the next delivery claims while
+        // the first claim's operation lease and six-minute recovery deadline are both ahead.
         const seed = async (operation: string, statuses: string[]) => {
             expect((await claim(operation, '133e4567-e89b-42d3-a456-426614174000')).rows)
                 .toMatchObject([{ decision: 'execute' }]);
@@ -751,12 +758,6 @@ describe('analysis V2 live scheduler migration', () => {
                     ) VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4)
                 `, [requestId, operation, status, index + 1]);
             }
-            await db.query(`
-                UPDATE public.analysis_v2_scheduler_operations
-                SET lease_expires_at = clock_timestamp() - interval '1 second'
-                WHERE request_id = $1 AND operation_key = $2
-                  AND recovery_deadline_at > clock_timestamp() + interval '5 minutes'
-            `, [requestId, operation]);
         };
 
         const rejected = `feature-analysis:${'d'.repeat(64)}`;
@@ -769,15 +770,26 @@ describe('analysis V2 live scheduler migration', () => {
         `, [requestId, rejected]);
         expect(persisted.rows).toEqual([{ status: 'terminal_unavailable' }]);
 
-        const pending = `feature-analysis:${'e'.repeat(64)}`;
-        await seed(pending, ['response_rejected', 'reserved']);
-        expect((await claim(pending, '333e4567-e89b-42d3-a456-426614174000')).rows)
-            .toEqual([{ decision: 'deferred', recovery_only: false }]);
+        // Attempt 1 of a resumed paid order is ignored, as v_has_unsafe_attempt ignores it in production.
+        const resumed = `feature-analysis:${'f'.repeat(64)}`;
+        await seed(resumed, ['rejected', 'response_rejected']);
+        expect((await claim(resumed, '333e4567-e89b-42d3-a456-426614174000')).rows)
+            .toEqual([{ decision: 'terminal_unavailable', recovery_only: true }]);
 
-        const succeeded = `feature-analysis:${'0'.repeat(64)}`;
-        await seed(succeeded, ['success']);
-        expect((await claim(succeeded, '433e4567-e89b-42d3-a456-426614174000')).rows)
-            .toEqual([{ decision: 'deferred', recovery_only: false }]);
+        const waiting: [string, string[]][] = [
+            ['e', ['response_rejected', 'reserved']],
+            ['0', ['success']],
+            ['1', ['response_rejected', 'ambiguous']],
+            ['2', ['response_rejected', 'rejected']],
+            ['3', ['cutoff']],
+            ['4', ['rejected']],
+        ];
+        for (const [digit, statuses] of waiting) {
+            const operation = `feature-analysis:${digit.repeat(64)}`;
+            await seed(operation, statuses);
+            expect((await claim(operation, '433e4567-e89b-42d3-a456-426614174000')).rows, statuses.join(','))
+                .toEqual([{ decision: 'deferred', recovery_only: false }]);
+        }
     });
 
     it('pins only fenced Standard profile groups and rejects a legacy claim for another operation before admission', async () => {
