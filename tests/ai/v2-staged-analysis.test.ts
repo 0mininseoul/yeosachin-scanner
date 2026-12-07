@@ -3149,6 +3149,116 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini.mock.calls[1][2]).toMatchObject({ promptVersion: 'high-risk-interactions-v3-feedback' });
     });
 
+    it('regenerates a partner assessment once when its stored result no longer passes the schema', async () => {
+        const input = { feature: verifiedFeatureResult(), contactSheet: contactSheet() };
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const original = createPartnerSafetyResultIdentity(input, policy)!;
+        const regenerated = createPartnerSafetyResultIdentity(input, policy, undefined, true)!;
+        expect(regenerated.promptVersion).toBe(`${original.promptVersion}:stored-regen-v1`);
+        expect(regenerated.operationKey).not.toBe(original.operationKey);
+        const createAudit = vi.fn(options => ({
+            requestId: options.requestId,
+            operationKey: options.resultIdentity.operationKey,
+            resultIdentity: options.resultIdentity,
+            resultSchema: options.resultSchema,
+            // The original key holds a checkpoint the current schema rejects; the new key is clean.
+            prepare: async () => (options.resultIdentity.operationKey === original.operationKey
+                ? { result: { assessment: 'drifted' }, source: 'request', startingAttempt: 1 }
+                : { result: null, source: null, startingAttempt: 1 }) as never,
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        }));
+        mocks.analyzeWithGemini.mockImplementation(async (_prompt, _images, options) =>
+            options.schema.parse({
+            companionPattern: 'none', partnerEvidence: 'none', exclusionContext: 'none',
+            confidence: 'medium', evidenceSourceSelectionIds: [],
+        }));
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit });
+        const fenceInput = { requestId, claimToken: '223e4567-e89b-42d3-a456-426614174000',
+            jobKey: 'track:partner-safety:batch:0', aiStagePolicyVersion: policy };
+
+        const result = await runtime.partnerSafety(input, fenceInput);
+
+        expect(result.operationKey).toBe(regenerated.operationKey);
+        expect(createAudit).toHaveBeenCalledTimes(2);
+        expect(createAudit).toHaveBeenNthCalledWith(2, expect.objectContaining({ resultIdentity: regenerated }));
+        expect(mocks.analyzeWithGemini).toHaveBeenCalledOnce();
+        expect(mocks.analyzeWithGemini.mock.calls[0][2]).toMatchObject({ promptVersion: regenerated.promptVersion });
+    });
+
+    describe('template copy when a v2.11 summary has no regeneration left', () => {
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const run = (
+            mode: 'request' | 'final' | undefined,
+            options: { prepared?: unknown; policyVersion?: AiStagePolicyVersion } = {},
+        ) => {
+            const input = narrativeInput();
+            const policyVersion = options.policyVersion ?? policy;
+            const identity = createHighRiskNarrativeResultIdentity(input, policyVersion, {
+                interactionSummary: true, ...(mode === 'final' ? { rejectionFeedback: true } : {}) });
+            const hooks = { ...audit('highRiskNarrative', input, policyVersion), resultIdentity: identity, operationKey: identity.operationKey };
+            if (options.prepared) vi.mocked(hooks.prepare).mockImplementationOnce(async () => options.prepared as never);
+            return highRiskNarrative(input, hooks, {
+                aiStagePolicyVersion: policyVersion, narrativeValidationMode: 'interaction_summary',
+                ...(mode === 'request' ? { deferLocalRepair: true } : {}),
+                ...(mode === 'final' ? { rejectionFeedback: true } : {}),
+                ...(mode ? { finalRejectionTemplate: mode } : {}),
+            });
+        };
+        const expectTemplate = (result: Awaited<ReturnType<typeof highRiskNarrative>>) => {
+            expect(result.source).toBe('safe_fallback');
+            expect(result.lines.join(' ')).toContain('박민지님');
+            expect(result.lines.join(' ')).not.toMatch(/candidate\.user|target\.user|010-|@/u);
+        };
+
+        it.each([
+            ['a 403 on the first call', 'request', () => new GeminiGenerationRequestRejectedError(403)],
+            ['a content 400 on the first call', 'request', () => new GeminiGenerationRequestRejectedError(400, true)],
+            ['a 403 on the regeneration', 'final', () => new GeminiGenerationRequestRejectedError(403)],
+            ['a content 422 on the regeneration', 'final', () => new GeminiGenerationRequestRejectedError(422, true)],
+            ['a rejected regeneration', 'final', () => new Error(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} finish reason MAX_TOKENS.`)],
+        ] as const)('settles %s', async (_label, mode, failure) => {
+            mocks.analyzeWithGemini.mockRejectedValueOnce(failure());
+            expectTemplate(await run(mode));
+        });
+
+        it('settles a durable regeneration rejection read back on redelivery', async () => {
+            const input = narrativeInput();
+            const identity = createHighRiskNarrativeResultIdentity(input, policy, { interactionSummary: true, rejectionFeedback: true });
+            const hooks = { ...audit('highRiskNarrative', input, policy), resultIdentity: identity, operationKey: identity.operationKey };
+            vi.mocked(hooks.prepare).mockRejectedValueOnce(new AnalysisV2AiDurableNarrativeRejectionError());
+            expectTemplate(await highRiskNarrative(input, hooks, {
+                aiStagePolicyVersion: policy, narrativeValidationMode: 'interaction_summary',
+                rejectionFeedback: true, finalRejectionTemplate: 'final',
+            }));
+            expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['a rejected first response, which still gets its regeneration', 'request',
+                () => new Error(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} finish reason MAX_TOKENS.`), /AI_GENERATION_RESPONSE_REJECTED/],
+            ['a 401 that names no content reason', 'final', () => new GeminiGenerationRequestRejectedError(401), /AI_GENERATION_REQUEST_ERROR/],
+            ['a plain 400', 'final', () => new GeminiGenerationRequestRejectedError(400), /AI_GENERATION_REQUEST_ERROR/],
+            ['a 403 without the caller opting in', undefined, () => new GeminiGenerationRequestRejectedError(403), /AI_GENERATION_REQUEST_ERROR/],
+        ] as const)('keeps %s on its current path', async (_label, mode, failure, message) => {
+            mocks.analyzeWithGemini.mockRejectedValueOnce(failure());
+            await expect(run(mode)).rejects.toThrow(message);
+        });
+
+        it('leaves other policies on their current path', async () => {
+            mocks.analyzeWithGemini.mockRejectedValueOnce(new GeminiGenerationRequestRejectedError(403));
+            await expect(run('final', { policyVersion: AI_STAGE_POLICY_V212_VERSION }))
+                .rejects.toThrow(/AI_GENERATION_REQUEST_ERROR/);
+        });
+
+        it('does not template a stored result that fails the schema', async () => {
+            await expect(run('final', {
+                prepared: { result: { lines: [{ text: 'x', evidenceRefs: [] }, { text: 'y', evidenceRefs: [] }] }, source: 'request', startingAttempt: 1 },
+            })).rejects.toThrow(/AI_GENERATION_RESPONSE_REJECTED/);
+            expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        });
+    });
+
     it.each([
         'mutual likes', 'no reactions', 'relationship word in first profile cue', 'retained profile overview', 'short comment', 'comment overlapping generic copy',
         'name username', 'decorated display name', 'sentence-breaking display name',

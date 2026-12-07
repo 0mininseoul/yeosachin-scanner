@@ -1538,17 +1538,24 @@ export function createSupabaseAnalysisV2ResultStore(
             if (rows.length > 3) {
                 throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: too many narratives.');
             }
+            const passesV211Subjects = (row: (typeof rows)[number]): boolean => {
+                const source = input.v211SubjectsByCandidate?.get(row.candidateId);
+                if (!source) return false;
+                const subjects = v211CopySubjectNames(source, interactionCardSentences(row.lines) !== null);
+                return hasV211NarrativeSubjects(row.lines, subjects)
+                    && parseV211NarrativeWithSubjects([...row.lines], subjects) !== null;
+            };
             for (const row of rows) {
                 if (input.v211SubjectsByCandidate && row.source === 'checkpoint') {
-                    const source = input.v211SubjectsByCandidate.get(row.candidateId);
-                    if (!source) {
+                    if (!input.v211SubjectsByCandidate.has(row.candidateId)) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: missing narrative subjects.');
                     }
-                    const subjects = v211CopySubjectNames(source, interactionCardSentences(row.lines) !== null);
-                    if (!hasV211NarrativeSubjects(row.lines, subjects)
-                        || !parseV211NarrativeWithSubjects([...row.lines], subjects)) {
+                    if (!passesV211Subjects(row)) {
                         throw new Error('ANALYSIS_V2_RESULT_VALIDATION_ERROR: invalid narrative subjects.');
                     }
+                } else if (row.source === 'safe_fallback' && passesV211Subjects(row)) {
+                    // The v2.11 template copy passes the same subject-aware check as a model
+                    // summary. Without it, a display name with digits reads as an exposed count.
                 } else {
                     femaleResultRowV1Schema.shape.highRiskNarrative.unwrap().parse(row.lines);
                 }

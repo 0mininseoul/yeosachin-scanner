@@ -468,6 +468,43 @@ describe('analyzeWithGemini generation retry policy', () => {
     });
 
     it.each([
+        ['an OpenRouter content error type', 400, { error_type: 'content_policy_violation' }, true],
+        ['a Google block reason', 400, { raw: '{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}' }, true],
+        ['an escaped Google block reason', 422, { raw: { body: '{\\"finishReason\\":\\"SAFETY\\"}' } }, true],
+        ['a malformed request', 400, { raw: 'Invalid value at safety_settings[0].category' }, false],
+        ['a missing model', 404, { error_type: 'content_policy_violation' }, false],
+        ['bad credentials', 401, { error_type: 'refusal' }, false],
+    ] as const)('audits a MonoGPT 4xx with %s as a content rejection only when it is one', async (
+        _case, status, metadata, content,
+    ) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        // The Vertex fallback also refuses, so the attempt ends with the MonoGPT rejection.
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'denied', status: 403 }));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+            error: { code: status, message: 'private-fixture-message', metadata },
+        }, { status })));
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'privateAccountName', maxAttempts: 3,
+        }))).rejects.toMatchObject({
+            name: 'GeminiGenerationRequestRejectedError', httpStatus: status, contentRejected: content,
+        });
+
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', usageMetadataStatus: 'missing',
+            finishReason: content ? 'REQUEST_HTTP_4XX_CONTENT' : null,
+        }));
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: status });
+        expect(JSON.parse(diagnostic ?? '{}').content_rejected).toBe(content ? true : undefined);
+        expect(warn.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-fixture/);
+    });
+
+    it.each([
         ['a safety block', { candidates: [{ finishReason: 'SAFETY', content: { parts: [] } }],
             usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 0, totalTokenCount: 10 } }],
         ['no candidate', { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' },

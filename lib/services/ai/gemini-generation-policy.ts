@@ -9,12 +9,36 @@ export const AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX =
     'AI_GENERATION_RESPONSE_REJECTED_ERROR:';
 export const AI_RATE_LIMIT_ERROR_PREFIX = 'AI_RATE_LIMIT_ERROR:';
 export const GEMINI_HTTP_FORBIDDEN_FINISH_REASON = 'REQUEST_HTTP_403';
+/**
+ * A 400 or 422 whose provider body names a content or safety reason. Like a 403, nothing was
+ * generated, so stages that already settle a 403 per batch settle this the same way. Any other
+ * 4xx (auth, missing model, a malformed request) keeps no finish reason and stays loud.
+ */
+export const GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON = 'REQUEST_HTTP_4XX_CONTENT';
 
 export class GeminiGenerationRequestRejectedError extends Error {
-    constructor(readonly httpStatus: number | null) {
+    constructor(
+        readonly httpStatus: number | null,
+        readonly contentRejected = false,
+    ) {
         super('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
         this.name = 'GeminiGenerationRequestRejectedError';
     }
+}
+
+/** The finish reason a usage-less request rejection is audited under, or null when it has none. */
+export function geminiRequestRejectionFinishReason(
+    error: GeminiGenerationRequestRejectedError,
+): string | null {
+    if (error.httpStatus === 403) return GEMINI_HTTP_FORBIDDEN_FINISH_REASON;
+    return error.contentRejected ? GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON : null;
+}
+
+/** True when the transport marked a non-403 4xx as a content or safety rejection. */
+export function readGeminiContentRejection(error: unknown, depth = 0): boolean {
+    if (!error || typeof error !== 'object' || depth > 2) return false;
+    const candidate = error as { contentRejected?: unknown; cause?: unknown };
+    return candidate.contentRejected === true || readGeminiContentRejection(candidate.cause, depth + 1);
 }
 
 export function isAmbiguousGeminiGenerationError(error: unknown): boolean {

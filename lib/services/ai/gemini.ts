@@ -48,9 +48,10 @@ import {
     AI_AMBIGUOUS_GENERATION_ERROR_PREFIX,
     AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX,
     AI_RATE_LIMIT_ERROR_PREFIX,
-    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
     classifyGeminiGenerationError,
     GeminiGenerationRequestRejectedError,
+    geminiRequestRejectionFinishReason,
+    readGeminiContentRejection,
     readGeminiHttpStatus,
 } from './gemini-generation-policy';
 import {
@@ -444,7 +445,10 @@ function sanitizeGenerationError(error: unknown, providerDispatched: boolean): E
         );
     }
     if (providerDispatched) {
-        return new GeminiGenerationRequestRejectedError(readGeminiHttpStatus(error));
+        return new GeminiGenerationRequestRejectedError(
+            readGeminiHttpStatus(error),
+            readGeminiContentRejection(error),
+        );
     }
     return new Error('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
 }
@@ -1519,8 +1523,8 @@ export async function analyzeWithGemini<T>(
                     disposition,
                     // This transport termination is distinct from pre-dispatch rejection
                     // and from a finish reason carried by a generated candidate.
-                    finishReason: safeError instanceof GeminiGenerationRequestRejectedError && safeError.httpStatus === 403
-                        ? GEMINI_HTTP_FORBIDDEN_FINISH_REASON : null,
+                    finishReason: safeError instanceof GeminiGenerationRequestRejectedError
+                        ? geminiRequestRejectionFinishReason(safeError) : null,
                     ...(includeCostTelemetry
                         ? {
                             preDispatchCostUsd: budgetReservation?.estimatedCostUsd ?? null,
@@ -1535,6 +1539,7 @@ export async function analyzeWithGemini<T>(
                         model: modelName,
                         attempt: attemptNumber,
                         http_status: safeError.httpStatus,
+                        ...(safeError.contentRejected ? { content_rejected: true } : {}),
                         ...(safeError.httpStatus === 403
                             ? {
                                 provider_reason: generationError instanceof MonogptForbiddenError

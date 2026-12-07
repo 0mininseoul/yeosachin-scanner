@@ -20,6 +20,10 @@ const forbiddenFallbackMigration = readFileSync(
     new URL('../../../supabase/migrations/20261203020500_allow_confirmed_paid_ai_request_rejection_fallback.sql', import.meta.url),
     'utf8'
 );
+const requestRejectionSettlementMigration = readFileSync(
+    new URL('../../../supabase/migrations/20261208100000_settle_narrative_and_content_request_rejections.sql', import.meta.url),
+    'utf8'
+);
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const FINALIZE_REQUEST_ID = '22222222-2222-4222-8222-222222222222';
@@ -360,6 +364,7 @@ describe('analysis V2 unavailable, replay, and policy PGlite migration', () => {
         await db.exec(migration);
         await db.exec(rateLimitFallbackMigration);
         await db.exec(forbiddenFallbackMigration);
+        await db.exec(requestRejectionSettlementMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -442,18 +447,51 @@ describe('analysis V2 unavailable, replay, and policy PGlite migration', () => {
         await expect(partnerFallbackMatches()).resolves.toBe(true);
     });
 
-    it('requires the provider HTTP 403 receipt and permits it only in the private-name and partner gates', async () => {
-        await db.exec('DELETE FROM public.analysis_v2_ai_attempts');
-        await seedAllResponseRejectedHistories();
-        await db.exec("UPDATE public.analysis_v2_ai_attempts SET status='rejected', usage_metadata_status='missing'");
+    it.each(['REQUEST_HTTP_403', 'REQUEST_HTTP_4XX_CONTENT'])(
+        'requires the confirmed %s request-rejection receipt in every deterministic fallback gate',
+        async finishReason => {
+            await db.exec('DELETE FROM public.analysis_v2_ai_attempts');
+            await seedAllResponseRejectedHistories();
+            await db.exec("UPDATE public.analysis_v2_ai_attempts SET status='rejected', usage_metadata_status='missing'");
 
-        await expect(checkpointPrivateFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
-        await expect(partnerFallbackMatches()).resolves.toBe(false);
+            await expect(checkpointPrivateFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(checkpointNarrativeFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(partnerFallbackMatches()).resolves.toBe(false);
 
-        await db.exec("UPDATE public.analysis_v2_ai_attempts SET finish_reason='REQUEST_HTTP_403'");
-        await expect(checkpointPrivateFallback()).resolves.toBeDefined();
-        await expect(partnerFallbackMatches()).resolves.toBe(true);
-        await expect(checkpointNarrativeFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await db.query('UPDATE public.analysis_v2_ai_attempts SET finish_reason=$1', [finishReason]);
+            await expect(checkpointPrivateFallback()).resolves.toBeDefined();
+            await expect(checkpointNarrativeFallback()).resolves.toBeDefined();
+            await expect(partnerFallbackMatches()).resolves.toBe(true);
+
+            // A rejection that reported usage may have generated output, so it is not settled.
+            await db.exec("UPDATE public.analysis_v2_ai_attempts SET usage_metadata_status='present'");
+            await expect(checkpointPrivateFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(checkpointNarrativeFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(partnerFallbackMatches()).resolves.toBe(false);
+        },
+    );
+
+    it.each(['REQUEST_HTTP_401', 'REQUEST_HTTP_404', 'STOP'])(
+        'keeps a %s rejection out of every deterministic fallback gate',
+        async finishReason => {
+            await db.exec('DELETE FROM public.analysis_v2_ai_attempts');
+            await seedAllResponseRejectedHistories();
+            await db.query(
+                "UPDATE public.analysis_v2_ai_attempts SET status='rejected', usage_metadata_status='missing', finish_reason=$1",
+                [finishReason]
+            );
+
+            await expect(checkpointPrivateFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(checkpointNarrativeFallback()).rejects.toThrow('ANALYSIS_V2_RESULT_NOT_READY');
+            await expect(partnerFallbackMatches()).resolves.toBe(false);
+        },
+    );
+
+    it('refuses to rewrite a drifted evidence definition', async () => {
+        await expect(db.exec(requestRejectionSettlementMigration)).rejects.toThrow(
+            'ANALYSIS_V2_AI_REQUEST_REJECTION_SETTLEMENT_DEFINITION_DRIFT'
+        );
+        await db.exec('ROLLBACK');
     });
 
     it('accepts four contiguous terminal rate limits in every deterministic fallback gate', async () => {
