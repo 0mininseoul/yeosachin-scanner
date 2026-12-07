@@ -14,6 +14,10 @@ const subjectMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261208000500_pin_feature_subject_screen.sql',
     import.meta.url,
 ), 'utf8');
+const successorGenderMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261208040000_inherit_successor_gender_pins.sql',
+    import.meta.url,
+), 'utf8');
 
 const V211 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}';
 const V212 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
@@ -24,7 +28,7 @@ function uuid(): string {
     return `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
 }
 
-describe('per-order feature analysis pins (LOW thinking, subject screen)', () => {
+describe('per-order paid analysis pins (LOW thinking, subject screen, successor gender pins)', () => {
     let db: PGlite;
 
     async function order(paidAgo: string, options: { refunded?: boolean } = {}) {
@@ -81,6 +85,33 @@ describe('per-order feature analysis pins (LOW thinking, subject screen)', () =>
                 feature_subject_screen_ends_at = statement_timestamp() - $2::interval
             WHERE singleton
         `, [starts, ends]);
+    }
+
+    async function setGenderWindows(starts: {
+        triage: string | null; advisory: string | null; ruleV2: string | null; profileText: string | null;
+    }) {
+        await db.query(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET starts_at = statement_timestamp() - $1::interval,
+                advisory_starts_at = statement_timestamp() - $2::interval,
+                gender_rule_v2_starts_at = statement_timestamp() - $3::interval,
+                profile_text_triage_starts_at = statement_timestamp() - $4::interval
+            WHERE singleton
+        `, [starts.triage, starts.advisory, starts.ruleV2, starts.profileText]);
+    }
+
+    async function genderPins(id: string): Promise<[boolean, boolean, boolean, boolean]> {
+        const rows = await db.query<{
+            public_display_name_triage: boolean; public_display_name_advisory: boolean;
+            paid_gender_rule_v2: boolean; public_profile_text_triage: boolean;
+        }>(`
+            SELECT public_display_name_triage, public_display_name_advisory, paid_gender_rule_v2,
+                public_profile_text_triage
+            FROM public.analysis_requests WHERE id = $1
+        `, [id]);
+        const row = rows.rows[0]!;
+        return [row.public_display_name_triage, row.public_display_name_advisory,
+            row.paid_gender_rule_v2, row.public_profile_text_triage];
     }
 
     async function loadPolicy(id: string): Promise<Record<string, unknown>> {
@@ -184,6 +215,7 @@ describe('per-order feature analysis pins (LOW thinking, subject screen)', () =>
         `);
         await db.exec(migration);
         await db.exec(subjectMigration);
+        await db.exec(successorGenderMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -371,5 +403,77 @@ describe('per-order feature analysis pins (LOW thinking, subject screen)', () =>
         await insertAttempt(screened.id, 'featureAnalysis', 'feature-analysis-v5-subject-v1');
         await insertAttempt(plain.id, 'featureAnalysis', 'feature-analysis-v5');
         await insertAttempt(screened.id, 'genderTriage', 'gender-triage-microbatch-v2');
+    });
+    it('patches successor gender inheritance once', async () => {
+        const patchPass = successorGenderMigration.slice(
+            successorGenderMigration.indexOf('DO $migration$'),
+            successorGenderMigration.indexOf('$migration$;') + '$migration$;'.length,
+        );
+        await expect(db.exec(`BEGIN; ${patchPass}`))
+            .rejects.toThrow('ANALYSIS_V2_SUCCESSOR_GENDER_PINS_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+    });
+
+    it('lets a successor copy the first request gender pins exactly', async () => {
+        await setWindow(null, null);
+        await setSubjectWindow(null, null);
+        const allOn = { triage: '1 hour', advisory: '1 hour', ruleV2: '1 hour', profileText: '1 hour' };
+        await setGenderWindows(allOn);
+        const pinnedOrder = await order('30 minutes');
+        const plainOrder = await order('2 hours');
+        const pinned = await request(pinnedOrder);
+        expect(await genderPins(pinned.id)).toEqual([true, true, true, true]);
+        expect(await genderPins((await request(plainOrder)).id)).toEqual([false, false, false, false]);
+
+        // Name triage and advisory only: rule v2 and profile text triage open after this order was paid.
+        await setGenderWindows({ triage: '1 hour', advisory: '1 hour', ruleV2: '10 minutes', profileText: '10 minutes' });
+        const partialOrder = await order('30 minutes');
+        expect(await genderPins((await request(partialOrder)).id)).toEqual([true, true, false, false]);
+
+        // Close every window: successors still follow their first request, not the current windows.
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        expect(await genderPins((await request(await order('30 minutes'))).id)).toEqual([false, false, false, false]);
+        // A replacement runs on a rebound preflight: the order moves to it before the request is inserted.
+        const rebound = { ...pinnedOrder, preflight: uuid() };
+        await db.query('UPDATE public.earlybird_orders SET preflight_id = $2 WHERE id = $1', [pinnedOrder.id, rebound.preflight]);
+        const successor = await request(rebound, '.r1');
+        expect(await genderPins(successor.id)).toEqual([true, true, true, true]);
+        expect(await genderPins((await request(rebound, '.r12')).id)).toEqual([true, true, true, true]);
+        expect(await genderPins((await request(partialOrder, '.r1')).id)).toEqual([true, true, false, false]);
+        expect(await genderPins((await request(plainOrder, '.r1')).id)).toEqual([false, false, false, false]);
+
+        // Reopening the windows does not pin a successor whose first request was off.
+        await setGenderWindows({ triage: '3 hours', advisory: '3 hours', ruleV2: '3 hours', profileText: '3 hours' });
+        expect(await genderPins((await request(plainOrder, '.r2')).id)).toEqual([false, false, false, false]);
+
+        // A successor still restates the base conditions.
+        expect(await genderPins((await request(rebound, '.r2', V212)).id)).toEqual([false, false, false, false]);
+        expect(await genderPins((await request({ ...rebound, user: uuid() }, '.r3')).id))
+            .toEqual([false, false, false, false]);
+        // The order's previous preflight no longer matches it.
+        expect(await genderPins((await request(pinnedOrder, '.r4')).id)).toEqual([false, false, false, false]);
+
+        expect(await loadPolicy(successor.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            publicDisplayNameTriage: true,
+            publicDisplayNameAdvisory: true,
+            paidGenderRuleV2: true,
+            publicProfileTextTriage: true,
+        });
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET paid_gender_rule_v2 = false WHERE id = $1', [successor.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+    });
+
+    it('stops copying gender pins once the order is refunded', async () => {
+        await setGenderWindows({ triage: '1 hour', advisory: '1 hour', ruleV2: '1 hour', profileText: '1 hour' });
+        const paid = await order('30 minutes');
+        expect(await genderPins((await request(paid)).id)).toEqual([true, true, true, true]);
+        await db.query(`
+            INSERT INTO public.earlybird_webhook_events (order_id, payment_id, event_type, disposition, refund_amount_krw)
+            VALUES ($1, $2, 'payment.refunded', 'accepted', 9900)
+        `, [paid.id, `payment-${paid.id}`]);
+        expect(await genderPins((await request(paid, '.r1')).id)).toEqual([false, false, false, false]);
     });
 });
