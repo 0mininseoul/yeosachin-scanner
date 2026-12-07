@@ -2734,7 +2734,8 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || aiFence.schedulerCapability !== 'scheduler-v1')) {
                 throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
             }
-            // Pinned only on new paid orders, after display-name triage and rule v2; no recovery path reads it.
+            // Pinned only on new paid orders (and their .rN replacements, which inherit the first request's pins),
+            // after display-name triage and rule v2; no recovery path reads it.
             const profileTextTriage = context.publicProfileTextTriage === true;
             if (profileTextTriage && (!displayNameTriage || plusArchiveRecovery || incidentRecovery
                 || scopedProfileReplay)) {

@@ -433,9 +433,12 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
         // Close every window: successors still follow their first request, not the current windows.
         await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
         expect(await genderPins((await request(await order('30 minutes'))).id)).toEqual([false, false, false, false]);
-        const successor = await request(pinnedOrder, '.r1');
+        // A replacement runs on a rebound preflight: the order moves to it before the request is inserted.
+        const rebound = { ...pinnedOrder, preflight: uuid() };
+        await db.query('UPDATE public.earlybird_orders SET preflight_id = $2 WHERE id = $1', [pinnedOrder.id, rebound.preflight]);
+        const successor = await request(rebound, '.r1');
         expect(await genderPins(successor.id)).toEqual([true, true, true, true]);
-        expect(await genderPins((await request(pinnedOrder, '.r12')).id)).toEqual([true, true, true, true]);
+        expect(await genderPins((await request(rebound, '.r12')).id)).toEqual([true, true, true, true]);
         expect(await genderPins((await request(partialOrder, '.r1')).id)).toEqual([true, true, false, false]);
         expect(await genderPins((await request(plainOrder, '.r1')).id)).toEqual([false, false, false, false]);
 
@@ -444,11 +447,11 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
         expect(await genderPins((await request(plainOrder, '.r2')).id)).toEqual([false, false, false, false]);
 
         // A successor still restates the base conditions.
-        expect(await genderPins((await request(pinnedOrder, '.r2', V212)).id)).toEqual([false, false, false, false]);
-        expect(await genderPins((await request({ ...pinnedOrder, user: uuid() }, '.r3')).id))
+        expect(await genderPins((await request(rebound, '.r2', V212)).id)).toEqual([false, false, false, false]);
+        expect(await genderPins((await request({ ...rebound, user: uuid() }, '.r3')).id))
             .toEqual([false, false, false, false]);
-        expect(await genderPins((await request({ ...pinnedOrder, preflight: uuid() }, '.r4')).id))
-            .toEqual([false, false, false, false]);
+        // The order's previous preflight no longer matches it.
+        expect(await genderPins((await request(pinnedOrder, '.r4')).id)).toEqual([false, false, false, false]);
 
         expect(await loadPolicy(successor.id)).toEqual({
             snapshot: JSON.parse(V211),

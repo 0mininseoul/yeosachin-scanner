@@ -30,6 +30,8 @@ DECLARE
     END IF;
 
     -- A replacement request (earlybird:<order>.rN) inherits the first request's gender pins.
+    -- Keep this block after the four first-request blocks: those cast substring(key FROM 11)
+    -- without FOR 36, which is safe only because a .rN key leaves the first of them off.
     IF NEW.pipeline_version='v2' AND NEW.plan_access_mode_snapshot='production'
        AND NEW.policy_versions_snapshot->>'aiStage'='ai-stage-policy-v2.11'
        AND NEW.policy_versions_snapshot->>'scheduler'='ai-scheduler-v1'
