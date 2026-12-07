@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-    AUTOMATIC_FALLBACK,
     assertAnalysisV2FreshProvenanceConfiguration,
     getInteractionScraperConfig,
     getScraperConfig,
@@ -12,26 +11,36 @@ describe('getScraperConfig', () => {
     it('env가 비면 현행 기본값을 쓴다', () => {
         const c = getScraperConfig({});
         expect(c).toEqual({
-            profile: 'selfhosted',
-            profilesBatch: 'selfhosted',
+            profile: 'apify',
+            profilesBatch: 'apify',
             followers: 'apify',
             following: 'apify',
             fallback: true,
         });
     });
 
-    it('env로 기능별 프로바이더를 덮어쓴다', () => {
+    it('env로 relationship 프로바이더와 fallback을 덮어쓴다', () => {
         const c = getScraperConfig({
-            SCRAPER_PROFILES_BATCH: 'selfhosted',
-            SCRAPER_FALLBACK: 'true',
+            SCRAPER_FOLLOWING: 'rapidapi',
+            SCRAPER_FALLBACK: 'false',
         });
-        expect(c.profilesBatch).toBe('selfhosted');
-        expect(c.profile).toBe('selfhosted');
-        expect(c.fallback).toBe(true);
+        expect(c.following).toBe('rapidapi');
+        expect(c.fallback).toBe(false);
+    });
+
+    it('ignores leftover profile selectors, including the retired self-hosted value', () => {
+        for (const value of ['selfhosted', 'selfhosted_auth', 'garbage', '']) {
+            const c = getScraperConfig({
+                SCRAPER_PROFILE: value,
+                SCRAPER_PROFILES_BATCH: value,
+            });
+            expect(c.profile).toBe('apify');
+            expect(c.profilesBatch).toBe('apify');
+        }
     });
 
     it('명시적으로 잘못된 프로바이더와 fallback 값을 거부한다', () => {
-        expect(() => getScraperConfig({ SCRAPER_PROFILE: 'garbage' }))
+        expect(() => getScraperConfig({ SCRAPER_FOLLOWING: 'garbage' }))
             .toThrow('SCRAPING_CONFIG_ERROR');
         expect(() => getScraperConfig({ SCRAPER_FALLBACK: 'yes' }))
             .toThrow('SCRAPING_CONFIG_ERROR');
@@ -39,17 +48,13 @@ describe('getScraperConfig', () => {
             .toThrow('SCRAPING_CONFIG_ERROR');
     });
 
-    it('생산 기본은 selfhosted 프로필 + Apify relationship이다', () => {
-        expect(DEFAULT_PROVIDERS.following).toBe('apify');
-        expect(DEFAULT_PROVIDERS.followers).toBe('apify');
-        expect(DEFAULT_PROVIDERS.profile).toBe('selfhosted');
-    });
-
-    it('relationship에는 자동 폴백을 두지 않고 프로필만 Apify로 폴백한다', () => {
-        expect(AUTOMATIC_FALLBACK.followers).toBeUndefined();
-        expect(AUTOMATIC_FALLBACK.following).toBeUndefined();
-        expect(AUTOMATIC_FALLBACK.profile).toEqual({ selfhosted: 'apify' });
-        expect(AUTOMATIC_FALLBACK.profilesBatch).toEqual({ selfhosted: 'apify' });
+    it('생산 기본은 모든 기능이 Apify다', () => {
+        expect(DEFAULT_PROVIDERS).toEqual({
+            profile: 'apify',
+            profilesBatch: 'apify',
+            followers: 'apify',
+            following: 'apify',
+        });
     });
 
     it('request 선택은 기능별 허용 프로바이더만 받는다', () => {
@@ -59,6 +64,11 @@ describe('getScraperConfig', () => {
         });
         expect(() => parseScraperProviderSelection({ followers: 'selfhosted_auth' })).toThrow();
         expect(() => parseScraperProviderSelection({ followers: 'selfhosted' })).toThrow();
+        expect(() => parseScraperProviderSelection({ profile: 'selfhosted' })).toThrow('profile');
+        expect(() => parseScraperProviderSelection({ profilesBatch: 'selfhosted' }))
+            .toThrow('profilesBatch');
+        expect(parseScraperProviderSelection({ profile: 'apify', profilesBatch: 'apify' }))
+            .toEqual({ profile: 'apify', profilesBatch: 'apify' });
         expect(() => parseScraperProviderSelection({ typo: 'flashapi' })).toThrow('typo');
     });
 
@@ -75,8 +85,6 @@ describe('getScraperConfig', () => {
 
     it('rejects the retired authenticated provider and ignores its old kill switch', () => {
         for (const key of [
-            'SCRAPER_PROFILE',
-            'SCRAPER_PROFILES_BATCH',
             'SCRAPER_FOLLOWERS',
             'SCRAPER_FOLLOWING',
         ]) {
@@ -133,8 +141,14 @@ describe('assertAnalysisV2FreshProvenanceConfiguration', () => {
         expect(() => assertAnalysisV2FreshProvenanceConfiguration(strictApify)).not.toThrow();
         expect(() => assertAnalysisV2FreshProvenanceConfiguration({
             ...strictApify,
-            SCRAPER_PROFILE: 'selfhosted',
+            SCRAPER_FOLLOWERS: 'coderx',
         })).toThrow('FRESH_PROVENANCE');
+        // Profile selectors are no longer read, so a leftover retired value is harmless.
+        expect(() => assertAnalysisV2FreshProvenanceConfiguration({
+            ...strictApify,
+            SCRAPER_PROFILE: 'selfhosted',
+            SCRAPER_PROFILES_BATCH: 'selfhosted',
+        })).not.toThrow();
         expect(() => assertAnalysisV2FreshProvenanceConfiguration({
             ...strictApify,
             SCRAPER_FALLBACK: 'true',

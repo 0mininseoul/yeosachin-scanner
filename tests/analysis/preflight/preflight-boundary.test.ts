@@ -5,7 +5,11 @@ import type { ClaimedPreflight, PreflightStore } from '../../../lib/services/ana
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
 import { processPreflight } from '../../../lib/services/analysis/preflight';
-import type { PreflightProviderRunStore } from '../../../lib/services/analysis/preflight-provider-run';
+import type {
+    PreflightProviderRunStore,
+    StoredPreflightProviderRun,
+} from '../../../lib/services/analysis/preflight-provider-run';
+import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
 
 const preflightId = '123e4567-e89b-42d3-a456-426614174000';
 const userId = '223e4567-e89b-42d3-a456-426614174000';
@@ -61,6 +65,25 @@ function providerRunStore(): PreflightProviderRunStore {
     return {
         load: vi.fn(async () => null),
         reserve: vi.fn(),
+        reserveFree: vi.fn(async input => {
+            const run: StoredPreflightProviderRun = {
+                preflightId: input.preflightId,
+                operationKey: 'target-profile-fallback',
+                inputHash: input.inputHash,
+                logicalProvider: 'apify',
+                actorId: APIFY_PROFILE_ACTOR_ID,
+                credentialSlot: 'quinary',
+                maxChargeUsd: 0.0026,
+                status: 'starting',
+                runId: null,
+                actualUsageUsd: null,
+                reservedAt: '2026-07-14T17:59:00.000Z',
+                runStartedAt: null,
+                terminalizedAt: null,
+                usageReconciledAt: null,
+            };
+            return { created: true, run };
+        }),
         checkpointStarted: vi.fn(),
         checkpointRejected: vi.fn(),
         checkpointTerminal: vi.fn(),
@@ -68,14 +91,12 @@ function providerRunStore(): PreflightProviderRunStore {
 }
 
 describe('preflight free-provider boundary', () => {
-    it('keeps count-only self-hosted as primary and does not pay on primary success', async () => {
+    it('reads a count-only summary through the free Apify pool without a self-hosted or legacy router import', async () => {
         const source = readFileSync(new URL('../../../lib/services/analysis/preflight.ts', import.meta.url), 'utf8');
-        expect(source).toContain(
-            "import { getSelfHostedProfileSummary } from '@/lib/services/instagram/providers/selfhosted'"
-        );
+        expect(source).not.toContain('@/lib/services/instagram/providers/selfhosted');
         expect(source).not.toContain("import { getInstagramProfile } from '@/lib/services/instagram'");
 
-        const getProfile = vi.fn(async () => ({
+        const getFallbackProfile = vi.fn(async () => ({
             username: 'target.name',
             fullName: 'Target',
             bio: 'bio',
@@ -87,24 +108,25 @@ describe('preflight free-provider boundary', () => {
             isVerified: false,
             // No latestPosts: preflight must not depend on timeline completeness.
         }));
-        const getFallbackProfile = vi.fn();
         const preflightStore = store();
+        const runs = providerRunStore();
 
         await expect(processPreflight(preflightId, {
             store: preflightStore,
-            getProfile,
             getFallbackProfile,
-            providerRunStore: providerRunStore(),
+            providerRunStore: runs,
             env: {
                 ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET:
                     Buffer.alloc(32, 21).toString('base64url'),
             },
         }))
             .resolves.toBe('ready');
-        expect(getProfile).toHaveBeenCalledWith('target.name', {
+        expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith('target.name', expect.objectContaining({
+            credentialSlot: 'quinary',
             invocationDeadlineAtMs: expect.any(Number),
-        });
-        expect(getFallbackProfile).not.toHaveBeenCalled();
+        }));
+        expect(runs.reserveFree).toHaveBeenCalledOnce();
+        expect(runs.reserve).not.toHaveBeenCalled();
         expect(preflightStore.finalizeReady).toHaveBeenCalledOnce();
     });
 });

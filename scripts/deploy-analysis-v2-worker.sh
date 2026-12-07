@@ -20,9 +20,6 @@ readonly DEFAULT_TIMEOUT_SECONDS="600"
 readonly PROVENANCE_LABEL_KEY="analysis-v2-source-commit"
 readonly SERVICE_JSON_NOT_FOUND_STATUS="44"
 readonly REVISION_OBSERVATION_MAX_ATTEMPTS="5"
-readonly SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-readonly SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-readonly SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 readonly -a APIFY_TOKEN_SLOTS=(
   primary
   secondary
@@ -604,9 +601,6 @@ service_runtime_config_matches() {
     --arg instagram_route "$instagram_route" \
     --arg precheckout_blite_enabled "$precheckout_blite_enabled" \
     --arg precheckout_blite_rollout_percent "$precheckout_blite_rollout_percent" \
-    --arg selfhosted_global_gate "$SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED" \
-    --arg selfhosted_global_interval "$SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS" \
-    --arg selfhosted_response_guard "$SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS" \
     --arg apify_env_key "$apify_env_key" \
     --arg supabase_secret "$SUPABASE_SECRET_ID" \
     --arg supabase_version "$supabase_secret_version" \
@@ -723,9 +717,6 @@ service_runtime_config_matches() {
         and value("ANALYSIS_V2_INSTAGRAM_ROUTE") == [$instagram_route]
         and value("PRECHECKOUT_BLITE_ENABLED") == [$precheckout_blite_enabled]
         and value("PRECHECKOUT_BLITE_ROLLOUT_PERCENT") == [$precheckout_blite_rollout_percent]
-        and value("SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED") == [$selfhosted_global_gate]
-        and value("SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS") == [$selfhosted_global_interval]
-        and value("SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS") == [$selfhosted_response_guard]
         and value("EARLYBIRD_AUTOMATIC_FULFILLMENT_ENABLED") == [$automatic_fulfillment_enabled]
         and value("BETATEST_FREE_POOL_ENABLED") == [$beta_free_pool_enabled]
         and value("BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS") == [$beta_free_pool_max_snapshot_age_seconds]
@@ -2910,15 +2901,6 @@ if [[ -n "$worker_env_file" ]]; then
   env_json_value_equals "$runtime_env_json" ANALYSIS_V2_INSTAGRAM_ROUTE \
     "$instagram_route" \
     || die "runtime env file must set the exact ANALYSIS_V2_INSTAGRAM_ROUTE"
-  env_json_value_equals "$runtime_env_json" SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED \
-    "$SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED" \
-    || die "runtime env file must set SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true"
-  env_json_value_equals "$runtime_env_json" SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS \
-    "$SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS" \
-    || die "runtime env file must set SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750"
-  env_json_value_equals "$runtime_env_json" SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS \
-    "$SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS" \
-    || die "runtime env file must set SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100"
   env_json_value_equals "$runtime_env_json" BETATEST_FREE_POOL_ENABLED \
     "$beta_free_pool_enabled" \
     || die "runtime env file must set the exact BETATEST_FREE_POOL_ENABLED"

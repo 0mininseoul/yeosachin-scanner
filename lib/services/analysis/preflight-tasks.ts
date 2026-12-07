@@ -6,10 +6,7 @@ import {
 } from '@/lib/services/google/vercel-wif';
 import { createCloudTasksClient } from './background-tasks';
 import { getAnalysisWorkloadRole } from './workload-role';
-import {
-    PREFLIGHT_TASK_DISPATCH_DEADLINE_SECONDS,
-    assertPreflightRuntimePolicy,
-} from './preflight-runtime-policy';
+import { PREFLIGHT_TASK_DISPATCH_DEADLINE_SECONDS } from './preflight-runtime-policy';
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PROJECT_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
@@ -299,7 +296,6 @@ export function getPreflightTasksConfig(
 export function resolvePreflightDispatchPolicy(
     env: Record<string, string | undefined> = process.env
 ): PreflightDispatchPolicy {
-    assertPreflightRuntimePolicy(env);
     const config = getPreflightTasksConfig(env);
     if (config) return Object.freeze({ mode: 'queue', config });
 

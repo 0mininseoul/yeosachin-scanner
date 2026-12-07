@@ -20,7 +20,7 @@ const requestId = '123e4567-e89b-42d3-a456-426614174000';
 function telemetry(overrides: Record<string, unknown> = {}) {
     return {
         requestId,
-        provider: 'selfhosted' as const,
+        provider: 'apify' as const,
         capability: 'profilesBatch' as const,
         request_count: 900,
         result_count: 900,
@@ -73,7 +73,7 @@ describe('scraper telemetry persistence row', () => {
 
     it('stores non-relationship telemetry without fabricated coverage', () => {
         expect(toScraperTelemetryRow({
-            provider: 'selfhosted',
+            provider: 'apify',
             capability: 'profile',
             request_count: 1,
             result_count: 1,
@@ -102,7 +102,7 @@ describe('scraper telemetry persistence row', () => {
             severity: 'info',
             fields: expect.objectContaining({
                 request_id: requestId,
-                provider: 'selfhosted',
+                provider: 'apify',
                 operation: 'profilesBatch',
                 input_count: 900,
                 output_count: 900,

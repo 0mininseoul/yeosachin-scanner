@@ -227,9 +227,6 @@ ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED=false
 BETATEST_FREE_POOL_ENABLED=false
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS=300
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS=60
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100
 SCRAPER_FOLLOWERS=apify
 SCRAPER_FOLLOWING=apify
 SCRAPER_LIKERS=apify
@@ -1066,12 +1063,7 @@ expected_runtime_keys="$(printf '%s\n' \
   SCRAPER_COMMENTS \
   SCRAPER_FOLLOWERS \
   SCRAPER_FOLLOWING \
-  SCRAPER_LIKERS \
-  SCRAPER_PROFILE \
-  SCRAPER_PROFILES_BATCH \
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED \
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS \
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS | sort)"
+  SCRAPER_LIKERS | sort)"
 [[ "$runtime_keys" == "$expected_runtime_keys" ]] \
   || fail "generated runtime manifest key allowlist drifted"
 assert_contains "$runtime_file" 'SCRAPER_FOLLOWERS: "apify"'
@@ -1093,14 +1085,20 @@ assert_contains "$runtime_file" 'SCRAPER_FOLLOWERS: "apify"'
 assert_contains "$runtime_file" 'SCRAPER_LIKERS: "apify"'
 assert_contains "$runtime_file" 'SCRAPER_FALLBACK: "true"'
 
-# Leftover keys of the retired authenticated crawler in an operator source
-# file are ignored and never reach the generated runtime manifest.
+# Leftover keys of the retired crawlers in an operator source file are ignored
+# and never reach the generated runtime manifest.
 cp "$temp_dir/source.env" "$temp_dir/retired-auth-keys-manifest.env"
 printf '%s\n' \
   'SELFHOSTED_AUTH_ENABLED=true' \
   'SELFHOSTED_AUTH_WORKER_URL=https://instagram-auth-worker.example.run.app' \
   'SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE=https://instagram-auth-worker.example.run.app' \
   'SELFHOSTED_AUTH_WORKER_TIMEOUT_MS=240000' \
+  'SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED=true' \
+  'SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS=750' \
+  'SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS=100' \
+  'SCRAPER_PROFILE=selfhosted' \
+  'SCRAPER_PROFILES_BATCH=selfhosted' \
+  'IG_TRANSPORT=direct' \
   >>"$temp_dir/retired-auth-keys-manifest.env"
 env \
   "PATH=$PATH" \
@@ -1109,7 +1107,9 @@ env \
   "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
   bash "$script_dir/generate-analysis-v2-env-files.sh" \
   >"$temp_dir/retired-auth-keys-generator.out"
-assert_not_contains "$runtime_file" 'SELFHOSTED_AUTH_'
+assert_not_contains "$runtime_file" 'SELFHOSTED_'
+assert_not_contains "$runtime_file" 'SCRAPER_PROFILE'
+assert_not_contains "$runtime_file" 'IG_TRANSPORT'
 
 env \
   "PATH=$PATH" \
@@ -1124,19 +1124,13 @@ manifest_gate_keys=(
   BETATEST_FREE_POOL_ENABLED
   BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS
   BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS
-  SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED
-  SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS
-  SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS
 )
-manifest_gate_wrong_values=(enabled enabled 901 0 false 749 101)
+manifest_gate_wrong_values=(enabled enabled 901 0)
 manifest_gate_wrong_errors=(
   "ANALYSIS_V2_AUTHORIZED_TEST_SHARDING_ENABLED must be true or false"
   "BETATEST_FREE_POOL_ENABLED must be true or false"
   "BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS must be an integer from 1 through 900"
   "BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS must be an integer from 1 through 900"
-  "SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED must be true"
-  "SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS must be 750"
-  "SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS must be 100"
 )
 for index in "${!manifest_gate_keys[@]}"; do
   manifest_gate_key="${manifest_gate_keys[$index]}"
@@ -1151,7 +1145,7 @@ for index in "${!manifest_gate_keys[@]}"; do
     "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
     bash "$script_dir/generate-analysis-v2-env-files.sh" \
     >"$temp_dir/manifest-$index-missing.out" 2>&1; then
-    fail "missing self-hosted global profile manifest value was accepted: $manifest_gate_key"
+    fail "missing manifest gate value was accepted: $manifest_gate_key"
   fi
   assert_contains "$temp_dir/manifest-$index-missing.out" \
     "required manifest value is missing or invalid: $manifest_gate_key"
@@ -1165,7 +1159,7 @@ for index in "${!manifest_gate_keys[@]}"; do
     "ANALYSIS_V2_WORKER_SOURCE_DIR=$repo_dir" \
     bash "$script_dir/generate-analysis-v2-env-files.sh" \
     >"$temp_dir/manifest-$index-wrong.out" 2>&1; then
-    fail "wrong self-hosted global profile manifest value was accepted: $manifest_gate_key"
+    fail "wrong manifest gate value was accepted: $manifest_gate_key"
   fi
   assert_contains "$temp_dir/manifest-$index-wrong.out" \
     "${manifest_gate_wrong_errors[$index]}"

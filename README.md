@@ -23,7 +23,7 @@ AI가 남자친구의 인스타그램 맞팔 중 위장 여사친을 찾아주�
 | 개발 호스팅 | Vercel Hobby | 개발·비상업 검증 전용 |
 | 운영 실행 | Vercel + Cloud Run + Google Cloud Tasks | 키리스 OIDC 기반 비동기 V2 worker |
 | 백엔드/DB | Supabase | Auth, DB, owner-scoped progress reads |
-| 인스타 수집 | 유료: Apify / 공개: 로그인 없는 자체 수집 | 유료 경로는 Apify Actor 비용 |
+| 인스타 수집 | Apify (결제 전 확인은 무료 Apify 크레딧 풀) | 유료 경로는 Apify Actor 비용 |
 | AI 분석 | Vertex AI Gemini 3 Flash | Google Cloud |
 | 이메일 발송 | Resend | 완료 알림 |
 | 애널리틱스 | Amplitude | 제품 이벤트 |
@@ -176,7 +176,7 @@ yeosachin-scanner/
 | `analysis_requests` | 분석 요청 상태/진행률/단계 데이터 |
 | `analysis_step_events` | PII 없는 단계별 시작/완료/재시도/실패와 지연시간 |
 | `analysis_provider_usage_expectations` | 유료 Actor 시작 전 고정한 작업과 최대 과금액 |
-| `analysis_preflight_provider_runs` | 결제 전 대상 profile-summary fallback의 예약, 단일 Apify run, `$0.0026` 상한, 30초 후 실제액 정산 |
+| `analysis_preflight_provider_runs` | 결제 전 대상 profile-summary Apify 조회의 예약, 단일 Apify run, `$0.0026` 상한, 30초 후 실제액 정산 |
 | `analysis_gemini_usage_expectations` | Gemini 실행 전 고정한 예상 비용 로그 수 |
 | `analysis_operational_cost_summary` | 요청별 Apify 30초 후 확정 실제액, 보수 상한, Gemini 추정액 통합 view |
 | `analysis_results` | 위험도 순위 결과 (share_token 포함) |
@@ -194,8 +194,8 @@ yeosachin-scanner/
 ### Instagram 수집 라우팅
 
 - 유료 V2의 대상 프로필 preflight와 checkout-time `fresh_admission`은 Apify로 읽습니다. 지정 버너 계정 인증 worker(`selfhosted_auth`)는 2026-11-22에 서비스를 삭제했고 코드에서도 제거했습니다.
-- 레거시 공개 경로의 Apify fallback은 Actor 시작 전 원장을 예약하고, retry 시 새 run을 만들지 않고 저장된 같은 run ID를 재개합니다. provider가 제공한 `finishedAt`이 인증 재조회 시점 기준 최소 30초 이상 지난 경우에만 실제액을 정산하며, 30초 미만은 미정산으로 남겨 다시 조회합니다. preflight가 만료·이탈해도 정산 전 원장을 유지합니다.
-- 베타 경로는 기존 무료 Apify-only 정책을 유지하고, 공개 `selfhosted` 및 Apify fallback은 레거시/명시적 운영 경로로 보존합니다.
+- 결제 전 대상 프로필 Apify 조회는 Actor 시작 전 원장을 예약하고, retry 시 새 run을 만들지 않고 저장된 같은 run ID를 재개합니다. provider가 제공한 `finishedAt`이 인증 재조회 시점 기준 최소 30초 이상 지난 경우에만 실제액을 정산하며, 30초 미만은 미정산으로 남겨 다시 조회합니다. preflight가 만료·이탈해도 정산 전 원장을 유지합니다.
+- 베타 경로는 결제 전 확인에서 기존 무료 Apify 풀 정책을 유지합니다. 로그인 없는 공개 자체 크롤러(`selfhosted`)는 2026-12-07에 코드에서 제거했습니다. 이 크롤러를 쓰던 베타 무료 분석과 비매출 테스트 분석(Plus 테스트 등)은 프로필 수집 단계에서 설정 오류로 멈춥니다.
 - Apify terminal 직후 비용과 dataset count는 임시값일 수 있어 결과 처리는 지연하지 않고 30초 뒤 같은 run을 재조회합니다. 비용은 인증된 `usageTotalUsd`만 확정하며, 유료 run을 다시 시작하지 않습니다.
 - 체크포인트가 있는 유료 프로필 batch는 스키마가 유효한 결과에서 확인 불가 계정 최대 1개만 제외합니다. 여러 계정 누락, 요청 외 username과 중복은 항상 실패 처리하며, 체크포인트 없는 일반 호출은 95% 완전성 기준을 유지합니다.
 - 유료 V2에서 followers/following은 Apify Scraping Solutions로 수집합니다. 대상 프로필의 선언 수와 플랜 상한으로 계산한 예상치의 99% 미만이면 자동 폴백 없이 실패합니다. 베타/레거시 기본값은 기존 Apify 정책을 유지합니다.

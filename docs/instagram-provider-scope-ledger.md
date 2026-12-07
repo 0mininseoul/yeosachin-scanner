@@ -13,7 +13,7 @@ This ledger is the current source of truth for relationship-provider scope. Hist
 
 ## Approved implementation
 
-- Direct, unauthenticated public profile reads through `selfhosted`.
+- Public profile reads through the Apify profile Actor (`apify/instagram-profile-scraper`). The unauthenticated `selfhosted` reader was removed on 2026-12-07.
 - Apify relationship reads use `scraping_solutions/instagram-scraper-followers-following-no-cookies` by default. Ordinary paid analysis can use one replacement run on each incomplete side. With the paid follower supplement enabled, a proven recent primary follower run can be supplemented by the public `nologin/instagram-followers-scraper`. Both run receipts are retained and the merged side must meet the original 99% gate.
 - Top-level public comments through the Apify-maintained `apify/instagram-comment-scraper`, capped at 15 comments on each of at most six target posts; replies stay disabled.
 - Public liker identities through community Actor `datadoping/instagram-likes-scraper`, capped at 150 per target post and 100 per candidate post. Only positive username intersections are persisted; missing rows remain unknown and carry explicit coverage.

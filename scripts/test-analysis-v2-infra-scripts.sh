@@ -735,9 +735,6 @@ case "$command_line" in
           and .BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS == "60"
           and .PRECHECKOUT_BLITE_ENABLED == $blite_enabled
           and .PRECHECKOUT_BLITE_ROLLOUT_PERCENT == $blite_rollout_percent
-          and .SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED == "true"
-          and .SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS == "750"
-          and .SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS == "100"
           and .ANALYSIS_V2_RESULT_IMAGES_ENABLED == "false"
           and (keys | all(test("(TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY)$") | not))
       ' "$runtime_manifest" >/dev/null || exit 93
@@ -1753,10 +1750,9 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
+SCRAPER_PROFILE="selfhosted"
+SCRAPER_PROFILES_BATCH="selfhosted"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
 SCRAPER_LIKERS="apify"
@@ -1765,7 +1761,8 @@ SCRAPER_FALLBACK="false"
 EOF
 
 # The retired authenticated crawler can no longer be selected for paid
-# collection. A leftover SELFHOSTED_AUTH_ENABLED key above stays harmless.
+# collection. Leftover keys of the retired crawlers above (SELFHOSTED_AUTH_ENABLED,
+# SCRAPER_PROFILE, SCRAPER_PROFILES_BATCH) stay harmless.
 sed 's/^SCRAPER_FOLLOWERS=.*/SCRAPER_FOLLOWERS="selfhosted_auth"/' \
   "$temp_dir/runtime.env" >"$temp_dir/runtime-retired-auth-selector.env"
 
@@ -1808,9 +1805,6 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -1827,9 +1821,6 @@ ANALYSIS_V2_INSTAGRAM_ROUTE="apify_v1"
 BETATEST_FREE_POOL_ENABLED="true"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -1848,9 +1839,6 @@ BETATEST_FREE_POOL_ENABLED="false"
 BETATEST_FREE_POOL_MAX_SNAPSHOT_AGE_SECONDS="300"
 BETATEST_FREE_POOL_REFRESH_INTERVAL_SECONDS="60"
 NEXT_PUBLIC_SUPABASE_URL="https://abcdefghijklmnopqrst.supabase.co"
-SELFHOSTED_PROFILE_GLOBAL_GATE_ENABLED="true"
-SELFHOSTED_PROFILE_GLOBAL_MIN_INTERVAL_MS="750"
-SELFHOSTED_PROFILE_GLOBAL_RESPONSE_GUARD_MS="100"
 SELFHOSTED_AUTH_ENABLED="false"
 SCRAPER_FOLLOWERS="apify"
 SCRAPER_FOLLOWING="apify"
@@ -5208,17 +5196,22 @@ fi
 assert_contains "$temp_dir/recovery-gate-drift.out" \
   "Cloud Run worker queue, gate, target, or OIDC runtime configuration has drifted"
 
+# Leftover global gate keys of the retired self-hosted crawler on a running
+# service are ignored, whatever their value.
 for selfhosted_global_drift_state in \
   runtime_selfhosted_global_gate_drift \
   runtime_selfhosted_global_interval_drift \
   runtime_selfhosted_response_guard_drift; do
-  if env "${common_env[@]}" "FAKE_GCLOUD_STATE=$selfhosted_global_drift_state" \
+  : >"$temp_dir/$selfhosted_global_drift_state-events.out"
+  env "${common_env[@]}" "FAKE_GCLOUD_STATE=$selfhosted_global_drift_state" \
+    "FAKE_GCLOUD_EVENT_LOG=$temp_dir/$selfhosted_global_drift_state-events.out" \
     bash "$script_dir/deploy-analysis-v2-worker.sh" --check \
-    >"$temp_dir/$selfhosted_global_drift_state.out" 2>&1; then
-    fail "Cloud Run self-hosted global profile gate drift was accepted: $selfhosted_global_drift_state"
-  fi
+    >"$temp_dir/$selfhosted_global_drift_state.out" 2>&1 \
+    || fail "leftover self-hosted global profile gate value was rejected: $selfhosted_global_drift_state"
   assert_contains "$temp_dir/$selfhosted_global_drift_state.out" \
-    "Cloud Run worker runtime, scaling, egress, or artifact config has drifted"
+    'Analysis V2 Cloud Run worker and Cloud Tasks integration verified'
+  [[ ! -s "$temp_dir/$selfhosted_global_drift_state-events.out" ]] \
+    || fail "check against leftover self-hosted global keys reached a Cloud Run mutation"
 done
 
 for forbidden_runtime_gate in runtime_admission_env runtime_legacy_gate_env; do

@@ -705,8 +705,8 @@ async function processCollect(
     let profileCheckpoint = stepData.targetProfileCheckpoint;
     const targetProfileOperationKey = 'profile:target';
 
-    // A paid fallback can be used even when the configured primary is self-hosted.
-    // Persist the parsed profile before clearing its run ID so every crash boundary
+    // The target profile is a paid Apify read. Persist the parsed profile before
+    // clearing its run ID so every crash boundary
     // has either a resumable Actor or a reusable database result.
     if (!profileCheckpoint) {
         await updateStep(requestId, 'collect', collectStepData, 5, '대상 계정 정보 수집 중...');

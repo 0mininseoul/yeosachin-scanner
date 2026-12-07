@@ -11,8 +11,7 @@ export type ProviderName =
     | 'apify'
     | 'coderx'
     | 'flashapi'
-    | 'rapidapi'
-    | 'selfhosted';
+    | 'rapidapi';
 export type InteractionProviderName = 'apify' | 'disabled';
 export const APIFY_CREDENTIAL_SLOTS = [
     'primary',
@@ -277,7 +276,7 @@ export interface ProviderCallContext
     recordUsage(delta: ProviderUsageDelta): void;
 }
 
-export type ProfileAttemptProvider = Extract<ProfileFetchSource, 'selfhosted' | 'apify'>;
+export type ProfileAttemptProvider = Extract<ProfileFetchSource, 'apify'>;
 export type ProfileAttemptSuccessOutcome = Extract<ProfileFetchOutcome, { status: 'success' }>;
 export type ProfileAttemptUnavailableOutcome = Extract<
     ProfileFetchOutcome,
@@ -296,7 +295,7 @@ export type ProfileAttemptResult =
 
 /**
  * 스크래핑 프로바이더. 각 프로바이더는 지원하는 기능만 구현한다.
- * (예: rapidapi는 getFollowing만, selfhosted는 getProfile/getProfilesBatch만)
+ * (예: rapidapi는 getFollowing만)
  */
 export interface ScraperProvider {
     readonly name: ProviderName;

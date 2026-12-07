@@ -72,15 +72,16 @@ function outcome(input: {
     } as ProfileFetchOutcome;
 }
 
-function primaryResults() {
+function freshApifyResults() {
     return [
         {
-            outcome: outcome({ username: 'alice', source: 'cache', status: 'success' }),
+            outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
             profile: profile('alice', 12),
         },
         {
             outcome: outcome({
                 username: 'bob',
+                source: 'apify',
                 status: 'failed',
                 failureCategory: 'timeout',
                 httpStatus: 504,
@@ -88,6 +89,8 @@ function primaryResults() {
         },
     ];
 }
+
+const freshApifySource = { operationKey, providerInputHash } as const;
 
 function resume(overrides: Record<string, unknown> = {}) {
     return {
@@ -243,20 +246,24 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         }).success).toBe(false);
     });
 
-    it('persists one complete canonical primary set and bounds the media snapshot', async () => {
-        const fake = clientWith({ data: resume(), error: null });
+    it('persists one complete canonical fresh-Apify set and bounds the media snapshot', async () => {
+        const fake = clientWith({
+            data: resume({ primaryResults: [apifySuccess('alice'), apifyFailure('bob')] }),
+            error: null,
+        });
         const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
 
-        const result = await store.checkpointPrimary({
+        const result = await store.checkpointFreshApify({
             ...checkpointIdentity,
             requestedUsernames: ['Alice', 'BOB'],
-            results: primaryResults(),
+            results: freshApifyResults(),
+            ...freshApifySource,
         });
 
         expect(result.frozenUnresolvedUsernames).toEqual(['bob']);
         expect(fake.rpc).toHaveBeenCalledOnce();
         const [rpcName, params] = fake.rpc.mock.calls[0]!;
-        expect(rpcName).toBe(ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES.primaryRpc);
+        expect(rpcName).toBe(ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES.freshApifyRpc);
         expect(params.p_requested_usernames).toEqual(['alice', 'bob']);
         expect(params).toMatchObject({
             p_claim_token: claimToken,
@@ -268,7 +275,7 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         expect(persistedOutcomes).toHaveLength(2);
         expect(persistedOutcomes[0]).toMatchObject({
             username: 'alice',
-            source: 'cache',
+            source: 'apify',
             status: 'success',
             failure_category: null,
             http_status: null,
@@ -282,7 +289,7 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         ]);
         expect(persistedOutcomes[1]).toMatchObject({
             username: 'bob',
-            source: 'selfhosted',
+            source: 'apify',
             status: 'failed',
             failure_category: 'timeout',
             http_status: 504,
@@ -449,7 +456,7 @@ describe('analysis V2 profile fetch checkpoint store', () => {
             requestedUsernames: ['alice'],
             frozenUnresolvedUsernames: [],
             primaryResults: [{
-                outcome: outcome({ username: 'alice', status: 'success' }),
+                outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
                 profile: {
                     ...mappedProfile,
                     latestPosts: [mappedProfile.latestPosts![9], ...mappedProfile.latestPosts!
@@ -461,13 +468,14 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         const fake = clientWith({ data: snapshot, error: null });
         const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
 
-        await store.checkpointPrimary({
+        await store.checkpointFreshApify({
             ...checkpointIdentity,
             requestedUsernames: ['alice'],
             results: [{
-                outcome: outcome({ username: 'alice', status: 'success' }),
+                outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
                 profile: mappedProfile,
             }],
+            ...freshApifySource,
         });
 
         const persisted = fake.rpc.mock.calls[0]![1].p_outcomes;
@@ -491,20 +499,21 @@ describe('analysis V2 profile fetch checkpoint store', () => {
             requestedUsernames: ['alice'],
             frozenUnresolvedUsernames: [],
             primaryResults: [{
-                outcome: outcome({ username: 'alice', status: 'success' }),
+                outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
                 profile: mappedProfile,
             }],
         });
         const fake = clientWith({ data: snapshot, error: null });
         const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
 
-        await store.checkpointPrimary({
+        await store.checkpointFreshApify({
             ...checkpointIdentity,
             requestedUsernames: ['alice'],
             results: [{
-                outcome: outcome({ username: 'alice', status: 'success' }),
+                outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
                 profile: mappedProfile,
             }],
+            ...freshApifySource,
         });
 
         const persisted = fake.rpc.mock.calls[0]![1].p_outcomes;
@@ -523,46 +532,48 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         const fake = clientWith();
         const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
 
-        await expect(store.checkpointPrimary({
-            ...checkpointIdentity,
-            requestedUsernames: ['alice'],
-            results: [{
-                outcome: outcome({ username: 'alice', status: 'success' }),
-                profile: invalidProfile,
-            }],
-        })).rejects.toThrow('profile evidence is incomplete or invalid');
-        expect(fake.rpc).not.toHaveBeenCalled();
-    });
-
-    it('rejects partial, duplicate, unexpected, and source-conflicting primary input', async () => {
-        const fake = clientWith();
-        const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
-
-        await expect(store.checkpointPrimary({
-            ...checkpointIdentity,
-            requestedUsernames: ['alice', 'bob'],
-            results: primaryResults().slice(0, 1),
-        })).rejects.toThrow('missing terminal outcome');
-        await expect(store.checkpointPrimary({
-            ...checkpointIdentity,
-            requestedUsernames: ['alice', 'Alice'],
-            results: primaryResults(),
-        })).rejects.toThrow('duplicate requested username');
-        await expect(store.checkpointPrimary({
-            ...checkpointIdentity,
-            requestedUsernames: ['alice'],
-            results: [{
-                outcome: outcome({ username: 'bob', status: 'success' }),
-                profile: profile('bob'),
-            }],
-        })).rejects.toThrow('unexpected outcome username');
-        await expect(store.checkpointPrimary({
+        await expect(store.checkpointFreshApify({
             ...checkpointIdentity,
             requestedUsernames: ['alice'],
             results: [{
                 outcome: outcome({ username: 'alice', source: 'apify', status: 'success' }),
+                profile: invalidProfile,
+            }],
+            ...freshApifySource,
+        })).rejects.toThrow('profile evidence is incomplete or invalid');
+        expect(fake.rpc).not.toHaveBeenCalled();
+    });
+
+    it('rejects partial, duplicate, unexpected, and source-conflicting fresh-Apify input', async () => {
+        const fake = clientWith();
+        const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
+
+        await expect(store.checkpointFreshApify({
+            ...checkpointIdentity,
+            requestedUsernames: ['alice', 'bob'],
+            results: freshApifyResults().slice(0, 1),
+            ...freshApifySource,
+        })).rejects.toThrow('missing terminal outcome');
+        await expect(store.checkpointFreshApify({
+            ...checkpointIdentity,
+            requestedUsernames: ['alice', 'Alice'],
+            results: freshApifyResults(),
+            ...freshApifySource,
+        })).rejects.toThrow('duplicate requested username');
+        await expect(store.checkpointFreshApify({
+            ...checkpointIdentity,
+            requestedUsernames: ['alice'],
+            results: [apifySuccess('bob')],
+            ...freshApifySource,
+        })).rejects.toThrow('unexpected outcome username');
+        await expect(store.checkpointFreshApify({
+            ...checkpointIdentity,
+            requestedUsernames: ['alice'],
+            results: [{
+                outcome: outcome({ username: 'alice', source: 'selfhosted', status: 'success' }),
                 profile: profile('alice'),
             }],
+            ...freshApifySource,
         })).rejects.toThrow('invalid attempt source');
         expect(fake.rpc).not.toHaveBeenCalled();
     });
@@ -570,6 +581,7 @@ describe('analysis V2 profile fetch checkpoint store', () => {
     it('persists incomplete media coverage as a bounded failed category', async () => {
         const incomplete = outcome({
             username: 'alice',
+            source: 'apify',
             status: 'failed',
             failureCategory: 'incomplete',
         });
@@ -586,10 +598,11 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         const fake = clientWith({ data: snapshot, error: null });
         const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
 
-        await expect(store.checkpointPrimary({
+        await expect(store.checkpointFreshApify({
             ...checkpointIdentity,
             requestedUsernames: ['alice'],
             results: [{ outcome: incomplete }],
+            ...freshApifySource,
         })).resolves.toMatchObject(snapshot);
         expect(fake.rpc.mock.calls[0]![1].p_outcomes).toEqual([
             expect.objectContaining({ failure_category: 'incomplete' }),
@@ -688,14 +701,15 @@ describe('analysis V2 profile fetch checkpoint store', () => {
 
         const conflict = clientWith({
             data: null,
-            error: { code: 'P0001', message: 'ANALYSIS_V2_PROFILE_PRIMARY_CONFLICT' },
+            error: { code: 'P0001', message: 'ANALYSIS_V2_PROFILE_FRESH_APIFY_CONFLICT' },
         });
         await expect(createAnalysisV2ProfileFetchCheckpointStore(conflict.client)
-            .checkpointPrimary({
+            .checkpointFreshApify({
                 ...checkpointIdentity,
                 requestedUsernames: ['alice', 'bob'],
-                results: primaryResults(),
-            })).rejects.toThrow('ANALYSIS_V2_PROFILE_PRIMARY_CONFLICT');
+                results: freshApifyResults(),
+                ...freshApifySource,
+            })).rejects.toThrow('ANALYSIS_V2_PROFILE_FRESH_APIFY_CONFLICT');
     });
 
     it('does not hide a stale or different claim behind an idempotent replay', async () => {
@@ -707,10 +721,11 @@ describe('analysis V2 profile fetch checkpoint store', () => {
             },
         });
         await expect(createAnalysisV2ProfileFetchCheckpointStore(fenced.client)
-            .checkpointPrimary({
+            .checkpointFreshApify({
                 ...checkpointIdentity,
                 requestedUsernames: ['alice', 'bob'],
-                results: primaryResults(),
+                results: freshApifyResults(),
+                ...freshApifySource,
             })).rejects.toThrow('ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH');
         expect(fenced.rpc.mock.calls[0]![1]).toMatchObject({
             p_claim_token: claimToken,
