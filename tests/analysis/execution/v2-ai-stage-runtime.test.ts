@@ -924,6 +924,49 @@ describe('durable V2 AI stage runtime', () => {
         });
     });
 
+    it('binds a pinned subject screen fence to the screened identity', async () => {
+        const input = {
+            triage: {
+                assessment: {
+                    inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: ['profile:fixture'],
+                },
+                routingDecision: 'route_to_feature_analysis',
+                routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: ['profile:fixture'],
+            },
+            bio: null,
+            media: [{ selectionId: 'profile:fixture', kind: 'profile', normalizedJpegBase64: '/9j/2Q==' }],
+            captions: [],
+        } as const;
+        const stop = new Error('stop after capture');
+        const runFeatures = vi.fn().mockRejectedValue(stop);
+        const baseAudit = cachedAuditFactory({}).createAudit;
+        const audits: Parameters<typeof baseAudit>[0][] = [];
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            runFeatures,
+            createAudit: options => {
+                audits.push(options);
+                return baseAudit(options);
+            },
+        });
+        const v211Fence = { ...fence, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION };
+        await expect(runtime.features(structuredClone(input) as never, {
+            ...v211Fence, featureThinkingLevel: 'LOW', featureSubjectScreen: 'nonpersonal-subject-v1',
+        })).rejects.toBe(stop);
+
+        const screened = createFeatureAnalysisResultIdentity(structuredClone(input) as never, AI_STAGE_POLICY_V211_VERSION, {
+            featureThinkingLevel: 'LOW', featureSubjectScreen: 'nonpersonal-subject-v1',
+        });
+        expect(audits.map(options => options.resultIdentity)).toEqual([screened]);
+        expect(screened.promptVersion).toBe('feature-analysis-v5-subject-v1');
+        expect(runFeatures.mock.calls[0]?.[2]).toStrictEqual({
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            featureThinkingLevel: 'LOW',
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+        });
+    });
+
     it('permits only the pinned paid feature correction as a single provider call', async () => {
         const input = {
             triage: {

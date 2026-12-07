@@ -208,6 +208,8 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     publicProfileTextTriage?: true;
     /** Pinned per paid order: v2.11 featureAnalysis runs with LOW instead of HIGH thinking. */
     featureThinkingLevel?: 'LOW';
+    /** Pinned per paid order: v2.11 featureAnalysis also screens business and pet accounts. */
+    featureSubjectScreen?: 'nonpersonal-subject-v1';
     /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
     loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -219,6 +221,7 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
         schedulerCapability: AiSchedulerCapability;
         followupOutputHeadroom?: boolean;
         featureThinkingLevel?: 'LOW';
+        featureSubjectScreen?: 'nonpersonal-subject-v1';
     }>;
     riskPolicyVersion: 'risk-policy-v2.3' | RiskPolicyVersion | null;
     handlerDeadlineAtMs?: number;
@@ -724,8 +727,8 @@ export async function executeAnalysisV2DagJob(
             }
         }
         // The database pins LOW only on v2.11 scheduler-v1 paid orders.
-        if (runtimePolicy?.featureThinkingLevel && (aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
-            || schedulerCapability !== 'scheduler-v1')) {
+        if ((runtimePolicy?.featureThinkingLevel || runtimePolicy?.featureSubjectScreen)
+            && (aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION || schedulerCapability !== 'scheduler-v1')) {
             executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
         }
         return {
@@ -742,6 +745,7 @@ export async function executeAnalysisV2DagJob(
             paidGenderRuleV2: runtimePolicy?.paidGenderRuleV2,
             publicProfileTextTriage: runtimePolicy?.publicProfileTextTriage,
             featureThinkingLevel: runtimePolicy?.featureThinkingLevel,
+            featureSubjectScreen: runtimePolicy?.featureSubjectScreen,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -820,6 +824,7 @@ export async function executeAnalysisV2DagJob(
         paidGenderRuleV2: aiPolicy?.paidGenderRuleV2,
         publicProfileTextTriage: aiPolicy?.publicProfileTextTriage,
         ...(aiPolicy?.featureThinkingLevel ? { featureThinkingLevel: aiPolicy.featureThinkingLevel } : {}),
+        ...(aiPolicy?.featureSubjectScreen ? { featureSubjectScreen: aiPolicy.featureSubjectScreen } : {}),
         ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
             loadPaidGenderRuleV2: async () => (
                 await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)
