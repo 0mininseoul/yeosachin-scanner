@@ -52,6 +52,7 @@ const contextSchema = z.object({
     paidBasic170053FollowingArchives: z.enum(['blocked', 'ready']).optional(),
     paidBasicRetainedRelationships: z.enum(['blocked', 'waiting_target', 'ready']).optional(),
     paidBasicRetainedToleranceRepair: z.literal(true).optional(),
+    paidBasic1843FollowingShortfall: z.literal(true).optional(),
     paidBasic0501CoregentArchive: z.enum(['blocked', 'ready']).optional(),
     paidBasic1332CoregentArchive: z.enum(['blocked', 'ready']).optional(),
     paidBasic1920FollowingRecovery: z.enum(['waiting_target', 'blocked', 'ready']).optional(),
@@ -147,6 +148,8 @@ export interface AnalysisV2CollectionRequestContext {
     paidBasic170053FollowingArchives?: 'blocked' | 'ready';
     paidBasicRetainedRelationships?: 'blocked' | 'waiting_target' | 'ready';
     paidBasicRetainedToleranceRepair?: true;
+    /** Operator-approved saved following list (193 of 209) for one Basic order whose target went private. */
+    paidBasic1843FollowingShortfall?: true;
     paidBasic0501CoregentArchive?: 'blocked' | 'ready';
     paidBasic1332CoregentArchive?: 'blocked' | 'ready';
     paidBasic1920FollowingRecovery?: 'waiting_target' | 'blocked' | 'ready';
@@ -542,6 +545,14 @@ export function createAnalysisV2CollectionRequestContextStore(
                         || parsed.data.followersDeclaredCount !== 630 || parsed.data.followingDeclaredCount !== 255
                         || (parsed.data.paidStandard000454PrivateNameKeys && claim.jobKey !== 'track:relationships:collect')
                         || (parsed.data.paidStandard000454AbortedProfile && claim.jobKey !== 'track:profiles:batch:2')))
+                || (parsed.data.paidBasic1843FollowingShortfall
+                    && (parsed.data.accessMode !== 'production' || parsed.data.planId !== 'basic'
+                        || parsed.data.providerExecutionPolicy !== null || !parsed.data.relationshipCoveragePolicy
+                        || parsed.data.orderScopedCredentialSlot !== 'secondary' || !parsed.data.paidVertexIncidentRecovery
+                        || parsed.data.followersDeclaredCount !== 204 || parsed.data.followingDeclaredCount !== 209
+                        || retainedToleranceRepair || parsed.data.paidBasic1850FollowerWaiver
+                        || parsed.data.paidBasic0251RetainedPair || parsed.data.paidBasicRetainedRelationships
+                        || claim.jobKey !== 'track:relationships:collect'))
                 || (parsed.data.paidCouponProfileReplay === true
                     && (parsed.data.planId !== 'plus'
                         || parsed.data.accessMode !== 'production'
