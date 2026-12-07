@@ -595,6 +595,10 @@ async function requireSucceededRun(
     return run as StoredAnalysisV2ProviderRun & { runId: string; status: 'succeeded' };
 }
 
+// The operator accepted one Basic order's saved primary following list after its target went private:
+// 193 of 209 accounts, identical in both paid Actors. The checkpoint RPC pins the request, run and member list.
+const PAID_BASIC_1843_FOLLOWING = { declared: 209, collected: 193 } as const;
+
 function relationshipRows(rows: readonly InstagramFollower[]): AnalysisV2RelationshipRowInput[] {
     return rows.map(row => ({
         username: row.username,
@@ -807,6 +811,7 @@ export function createAnalysisV2RelationshipsExecutor(
             const coregentFallbackEnabled = side === 'following'
                 ? followingCoregentEnabled : followerSupplementEnabled;
             const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
+            const acceptedFollowingShortfall = side === 'following' && request.paidBasic1843FollowingShortfall === true;
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const executeApify = async (
                 providerInput: string,
@@ -855,6 +860,10 @@ export function createAnalysisV2RelationshipsExecutor(
                     || binding.checkpoint.resumeRunId !== retainedRun.runId || binding.checkpoint.startReserved)) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
+                // The accepted list is only the adopted primary Dataset; a live run is never started.
+                if (acceptedFollowingShortfall && (!binding.evidenceRun || actorId !== APIFY_RELATIONSHIP_ACTOR_ID)) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
                 const checkpoint: ProviderRunCheckpoint = retainedRelationship ? {
                     resumeRunId: binding.checkpoint.resumeRunId, logicalProvider: 'apify', actorId,
                     credentialSlot: 'secondary', maxChargeUsd,
@@ -865,7 +874,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
-                        ...(supplement || retainedRelationship && side === 'followers'
+                        ...(supplement || acceptedFollowingShortfall || retainedRelationship && side === 'followers'
                             ? {} : { expectedResultCount: declaredCount, ...coverageOptions }),
                         ...(capturePrimaryFollowers
                             ? { onIncompleteFollowerRows: (partial: readonly InstagramFollower[]) => {
@@ -1292,6 +1301,15 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 completed = { ...saved, rows };
+            } else if (acceptedFollowingShortfall) {
+                const saved = await executeApify(apifyCanonicalInput);
+                const rows = uniqueRelationshipRows(saved.rows);
+                if (!coveragePolicy || declaredCount !== PAID_BASIC_1843_FOLLOWING.declared
+                    || saved.rows.length !== PAID_BASIC_1843_FOLLOWING.collected
+                    || rows.length !== PAID_BASIC_1843_FOLLOWING.collected) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                completed = { ...saved, rows };
             } else if (coregentDual) {
                 const nologinFollowing = nologinRelationshipRepair && side === 'following';
                 const publicSignalFollowing = parallelRelationshipRepair && side === 'following';
@@ -1437,6 +1455,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 ...(!coveragePolicy && retainedBasic0251Pair && side === 'followers'
                     ? { paidBasic0251RetainedPair: true as const } : {}),
                 ...(!coveragePolicy && retainedBasic1850Followers ? { paidBasic1850FollowerWaiver: true as const } : {}),
+                ...(acceptedFollowingShortfall ? { paidBasic1843FollowingShortfall: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,
