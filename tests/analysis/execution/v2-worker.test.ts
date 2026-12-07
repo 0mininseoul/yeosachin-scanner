@@ -3,6 +3,7 @@ import { DevLiveVertexBudgetReservationPendingError } from '@/lib/services/dev-u
 import { VertexDispatchWindow } from '@/lib/services/ai/vertex-dispatch-window';
 import { createHash, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { AI_STAGE_POLICY_LATEST_VERSION } from '@/lib/services/ai/stage-policy';
 import {
     ANALYSIS_V2_BOOTSTRAP_JOB_KEY,
@@ -1889,6 +1890,52 @@ describe('analysis V2 durable DAG worker', () => {
                 expect(event.error_name).toBe('NonErrorRejection');
                 expect(event.database_code).toBe(code === 'P0001' ? code : undefined);
             }
+        } finally {
+            write.mockRestore();
+        }
+    });
+
+    it('names the site and first schema issue of a permanent failure without values', async () => {
+        const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const deliver = (error: unknown) => processAnalysisV2TaskDelivery(delivery, {
+            store: store(bootstrapClaim),
+            handler: async () => { throw error; },
+            terminalFailureFinalizer: async () => undefined,
+            terminalMediaCleanup: async () => undefined,
+        });
+        try {
+            const stable = new Error('SCRAPING_INCOMPLETE_ERROR: private-fixture-marker');
+            stable.stack = `${stable.name}: ${stable.message}\n`
+                + '    at collect (/srv/customer-dir/.next/server/chunks/3817.js:103:32733)';
+            await expect(deliver(stable)).resolves.toMatchObject({ status: 'failed' });
+            const [stableJson] = write.mock.calls.at(-1)!;
+            expect(stableJson).not.toContain('private-fixture-marker');
+            expect(stableJson).not.toContain('customer-dir');
+            expect(JSON.parse(stableJson)).toMatchObject({
+                disposition: 'permanent',
+                error_code: 'SCRAPING_INCOMPLETE_ERROR',
+                error_site: '.next/server/chunks/3817.js:103:32733',
+            });
+
+            const schema = z.object({
+                rows: z.array(z.object({
+                    subjects: z.record(z.string(), z.array(z.string()).min(1)),
+                })),
+            });
+            const schemaError = schema.safeParse({
+                rows: [{ subjects: { 'private.marker_1': [] } }],
+            }).error;
+            await expect(deliver(schemaError)).resolves.toEqual({
+                status: 'failed',
+                errorCode: 'ANALYSIS_V2_STAGE_SCHEMA_VALIDATION_ERROR',
+            });
+            const [schemaJson] = write.mock.calls.at(-1)!;
+            expect(schemaJson).not.toContain('private.marker');
+            expect(JSON.parse(schemaJson)).toMatchObject({
+                error_name: 'ZodError',
+                schema_issue_code: 'too_small',
+                schema_issue_path: 'rows.*.subjects.?',
+            });
         } finally {
             write.mockRestore();
         }

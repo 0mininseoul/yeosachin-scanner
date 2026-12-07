@@ -948,6 +948,7 @@ export async function processAnalysisV2FreshAdmission(
         let profile: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>;
         let reusableProfileInputHash: string | null = null;
         let useAuthenticatedProfile = false;
+        let paidProfileFirst = false;
         const paidInputHash = preflightTargetInputHash(
             claim.targetInstagramId,
             dependencies.env
@@ -1056,7 +1057,21 @@ export async function processAnalysisV2FreshAdmission(
                 && !forcePaidProfile
                 && claim.analysisEntryChannel !== 'betatest'
                 && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
-            if (existingRun || forcePaidProfile) {
+            // Paid production orders read the target straight from Apify. The
+            // anonymous self-hosted read was rate limited by Instagram on almost
+            // every paid order and then fell back to this same Apify read, so it
+            // only added about nine seconds. An Apify read also leaves a full
+            // profile that target evidence can reuse. Only the dev paid worker
+            // still exercises the self-hosted read, with test entitlements. Beta
+            // entries keep their old route.
+            paidProfileFirst = existingRun !== null
+                || forcePaidProfile
+                || (
+                    claim.accessMode === 'production'
+                    && claim.analysisEntryChannel === 'standard'
+                    && !useAuthenticatedProfile
+                );
+            if (paidProfileFirst) {
                 const paid = await fetchPaidProfile();
                 profile = paid.profile;
                 reusableProfileInputHash = paid.reusableInputHash;
@@ -1090,6 +1105,7 @@ export async function processAnalysisV2FreshAdmission(
             if (
                 existingRun
                 || testProfilePath
+                || paidProfileFirst
                 || useAuthenticatedProfile
                 || !primaryFailure.paidFallbackEligible
             ) {

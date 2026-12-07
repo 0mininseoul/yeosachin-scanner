@@ -38,6 +38,8 @@ export const ALLOWED_FIELD_NAMES = [
     'error_name',
     'error_code',
     'error_site',
+    'schema_issue_code',
+    'schema_issue_path',
     'database_code',
     'failure_reason',
     'disposition',
@@ -428,6 +430,14 @@ const REGISTERED_FAILURE_REASONS = new Set<string>([
     'DEV_STANDARD_EVAL_MEDIA_MISSING',
     'DEV_STANDARD_EVAL_FEATURE_IDENTITY_CHANGED',
 ]);
+// Zod 4 issue kinds. The kind names the broken rule and never carries a value.
+const REGISTERED_SCHEMA_ISSUE_CODES = new Set<string>([
+    'invalid_type', 'too_big', 'too_small', 'invalid_format', 'not_multiple_of',
+    'unrecognized_keys', 'invalid_union', 'invalid_key', 'invalid_element',
+    'invalid_value', 'custom',
+]);
+// Root, or up to 12 segments: `*` for an index, `?` for a masked key, else a letter-only key.
+const SCHEMA_ISSUE_PATH_PATTERN = /^(?:\$|(?:\*|\?|[A-Za-z]{1,40})(?:\.(?:\*|\?|[A-Za-z]{1,40})){0,11})$/;
 const REGISTERED_BETA_APIFY_SLOTS = new Set<string>([
     'primary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary',
 ]);
@@ -583,6 +593,10 @@ function sanitizeField(name: string, value: unknown): SanitizedValue | undefined
             return safeErrorCode(value);
         case 'error_site':
             return safeString(value, /^(?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8}$/);
+        case 'schema_issue_code':
+            return safeExactRegistryValue(value, REGISTERED_SCHEMA_ISSUE_CODES);
+        case 'schema_issue_path':
+            return safeString(value, SCHEMA_ISSUE_PATH_PATTERN);
         case 'database_code':
             return safeString(value, /^(?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|(?:F0|HV|P0|XX)[0-9A-Z]{3})$/);
         case 'failure_reason':
