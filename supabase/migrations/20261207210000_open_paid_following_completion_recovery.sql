@@ -11,6 +11,9 @@ SET LOCAL statement_timeout = '25s';
 -- order is pinned, so later orders failed the same way. Lift the two date limits
 -- for following completion only. The receipt check still requires the exact four
 -- settled runs (no Coregent run on the source), and only operators can enqueue.
+-- Before enqueueing, confirm both following datasets are a unique-row count shortfall.
+-- A duplicate-ratio or schema failure is not a typed shortfall: the rerun would stop
+-- again before Coregent (adopted runs only, no new charge) and return to review.
 DO $migration$
 DECLARE
     signature constant text := 'public.earlybird_relationship_evidence_recovery_ready(uuid,uuid)';
