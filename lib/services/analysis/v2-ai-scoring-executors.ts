@@ -1283,7 +1283,8 @@ async function captureDevStandardEval(
         // The evaluation compares HIGH and MEDIUM against a HIGH production key.
         if (policy.aiStagePolicyVersion === AI_STAGE_POLICY_V211_VERSION
             && policy.featureThinkingLevel === undefined
-            && policy.featureSubjectScreen === undefined) await capture(build);
+            && policy.featureSubjectScreen === undefined
+            && policy.featureFeedMediaResolution === undefined) await capture(build);
     } catch {
         // The optional evaluation must never block either score checkpoint.
         console.warn('DEV_STANDARD_EVAL_CAPTURE_FAILED');
@@ -2390,7 +2391,7 @@ async function resolveStrictPrimaryRevenueOutcomes(
 function aiJobFence(
     context: AnalysisV2StageExecutorContext<AnalysisV2StageIdSubset>,
     policy: Pick<typeof context, 'aiStagePolicyVersion' | 'schedulerCapability' | 'followupOutputHeadroom'
-        | 'featureThinkingLevel' | 'featureSubjectScreen'> = context,
+        | 'featureThinkingLevel' | 'featureSubjectScreen' | 'featureFeedMediaResolution'> = context,
 ) {
     if (!policy.aiStagePolicyVersion) {
         throw new Error('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH');
@@ -2402,6 +2403,8 @@ function aiJobFence(
         followupOutputHeadroom: policy.followupOutputHeadroom,
         ...(policy.featureThinkingLevel ? { featureThinkingLevel: policy.featureThinkingLevel } : {}),
         ...(policy.featureSubjectScreen ? { featureSubjectScreen: policy.featureSubjectScreen } : {}),
+        ...(policy.featureFeedMediaResolution
+            ? { featureFeedMediaResolution: policy.featureFeedMediaResolution } : {}),
         paidVertexIncidentRecovery: context.paidVertexIncidentRecovery,
         publicDisplayNameAdvisory: context.publicDisplayNameAdvisory,
         retainedStandard0956UnavailableResolvers: context.retainedStandard0956UnavailableResolvers,
@@ -2756,9 +2759,18 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || scopedProfileReplay || retainedBasic)) {
                 throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_MISMATCH');
             }
+            // Same fence for the feed media override, which the database pins only next to LOW thinking.
+            const featureFeedMediaLow = aiFence.featureFeedMediaResolution === 'LOW';
+            if (featureFeedMediaLow && (!featureThinkingLow
+                || aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || aiFence.schedulerCapability !== 'scheduler-v1' || plusArchiveRecovery || incidentRecovery
+                || scopedProfileReplay || retainedBasic)) {
+                throw new Error('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_MISMATCH');
+            }
             const featureIdentityOptions = {
                 ...(featureThinkingLow ? { featureThinkingLevel: 'LOW' as const } : {}),
                 ...(featureSubjectScreen ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const } : {}),
+                ...(featureFeedMediaLow ? { featureFeedMediaResolution: 'LOW' as const } : {}),
             };
             const requiresGenderPlan = (!scopedProfileReplay || firstPlusAccounts.size > 0)
                 && (context.state.planId === 'standard' || displayNameTriage

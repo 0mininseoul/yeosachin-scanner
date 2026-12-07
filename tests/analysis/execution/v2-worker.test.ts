@@ -572,6 +572,64 @@ describe('analysis V2 durable DAG worker', () => {
         }
     });
 
+    it.each([
+        ['ai-stage-policy-v2.11', 'ai-scheduler-v1', 'LOW', true],
+        ['ai-stage-policy-v2.11', 'ai-scheduler-v1', undefined, false],
+        ['ai-stage-policy-v2.12', 'ai-scheduler-v1', 'LOW', false],
+        ['ai-stage-policy-v2.11', undefined, 'LOW', false],
+    ] as const)('passes the pinned feed media marker only on v2.11 scheduler-v1 with LOW (%s, %s, %s)', async (
+        aiStage, scheduler, thinking, accepted,
+    ) => {
+        const relationshipState: AnalysisV2DagState = {
+            ...baseState(), relationships: relationshipManifest(),
+        };
+        const fetchJob = buildAnalysisV2DagPlan(requestId, relationshipState).jobs
+            .find(job => job.jobKey === 'track:profiles:batch:0');
+        if (!fetchJob) throw new Error('Missing profile fetch fixture job');
+        const initial: AnalysisV2DagState = {
+            ...relationshipState,
+            profileFetchBatches: [{
+                batch: 0,
+                itemCount: relationshipState.relationships!.profileBatches[0]!.itemCount,
+                producerInputHash: fetchJob.inputHash,
+                revision: 1,
+                resultHash: digest('profile-fetch-result:0'),
+            }],
+        };
+        const executor = vi.fn(async context => {
+            expect(context.featureFeedMediaResolution).toBe('LOW');
+            expect(context.featureThinkingLevel).toBe('LOW');
+            throw new Error('PROFILE_AI_EXECUTOR_REACHED');
+        });
+        const execution = executeAnalysisV2DagJob(claimFor(initial, 'track:profile-ai:batch:0'), {
+            stateStore: stateStore(initial),
+            executors: { profile_ai: executor },
+            aiPolicyStore: {
+                loadAiStagePolicyVersion: vi.fn(async () => aiStage),
+                loadRiskPolicyVersion: vi.fn(async () => 'risk-policy-v2.5'),
+                loadAiRuntimePolicy: vi.fn(async () => ({
+                    snapshot: {
+                        pipeline: 'v2', risk: 'risk-policy-v2.5', aiStage,
+                        ...(scheduler ? { scheduler } : {}),
+                    },
+                    followupOutputHeadroom: false,
+                    ...(thinking ? { featureThinkingLevel: thinking } : {}),
+                    featureFeedMediaResolution: 'LOW' as const,
+                })),
+            },
+        });
+        if (accepted) {
+            await expect(execution).rejects.toThrow('PROFILE_AI_EXECUTOR_REACHED');
+            expect(executor).toHaveBeenCalledOnce();
+        } else {
+            await expect(execution).rejects.toMatchObject({
+                code: 'ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH',
+                disposition: 'permanent',
+            });
+            expect(executor).not.toHaveBeenCalled();
+        }
+    });
+
     it('passes scheduler capability only from the exact immutable request snapshot', async () => {
         const relationshipState: AnalysisV2DagState = {
             ...baseState(), relationships: relationshipManifest(),
