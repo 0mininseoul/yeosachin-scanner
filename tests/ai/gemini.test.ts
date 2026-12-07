@@ -81,7 +81,9 @@ import {
 } from '../../lib/services/ai/analysis-response-schemas';
 import { deepRiskNarrativeResponseSchema } from '../../lib/services/ai/deep-risk-analysis';
 import { createPrivateNameBatchResponseSchema } from '../../lib/services/ai/private-name-analysis';
-import { AI_STAGE_POLICY_V212_VERSION } from '../../lib/services/ai/stage-policy';
+import { AI_STAGE_POLICY_V211_VERSION, AI_STAGE_POLICY_V212_VERSION } from '../../lib/services/ai/stage-policy';
+import { generateWithMonogpt } from '../../lib/services/ai/monogpt-transport';
+import { ANALYSIS_OPENAI_FALLBACK_STAGES } from '../../lib/services/ai/openai-fallback-transport';
 import { InMemoryVertexAiBudgetStore, type VertexAiBudgetGuard } from '../../lib/services/ai/vertex-ai-cost-policy';
 
 const responseSchema = z.object({ value: z.string() }).strict();
@@ -2138,6 +2140,155 @@ describe('analyzeWithGemini generation retry policy', () => {
             tokenUsage: null,
             estimatedCostUsd: null,
         }));
+    });
+});
+
+describe('analyzeWithGemini pinned feed media resolution', () => {
+    // Three images in selection order: the profile photo first, then two feed thumbnails.
+    const images = ['cHJvZmlsZQ==', 'cG9zdC0x', 'cG9zdC0y'];
+    const feedLow = [null, 'LOW', 'LOW'] as const;
+    // Captured on origin/main before imageMediaResolutions existed: an unflagged v2.11
+    // featureAnalysis call must keep these bytes.
+    const UNFLAGGED_MONOGPT_BODY = '{"model":"google/gemini-3.7-flash","messages":[{"role":"user","content":[{"type":"text","text":"prompt"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cHJvZmlsZQ==","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0x","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0y","detail":"auto"}}]}],"provider":{"only":["google-vertex/global"],"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"usage":{"include":true},"response_format":{"type":"json_schema","json_schema":{"name":"analysis","strict":true,"schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}}},"reasoning":{"effort":"high","exclude":true},"max_tokens":8192}';
+    const UNFLAGGED_VERTEX_PARTS = [
+        { text: 'prompt' },
+        { inlineData: { mimeType: 'image/jpeg', data: 'cHJvZmlsZQ==' } },
+        { inlineData: { mimeType: 'image/jpeg', data: 'cG9zdC0x' } },
+        { inlineData: { mimeType: 'image/jpeg', data: 'cG9zdC0y' } },
+    ];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.tokenUsageInsert.mockResolvedValue({ error: null });
+        vi.stubEnv('GOOGLE_CLOUD_PROJECT', 'test-project');
+        vi.stubEnv('VERTEX_AI_COST_OPTIMIZED', 'false');
+    });
+
+    afterEach(() => {
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    function featureCall(
+        imageMediaResolutions?: readonly ('LOW' | 'MEDIUM' | 'HIGH' | null)[],
+        overrides: Record<string, unknown> = {},
+    ) {
+        const audit = stageAuditOptions();
+        const operation = withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', images, {
+            ...audit,
+            schema: responseSchema,
+            stage: 'featureAnalysis',
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            promptVersion: 'feature-analysis-v5',
+            schemaVersion: 3,
+            ...(imageMediaResolutions ? { imageMediaResolutions } : {}),
+            ...overrides,
+        }));
+        return { audit, operation };
+    }
+
+    function monogptFetch() {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({
+            model: 'google/gemini-3.7-flash', provider: 'Google',
+            choices: [{ finish_reason: 'stop', message: { content: '{"value":"ok"}' } }],
+            usage: { prompt_tokens: 23, completion_tokens: 11, total_tokens: 34, cost: 0.005 },
+        }));
+        vi.stubGlobal('fetch', fetch);
+        return fetch;
+    }
+
+    it('keeps the profile image at the request detail and sends later MonoGPT images at low', async () => {
+        const fetch = monogptFetch();
+        const unflagged = featureCall();
+        await expect(unflagged.operation).resolves.toEqual({ value: 'ok' });
+        const flagged = featureCall(feedLow, { promptVersion: 'feature-analysis-v5-feed-low-v1' });
+        await expect(flagged.operation).resolves.toEqual({ value: 'ok' });
+
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(fetch.mock.calls[0]![1]!.body).toBe(UNFLAGGED_MONOGPT_BODY);
+        const body = JSON.parse(fetch.mock.calls[1]![1]!.body as string);
+        expect(body.messages[0].content.map((part: { image_url?: { detail: string } }) => part.image_url?.detail))
+            .toEqual([undefined, 'auto', 'low', 'low']);
+        // Only the image details differ from the unflagged body.
+        const detailsCleared = (value: string) => value.replaceAll('"detail":"low"', '"detail":"auto"');
+        expect(detailsCleared(fetch.mock.calls[1]![1]!.body as string)).toBe(UNFLAGGED_MONOGPT_BODY);
+        // The ledger still records the request-level resolution and the prompt version.
+        expect(flagged.audit.onBeforeAttempt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            mediaResolution: 'MEDIUM', mediaCount: 3, promptVersion: 'feature-analysis-v5-feed-low-v1',
+            thinkingLevel: 'HIGH',
+        }));
+    });
+
+    it('sends a per-part LOW level on Vertex only for images after the first', async () => {
+        mocks.generateContent.mockResolvedValue(successfulResponse());
+        await expect(featureCall().operation).resolves.toEqual({ value: 'ok' });
+        await expect(featureCall(feedLow).operation).resolves.toEqual({ value: 'ok' });
+
+        const [unflagged, flagged] = mocks.generateContent.mock.calls.map(([request]) => request);
+        expect(unflagged.contents).toEqual([{ role: 'user', parts: UNFLAGGED_VERTEX_PARTS }]);
+        expect(unflagged.config.mediaResolution).toBe('MEDIA_RESOLUTION_MEDIUM');
+        expect(flagged.contents[0].parts).toEqual([
+            UNFLAGGED_VERTEX_PARTS[0],
+            UNFLAGGED_VERTEX_PARTS[1],
+            { ...UNFLAGGED_VERTEX_PARTS[2], mediaResolution: { level: 'MEDIA_RESOLUTION_LOW' } },
+            { ...UNFLAGGED_VERTEX_PARTS[3], mediaResolution: { level: 'MEDIA_RESOLUTION_LOW' } },
+        ]);
+        expect(flagged.config).toEqual(unflagged.config);
+        expect(Object.keys(flagged.contents[0].parts[1])).toEqual(['inlineData']);
+    });
+
+    it('keeps the per-part levels on the Vertex fallback after a MonoGPT refusal and never reaches OpenAI', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', 'sk-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const fetch = vi.fn<typeof globalThis.fetch>()
+            .mockResolvedValue(Response.json({ error: { code: 429 } }, { status: 429 }));
+        vi.stubGlobal('fetch', fetch);
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'busy', status: 429 }));
+
+        await expect(featureCall(feedLow, { maxAttempts: 1 }).operation)
+            .rejects.toMatchObject({ name: 'RetryableGeminiRateLimitError' });
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(String(fetch.mock.calls[0]![0])).toBe('https://openrouter.ai/api/v1/chat/completions');
+        expect(mocks.generateContent).toHaveBeenCalledOnce();
+        expect(mocks.generateContent.mock.calls[0]![0].contents[0].parts.map(
+            (part: { mediaResolution?: { level: string } }) => part.mediaResolution?.level ?? null,
+        )).toEqual([null, null, 'MEDIA_RESOLUTION_LOW', 'MEDIA_RESOLUTION_LOW']);
+    });
+
+    it.each([
+        ['a length that differs from the images', { imageMediaResolutions: [null, 'LOW'] }],
+        ['an unknown resolution', { imageMediaResolutions: [null, 'LOW', 'ULTRA'] }],
+        ['another stage', { stage: 'genderResolution', imageMediaResolutions: feedLow }],
+        ['another policy', { aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, imageMediaResolutions: feedLow }],
+        ['a stateless replay', { replayCapability: issueReplayStatelessCapability(), imageMediaResolutions: feedLow }],
+    ] as const)('refuses per-image resolutions with %s before any dispatch', async (_case, overrides) => {
+        mocks.generateContent.mockResolvedValue(successfulResponse());
+        const { audit, operation } = featureCall(undefined, overrides);
+        await expect(operation).rejects.toThrow(/imageMediaResolutions is restricted/);
+        expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+    });
+
+    it('refuses per-image resolutions on a stage that may fall back to OpenAI', async () => {
+        expect(ANALYSIS_OPENAI_FALLBACK_STAGES.has('featureAnalysis')).toBe(false);
+        // A future change that lets featureAnalysis fall back to OpenAI must fail closed here.
+        vi.spyOn(ANALYSIS_OPENAI_FALLBACK_STAGES, 'has').mockReturnValue(true);
+        const { audit, operation } = featureCall(feedLow);
+        await expect(operation).rejects.toThrow(/imageMediaResolutions is restricted/);
+        expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
+        expect(mocks.generateContent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a MonoGPT request whose per-image list does not match its images', async () => {
+        await expect(generateWithMonogpt({
+            apiKey: 'sk-or-v1-test-placeholder', model: 'gemini-3.7-flash', prompt: 'prompt',
+            images, imageMediaResolutions: [null, 'LOW'],
+        })).rejects.toThrow('MONOGPT_IMAGE_MEDIA_RESOLUTIONS_MISMATCH');
     });
 });
 
