@@ -687,7 +687,8 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .dock .button { min-height: 54px; padding-inline: 28px; font-size: 15px; }
 
 /* Hero ID field and launch additions (from design/cherry-open-mockups/landing-open.css) */
-.check-form { display: grid; gap: 10px; max-width: 460px; margin-top: 21px; }
+/* One shrinkable column: Safari otherwise sizes it to the input's default width and the form spills out of the hero. */
+.check-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; max-width: 460px; margin-top: 21px; }
 .check-field {
   display: flex; align-items: center; gap: 4px; min-height: 60px; padding: 0 18px;
   border: 1.5px solid #e2b8b8; border-radius: 18px; background: #fffdfb;
@@ -695,7 +696,7 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 }
 .check-field:focus-within { border-color: var(--cherry); box-shadow: 0 0 0 4px #c0183622, 0 12px 26px -20px #8f1230; }
 .check-at { color: var(--muted); font-size: 20px; font-weight: 800; }
-.check-field input { flex: 1; min-width: 0; padding: 14px 4px; border: 0; background: transparent; color: var(--ink); font-size: 17px; outline: none; }
+.check-field input { flex: 1 1 0; width: 0; min-width: 0; padding: 14px 4px; border: 0; background: transparent; color: var(--ink); font-size: 17px; outline: none; }
 .check-field input::placeholder { color: #a48f83; }
 .check-submit { width: 100%; min-height: 58px; font-size: 16.5px; font-weight: 800; }
 .check-example { justify-self: start; padding: 4px 2px; color: var(--muted); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
