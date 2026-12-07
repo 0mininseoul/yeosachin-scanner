@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { loadCherryAdminOverview, CherryAdminAction } from '@/lib/services/cherry/admin';
+import { CherryManualNotices } from './cherry-manual-notices';
 import { CherryOverviewView } from './cherry-overview-view';
 import { CherryTargetReportPanel } from './cherry-target-report-panel';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
@@ -141,6 +142,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                         </button>
                     </div>
                 </Card>
+                {!settings.notifications_enabled ? <CherryManualNotices notices={overview.manualNotices} busy={busy} act={act} /> : null}
                 <Card title="예산과 상태" description={`Apify 잔액 확인 ${when(settings.apify_observed_at)} · 초기화 ${when(settings.apify_cycle_end_at)}`}>
                     <Table label="예산과 상태" head={['항목', '값']} empty="">
                         {[
@@ -260,10 +262,10 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                         </tr>)}
                     </Table>
                 </Card>
-                <Card title="보내지 못했거나 결과를 모르는 알림" description="결과를 모르는 알림은 이미 도착했을 수 있어 자동으로 다시 보내지 않습니다.">
+                <Card title="보내지 못했거나 결과를 모르는 알림" description="결과를 모르는 알림은 이미 도착했을 수 있어 자동으로 다시 보내지 않습니다. 보내지 않기로 한 문자도 여기서 다시 보낼 목록에 넣을 수 있습니다.">
                     <Table label="알림 문제" head={['시각', '종류', '상태', '채널', '오류', '처리']} empty="문제가 없습니다.">
                         {overview.notificationProblems.map(item => <tr key={String(item.id)}>
-                            <td>{when(item.created_at)}</td><td>{text(item.kind)}</td><td>{item.status === 'unconfirmed' ? '결과 모름' : '실패'}</td><td>{text(item.channel)}</td><td>{text(item.error_code)}</td>
+                            <td>{when(item.created_at)}</td><td>{text(item.kind)}</td><td>{item.status === 'unconfirmed' ? '결과 모름' : item.status === 'canceled' ? '보내지 않음' : '실패'}</td><td>{text(item.channel)}</td><td>{text(item.error_code)}</td>
                             <td><button type="button" className="ac-link" disabled={busy} onClick={() => act({ action: 'resend', notificationId: String(item.id) }, '다시 보낼까요?')}>다시 보내기</button></td>
                         </tr>)}
                     </Table>

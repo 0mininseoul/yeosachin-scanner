@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
+import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/services/cherry/manual-notices';
 import { buildCherryMessage, deliverCherryMessage, type CherryDeliveryDeps } from '@/lib/services/cherry/notifications';
 import { localKoreanNumber, readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError } from '@/lib/services/cherry/solapi';
 import { cancelTossPayment, chargeTossBillingKey, findTossPayment, TossRejectedError, TossUnknownError } from '@/lib/services/cherry/toss';
@@ -90,6 +91,55 @@ describe('cherry notices', () => {
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(502, {}) as never)).rejects.toBeInstanceOf(SolapiUnknownError);
         expect(localKoreanNumber('+821012345678')).toBe('01012345678');
         expect(readSolapiConfig({ CHERRY_SOLAPI_API_KEY: 'a', CHERRY_SOLAPI_API_SECRET: 'b' })).toBeNull();
+    });
+});
+
+describe('cherry texts sent by hand', () => {
+    const due = [{ id: 'n1', kind: 'new_mutual' as const }, { id: 'n2', kind: 'welcome' as const }];
+    const store = (overrides: Partial<CherryManualAlertStore> = {}): CherryManualAlertStore => ({
+        notificationsEnabled: async () => false, lastAlerted: async () => [],
+        due: vi.fn(async () => due), recordAlert: vi.fn(async () => undefined), ...overrides,
+    });
+
+    it('tells the operator once for each notice that may go out now, with kinds and counts only', async () => {
+        const alerts = store({ lastAlerted: async () => ['n0'] });
+        const post = vi.fn(async () => true);
+        expect(await alertCherryManualNotices(alerts, post, 1_000)).toBe(2);
+        expect(alerts.due).toHaveBeenCalledWith(1_000);
+        const line = (post.mock.calls[0] as unknown as [string])[0];
+        expect(line).toContain('2건 생겼어요 (새 맞팔 1 · 구독 시작 1)');
+        expect(line).toContain('모두 2건');
+        expect(line).toContain('/admin0min?workspace=namchin&view=service');
+        expect(line).not.toMatch(/010|@|https:\/\/yeosachin\.com\/cherry\/reports/);
+        expect(alerts.recordAlert).toHaveBeenCalledWith(['n1', 'n2'], 2);
+        // The next minute leaves both out, and says nothing.
+        const again = store({ lastAlerted: async () => ['n1', 'n2'] });
+        const quiet = vi.fn();
+        expect(await alertCherryManualNotices(again, quiet)).toBe(0);
+        expect(quiet).not.toHaveBeenCalled();
+        expect(again.recordAlert).not.toHaveBeenCalled();
+    });
+
+    it('forgets a notice that left the queue, so it is announced again if it comes back', async () => {
+        const sent = store({ lastAlerted: async () => ['n1', 'n2'], due: vi.fn(async () => [due[1]]) });
+        expect(await alertCherryManualNotices(sent, vi.fn())).toBe(0);
+        expect(sent.recordAlert).toHaveBeenCalledWith(['n2'], 0);
+        const back = store({ lastAlerted: async () => ['n2'] });
+        const post = vi.fn(async () => true);
+        expect(await alertCherryManualNotices(back, post)).toBe(1);
+        expect((post.mock.calls[0] as unknown as [string])[0]).toContain('1건 생겼어요 (새 맞팔 1)');
+    });
+
+    it('stays quiet while texts go out on their own, and retries when Discord refuses', async () => {
+        const automatic = store({ notificationsEnabled: async () => true });
+        expect(await alertCherryManualNotices(automatic, vi.fn())).toBe('auto');
+        expect(automatic.due).not.toHaveBeenCalled();
+        const off = store();
+        expect(await alertCherryManualNotices(off, vi.fn(async () => null))).toBe(0);
+        expect(off.recordAlert).not.toHaveBeenCalled();
+        const refused = store();
+        await expect(alertCherryManualNotices(refused, vi.fn(async () => false))).rejects.toThrow();
+        expect(refused.recordAlert).not.toHaveBeenCalled();
     });
 });
 

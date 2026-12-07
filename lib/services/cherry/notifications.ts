@@ -239,6 +239,34 @@ export const cherryNotificationStore: CherryNotificationStore = {
 
 export type CherryNotificationOutcome = 'sent' | 'blocked' | 'canceled' | 'retry' | 'failed' | 'unconfirmed';
 
+export type CherryComposedNotice =
+    | { outcome: 'ready'; subscription: CherrySubscription; message: CherryMessage }
+    | { outcome: 'blocked' } | { outcome: 'canceled' };
+
+/**
+ * What a notice says right now, read the same way for the provider and for the operator's phone list. A reported
+ * account stops it; a subscription without any contact cancels it. Throws when the data cannot be read.
+ */
+export async function composeCherryNotice(
+    row: Pick<CherryNotificationRow, 'subscription_id' | 'kind' | 'report_id' | 'payload'>,
+    store: Pick<CherryNotificationStore, 'loadSubscription' | 'loadAccounts' | 'loadMutualCounts' | 'isSuspended'>,
+): Promise<CherryComposedNotice> {
+    const subscription = await store.loadSubscription(row.subscription_id);
+    if (subscription && CHERRY_REPORT_BLOCKED_KINDS.includes(row.kind) && await store.isSuspended({
+        instagramId: subscription.target_instagram_id, username: subscription.target_username,
+    })) return { outcome: 'blocked' };
+    const accounts = await store.loadAccounts(row.report_id);
+    const counts = subscription && row.kind === 'baseline_ready' ? await store.loadMutualCounts(subscription.id) : undefined;
+    if (!subscription || (!subscription.recipient_phone && !subscription.recipient_email)) return { outcome: 'canceled' };
+    return {
+        outcome: 'ready', subscription,
+        message: buildCherryMessage(row.kind, subscription.target_username, row.payload, {
+            reportId: row.report_id, accounts, subscriptionId: subscription.id, counts,
+            checkedAt: subscription.last_checked_at ?? subscription.baseline_at,
+        }),
+    };
+}
+
 /**
  * Sends one notice the worker already claimed. A report can arrive after the claim, so the account is
  * checked again right before the provider call.
@@ -246,32 +274,23 @@ export type CherryNotificationOutcome = 'sent' | 'blocked' | 'canceled' | 'retry
 export async function deliverClaimedCherryNotification(
     row: CherryNotificationRow, store: CherryNotificationStore, deps: CherryDeliveryDeps,
 ): Promise<CherryNotificationOutcome> {
-    let subscription: CherrySubscription | null;
-    let accounts: string[] = [];
-    let counts: { public: number; private: number } | undefined;
+    let composed: CherryComposedNotice;
     try {
-        subscription = await store.loadSubscription(row.subscription_id);
-        if (subscription && CHERRY_REPORT_BLOCKED_KINDS.includes(row.kind) && await store.isSuspended({
-            instagramId: subscription.target_instagram_id, username: subscription.target_username,
-        })) {
+        composed = await composeCherryNotice(row, store);
+        if (composed.outcome === 'blocked') {
             await store.settle(row, { status: 'blocked', error_code: 'target_reported' });
             return 'blocked';
         }
-        accounts = await store.loadAccounts(row.report_id);
-        if (subscription && row.kind === 'baseline_ready') counts = await store.loadMutualCounts(subscription.id);
     } catch {
         // Nothing was sent yet, so it is safe to try again.
         await store.settle(row, { status: 'queued', send_after: new Date(Date.now() + 5 * 60_000).toISOString() });
         return 'retry';
     }
-    if (!subscription || (!subscription.recipient_phone && !subscription.recipient_email)) {
+    if (composed.outcome === 'canceled') {
         await store.settle(row, { status: 'canceled', error_code: 'recipient_removed' });
         return 'canceled';
     }
-    const message = buildCherryMessage(row.kind, subscription.target_username, row.payload, {
-        reportId: row.report_id, accounts, subscriptionId: subscription.id, counts,
-        checkedAt: subscription.last_checked_at ?? subscription.baseline_at,
-    });
+    const { subscription, message } = composed;
     const result = await deliverCherryMessage({
         id: row.id, kind: row.kind, phone: subscription.recipient_phone, email: subscription.recipient_email, message,
     }, deps);

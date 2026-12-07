@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { z } from 'zod';
 import { CherryMutualReportView, CherryReportView, CherrySuspendedReport } from '@/components/cherry/report-view';
@@ -28,7 +29,15 @@ export default async function CherryReportPage({ params }: { params: Promise<{ r
     const mutual = await loadMutualReport(reportId, user.id);
     if (mutual) return <div className="ch-report"><main className="ch-column">{bar}<CherryMutualReportView report={mutual} /></main></div>;
     const data = await loadMemberReport(reportId, user.id);
-    if (!data) notFound();
+    // Often signed in with another account (the analyzer's): offer the Kakao sign-in right here, not a dead end.
+    if (!data) {
+        return <main className="ch-column">
+            {bar}
+            <CherrySignIn title="지금 계정으로는 볼 수 없는 리포트예요" lead="다른 카카오 계정으로 로그인돼 있다면, 알림을 받은 계정으로 다시 로그인해 주세요."
+                redirectTo={`/cherry/reports/${reportId}`} switchAccount />
+            <div className="ch-form" style={{ marginTop: 10 }}><Link href="/cherry/home" className="ch-button ch-button--quiet">내 서비스로 가기</Link></div>
+        </main>;
+    }
     // Checked on every open, so an old link stops working the moment the account is reported.
     if (await isCherrySubscriptionSuspended(data.report.subscription_id)) {
         return <div className="ch-report"><main className="ch-column">{bar}<CherrySuspendedReport /></main></div>;

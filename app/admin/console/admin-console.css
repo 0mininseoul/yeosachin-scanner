@@ -488,3 +488,15 @@ td.ac-empty { text-align: center; }
 .ac-order-live-progress dl { display: grid; gap: 6px; margin: 0; }
 .ac-order-live-progress dl > div { display: flex; justify-content: space-between; gap: 12px; }
 .ac-order-live-progress dd { margin: 0; font-variant-numeric: tabular-nums; }
+
+/* Cherry texts sent by hand from the notice phone: one card per text, thumb-sized buttons for a phone. */
+.ac-manual-empty { margin: 0; padding: 14px 18px; color: var(--ac-muted); font-size: 13.5px; }
+.ac-manual-list { display: grid; gap: 10px; margin: 0; padding: 12px 14px 14px; list-style: none; }
+.ac-manual-item { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--ac-line); border-radius: 10px; background: #fbfcfd; }
+.ac-manual-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13.5px; }
+.ac-manual-head span { color: var(--ac-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ac-manual-to, .ac-manual-note { margin: 0; font-size: 13px; color: var(--ac-text-2); }
+.ac-manual-note { color: #9e2318; }
+.ac-manual-text { margin: 0; padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid var(--ac-line-soft); font: inherit; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ac-manual-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ac-manual-actions .ac-btn { flex: 1 1 120px; min-height: 44px; text-decoration: none; }
