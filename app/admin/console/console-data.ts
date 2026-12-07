@@ -100,7 +100,8 @@ export type OverviewBucket = z.infer<typeof overviewBucketSchema>;
 // The paid refresh POST also returns `secondary`; only `inventory` is read here.
 export const inventoryEnvelopeSchema = z.object({ inventory: apifyAccountCreditInventorySchema });
 
-const attributionLabel = z.string().max(40).nullable();
+// Longest valid label: "UTM: " plus a 40-character utm_source.
+const attributionLabel = z.string().max(45).nullable();
 
 export const leadInputsSchema = z.object({
     rows: z.array(z.object({

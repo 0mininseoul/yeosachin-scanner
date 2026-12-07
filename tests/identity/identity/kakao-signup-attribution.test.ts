@@ -31,3 +31,18 @@ it('identifies Naver by tagged source and real referral hosts', () => {
     expect(classifyKakaoSignupAttribution('', 'https://naver.com.example.test')).toBe('외부 참조: 기타');
     expect(readKakaoSignupAttribution('외부 참조: 기타|https://blog.naver.com/').label).toBe('외부 참조: 네이버');
 });
+
+it('names known utm_source values and shows any other utm_source as-is', () => {
+    expect(classifyKakaoSignupAttribution('?utm_source=ig', '')).toBe('UTM: 인스타그램');
+    expect(classifyKakaoSignupAttribution('?utm_source=KakaoTalk', '')).toBe('UTM: 카카오톡');
+    expect(classifyKakaoSignupAttribution('?utm_source=twitter', '')).toBe('UTM: X');
+    expect(classifyKakaoSignupAttribution('?utm_source=x', '')).toBe('UTM: X');
+    expect(classifyKakaoSignupAttribution('?utm_source=threads', '')).toBe('UTM: 쓰레드');
+    expect(classifyKakaoSignupAttribution('?utm_source=Everytime_2&utm_medium=post', '')).toBe('UTM: everytime_2');
+    expect(classifyKakaoSignupAttribution('?utm_source=에브리타임', '')).toBe('UTM: 에브리타임');
+    expect(classifyKakaoSignupAttribution('?utm_source=constructor', '')).toBe('UTM: constructor');
+    expect(validKakaoSignupAttribution('UTM: everytime_2')).toBe('UTM: everytime_2');
+    expect(readKakaoSignupAttribution('UTM: 에브리타임|https://everytime.kr/').label).toBe('UTM: 에브리타임');
+    expect(validKakaoSignupAttribution('UTM: Everytime')).toBeNull();
+    expect(validKakaoSignupAttribution(`UTM: ${'a'.repeat(41)}`)).toBeNull();
+});
