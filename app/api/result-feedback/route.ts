@@ -11,6 +11,7 @@ import {
     insertResultFeedback,
     ResultFeedbackPersistenceError,
 } from '@/lib/services/feedback/store';
+import { notifyResultFeedbackDiscord } from '@/lib/services/feedback/discord';
 import {
     AccountPrincipalAdmissionError,
     requireActiveAccountClassification,
@@ -43,6 +44,16 @@ function scheduleFeedbackLogFlush(): void {
         after(() => flushOperationalLogs());
     } catch {
         void flushOperationalLogs();
+    }
+}
+
+// 운영 스레드에 작성자·판독만 알린다(본문 제외). 실패해도 응답은 바뀌지 않는다.
+function scheduleFeedbackDiscordNotice(notice: Parameters<typeof notifyResultFeedbackDiscord>[0]): void {
+    const send = () => notifyResultFeedbackDiscord(notice).catch(() => false);
+    try {
+        after(send);
+    } catch {
+        void send();
     }
 }
 
@@ -91,7 +102,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         // Never trust a client-supplied request id: confirm this caller owns it.
         const owned = await supabaseAdmin
             .from('analysis_requests')
-            .select('id')
+            .select('id, plan_type')
             .eq('id', parsed.data.requestId)
             .eq('user_id', user.id)
             .maybeSingle();
@@ -127,6 +138,12 @@ export async function POST(request: Request): Promise<NextResponse> {
             fields: { request_id: parsed.data.requestId },
         });
         scheduleFeedbackLogFlush();
+        scheduleFeedbackDiscordNotice({
+            userId: user.id,
+            requestId: parsed.data.requestId,
+            planType: typeof owned.data.plan_type === 'string' ? owned.data.plan_type : null,
+            submittedAt: new Date(),
+        });
 
         return NextResponse.json({ ok: true }, { status: 201, headers: PRIVATE_NO_STORE_HEADERS });
     } catch {

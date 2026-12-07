@@ -433,6 +433,43 @@ describe('analysis V2 evidence store', () => {
         },
     );
 
+    it('accepts only the approved 193 of 209 following list locally and in the database response', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(193);
+        const base = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'following' as const, declaredCount: 209, rows,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('following') },
+        };
+        const permitted = { ...base, paidBasic1843FollowingShortfall: true as const };
+        const withoutPolicy = { ...permitted, relationshipCoveragePolicy: undefined };
+        await expect(store.checkpointRelationshipSide(base)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        for (const drift of [
+            { ...permitted, rows: relationshipRows(192) },
+            { ...permitted, rows: relationshipRows(194) },
+            { ...permitted, declaredCount: 210 },
+            { ...permitted, side: 'followers' as const,
+                source: { ...permitted.source, providerOperationKey: validOperationKey('followers') } },
+            withoutPolicy,
+            { ...permitted, paidBasic1850FollowerWaiver: true as const },
+        ]) {
+            await expect(store.checkpointRelationshipSide(drift)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        }
+        expect(rpc).not.toHaveBeenCalled();
+        const response = { ...sideResponse('following', rows, 209), relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY };
+        rpc.mockResolvedValueOnce({ data: response, error: null });
+        await expect(store.checkpointRelationshipSide(permitted)).rejects.toThrow('invalid relationship side checkpoint response');
+        rpc.mockResolvedValueOnce({ data: { ...response, paidBasic1843FollowingShortfall: true }, error: null });
+        await expect(store.checkpointRelationshipSide(permitted)).resolves.toMatchObject({
+            collectedCount: 193, coverageBps: 9234, paidBasic1843FollowingShortfall: true,
+        });
+        expect(rpc).toHaveBeenLastCalledWith(ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
+            expect.objectContaining({ p_declared_count: 209, p_claim_token: claimToken }));
+    });
+
     it('commits a supplemented follower side through the two-receipt RPC', async () => {
         const rows = relationshipRows(2);
         const { rpc, client } = rpcClient();

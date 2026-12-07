@@ -204,6 +204,30 @@ describe('analysis V2 collection request context', () => {
             .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
     });
 
+    it('accepts the 18:43 following shortfall only with the exact recovery scope', async () => {
+        const scope = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'basic', orderScopedCredentialSlot: 'secondary',
+            paidVertexIncidentRecovery: true, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            paidBasic1843FollowingShortfall: true,
+            followersDeclaredCount: 204, followingDeclaredCount: 209, detailedMutualLimit: 300,
+        };
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' } as const;
+        const load = (data: object, input: AnalysisV2CollectionJobClaim = claim) =>
+            createAnalysisV2CollectionRequestContextStore(client(data).value).load(input);
+        await expect(load(scope)).resolves.toMatchObject({ paidBasic1843FollowingShortfall: true });
+        for (const drift of [
+            { followingDeclaredCount: 210 }, { followersDeclaredCount: 203 }, { planId: 'standard', detailedMutualLimit: 600 },
+            { orderScopedCredentialSlot: 'primary' }, { paidVertexIncidentRecovery: undefined },
+            { relationshipCoveragePolicy: undefined }, { paidBasic1850FollowerWaiver: true },
+            { paidBasicRetainedRelationships: 'ready' },
+        ]) {
+            await expect(load({ ...scope, ...drift })).rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+        }
+        await expect(load(scope, { ...claim, jobKey: 'track:target-evidence:collect' }))
+            .rejects.toThrow('ANALYSIS_V2_COLLECTION_CONTEXT_SNAPSHOT_DRIFT');
+    });
+
     it.each([[363, 263, true], [358, 331, true], [358, 263, false], [193, 343, false]] as const)(
         'requires an exact Coregent follower recovery admission (%s / %s)', async (followers, following, allowed) => {
             const fake = client({
