@@ -14,7 +14,9 @@
 --  * Every other reservation (preflight, Cherry, coupons, Dev) keeps the base limit, counted
 --    over non-paid spend only, so paid volume no longer starves the free funnel. It is also
 --    held under the hard ceiling.
---  * Below the base limit nothing changes, and the run and order limits are untouched.
+--  * Below the base limit nothing changes, and the run and order limits are untouched. A run or
+--    order denial waiting on its own fresh hold stays retryable past the base limit when the
+--    policy still gives the day room (vertex_ai_budget_denial_detail_v1).
 --  * A day denial keeps the message VERTEX_AI_BUDGET_EXCEEDED:day:<day>, so the paid worker
 --    still waits and retries instead of failing.
 -- Operators tune or switch this off in public.vertex_ai_budget_day_policy (enabled = false
@@ -190,6 +192,54 @@ BEGIN
 END;
 $function$;
 REVOKE ALL ON FUNCTION public.vertex_ai_budget_day_decision_v1(text, date, numeric, numeric, numeric)
+    FROM PUBLIC, anon, authenticated, service_role;
+
+-- Run and order denials stay retryable ("pending") only when every scope would have room once
+-- fresh holds settle. The day scope used to answer by the base limit alone, so on a paid day
+-- past the base limit a short run or order overrun waiting on its own fresh hold turned into a
+-- permanent VERTEX_AI_BUDGET_*_EXHAUSTED. The day scope now answers by the policy decision
+-- without fresh holds (allowed, or pending on fresh holds only). Policy off gives the old
+-- answer. Same signature, result shape and ACL as 20261126100004.
+CREATE OR REPLACE FUNCTION public.vertex_ai_budget_denial_detail_v1(
+    p_denied_scope text, p_run text, p_order text, p_day date, p_requested numeric,
+    p_run_limit numeric, p_order_limit numeric, p_day_limit numeric
+) RETURNS jsonb
+LANGUAGE sql SET search_path TO '' AS $body$
+    WITH observed AS MATERIALIZED (SELECT pg_catalog.clock_timestamp() AS checked_at), limits(scope, cap) AS (
+        VALUES ('run', p_run_limit), ('order', p_order_limit), ('day', p_day_limit)
+    ), exposure AS (
+        SELECT l.*, sums.*
+        FROM limits l CROSS JOIN observed t
+        CROSS JOIN LATERAL (
+            SELECT
+                coalesce(sum(coalesce(r.actual_cost_usd, r.estimated_cost_usd))
+                    FILTER (WHERE r.state = 'settled'), 0) AS settled,
+                coalesce(sum(r.estimated_cost_usd) FILTER (WHERE r.state = 'reserved'
+                    AND r.created_at NOT BETWEEN t.checked_at - interval '240 seconds' AND t.checked_at), 0) AS stale,
+                coalesce(sum(r.estimated_cost_usd) FILTER (WHERE r.state = 'reserved'
+                    AND r.created_at BETWEEN t.checked_at - interval '240 seconds' AND t.checked_at), 0) AS fresh
+            FROM public.vertex_ai_budget_reservations r
+            WHERE r.state IN ('reserved', 'settled') AND (
+                (l.scope = 'run' AND r.run_id = p_run) OR (l.scope = 'order' AND r.order_id = p_order)
+                OR (l.scope = 'day' AND r.day_key = p_day)
+            )
+        ) sums
+    ), day_headroom AS MATERIALIZED (
+        SELECT coalesce((d.decision->>'allowed')::boolean OR (d.decision->>'pending')::boolean, false) AS ok
+        FROM (SELECT public.vertex_ai_budget_day_decision_v1(
+            p_order, p_day, p_requested, p_day_limit, p_order_limit) AS decision) AS d
+    ), classified AS (
+        -- Even if the first exceeded scope could recover, another scope can be hard-exhausted.
+        SELECT e.*, bool_and(CASE WHEN e.scope = 'day' THEN (SELECT h.ok FROM day_headroom AS h)
+            ELSE e.settled + e.stale + p_requested <= e.cap END) OVER () AS has_headroom
+        FROM exposure AS e
+    )
+    SELECT jsonb_build_object('scope', scope, 'limitUsd', cap, 'settledUsd', settled,
+        'staleReservedUsd', stale, 'freshReservedUsd', fresh, 'requestedUsd', p_requested,
+        'pending', has_headroom AND fresh > 0)
+    FROM classified WHERE scope = p_denied_scope;
+$body$;
+REVOKE ALL ON FUNCTION public.vertex_ai_budget_denial_detail_v1(text,text,text,date,numeric,numeric,numeric,numeric)
     FROM PUBLIC, anon, authenticated, service_role;
 
 -- Replace only the day block of the live reserve function. The block starts at the base-limit

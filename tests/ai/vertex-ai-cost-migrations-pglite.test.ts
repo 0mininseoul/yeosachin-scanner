@@ -510,6 +510,24 @@ describe('Vertex AI cost migrations in PGlite', () => {
             expect(JSON.parse(free.detail)).toMatchObject({ pool: 'free', binding: 'hard_ceiling', limitUsd: 1.2 });
         });
 
+        it('keeps a run overrun on its own fresh hold retryable while a paid day is past the base limit', async () => {
+            await setPolicy('paid_order_allowance_usd = 0.5, hard_ceiling_usd = 10');
+            const day = { dayKey: '1999-02-04', daily: 1, perRun: 0.6, perOrder: 100, runId: 'rp-run', orderId: PAID_1 };
+            await settle(await reserve('rp-free-a', { ...day, runId: 'rp-free-run', orderId: undefined, perRun: 2, estimatedCost: 0.9 }), 0.9);
+            // Day total 1.3 is past the base limit 1 but inside the paid limit 1 + 1 x 0.5.
+            const held = await reserve('rp-paid1-a', { ...day, estimatedCost: 0.4 });
+            const retry = { ...day, estimatedCost: 0.3 };
+            const pending = await denial(reserve('rp-paid1-b', retry));
+            expect(pending.message).toMatch(/^VERTEX_AI_BUDGET_EXCEEDED:run:/);
+            expect(pending.hint).toBe('VERTEX_AI_BUDGET_CAPACITY_PENDING');
+            // With the policy off the day is past its single shared limit, so the overrun is final.
+            await setPolicy('enabled = false');
+            expect((await denial(reserve('rp-paid1-b', retry))).hint).toBeUndefined();
+            await setPolicy('enabled = true');
+            await settle(held, 0.25);
+            await expect(reserve('rp-paid1-b', retry)).resolves.toMatchObject({ reservation_key: 'rp-paid1-b' });
+        });
+
         it('restores the single shared limit when the policy is switched off', async () => {
             await setPolicy('enabled = false');
             const day = { dayKey: '1999-02-03', daily: 1, perRun: 2, perOrder: 100 };
