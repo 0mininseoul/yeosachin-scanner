@@ -7,8 +7,9 @@ import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
 import { loadCherryManualNotices } from './manual-notices';
-import { readCherryEmailConfig } from './notifications';
+import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
 import { readSolapiConfig } from './solapi';
+import { isCherrySubscriptionSuspended } from './target-reports';
 import { readTossConfig } from './toss';
 import { kickCherryWorker } from './worker-kick';
 
@@ -228,8 +229,17 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             return updateOne('cherry_notifications', action.notificationId, ['queued'], {
                 status: 'sent', channel: 'sms', provider_message_id: 'manual', sent_at: now, error_code: null,
             });
-        case 'manual_skip':
-            return updateOne('cherry_notifications', action.notificationId, ['queued'], { status: 'canceled', error_code: 'operator_skipped' });
+        case 'manual_skip': {
+            // A notice held by a report is left the way the worker leaves it, so releasing the report brings it back.
+            const { data, error } = await supabaseAdmin.from('cherry_notifications').select('subscription_id, kind')
+                .eq('id', action.notificationId).maybeSingle();
+            assertNoDatabaseError('admin_manual_skip', error);
+            if (!data) return 'not_allowed';
+            const held = CHERRY_REPORT_BLOCKED_KINDS.includes(data.kind as CherryNotificationKind)
+                && await isCherrySubscriptionSuspended(String(data.subscription_id));
+            return updateOne('cherry_notifications', action.notificationId, ['queued'],
+                held ? { status: 'blocked', error_code: 'target_reported' } : { status: 'canceled', error_code: 'operator_skipped' });
+        }
         case 'block': {
             const username = normalizeTargetUsername(action.username);
             if (!username) return 'username_invalid';

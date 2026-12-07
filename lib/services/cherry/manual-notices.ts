@@ -24,11 +24,16 @@ export interface CherryManualNotice {
     /** Local digits for the sms: link, e.g. 01012345678. */
     phone: string | null;
     text: string | null;
-    /** Why it must not go out as it is: the account was reported, the member left, or the data could not be read. */
-    hold: 'target_reported' | 'recipient_removed' | 'no_phone' | 'unreadable' | null;
+    /**
+     * Why it must not go out as it is: the account was reported, the member left, the data could not be read, or it
+     * waited past the 36 hours after which the worker would have let it expire.
+     */
+    hold: 'target_reported' | 'recipient_removed' | 'no_phone' | 'unreadable' | 'expired' | null;
 }
 
 const MANUAL_LIST_LIMIT = 30;
+/** The same limit cherry_claim_notifications applies to queued notices. */
+const EXPIRE_MS = 36 * 3_600_000;
 
 interface QueuedRow {
     id: string; subscription_id: string; kind: CherryNotificationKind; report_id: string | null;
@@ -47,6 +52,7 @@ export async function loadCherryManualNotices(
             id: row.id, kind: row.kind, createdAt: row.created_at, notBefore: Date.parse(row.send_after) > nowMs ? row.send_after : null,
             target: null, phone: null, text: null,
         };
+        if (Date.parse(row.send_after) < nowMs - EXPIRE_MS) return { ...base, hold: 'expired' } as const;
         try {
             const composed = await composeCherryNotice(row, store);
             if (composed.outcome !== 'ready') return { ...base, hold: composed.outcome === 'blocked' ? 'target_reported' : 'recipient_removed' } as const;
@@ -81,53 +87,58 @@ export function cherryManualAlertText(fresh: readonly { kind: CherryNotification
 
 export interface CherryManualAlertStore {
     notificationsEnabled(): Promise<boolean>;
-    /** The newest notice the last alert covered, or null before the first alert. */
-    lastAlertedAt(): Promise<string | null>;
-    queuedAfter(at: string | null): Promise<{ kind: CherryNotificationKind; created_at: string }[]>;
-    waiting(): Promise<number>;
-    recordAlert(upTo: string, count: number): Promise<void>;
+    /** Ids the last alert covered; empty before the first alert. */
+    lastAlerted(): Promise<string[]>;
+    /** Queued notices that may go out now: past their night wait and not yet past the 36-hour expiry. */
+    due(nowMs: number): Promise<{ id: string; kind: CherryNotificationKind }[]>;
+    recordAlert(ids: string[], fresh: number): Promise<void>;
 }
 
 const ALERT_ACTION = 'manual_notice_alert';
 
 export const cherryManualAlertStore: CherryManualAlertStore = {
     notificationsEnabled: async () => (await loadCherrySettings()).notifications_enabled,
-    lastAlertedAt: async () => {
+    lastAlerted: async () => {
         const { data, error } = await supabaseAdmin.from('cherry_audit_log').select('detail').eq('action', ALERT_ACTION)
             .order('id', { ascending: false }).limit(1);
         assertNoDatabaseError('manual_alert_last', error);
-        const upTo = (data?.[0]?.detail as { upTo?: unknown } | undefined)?.upTo;
-        return typeof upTo === 'string' ? upTo : null;
+        const ids = (data?.[0]?.detail as { ids?: unknown } | undefined)?.ids;
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
     },
-    queuedAfter: async at => {
-        let query = supabaseAdmin.from('cherry_notifications').select('kind, created_at').eq('status', 'queued');
-        if (at) query = query.gt('created_at', at);
-        const { data, error } = await query.order('created_at').limit(200);
-        assertNoDatabaseError('manual_alert_queued', error);
-        return (data ?? []) as { kind: CherryNotificationKind; created_at: string }[];
+    due: async nowMs => {
+        const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, kind').eq('status', 'queued')
+            .lte('send_after', new Date(nowMs).toISOString()).gte('send_after', new Date(nowMs - EXPIRE_MS).toISOString())
+            .order('send_after').limit(200);
+        assertNoDatabaseError('manual_alert_due', error);
+        return (data ?? []) as { id: string; kind: CherryNotificationKind }[];
     },
-    waiting: async () => {
-        const { count, error } = await supabaseAdmin.from('cherry_notifications').select('id', { count: 'exact', head: true }).eq('status', 'queued');
-        assertNoDatabaseError('manual_alert_waiting', error);
-        return count ?? 0;
-    },
-    // The audit row is the alert's own record and the mark the next minute starts from.
-    recordAlert: (upTo, count) => recordCherryAudit(null, ALERT_ACTION, null, { upTo, count }),
+    // The audit row is the alert's own record; its ids are what the next minute leaves out.
+    recordAlert: (ids, fresh) => recordCherryAudit(null, ALERT_ACTION, null, { ids, count: fresh }),
 };
 
 /**
- * Tells the operator on Discord when new texts wait to be sent by hand, once per batch. Nothing happens while
- * notices go out on their own or when Discord is not set up here.
+ * Tells the operator on Discord when texts can be sent by hand, once for each notice, at the time it may go out (a
+ * notice queued at night is announced in the morning). A notice that comes back to the queue, such as one released
+ * after a report, is announced again. Nothing happens while notices go out on their own or when Discord is not set up.
  */
 export async function alertCherryManualNotices(
     store: CherryManualAlertStore = cherryManualAlertStore, post: typeof postCherryDiscordMessage = postCherryDiscordMessage,
+    nowMs = Date.now(),
 ): Promise<number | 'auto'> {
     if (await store.notificationsEnabled()) return 'auto';
-    const fresh = await store.queuedAfter(await store.lastAlertedAt());
-    if (fresh.length === 0) return 0;
-    const posted = await post(cherryManualAlertText(fresh, await store.waiting()));
+    const due = await store.due(nowMs);
+    const alerted = await store.lastAlerted();
+    const fresh = due.filter(notice => !alerted.includes(notice.id));
+    if (fresh.length === 0) {
+        // A sent, skipped or held notice leaves the list, so it is announced again if it ever comes back.
+        const dueIds = new Set(due.map(notice => notice.id));
+        if (alerted.some(id => !dueIds.has(id))) await store.recordAlert([...dueIds], 0);
+        return 0;
+    }
+    const posted = await post(cherryManualAlertText(fresh, due.length));
     if (posted === null) return 0;
     if (!posted) throw new Error('CHERRY_MANUAL_ALERT_FAILED');
-    await store.recordAlert(fresh[fresh.length - 1].created_at, fresh.length);
+    // Everything due now counts as told; a notice that leaves the queue drops out of the next list.
+    await store.recordAlert(due.map(notice => notice.id), fresh.length);
     return fresh.length;
 }

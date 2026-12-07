@@ -95,42 +95,51 @@ describe('cherry notices', () => {
 });
 
 describe('cherry texts sent by hand', () => {
-    const queued = [
-        { kind: 'new_mutual' as const, created_at: '2026-12-08T22:00:00.000001Z' },
-        { kind: 'welcome' as const, created_at: '2026-12-08T22:05:00Z' },
-    ];
+    const due = [{ id: 'n1', kind: 'new_mutual' as const }, { id: 'n2', kind: 'welcome' as const }];
     const store = (overrides: Partial<CherryManualAlertStore> = {}): CherryManualAlertStore => ({
-        notificationsEnabled: async () => false, lastAlertedAt: async () => '2026-12-08T21:00:00Z',
-        queuedAfter: vi.fn(async () => queued), waiting: async () => 3, recordAlert: vi.fn(async () => undefined), ...overrides,
+        notificationsEnabled: async () => false, lastAlerted: async () => [],
+        due: vi.fn(async () => due), recordAlert: vi.fn(async () => undefined), ...overrides,
     });
 
-    it('tells the operator once per batch, with kinds and counts only', async () => {
-        const alerts = store();
+    it('tells the operator once for each notice that may go out now, with kinds and counts only', async () => {
+        const alerts = store({ lastAlerted: async () => ['n0'] });
         const post = vi.fn(async () => true);
-        expect(await alertCherryManualNotices(alerts, post)).toBe(2);
-        expect(alerts.queuedAfter).toHaveBeenCalledWith('2026-12-08T21:00:00Z');
+        expect(await alertCherryManualNotices(alerts, post, 1_000)).toBe(2);
+        expect(alerts.due).toHaveBeenCalledWith(1_000);
         const line = (post.mock.calls[0] as unknown as [string])[0];
         expect(line).toContain('2건 생겼어요 (새 맞팔 1 · 구독 시작 1)');
-        expect(line).toContain('모두 3건');
+        expect(line).toContain('모두 2건');
         expect(line).toContain('/admin0min?workspace=namchin&view=service');
-        // The next minute starts after the newest notice this line covered.
-        expect(alerts.recordAlert).toHaveBeenCalledWith('2026-12-08T22:05:00Z', 2);
+        expect(line).not.toMatch(/010|@|https:\/\/yeosachin\.com\/cherry\/reports/);
+        expect(alerts.recordAlert).toHaveBeenCalledWith(['n1', 'n2'], 2);
+        // The next minute leaves both out, and says nothing.
+        const again = store({ lastAlerted: async () => ['n1', 'n2'] });
+        const quiet = vi.fn();
+        expect(await alertCherryManualNotices(again, quiet)).toBe(0);
+        expect(quiet).not.toHaveBeenCalled();
+        expect(again.recordAlert).not.toHaveBeenCalled();
+    });
+
+    it('forgets a notice that left the queue, so it is announced again if it comes back', async () => {
+        const sent = store({ lastAlerted: async () => ['n1', 'n2'], due: vi.fn(async () => [due[1]]) });
+        expect(await alertCherryManualNotices(sent, vi.fn())).toBe(0);
+        expect(sent.recordAlert).toHaveBeenCalledWith(['n2'], 0);
+        const back = store({ lastAlerted: async () => ['n2'] });
+        const post = vi.fn(async () => true);
+        expect(await alertCherryManualNotices(back, post)).toBe(1);
+        expect((post.mock.calls[0] as unknown as [string])[0]).toContain('1건 생겼어요 (새 맞팔 1)');
     });
 
     it('stays quiet while texts go out on their own, and retries when Discord refuses', async () => {
         const automatic = store({ notificationsEnabled: async () => true });
         expect(await alertCherryManualNotices(automatic, vi.fn())).toBe('auto');
-        expect(automatic.queuedAfter).not.toHaveBeenCalled();
+        expect(automatic.due).not.toHaveBeenCalled();
         const off = store();
         expect(await alertCherryManualNotices(off, vi.fn(async () => null))).toBe(0);
         expect(off.recordAlert).not.toHaveBeenCalled();
         const refused = store();
         await expect(alertCherryManualNotices(refused, vi.fn(async () => false))).rejects.toThrow();
         expect(refused.recordAlert).not.toHaveBeenCalled();
-        const none = store({ queuedAfter: vi.fn(async () => []) });
-        const post = vi.fn();
-        expect(await alertCherryManualNotices(none, post)).toBe(0);
-        expect(post).not.toHaveBeenCalled();
     });
 });
 

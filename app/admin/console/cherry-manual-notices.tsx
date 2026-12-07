@@ -15,6 +15,7 @@ const KINDS: Record<string, string> = {
 const HOLDS: Record<NonNullable<CherryManualNotice['hold']>, string> = {
     target_reported: '신고로 멈춘 계정이라 보내면 안 돼요.', recipient_removed: '받을 연락처가 없어요.',
     no_phone: '휴대폰 번호가 없어 문자로 보낼 수 없어요.', unreadable: '내용을 읽지 못했어요. 새로고침해 보세요.',
+    expired: '36시간이 지난 알림이에요. 자동 발송이었다면 만료됐을 거라 보내지 않아요.',
 };
 
 function dashed(phone: string): string {
@@ -52,11 +53,11 @@ export function CherryManualNotices({ notices, busy, act }: {
                     <span>{DATE_TIME.format(new Date(notice.createdAt))}</span>
                 </div>
                 {notice.phone ? <p className="ac-manual-to">받는 번호 <b className="ac-tabular">{dashed(notice.phone)}</b></p> : null}
-                {notice.notBefore ? <p className="ac-manual-note">{DATE_TIME.format(new Date(notice.notBefore))} 이후에 보내 주세요(밤에는 보내지 않아요).</p> : null}
+                {notice.notBefore ? <p className="ac-manual-note">{DATE_TIME.format(new Date(notice.notBefore))} 이후에 보내요(밤에는 보내지 않아요). 그때 새로고침하면 문자 앱 열기가 나와요.</p> : null}
                 {notice.hold ? <p className="ac-manual-note">{HOLDS[notice.hold]}</p> : null}
                 {notice.text ? <pre className="ac-manual-text">{notice.text}</pre> : null}
                 <div className="ac-manual-actions">
-                    {notice.phone && notice.text && !notice.hold
+                    {notice.phone && notice.text && !notice.hold && !notice.notBefore
                         ? <a className="ac-btn ac-btn--primary" href={cherrySmsHref(notice.phone, notice.text, apple)}>문자 앱 열기</a> : null}
                     {notice.text ? <button type="button" className="ac-btn" onClick={() => void copy(notice.id, notice.text ?? '')}>
                         {copied === notice.id ? '복사했어요' : '본문 복사'}</button> : null}

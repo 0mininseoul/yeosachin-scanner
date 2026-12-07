@@ -277,14 +277,14 @@ export async function deliverClaimedCherryNotification(
     let composed: CherryComposedNotice;
     try {
         composed = await composeCherryNotice(row, store);
+        if (composed.outcome === 'blocked') {
+            await store.settle(row, { status: 'blocked', error_code: 'target_reported' });
+            return 'blocked';
+        }
     } catch {
         // Nothing was sent yet, so it is safe to try again.
         await store.settle(row, { status: 'queued', send_after: new Date(Date.now() + 5 * 60_000).toISOString() });
         return 'retry';
-    }
-    if (composed.outcome === 'blocked') {
-        await store.settle(row, { status: 'blocked', error_code: 'target_reported' });
-        return 'blocked';
     }
     if (composed.outcome === 'canceled') {
         await store.settle(row, { status: 'canceled', error_code: 'recipient_removed' });
