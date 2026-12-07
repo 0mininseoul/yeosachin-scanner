@@ -1104,7 +1104,10 @@ export function createAnalysisV2RelationshipsExecutor(
                             && replacementError.cause instanceof RelationshipCoverageIncompleteError) {
                             return executeCoregentFollowing();
                         }
-                        if (!ordinaryProduction || !coregentFallbackEnabled || request.orderScopedCredentialSlot != null
+                        // Every paid order is pinned to the secondary slot, which is also the slot an
+                        // ordinary relationship call uses. Only a different pinned slot stays fenced.
+                        if (!ordinaryProduction || !coregentFallbackEnabled
+                            || (request.orderScopedCredentialSlot ?? 'secondary') !== 'secondary'
                             || replacementActor !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                             || !(error instanceof RelationshipCoverageIncompleteError)
                             || !(replacementError instanceof RelationshipCoverageIncompleteError)
