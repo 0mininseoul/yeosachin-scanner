@@ -79,8 +79,15 @@ export const ANALYSIS_FAILURE_CATEGORIES = Object.freeze({
         alertRoute: 'none',
     },
     budget_exhausted: {
-        label: '예산·쿼터 소진',
-        description: '실행·주문·일일 예산이나 제공자 쿼터를 다 썼습니다.',
+        label: '내부 예산 소진',
+        description: '실행·주문·일일 예산처럼 서비스가 정한 지출 한도를 다 썼습니다.',
+        retryPolicy: 'fail_fast',
+        severity: 'critical',
+        alertRoute: 'operator_urgent',
+    },
+    provider_billing_limit: {
+        label: '외부 서비스 결제·한도 소진',
+        description: '외부 제공자 계정이나 키의 크레딧·지출 한도가 찼습니다(MonoGPT HTTP 402, Apify 사용 한도). 운영자가 한도를 올리기 전에는 재시도해도 성공하지 않습니다.',
         retryPolicy: 'fail_fast',
         severity: 'critical',
         alertRoute: 'operator_urgent',
@@ -282,10 +289,13 @@ const WORKER_CODE_CATEGORIES: Readonly<Record<PlacedCategory, readonly string[]>
         'DEV_LIVE_BUDGET_EXCEEDED',
         'DEV_LIVE_BUDGET_UNAVAILABLE',
         'SCRAPING_BUDGET_ERROR',
-        'SCRAPING_PROVIDER_QUOTA_ERROR',
         'VERTEX_AI_BUDGET_DAY_EXHAUSTED',
         'VERTEX_AI_BUDGET_ORDER_EXHAUSTED',
         'VERTEX_AI_BUDGET_RUN_EXHAUSTED',
+    ],
+    provider_billing_limit: [
+        'AI_PROVIDER_BILLING_LIMIT_ERROR',
+        'SCRAPING_PROVIDER_QUOTA_ERROR',
     ],
     provider_failed: [
         'AI_ANALYSIS_UNAVAILABLE',
@@ -607,13 +617,13 @@ const APIFY_START_REJECTION_CATEGORIES: Readonly<Record<string, AnalysisFailureC
     'invalid-input': 'contract_drift',
     'invalid-token': 'config_auth',
     'max-total-charge-usd-below-minimum': 'budget_exhausted',
-    'monthly-usage-limit-too-low': 'budget_exhausted',
-    'not-enough-usage-to-run-paid-actor': 'budget_exhausted',
+    'monthly-usage-limit-too-low': 'provider_billing_limit',
+    'not-enough-usage-to-run-paid-actor': 'provider_billing_limit',
     'rate-limit-exceeded': 'capacity_wait',
     'record-not-found': 'config_auth',
     'schema-validation': 'contract_drift',
     'unknown-build-tag': 'config_auth',
-    'usage-limit-exceeded': 'budget_exhausted',
+    'usage-limit-exceeded': 'provider_billing_limit',
 };
 
 const EXPLICIT_CODE_CATEGORY: ReadonlyMap<string, AnalysisFailureCategory> = (() => {
@@ -643,6 +653,7 @@ const EXPLICIT_CODE_CATEGORY: ReadonlyMap<string, AnalysisFailureCategory> = (()
 const CODE_RULES: ReadonlyArray<readonly [RegExp, PlacedCategory]> = [
     [/(?:_FENCE_MISMATCH|_FENCE(?:_LOST|_FAILED)?|_FENCED|_LEASE_LOST|_LEASE_BUSY|_STALE(?:_[A-Z]+)?|_SUPERSEDED|_ALREADY_TERMINAL|_TERMINATED|_CANCELLED|_LOST)$/, 'stale_delivery'],
     [/(?:CAPACITY_PENDING|CAPACITY_UNAVAILABLE|RATE_LIMIT(?:ED|_ERROR|_EXCEEDED)?|_QUARANTINE_ACTIVE|_DEADLINE_TOO_SHORT|_BUSY)$/, 'capacity_wait'],
+    [/_BILLING_LIMIT(?:_ERROR)?$|PAYMENT_REQUIRED|INSUFFICIENT_CREDITS?$/, 'provider_billing_limit'],
     [/BUDGET|QUOTA|USAGE_LIMIT|MAX_TOTAL_CHARGE|NOT_ENOUGH_USAGE|_EXCEEDS_[A-Z_]+$|_OVER_CAP$/, 'budget_exhausted'],
     [/AMBIGUOUS|REPLAY_BLOCKED|NOT_RETRYABLE/, 'provider_ambiguous'],
     [/(?:_CONFIG(?:_ERROR|_INVALID|URATION_INVALID)?|_UNAUTHORIZED|_FORBIDDEN|_PERMISSION_DENIED|_NOT_ENABLED|_DISABLED|_STOPPED|_HANDLER_UNAVAILABLE|_ROLE_MISMATCH)$/, 'config_auth'],

@@ -8,7 +8,11 @@ import {
     analysisV2WorkerCodeCategoryTable,
     categorizeAnalysisFailureCode,
 } from '../../../lib/services/analysis/failure-categories';
-import { classifyAnalysisV2JobFailure } from '../../../lib/services/analysis/v2-worker';
+import {
+    classifyAnalysisV2JobFailure,
+    shouldRetryUnclassifiedAnalysisV2Failure,
+} from '../../../lib/services/analysis/v2-worker';
+import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
 import {
     APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES,
 } from '@/lib/services/instagram/providers/apify-relationship';
@@ -392,6 +396,25 @@ describe('paid failure categories', () => {
         expect(disagreements).toEqual([]);
     });
 
+    it('stops a provider HTTP 402 at once in its own billing-limit category', () => {
+        const failure = classifyAnalysisV2JobFailure(new GeminiGenerationRequestRejectedError(402));
+        expect(failure).toMatchObject({ code: 'AI_PROVIDER_BILLING_LIMIT_ERROR', disposition: 'permanent' });
+        expect(categorizeAnalysisFailureCode(failure.code)).toMatchObject({
+            category: 'provider_billing_limit', retryPolicy: 'fail_fast',
+            severity: 'critical', alertRoute: 'operator_urgent', source: 'explicit',
+        });
+        for (const attempt of [1, 2, 3]) {
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(failure, attempt, 7)).toBe(false);
+        }
+        for (const status of [400, 403, null]) {
+            const other = classifyAnalysisV2JobFailure(new GeminiGenerationRequestRejectedError(status));
+            expect(other.code).toBe('AI_GENERATION_REQUEST_ERROR');
+            expect(categorizeAnalysisFailureCode(other.code).category).toBe('provider_failed');
+        }
+        expect(categorizeAnalysisFailureCode('SCRAPING_PROVIDER_QUOTA_ERROR').category)
+            .toBe('provider_billing_limit');
+    });
+
     it('sends unknown, empty and malformed codes to the unclassified category', () => {
         for (const value of ['SOMETHING_NEW_NOBODY_KNOWS', '', '   ', null, 42, 'lower_case', 'A'.repeat(80)]) {
             expect(categorizeAnalysisFailureCode(value)).toMatchObject({
@@ -399,8 +422,9 @@ describe('paid failure categories', () => {
             });
         }
         expect(categorizeAnalysisFailureCode('usage-limit-exceeded')).toMatchObject({
-            category: 'budget_exhausted', alertRoute: 'operator_urgent',
+            category: 'provider_billing_limit', retryPolicy: 'fail_fast', alertRoute: 'operator_urgent',
         });
+        expect(categorizeAnalysisFailureCode('VERTEX_AI_BUDGET_DAY_EXHAUSTED').category).toBe('budget_exhausted');
         expect(categorizeAnalysisFailureCode('ANALYSIS_FAILED').category).toBe('unclassified');
         expect(categorizeAnalysisFailureCode('JOB_ATTEMPTS_EXHAUSTED').category).toBe('retry_exhausted');
     });

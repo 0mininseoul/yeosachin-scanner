@@ -166,7 +166,7 @@ describe('paid analysis alerts', () => {
         expect(stopped.embeds[0].fields.slice(5)).toEqual([
             { name: '오류 코드', value: 'ANALYSIS_FAILED', inline: true },
             { name: '원인 코드', value: 'SCRAPING_PROVIDER_QUOTA_ERROR', inline: true },
-            { name: '분류', value: '예산·쿼터 소진', inline: true },
+            { name: '분류', value: '외부 서비스 결제·한도 소진', inline: true },
             { name: '실패 단계', value: '`track:relationships:collect`', inline: true },
         ]);
         expect(slow.embeds[0].fields.map((field: { name: string }) => field.name)).not.toContain('분류');
