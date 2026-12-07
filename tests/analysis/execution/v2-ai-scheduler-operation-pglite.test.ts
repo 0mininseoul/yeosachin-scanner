@@ -15,6 +15,10 @@ const v210ClaimPolicyMigrationPath = path.join(
     process.cwd(),
     'supabase/migrations/20260728110000_add_ai_stage_policy_v210.sql'
 );
+const rejectedTerminalMigrationPath = path.join(
+    process.cwd(),
+    'supabase/migrations/20261207160000_finish_rejected_ai_operation_without_wait.sql'
+);
 const requestId = '123e4567-e89b-42d3-a456-426614174000';
 const jobClaim = '223e4567-e89b-42d3-a456-426614174000';
 const operationClaim = '323e4567-e89b-42d3-a456-426614174000';
@@ -177,6 +181,14 @@ beforeAll(async () => {
     await db.exec(await readFile(v210ClaimPolicyMigrationPath, 'utf8'));
     await db.exec(await readFile(path.join(process.cwd(),
         'supabase/migrations/20261122120000_pin_profile_gender_microbatches.sql'), 'utf8'));
+    // 20261206070000 (not replayed here) adds this helper; the stub marks one resumed operation.
+    await db.exec(`
+        CREATE FUNCTION public.resumed_forbidden_ai_attempt_v1(p_request_id UUID, p_operation_key TEXT)
+        RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+            SELECT p_operation_key = 'feature-analysis:' || repeat('f', 64)
+        $$;
+    `);
+    await db.exec(await readFile(rejectedTerminalMigrationPath, 'utf8'));
     await db.query(`
         INSERT INTO public.analysis_requests (
             id, pipeline_version, status, policy_versions_snapshot
@@ -720,6 +732,73 @@ describe('analysis V2 live scheduler migration', () => {
             decision: 'terminal_unavailable',
             recovery_only: true,
         }]);
+    });
+
+    it('ends a rejected-only operation at once but keeps the deadline while a response may still arrive', async () => {
+        await expect(db.exec(await readFile(rejectedTerminalMigrationPath, 'utf8')))
+            .rejects.toThrow('REJECTED_AI_OPERATION_TERMINAL_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+        const claim = (operation: string, token: string) => db.query<{
+            decision: string;
+            recovery_only: boolean;
+        }>(`
+            SELECT decision, recovery_only FROM public.claim_analysis_v2_scheduler_operation(
+                $1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4, 330
+            )
+        `, [requestId, jobClaim, operation, token]);
+        // The delivery that saw the rejection yielded, and the next delivery (a new job
+        // lease token) claims while the first claim's operation lease and six-minute
+        // recovery deadline are both ahead.
+        const earlierDelivery = '523e4567-e89b-42d3-a456-426614174000';
+        const seed = async (operation: string, statuses: string[], attemptJobClaim = earlierDelivery) => {
+            expect((await claim(operation, '133e4567-e89b-42d3-a456-426614174000')).rows)
+                .toMatchObject([{ decision: 'execute' }]);
+            for (const [index, status] of statuses.entries()) {
+                await db.query(`
+                    INSERT INTO public.analysis_v2_ai_attempts (
+                        request_id, job_key, operation_key, status, stage, attempt, job_claim_token
+                    ) VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'featureAnalysis', $4, $5)
+                `, [requestId, operation, status, index + 1, attemptJobClaim]);
+            }
+        };
+
+        const rejected = `feature-analysis:${'d'.repeat(64)}`;
+        await seed(rejected, ['rate_limited', 'response_rejected']);
+        expect((await claim(rejected, '233e4567-e89b-42d3-a456-426614174000')).rows)
+            .toEqual([{ decision: 'terminal_unavailable', recovery_only: true }]);
+        const persisted = await db.query(`
+            SELECT status FROM public.analysis_v2_scheduler_operations
+            WHERE request_id = $1 AND operation_key = $2
+        `, [requestId, rejected]);
+        expect(persisted.rows).toEqual([{ status: 'terminal_unavailable' }]);
+
+        // Attempt 1 of a resumed paid order is ignored, as v_has_unsafe_attempt ignores it in production.
+        const resumed = `feature-analysis:${'f'.repeat(64)}`;
+        await seed(resumed, ['rejected', 'response_rejected']);
+        expect((await claim(resumed, '333e4567-e89b-42d3-a456-426614174000')).rows)
+            .toEqual([{ decision: 'terminal_unavailable', recovery_only: true }]);
+
+        // A second claim by the delivery that recorded the rejection may race its own
+        // repaired result, so it still waits for the deadline.
+        const sameDelivery = `feature-analysis:${'5'.repeat(64)}`;
+        await seed(sameDelivery, ['response_rejected'], jobClaim);
+        expect((await claim(sameDelivery, '533e4567-e89b-42d3-a456-426614174000')).rows)
+            .toEqual([{ decision: 'deferred', recovery_only: false }]);
+
+        const waiting: [string, string[]][] = [
+            ['e', ['response_rejected', 'reserved']],
+            ['0', ['success']],
+            ['1', ['response_rejected', 'ambiguous']],
+            ['2', ['response_rejected', 'rejected']],
+            ['3', ['cutoff']],
+            ['4', ['rejected']],
+        ];
+        for (const [digit, statuses] of waiting) {
+            const operation = `feature-analysis:${digit.repeat(64)}`;
+            await seed(operation, statuses);
+            expect((await claim(operation, '433e4567-e89b-42d3-a456-426614174000')).rows, statuses.join(','))
+                .toEqual([{ decision: 'deferred', recovery_only: false }]);
+        }
     });
 
     it('pins only fenced Standard profile groups and rejects a legacy claim for another operation before admission', async () => {
