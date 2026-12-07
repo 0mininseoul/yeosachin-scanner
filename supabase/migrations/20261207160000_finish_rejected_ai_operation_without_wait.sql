@@ -44,6 +44,10 @@ DECLARE
     v_definition TEXT;
     v_occurrences INTEGER;
 BEGIN
+    -- Added by 20261206070000; the patched body calls it on every rejected claim.
+    IF pg_catalog.to_regprocedure('public.resumed_forbidden_ai_attempt_v1(uuid,text)') IS NULL THEN
+        RAISE EXCEPTION USING MESSAGE = 'REJECTED_AI_OPERATION_TERMINAL_RESUME_HELPER_MISSING';
+    END IF;
     v_definition := pg_catalog.pg_get_functiondef(v_target);
     IF pg_catalog.strpos(v_definition, 'response_rejected') > 0 THEN
         RAISE EXCEPTION USING MESSAGE = 'REJECTED_AI_OPERATION_TERMINAL_ALREADY_PATCHED';
