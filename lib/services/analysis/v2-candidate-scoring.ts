@@ -19,6 +19,17 @@ import {
     assignRelativeRiskTiersV26,
 } from '@/lib/domain/analysis/relative-risk-policy';
 
+/**
+ * Subject-screened requests only: a business or pet account that the screen, not the
+ * model's account context, moved out of the personal ranking. The scorer ignores it;
+ * the score audit records it as the exclusion reason next to the account context the
+ * candidate would have scored with without the screen.
+ */
+export interface V2NonpersonalSubject {
+    kind: 'business' | 'pet';
+    modelAccountContext: Exclude<AccountContext, 'official_group_or_brand'>;
+}
+
 export interface V2FemaleCandidateEvidence {
     candidateId: string;
     username: string;
@@ -31,6 +42,8 @@ export interface V2FemaleCandidateEvidence {
     boundedCandidateCommentsOnTarget: number;
     hasCandidateToTargetTagOrCaptionMention: boolean;
     hasTargetToCandidateTagOrCaptionMention: boolean;
+    /** Present only when the subject screen excluded the account; accountContext is then official. */
+    nonpersonalSubject?: V2NonpersonalSubject;
 }
 
 export interface V2PreliminaryCandidateScore extends V2FemaleCandidateEvidence {

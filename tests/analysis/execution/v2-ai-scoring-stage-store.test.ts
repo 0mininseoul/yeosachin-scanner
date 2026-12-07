@@ -661,6 +661,64 @@ describe('analysis V2 AI/scoring stage store', () => {
             .rejects.toThrow('invalid payload');
     });
 
+    it('keeps a screened nonpersonal subject only on an official-context final candidate', async () => {
+        const base = preliminary()[0]!;
+        const candidates = calculateV2FinalScores({
+            preliminary: calculateV2PreliminaryScores({
+                candidates: [{
+                    candidateId: base.candidateId,
+                    username: base.username,
+                    appearanceGrade: base.appearanceGrade,
+                    exposureScore: base.exposureScore,
+                    accountContext: 'official_group_or_brand',
+                    hasWeakPartnerEvidence: base.hasWeakPartnerEvidence,
+                    hasStrongPartnerEvidence: base.hasStrongPartnerEvidence,
+                    uniqueTargetPostsLikedByCandidate: base.uniqueTargetPostsLikedByCandidate,
+                    boundedCandidateCommentsOnTarget: base.boundedCandidateCommentsOnTarget,
+                    hasCandidateToTargetTagOrCaptionMention: base.hasCandidateToTargetTagOrCaptionMention,
+                    hasTargetToCandidateTagOrCaptionMention: base.hasTargetToCandidateTagOrCaptionMention,
+                    nonpersonalSubject: { kind: 'pet', modelAccountContext: 'personal' },
+                }],
+                orderedMutualUsernames: [base.username],
+                excludedUsername: null,
+                riskPolicyVersion: 'risk-policy-v2.6',
+            }),
+            observedReverseLikeCandidateIds: new Set(),
+            riskPolicyVersion: 'risk-policy-v2.6',
+        });
+        expect(candidates[0]).toMatchObject({
+            accountContext: 'official_group_or_brand',
+            nonpersonalSubject: { kind: 'pet', modelAccountContext: 'personal' },
+        });
+        const payload = {
+            riskPolicyVersion: 'risk-policy-v2.6' as const,
+            candidates,
+            narrativeCandidateIds: [],
+            narrativeBatchHash: digest('narrative-batch'),
+        };
+        const load = (finalPayload: unknown) => createSupabaseAnalysisV2AiScoringStageStore(clientWith({
+            data: {
+                stageKind: 'final_score', batch: null, revision: 1,
+                resultHash: digest('final-score'), itemCount: 1, payload: finalPayload,
+            },
+            error: null,
+        }).client).loadFinalScores(claim('track:final-score'));
+
+        await expect(load(payload)).resolves.toMatchObject({
+            candidates: [expect.objectContaining({
+                nonpersonalSubject: { kind: 'pet', modelAccountContext: 'personal' },
+            })],
+        });
+        const personal = structuredClone(payload);
+        Object.assign(personal.candidates[0]!, { accountContext: 'personal' });
+        await expect(load(personal)).rejects.toThrow('invalid payload');
+        const forged = structuredClone(payload);
+        Object.assign(forged.candidates[0]!, {
+            nonpersonalSubject: { kind: 'pet', modelAccountContext: 'official_group_or_brand' },
+        });
+        await expect(load(forged)).rejects.toThrow('invalid payload');
+    });
+
     it('rejects a hybrid v2.5 payload carrying v2.4 candidate results', async () => {
         const candidates = calculateV2FinalScores({
             preliminary: preliminary(),
