@@ -19,7 +19,6 @@ import type {
     ScraperProvider,
     ScraperTelemetryEvent,
     ScraperTelemetryHook,
-    SelfHostedAuthOperationIdentity,
 } from './providers/types';
 import {
     failedProfileAttempt,
@@ -32,7 +31,6 @@ import {
     AUTOMATIC_FALLBACK,
     getScraperConfig,
     isProviderAllowed,
-    isSelfHostedAuthEnabled,
     type ScraperConfig,
 } from './config';
 import { apifyProvider } from './providers/apify';
@@ -49,7 +47,6 @@ import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-covera
 import { flashApiProvider } from './providers/flashapi';
 import { rapidApiProvider } from './providers/rapidapi';
 import { selfHostedProvider } from './providers/selfhosted';
-import { selfHostedAuthProvider } from './providers/selfhosted-auth';
 import { isInstagramUsername } from './username';
 import {
     minimumCompleteRelationshipCount,
@@ -65,7 +62,6 @@ let providers: Record<ProviderName, ScraperProvider> = {
     flashapi: flashApiProvider,
     rapidapi: rapidApiProvider,
     selfhosted: selfHostedProvider,
-    selfhosted_auth: selfHostedAuthProvider,
 };
 let configOverride: Record<string, string | undefined> | null = null;
 
@@ -94,17 +90,13 @@ export interface ProfilesBatchV2Options {
     providerRun?: ScrapeRequestOptions['providerRun'];
     onProfileStart?: ScrapeRequestOptions['onProfileStart'];
     onProfileResolved?: ScrapeRequestOptions['onProfileResolved'];
-    /** Paid selfhosted-auth collection disables the otherwise durable Apify fallback. */
+    /** False keeps a legacy primary snapshot without starting the paid Apify fallback. */
     allowApifyFallback?: boolean;
-    /** V2 selects authenticated profile collection only for the authenticated paid route. */
-    primaryProvider?: Extract<ProviderName, 'selfhosted' | 'selfhosted_auth'>;
     /**
      * Trusted Basic/Standard revenue runs take one exact live Apify source path.
      * This is intentionally opt-in: ordinary V2 collection retains its free-primary route.
      */
     freshApifyOnly?: boolean;
-    /** Required by the authenticated profile worker; forwarded unchanged to its durable ledger. */
-    selfHostedAuthIdentity?: SelfHostedAuthOperationIdentity;
     resume?: ProfilesBatchV2Resume;
     persistAttemptOutcomes(snapshot: ProfilesBatchV2AttemptSnapshot): Promise<void>;
 }
@@ -376,8 +368,6 @@ async function runAttempt<T>(
         onProviderDatasetResolved: options?.providerRun?.onProviderDatasetResolved,
         onProfileStart: options?.onProfileStart,
         onProfileResolved: options?.onProfileResolved,
-        onSelfHostedAuthRunFinished: options?.onSelfHostedAuthRunFinished,
-        selfHostedAuthIdentity: options?.selfHostedAuthIdentity,
         onCostRunStarted: options?.providerRun?.onCostRunStarted,
         onCostRunFinished: options?.providerRun?.onCostRunFinished,
         recordUsage: (delta) => addUsage(usage, delta),
@@ -724,14 +714,6 @@ function selectedProvider(
             `SCRAPING_CONFIG_ERROR: '${options.provider}'는 '${capability}'에 사용할 수 없습니다.`
         );
     }
-    if (
-        options.provider === 'selfhosted_auth'
-        && !isSelfHostedAuthEnabled(configOverride ?? process.env)
-    ) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: SELFHOSTED_AUTH_ENABLED must be true before selecting selfhosted_auth.'
-        );
-    }
     return options.provider;
 }
 
@@ -910,16 +892,13 @@ export async function getProfilesBatchV2(
     }
     const requestedUsernames = Object.freeze(canonicalV2ProfileUsernames(usernames));
     const allowApifyFallback = options.allowApifyFallback ?? true;
-    const primaryProvider = options.primaryProvider ?? 'selfhosted';
     const onTelemetry = v2TelemetryHook(options);
     let candidateFailureEvents = 0;
-    const primary = providers[primaryProvider];
+    const primary = providers.selfhosted;
     const fallback = providers.apify;
     if (options.freshApifyOnly === true) {
         if (
             options.resume
-            || options.primaryProvider !== undefined
-            || options.selfHostedAuthIdentity !== undefined
             || !fallback
             || fallback.name !== 'apify'
             || fallback.paid !== true
@@ -980,7 +959,7 @@ export async function getProfilesBatchV2(
     }
     if (
         !primary
-        || primary.name !== primaryProvider
+        || primary.name !== 'selfhosted'
         || primary.paid !== false
         || !fallback
         || fallback.name !== 'apify'
@@ -988,11 +967,6 @@ export async function getProfilesBatchV2(
     ) {
         throw new Error(
             'SCRAPING_CONFIG_ERROR: V2 profiles require a free primary and paid Apify fallback.'
-        );
-    }
-    if (primaryProvider === 'selfhosted_auth' && allowApifyFallback) {
-        throw new Error(
-            'SCRAPING_CONFIG_ERROR: selfhosted_auth profile collection cannot bind an Apify fallback.'
         );
     }
     if (options.providerRun?.logicalProvider && options.providerRun.logicalProvider !== 'apify') {
@@ -1043,7 +1017,6 @@ export async function getProfilesBatchV2(
                 onTelemetry,
                 onProfileStart: options.onProfileStart,
                 onProfileResolved: options.onProfileResolved,
-                selfHostedAuthIdentity: options.selfHostedAuthIdentity,
             }
         );
         if (primaryAttempt.paidRunBarrierError) throw primaryAttempt.paidRunBarrierError;
@@ -1178,6 +1151,5 @@ export function __resetProvidersForTest(): void {
         flashapi: flashApiProvider,
         rapidapi: rapidApiProvider,
         selfhosted: selfHostedProvider,
-        selfhosted_auth: selfHostedAuthProvider,
     };
 }

@@ -11,11 +11,9 @@ import type { AnalysisV2ProviderRunStore } from '../../../lib/services/analysis/
 import { createAnalysisV2ProviderInputHash, createAnalysisV2ProviderOperationKey } from '../../../lib/services/analysis/v2-provider-run-store';
 import type { AnalysisV2ProviderRunAdoptionStore } from '../../../lib/services/analysis/v2-provider-run-adoption-store';
 import type { ProviderExecutionPolicy } from '../../../lib/services/analysis/authorized-test-provider-policy';
-import type { AnalysisV2SelfHostedAuthRunReceipt } from '../../../lib/services/analysis/v2-selfhosted-auth-run-store';
 import type { FreshProvenanceStore } from '../../../lib/services/analysis/fresh-provenance-store';
 import { RevenueCostOperationStore } from '../../../lib/services/analysis/revenue-cost-operation-store';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
-import { SelfHostedAuthWorkerError } from '@/lib/services/instagram/providers/selfhosted-auth/client';
 import {
     AnalysisV2SchedulerContinuationError,
     PROFILE_CONSUMER_READ_TIMEOUT,
@@ -493,13 +491,12 @@ describe('analysis V2 reverse-like production collector', () => {
             contextStore: reverseLikeContext(authorizedProviderPolicy),
             adapter: { getPostLikers, getPostComments: vi.fn() },
             env: {
-                SELFHOSTED_AUTH_ENABLED: 'true',
                 SCRAPER_FALLBACK: 'true',
-                SCRAPER_PROFILE: 'apify',
+                SCRAPER_PROFILE: 'selfhosted',
                 SCRAPER_PROFILES_BATCH: 'apify',
                 SCRAPER_FOLLOWERS: 'apify',
                 SCRAPER_FOLLOWING: 'apify',
-                SCRAPER_LIKERS: 'selfhosted_auth',
+                SCRAPER_LIKERS: 'apify',
                 SCRAPER_COMMENTS: 'apify',
             },
         });
@@ -540,7 +537,6 @@ describe('analysis V2 reverse-like production collector', () => {
             contextStore: reverseLikeContext(authorizedProviderPolicy),
             adapter: { getPostLikers, getPostComments: vi.fn() },
             env: {
-                SELFHOSTED_AUTH_ENABLED: 'false',
                 SCRAPER_FALLBACK: 'false',
                 SCRAPER_PROFILE: 'apify',
                 SCRAPER_PROFILES_BATCH: 'apify',
@@ -689,7 +685,7 @@ describe('analysis V2 reverse-like production collector', () => {
         expect(getPostLikers).not.toHaveBeenCalled();
     });
 
-    it('pins beta reverse likes to its free Apify binding despite selfhosted_auth selectors', async () => {
+    it('pins beta reverse likes to its free Apify binding', async () => {
         const policy = {
             mode: 'betatest_free_pool',
             policyVersion: 'betatest-free-pool-v1',
@@ -716,22 +712,14 @@ describe('analysis V2 reverse-like production collector', () => {
         } as const;
         const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
         const apifyLikers = vi.fn(async () => []);
-        const selfHostedLikers = vi.fn(() => { throw new Error('beta must not call selfhosted'); });
         const collector = createAnalysisV2ReverseLikeCollector({
             providerRunStore: {
                 bindAdapterCheckpoint,
                 load: vi.fn(async () => null),
             } as unknown as AnalysisV2ProviderRunStore,
-            selfHostedAuthRunStore: {
-                load: vi.fn(() => { throw new Error('beta must not load selfhosted receipt'); }),
-                checkpoint: vi.fn(),
-            },
             contextStore: reverseLikeContext(policy),
             adapter: { getPostLikers: apifyLikers, getPostComments: vi.fn() },
-            selfHostedAuthAdapter: { getPostLikers: selfHostedLikers, getPostComments: vi.fn() },
             env: {
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_LIKERS: 'selfhosted_auth',
                 SCRAPER_FALLBACK: 'false',
                 APIFY_PRIMARY_API_TOKEN: 'primary-test-token',
                 APIFY_TERTIARY_API_TOKEN: 'tertiary-test-token',
@@ -757,7 +745,6 @@ describe('analysis V2 reverse-like production collector', () => {
         })).rejects.toThrow('ANALYSIS_V2_REVERSE_LIKE_PROVIDER_RUN_NOT_SUCCEEDED');
 
         expect(apifyLikers).toHaveBeenCalledOnce();
-        expect(selfHostedLikers).not.toHaveBeenCalled();
         expect(bindAdapterCheckpoint).toHaveBeenCalledWith(expect.objectContaining({
             credentialSlot: 'tertiary',
         }));
@@ -853,52 +840,6 @@ describe('analysis V2 reverse-like production collector', () => {
         expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
     });
 
-    it('uses the named Apify paid route even when the legacy liker selector requests auth', async () => {
-        const bindAdapterCheckpoint = vi.fn(async () => ({ stored: null, checkpoint: {} }));
-        const apifyLikers = vi.fn(async () => []);
-        const selfHostedLikers = vi.fn(async () => {
-            throw new Error('named Apify route must not call selfhosted auth');
-        });
-        const collector = createAnalysisV2ReverseLikeCollector({
-            providerRunStore: {
-                bindAdapterCheckpoint,
-                load: vi.fn(async () => ({ status: 'succeeded', runId: 'RUN123456' })),
-            } as unknown as AnalysisV2ProviderRunStore,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async () => null),
-                checkpoint: vi.fn(),
-            },
-            contextStore: reverseLikeContext(),
-            adapter: { getPostLikers: apifyLikers, getPostComments: vi.fn() },
-            selfHostedAuthAdapter: {
-                getPostLikers: selfHostedLikers,
-                getPostComments: vi.fn(),
-            },
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'apify_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_LIKERS: 'selfhosted_auth',
-            },
-        });
-
-        await collector.collect({
-            requestId,
-            jobKey: 'track:reverse-likes:collect',
-            claimToken,
-            jobInputHash: consumerInputHash,
-            targetUsername: 'target.account',
-            candidates: [{
-                candidateId: 'candidate:a',
-                postUrl: 'https://instagram.com/p/POST_A/',
-                declaredLikesCount: 1,
-            }],
-            limitPerPost: 100,
-        });
-
-        expect(apifyLikers).toHaveBeenCalledOnce();
-        expect(selfHostedLikers).not.toHaveBeenCalled();
-    });
-
     it('uses one durable provider operation for at most ten posts and keeps per-post attribution', async () => {
         const bindAdapterCheckpoint = vi.fn(async (input: unknown) => {
             void input;
@@ -926,7 +867,6 @@ describe('analysis V2 reverse-like production collector', () => {
             contextStore: reverseLikeContext(authorizedProviderPolicy),
             adapter: { getPostLikers, getPostComments: vi.fn() },
             env: {
-                SELFHOSTED_AUTH_ENABLED: 'false',
                 SCRAPER_FALLBACK: 'false',
                 SCRAPER_PROFILE: 'apify',
                 SCRAPER_PROFILES_BATCH: 'apify',
@@ -988,143 +928,6 @@ describe('analysis V2 reverse-like production collector', () => {
             },
             { candidateId: 'candidate:b', status: 'not_observed' },
         ]);
-    });
-
-    it('collects reverse likes through selfhosted_auth without reserving a paid run', async () => {
-        const bindAdapterCheckpoint = vi.fn();
-        const load = vi.fn(async () => null);
-        const receiptCache = new Map<string, AnalysisV2SelfHostedAuthRunReceipt>();
-        const checkpoint = vi.fn(async (receipt) => {
-            const stored = {
-                schemaVersion: 1 as const,
-                provider: 'selfhosted_auth' as const,
-                operationKey: receipt.operationKey,
-                inputHash: receipt.inputHash,
-                runId: receipt.runId,
-                accountSlot: 'primary' as const,
-                items: receipt.items,
-            };
-            receiptCache.set(receipt.operationKey, stored);
-            return stored;
-        });
-        const getPostLikers = vi.fn(async (urls: string[], _limit: number, context) => {
-            await context?.onSelfHostedAuthRunFinished?.({
-                provider: 'selfhosted_auth',
-                runId: '33333333333333333333333333333333',
-                accountSlot: 'primary',
-            });
-            return [{
-                postUrl: urls[0]!,
-                id: '1',
-                username: 'target.account',
-                profilePicUrl: 'https://cdninstagram.com/profile.jpg',
-                isPrivate: false,
-                isVerified: false,
-                totalLikes: 1,
-            }];
-        });
-        const collector = createAnalysisV2ReverseLikeCollector({
-            providerRunStore: {
-                bindAdapterCheckpoint: vi.fn(async () => ({ stored: null, checkpoint: {} })),
-                load,
-            } as unknown as AnalysisV2ProviderRunStore,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async value => receiptCache.get(value.operationKey) ?? null),
-                checkpoint,
-            },
-            contextStore: reverseLikeContext(),
-            selfHostedAuthAdapter: { getPostLikers, getPostComments: vi.fn() },
-            adapter: {
-                getPostLikers: vi.fn(() => { throw new Error('unexpected Apify call'); }),
-                getPostComments: vi.fn(),
-            },
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-
-        const result = await collector.collect({
-            requestId,
-            jobKey: 'track:reverse-likes:collect',
-            claimToken,
-            jobInputHash: consumerInputHash,
-            targetUsername: 'target.account',
-            candidates: [{
-                candidateId: 'candidate:a',
-                postUrl: 'https://instagram.com/p/POST_A/',
-                declaredLikesCount: 1,
-            }],
-            limitPerPost: 100,
-        });
-        await collector.collect({
-            requestId,
-            jobKey: 'track:reverse-likes:collect',
-            claimToken,
-            jobInputHash: consumerInputHash,
-            targetUsername: 'target.account',
-            candidates: [{
-                candidateId: 'candidate:a',
-                postUrl: 'https://instagram.com/p/POST_A/',
-                declaredLikesCount: 1,
-            }],
-            limitPerPost: 100,
-        });
-
-        expect(bindAdapterCheckpoint).not.toHaveBeenCalled();
-        expect(checkpoint).toHaveBeenCalledOnce();
-        expect(getPostLikers).toHaveBeenCalledOnce();
-        expect(getPostLikers.mock.calls[0]![2]).toMatchObject({
-            selfHostedAuthIdentity: {
-                operationKey: expect.stringMatching(/^candidate-likers:[a-f0-9]{64}$/),
-                inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-            },
-        });
-        expect(result.operationKey).toMatch(/^candidate-likers:[a-f0-9]{64}$/);
-        expect(result.results).toEqual([{ candidateId: 'candidate:a', status: 'observed' }]);
-    });
-
-    it('never falls back when the authenticated worker rejects a schema-invalid response', async () => {
-        const apifyLikers = vi.fn();
-        const selfHostedLikers = vi.fn(async () => {
-            throw new SelfHostedAuthWorkerError('invalid_response', false, 200);
-        });
-        const collector = createAnalysisV2ReverseLikeCollector({
-            providerRunStore: {
-                load: vi.fn(async () => null),
-                bindAdapterCheckpoint: vi.fn(async () => ({ stored: null, checkpoint: {} })),
-            } as unknown as AnalysisV2ProviderRunStore,
-            selfHostedAuthRunStore: {
-                load: vi.fn(async () => null),
-                checkpoint: vi.fn(),
-            },
-            contextStore: reverseLikeContext(),
-            adapter: { getPostLikers: apifyLikers, getPostComments: vi.fn() },
-            selfHostedAuthAdapter: {
-                getPostLikers: selfHostedLikers,
-                getPostComments: vi.fn(),
-            },
-            env: {
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-            },
-        });
-
-        await expect(collector.collect({
-            requestId,
-            jobKey: 'track:reverse-likes:collect',
-            claimToken,
-            jobInputHash: consumerInputHash,
-            targetUsername: 'target.account',
-            candidates: [{
-                candidateId: 'candidate:a',
-                postUrl: 'https://instagram.com/p/POST_A/',
-                declaredLikesCount: 1,
-            }],
-            limitPerPost: 100,
-        })).rejects.toMatchObject({ code: 'invalid_response' });
-        expect(selfHostedLikers).toHaveBeenCalledOnce();
-        expect(apifyLikers).not.toHaveBeenCalled();
     });
 
     it('fails closed instead of turning an out-of-scope 109-of-114 sample into absence', async () => {

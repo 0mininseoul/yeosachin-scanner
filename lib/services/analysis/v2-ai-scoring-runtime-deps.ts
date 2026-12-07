@@ -11,17 +11,9 @@ import {
     apifyInteractionAdapter,
     type ApifyInteractionAdapter,
 } from '@/lib/services/instagram/providers/apify-interactions';
-import type {
-    ProviderCallContext,
-    SelfHostedAuthRunReceipt,
-} from '@/lib/services/instagram/providers/types';
+import type { ProviderCallContext } from '@/lib/services/instagram/providers/types';
 import { APIFY_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
-import { selfHostedAuthInteractionAdapter } from '@/lib/services/instagram/providers/selfhosted-auth';
-import { parseSelfHostedAuthLikerItems } from '@/lib/services/instagram/providers/selfhosted-auth/client';
-import {
-    assertAnalysisV2FreshProvenanceConfiguration,
-    getAnalysisV2PaidCollectionProvider,
-} from '@/lib/services/instagram/config';
+import { assertAnalysisV2FreshProvenanceConfiguration } from '@/lib/services/instagram/config';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { isPostgresStatementTimeout } from '@/lib/supabase/rpc-retry';
@@ -70,11 +62,6 @@ import {
     ANALYSIS_V2_REVERSE_LIKE_LIMIT as REVERSE_LIKE_LIMIT,
     reverseLikeMaximumCharge,
 } from './v2-apify-operation-costs';
-import {
-    analysisV2SelfHostedAuthRunStore,
-    createAnalysisV2SelfHostedAuthWorkerIdentity,
-    type AnalysisV2SelfHostedAuthRunStore,
-} from './v2-selfhosted-auth-run-store';
 import {
     analysisRevenueFreshProvenanceStore,
     type FreshProvenanceStore,
@@ -469,7 +456,6 @@ function isRevenueCostLedgerRequest(input: {
 
 export function createAnalysisV2ReverseLikeCollector(input: {
     adapter?: ApifyInteractionAdapter;
-    selfHostedAuthAdapter?: ApifyInteractionAdapter;
     providerRunStore?: AnalysisV2ProviderRunStore;
     adoptionStore?: AnalysisV2ProviderRunAdoptionStore;
     loadRetainedReverseLikeSources?: typeof loadRetainedReverseLikeSources;
@@ -479,19 +465,15 @@ export function createAnalysisV2ReverseLikeCollector(input: {
     revenueCostOperationStore?: RevenueCostOperationStore;
     /** Injected only for the strict Basic/Standard test-entitlement cohort. */
     freshProvenanceStore?: FreshProvenanceStore;
-    selfHostedAuthRunStore?: AnalysisV2SelfHostedAuthRunStore;
     contextStore?: AnalysisV2CollectionRequestContextStore;
     env?: Record<string, string | undefined>;
 } = {}): AnalysisV2ReverseLikeCollector {
     const adapter = input.adapter ?? apifyInteractionAdapter;
-    const authenticatedAdapter = input.selfHostedAuthAdapter ?? selfHostedAuthInteractionAdapter;
     const providerRunStore = input.providerRunStore ?? analysisV2ProviderRunStore;
     const providerAdmissionStore = input.providerAdmissionStore;
     const revenueCostOperationStore = input.revenueCostOperationStore
         ?? analysisV2RevenueCostOperationStore;
     const injectedFreshProvenanceStore = input.freshProvenanceStore;
-    const selfHostedAuthRunStore = input.selfHostedAuthRunStore
-        ?? analysisV2SelfHostedAuthRunStore;
     const contextStore = input.contextStore ?? analysisV2CollectionRequestContextStore;
     const adoptionStore = input.adoptionStore ?? analysisV2ProviderRunAdoptionStore;
     const loadRetainedSources = input.loadRetainedReverseLikeSources ?? loadRetainedReverseLikeSources;
@@ -759,80 +741,9 @@ export function createAnalysisV2ReverseLikeCollector(input: {
                 }
                 return { operationKey: activeOperationKey, likers };
             };
-            const executeSelfHostedAuth = async () => {
-                const canonicalInput = [
-                    'candidate-likers-v3',
-                    targetUsername,
-                    String(REVERSE_LIKE_LIMIT),
-                    ...candidates.flatMap(row => [
-                        row.candidateId,
-                        row.postUrl,
-                        String(row.declaredLikesCount),
-                        String(row.declaredLikesCountKnown),
-                    ]),
-                    'selfhosted-auth-v1',
-                ].map(lengthPrefixed).join('\n');
-                const operationKey = createAnalysisV2ProviderOperationKey(
-                    'candidate-likers',
-                    canonicalInput
-                );
-                const inputHash = createAnalysisV2ProviderInputHash(canonicalInput);
-                const cached = await selfHostedAuthRunStore.load({
-                    ...claim,
-                    operationKey,
-                    inputHash,
-                });
-                if (cached) {
-                    return {
-                        operationKey,
-                        likers: parseSelfHostedAuthLikerItems(cached.items),
-                    };
-                }
-                const receiptHolder: { current: SelfHostedAuthRunReceipt | null } = {
-                    current: null,
-                };
-                const likers = await authenticatedAdapter.getPostLikers(
-                    candidates.map(row => row.postUrl),
-                    REVERSE_LIKE_LIMIT,
-                    {
-                        recordUsage: () => undefined,
-                        selfHostedAuthIdentity: createAnalysisV2SelfHostedAuthWorkerIdentity({
-                            requestId: claim.requestId,
-                            jobKey: claim.jobKey,
-                            operationKey,
-                            inputHash,
-                        }),
-                        onSelfHostedAuthRunFinished: run => {
-                            receiptHolder.current = run;
-                        },
-                    }
-                );
-                if (receiptHolder.current === null) {
-                    throw new Error('ANALYSIS_V2_SELFHOSTED_AUTH_RECEIPT_MISSING');
-                }
-                await selfHostedAuthRunStore.checkpoint({
-                    ...claim,
-                    operationKey,
-                    inputHash,
-                    runId: receiptHolder.current.runId,
-                    accountSlot: receiptHolder.current.accountSlot,
-                    items: likers.map(row => ({ ...row })),
-                });
-                return { operationKey, likers };
-            };
-            let collected: Awaited<ReturnType<typeof executeApify>>
-                | Awaited<ReturnType<typeof executeSelfHostedAuth>>;
+            let collected: Awaited<ReturnType<typeof executeApify>>;
             if (retainedBasic && !('firstCollection' in retainedBasic)) {
                 collected = await executeRetainedBasic(retainedBasic);
-            } else if (firstCollection || isStrictFreshRequest || requestContext.paidCouponProfileReplay || requestContext.paidStandardProfileReverseLikes) {
-                // Strict revenue work is Apify-only. Do not allow the normal
-                // authenticated-worker selector or its receipt cache to become
-                // a paid-run fallback/adoption path.
-                collected = await executeApify();
-            } else if (requestContext.providerExecutionPolicy?.mode === 'betatest_free_pool') {
-                collected = await executeApify();
-            } else if (getAnalysisV2PaidCollectionProvider(env) === 'selfhosted_auth') {
-                collected = await executeSelfHostedAuth();
             } else {
                 collected = await executeApify();
             }

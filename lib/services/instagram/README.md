@@ -1,29 +1,25 @@
 # Instagram provider operations
 
-This module collects public Instagram data through direct public profile reads, documented API-key-authenticated vendor APIs, or the separately gated single-account authenticated worker described below. It does not use account pools, proxy rotation, stealth, or access-control evasion.
+This module collects public Instagram data through direct public profile reads, or documented API-key-authenticated vendor APIs. It does not use account pools, proxy rotation, stealth, or access-control evasion.
 
 ## Production routing
 
 | Capability | Default | Allowed operators | Automatic fallback |
 |---|---|---|---|
-| `profile` | `selfhosted` | `selfhosted`, `selfhosted_auth`, `apify` | `selfhosted -> apify` |
-| `profilesBatch` | `selfhosted` | `selfhosted`, `selfhosted_auth`, `apify` | `selfhosted -> apify` |
-| `followers` | `apify` | `apify`, `flashapi`, `coderx`, `selfhosted_auth` | `selfhosted_auth -> apify` |
-| `following` | `apify` | `apify`, `flashapi`, `coderx`, `rapidapi`, `selfhosted_auth` | `selfhosted_auth -> apify` |
-| `likers` | `apify` | `apify`, `selfhosted_auth` | `selfhosted_auth -> apify` |
-| `comments` | `apify` | `apify`, `selfhosted_auth` | `selfhosted_auth -> apify` |
+| `profile` | `selfhosted` | `selfhosted`, `apify` | `selfhosted -> apify` |
+| `profilesBatch` | `selfhosted` | `selfhosted`, `apify` | `selfhosted -> apify` |
+| `followers` | `apify` | `apify`, `flashapi`, `coderx` | none |
+| `following` | `apify` | `apify`, `flashapi`, `coderx`, `rapidapi` | none |
+| `likers` | `apify` | `apify` | none |
+| `comments` | `apify` | `apify` | none |
 
-`profile` and `profilesBatch` make one `selfhosted -> apify` fallback attempt by default on the legacy/explicit public route. `selfhosted_auth` profile selections never have an automatic Apify fallback. Analysis V2 uses authenticated profile summary/batches whenever its paid collection route is `selfhosted_auth`, including the initial target preflight and every checkout-time `fresh_admission` generation, so a paid authenticated-worker failure never consumes Apify; profile checkpoint rows keep their existing `selfhosted` source label for database compatibility. Beta requests remain Apify-only for preflight and retain their frozen free-pool routing. An Apify failure never switches to another provider. FlashAPI, CoderX, and the deprecated Stable RapidAPI adapter are explicit operator choices only. `selfhosted` supports direct public profile and profile-batch reads; it has no relationship-list implementation.
+`profile` and `profilesBatch` make one `selfhosted -> apify` fallback attempt by default on the legacy/explicit public route. Beta requests remain Apify-only for preflight and retain their frozen free-pool routing. An Apify failure never switches to another provider. FlashAPI, CoderX, and the deprecated Stable RapidAPI adapter are explicit operator choices only. `selfhosted` supports direct public profile and profile-batch reads; it has no relationship-list implementation.
 
-Unset `SCRAPER_*` values use the production defaults above. Explicit invalid provider or fallback values fail closed before a paid call. `SCRAPER_FALLBACK=false` disables both the profile fallback and the opt-in `selfhosted_auth -> apify` fallback.
+Unset `SCRAPER_*` values use the production defaults above. Explicit invalid provider or fallback values fail closed before a paid call. `SCRAPER_FALLBACK=false` disables the profile fallback.
 
-## Opt-in authenticated worker
+## Retired authenticated worker
 
-`selfhosted_auth` is a separately deployed, single-account Cloud Run worker for the explicitly selected profile, relationship, and interaction capabilities. Its profile API provides an authenticated summary/full profile request and a bounded 30-username batch, with explicit `not_found` batch outcomes. It is disabled by default: `SELFHOSTED_AUTH_ENABLED=false` means the application does not construct a worker client or send a request. The application calls the worker with a Google ID token for `SELFHOSTED_AUTH_WORKER_OIDC_AUDIENCE`; its Cloud Run service IAM allows only the configured caller runtime service account, never unauthenticated access. The worker endpoint must be an HTTPS origin and its client timeout is bounded to 1,000–300,000 ms (default 240,000 ms). Cloud Run accepts at most five in-flight requests in one instance, while the worker serializes actual Instagram account operations to exactly one at a time.
-
-This path reduces vendor spend but cannot make Instagram suspension risk zero. A rate-limit signal opens a process cooldown, and challenge or authentication failures quarantine the account until an operator restart/recovery. Paid Analysis V2 keeps the profile path fail-closed after such a failure; the durable Apify fallback remains available only to beta/legacy or explicitly selected public routes. Use only the designated disposable account and keep the kill switch closed until a canary is reviewed.
-
-The worker session settings are a pinned Secret Manager version injected only into the worker as `IG_SESSION_SETTINGS_BASE64`; do not put that value in application environment files, commands, logs, or diagnostics. The deployment contract and rollback procedure are in [`docs/operations/instagram-auth-worker.md`](../../../docs/operations/instagram-auth-worker.md).
+The single-account authenticated worker (`selfhosted_auth`) is retired. Its Cloud Run service was deleted on 2026-11-22 and its application code is removed. Selecting `selfhosted_auth` for any capability is a configuration error. The Analysis V2 env generator and deploy script accept only `ANALYSIS_V2_INSTAGRAM_ROUTE=apify_v1`; the application no longer reads that route and always collects through Apify. Stored evidence rows that carry the historical `selfhosted_auth` provider label remain readable. The worker source itself stays in `services/instagram-auth-worker` for Cherry's planned private-account connection; see [`docs/operations/instagram-auth-worker.md`](../../../docs/operations/instagram-auth-worker.md).
 
 ## Vendor contracts
 
@@ -35,7 +31,7 @@ The process-local concurrency-four scheduler, 300ms start interval, and circuit 
 
 The legacy/explicit public route uses `selfhosted` for direct, unauthenticated target preflight and profile reads. A classified public-provider failure may enter an Apify profile-summary fallback. Its durable billing ceiling remains `$0.0026`, while a `$0.0030` Actor execution cutoff prevents Apify from aborting when the single `$0.0026` profile charge lands exactly on the runtime boundary; an explicit public `not_found` result does not fallback. The initial preflight and each fresh-admission generation reserve distinct PII-free operation rows in `analysis_preflight_provider_runs`. A retry in the same generation resumes its stored run ID, while a fresh generation never reuses the initial preflight snapshot. During migration-first rollout, a generation RPC atomically adopts only a legacy-worker row reserved at or after that generation's `admission_requested_at`; older initial rows are never adopted. If the generation row already exists, a legacy worker's attempt to insert the old operation fails before Actor start. Authenticated usage is reconciled no earlier than 30 seconds after each run settles. The initial fallback and one fresh-generation fallback therefore have independent `$0.0026` ceilings and can cost at most `$0.0052` together. Additional fresh generations, when allowed by the admission state machine, each have their own bounded row and ceiling. An expired or abandoned preflight retains every operation row until all usage is reconciled. This legacy path never supplies an Instagram login cookie or session.
 
-For paid Analysis V2 with `selfhosted_auth`, the target preflight and checkout-time `fresh_admission` call the authenticated worker from the first attempt, and the full target profile plus candidate profile batches use the same worker identity. A classified auth-worker failure is terminal for that operation and does not open the public or Apify profile fallback. The beta route remains Apify-only; the public route above is retained for rollback and explicit operator diagnostics.
+Paid Analysis V2 production requests read the target preflight, checkout-time `fresh_admission`, the full target profile, and candidate profile batches directly through Apify, with no public-profile primary. The beta route remains Apify-only for preflight; the public route above is retained for the legacy/explicit routes.
 
 ### FlashAPI manual diagnostic provider
 
@@ -74,16 +70,16 @@ Relationship Dataset order is preserved through deduplication, mutual extraction
 
 ### Effective profile-data scope
 
-The legacy public self-hosted path is an unauthenticated `web_profile_info` request, not browser scrolling. The local concurrency-four, 300ms scheduler alone would place 350 cold starts at about 105 seconds, but it is not the production-wide limit. With the default 850ms effective aggregate reservation slot, 237 starts schedule in about 201 seconds and every instance participates in the same sequence. Its process-local circuit still fails fast on rate limits or schema drift. The target's newest six posts by timestamp are retained for interaction collection; up to 350 public mutual profiles retain IDs, shortcodes, timestamps, counts, captions, tags, and up to ten images. Gemini receives one profile image plus ten feed images in quality mode. Failed or missing public-profile reads may be supplemented once with `apify/instagram-profile-scraper` on this legacy/explicit route. Paid Analysis V2 instead uses the authenticated worker for the target and candidate profile stages, while preserving the same bounded evidence schema. Each V2 durable candidate batch distinguishes explicitly verified `unavailable` rows from settled `failed/incomplete` rows and permits the latter only up to `requested - ceil(0.9 * requested)` per batch; duplicate usernames, unexpected usernames, and other failure categories remain fatal errors. Target profile evidence and ordinary non-durable calls retain strict completeness checks.
+The legacy public self-hosted path is an unauthenticated `web_profile_info` request, not browser scrolling. The local concurrency-four, 300ms scheduler alone would place 350 cold starts at about 105 seconds, but it is not the production-wide limit. With the default 850ms effective aggregate reservation slot, 237 starts schedule in about 201 seconds and every instance participates in the same sequence. Its process-local circuit still fails fast on rate limits or schema drift. The target's newest six posts by timestamp are retained for interaction collection; up to 350 public mutual profiles retain IDs, shortcodes, timestamps, counts, captions, tags, and up to ten images. Gemini receives one profile image plus ten feed images in quality mode. Failed or missing public-profile reads may be supplemented once with `apify/instagram-profile-scraper` on this legacy/explicit route. Paid Analysis V2 production requests instead read the target and candidate profile stages directly through Apify, while preserving the same bounded evidence schema. Each V2 durable candidate batch distinguishes explicitly verified `unavailable` rows from settled `failed/incomplete` rows and permits the latter only up to `requested - ceil(0.9 * requested)` per batch; duplicate usernames, unexpected usernames, and other failure categories remain fatal errors. Target profile evidence and ordinary non-durable calls retain strict completeness checks.
 
 ### Post interactions
 
 - Target comments: official `apify/instagram-comment-scraper`, at most 6 URLs and 15 top-level comments per URL; replies are forced off.
 - Post likers: community `datadoping/instagram-likes-scraper`, 150 per target post across the newest four posts and 100 for one newest candidate post. The paid follow-up is capped at the ten observed women with the highest intermediate score.
-- Neither Apify Actor receives an Instagram login, cookie, or session ID. The opt-in `selfhosted_auth` worker instead reads one persisted session setting from its private Secret Manager injection.
+- Neither Apify Actor receives an Instagram login, cookie, or session ID.
 - Only liker/comment rows matching an already-classified public female mutual are persisted. Unrelated usernames are discarded in memory.
 - A positive match is evidence; absence from a truncated result is unknown. Coverage and raw counts remain server-internal and influence ranking without being exposed on result pages.
-- Per-request admin selection accepts `likers` and `comments` as `apify`, `selfhosted_auth`, or `disabled`. The V2 paid route requires all four relationship/interaction selectors to choose the same `apify` or `selfhosted_auth` provider; the frozen beta free-pool policy always overrides them to Apify.
+- Per-request admin selection accepts `likers` and `comments` as `apify` or `disabled`. The V2 paid route requires all four relationship/interaction selectors to be `apify`; the frozen beta free-pool policy always overrides them to Apify.
 - Every interaction batch stores a `running` reservation before the paid Actor starts. A process interruption is finalized as failed on resume instead of rerunning the same charge; the result exposes the resulting low coverage.
 
 ### Manual providers

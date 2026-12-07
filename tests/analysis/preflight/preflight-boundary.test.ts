@@ -6,11 +6,9 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
 import { processPreflight } from '../../../lib/services/analysis/preflight';
 import type { PreflightProviderRunStore } from '../../../lib/services/analysis/preflight-provider-run';
-import { preflightTargetInputHash } from '../../../lib/services/analysis/preflight-identity';
 
 const preflightId = '123e4567-e89b-42d3-a456-426614174000';
 const userId = '223e4567-e89b-42d3-a456-426614174000';
-const routeFlipIdentitySecret = Buffer.alloc(32, 23).toString('base64url');
 
 function store(): PreflightStore {
     return {
@@ -70,116 +68,6 @@ function providerRunStore(): PreflightProviderRunStore {
 }
 
 describe('preflight free-provider boundary', () => {
-    it('uses the authenticated summary provider in the paid route without binding an Apify fallback', async () => {
-        const getAuthenticatedProfile = vi.fn(async (_username, context) => {
-            expect(context).toMatchObject({
-                selfHostedAuthIdentity: {
-                    operationKey: expect.stringMatching(/^target-profile:[a-f0-9]{64}$/),
-                    inputHash: expect.stringMatching(/^[a-f0-9]{64}$/),
-                },
-            });
-            return {
-                username: 'target.name',
-                followersCount: 350,
-                followingCount: 300,
-                postsCount: 1,
-                isPrivate: false,
-                isVerified: false,
-                latestPosts: [],
-            };
-        });
-        const getFallbackProfile = vi.fn();
-        const runs = providerRunStore();
-
-        await expect(processPreflight(preflightId, {
-            store: store(),
-            getAuthenticatedProfile,
-            getFallbackProfile,
-            providerRunStore: runs,
-            env: {
-                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET:
-                    Buffer.alloc(32, 22).toString('base64url'),
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
-                SCRAPER_COMMENTS: 'selfhosted_auth',
-            },
-        })).resolves.toBe('ready');
-
-        expect(getAuthenticatedProfile).toHaveBeenCalledOnce();
-        expect(getFallbackProfile).not.toHaveBeenCalled();
-        expect(runs.reserve).not.toHaveBeenCalled();
-    });
-
-    it('resumes a persisted Apify run before a paid route flip to authenticated profiles', async () => {
-        const getAuthenticatedProfile = vi.fn(async () => ({
-            username: 'target.name',
-            followersCount: 350,
-            followingCount: 300,
-            postsCount: 1,
-            isPrivate: false,
-            isVerified: false,
-            latestPosts: [],
-        }));
-        const getFallbackProfile = vi.fn(async (_username, context) => {
-            expect(context).toMatchObject({
-                resumeRunId: 'LegacyApifyRun123',
-                credentialSlot: 'primary',
-            });
-            return {
-                username: 'target.name',
-                followersCount: 350,
-                followingCount: 300,
-                postsCount: 1,
-                isPrivate: false,
-                isVerified: false,
-                latestPosts: [],
-            };
-        });
-        const runs = providerRunStore();
-        vi.mocked(runs.load).mockResolvedValue({
-            preflightId,
-            operationKey: 'target-profile-fallback',
-            inputHash: preflightTargetInputHash('target.name', {
-                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: routeFlipIdentitySecret,
-            }),
-            logicalProvider: 'apify',
-            actorId: 'apify/instagram-profile-scraper',
-            credentialSlot: 'primary',
-            maxChargeUsd: 0.0026,
-            status: 'running',
-            runId: 'LegacyApifyRun123',
-            actualUsageUsd: null,
-            reservedAt: '2026-08-03T00:00:00.000Z',
-            runStartedAt: '2026-08-03T00:00:00.000Z',
-            terminalizedAt: null,
-            usageReconciledAt: null,
-        } as never);
-
-        await expect(processPreflight(preflightId, {
-            store: store(),
-            getAuthenticatedProfile,
-            getFallbackProfile,
-            providerRunStore: runs,
-            env: {
-                ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET:
-                    routeFlipIdentitySecret,
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
-                SCRAPER_COMMENTS: 'selfhosted_auth',
-            },
-        })).resolves.toBe('ready');
-
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
-        expect(getFallbackProfile).toHaveBeenCalledOnce();
-        expect(runs.checkpointStarted).not.toHaveBeenCalled();
-    });
-
     it('keeps count-only self-hosted as primary and does not pay on primary success', async () => {
         const source = readFileSync(new URL('../../../lib/services/analysis/preflight.ts', import.meta.url), 'utf8');
         expect(source).toContain(

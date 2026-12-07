@@ -2,9 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
 import { PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
-import { getAnalysisV2PaidCollectionProvider } from '@/lib/services/instagram/config';
 import { getSelfHostedAdmissionProfileSummary } from '@/lib/services/instagram/providers/selfhosted';
-import { selfHostedAuthProvider } from '@/lib/services/instagram/providers/selfhosted-auth';
 import { getApifyProfile } from '@/lib/services/instagram/providers/apify';
 import { selectAnalysisV2ApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_CREDENTIAL_SLOTS, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
@@ -17,7 +15,6 @@ import {
     classifyPreflightError,
     fallbackCallContext,
     logPreflightProfileFallbackEntry,
-    preflightSelfHostedAuthIdentity,
 } from './preflight';
 import {
     bindPreflightProviderRunCheckpoint,
@@ -299,9 +296,6 @@ const archivedFreshProfileSchema = z.object({
 
 export type AnalysisV2FreshProfileFetcher = typeof getSelfHostedAdmissionProfileSummary;
 export type AnalysisV2FreshFallbackProfileFetcher = typeof getApifyProfile;
-export type AnalysisV2FreshAuthenticatedProfileFetcher = NonNullable<
-    typeof selfHostedAuthProvider.getProfileSummary
->;
 
 export class AnalysisV2FreshAdmissionError extends Error {
     readonly code: AnalysisV2FreshAdmissionErrorCode;
@@ -833,7 +827,6 @@ export async function processAnalysisV2FreshAdmission(
     },
     dependencies: {
         getProfile?: AnalysisV2FreshProfileFetcher;
-        getAuthenticatedProfile?: AnalysisV2FreshAuthenticatedProfileFetcher;
         getFallbackProfile?: AnalysisV2FreshFallbackProfileFetcher;
         providerRunStore?: FreshAdmissionProviderRunStore;
         providerAdmissionStore?: import('./provider-admission-store').AnalysisProviderAdmissionStore;
@@ -947,7 +940,6 @@ export async function processAnalysisV2FreshAdmission(
         }
         let profile: Awaited<ReturnType<AnalysisV2FreshProfileFetcher>>;
         let reusableProfileInputHash: string | null = null;
-        let useAuthenticatedProfile = false;
         let paidProfileFirst = false;
         const paidInputHash = preflightTargetInputHash(
             claim.targetInstagramId,
@@ -1053,10 +1045,6 @@ export async function processAnalysisV2FreshAdmission(
         };
         try {
             const forcePaidProfile = testProfilePath;
-            useAuthenticatedProfile = !existingRun
-                && !forcePaidProfile
-                && claim.analysisEntryChannel !== 'betatest'
-                && getAnalysisV2PaidCollectionProvider(dependencies.env) === 'selfhosted_auth';
             // Paid production orders read the target straight from Apify. The
             // anonymous self-hosted read was rate limited by Instagram on almost
             // every paid order and then fell back to this same Apify read, so it
@@ -1069,28 +1057,11 @@ export async function processAnalysisV2FreshAdmission(
                 || (
                     claim.accessMode === 'production'
                     && claim.analysisEntryChannel === 'standard'
-                    && !useAuthenticatedProfile
                 );
             if (paidProfileFirst) {
                 const paid = await fetchPaidProfile();
                 profile = paid.profile;
                 reusableProfileInputHash = paid.reusableInputHash;
-            } else if (useAuthenticatedProfile) {
-                const authenticatedProvider = dependencies.getAuthenticatedProfile
-                    ?? selfHostedAuthProvider.getProfileSummary;
-                if (!authenticatedProvider) {
-                    throw new Error(
-                        'SCRAPING_CONFIG_ERROR: authenticated profile summary is unavailable.'
-                    );
-                }
-                profile = await authenticatedProvider(claim.targetInstagramId, {
-                    selfHostedAuthIdentity: preflightSelfHostedAuthIdentity({
-                        preflightId: claim.preflightId,
-                        inputHash: paidInputHash,
-                    }),
-                    invocationDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
-                    recordUsage: () => undefined,
-                });
             } else {
                 assertPreflightRuntimePolicy(dependencies.env);
                 profile = await (
@@ -1106,7 +1077,6 @@ export async function processAnalysisV2FreshAdmission(
                 existingRun
                 || testProfilePath
                 || paidProfileFirst
-                || useAuthenticatedProfile
                 || !primaryFailure.paidFallbackEligible
             ) {
                 return await settleFailure(primaryError);

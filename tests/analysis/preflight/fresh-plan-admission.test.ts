@@ -502,11 +502,10 @@ describe('durable fresh V2 admission worker', () => {
             });
             const runs = providerRunStore();
             const getProfile = vi.fn();
-            const getAuthenticatedProfile = vi.fn();
             const getFallbackProfile = vi.fn();
             const onClaimed = vi.fn();
             await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
-                getProfile, getAuthenticatedProfile, getFallbackProfile, onClaimed,
+                getProfile, getFallbackProfile, onClaimed,
                 providerRunStore: runs, createClaimToken: () => CLAIM_TOKEN, env: {},
             })).resolves.toBe(caseName === 'valid' ? 'ready' : 'blocked');
             expect(load).toHaveBeenCalledExactlyOnceWith('fresh-profile-v1', ['target.account']);
@@ -519,7 +518,7 @@ describe('durable fresh V2 admission worker', () => {
                 p_target_followers_count: 620, p_target_following_count: 710, p_target_is_private: false,
             }));
             for (const hook of [
-                getProfile, getAuthenticatedProfile, getFallbackProfile, onClaimed,
+                getProfile, getFallbackProfile, onClaimed,
                 runs.load, runs.reserve, runs.reserveFree, runs.markReusableProfileSchemaV1,
             ]) expect(hook).not.toHaveBeenCalled();
         },
@@ -758,63 +757,7 @@ describe('durable fresh V2 admission worker', () => {
         );
     });
 
-    it('starts paid fresh admission with the authenticated profile provider', async () => {
-        const { client } = clientWith(async (name) => {
-            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
-                return {
-                    data: [{
-                        claimed: true,
-                        admission_status: 'processing',
-                        target_instagram_id: 'target.account',
-                        access_mode: 'production',
-                    }],
-                    error: null,
-                };
-            }
-            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.completeRpc) {
-                return {
-                    data: [{ admission_status: 'ready', admission_error_code: null }],
-                    error: null,
-                };
-            }
-            throw new Error(`unexpected RPC ${name}`);
-        });
-        const getProfile = vi.fn();
-        const getFallbackProfile = vi.fn();
-        const getAuthenticatedProfile = vi.fn().mockResolvedValue(profile());
-        const env = {
-            ...FRESH_ENV,
-            ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-            SELFHOSTED_AUTH_ENABLED: 'true',
-            SCRAPER_FOLLOWERS: 'selfhosted_auth',
-            SCRAPER_FOLLOWING: 'selfhosted_auth',
-            SCRAPER_LIKERS: 'selfhosted_auth',
-            SCRAPER_COMMENTS: 'selfhosted_auth',
-        };
-
-        await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
-            getProfile,
-            getAuthenticatedProfile,
-            getFallbackProfile,
-            providerRunStore: providerRunStore(),
-            env,
-            createClaimToken: () => CLAIM_TOKEN,
-        })).resolves.toBe('ready');
-
-        expect(getAuthenticatedProfile).toHaveBeenCalledWith(
-            'target.account',
-            expect.objectContaining({
-                selfHostedAuthIdentity: {
-                    operationKey: expect.stringMatching(/^target-profile:[0-9a-f]{64}$/),
-                    inputHash: expect.stringMatching(/^[0-9a-f]{64}$/),
-                },
-            })
-        );
-        expect(getProfile).not.toHaveBeenCalled();
-        expect(getFallbackProfile).not.toHaveBeenCalled();
-    });
-
-    it('uses a durable Apify fresh-admission run for a test-entitlement claim despite self-hosted collection selectors', async () => {
+    it('uses a durable Apify fresh-admission run for a test-entitlement claim despite self-hosted profile selectors', async () => {
         const { client } = clientWith(async (name) => {
             if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
                 return {
@@ -837,7 +780,6 @@ describe('durable fresh V2 admission worker', () => {
         });
         const runs = providerRunStore();
         const getProfile = vi.fn();
-        const getAuthenticatedProfile = vi.fn().mockResolvedValue(profile());
         const getFallbackProfile = vi.fn(async (
             _username: string,
             context?: ProviderCallContext
@@ -864,11 +806,8 @@ describe('durable fresh V2 admission worker', () => {
         });
         const env = {
             ...FRESH_ENV,
-            SELFHOSTED_AUTH_ENABLED: 'true',
-            SCRAPER_FOLLOWERS: 'selfhosted_auth',
-            SCRAPER_FOLLOWING: 'selfhosted_auth',
-            SCRAPER_LIKERS: 'selfhosted_auth',
-            SCRAPER_COMMENTS: 'selfhosted_auth',
+            SCRAPER_PROFILE: 'selfhosted',
+            SCRAPER_PROFILES_BATCH: 'selfhosted',
         };
 
         await expect(processAnalysisV2FreshAdmission(client, {
@@ -876,7 +815,6 @@ describe('durable fresh V2 admission worker', () => {
             generation: 1,
         }, {
             getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             providerRunStore: runs,
             env,
@@ -884,7 +822,6 @@ describe('durable fresh V2 admission worker', () => {
         })).resolves.toBe('ready');
 
         expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).toHaveBeenCalledOnce();
         expect(runs.reserveFree).toHaveBeenCalledOnce();
         expect(runs.checkpointStarted).toHaveBeenCalledOnce();
@@ -918,23 +855,18 @@ describe('durable fresh V2 admission worker', () => {
             throw new Error(`unexpected RPC ${name}`);
         });
         const getProfile = vi.fn();
-        const getAuthenticatedProfile = vi.fn();
         const getFallbackProfile = vi.fn().mockRejectedValue(
             new Error('paid provider unavailable')
         );
 
         await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
             getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             providerRunStore: providerRunStore(),
             env: {
                 ...FRESH_ENV,
-                SELFHOSTED_AUTH_ENABLED: 'true',
-                SCRAPER_FOLLOWERS: 'selfhosted_auth',
-                SCRAPER_FOLLOWING: 'selfhosted_auth',
-                SCRAPER_LIKERS: 'selfhosted_auth',
-                SCRAPER_COMMENTS: 'selfhosted_auth',
+                SCRAPER_PROFILE: 'selfhosted',
+                SCRAPER_PROFILES_BATCH: 'selfhosted',
             },
             createClaimToken: () => CLAIM_TOKEN,
         })).rejects.toMatchObject({
@@ -943,7 +875,6 @@ describe('durable fresh V2 admission worker', () => {
         });
 
         expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).toHaveBeenCalledOnce();
         expect(rpc).toHaveBeenLastCalledWith(
             ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.failureRpc,
@@ -1020,7 +951,7 @@ describe('durable fresh V2 admission worker', () => {
         );
     });
 
-    it('resumes an existing successful Apify run before a paid route flip without a second paid run', async () => {
+    it('resumes an existing successful Apify run without a second paid run', async () => {
         const callOrder: string[] = [];
         const { client } = clientWith(async (name) => {
             if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
@@ -1045,7 +976,6 @@ describe('durable fresh V2 admission worker', () => {
             throw new Error(`unexpected RPC ${name}`);
         });
         const runs = providerRunStore(storedProviderRun('succeeded'));
-        const getAuthenticatedProfile = vi.fn().mockResolvedValue(profile());
         vi.mocked(runs.markReusableProfileSchemaV1).mockImplementationOnce(async () => {
             callOrder.push('attest');
             return 'already_marked';
@@ -1073,19 +1003,15 @@ describe('durable fresh V2 admission worker', () => {
             getProfile: vi.fn().mockRejectedValue(
                 new Error('SCRAPING_SCHEMA_ERROR: selfhosted fixture')
             ),
-            getAuthenticatedProfile,
             getFallbackProfile: fallback,
             providerRunStore: runs,
             env: {
                 ...FRESH_ENV,
-                ANALYSIS_V2_INSTAGRAM_ROUTE: 'selfhosted_auth_v1',
-                SELFHOSTED_AUTH_ENABLED: 'true',
             },
             createClaimToken: () => CLAIM_TOKEN,
         })).resolves.toBe('ready');
 
         expect(fallback).toHaveBeenCalledOnce();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(runs.reserve).not.toHaveBeenCalled();
         expect(runs.checkpointStarted).not.toHaveBeenCalled();
         expect(runs.markReusableProfileSchemaV1).toHaveBeenCalledWith({

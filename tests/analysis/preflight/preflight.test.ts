@@ -2115,7 +2115,7 @@ describe('preflight persistence adapter', () => {
 
 describe('preflight worker domain', () => {
     it.each([
-        { label: 'classic authenticated', blite: false, hash: preflightInputHash, paidRoute: 'selfhosted_auth_v1' },
+        { label: 'classic', blite: false, hash: preflightInputHash, paidRoute: 'apify_v1' },
         { label: 'hashless legacy', blite: true, hash: null, paidRoute: 'apify_v1' },
         { label: 'expired B-lite fence', blite: true, hash: preflightInputHash, paidRoute: 'apify_v1' },
     ])('uses Apify free-pool summary for $label work', async ({ blite, hash, paidRoute }) => {
@@ -2125,7 +2125,6 @@ describe('preflight worker domain', () => {
         });
         const runs = providerRunStore();
         const getProfile = vi.fn(async () => profile());
-        const getAuthenticatedProfile = vi.fn(async () => profile());
         const getFallbackProfile = vi.fn(async () => profile());
         const activateBliteCohort = vi.fn(async () => {
             throw new Error('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST');
@@ -2135,7 +2134,6 @@ describe('preflight worker domain', () => {
             store: workerStore(claimed),
             providerRunStore: runs,
             getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             activateBliteCohort,
             env: {
@@ -2144,14 +2142,12 @@ describe('preflight worker domain', () => {
                 PRECHECKOUT_BLITE_ENABLED: String(blite),
                 PRECHECKOUT_BLITE_ROLLOUT_PERCENT: '100',
                 ANALYSIS_V2_INSTAGRAM_ROUTE: paidRoute,
-                SELFHOSTED_AUTH_ENABLED: 'true',
                 ANALYSIS_V2_PREFLIGHT_IDENTITY_HMAC_SECRET: preflightIdentitySecret,
             },
         })).resolves.toBe('ready');
 
         expect(activateBliteCohort).toHaveBeenCalledTimes(blite && hash ? 1 : 0);
         expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith(
             claimed.targetInstagramId,
             expect.objectContaining({ credentialSlot: 'quinary' }),
@@ -2198,21 +2194,18 @@ describe('preflight worker domain', () => {
         const runs = providerRunStore();
         vi.mocked(runs.reserveFree!).mockRejectedValue(new AnalysisProviderAdmissionCapacityPendingError());
         const getProfile = vi.fn(async () => profile());
-        const getAuthenticatedProfile = vi.fn(async () => profile());
         const getFallbackProfile = vi.fn(async () => profile());
 
         await expect(processPreflight(preflightId, {
             store,
             providerRunStore: runs,
             getProfile,
-            getAuthenticatedProfile,
             getFallbackProfile,
             env: { PREFLIGHT_PROFILE_PROVIDER: 'apify_pool' },
         })).resolves.toBe('capacity_pending');
 
         expect(store.deferProviderCapacity).toHaveBeenCalledOnce();
         expect(getProfile).not.toHaveBeenCalled();
-        expect(getAuthenticatedProfile).not.toHaveBeenCalled();
         expect(getFallbackProfile).not.toHaveBeenCalled();
         expect(runs.reserve).not.toHaveBeenCalled();
     });
