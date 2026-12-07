@@ -31,14 +31,16 @@ CREATE TEMPORARY TABLE nonpersonal_revision_plan (
     line_two text
 ) ON COMMIT DROP;
 
--- {c} is the candidate's stored full name and {t} the target's.
+-- {c} is the candidate's stored full name and {t} the target's. The lines follow the stored
+-- interaction-card format the result reader enforces (storedRiskNarrativeLinesV1Schema): one sentence,
+-- then two, each ending in 요, an interaction term, and no number, quantity word or coverage caveat.
 INSERT INTO nonpersonal_revision_plan VALUES
     (4, 1, 9.1, 'high_risk', 1,
-     '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였고, 가장 최근 맞팔한 여자 계정 중 두 번째예요.',
-     '바다 여행과 노들섬 나들이, 러닝 기록까지 {c}님의 소소한 일상이 피드에 단정하게 담겨 있어요.'),
+     '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였어요.',
+     '{c}님은 {t}님이 가장 최근에 맞팔한 여자 계정 가운데 하나예요. 바다 여행과 노들섬 나들이, 러닝 기록까지 소소한 일상이 피드에 단정하게 담겨 있어요.'),
     (6, 2, 8.2, 'high_risk', 2,
      '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였어요.',
-     '뉴욕과 태국 등 해외여행 기록과 지인들과의 일상이 {c}님 피드에 자연스럽게 담겨 있어요.'),
+     '뉴욕과 태국 등 해외여행 기록이 {c}님 피드에 차곡차곡 쌓여 있어요. 지인들과 보내는 평범한 일상도 자연스럽게 담겨 있어요.'),
     (3, 3, 6.5, 'caution', 1, NULL, NULL),
     (9, 4, 6.3, 'caution', 2, NULL, NULL),
     (1, 5, 3.5, 'normal', NULL, NULL, NULL),
@@ -64,7 +66,7 @@ FROM public.analysis_v2_result_revision_female_rows AS f WHERE false;
 DO $migration$
 DECLARE
     target constant text := '3cb8ffc82b6c116259ae1166eac31c0ec513386c7338a0e9793dc14230800e1f';
-    expected_rows constant text := '8172b61853b491d0a88d07f9e6a029a5ecff6af22a3ff507d45698bf1cea06d2';
+    expected_rows constant text := 'c3d919414562bf2e9ed5729614e62d67027463f5570ecce835da41b2a86721e1';
     v_request uuid;
     v_summary public.analysis_v2_result_summaries%ROWTYPE;
     v_target_name text;
@@ -86,7 +88,7 @@ BEGIN
       AND (r.status, r.pipeline_version, r.plan_access_mode_snapshot, r.selected_plan_id_snapshot)
           = ('completed', 'v2', 'production', 'standard')
       AND r.policy_versions_snapshot = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}'::jsonb
-    FOR UPDATE OF r;
+    FOR UPDATE OF o, r;
     IF v_request IS NULL THEN
         RAISE EXCEPTION 'NONPERSONAL_REVISION_85A719_TARGET_DRIFT';
     END IF;
@@ -99,9 +101,13 @@ BEGIN
     IF EXISTS (SELECT FROM public.analysis_v2_result_revisions rev WHERE rev.request_id = v_request) THEN
         RAISE EXCEPTION 'NONPERSONAL_REVISION_85A719_ALREADY_REVISED';
     END IF;
-    SELECT encode(sha256(convert_to(string_agg(
+    -- Pins every field the revision copies or renders, plus the target name used in the lines.
+    SELECT encode(sha256(convert_to(md5(coalesce(v_summary.target_full_name, '')) || E'\n' || string_agg(
             f.candidate_id || '|' || f.sort_ordinal || '|' || f.display_score::text || '|' || f.risk_band
-            || '|' || coalesce(f.featured_rank::text, '-') || '|' || f.analysis_depth,
+            || '|' || coalesce(f.featured_rank::text, '-') || '|' || coalesce(f.recent_mutual_rank::text, '-')
+            || '|' || f.analysis_depth || '|' || f.instagram_id || '|' || md5(coalesce(f.full_name, ''))
+            || '|' || md5(coalesce(f.profile_image_url, '')) || '|' || md5(coalesce(f.bio, ''))
+            || '|' || md5(f.one_line_overview),
             E'\n' ORDER BY f.sort_ordinal), 'UTF8')), 'hex')
     INTO v_rows_sha
     FROM public.analysis_v2_female_results f WHERE f.request_id = v_request;
@@ -134,6 +140,8 @@ BEGIN
 
     SELECT encode(sha256(convert_to(concat_ws(E'\n', 'analysis-v2-nonpersonal-revision-payload:v1',
             v_request::text, v_rows_sha,
+            encode(sha256(convert_to('feature-subject-screen:nonpersonal-subject-v1:pet,business', 'UTF8')), 'hex'),
+            v_summary.male_count::text, v_summary.female_count::text, v_summary.unknown_count::text,
             jsonb_agg(to_jsonb(x) - 'revision_id' ORDER BY x.sort_ordinal)::text), 'UTF8')), 'hex')
     INTO v_payload_hash
     FROM nonpersonal_revision_rows x;
