@@ -1,23 +1,36 @@
 export const KAKAO_ATTRIBUTION_COOKIE = 'kakao_signup_attribution';
-export const SIGNUP_ATTRIBUTION_LABELS = ['직접 방문', 'UTM: 카카오', 'UTM: 구글', 'UTM: 인스타그램', 'UTM: 네이버', 'UTM: 기타', '외부 참조: 카카오', '외부 참조: 구글', '외부 참조: 인스타그램', '외부 참조: 네이버', '외부 참조: 기타'] as const;
+export const SIGNUP_ATTRIBUTION_LABELS = ['직접 방문', 'UTM: 카카오', 'UTM: 카카오톡', 'UTM: 구글', 'UTM: 인스타그램', 'UTM: 네이버', 'UTM: X', 'UTM: 쓰레드', 'UTM: 기타', '외부 참조: 카카오', '외부 참조: 구글', '외부 참조: 인스타그램', '외부 참조: 네이버', '외부 참조: 기타'] as const;
 const LABELS = new Set<string>(SIGNUP_ATTRIBUTION_LABELS);
+/** An unrecognised utm_source is shown as-is; the database check uses the same shape. */
+const RAW_UTM_SOURCE = /^[0-9a-z가-힣._-]{1,40}$/;
+const RAW_UTM_LABEL = /^UTM: [0-9a-z가-힣._-]{1,40}$/;
+const UTM_SOURCE_NAMES: Readonly<Record<string, string>> = {
+    kakao: '카카오',
+    kakaotalk: '카카오톡',
+    google: '구글',
+    instagram: '인스타그램',
+    insta: '인스타그램',
+    ig: '인스타그램',
+    naver: '네이버',
+    x: 'X',
+    twitter: 'X',
+    threads: '쓰레드',
+};
 
 function isNaverHostname(host: string): boolean {
     return /(^|\.)(naver\.com|naver\.me)$/.test(host);
 }
 
-function sourceLabel(value: string): string {
-    if (value.toLowerCase() === 'kakao') return '카카오';
-    if (value.toLowerCase() === 'google') return '구글';
-    if (value.toLowerCase() === 'instagram') return '인스타그램';
-    if (value.toLowerCase() === 'naver') return '네이버';
-    return '기타';
+function utmSourceLabel(value: string | null): string | null {
+    const source = value?.normalize('NFC').trim().toLowerCase();
+    if (!source || !RAW_UTM_SOURCE.test(source)) return null;
+    return `UTM: ${Object.hasOwn(UTM_SOURCE_NAMES, source) ? UTM_SOURCE_NAMES[source] : source}`;
 }
 
-/** Produces only a bounded label; raw query/referrer values are never retained. */
+/** Produces a short label; only utm_source is kept, never the rest of the query or referrer. */
 export function classifyKakaoSignupAttribution(search: string, referrer: string): string {
-    const source = new URLSearchParams(search).get('utm_source');
-    if (source && /^[a-z]{2,20}$/i.test(source)) return `UTM: ${sourceLabel(source)}`;
+    const utm = utmSourceLabel(new URLSearchParams(search).get('utm_source'));
+    if (utm) return utm;
     try {
         const host = new URL(referrer).hostname.toLowerCase();
         if (/(^|\.)kakao\.com$/.test(host)) return '외부 참조: 카카오';
@@ -28,8 +41,12 @@ export function classifyKakaoSignupAttribution(search: string, referrer: string)
     } catch { return '직접 방문'; }
 }
 
+export function isSignupAttributionLabel(value: string): boolean {
+    return LABELS.has(value) || RAW_UTM_LABEL.test(value);
+}
+
 export function validKakaoSignupAttribution(value: string | undefined): string | null {
-    return value && LABELS.has(value) ? value : null;
+    return value && isSignupAttributionLabel(value) ? value : null;
 }
 
 /** Only a public HTTP(S) origin survives; paths, query, fragments and credentials never do. */

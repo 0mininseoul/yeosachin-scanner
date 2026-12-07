@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SIGNUP_ATTRIBUTION_LABELS } from '@/lib/services/identity/kakao-signup-attribution';
+import { isSignupAttributionLabel } from '@/lib/services/identity/kakao-signup-attribution';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
@@ -16,7 +16,7 @@ type RpcClient = {
 
 const instagramId = z.string().regex(/^[a-z0-9._]{1,30}$/);
 const timestamp = z.string().datetime({ offset: true });
-const attributionLabel = z.enum(SIGNUP_ATTRIBUTION_LABELS);
+const attributionLabel = z.string().refine(isSignupAttributionLabel);
 export const leadMappingStatusSchema = z.enum([
     'legacy_unlinked', 'anonymous_device', 'authenticated_user', 'unlinked_after_deletion',
 ]);
