@@ -201,6 +201,11 @@ export function estimateVertexAiInputTokens(
 export interface VertexAiBudgetLimits {
     perRunUsd: number;
     perOrderUsd: number;
+    /**
+     * Base UTC-day limit. In the shared Supabase store (migration 20261208110000) non-paid
+     * spend keeps this limit on its own, while paid earlybird orders may go past it by their
+     * own allowance up to the policy's hard ceiling (public.vertex_ai_budget_day_policy).
+     */
     dailyUsd: number;
 }
 

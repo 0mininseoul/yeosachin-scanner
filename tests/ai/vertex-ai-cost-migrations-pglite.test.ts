@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite, type Results } from '@electric-sql/pglite';
 
 const migrationsDirectory = new URL('../../supabase/migrations/', import.meta.url);
@@ -13,6 +13,9 @@ const fenceMigration = readFileSync(new URL(
 ), 'utf8');
 const budgetDenialMigration = readFileSync(new URL(
     '20261126100004_classify_open_vertex_budget_reservations.sql', migrationsDirectory,
+), 'utf8');
+const paidDayHeadroomMigration = readFileSync(new URL(
+    '20261208110000_paid_orders_bring_daily_ai_headroom.sql', migrationsDirectory,
 ), 'utf8');
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
@@ -240,6 +243,11 @@ describe('Vertex AI cost migrations in PGlite', () => {
         await db.exec(budgetMigration);
         await db.exec(budgetDenialMigration);
         await db.exec(fenceMigration);
+        await db.exec(`ALTER TABLE public.earlybird_orders
+            ADD COLUMN paid_at TIMESTAMPTZ,
+            ADD COLUMN actual_amount_krw INTEGER,
+            ADD COLUMN status TEXT NOT NULL DEFAULT 'paid'`);
+        await db.exec(paidDayHeadroomMigration);
         await query(
             `INSERT INTO public.test_v2_policy_requests(id, policy_versions_snapshot)
              VALUES ($1, $2::jsonb), ($3, $4::jsonb)`,
@@ -431,5 +439,127 @@ describe('Vertex AI cost migrations in PGlite', () => {
         const retried = await reserve('cross-day-cancelled', { dayKey: null });
         expect(retried.reservation_id).not.toBe(cancelled.reservation_id);
         expect(dayKeyValue(retried.day_key)).not.toBe('2000-01-01');
+    });
+
+    describe('paid orders bring their own daily headroom', () => {
+        const PAID_1 = 'aaaaaaaa-0000-4000-8000-000000000001';
+        const PAID_2 = 'aaaaaaaa-0000-4000-8000-000000000002';
+        const COUPON = 'aaaaaaaa-0000-4000-8000-000000000003';
+        const REFUNDED = 'aaaaaaaa-0000-4000-8000-000000000004';
+        type BudgetError = { code: string; message: string; hint?: string; detail: string };
+
+        const setPolicy = (patch: string) => query(`UPDATE public.vertex_ai_budget_day_policy SET ${patch}`);
+        const settle = async (row: ReservationRow, actual: number | null) => asService(
+            'SELECT * FROM public.settle_vertex_ai_budget($1,$2,$3)', [row.reservation_key, row.reservation_id, actual],
+        );
+        const denial = (promise: Promise<unknown>) => promise.then(
+            () => { throw new Error('expected a day denial'); },
+            (error: BudgetError) => error,
+        );
+
+        beforeAll(async () => {
+            await query(`INSERT INTO public.earlybird_orders (id, paid_at, actual_amount_krw, status) VALUES
+                ($1, now(), 3900, 'analysis_in_progress'), ($2, now(), 6900, 'completed'),
+                ($3, now(), 0, 'analysis_in_progress'), ($4, now(), 3900, 'refunded')`,
+            [PAID_1, PAID_2, COUPON, REFUNDED]);
+        });
+
+        afterEach(async () => {
+            await setPolicy('enabled = true, paid_order_allowance_usd = 5, hard_ceiling_usd = 1000, warn_ratio = 0.8');
+        });
+
+        it('lets each paid order add its allowance while free spend keeps the base limit on its own', async () => {
+            await setPolicy('paid_order_allowance_usd = 0.5, hard_ceiling_usd = 10');
+            const day = { dayKey: '1999-02-01', daily: 1, perRun: 2, perOrder: 2 };
+            await settle(await reserve('pd-free-a', { ...day, estimatedCost: 0.9 }), 0.9);
+            // Past the base limit of 1: one paid order may spend up to 1 + 1 x 0.5.
+            await settle(await reserve('pd-paid1-a', { ...day, orderId: PAID_1, estimatedCost: 0.5 }), 0.5);
+            const volume = await denial(reserve('pd-paid1-b', { ...day, orderId: PAID_1, estimatedCost: 0.2 }));
+            expect(volume).toMatchObject({ code: 'P0001', message: 'VERTEX_AI_BUDGET_EXCEEDED:day:1999-02-01', hint: undefined });
+            expect(JSON.parse(volume.detail)).toEqual({
+                scope: 'day', pool: 'paid', binding: 'paid_volume', limitUsd: 1.5, paidOrders: 1,
+                settledUsd: 1.4, staleReservedUsd: 0, freshReservedUsd: 0, requestedUsd: 0.2,
+            });
+            // A second paid order brings its own allowance.
+            await reserve('pd-paid2-a', { ...day, orderId: PAID_2, estimatedCost: 0.2 });
+            // Free spend is 0.9 of its own base limit 1, whatever paid orders spent.
+            const free = await denial(reserve('pd-free-b', { ...day, estimatedCost: 0.2 }));
+            expect(JSON.parse(free.detail)).toMatchObject({ pool: 'free', binding: 'base', limitUsd: 1, settledUsd: 0.9 });
+            await reserve('pd-free-c', { ...day, estimatedCost: 0.1 });
+            // Coupon and refunded orders are not paid spend.
+            for (const orderId of [COUPON, REFUNDED]) {
+                const refused = await denial(reserve('pd-unpaid-' + orderId.slice(-1), { ...day, orderId, estimatedCost: 0.05 }));
+                expect(JSON.parse(refused.detail)).toMatchObject({ pool: 'free', binding: 'base' });
+            }
+        });
+
+        it('waits on a fresh paid hold and stops every pool at the hard ceiling', async () => {
+            await setPolicy('hard_ceiling_usd = 1.2');
+            const day = { dayKey: '1999-02-02', daily: 1, perRun: 2, perOrder: 2 };
+            const first = await reserve('hc-paid1-a', { ...day, orderId: PAID_1, estimatedCost: 1 });
+            const second = await reserve('hc-paid1-b', { ...day, orderId: PAID_1, estimatedCost: 0.15 });
+            const pending = await denial(reserve('hc-paid1-c', { ...day, orderId: PAID_1, estimatedCost: 0.1 }));
+            expect(pending.hint).toBe('VERTEX_AI_BUDGET_CAPACITY_PENDING');
+            expect(JSON.parse(pending.detail)).toMatchObject({ pool: 'paid', binding: 'hard_ceiling', limitUsd: 1.2 });
+            await settle(first, 1);
+            await settle(second, 0.15);
+            const hard = await denial(reserve('hc-paid1-c', { ...day, orderId: PAID_1, estimatedCost: 0.1 }));
+            expect(hard.hint).toBeUndefined();
+            await reserve('hc-free-a', { ...day, estimatedCost: 0.01 });
+            const free = await denial(reserve('hc-free-b', { ...day, estimatedCost: 0.1 }));
+            expect(JSON.parse(free.detail)).toMatchObject({ pool: 'free', binding: 'hard_ceiling', limitUsd: 1.2 });
+        });
+
+        it('keeps a run overrun on its own fresh hold retryable while a paid day is past the base limit', async () => {
+            await setPolicy('paid_order_allowance_usd = 0.5, hard_ceiling_usd = 10');
+            const day = { dayKey: '1999-02-04', daily: 1, perRun: 0.6, perOrder: 100, runId: 'rp-run', orderId: PAID_1 };
+            await settle(await reserve('rp-free-a', { ...day, runId: 'rp-free-run', orderId: undefined, perRun: 2, estimatedCost: 0.9 }), 0.9);
+            // Day total 1.3 is past the base limit 1 but inside the paid limit 1 + 1 x 0.5.
+            const held = await reserve('rp-paid1-a', { ...day, estimatedCost: 0.4 });
+            const retry = { ...day, estimatedCost: 0.3 };
+            const pending = await denial(reserve('rp-paid1-b', retry));
+            expect(pending.message).toMatch(/^VERTEX_AI_BUDGET_EXCEEDED:run:/);
+            expect(pending.hint).toBe('VERTEX_AI_BUDGET_CAPACITY_PENDING');
+            // With the policy off the day is past its single shared limit, so the overrun is final.
+            await setPolicy('enabled = false');
+            expect((await denial(reserve('rp-paid1-b', retry))).hint).toBeUndefined();
+            await setPolicy('enabled = true');
+            await settle(held, 0.25);
+            await expect(reserve('rp-paid1-b', retry)).resolves.toMatchObject({ reservation_key: 'rp-paid1-b' });
+        });
+
+        it('restores the single shared limit when the policy is switched off', async () => {
+            await setPolicy('enabled = false');
+            const day = { dayKey: '1999-02-03', daily: 1, perRun: 2, perOrder: 100 };
+            await reserve('off-free-a', { ...day, estimatedCost: 0.6 });
+            const refused = await denial(reserve('off-paid1-a', { ...day, orderId: PAID_1, estimatedCost: 0.5 }));
+            expect(JSON.parse(refused.detail)).toMatchObject({ pool: 'shared', binding: 'base', limitUsd: 1 });
+        });
+
+        it('queues one alert per budget day and level and keeps the policy private', async () => {
+            const claim = async () => (await asService<{ level: string; spent_usd: string; paid_orders: number }>(
+                'SELECT level, spent_usd, paid_orders FROM public.claim_vertex_ai_budget_alerts_v1(5)',
+            )).rows;
+            const today = { dayKey: null, daily: 100, perRun: 100, perOrder: 100 };
+            await setPolicy('paid_order_allowance_usd = 0.05, hard_ceiling_usd = 100');
+            const orders = Array.from({ length: 10 }, (_, index) =>
+                `bbbbbbbb-0000-4000-8000-${String(index).padStart(12, '0')}`);
+            for (const orderId of orders) {
+                await query(`INSERT INTO public.earlybird_orders (id, paid_at, actual_amount_krw, status)
+                    VALUES ($1, now(), 3900, 'analysis_in_progress')`, [orderId]);
+                await reserve('alert-' + orderId.slice(-2), { ...today, orderId, estimatedCost: 0.045 });
+            }
+            expect((await claim()).map(row => [row.level, row.paid_orders])).toEqual([['paid_average', 10]]);
+            await setPolicy('paid_order_allowance_usd = 0.05, hard_ceiling_usd = 0.45');
+            expect((await claim()).map(row => row.level).sort()).toEqual(['ceiling', 'warn']);
+            expect(await claim()).toEqual([]);
+            const privileges = await asService<{ policy: boolean; decision: boolean; claim: boolean }>(
+                `SELECT has_table_privilege(current_user, 'public.vertex_ai_budget_day_policy', 'SELECT') AS policy,
+                        has_function_privilege(current_user,
+                            'public.vertex_ai_budget_day_decision_v1(text,date,numeric,numeric,numeric)', 'EXECUTE') AS decision,
+                        has_function_privilege(current_user, 'public.claim_vertex_ai_budget_alerts_v1(integer)', 'EXECUTE') AS claim`,
+            );
+            expect(privileges.rows[0]).toEqual({ policy: false, decision: false, claim: true });
+        });
     });
 });

@@ -17,7 +17,7 @@ import {
     purgeConfiguredResultImages,
 } from '@/lib/services/media/result-image-purge';
 import { deliverPaidResultEmails } from '@/lib/services/earlybird/result-email';
-import { deliverPaidAnalysisAlerts } from '@/lib/services/analysis/paid-analysis-alerts';
+import { deliverAiBudgetAlerts, deliverPaidAnalysisAlerts } from '@/lib/services/analysis/paid-analysis-alerts';
 import { observeRoute } from '@/lib/observability/request';
 import { assertAnalysisWorkerWorkloadRole } from '@/lib/services/analysis/workload-role';
 import { devLiveWorkerRequestBoundary } from '@/lib/services/dev-ui/live-runtime';
@@ -67,14 +67,16 @@ async function handlePOST(request: Request) {
         generalRecovery = Promise.reject(error);
     }
 
-    const [generalResult, canaryResult, resultImagePurgeResult, emailResult, alertResult] =
-        await Promise.allSettled([
+    const [
+        generalResult, canaryResult, resultImagePurgeResult, emailResult, alertResult, aiBudgetAlertResult,
+    ] = await Promise.allSettled([
             generalRecovery,
             recoverExpiredProfileProviderCanaries(),
             purgeConfiguredResultImages(),
             deliverPaidResultEmails(),
             // Operator alerts never throw and never change this sweep's status.
             deliverPaidAnalysisAlerts(),
+            deliverAiBudgetAlerts(),
         ]);
     if (
         generalResult.status === 'rejected'
@@ -95,6 +97,7 @@ async function handlePOST(request: Request) {
             resultImagePurge,
             resultEmails: emailResult.value,
             paidAnalysisAlerts: alertResult.status === 'fulfilled' ? alertResult.value : null,
+            aiBudgetAlerts: aiBudgetAlertResult.status === 'fulfilled' ? aiBudgetAlertResult.value : null,
         },
         {
             status: summary.failed === 0

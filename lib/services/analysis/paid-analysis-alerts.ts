@@ -4,9 +4,9 @@ import { formatKst } from '@/lib/services/identity/kakao-signup-discord';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 // Operator alerts for paid orders that stopped in manual review or are still running
-// 30 minutes after payment. The paid worker's five-minute recovery sweep delivers them.
-// Messages carry only an order reference, plan, times, state and error code: never
-// buyer data, target accounts or URLs.
+// 30 minutes after payment, and for daily AI spend nearing its safety ceiling. The paid
+// worker's five-minute recovery sweep delivers them. Messages carry only an order reference,
+// plan, times, state, error code and dollar totals: never buyer data, target accounts or URLs.
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DISCORD_TIMEOUT_MS = 10_000;
@@ -105,14 +105,21 @@ function retryAfterSeconds(response: Response): number {
     return Number.isFinite(seconds) ? Math.min(900, Math.max(1, Math.ceil(seconds))) : 60;
 }
 
+interface ClaimedAlert {
+    id: string;
+    claim_token: string;
+    attempts: number;
+}
+
 async function finish(
-    item: PaidAnalysisAlertItem,
+    completeRpc: string,
+    item: ClaimedAlert,
     outcome: FinishOutcome,
     failureCode: string | null = null,
     retryAfter = 0,
 ): Promise<void> {
     try {
-        const { error } = await supabaseAdmin.rpc('complete_paid_analysis_alert_v1', {
+        const { error } = await supabaseAdmin.rpc(completeRpc, {
             p_id: item.id,
             p_claim_token: item.claim_token,
             p_outcome: outcome,
@@ -126,16 +133,20 @@ async function finish(
 }
 
 /** Returns true when the alert reached Discord. */
-async function sendClaimedItem(
-    item: PaidAnalysisAlertItem,
+async function sendClaimedItem<T extends ClaimedAlert>(
+    item: T,
+    completeRpc: string,
+    buildPayload: (item: T) => unknown,
     config: DiscordConfig,
     fetcher: typeof fetch,
 ): Promise<boolean> {
+    const done = (outcome: FinishOutcome, failureCode: string | null = null, retryAfter = 0) =>
+        finish(completeRpc, item, outcome, failureCode, retryAfter);
     let body: string;
     try {
-        body = JSON.stringify(buildPaidAnalysisAlertPayload(item));
+        body = JSON.stringify(buildPayload(item));
     } catch {
-        await finish(item, 'failed', 'ALERT_PAYLOAD_INVALID');
+        await done('failed', 'ALERT_PAYLOAD_INVALID');
         operationalFailure('ALERT_PAYLOAD_INVALID');
         return false;
     }
@@ -152,21 +163,21 @@ async function sendClaimedItem(
             },
         );
         if (response.ok) {
-            await finish(item, 'sent');
+            await done('sent');
             return true;
         }
         if (response.status === 429 && item.attempts < MAX_DELIVERY_ATTEMPTS) {
-            await finish(item, 'retry', 'RATE_LIMITED', retryAfterSeconds(response));
+            await done('retry', 'RATE_LIMITED', retryAfterSeconds(response));
             return false;
         }
         const code = response.status >= 500
             ? 'DISCORD_5XX_AMBIGUOUS'
             : response.status === 429 ? 'DISCORD_RATE_LIMITED' : 'DISCORD_REJECTED';
-        await finish(item, response.status >= 500 ? 'ambiguous_failed' : 'failed', code);
+        await done(response.status >= 500 ? 'ambiguous_failed' : 'failed', code);
         operationalFailure(code);
         return false;
     } catch {
-        await finish(item, 'ambiguous_failed', 'DISCORD_TIMEOUT_OR_NETWORK_AMBIGUOUS');
+        await done('ambiguous_failed', 'DISCORD_TIMEOUT_OR_NETWORK_AMBIGUOUS');
         operationalFailure('DISCORD_TIMEOUT_OR_NETWORK_AMBIGUOUS');
         return false;
     } finally {
@@ -201,8 +212,120 @@ export async function deliverPaidAnalysisAlerts(options: {
         return { enabled: true, claimed: 0, failed: 1 };
     }
 
-    const sent = await Promise.all(
-        claimed.map(item => sendClaimedItem(item, config, options.fetcher ?? fetch)),
-    );
+    const sent = await Promise.all(claimed.map(item => sendClaimedItem(
+        item,
+        'complete_paid_analysis_alert_v1',
+        (claimedItem: PaidAnalysisAlertItem) => buildPaidAnalysisAlertPayload(claimedItem),
+        config,
+        options.fetcher ?? fetch,
+    )));
+    return { enabled: true, claimed: claimed.length, failed: sent.filter(ok => !ok).length };
+}
+
+// Daily AI spend alerts (migration 20261208110000). One alert per UTC budget day and level:
+// warn (spend reached warn_ratio of the hard ceiling), ceiling (98% of it: paid orders are
+// about to wait) and paid_average (ten or more paid orders averaging warn_ratio of the allowance).
+
+export type AiBudgetAlertLevel = 'warn' | 'ceiling' | 'paid_average';
+
+export interface AiBudgetAlertItem extends ClaimedAlert {
+    level: AiBudgetAlertLevel;
+    day_key: string;
+    spent_usd: number | string | null;
+    paid_spent_usd: number | string | null;
+    paid_orders: number | null;
+    hard_ceiling_usd: number | string | null;
+    paid_order_allowance_usd: number | string | null;
+    warn_ratio: number | string | null;
+}
+
+function amount(value: number | string | null): number | null {
+    const parsed = typeof value === 'string' ? Number(value) : value;
+    return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null;
+}
+
+function usd(value: number | null): string {
+    return value === null ? '-' : `$${value.toLocaleString('en-US', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+    })}`;
+}
+
+/** The UTC budget day runs from 09:00 KST on that date to 09:00 KST the next day. */
+function budgetDayWindow(dayKey: string): string {
+    const start = new Date(`${dayKey.slice(0, 10)}T00:00:00Z`);
+    if (Number.isNaN(start.getTime())) return '-';
+    const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+    return `${formatKst(start)} ~ ${formatKst(end)}`;
+}
+
+export function buildAiBudgetAlertPayload(item: AiBudgetAlertItem) {
+    const spent = amount(item.spent_usd);
+    const ceiling = amount(item.hard_ceiling_usd);
+    const paidSpent = amount(item.paid_spent_usd);
+    const allowance = amount(item.paid_order_allowance_usd);
+    const ratio = amount(item.warn_ratio);
+    const paidOrders = Number.isSafeInteger(item.paid_orders) ? item.paid_orders as number : null;
+    const titles: Readonly<Record<AiBudgetAlertLevel, string>> = {
+        warn: `⚠️ 오늘 AI 지출이 안전 상한의 ${ratio === null ? '경고선' : `${Math.round(ratio * 100)}%`}를 넘었어요`,
+        ceiling: '🚨 오늘 AI 지출이 안전 상한에 닿았어요. 유료 분석이 대기할 수 있어요',
+        paid_average: '⚠️ 유료 주문당 AI 지출이 허용액에 가까워요',
+    };
+    return {
+        embeds: [{
+            title: titles[item.level] ?? '⚠️ AI 일일 지출 알림',
+            description: '조정: vertex_ai_budget_day_policy (hard_ceiling_usd · paid_order_allowance_usd · enabled)',
+            color: item.level === 'ceiling' ? 0xED4245 : 0xFEE75C,
+            fields: [
+                { name: '예산일', value: budgetDayWindow(item.day_key), inline: false },
+                { name: '오늘 AI 지출', value: usd(spent), inline: true },
+                { name: '안전 상한', value: usd(ceiling), inline: true },
+                { name: '유료 주문', value: paidOrders === null ? '-' : `${paidOrders}건`, inline: true },
+                {
+                    name: '유료 주문당 평균',
+                    value: usd(paidOrders && paidSpent !== null ? paidSpent / paidOrders : null),
+                    inline: true,
+                },
+                { name: '주문당 허용액', value: usd(allowance), inline: true },
+            ],
+        }],
+        allowed_mentions: { parse: [] },
+    };
+}
+
+/**
+ * Enqueues today's AI spend alerts and delivers up to `limit` of them.
+ * Never throws: an alert problem must not change the recovery sweep's result.
+ */
+export async function deliverAiBudgetAlerts(options: {
+    limit?: number;
+    fetcher?: typeof fetch;
+    env?: NodeJS.ProcessEnv;
+} = {}): Promise<PaidAnalysisAlertSummary> {
+    const config = configuredDiscord(options.env ?? process.env);
+    if (!config) return { enabled: false, claimed: 0, failed: 0 };
+
+    let claimed: AiBudgetAlertItem[];
+    try {
+        const { data, error } = await supabaseAdmin.rpc('claim_vertex_ai_budget_alerts_v1', {
+            p_limit: Math.max(1, Math.min(options.limit ?? 3, 10)),
+        });
+        if (error) {
+            operationalFailure('AI_BUDGET_OUTBOX_CLAIM_FAILED');
+            return { enabled: true, claimed: 0, failed: 1 };
+        }
+        claimed = (data ?? []) as AiBudgetAlertItem[];
+    } catch {
+        operationalFailure('AI_BUDGET_OUTBOX_CLAIM_FAILED');
+        return { enabled: true, claimed: 0, failed: 1 };
+    }
+
+    const sent = await Promise.all(claimed.map(item => sendClaimedItem(
+        item,
+        'complete_vertex_ai_budget_alert_v1',
+        buildAiBudgetAlertPayload,
+        config,
+        options.fetcher ?? fetch,
+    )));
     return { enabled: true, claimed: claimed.length, failed: sent.filter(ok => !ok).length };
 }

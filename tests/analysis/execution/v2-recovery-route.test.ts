@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     purgeResultImages: vi.fn(),
     deliverResultEmails: vi.fn(),
     deliverAlerts: vi.fn(),
+    deliverBudgetAlerts: vi.fn(),
     afterTask: vi.fn(),
     operationalEmit: vi.fn(),
     flush: vi.fn(),
@@ -47,6 +48,7 @@ vi.mock('@/lib/services/earlybird/result-email', () => ({
 }));
 vi.mock('@/lib/services/analysis/paid-analysis-alerts', () => ({
     deliverPaidAnalysisAlerts: mocks.deliverAlerts,
+    deliverAiBudgetAlerts: mocks.deliverBudgetAlerts,
 }));
 vi.mock('server-only', () => ({}));
 vi.mock('next/server', async importOriginal => {
@@ -84,6 +86,7 @@ describe('analysis V2 recovery route', () => {
         mocks.scan.mockResolvedValue([]);
         mocks.deliverResultEmails.mockResolvedValue({ accepted: 0, failed: 0, enabled: true });
         mocks.deliverAlerts.mockResolvedValue({ enabled: false, claimed: 0, failed: 0 });
+        mocks.deliverBudgetAlerts.mockResolvedValue({ enabled: false, claimed: 0, failed: 0 });
         mocks.recover.mockResolvedValue({
             scanned: 2,
             dispatched: 1,

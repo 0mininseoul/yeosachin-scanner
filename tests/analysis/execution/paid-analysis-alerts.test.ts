@@ -6,8 +6,11 @@ vi.mock('server-only', () => ({}));
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: { rpc: mocks.rpc } }));
 
 import {
+    buildAiBudgetAlertPayload,
     buildPaidAnalysisAlertPayload,
+    deliverAiBudgetAlerts,
     deliverPaidAnalysisAlerts,
+    type AiBudgetAlertItem,
     type PaidAnalysisAlertItem,
 } from '@/lib/services/analysis/paid-analysis-alerts';
 
@@ -123,5 +126,67 @@ describe('paid analysis alerts', () => {
             { name: '결제 후 경과', value: '2시간 30분', inline: true },
             { name: '동시 실행 대기', value: '2시간 30분', inline: true },
         ]);
+    });
+
+    describe('daily AI spend', () => {
+        const budget = (overrides: Partial<AiBudgetAlertItem> = {}): AiBudgetAlertItem => ({
+            id: 'budget-1',
+            claim_token: 'claim-b1',
+            attempts: 1,
+            level: 'warn',
+            day_key: '2026-12-08',
+            spent_usd: 812.5,
+            paid_spent_usd: '780.25',
+            paid_orders: 350,
+            hard_ceiling_usd: '1000',
+            paid_order_allowance_usd: 5,
+            warn_ratio: '0.8',
+            ...overrides,
+        });
+
+        it('shows the KST budget window, dollar totals and where to adjust, never an order', () => {
+            const payload = buildAiBudgetAlertPayload(budget());
+            expect(payload.allowed_mentions).toEqual({ parse: [] });
+            expect(payload.embeds[0].title).toContain('80%');
+            expect(payload.embeds[0].description).toContain('vertex_ai_budget_day_policy');
+            expect(payload.embeds[0].fields).toEqual([
+                { name: '예산일', value: '2026-12-08 09:00 (KST) ~ 2026-12-09 09:00 (KST)', inline: false },
+                { name: '오늘 AI 지출', value: '$812.50', inline: true },
+                { name: '안전 상한', value: '$1,000.00', inline: true },
+                { name: '유료 주문', value: '350건', inline: true },
+                { name: '유료 주문당 평균', value: '$2.23', inline: true },
+                { name: '주문당 허용액', value: '$5.00', inline: true },
+            ]);
+            const stopped = buildAiBudgetAlertPayload(budget({ level: 'ceiling', paid_orders: 0, spent_usd: null }));
+            expect(stopped.embeds[0].title).toContain('대기');
+            expect(stopped.embeds[0].fields.slice(1, 5).map(field => field.value)).toEqual(['-', '$1,000.00', '0건', '-']);
+        });
+
+        it('completes each claim on the budget outbox and never throws', async () => {
+            mocks.rpc.mockImplementation(async (name: string) => (
+                name === 'claim_vertex_ai_budget_alerts_v1'
+                    ? { data: [budget(), budget({ id: 'budget-2', claim_token: 'claim-b2', level: 'paid_average' })], error: null }
+                    : { data: null, error: null }
+            ));
+            const fetcher = vi.fn()
+                .mockResolvedValueOnce(new Response('{}', { status: 200 }))
+                .mockResolvedValueOnce(new Response('{}', { status: 400 }));
+            await expect(deliverAiBudgetAlerts({ env, fetcher }))
+                .resolves.toEqual({ enabled: true, claimed: 2, failed: 1 });
+            expect(mocks.rpc).toHaveBeenCalledWith('claim_vertex_ai_budget_alerts_v1', { p_limit: 3 });
+            const completions = mocks.rpc.mock.calls
+                .filter(([name]) => name === 'complete_vertex_ai_budget_alert_v1')
+                .map(([, args]) => [args.p_id, args.p_outcome, args.p_failure_code]);
+            expect(completions).toEqual(expect.arrayContaining([
+                ['budget-1', 'sent', null],
+                ['budget-2', 'failed', 'DISCORD_REJECTED'],
+            ]));
+
+            mocks.rpc.mockRejectedValue(new Error('db down'));
+            await expect(deliverAiBudgetAlerts({ env, fetcher: vi.fn() }))
+                .resolves.toEqual({ enabled: true, claimed: 0, failed: 1 });
+            await expect(deliverAiBudgetAlerts({ env: {} as NodeJS.ProcessEnv, fetcher: vi.fn() }))
+                .resolves.toEqual({ enabled: false, claimed: 0, failed: 0 });
+        });
     });
 });
