@@ -100,10 +100,12 @@ export default async function OperatorPreflightScreenPage({ params }: { params: 
         return <Shell title="B-lite 결과를 불러오지 못했습니다"><p className="mt-4 text-[14px] text-fg-dim">잠시 후 다시 시도해 주세요.</p></Shell>;
     }
     const dto = precheckoutBliteV1Schema.safeParse(cached?.data?.dto);
+    const postsCount = z.number().int().nonnegative()
+        .safeParse((source === 'live' ? row : archive)?.target_posts_count).data;
     return <Shell title={`@${screen.target.username}`}>
         {source === 'archive'
             ? <p className="mt-2 text-[12px] text-fg-dim">운영자 보관본 · 유저 화면은 만료됐습니다{archive?.captured_at ? ` · 보관 ${new Date(String(archive.captured_at)).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' })}` : ''} · 프로필 사진은 인스타그램 링크 만료로 안 보일 수 있습니다</p>
             : null}
-        <PreflightScreen preflight={screen} viewedScreen={viewed.data} dto={dto.data} showProfileImage={observed.data?.show_profile_image === true} />
+        <PreflightScreen preflight={screen} viewedScreen={viewed.data} dto={dto.data} postsCount={postsCount} showProfileImage={observed.data?.show_profile_image === true} />
     </Shell>;
 }

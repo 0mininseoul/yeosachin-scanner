@@ -32,12 +32,20 @@ export const bliteStatusV1Schema = z.discriminatedUnion('state', [
 export type BliteStatusV1 = z.infer<typeof bliteStatusV1Schema>;
 
 export const BLITE_PROFILE_RESULT_HEADER = 'x-precheckout-blite-profile-result';
+/**
+ * Header values a browser sends to say which profile result it can parse. Version 1 browsers
+ * strictly parse the counts alone; only version 2 browsers receive `postsCount`.
+ */
+export const BLITE_PROFILE_RESULT_VERSION = '2';
+export const BLITE_PROFILE_RESULT_VERSIONS = ['1', BLITE_PROFILE_RESULT_VERSION] as const;
 export const bliteViewedScreenSchema = z.enum(['result', 'profile', 'fallback_plans', 'fallback_retry']);
 export type BliteViewedScreen = z.infer<typeof bliteViewedScreenSchema>;
 
 export const bliteProfileResultSchema = z.object({
     followersCount: z.number().int().nonnegative(),
     followingCount: z.number().int().nonnegative(),
+    /** Present only when the preflight recorded the target's post total. */
+    postsCount: z.number().int().nonnegative().optional(),
 }).strict();
 
 export type BliteProfileResult = z.infer<typeof bliteProfileResultSchema>;

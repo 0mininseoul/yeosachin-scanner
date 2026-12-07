@@ -468,6 +468,37 @@ describe('PrecheckoutImmersive', () => {
         expect(onGoToPlans).toHaveBeenCalledOnce();
     });
 
+    it('shows the empty-feed sheet when the recorded post total is 0', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(jsonResponse({
+            state: 'profile_result', profile: { followersCount: 312, followingCount: 287, postsCount: 0 },
+        }));
+        vi.stubGlobal('fetch', fetchMock);
+        const onGoToPlans = vi.fn();
+        await act(async () => {
+            root.render(createElement(PrecheckoutImmersive, {
+                preflightId: PREFLIGHT_ID,
+                claimToken: null,
+                targetUsername: 'target_account',
+                onGoToPlans,
+            }));
+        });
+        await settleUi();
+        await advance(20_000);
+
+        expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-precheckout-blite-profile-result')).toBe('2');
+        const sheet = container.querySelector('[data-precheckout-empty-feed]');
+        expect(sheet?.textContent).toContain('@target_account');
+        expect(sheet?.textContent).toContain('게시물 0개 계정도');
+        expect(sheet?.textContent).toContain('312 : 287');
+        expect(sheet?.textContent).toContain('287명');
+        expect(sheet?.textContent).toContain('위험도 1위');
+        expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
+            'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0 },
+        );
+        clickButton(container, '누군지 확인하기');
+        expect(onGoToPlans).toHaveBeenCalledOnce();
+    });
+
     it('keeps plans closed until the full B-lite result CTA is clicked', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse(completeStatus())));
         const onGoToPlans = vi.fn();

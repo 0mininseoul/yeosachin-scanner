@@ -9,6 +9,7 @@ import {
 import { BliteProfileResultScreen, BliteResultScreen, PrecheckoutFallbackScreen } from '@/components/blite-result';
 import {
     BLITE_PROFILE_RESULT_HEADER,
+    BLITE_PROFILE_RESULT_VERSION,
     bliteProfileResultSchema,
     type BliteProfileResult,
     type BliteViewedScreen,
@@ -97,7 +98,7 @@ async function fetchPrecheckoutBlite(
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    [BLITE_PROFILE_RESULT_HEADER]: '1',
+                    [BLITE_PROFILE_RESULT_HEADER]: BLITE_PROFILE_RESULT_VERSION,
                     ...(claimToken ? { 'x-preflight-claim-token': claimToken } : {}),
                 },
                 body: JSON.stringify({ preflightId }),
@@ -643,7 +644,14 @@ export function PrecheckoutImmersive({
     };
 
     if (view === 'result' && profileResultRef.current) {
-        return <BliteProfileResultScreen profile={profileResultRef.current} onContinue={goToPlansFromResult} />;
+        return (
+            <BliteProfileResultScreen
+                profile={profileResultRef.current}
+                targetUsername={targetUsername}
+                targetProfileImage={targetProfileImage}
+                onContinue={goToPlansFromResult}
+            />
+        );
     }
 
     if (view === 'result' && dto) {

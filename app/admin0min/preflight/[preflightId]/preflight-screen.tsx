@@ -10,16 +10,19 @@ import type { BliteViewedScreen } from '@/lib/services/precheckout/blite-status-
 type ReadyPreflight = Extract<PreflightStatusV1, { status: 'ready' }>;
 
 /** Read-only replay of the preflight result the user saw on /analyze. No checkout actions. */
-export function PreflightScreen({ preflight, viewedScreen, dto, showProfileImage }: {
+export function PreflightScreen({ preflight, viewedScreen, dto, postsCount, showProfileImage }: {
     preflight: ReadyPreflight;
     viewedScreen?: BliteViewedScreen;
     dto?: PrecheckoutBliteV1;
+    /** Recorded post total; the empty-feed screen is replayed only when it is a known 0. */
+    postsCount?: number;
     showProfileImage: boolean;
 }) {
     if (viewedScreen === 'profile') {
-        return <BliteProfileResultScreen profile={{
+        return <BliteProfileResultScreen targetUsername={preflight.target.username} profile={{
             followersCount: preflight.target.followersCount,
             followingCount: preflight.target.followingCount,
+            ...(postsCount === undefined ? {} : { postsCount }),
         }} />;
     }
     if (viewedScreen === 'result' && dto) {

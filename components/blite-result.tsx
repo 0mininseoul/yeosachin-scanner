@@ -226,13 +226,195 @@ export function BliteResultScreen({ targetUsername, targetProfileImage, dto, onC
     );
 }
 
+/**
+ * Locked rows of the empty-feed screen. The DOM holds only these placeholder glyphs, never a
+ * real or invented result: the blur is decoration over nothing.
+ */
+const EMPTY_FEED_LOCKED_ROWS = [
+    { label: '위험도 1위', placeholder: '@●●●●●' },
+    { label: '자주 엮인 이성 계정', placeholder: '●명' },
+    { label: '친밀도 판독', placeholder: '높음 ● · 중간 ●' },
+    { label: '외모 판독', placeholder: '상위 ●명' },
+] as const;
+
+function LockGlyph({ color }: { color: string }) {
+    return (
+        <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" className="shrink-0">
+            <rect x="5" y="11" width="14" height="10" rx="1" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+        </svg>
+    );
+}
+
+/**
+ * The profile fallback for a target with no posts. Nothing post-based exists to preview, so the
+ * sheet reads the follow counts the preflight already holds (01–03) and shows the detailed
+ * reading as sealed rows (04–07). The copy deliberately does not list which data the full
+ * analysis uses: it only states that an empty feed is still read in full.
+ */
+function BliteEmptyFeedResultScreen({
+    profile,
+    targetUsername,
+    targetProfileImage,
+    onContinue,
+}: {
+    profile: BliteProfileResult & { postsCount: number };
+    targetUsername?: string | null;
+    targetProfileImage?: string | null;
+    onContinue?: () => void;
+}) {
+    const { followersCount, followingCount, postsCount } = profile;
+    const target = targetUsername?.trim() || '판독 대상';
+    const [failedImage, setFailedImage] = useState<string | null>(null);
+    const countFormat = new Intl.NumberFormat('ko-KR');
+    const range = followersCount > 0 && followingCount > 0
+        ? computePrecheckoutBliteCandidateRange(followersCount, followingCount)
+        : null;
+    const mutualMax = Math.min(followersCount, followingCount);
+    const larger = Math.max(followersCount, followingCount);
+    const balance = larger > 0 ? mutualMax / larger : 0;
+    const openRows = [
+        { label: '피드 노출', value: `${countFormat.format(postsCount)}개`, color: 'var(--color-blood)', measure: 1 },
+        {
+            label: '팔로우 균형',
+            value: `${countFormat.format(followersCount)} : ${countFormat.format(followingCount)}`,
+            color: 'var(--color-amber)',
+            measure: balance,
+        },
+        { label: '맞팔 가능 최대', value: `${countFormat.format(mutualMax)}명`, color: 'var(--color-fg)', measure: 0 },
+    ];
+
+    return (
+        <section data-precheckout-profile-result data-precheckout-empty-feed aria-label="게시물 없는 계정 사전 판독 결과" className="mt-7">
+            <div className="reveal flex items-center gap-3" style={{ animationDelay: `${REVEAL_SUBJECT_MS}ms` }} data-amp-block>
+                <span
+                    aria-hidden="true"
+                    className="reveal-rail w-0.5 shrink-0 self-stretch bg-blood"
+                    style={{ animationDelay: `${REVEAL_SUBJECT_MS}ms` }}
+                />
+                {targetProfileImage && targetProfileImage !== failedImage && (
+                    <Image
+                        src={targetProfileImage}
+                        alt={`@${target} 프로필`}
+                        width={44}
+                        height={44}
+                        unoptimized
+                        onError={() => setFailedImage(targetProfileImage)}
+                        className="h-11 w-11 shrink-0 rounded-full border border-line-2 object-cover"
+                    />
+                )}
+                <div className="min-w-0">
+                    <p className="break-all text-[20px] font-extrabold leading-tight text-fg">@{target}</p>
+                    <p className="mt-0.5 text-[12px] font-bold text-blood">피드에 흔적을 남기지 않는 계정</p>
+                </div>
+            </div>
+
+            <div className="reveal mt-5" style={{ animationDelay: `${REVEAL_PERSONA_MS}ms` }}>
+                <h2 data-amp-block className="text-[20px] font-extrabold leading-[1.45] text-fg">
+                    게시물 0개 계정도
+                    <br />
+                    전부 판독해요
+                </h2>
+                <p data-amp-block className="mt-1.5 text-[13px] leading-[1.7] text-fg-dim">
+                    피드가 비어 있어도 결과는 똑같이 나와요.
+                </p>
+            </div>
+
+            <ol className="mt-5 border-t border-line" data-amp-block>
+                {openRows.map((row, index) => {
+                    const rowDelayMs = REVEAL_LEDGER_MS + index * REVEAL_LEDGER_STEP_MS;
+                    return (
+                        <li key={row.label} className="reveal pt-3" style={{ animationDelay: `${rowDelayMs}ms` }}>
+                            <div className="flex items-baseline gap-2.5">
+                                <span aria-hidden="true" className="num w-[18px] shrink-0 text-[11px] font-bold text-fg-mute">
+                                    {String(index + 1).padStart(2, '0')}
+                                </span>
+                                <span className="min-w-0 flex-1 text-[13px] font-bold text-fg-dim">{row.label}</span>
+                                <span className="num shrink-0 text-[14px] font-extrabold" style={{ color: row.color }}>
+                                    {row.value}
+                                </span>
+                            </div>
+                            <div aria-hidden="true" className="relative ml-7 mt-2.5 h-px bg-line">
+                                {row.measure > 0 && (
+                                    <span
+                                        className="meter-fill absolute inset-y-0 left-0"
+                                        style={{
+                                            '--meter-width': `${row.measure * 100}%`,
+                                            background: row.color,
+                                            animationDelay: `${rowDelayMs + REVEAL_MEASURE_OFFSET_MS}ms`,
+                                        } as CSSProperties}
+                                    />
+                                )}
+                            </div>
+                        </li>
+                    );
+                })}
+            </ol>
+
+            {range && (
+                <div
+                    data-amp-block
+                    className="reveal mt-3.5 flex items-baseline justify-between border border-line-2 px-4 py-3"
+                    style={{ animationDelay: `${REVEAL_LEDGER_MS + 3 * REVEAL_LEDGER_STEP_MS}ms` }}
+                >
+                    <p className="text-[12px] text-fg-dim">예상 판독 후보</p>
+                    <p className="num text-[26px] font-extrabold leading-none text-fg">{range.min}~{range.max}명</p>
+                </div>
+            )}
+
+            <ol className="mt-3.5 border-t border-line">
+                {EMPTY_FEED_LOCKED_ROWS.map((row, index) => (
+                    <li
+                        key={row.label}
+                        className="reveal flex items-center gap-2.5 border-b border-line py-3"
+                        style={{ animationDelay: `${REVEAL_VERDICT_MS + index * REVEAL_LEDGER_STEP_MS}ms` }}
+                    >
+                        <span aria-hidden="true" className="num w-[18px] shrink-0 text-[11px] font-bold text-fg-mute">
+                            {String(index + 4).padStart(2, '0')}
+                        </span>
+                        <p className="min-w-0 flex-1 text-[14px] font-bold text-fg">
+                            {row.label}
+                            <span className="sr-only"> (결제 후 확인)</span>
+                        </p>
+                        <LockGlyph color={index === 0 ? 'var(--color-blood)' : 'var(--color-fg-dim)'} />
+                        <span
+                            aria-hidden="true"
+                            className="w-[104px] shrink-0 select-none overflow-hidden whitespace-nowrap text-right text-[14px] font-bold text-fg-dim blur-[5px]"
+                        >
+                            {row.placeholder}
+                        </span>
+                    </li>
+                ))}
+            </ol>
+
+            <PrimaryButton size="lg" onClick={onContinue} disabled={!onContinue} className="mt-6">
+                누군지 확인하기
+            </PrimaryButton>
+        </section>
+    );
+}
+
 export function BliteProfileResultScreen({
     profile,
+    targetUsername,
+    targetProfileImage,
     onContinue,
 }: {
     profile: BliteProfileResult;
+    targetUsername?: string | null;
+    targetProfileImage?: string | null;
     onContinue?: () => void;
 }) {
+    if (profile.postsCount === 0) {
+        return (
+            <BliteEmptyFeedResultScreen
+                profile={{ ...profile, postsCount: profile.postsCount }}
+                targetUsername={targetUsername}
+                targetProfileImage={targetProfileImage}
+                onContinue={onContinue}
+            />
+        );
+    }
     const { followersCount, followingCount } = profile;
     const range = followersCount > 0 && followingCount > 0
         ? computePrecheckoutBliteCandidateRange(followersCount, followingCount)
