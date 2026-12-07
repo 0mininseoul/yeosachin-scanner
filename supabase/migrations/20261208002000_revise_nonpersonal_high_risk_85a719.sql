@@ -34,7 +34,7 @@ CREATE TEMPORARY TABLE nonpersonal_revision_plan (
 -- {c} is the candidate's stored full name and {t} the target's.
 INSERT INTO nonpersonal_revision_plan VALUES
     (4, 1, 9.1, 'high_risk', 1,
-     '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였고, 최근 맞팔로우한 계정 중에서도 두 번째로 최근이에요.',
+     '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였고, 가장 최근 맞팔한 여자 계정 중 두 번째예요.',
      '바다 여행과 노들섬 나들이, 러닝 기록까지 {c}님의 소소한 일상이 피드에 단정하게 담겨 있어요.'),
     (6, 2, 8.2, 'high_risk', 2,
      '{c}님은 {t}님 게시물에 직접 좋아요를 남기며 관심을 보였어요.',
