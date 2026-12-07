@@ -18,6 +18,10 @@ const successorGenderMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261208040000_inherit_successor_gender_pins.sql',
     import.meta.url,
 ), 'utf8');
+const feedMediaMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261208140000_pin_feature_feed_media_low.sql',
+    import.meta.url,
+), 'utf8');
 
 const V211 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}';
 const V212 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
@@ -28,7 +32,7 @@ function uuid(): string {
     return `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
 }
 
-describe('per-order paid analysis pins (LOW thinking, subject screen, successor gender pins)', () => {
+describe('per-order paid analysis pins (LOW thinking, subject screen, feed media, successor gender pins)', () => {
     let db: PGlite;
 
     async function order(paidAgo: string, options: { refunded?: boolean } = {}) {
@@ -58,15 +62,20 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
         paid: { id: string; user: string; preflight: string },
         suffix = '',
         policy = V211,
-    ): Promise<{ id: string; low: boolean; subject: boolean }> {
+    ): Promise<{ id: string; low: boolean; subject: boolean; feed: boolean }> {
         const id = uuid();
-        const rows = await db.query<{ feature_thinking_low: boolean; feature_subject_screen: boolean }>(`
+        const rows = await db.query<{
+            feature_thinking_low: boolean; feature_subject_screen: boolean; feature_feed_media_low: boolean;
+        }>(`
             INSERT INTO public.analysis_requests (id, user_id, preflight_id, idempotency_key, pipeline_version,
                 plan_access_mode_snapshot, selected_plan_id_snapshot, policy_versions_snapshot)
             VALUES ($1, $2, $3, $4, 'v2', 'production', 'basic', $5::jsonb)
-            RETURNING feature_thinking_low, feature_subject_screen
+            RETURNING feature_thinking_low, feature_subject_screen, feature_feed_media_low
         `, [id, paid.user, paid.preflight, `earlybird:${paid.id}${suffix}`, policy]);
-        return { id, low: rows.rows[0]!.feature_thinking_low, subject: rows.rows[0]!.feature_subject_screen };
+        const row = rows.rows[0]!;
+        return {
+            id, low: row.feature_thinking_low, subject: row.feature_subject_screen, feed: row.feature_feed_media_low,
+        };
     }
 
     async function setWindow(starts: string | null, ends: string | null) {
@@ -83,6 +92,15 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_subject_screen_starts_at = statement_timestamp() - $1::interval,
                 feature_subject_screen_ends_at = statement_timestamp() - $2::interval
+            WHERE singleton
+        `, [starts, ends]);
+    }
+
+    async function setFeedWindow(starts: string | null, ends: string | null) {
+        await db.query(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_feed_media_low_starts_at = statement_timestamp() - $1::interval,
+                feature_feed_media_low_ends_at = statement_timestamp() - $2::interval
             WHERE singleton
         `, [starts, ends]);
     }
@@ -216,6 +234,7 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
         await db.exec(migration);
         await db.exec(subjectMigration);
         await db.exec(successorGenderMigration);
+        await db.exec(feedMediaMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -235,7 +254,7 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
             WHERE tgname = 'pin_original_paid_public_display_name_triage'
         `);
         expect(trigger.rows[0]!.definition)
-            .toContain('public_profile_text_triage, feature_thinking_low, feature_subject_screen ON');
+            .toContain('public_profile_text_triage, feature_thinking_low, feature_subject_screen, feature_feed_media_low ON');
         await expect(db.exec(`
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_low_thinking_starts_at = now(), feature_low_thinking_ends_at = now() - interval '1 second'
@@ -475,5 +494,189 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, successor 
             VALUES ($1, $2, 'payment.refunded', 'accepted', 9900)
         `, [paid.id, `payment-${paid.id}`]);
         expect(await genderPins((await request(paid, '.r1')).id)).toEqual([false, false, false, false]);
+    });
+
+    it('patches the feed media marker once and keeps its window ordered', async () => {
+        const patchPass = feedMediaMigration.slice(
+            feedMediaMigration.indexOf('CREATE TEMPORARY TABLE feature_feed_media_low_patches'),
+            feedMediaMigration.indexOf('$migration$;') + '$migration$;'.length,
+        );
+        await expect(db.exec(`BEGIN; ${patchPass}`))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_LOW_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+        await expect(db.exec(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET feature_feed_media_low_starts_at = now(), feature_feed_media_low_ends_at = now() - interval '1 second'
+        `)).rejects.toThrow('analysis_v2_feature_feed_media_low_window_check');
+        const definitions = await db.query<{ name: string; definition: string }>(`
+            SELECT p.proname AS name, pg_get_functiondef(p.oid) AS definition FROM pg_proc p
+            WHERE p.proname IN ('pin_original_paid_public_display_name_triage',
+                'load_analysis_v2_ai_runtime_policy_v1', 'analysis_v2_enforce_profile_gender_plan')
+        `);
+        expect(definitions.rows).toHaveLength(3);
+        for (const row of definitions.rows) expect(row.definition).toContain('feature_feed_media_low');
+        const pin = definitions.rows.find(row => row.name === 'pin_original_paid_public_display_name_triage')!;
+        // The feed block reads the LOW marker, so it must come after the LOW block.
+        expect(pin.definition.indexOf('NEW.feature_feed_media_low := false'))
+            .toBeGreaterThan(pin.definition.indexOf(') INTO NEW.feature_thinking_low'));
+        expect(pin.definition.match(/substring\(NEW\.idempotency_key FROM 11 FOR 36\)/g)?.length).toBe(4);
+    });
+
+    it('pins the feed marker on a first request only under LOW thinking and inside its own window', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setWindow(null, null);
+        await setSubjectWindow(null, null);
+        await setFeedWindow(null, null);
+        expect((await request(await order('5 minutes'))).feed).toBe(false);
+
+        // The feed window alone pins nothing: the order must also be pinned LOW.
+        await setFeedWindow('1 hour', null);
+        expect(await request(await order('30 minutes'))).toMatchObject({ low: false, feed: false });
+
+        await setWindow('3 hours', null);
+        expect(await request(await order('30 minutes'))).toMatchObject({ low: true, subject: false, feed: true });
+        // Paid inside the LOW window but before the feed window opened.
+        expect(await request(await order('2 hours'))).toMatchObject({ low: true, feed: false });
+        expect((await request(await order('30 minutes'), '', V212)).feed).toBe(false);
+        expect((await request(await order('30 minutes', { refunded: true }))).feed).toBe(false);
+
+        await setFeedWindow('1 hour', '10 minutes');
+        expect(await request(await order('20 minutes'))).toMatchObject({ low: true, feed: true });
+        expect(await request(await order('5 minutes'))).toMatchObject({ low: true, feed: false });
+
+        // A window that has not started yet pins nothing.
+        await setFeedWindow('-1 hour', null);
+        expect(await request(await order('5 minutes'))).toMatchObject({ low: true, feed: false });
+        await setFeedWindow(null, null);
+        await setWindow(null, null);
+    });
+
+    it('lets a successor copy the first request feed marker and keeps it immutable', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setSubjectWindow(null, null);
+        await setWindow('3 hours', null);
+        await setFeedWindow('1 hour', null);
+        const feedOrder = await order('30 minutes');
+        const lowOnlyOrder = await order('2 hours');
+        const first = await request(feedOrder);
+        expect(first).toMatchObject({ low: true, feed: true });
+        expect(await request(lowOnlyOrder)).toMatchObject({ low: true, feed: false });
+
+        // Both windows close before the replacements, and the feed window then opens over the LOW-only order.
+        await setWindow(null, null);
+        await setFeedWindow('3 hours', '150 minutes');
+        expect(await request(feedOrder, '.r1')).toMatchObject({ low: true, feed: true });
+        expect(await request(feedOrder, '.r12')).toMatchObject({ low: true, feed: true });
+        expect(await request(lowOnlyOrder, '.r1')).toMatchObject({ low: true, feed: false });
+        // A successor still restates the base conditions.
+        expect(await request(feedOrder, '.r2', V212)).toMatchObject({ low: false, feed: false });
+        expect(await request({ ...feedOrder, user: uuid() }, '.r3')).toMatchObject({ low: false, feed: false });
+
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET feature_feed_media_low = false WHERE id = $1', [first.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        const plain = await request(await order('5 minutes'));
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET feature_feed_media_low = true WHERE id = $1', [plain.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        await db.query("UPDATE public.analysis_requests SET status = 'processing' WHERE id = $1", [first.id]);
+        const kept = await db.query<{ feature_feed_media_low: boolean }>(
+            'SELECT feature_feed_media_low FROM public.analysis_requests WHERE id = $1', [first.id],
+        );
+        expect(kept.rows[0]!.feature_feed_media_low).toBe(true);
+
+        // A refund stops the copy.
+        await db.query(`
+            INSERT INTO public.earlybird_webhook_events (order_id, payment_id, event_type, disposition, refund_amount_krw)
+            VALUES ($1, $2, 'payment.refunded', 'accepted', 9900)
+        `, [feedOrder.id, `payment-${feedOrder.id}`]);
+        expect(await request(feedOrder, '.r4')).toMatchObject({ low: false, feed: false });
+        await setFeedWindow(null, null);
+    });
+
+    it('adds featureFeedMediaResolution to the runtime policy next to the other feature markers', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setWindow('1 hour', null);
+        await setSubjectWindow('1 hour', null);
+        await setFeedWindow('1 hour', null);
+        const all = await request(await order('30 minutes'));
+        await setSubjectWindow(null, null);
+        const lowFeed = await request(await order('30 minutes'));
+        await setFeedWindow(null, null);
+        const lowOnly = await request(await order('30 minutes'));
+        expect(await loadPolicy(all.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+            featureFeedMediaResolution: 'LOW',
+        });
+        expect(await loadPolicy(lowFeed.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+            featureFeedMediaResolution: 'LOW',
+        });
+        expect(await loadPolicy(lowOnly.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+        });
+        await setWindow(null, null);
+    });
+
+    it('refuses a featureAnalysis attempt whose prompt version disagrees with the feed marker', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setWindow('1 hour', null);
+        await setSubjectWindow(null, null);
+        await setFeedWindow('1 hour', null);
+        const feed = await request(await order('30 minutes'));
+        await setSubjectWindow('1 hour', null);
+        const subjectFeed = await request(await order('30 minutes'));
+        await setFeedWindow(null, null);
+        const subjectLow = await request(await order('30 minutes'));
+        await setSubjectWindow(null, null);
+        const lowOnly = await request(await order('30 minutes'));
+        await setWindow(null, null);
+        expect(feed).toMatchObject({ low: true, subject: false, feed: true });
+        expect(subjectFeed).toMatchObject({ low: true, subject: true, feed: true });
+        expect(subjectLow).toMatchObject({ low: true, subject: true, feed: false });
+        expect(lowOnly).toMatchObject({ low: true, subject: false, feed: false });
+
+        const insertAttempt = (requestId: string, promptVersion: string, stage = 'featureAnalysis') => db.query(`
+            INSERT INTO public.analysis_v2_ai_attempts
+                (request_id, job_key, operation_key, stage, thinking_level, prompt_version)
+            VALUES ($1, 'track:profile-ai:batch:0', $2, $3, 'LOW', $4)
+        `, [requestId, `op-${uuid()}`, stage, promptVersion]);
+        const FEED = 'feature-analysis-v5-feed-low-v1';
+        const SUBJECT = 'feature-analysis-v5-subject-v1';
+        const SUBJECT_FEED = 'feature-analysis-v5-subject-v1-feed-low-v1';
+
+        // Flagged feed order: only the feed version.
+        await expect(insertAttempt(feed.id, 'feature-analysis-v5'))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_DRIFT');
+        await expect(insertAttempt(feed.id, SUBJECT_FEED))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_DRIFT');
+        await insertAttempt(feed.id, FEED);
+        // Screened feed order: only the subject+feed version.
+        await expect(insertAttempt(subjectFeed.id, SUBJECT))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_DRIFT');
+        await expect(insertAttempt(subjectFeed.id, FEED))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_DRIFT');
+        await insertAttempt(subjectFeed.id, SUBJECT_FEED);
+        // Unflagged orders refuse both feed versions and keep their existing versions.
+        await expect(insertAttempt(subjectLow.id, SUBJECT_FEED))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_DRIFT');
+        await insertAttempt(subjectLow.id, SUBJECT);
+        await expect(insertAttempt(lowOnly.id, FEED))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_DRIFT');
+        await insertAttempt(lowOnly.id, 'feature-analysis-v5');
+        // The LOW check still runs first, and other stages are untouched.
+        await expect(db.query(`
+            INSERT INTO public.analysis_v2_ai_attempts
+                (request_id, job_key, operation_key, stage, thinking_level, prompt_version)
+            VALUES ($1, 'track:profile-ai:batch:0', $2, 'featureAnalysis', 'HIGH', $3)
+        `, [feed.id, `op-${uuid()}`, FEED])).rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_DRIFT');
+        await insertAttempt(feed.id, 'gender-triage-microbatch-v2', 'genderTriage');
     });
 });
