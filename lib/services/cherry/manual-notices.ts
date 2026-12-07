@@ -1,0 +1,133 @@
+import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
+import { CANONICAL_APP_ORIGIN } from '@/lib/constants/app-url';
+import { postCherryDiscordMessage } from '@/lib/services/earlybird/payment-discord';
+import { supabaseAdmin } from '@/lib/supabase/admin';
+import {
+    cherryNoticeText, cherryNotificationStore, composeCherryNotice,
+    type CherryNotificationKind, type CherryNotificationStore,
+} from './notifications';
+import { assertNoDatabaseError } from './rpc';
+import { localKoreanNumber } from './solapi';
+import { loadCherrySettings, recordCherryAudit } from './store';
+
+/**
+ * While "알림 발송" is off, nothing claims a queued notice: the operator sends it by hand from the notice phone
+ * (CHERRY_NOTICE_NUMBER) and marks it sent in the console. These are the texts waiting for that.
+ */
+export interface CherryManualNotice {
+    id: string;
+    kind: CherryNotificationKind;
+    createdAt: string;
+    /** Set while the notice should still wait (the night rule), so the operator does not text at night. */
+    notBefore: string | null;
+    target: string | null;
+    /** Local digits for the sms: link, e.g. 01012345678. */
+    phone: string | null;
+    text: string | null;
+    /** Why it must not go out as it is: the account was reported, the member left, or the data could not be read. */
+    hold: 'target_reported' | 'recipient_removed' | 'no_phone' | 'unreadable' | null;
+}
+
+const MANUAL_LIST_LIMIT = 30;
+
+interface QueuedRow {
+    id: string; subscription_id: string; kind: CherryNotificationKind; report_id: string | null;
+    payload: Record<string, unknown>; created_at: string; send_after: string;
+}
+
+export async function loadCherryManualNotices(
+    store: CherryNotificationStore = cherryNotificationStore, nowMs = Date.now(),
+): Promise<CherryManualNotice[]> {
+    const { data, error } = await supabaseAdmin.from('cherry_notifications')
+        .select('id, subscription_id, kind, report_id, payload, created_at, send_after')
+        .eq('status', 'queued').order('created_at').limit(MANUAL_LIST_LIMIT);
+    assertNoDatabaseError('manual_notices', error);
+    return Promise.all(((data ?? []) as QueuedRow[]).map(async row => {
+        const base = {
+            id: row.id, kind: row.kind, createdAt: row.created_at, notBefore: Date.parse(row.send_after) > nowMs ? row.send_after : null,
+            target: null, phone: null, text: null,
+        };
+        try {
+            const composed = await composeCherryNotice(row, store);
+            if (composed.outcome !== 'ready') return { ...base, hold: composed.outcome === 'blocked' ? 'target_reported' : 'recipient_removed' } as const;
+            const phone = composed.subscription.recipient_phone ? localKoreanNumber(composed.subscription.recipient_phone) : null;
+            return {
+                ...base, target: composed.subscription.target_username, phone,
+                text: cherryNoticeText(composed.message), hold: phone ? null : 'no_phone',
+            } as const;
+        } catch {
+            return { ...base, hold: 'unreadable' } as const;
+        }
+    }));
+}
+
+const KIND_LABELS: Record<CherryNotificationKind, string> = {
+    new_mutual: '새 맞팔', baseline_ready: '첫 리포트', baseline_delayed: '준비 지연', target_unavailable: '이용 중지',
+    renewal_due: '만료 예정', subscription_lapsed: '만료', payment_failed: '결제 실패', price_change: '요금 안내',
+    refund_done: '환불 완료', welcome: '구독 시작',
+};
+
+/** Kinds and counts only: the Discord line never carries a phone number, a handle or the text itself. */
+export function cherryManualAlertText(fresh: readonly { kind: CherryNotificationKind }[], waiting: number): string {
+    const counts = new Map<CherryNotificationKind, number>();
+    for (const notice of fresh) counts.set(notice.kind, (counts.get(notice.kind) ?? 0) + 1);
+    const kinds = [...counts].map(([kind, count]) => `${KIND_LABELS[kind] ?? kind} ${count}`).join(' · ');
+    return [
+        `📨 체리 폰으로 보낼 문자가 ${fresh.length}건 생겼어요 (${kinds})`,
+        `지금 보낼 문자는 모두 ${waiting}건이에요. 운영 콘솔 > 서비스 운영 > 보낼 문자에서 보내 주세요.`,
+        `${CANONICAL_APP_ORIGIN}${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`,
+    ].join('\n');
+}
+
+export interface CherryManualAlertStore {
+    notificationsEnabled(): Promise<boolean>;
+    /** The newest notice the last alert covered, or null before the first alert. */
+    lastAlertedAt(): Promise<string | null>;
+    queuedAfter(at: string | null): Promise<{ kind: CherryNotificationKind; created_at: string }[]>;
+    waiting(): Promise<number>;
+    recordAlert(upTo: string, count: number): Promise<void>;
+}
+
+const ALERT_ACTION = 'manual_notice_alert';
+
+export const cherryManualAlertStore: CherryManualAlertStore = {
+    notificationsEnabled: async () => (await loadCherrySettings()).notifications_enabled,
+    lastAlertedAt: async () => {
+        const { data, error } = await supabaseAdmin.from('cherry_audit_log').select('detail').eq('action', ALERT_ACTION)
+            .order('id', { ascending: false }).limit(1);
+        assertNoDatabaseError('manual_alert_last', error);
+        const upTo = (data?.[0]?.detail as { upTo?: unknown } | undefined)?.upTo;
+        return typeof upTo === 'string' ? upTo : null;
+    },
+    queuedAfter: async at => {
+        let query = supabaseAdmin.from('cherry_notifications').select('kind, created_at').eq('status', 'queued');
+        if (at) query = query.gt('created_at', at);
+        const { data, error } = await query.order('created_at').limit(200);
+        assertNoDatabaseError('manual_alert_queued', error);
+        return (data ?? []) as { kind: CherryNotificationKind; created_at: string }[];
+    },
+    waiting: async () => {
+        const { count, error } = await supabaseAdmin.from('cherry_notifications').select('id', { count: 'exact', head: true }).eq('status', 'queued');
+        assertNoDatabaseError('manual_alert_waiting', error);
+        return count ?? 0;
+    },
+    // The audit row is the alert's own record and the mark the next minute starts from.
+    recordAlert: (upTo, count) => recordCherryAudit(null, ALERT_ACTION, null, { upTo, count }),
+};
+
+/**
+ * Tells the operator on Discord when new texts wait to be sent by hand, once per batch. Nothing happens while
+ * notices go out on their own or when Discord is not set up here.
+ */
+export async function alertCherryManualNotices(
+    store: CherryManualAlertStore = cherryManualAlertStore, post: typeof postCherryDiscordMessage = postCherryDiscordMessage,
+): Promise<number | 'auto'> {
+    if (await store.notificationsEnabled()) return 'auto';
+    const fresh = await store.queuedAfter(await store.lastAlertedAt());
+    if (fresh.length === 0) return 0;
+    const posted = await post(cherryManualAlertText(fresh, await store.waiting()));
+    if (posted === null) return 0;
+    if (!posted) throw new Error('CHERRY_MANUAL_ALERT_FAILED');
+    await store.recordAlert(fresh[fresh.length - 1].created_at, fresh.length);
+    return fresh.length;
+}

@@ -6,6 +6,7 @@ import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-numbe
 import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
+import { loadCherryManualNotices } from './manual-notices';
 import { readCherryEmailConfig } from './notifications';
 import { readSolapiConfig } from './solapi';
 import { readTossConfig } from './toss';
@@ -33,6 +34,9 @@ export const cherryAdminActionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('refund_approve'), refundId: uuid }).strict(),
     z.object({ action: z.literal('refund_done'), refundId: uuid }).strict(),
     z.object({ action: z.literal('resend'), notificationId: uuid }).strict(),
+    // Texts sent by hand from the notice phone while "알림 발송" is off.
+    z.object({ action: z.literal('manual_sent'), notificationId: uuid }).strict(),
+    z.object({ action: z.literal('manual_skip'), notificationId: uuid }).strict(),
     z.object({ action: z.literal('block'), username: z.string().min(1).max(120), note: z.string().max(500).default('') }).strict(),
     z.object({ action: z.literal('unblock'), blockId: uuid }).strict(),
     // The operator cancelled the Groble subscription by hand; it leaves the "cancel in Groble" list.
@@ -107,7 +111,10 @@ export async function loadCherryAdminOverview() {
         runTotals: { ...tally(runs, 'status') },
         estimatedCostUsd: runs.reduce((sum, run) => sum + Number(run.estimated_cost_usd ?? 0), 0),
         notificationTotals: tally(notifications, 'status'),
-        notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed').slice(0, 50),
+        notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
+            || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),
+        // Only while nothing sends them on its own; once the switch is on, the worker takes these.
+        manualNotices: settings.notifications_enabled ? [] : await loadCherryManualNotices(),
     };
 }
 
@@ -216,6 +223,13 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
         }
         case 'resend':
             return updateOne('cherry_notifications', action.notificationId, ['failed', 'unconfirmed', 'canceled'], { status: 'queued', send_after: now, error_code: null });
+        // Only a notice still waiting: one the worker already took is its to finish. 'manual' marks the hand-sent text.
+        case 'manual_sent':
+            return updateOne('cherry_notifications', action.notificationId, ['queued'], {
+                status: 'sent', channel: 'sms', provider_message_id: 'manual', sent_at: now, error_code: null,
+            });
+        case 'manual_skip':
+            return updateOne('cherry_notifications', action.notificationId, ['queued'], { status: 'canceled', error_code: 'operator_skipped' });
         case 'block': {
             const username = normalizeTargetUsername(action.username);
             if (!username) return 'username_invalid';

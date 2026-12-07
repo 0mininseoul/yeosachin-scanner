@@ -97,6 +97,17 @@ SECRETS="$(jq -r '
     | "\(.name)=\(.valueFrom.secretKeyRef.name):\(.valueFrom.secretKeyRef.key)"] | join(",")' "$WORK/source.json")"
 [[ "$SECRETS" == *SUPABASE_SERVICE_ROLE_KEY=* && "$SECRETS" == *APIFY_SECONDARY_API_TOKEN=* ]] || die "shared secret references are missing"
 [[ -z "${CHERRY_SECRETS:-}" ]] || SECRETS="$SECRETS,$CHERRY_SECRETS"
+# Payment alerts and the "texts to send by hand" line go to the Cherry Discord thread with the paid worker's alert bot.
+DISCORD_TOKEN="$(jq -r '[.spec.template.spec.containers[0].env[]
+  | select(.name == "PAID_ANALYSIS_ALERT_DISCORD_BOT_TOKEN" and has("valueFrom"))
+  | "KAKAO_SIGNUP_DISCORD_BOT_TOKEN=\(.valueFrom.secretKeyRef.name):\(.valueFrom.secretKeyRef.key)"] | first // ""' "$WORK/source.json")"
+if [[ -n "$DISCORD_TOKEN" ]]; then
+  SECRETS="$SECRETS,$DISCORD_TOKEN"
+  jq -c '. + {PAYMENT_DISCORD_ENABLED: "true"}' "$WORK/env.json" > "$WORK/discord.json"
+  mv "$WORK/discord.json" "$WORK/env.json"
+else
+  printf 'note: the paid worker has no Discord alert bot, so Cherry Discord alerts stay off\n'
+fi
 RUNTIME_SA="$(jq -r '.spec.template.spec.serviceAccountName' "$WORK/source.json")"
 BUILD_SA="$(jq -er '.metadata.annotations["run.googleapis.com/build-service-account"]' "$WORK/source.json")" \
   || die "the source worker has no dedicated build account"

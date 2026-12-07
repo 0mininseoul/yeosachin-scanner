@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
+import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/services/cherry/manual-notices';
 import { buildCherryMessage, deliverCherryMessage, type CherryDeliveryDeps } from '@/lib/services/cherry/notifications';
 import { localKoreanNumber, readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError } from '@/lib/services/cherry/solapi';
 import { cancelTossPayment, chargeTossBillingKey, findTossPayment, TossRejectedError, TossUnknownError } from '@/lib/services/cherry/toss';
@@ -90,6 +91,46 @@ describe('cherry notices', () => {
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(502, {}) as never)).rejects.toBeInstanceOf(SolapiUnknownError);
         expect(localKoreanNumber('+821012345678')).toBe('01012345678');
         expect(readSolapiConfig({ CHERRY_SOLAPI_API_KEY: 'a', CHERRY_SOLAPI_API_SECRET: 'b' })).toBeNull();
+    });
+});
+
+describe('cherry texts sent by hand', () => {
+    const queued = [
+        { kind: 'new_mutual' as const, created_at: '2026-12-08T22:00:00.000001Z' },
+        { kind: 'welcome' as const, created_at: '2026-12-08T22:05:00Z' },
+    ];
+    const store = (overrides: Partial<CherryManualAlertStore> = {}): CherryManualAlertStore => ({
+        notificationsEnabled: async () => false, lastAlertedAt: async () => '2026-12-08T21:00:00Z',
+        queuedAfter: vi.fn(async () => queued), waiting: async () => 3, recordAlert: vi.fn(async () => undefined), ...overrides,
+    });
+
+    it('tells the operator once per batch, with kinds and counts only', async () => {
+        const alerts = store();
+        const post = vi.fn(async () => true);
+        expect(await alertCherryManualNotices(alerts, post)).toBe(2);
+        expect(alerts.queuedAfter).toHaveBeenCalledWith('2026-12-08T21:00:00Z');
+        const line = (post.mock.calls[0] as unknown as [string])[0];
+        expect(line).toContain('2건 생겼어요 (새 맞팔 1 · 구독 시작 1)');
+        expect(line).toContain('모두 3건');
+        expect(line).toContain('/admin0min?workspace=namchin&view=service');
+        // The next minute starts after the newest notice this line covered.
+        expect(alerts.recordAlert).toHaveBeenCalledWith('2026-12-08T22:05:00Z', 2);
+    });
+
+    it('stays quiet while texts go out on their own, and retries when Discord refuses', async () => {
+        const automatic = store({ notificationsEnabled: async () => true });
+        expect(await alertCherryManualNotices(automatic, vi.fn())).toBe('auto');
+        expect(automatic.queuedAfter).not.toHaveBeenCalled();
+        const off = store();
+        expect(await alertCherryManualNotices(off, vi.fn(async () => null))).toBe(0);
+        expect(off.recordAlert).not.toHaveBeenCalled();
+        const refused = store();
+        await expect(alertCherryManualNotices(refused, vi.fn(async () => false))).rejects.toThrow();
+        expect(refused.recordAlert).not.toHaveBeenCalled();
+        const none = store({ queuedAfter: vi.fn(async () => []) });
+        const post = vi.fn();
+        expect(await alertCherryManualNotices(none, post)).toBe(0);
+        expect(post).not.toHaveBeenCalled();
     });
 });
 

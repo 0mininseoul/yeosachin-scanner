@@ -242,6 +242,32 @@ async function deliverPaymentDiscordNotifications(
     return claimed.length;
 }
 
+/**
+ * Posts one operator line to the Cherry thread with the payment alert bot. Null when Discord is off here, false when
+ * Discord did not take it. The caller keeps customer details out of `content`.
+ */
+export async function postCherryDiscordMessage(content: string, fetcher: typeof fetch = fetch): Promise<boolean | null> {
+    const config = configuredDiscord('cherry');
+    if (!config) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS);
+    try {
+        const response = await fetcher(`https://discord.com/api/v10/channels/${encodeURIComponent(config.threadId)}/messages`, {
+            method: 'POST',
+            headers: { Authorization: `Bot ${config.botToken}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+            signal: controller.signal,
+        });
+        if (!response.ok) operationalFailure(response.status >= 500 ? 'DISCORD_5XX_AMBIGUOUS' : 'DISCORD_REJECTED');
+        return response.ok;
+    } catch {
+        operationalFailure('DISCORD_TIMEOUT_OR_NETWORK_AMBIGUOUS');
+        return false;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
 export async function reconcileStaleEarlybirdPaymentDiscordClaims(): Promise<number> {
     if (!configuredDiscord('cherry')) return 0;
     try {

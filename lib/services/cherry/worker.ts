@@ -6,6 +6,7 @@ import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from
 import { collectCherryProfiles, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
+import { alertCherryManualNotices } from './manual-notices';
 import { processCherryNotifications } from './notifications';
 import { claimCherryReports, processCherryReport } from './reports';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
@@ -123,13 +124,14 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('billing', () => processDueBilling(5));
     await step('payment_discord', () => deliverCherryPaymentDiscordNotifications({ limit: 10 }));
     await step('refunds', () => processCherryRefunds(5));
-    // The welcome notice needs its Alimtalk template registered first, so it stays off until switched on.
-    await step('welcome', async () => process.env.CHERRY_WELCOME_ALIMTALK === '1'
-        ? cherryRpc<number>('cherry_queue_welcome', { p_limit: 20 }) : 'off');
+    // The first text from the notice number tells the member what it is. With no Alimtalk template for it, it goes as a text.
+    await step('welcome', () => cherryRpc<number>('cherry_queue_welcome', { p_limit: 20 }));
     await step('notifications', () => processCherryNotifications(20, deadlineAtMs));
     await step('checks', () => runChecks(deadlineAtMs));
     await step('reports', () => runReports(deadlineAtMs));
     await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
+    // Last, so notices queued by this minute's checks are in the same Discord line.
+    await step('manual_alert', () => alertCherryManualNotices());
     await step('retention', () => runRetention(Date.now()));
     return summary;
 }
