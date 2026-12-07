@@ -439,23 +439,30 @@ it.each(['first', 'second', 'timeout'])(
             const row = body.femaleAccounts[0];
             expect(row.instagramId).toBe(candidate);
             expect(row.highRiskNarrative).toHaveLength(2);
-            expect(row).toMatchObject({ displayScore: 7.2, riskBand: 'high_risk' });
+            // risk-policy-v2.6 shows the larger of the score and the band rank slot; the only
+            // high-risk candidate gets the rank-1 slot. v2-risk-policy-v26-pglite covers the score math.
+            expect(row).toMatchObject({ displayScore: 9.1, riskBand: 'high_risk' });
             expect(row.highRiskNarrative[0]).toContain(candidate + '님');
             expect(row.highRiskNarrative[1]).toContain(target + '님');
             expect(row.highRiskNarrative.join(' ')).not.toContain('님님');
-            expect(row.highRiskNarrative[1]).toContain(candidate + '님→' + target + '님 좋아요·댓글');
-            expect(row.highRiskNarrative[1]).toContain(target + '님→' + candidate + '님 좋아요');
+            // The repaired narrative states each observed direction in a full sentence (#755, #840).
+            expect(row.highRiskNarrative[0]).toContain(
+                candidate + '님이 ' + target + '님에게 보인 반응에는 댓글·좋아요',
+            );
+            expect(row.highRiskNarrative[1]).toContain(target + '님이 ' + candidate + '님에게 보인 반응에는 좋아요');
             expect(row.highRiskNarrative[1].length).toBeLessThanOrEqual(180);
             expect(steps).toBe(12 + continued);
             expect(apify.starts).toHaveLength(9);
-            expect(runtime.model.mock.calls.length - modelCallsBefore).toBe(3);
+            // Profile, feature and narrative, plus one narrative regeneration: the synthetic
+            // narrative is rejected, and a rejection regenerates once before the local repair.
+            expect(runtime.model.mock.calls.length - modelCallsBefore).toBe(4);
             expect(await totals()).toMatchObject({
                 consumed: 1,
                 requests: 1,
                 grants: 1,
                 actors: 9,
-                models: 3,
-                settled: 3,
+                models: 4,
+                settled: 4,
                 quota: 0,
             });
             expect(
@@ -466,6 +473,7 @@ it.each(['first', 'second', 'timeout'])(
             (SELECT count(*)::int FROM analysis_v2_result_image_objects WHERE request_id=$1 AND status='ready') AS ready,
             (SELECT count(*)::int FROM analysis_v2_result_image_manifests WHERE request_id=$1 AND sealed_at IS NOT NULL) AS sealed,
             (SELECT policy_versions_snapshot->>'aiStage' FROM analysis_requests WHERE id=$1) AS policy,
+            (SELECT score_policy_version FROM analysis_v2_result_summaries WHERE request_id=$1) AS risk_policy,
             (SELECT count(*)::int FROM gemini_token_usage WHERE request_id=$1) AS usage_rows,
             (SELECT sum(actual_micros)::int FROM dev_live_budget.reservations WHERE provider='vertex') AS settled_cost`,
                         [result.requestId],
@@ -476,7 +484,8 @@ it.each(['first', 'second', 'timeout'])(
                 ready: 2,
                 sealed: 1,
                 policy: 'ai-stage-policy-v2.11',
-                usage_rows: 3,
+                risk_policy: 'risk-policy-v2.6',
+                usage_rows: 4,
                 settled_cost: (await totals()).debit,
             });
             const budget = await totals();

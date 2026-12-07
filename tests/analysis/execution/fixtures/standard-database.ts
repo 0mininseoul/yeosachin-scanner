@@ -27,6 +27,76 @@ const migrationVersions = [
     '20261124191000',
 ];
 
+// Production migrations newer than the Dev overlays below. They run after those overlays,
+// as they would on a Dev database that received them later.
+const laterMigrationVersions = [
+    '20261129161000',
+    '20261130110600',
+    '20261201010000',
+    '20261201020000',
+    '20261201030000',
+    '20261203131000',
+    '20261207000000',
+    '20261207050000',
+];
+
+// Exact, checked edits for a fixture database. The Dev baseline is a reparsed dump, so
+// PostgreSQL prints nested ANDs flattened in the same order
+// (supabase/dev-ui/reparse-equivalence.safe.json): a guard on the production text gets the
+// flattened text instead. A one-off backfill pinned to one production order matches no row
+// here and reads paid-checkout schema this fixture does not load, so it is omitted.
+// Every anchor must occur exactly once, so a changed migration fails loudly.
+type FixtureAdaptation =
+    | { reparsed: [production: string, flattened: string] }
+    | { omit: [from: string, through: string] };
+const fixtureAdaptations: Record<string, FixtureAdaptation[]> = {
+    '20261201010000': [
+        {
+            omit: [
+                '-- The one previously published QA report already purged its working set.',
+                'FROM scoped s ON CONFLICT (request_id) DO NOTHING;',
+            ],
+        },
+    ],
+    '20261201020000': [
+        {
+            omit: [
+                'WITH signed AS (',
+                'FROM src WHERE d.request_id = src.request_id AND d.card_activity IS NULL;',
+            ],
+        },
+    ],
+    '20261207050000': [
+        {
+            reparsed: [
+                "'(((possible_upper_bound >= pre_score) AND (possible_upper_bound <= (pre_score + (5)::numeric))) AND (possible_upper_bound <= (100)::numeric))'",
+                "'((possible_upper_bound >= pre_score) AND (possible_upper_bound <= (pre_score + (5)::numeric)) AND (possible_upper_bound <= (100)::numeric))'",
+            ],
+        },
+    ],
+};
+
+function adaptMigration(version: string, sql: string) {
+    const once = (anchor: string) => {
+        if (sql.split(anchor).length !== 2) throw new Error('Unexpected fixture anchor in ' + version);
+        return sql.indexOf(anchor);
+    };
+    for (const adaptation of fixtureAdaptations[version] ?? []) {
+        if ('reparsed' in adaptation) {
+            const [production, flattened] = adaptation.reparsed;
+            const at = once(production);
+            sql = sql.slice(0, at) + flattened + sql.slice(at + production.length);
+        } else {
+            const [from, through] = adaptation.omit;
+            const start = once(from);
+            const end = once(through) + through.length;
+            if (end <= start) throw new Error('Unexpected fixture anchor order in ' + version);
+            sql = sql.slice(0, start) + sql.slice(end);
+        }
+    }
+    return sql;
+}
+
 export async function createStandardDatabase() {
     const db = await PGlite.create({ extensions: { pgcrypto } });
     const devSql = (name: string) => readFileSync('supabase/dev-ui/' + name + '.sql', 'utf8');
@@ -86,14 +156,18 @@ export async function createStandardDatabase() {
         await db.exec(`UPDATE analysis_apify_credit_snapshots SET health_state='healthy', monthly_limit_usd=10,
             monthly_usage_usd=1, billing_cycle_start_at=now()-interval '1 day', billing_cycle_end_at=now()+interval '1 day',
             observed_at=now() WHERE credential_slot='primary'`);
-        for (const version of migrationVersions) {
-            const matches = files.filter((name) => name.startsWith(version + '_'));
-            if (matches.length !== 1) throw new Error('Expected one migration for ' + version);
-            await db.exec(readFileSync('supabase/migrations/' + matches[0], 'utf8'));
-        }
+        const applyMigrations = async (versions: string[]) => {
+            for (const version of versions) {
+                const matches = files.filter((name) => name.startsWith(version + '_'));
+                if (matches.length !== 1) throw new Error('Expected one migration for ' + version);
+                await db.exec(adaptMigration(version, readFileSync('supabase/migrations/' + matches[0], 'utf8')));
+            }
+        };
+        await applyMigrations(migrationVersions);
         for (const name of ['live-standard-provider-recovery', 'live-standard-feature-concurrency']) {
             await db.exec(devSql(name));
         }
+        await applyMigrations(laterMigrationVersions);
         return db;
     } catch (error) {
         await db.close();
