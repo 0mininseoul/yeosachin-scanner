@@ -665,6 +665,59 @@ describe('durable fresh V2 admission worker', () => {
         }
     });
 
+    it('settles a failed first Apify read of a production order without a second paid read', async () => {
+        const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+        const { client, rpc } = clientWith(async (name) => {
+            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.claimRpc) {
+                return {
+                    data: [{
+                        claimed: true,
+                        admission_status: 'processing',
+                        target_instagram_id: 'target.account',
+                        access_mode: 'production',
+                    }],
+                    error: null,
+                };
+            }
+            if (name === ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.failureRpc) {
+                return {
+                    data: [{ admission_status: 'pending', failure_count: 1, admission_error_code: null }],
+                    error: null,
+                };
+            }
+            throw new Error(`unexpected RPC ${name}`);
+        });
+        const getProfile = vi.fn();
+        // A schema failure is fallback-eligible on the self-hosted route.
+        const fallback = vi.fn().mockRejectedValue(
+            new Error('SCRAPING_SCHEMA_ERROR: malformed profile dataset')
+        );
+
+        try {
+            await expect(processAnalysisV2FreshAdmission(client, workerInput(), {
+                getProfile,
+                getFallbackProfile: fallback,
+                providerRunStore: providerRunStore(),
+                env: FRESH_ENV,
+                createClaimToken: () => CLAIM_TOKEN,
+            })).rejects.toMatchObject({
+                message: 'PREFLIGHT_WORKER_RETRY',
+                classification: { category: 'schema', workerAttemptCount: 1 },
+            });
+            expect(getProfile).not.toHaveBeenCalled();
+            expect(fallback).toHaveBeenCalledOnce();
+            expect(info.mock.calls.flat().join('\n')).not.toContain(
+                'preflight_profile_fallback_entered'
+            );
+            expect(rpc).toHaveBeenLastCalledWith(
+                ANALYSIS_V2_FRESH_ADMISSION_DATABASE_NAMES.failureRpc,
+                expect.objectContaining({ p_claim_token: CLAIM_TOKEN })
+            );
+        } finally {
+            info.mockRestore();
+        }
+    });
+
     it('uses the marker-free legacy claim only for an explicitly marked drain invocation', async () => {
         const { client, rpc } = clientWith(async (name) => {
             if (name === 'claim_analysis_v2_preflight_admission_v3') {

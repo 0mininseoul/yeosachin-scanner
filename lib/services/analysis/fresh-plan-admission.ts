@@ -1062,10 +1062,15 @@ export async function processAnalysisV2FreshAdmission(
             // every paid order and then fell back to this same Apify read, so it
             // only added about nine seconds. An Apify read also leaves a full
             // profile that target evidence can reuse. Only the dev paid worker
-            // still exercises the self-hosted read, with test entitlements.
+            // still exercises the self-hosted read, with test entitlements. Beta
+            // entries keep their old route.
             paidProfileFirst = existingRun !== null
                 || forcePaidProfile
-                || (claim.accessMode === 'production' && !useAuthenticatedProfile);
+                || (
+                    claim.accessMode === 'production'
+                    && claim.analysisEntryChannel === 'standard'
+                    && !useAuthenticatedProfile
+                );
             if (paidProfileFirst) {
                 const paid = await fetchPaidProfile();
                 profile = paid.profile;
