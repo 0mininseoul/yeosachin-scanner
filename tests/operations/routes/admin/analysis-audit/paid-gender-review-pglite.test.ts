@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, it } from 'vitest';
 import { genderReviewSchema } from '@/lib/contracts/admin-gender-review';
+import { applyNonpersonalSubjectMigration } from '../../../../analysis/execution/fixtures/nonpersonal-subject-migration';
 
 const migration = readFileSync(new URL(
     '../../../../../supabase/migrations/20261205142000_add_paid_gender_reviews.sql', import.meta.url,
@@ -193,6 +194,17 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
         await db.exec(readFileSync(new URL(
             '../../../../../supabase/migrations/20261205150000_apply_saved_paid_gender_review.sql', import.meta.url,
         ), 'utf8'));
+        await applyNonpersonalSubjectMigration(db);
+        // x51 stays unresolved; its feature analysis names an evidenced pet subject.
+        await db.exec(`
+            UPDATE public.analysis_v2_ai_scoring_stage_checkpoints SET payload = jsonb_set(payload, '{outcomes}', (
+                SELECT jsonb_agg(CASE WHEN item->>'candidateId' = 'candidate:x51'
+                    THEN jsonb_set(item, '{feature,features}', item->'feature'->'features'
+                        || '{"subjectKind":"pet","evidenceSelectionIds":{"subjectKind":["post:1"]}}'::jsonb)
+                    ELSE item END ORDER BY ordinal)
+                FROM jsonb_array_elements(payload->'outcomes') WITH ORDINALITY AS entry(item, ordinal)
+            ));
+        `);
         const save = (revision: number, decision: string, candidateId = 'candidate:x49') => db.query(
             'SELECT public.save_admin_paid_gender_review_v1($1,1,$2,$3,$4)',
             [requestId, revision, reviewer, JSON.stringify([{ candidateId, decision }])],
@@ -201,6 +213,14 @@ it('materializes only a qualifying saved revision and keeps the original AI batc
             'SELECT public.apply_analysis_v2_paid_gender_review($1,$2,1,49) AS n', [requestId, revision],
         );
         await save(0, 'unknown');
+        // The screened pet counts as determined only when the request is pinned to the subject screen.
+        await db.exec('BEGIN');
+        try {
+            await db.query('UPDATE public.analysis_requests SET feature_subject_screen = true WHERE id = $1', [requestId]);
+            expect((await apply(1)).rows).toEqual([{ n: 49 }]);
+        } finally {
+            await db.exec('ROLLBACK');
+        }
         await expect(apply(1)).rejects.toThrow('PAID_GENDER_REVIEW_EVIDENCE_INCOMPLETE');
         await save(1, 'female');
         await expect(apply(1)).rejects.toThrow('PAID_GENDER_REVIEW_STALE');

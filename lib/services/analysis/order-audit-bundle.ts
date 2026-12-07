@@ -204,7 +204,12 @@ export const genderAuditRowSchema = z.object({
     initial: genderResultSchema,
     final: genderResultSchema,
     resolverAudit: resolverAuditSchema.nullable().optional(),
-    nonpersonalEvidence: z.enum(['pre_feature_admission', 'corroborated_official']).optional(),
+    nonpersonalEvidence: z.enum([
+        'pre_feature_admission',
+        'corroborated_official',
+        'nonpersonal_subject_business',
+        'nonpersonal_subject_pet',
+    ]).optional(),
     completeness: z.enum(['complete', 'partial']),
 }).strict();
 

@@ -480,6 +480,29 @@ const primaryCandidateSchema = z.object({
     interactions: z.array(interactionSchema).max(690),
 }).strict();
 
+/** Subject-screened requests only; see V2NonpersonalSubject. */
+const nonpersonalSubjectSchema = z.object({
+    kind: z.enum(['business', 'pet']),
+    modelAccountContext: z.enum(['personal', 'individual_creator', 'uncertain']),
+}).strict();
+
+/** A screened subject is always scored as an excluded (official) account. */
+function refineNonpersonalSubjects(
+    value: { candidates: readonly { accountContext: string; nonpersonalSubject?: unknown }[] },
+    context: z.RefinementCtx,
+): void {
+    value.candidates.forEach((candidate, index) => {
+        if (candidate.nonpersonalSubject !== undefined
+            && candidate.accountContext !== 'official_group_or_brand') {
+            context.addIssue({
+                code: 'custom',
+                path: ['candidates', index, 'nonpersonalSubject'],
+                message: 'A screened nonpersonal subject must carry the official account context.',
+            });
+        }
+    });
+}
+
 const preliminaryCandidateSchema = z.object({
     candidateId: candidateIdSchema,
     username: usernameSchema,
@@ -496,6 +519,7 @@ const preliminaryCandidateSchema = z.object({
     recentMutualBadgeRank: z.number().int().min(1).max(5).nullable(),
     preScore: z.number().finite().min(0).max(95),
     verificationShortlistRank: z.number().int().min(1).max(10).nullable(),
+    nonpersonalSubject: nonpersonalSubjectSchema.optional(),
 }).strict();
 
 const legacyPreliminaryCandidateSchema = z.object({
@@ -687,7 +711,7 @@ const screeningPayloadLiveSchema = z.object({
     riskPolicyVersion: liveRiskPolicyVersionSchema,
     shortlistHash: hashSchema,
     candidates: z.array(preliminaryCandidateSchema).max(900),
-}).strict();
+}).strict().superRefine(refineNonpersonalSubjects);
 const screeningPayloadV23Schema = z.object({
     shortlistHash: hashSchema,
     candidates: z.array(legacyPreliminaryCandidateSchema).max(900),
@@ -708,6 +732,7 @@ const finalPayloadLiveSchema = z.object({
     narrativeCandidateIds: z.array(candidateIdSchema).max(3),
     narrativeBatchHash: hashSchema,
 }).strict().superRefine((value, context) => {
+    refineNonpersonalSubjects(value, context);
     value.candidates.forEach((candidate, index) => {
         if (candidate.risk.policyVersion !== value.riskPolicyVersion) {
             context.addIssue({

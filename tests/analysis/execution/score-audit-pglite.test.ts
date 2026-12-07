@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { calculateRiskPolicy, type RiskPolicyInput } from '@/lib/domain/analysis/risk-policy';
+import { applyNonpersonalSubjectMigration } from './fixtures/nonpersonal-subject-migration';
 import {
     assignRelativeRiskTiers,
     assignRelativeRiskTiersV25,
@@ -140,6 +141,7 @@ beforeAll(async () => {
         '-- Extend the audit capture/materialization gates',
     ));
     await db.exec(scorePrecisionMigration);
+    await applyNonpersonalSubjectMigration(db);
 }, 60_000);
 
 afterAll(async () => { await db.close(); }, 30_000);
@@ -2524,6 +2526,45 @@ describe('analysis score audit database materializer', () => {
         await db.query('SELECT public.materialize_analysis_v2_score_audit($1, $2::uuid)', [officialRequestId, requestId]);
         const row = await db.query<{ excluded: boolean; reason: string }>('SELECT official_group_excluded AS excluded, official_group_reason AS reason FROM public.analysis_v2_score_audit_rows WHERE request_id = $1', [officialRequestId]);
         expect(row.rows[0]).toEqual({ excluded: true, reason: 'OFFICIAL_GROUP_OR_BRAND' });
+    });
+
+    it.each([
+        { requestId: '2a3e4567-e89b-42d3-a456-426614174000', screened: true, subject: { kind: 'pet', modelAccountContext: 'personal' }, expected: { status: 'ready', row: { excluded: true, reason: 'NONPERSONAL_SUBJECT_PET', context: 'personal' } } },
+        { requestId: '2b3e4567-e89b-42d3-a456-426614174000', screened: true, subject: { kind: 'business', modelAccountContext: 'uncertain' }, expected: { status: 'ready', row: { excluded: true, reason: 'NONPERSONAL_SUBJECT_BUSINESS', context: 'uncertain' } } },
+        { requestId: '2c3e4567-e89b-42d3-a456-426614174000', screened: false, subject: { kind: 'pet', modelAccountContext: 'personal' }, expected: { status: 'ready', row: { excluded: true, reason: 'OFFICIAL_GROUP_OR_BRAND', context: 'official_group_or_brand' } } },
+        { requestId: '2d3e4567-e89b-42d3-a456-426614174000', screened: true, subject: { kind: 'person', modelAccountContext: 'personal' }, expected: { status: 'partial', row: undefined } },
+        { requestId: '2e3e4567-e89b-42d3-a456-426614174000', screened: true, subject: { kind: 'pet', modelAccountContext: 'official_group_or_brand' }, expected: { status: 'partial', row: undefined } },
+    ])('records a $subject.kind subject on a screened=$screened request as $expected.status $expected.row.reason', async ({ requestId: screenedRequestId, screened, subject, expected }) => {
+        const candidate = {
+            candidateId: 'subject-1', username: 'subject_account', accountContext: 'official_group_or_brand',
+            uniqueTargetPostsLikedByCandidate: 0, boundedCandidateCommentsOnTarget: 0,
+            hasCandidateToTargetTagOrCaptionMention: false, hasTargetToCandidateTagOrCaptionMention: false,
+            reverseLikeStatus: 'not_observed', recentFemaleMutualRank: null,
+            appearanceGrade: 1, exposureScore: 0,
+            hasWeakPartnerEvidence: false, hasStrongPartnerEvidence: false, displayScore: 1,
+            riskBand: 'normal', featuredRank: null, relativeTierApplied: false,
+            risk: { policyVersion: 'risk-policy-v2.4', riskBand: 'normal', displayScore: 1, components: { candidateToTargetLikes: 0, candidateToTargetComments: 0, candidateToTargetTagOrCaptionMention: 0, targetToCandidateTagOrCaptionMention: 0, targetToCandidateLike: 0, recentMutual: 0, appearanceExposure: 0 }, weakPartnerAdjustment: 0, preScore: 0, rawScore: 0, publicScore: 1, partnerCapApplied: false },
+            nonpersonalSubject: subject,
+        };
+        await db.query('INSERT INTO public.analysis_requests VALUES ($1, $2, $3, $4::jsonb, $5)', [screenedRequestId, 'completed', 'v2', JSON.stringify({ risk: 'risk-policy-v2.4', aiStage: 'ai-stage-policy-v2.7' }), screened]);
+        await db.query('INSERT INTO public.analysis_v2_candidate_feature_rows VALUES ($1, $2, NULL, NULL, $3, $4)', [screenedRequestId, 'subject-1', 'feature', 'verified_female']);
+        await db.query('INSERT INTO public.analysis_v2_ai_scoring_stage_checkpoints VALUES ($1, $2, -1, $3, $4::jsonb, DEFAULT)', [screenedRequestId, 'final_score', 'b'.repeat(64), JSON.stringify({ riskPolicyVersion: 'risk-policy-v2.4', candidates: [candidate] })]);
+        await db.query('SELECT public.capture_analysis_v2_score_audit_source($1)', [screenedRequestId]);
+        const source = await db.query<{ copied: boolean }>(
+            `SELECT bool_or(item ? 'nonpersonalSubject') AS copied
+             FROM public.analysis_v2_score_audit_sources,
+                  jsonb_array_elements(source_payload->'candidates') AS item
+             WHERE request_id = $1`,
+            [screenedRequestId],
+        );
+        expect(source.rows[0]?.copied).toBe(screened);
+        await db.query('INSERT INTO public.analysis_v2_result_summaries (request_id, score_policy_version, female_count) VALUES ($1, $2, 1)', [screenedRequestId, 'risk-policy-v2.4']);
+        await db.query('INSERT INTO public.analysis_v2_female_results VALUES ($1, $2, 1, $3, 1, $4, NULL)', [screenedRequestId, 'subject-1', 'subject_account', 'normal']);
+        await db.query('SELECT public.claim_analysis_v2_score_audit($1)', [screenedRequestId]);
+        const materialized = await db.query<{ result: { status: string } }>('SELECT public.materialize_analysis_v2_score_audit($1, $2::uuid) AS result', [screenedRequestId, requestId]);
+        expect(materialized.rows[0]?.result.status).toBe(expected.status);
+        const row = await db.query<{ excluded: boolean; reason: string; context: string }>('SELECT official_group_excluded AS excluded, official_group_reason AS reason, account_context AS context FROM public.analysis_v2_score_audit_rows WHERE request_id = $1', [screenedRequestId]);
+        expect(row.rows[0]).toEqual(expected.row);
     });
 
     it('marks a valid zero-candidate completion ready with an empty page', async () => {

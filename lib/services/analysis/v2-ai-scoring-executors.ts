@@ -81,6 +81,7 @@ import {
     calculateV2PreliminaryScores,
     hasCandidateTargetMention,
     type V2FinalCandidateScore,
+    type V2NonpersonalSubject,
     type V2PreliminaryCandidateScore,
 } from './v2-candidate-scoring';
 import {
@@ -265,10 +266,17 @@ function hasPaidGenderReviewThreshold(selected: number, outcomes: readonly Analy
             && outcome.paidGenderReviewThreshold.minimumDetermined === threshold.minimumDetermined);
 }
 
+/**
+ * Accounts the coverage gate counts as settled although no human gender was read: a
+ * pre-feature nonpersonal admission, a corroborated official account, or (subject-screened
+ * requests only, the only ones whose feature result carries subjectKind) a business or pet
+ * subject with evidence. The order audit mirrors this in analysis_order_audit_nonpersonal_evidence.
+ */
 function isConfirmedNonpersonal(outcome: AnalysisV2ProfileAiOutcome): boolean {
     return outcome.paidGenderReviewDecision === undefined
         && (outcome.v29FeatureAdmission === 'nonpersonal_or_official'
-            || outcome.officialScreeningStatus === 'corroborated_official');
+            || outcome.officialScreeningStatus === 'corroborated_official'
+            || (!!outcome.feature && isNonpersonalFeatureSubject(outcome.feature.features)));
 }
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
@@ -1422,6 +1430,22 @@ function screenedAccountContext(
         return 'official_group_or_brand';
     }
     return screenedModelAccountContext(outcome, exactV28Policy);
+}
+
+/**
+ * The subject behind a screened exclusion, for the score audit. Absent when the account was not
+ * screened out, or when its model context alone (a corroborated official account) already
+ * excluded it, so the audit keeps OFFICIAL_GROUP_OR_BRAND for those.
+ */
+function screenedNonpersonalSubject(
+    outcome: AnalysisV2ProfileAiOutcome,
+    exactV28Policy: boolean,
+): V2NonpersonalSubject | null {
+    const features = outcome.feature?.features;
+    if (!exactV28Policy || !features || !isNonpersonalFeatureSubject(features)) return null;
+    const modelAccountContext = screenedModelAccountContext(outcome, exactV28Policy);
+    if (modelAccountContext === 'official_group_or_brand') return null;
+    return { kind: features.subjectKind === 'pet' ? 'pet' : 'business', modelAccountContext };
 }
 
 function screenedModelAccountContext(
@@ -3864,6 +3888,11 @@ export function createAnalysisV2AiScoringExecutorRegistry(
             );
             const candidateEvidence = verified.map(outcome => {
                     const summary = summaryByUsername.get(outcome.instagramId);
+                    const exactV28Screening = policySupports(
+                        aiJobFence(context).aiStagePolicyVersion,
+                        'inputQualityV28',
+                    );
+                    const nonpersonalSubject = screenedNonpersonalSubject(outcome, exactV28Screening);
                     const tagEvidence = hasCandidateTargetMention({
                         targetUsername: target.username,
                         candidateUsername: outcome.instagramId,
@@ -3878,13 +3907,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         // v2.8 may conservatively downgrade an uncorroborated
                         // model official label to uncertain. The v2.4 scorer then
                         // consumes this existing account-context input unchanged.
-                        accountContext: screenedAccountContext(
-                            outcome,
-                            policySupports(
-                                aiJobFence(context).aiStagePolicyVersion,
-                                'inputQualityV28',
-                            ),
-                        ),
+                        accountContext: screenedAccountContext(outcome, exactV28Screening),
                         hasWeakPartnerEvidence: weakFeaturePartnerEvidence(outcome.feature!),
                         hasStrongPartnerEvidence: strongFeaturePartnerEvidence(outcome.feature!),
                         uniqueTargetPostsLikedByCandidate:
@@ -3895,6 +3918,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                             tagEvidence.candidateToTargetTagOrCaptionMention,
                         hasTargetToCandidateTagOrCaptionMention:
                             tagEvidence.targetToCandidateTagOrCaptionMention,
+                        ...(nonpersonalSubject ? { nonpersonalSubject } : {}),
                     };
                 });
             const orderedMutualUsernames = relationship.mutualRows
