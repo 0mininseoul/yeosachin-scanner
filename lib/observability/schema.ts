@@ -1,3 +1,4 @@
+import { isAnalysisFailureCategory } from '../services/analysis/failure-categories';
 import { isAnalysisV2WorkerErrorCode } from '../services/analysis/v2-worker-error-codes';
 import { INSTAGRAM_USERNAME_PATTERN } from '../services/instagram/username';
 
@@ -42,6 +43,7 @@ export const ALLOWED_FIELD_NAMES = [
     'schema_issue_path',
     'database_code',
     'failure_reason',
+    'failure_category',
     'disposition',
     'retryable',
     'estimated_cost_usd',
@@ -601,6 +603,8 @@ function sanitizeField(name: string, value: unknown): SanitizedValue | undefined
             return safeString(value, /^(?:PGRST[0-9]{3}|[0-9][0-9A-Z]{4}|(?:F0|HV|P0|XX)[0-9A-Z]{3})$/);
         case 'failure_reason':
             return safeExactRegistryValue(value, REGISTERED_FAILURE_REASONS);
+        case 'failure_category':
+            return isAnalysisFailureCategory(value) ? value : undefined;
         case 'retryable':
         case 'fallback':
             return typeof value === 'boolean' ? value : undefined;

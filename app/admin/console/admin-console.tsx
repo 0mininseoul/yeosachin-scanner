@@ -24,6 +24,7 @@ import { AccountsView } from './accounts-view';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView, OrderTimeline } from './order-detail-view';
 import { OrderHoldControl } from './order-hold-control';
+import { OrderFailureCause } from './order-failure-cause';
 import { OrderLiveProgress } from './order-live-progress';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from './orders-view';
 import { ErrorNotice, Loading } from './console-ui';
@@ -447,6 +448,7 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                         void refreshOrderRow(currentOrder.orderId);
                     }}
                 /> : null}
+            {currentOrder?.failureCause ? <OrderFailureCause cause={currentOrder.failureCause} /> : null}
             {currentOrder ? <OrderTimeline order={currentOrder} /> : null}
             <OrderDetailView
                 key={`${selectedOrderId ?? 'order'}:${currentRequestId ?? ''}`}

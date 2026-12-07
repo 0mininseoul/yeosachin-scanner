@@ -1,12 +1,15 @@
 import 'server-only';
 
 import { formatKst } from '@/lib/services/identity/kakao-signup-discord';
+import { categorizeAnalysisFailureCode, rootAnalysisFailureCode } from '@/lib/services/analysis/failure-categories';
+import { loadPaidAnalysisFailureCauses } from '@/lib/services/analysis/failure-cause-read';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 // Operator alerts for paid orders that stopped in manual review or are still running
 // 30 minutes after payment, and for daily AI spend nearing its safety ceiling. The paid
 // worker's five-minute recovery sweep delivers them. Messages carry only an order reference,
-// plan, times, state, error code and dollar totals: never buyer data, target accounts or URLs.
+// plan, times, state, error codes, the failure category, the failed pipeline job and dollar
+// totals: never buyer data, target accounts or URLs.
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DISCORD_TIMEOUT_MS = 10_000;
@@ -23,6 +26,9 @@ export interface PaidAnalysisAlertItem {
     last_error_code: string | null;
     capacity_queued_at: string | null;
     capacity_first_started_at: string | null;
+    /** Root cause from the failure receipt, added after the claim for stopped orders. */
+    failure_error_code?: string | null;
+    failed_job_key?: string | null;
 }
 
 export interface PaidAnalysisAlertSummary {
@@ -65,8 +71,12 @@ function elapsedMinutes(from: string, now: Date): string {
     return minutes >= 120 ? `${Math.floor(minutes / 60)}시간 ${minutes % 60}분` : `${minutes}분`;
 }
 
+function validCode(value: string | null | undefined): string | null {
+    return value && /^[A-Z][A-Z0-9_]{2,63}$/.test(value) ? value : null;
+}
+
 function safeCode(value: string | null): string {
-    return value && /^[A-Z][A-Z0-9_]{2,63}$/.test(value) ? value : '-';
+    return validCode(value) ?? '-';
 }
 
 export function buildPaidAnalysisAlertPayload(item: PaidAnalysisAlertItem, now = new Date()) {
@@ -78,14 +88,30 @@ export function buildPaidAnalysisAlertPayload(item: PaidAnalysisAlertItem, now =
         { name: '결제 시각', value: formatKst(new Date(item.paid_at)), inline: false },
         { name: '결제 후 경과', value: elapsedMinutes(item.paid_at, now), inline: true },
     ];
-    if (stopped) fields.push({ name: '오류 코드', value: safeCode(item.last_error_code), inline: true });
+    let urgent = false;
+    if (stopped) {
+        fields.push({ name: '오류 코드', value: safeCode(item.last_error_code), inline: true });
+        const rootCode = rootAnalysisFailureCode({
+            failureErrorCode: validCode(item.failure_error_code),
+            fulfillmentErrorCode: validCode(item.last_error_code),
+        });
+        if (rootCode && rootCode !== item.last_error_code) {
+            fields.push({ name: '원인 코드', value: rootCode, inline: true });
+        }
+        const category = categorizeAnalysisFailureCode(rootCode);
+        urgent = category.alertRoute === 'operator_urgent';
+        fields.push({ name: '분류', value: category.label, inline: true });
+        if (item.failed_job_key && /^[a-z0-9][a-z0-9:._-]{0,79}$/.test(item.failed_job_key)) {
+            fields.push({ name: '실패 단계', value: `\`${item.failed_job_key}\``, inline: true });
+        }
+    }
     if (!stopped && item.capacity_queued_at && !item.capacity_first_started_at) {
         fields.push({ name: '동시 실행 대기', value: elapsedMinutes(item.capacity_queued_at, now), inline: true });
     }
     return {
         embeds: [{
             title: stopped
-                ? '🚨 유료 분석이 멈춰 수동 검토로 넘어갔어요'
+                ? `🚨 ${urgent ? '[긴급·다른 주문도 영향 가능] ' : ''}유료 분석이 멈춰 수동 검토로 넘어갔어요`
                 : '⏳ 유료 분석이 결제 후 30분 넘게 끝나지 않았어요',
             color: stopped ? 0xED4245 : 0xFEE75C,
             fields,
@@ -210,6 +236,19 @@ export async function deliverPaidAnalysisAlerts(options: {
     } catch {
         operationalFailure('OUTBOX_CLAIM_FAILED');
         return { enabled: true, claimed: 0, failed: 1 };
+    }
+
+    const stoppedIds = claimed.filter(item => item.kind === 'manual_review').map(item => item.id);
+    if (stoppedIds.length) {
+        // Fail-open: without the receipt the alert still carries the fulfillment code.
+        const causes = new Map((await loadPaidAnalysisFailureCauses({ alertIds: stoppedIds }))
+            .flatMap(cause => (cause.alertId ? [[cause.alertId, cause] as const] : [])));
+        claimed = claimed.map(item => {
+            const cause = causes.get(item.id);
+            return cause
+                ? { ...item, failure_error_code: cause.failureErrorCode, failed_job_key: cause.failedJobKey }
+                : item;
+        });
     }
 
     const sent = await Promise.all(claimed.map(item => sendClaimedItem(

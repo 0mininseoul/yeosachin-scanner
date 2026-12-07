@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { AdminConsoleCursorInvalidError, AdminOrderSortCursorStaleError, loadAdminOrders } from '@/lib/services/admin/console-records';
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 import { loadEarlybirdFinalAnalysisFailures } from '@/lib/services/earlybird/order-status';
+import { loadPaidAnalysisFailureCauses } from '@/lib/services/analysis/failure-cause-read';
+import type { AdminOrderFailureCause } from '@/lib/contracts/admin-order-failure-cause';
 
 export const dynamic = 'force-dynamic';
 
@@ -46,11 +48,27 @@ export async function GET(request: Request) {
             && row.paidAmountKrw !== null && row.paidAmountKrw > 0 ? [row.orderId] : []
         ));
         const precisionReviewOrders = await loadEarlybirdFinalAnalysisFailures(activePaidOrders, null, requestId ?? null);
+        // One unfinished order's detail also carries its stored failure codes. A completed order's
+        // old summary code is history, not a cause. Fail-open: no cause, no card.
+        const unfinished = detail ? page.rows.filter(row => row.orderStatus !== 'completed') : [];
+        const causes = new Map<string, AdminOrderFailureCause>(unfinished.length
+            ? (await loadPaidAnalysisFailureCauses({ orderIds: unfinished.map(row => row.orderId) }))
+                .map(cause => [cause.orderId, {
+                    fulfillmentErrorCode: cause.fulfillmentErrorCode,
+                    failureErrorCode: cause.failureErrorCode,
+                    failedJobKey: cause.failedJobKey,
+                    failedAt: cause.failedAt,
+                }])
+            : []);
         return privateJson({
             ...page,
-            rows: page.rows.map(row => (
-                precisionReviewOrders.has(row.orderId) ? { ...row, precisionReviewRequired: true } : row
-            )),
+            rows: page.rows.map(row => {
+                const withReview = precisionReviewOrders.has(row.orderId) ? { ...row, precisionReviewRequired: true as const } : row;
+                const cause = causes.get(row.orderId);
+                return cause && (cause.failureErrorCode || cause.fulfillmentErrorCode)
+                    ? { ...withReview, failureCause: cause }
+                    : withReview;
+            }),
         });
     } catch (error) {
         if (error instanceof AdminOrderSortCursorStaleError) return privateJson({ error: 'Order sort changed' }, 409);

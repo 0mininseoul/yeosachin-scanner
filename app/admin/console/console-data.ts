@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import { adminAnalysisWaitSchema } from '@/lib/contracts/admin-analysis-wait';
 import { ADMIN_ORDER_HOLD_REASON_LABEL, adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
+import { adminOrderFailureCauseSchema } from '@/lib/contracts/admin-order-failure-cause';
 import { paidAnalysisQueueEstimateSchema } from '@/lib/contracts/paid-analysis-queue';
 import {
     apifyAccountCreditInventorySchema,
@@ -157,6 +158,7 @@ export const adminOrdersSchema = z.object({
         hold: adminOrderHoldSchema.nullable().optional(),
         holdable: z.boolean().optional(),
         precisionReviewRequired: z.literal(true).optional(),
+        failureCause: adminOrderFailureCauseSchema.optional(),
         appliedAnalysisStatus: z.enum(['analysis_in_progress', 'analysis_delayed', 'precision_review']).optional(),
         resultPublished: z.boolean().optional(),
         preflightId: z.string().uuid().nullable(),

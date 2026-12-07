@@ -1,5 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isAnalysisV2WorkerErrorCode } from '../../../lib/services/analysis/v2-worker-error-codes';
+import {
+    isAnalysisV2WorkerErrorCode,
+    listAnalysisV2WorkerErrorCodes,
+} from '../../../lib/services/analysis/v2-worker-error-codes';
+import {
+    ANALYSIS_FAILURE_CATEGORY_IDS,
+    analysisV2WorkerCodeCategoryTable,
+    categorizeAnalysisFailureCode,
+} from '../../../lib/services/analysis/failure-categories';
 import { classifyAnalysisV2JobFailure } from '../../../lib/services/analysis/v2-worker';
 import {
     APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES,
@@ -338,5 +346,62 @@ describe('analysis V2 worker error codes', () => {
             disposition: 'permanent',
             retryable: false,
         });
+    });
+});
+
+describe('paid failure categories', () => {
+    const workerCodes = listAnalysisV2WorkerErrorCodes();
+
+    it('places every worker code by hand and leaves only the generic code unclassified', () => {
+        const placed = Object.values(analysisV2WorkerCodeCategoryTable()).flat();
+        const unplaced = workerCodes.filter(code => !placed.includes(code));
+        expect(unplaced).toEqual(['ANALYSIS_V2_JOB_HANDLER_FAILED']);
+        expect(placed.filter(code => !workerCodes.includes(code))).toEqual([]);
+        for (const code of workerCodes) {
+            const result = categorizeAnalysisFailureCode(code);
+            expect(result.source, code).toBe('explicit');
+            expect(result.category === 'unclassified', code)
+                .toBe(code === 'ANALYSIS_V2_JOB_HANDLER_FAILED');
+        }
+        expect(ANALYSIS_FAILURE_CATEGORY_IDS.length).toBeGreaterThanOrEqual(15);
+        expect(ANALYSIS_FAILURE_CATEGORY_IDS.length).toBeLessThanOrEqual(18);
+    });
+
+    it('agrees with the worker retry disposition of every code', () => {
+        // These codes are retried or not by their message, not their code alone.
+        const messageDependent = new Set([
+            'ANALYSIS_V2_JOB_HANDLER_FAILED',
+            'ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR',
+            'ANALYSIS_V2_MEDIA_ARTIFACT_OBJECT_ERROR',
+            'ANALYSIS_V2_SOURCE_MEDIA_ARCHIVE_OBJECT_ERROR',
+            // Never reach the executor-failure path: a fail-open progress log and a
+            // scheduler continuation that parks the job without spending an attempt.
+            'ANALYSIS_V2_ACTIVE_PROFILE_HEARTBEAT_UNAVAILABLE',
+            'ANALYSIS_V2_PROFILE_CONSUMER_READ_TIMEOUT',
+        ]);
+        const disagreements: string[] = [];
+        for (const code of workerCodes) {
+            if (messageDependent.has(code)) continue;
+            const { disposition } = classifyAnalysisV2JobFailure(new Error(code));
+            const { retryPolicy, category } = categorizeAnalysisFailureCode(code);
+            const expected = disposition === 'fence'
+                ? ['drop']
+                : disposition === 'transient' ? ['retry_bounded', 'wait'] : ['fail_fast', 'wait'];
+            if (!expected.includes(retryPolicy)) disagreements.push(`${code} ${disposition} ${category}`);
+        }
+        expect(disagreements).toEqual([]);
+    });
+
+    it('sends unknown, empty and malformed codes to the unclassified category', () => {
+        for (const value of ['SOMETHING_NEW_NOBODY_KNOWS', '', '   ', null, 42, 'lower_case', 'A'.repeat(80)]) {
+            expect(categorizeAnalysisFailureCode(value)).toMatchObject({
+                category: 'unclassified', retryPolicy: 'retry_bounded', source: 'none',
+            });
+        }
+        expect(categorizeAnalysisFailureCode('usage-limit-exceeded')).toMatchObject({
+            category: 'budget_exhausted', alertRoute: 'operator_urgent',
+        });
+        expect(categorizeAnalysisFailureCode('ANALYSIS_FAILED').category).toBe('unclassified');
+        expect(categorizeAnalysisFailureCode('JOB_ATTEMPTS_EXHAUSTED').category).toBe('retry_exhausted');
     });
 });

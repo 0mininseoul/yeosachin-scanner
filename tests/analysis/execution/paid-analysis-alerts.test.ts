@@ -114,6 +114,7 @@ describe('paid analysis alerts', () => {
             { name: '결제 시각', value: '2026-12-06 02:31 (KST)', inline: false },
             { name: '결제 후 경과', value: '70분', inline: true },
             { name: '오류 코드', value: '-', inline: true },
+            { name: '분류', value: '미분류 오류', inline: true },
         ]);
 
         const waiting = buildPaidAnalysisAlertPayload(item({
@@ -125,6 +126,68 @@ describe('paid analysis alerts', () => {
         expect(waiting.embeds[0].fields.slice(4)).toEqual([
             { name: '결제 후 경과', value: '2시간 30분', inline: true },
             { name: '동시 실행 대기', value: '2시간 30분', inline: true },
+        ]);
+    });
+
+    it('adds the root cause, its category and the failed job to a stopped order only', async () => {
+        const stoppedId = '7d0f4c1e-1111-4a2b-8c3d-000000000001';
+        const slowId = '7d0f4c1e-1111-4a2b-8c3d-000000000002';
+        const claimed = [
+            item({ id: stoppedId }),
+            item({ id: slowId, claim_token: 'claim-2', kind: 'slow', fulfillment_status: 'analysis_in_progress' }),
+        ];
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'claim_paid_analysis_alerts_v1') return { data: claimed, error: null };
+            if (name === 'load_paid_analysis_failure_causes_v1') {
+                return {
+                    data: [{
+                        order_id: '7d0f4c1e-2222-4a2b-8c3d-000000000001',
+                        alert_id: stoppedId,
+                        fulfillment_error_code: 'ANALYSIS_FAILED',
+                        failure_error_code: 'SCRAPING_PROVIDER_QUOTA_ERROR',
+                        failed_job_key: 'track:relationships:collect',
+                        failed_at: '2026-12-06T02:50:00+09:00',
+                    }],
+                    error: null,
+                };
+            }
+            return { data: null, error: null };
+        });
+        const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+
+        await expect(deliverPaidAnalysisAlerts({ env, fetcher }))
+            .resolves.toEqual({ enabled: true, claimed: 2, failed: 0 });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_paid_analysis_failure_causes_v1', {
+            p_order_ids: null,
+            p_alert_ids: [stoppedId],
+        });
+        const [stopped, slow] = fetcher.mock.calls.map(([, init]) => JSON.parse(init?.body as string));
+        expect(stopped.embeds[0].title).toContain('[긴급');
+        expect(stopped.embeds[0].fields.slice(5)).toEqual([
+            { name: '오류 코드', value: 'ANALYSIS_FAILED', inline: true },
+            { name: '원인 코드', value: 'SCRAPING_PROVIDER_QUOTA_ERROR', inline: true },
+            { name: '분류', value: '예산·쿼터 소진', inline: true },
+            { name: '실패 단계', value: '`track:relationships:collect`', inline: true },
+        ]);
+        expect(slow.embeds[0].fields.map((field: { name: string }) => field.name)).not.toContain('분류');
+    });
+
+    it('still sends a stopped-order alert when the cause cannot be read', async () => {
+        const claimed = [item({ id: '7d0f4c1e-1111-4a2b-8c3d-000000000003' })];
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'claim_paid_analysis_alerts_v1') return { data: claimed, error: null };
+            if (name === 'load_paid_analysis_failure_causes_v1') throw new Error('function missing');
+            return { data: null, error: null };
+        });
+        const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+
+        await expect(deliverPaidAnalysisAlerts({ env, fetcher }))
+            .resolves.toEqual({ enabled: true, claimed: 1, failed: 0 });
+        const body = JSON.parse(fetcher.mock.calls[0]![1]?.body as string);
+        expect(body.embeds[0].title).not.toContain('[긴급');
+        expect(body.embeds[0].fields.slice(5)).toEqual([
+            { name: '오류 코드', value: 'ANALYSIS_FAILED', inline: true },
+            { name: '분류', value: '미분류 오류', inline: true },
         ]);
     });
 

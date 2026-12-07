@@ -288,6 +288,11 @@ const ANALYSIS_V2_WORKER_ERROR_CODES = new Set<string>([
     'V2_SCORING_ERROR',
 ]);
 
+/** Every registered worker code, for the failure-category coverage check. */
+export function listAnalysisV2WorkerErrorCodes(): readonly string[] {
+    return [...ANALYSIS_V2_WORKER_ERROR_CODES];
+}
+
 export function isAnalysisV2WorkerErrorCode(value: unknown): value is string {
     return typeof value === 'string' && ANALYSIS_V2_WORKER_ERROR_CODES.has(value);
 }

@@ -256,6 +256,10 @@ td.ac-empty { text-align: center; }
 .ac-order-timeline li:last-child::before { bottom: 50%; }
 .ac-order-timeline li::after { content: ""; position: absolute; top: 50%; left: -3px; width: 7px; height: 7px; border-radius: 50%; transform: translateY(-50%); background: var(--ac-muted); }
 .ac-order-timeline time { color: var(--ac-text-2); font-variant-numeric: tabular-nums; }
+.ac-order-failure-cause { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 20px; margin: 0; padding: 14px 18px; }
+.ac-order-failure-cause div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ac-order-failure-cause dt { font-size: 12px; font-weight: 500; color: var(--ac-muted); }
+.ac-order-failure-cause dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .ac-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--ac-line); border-radius: 10px; background: #fff; font-size: 13px; }
 .ac-retention--ok { border-color: #d3e9db; background: #f1f7f3; }
 .ac-retention--block { border-color: #f1c9c4; background: #fff6f5; }
