@@ -59,8 +59,11 @@ import {
     createHighRiskNarrativeResultIdentity,
     conciergeBatchFeatureAnalysisMaxAttempts,
     createPartnerSafetyResultIdentity,
+    FEATURE_FEED_LOW_PROMPT_VERSION,
+    FEATURE_SUBJECT_SCREEN_FEED_LOW_PROMPT_VERSION,
     FEATURE_SUBJECT_SCREEN_V1,
     featureAnalysis,
+    featureFeedLowImageMediaResolutions,
     featureAnalysisModelResponseSchema,
     isNonpersonalFeatureSubject,
     genderResolution,
@@ -1732,6 +1735,199 @@ describe('V2 staged AI services', () => {
                         .operationKey,
                 },
             })).rejects.toThrow('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
+            expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('pinned feed-low v2.11 feature analysis', () => {
+        // Golden keys of featureInput() under v2.11, computed on origin/main before
+        // featureFeedMediaResolution existed. An order without the feed marker keeps them byte for byte.
+        const GOLDEN_KEYS = {
+            high: 'feature-analysis:7bc0a5d1113cc3d0745d886709f6d71c05255e5929d7e70be6d4adc557ce8b9d',
+            low: 'feature-analysis:5efff635d7bb81fb0366e5e4760c1f7be67fb187e66294b060bef2cb14c6592e',
+            subject: 'feature-analysis:c9c8eb83d055328273ab273136df8e77c7a620665570f77970411d75fb44094d',
+            lowSubject: 'feature-analysis:74d2f4c60b3f165b51b5230c5127bc5ca7c6d60b6c1f170392c83f379968c42d',
+        };
+        const low = { featureThinkingLevel: 'LOW' } as const;
+        const screen = { featureSubjectScreen: FEATURE_SUBJECT_SCREEN_V1 } as const;
+        const feed = { featureThinkingLevel: 'LOW', featureFeedMediaResolution: 'LOW' } as const;
+
+        const without = (value: object, keys: readonly string[]) => Object.fromEntries(
+            Object.entries(value).filter(([key]) => !keys.includes(key)),
+        );
+
+        function pinnedAudit(
+            input: FeatureAnalysisInput,
+            options: Parameters<typeof createFeatureAnalysisResultIdentity>[2],
+        ): StagedAiAuditContext {
+            const resultIdentity = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, options);
+            return {
+                requestId,
+                operationKey: resultIdentity.operationKey,
+                resultIdentity,
+                prepare: vi.fn().mockResolvedValue({ result: null, source: null, startingAttempt: 1 }),
+                onBeforeAttempt: vi.fn(),
+                onAttemptTelemetry: vi.fn(),
+            };
+        }
+
+        function respondWith(response: unknown) {
+            mocks.analyzeWithGemini.mockImplementationOnce(async (
+                _prompt: string,
+                _images: string[],
+                options: { schema: { parse(value: unknown): unknown } },
+            ) => options.schema.parse(response));
+        }
+
+        it('keeps every unflagged key and gives the feed marker its own prompt versions', () => {
+            const identity = (options?: Parameters<typeof createFeatureAnalysisResultIdentity>[2]) =>
+                createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, options);
+            expect(identity().operationKey).toBe(GOLDEN_KEYS.high);
+            expect(identity(low).operationKey).toBe(GOLDEN_KEYS.low);
+            expect(identity(screen).operationKey).toBe(GOLDEN_KEYS.subject);
+            expect(identity({ ...low, ...screen }).operationKey).toBe(GOLDEN_KEYS.lowSubject);
+
+            const feedLow = identity(feed);
+            const feedSubject = identity({ ...feed, ...screen });
+            expect(FEATURE_FEED_LOW_PROMPT_VERSION).toBe('feature-analysis-v5-feed-low-v1');
+            expect(FEATURE_SUBJECT_SCREEN_FEED_LOW_PROMPT_VERSION).toBe('feature-analysis-v5-subject-v1-feed-low-v1');
+            expect(feedLow).toMatchObject({
+                modelName: 'gemini-3.7-flash', thinkingLevel: 'LOW', mediaResolution: 'MEDIUM',
+                promptVersion: 'feature-analysis-v5-feed-low-v1', schemaVersion: 3, maxOutputTokens: 8_192,
+            });
+            expect(feedSubject).toMatchObject({
+                thinkingLevel: 'LOW', mediaResolution: 'MEDIUM',
+                promptVersion: 'feature-analysis-v5-subject-v1-feed-low-v1', schemaVersion: 4,
+            });
+            // Only the prompt version (and therefore the keys) separates feed-low from its LOW twin.
+            const identityKeys = ['operationKey', 'cacheKey', 'promptVersion'];
+            expect(without(feedLow, identityKeys)).toEqual(without(identity(low), identityKeys));
+            expect(without(feedSubject, identityKeys)).toEqual(without(identity({ ...low, ...screen }), identityKeys));
+            expect(new Set([...Object.values(GOLDEN_KEYS), feedLow.operationKey, feedSubject.operationKey]).size)
+                .toBe(6);
+        });
+
+        it('refuses the feed marker without LOW thinking, on another policy or with another value', () => {
+            expect(() => createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                featureFeedMediaResolution: 'LOW',
+            })).toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+            expect(() => createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                ...screen, featureFeedMediaResolution: 'LOW',
+            })).toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+            for (const policy of [AI_STAGE_POLICY_V210_VERSION, AI_STAGE_POLICY_V212_VERSION] as const) {
+                expect(() => createFeatureAnalysisResultIdentity(featureInput(), policy, {
+                    featureFeedMediaResolution: 'LOW',
+                })).toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+                expect(() => createFeatureAnalysisResultIdentity(featureInput(), policy, feed)).toThrow();
+            }
+            expect(() => createFeatureAnalysisResultIdentity(featureInput(), AI_STAGE_POLICY_V211_VERSION, {
+                ...low, featureFeedMediaResolution: 'MEDIUM' as never,
+            })).toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+        });
+
+        it('keeps the first image at the request resolution and sends the rest at LOW', async () => {
+            const input = featureInput();
+            respondWith(featureResponse());
+            respondWith(featureResponse());
+            await featureAnalysis(input, pinnedAudit(input, feed), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...feed,
+            });
+            await featureAnalysis(input, pinnedAudit(input, low), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...low,
+            });
+
+            const [feedCall, lowCall] = mocks.analyzeWithGemini.mock.calls;
+            expect(feedCall?.[1]).toHaveLength(11);
+            expect(feedCall?.[2]).toMatchObject({
+                stage: 'featureAnalysis',
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                thinkingLevel: 'LOW',
+                promptVersion: 'feature-analysis-v5-feed-low-v1',
+                schemaVersion: 3,
+                imageMediaResolutions: [null, ...Array.from({ length: 10 }, () => 'LOW')],
+                maxAttempts: 2,
+                retryResponseRejections: true,
+                budgetOperationKey: pinnedAudit(input, feed).operationKey,
+            });
+            expect(feedCall?.[2]).not.toHaveProperty('mediaResolution');
+            expect(lowCall?.[2]).not.toHaveProperty('imageMediaResolutions');
+            expect(lowCall?.[2]).not.toHaveProperty('promptVersion');
+            const callKeys = ['promptVersion', 'schemaVersion', 'imageMediaResolutions', 'budgetOperationKey',
+                'onBeforeAttempt', 'onAttemptTelemetry', 'schema'];
+            expect(without(feedCall![2] as object, callKeys)).toEqual(without(lowCall![2] as object, callKeys));
+            expect(feedCall?.[0]).toBe(lowCall?.[0]);
+            expect(feedCall?.[1]).toEqual(lowCall?.[1]);
+        });
+
+        it('combines the feed marker with the subject screen under the combined prompt version', async () => {
+            const input = featureInput();
+            const subjectFeed = { ...feed, ...screen };
+            const base = featureResponse();
+            respondWith({ ...base, subjectKind: 'person', evidenceSelectionIds: { ...base.evidenceSelectionIds, subjectKind: [] } });
+            const result = await featureAnalysis(input, pinnedAudit(input, subjectFeed), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...subjectFeed,
+            });
+            expect(result.features).toMatchObject({ subjectKind: 'person' });
+            expect(mocks.analyzeWithGemini.mock.calls[0]?.[2]).toMatchObject({
+                thinkingLevel: 'LOW',
+                promptVersion: 'feature-analysis-v5-subject-v1-feed-low-v1',
+                schemaVersion: 4,
+                imageMediaResolutions: [null, ...Array.from({ length: 10 }, () => 'LOW')],
+            });
+            expect(mocks.analyzeWithGemini.mock.calls[0]?.[0]).toContain('subjectKind는');
+        });
+
+        it('keeps one full-detail image when the candidate has no profile photo', async () => {
+            const base = featureInput();
+            const feedOnly = media().slice(1, 4);
+            const input = {
+                ...base,
+                media: feedOnly,
+                captions: base.captions.filter(caption => feedOnly.some(item => item.selectionId === caption.selectionId)),
+            };
+            respondWith(featureResponse({
+                evidenceSelectionIds: {
+                    gender: ['post:1:thumbnail', 'post:2:thumbnail'], appearance: ['post:1:thumbnail'],
+                    exposure: ['post:1:thumbnail'], business: ['post:1:thumbnail'],
+                    accountContext: ['post:1:thumbnail'], marriagePartner: [],
+                },
+            }));
+            await featureAnalysis(input, pinnedAudit(input, feed), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...feed,
+            });
+            const [, images, options] = mocks.analyzeWithGemini.mock.calls[0]!;
+            expect(images).toHaveLength(3);
+            expect(options).toMatchObject({ imageMediaResolutions: [null, 'LOW', 'LOW'] });
+            expect(featureFeedLowImageMediaResolutions(0)).toEqual([]);
+            expect(featureFeedLowImageMediaResolutions(1)).toEqual([null]);
+        });
+
+        it('refuses the feed marker with a LOW-only audit, without LOW, on another policy or with a replay', async () => {
+            const input = featureInput();
+            await expect(featureAnalysis(input, pinnedAudit(input, low), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, ...feed,
+            })).rejects.toThrow('ANALYSIS_V2_AI_AUDIT_CONTEXT_INVALID');
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureFeedMediaResolution: 'LOW',
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+            await expect(featureAnalysis(input, audit('featureAnalysis', input, AI_STAGE_POLICY_V212_VERSION), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, featureFeedMediaResolution: 'LOW',
+            })).rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+            const source = audit('featureAnalysis', input, AI_STAGE_POLICY_V211_VERSION);
+            await expect(featureAnalysis(input, pinnedAudit(input, feed), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                ...feed,
+                paidBasic2047Replay: {
+                    sourceOperationKey: source.operationKey,
+                    recoveryOperationKey: createPaidBasic2047FeatureReplayIdentity(input, source.operationKey)
+                        .operationKey,
+                },
+            })).rejects.toThrow(/ANALYSIS_V2_FEATURE_(THINKING|FEED_MEDIA)_POLICY_INVALID/);
+            await expect(featureAnalysis(input, pinnedAudit(input, feed), {
+                aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                featureFeedMediaResolution: 'LOW',
+                replayThinkingLevel: 'HIGH',
+            })).rejects.toThrow();
             expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
         });
     });
