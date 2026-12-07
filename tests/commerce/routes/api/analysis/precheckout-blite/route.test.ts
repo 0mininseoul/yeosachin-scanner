@@ -9,11 +9,21 @@ const mocks = vi.hoisted(() => ({
     withDevLiveRead: vi.fn(),
     shouldHandleDevUiRequest: vi.fn(),
     recordViewedScreen: vi.fn(),
+    readPostsCount: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({ createClient: mocks.createClient }));
 vi.mock('@/lib/supabase/admin', () => ({
-    supabaseAdmin: { rpc: mocks.recordViewedScreen },
+    supabaseAdmin: {
+        rpc: mocks.recordViewedScreen,
+        from: (table: string) => ({
+            select: (columns: string) => ({
+                eq: (column: string, value: string) => ({
+                    maybeSingle: () => mocks.readPostsCount(table, columns, column, value),
+                }),
+            }),
+        }),
+    },
 }));
 vi.mock('@/lib/services/analysis/preflight', () => ({
     preflightStore: { findForOwner: mocks.findForOwner },
@@ -30,7 +40,7 @@ vi.mock('@/lib/services/dev-ui/live-analysis', () => ({
 }));
 vi.mock('@/lib/services/dev-ui/routes', () => ({ shouldHandleDevUiRequest: mocks.shouldHandleDevUiRequest }));
 
-import { BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
+import { BLITE_PROFILE_POSTS_COUNT_HEADER, BLITE_PROFILE_RESULT_HEADER } from '@/lib/services/precheckout/blite-status-contract';
 import { POST, PUT, maxDuration } from '../../../../../../app/api/analysis/precheckout-blite/route';
 
 const preflightId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -327,6 +337,33 @@ describe('POST /api/analysis/precheckout-blite', () => {
         const pending = await POST(request());
         expect(pending.status).toBe(202);
         expect((await pending.json()).state).toBe('pending');
+    });
+
+    it('adds the recorded post total only for browsers that can show the empty-feed sheet', async () => {
+        mocks.findForOwner.mockResolvedValue({
+            ...ready(),
+            readySnapshot: {
+                accessMode: 'production',
+                target: { isPrivate: false, followersCount: 312, followingCount: 287 },
+            },
+        });
+        mocks.readStatus.mockResolvedValue({ state: 'failed', submittedAt, deadlineAt });
+        mocks.readPostsCount.mockResolvedValueOnce({ data: { target_posts_count: 0 }, error: null })
+            .mockResolvedValueOnce({ data: { target_posts_count: null }, error: null })
+            .mockRejectedValueOnce(new Error('unavailable'));
+
+        const versioned = { [BLITE_PROFILE_RESULT_HEADER]: '1', [BLITE_PROFILE_POSTS_COUNT_HEADER]: '1' };
+        expect(await (await POST(request(versioned))).json()).toEqual({
+            state: 'profile_result',
+            profile: { followersCount: 312, followingCount: 287, postsCount: 0 },
+        });
+        expect(mocks.readPostsCount).toHaveBeenCalledWith('analysis_preflights', 'target_posts_count', 'id', preflightId);
+        const unknown = { state: 'profile_result', profile: { followersCount: 312, followingCount: 287 } };
+        expect(await (await POST(request(versioned))).json()).toEqual(unknown);
+        expect(await (await POST(request(versioned))).json()).toEqual(unknown);
+
+        expect(await (await POST(request({ [BLITE_PROFILE_RESULT_HEADER]: '1' }))).json()).toEqual(unknown);
+        expect(mocks.readPostsCount).toHaveBeenCalledTimes(3);
     });
 
     it('returns explicit terminal and expired parent states without reading B-lite', async () => {

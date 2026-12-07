@@ -292,6 +292,8 @@ describe('B-lite single-collection preflight', () => {
                 },
             },
         });
+        // Recording the post total is display-only and must never block readiness.
+        store.recordTargetPostsCount.mockRejectedValue(new Error('PREFLIGHT_RPC_ERROR'));
         const runs = providerRunStore();
         vi.mocked(runs.load).mockResolvedValue(storedRun('succeeded'));
         const finalizeReadyWithSource = vi.fn();
@@ -320,6 +322,17 @@ describe('B-lite single-collection preflight', () => {
         expect(runs.reserve).not.toHaveBeenCalled();
         expect(store.finalizeReady).toHaveBeenCalledOnce();
         expect(finalizeReadyWithSource).not.toHaveBeenCalled();
+        // Only a preflight that skips the preview records its post total; an invalid preview
+        // post still has posts, so it keeps the generic profile fallback.
+        if ('postsCount' in collected && collected.postsCount === 0) {
+            expect(store.recordTargetPostsCount).toHaveBeenCalledWith(
+                expect.objectContaining({ preflightId }), 0,
+            );
+            expect(store.recordTargetPostsCount.mock.invocationCallOrder[0])
+                .toBeLessThan(store.finalizeReady.mock.invocationCallOrder[0]);
+        } else {
+            expect(store.recordTargetPostsCount).not.toHaveBeenCalled();
+        }
     });
 
     it('bypasses B-lite immediately for a legacy claim without a persisted target hash', async () => {
@@ -1429,6 +1442,7 @@ function workerStore(claimed: ClaimedPreflight | null = claim()) {
         markDispatched: vi.fn(),
         claim: vi.fn(async () => claimed),
         releaseClaim: vi.fn(async () => undefined),
+        recordTargetPostsCount: vi.fn(async () => true),
         finalizeReady: vi.fn(async () => undefined),
         finalizeBlocked: vi.fn(async () => undefined),
         blockQueueUnavailable: vi.fn(async () => undefined),

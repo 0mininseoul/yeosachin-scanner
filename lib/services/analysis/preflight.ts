@@ -197,6 +197,7 @@ export const PREFLIGHT_DATABASE_NAMES = Object.freeze({
     // setExclusion never routes through this legacy exclusion-only RPC.
     exclusionRpc: 'set_analysis_v2_preflight_exclusion',
     anonymousCompleteRpc: 'complete_anonymous_analysis_v2_preflight',
+    recordTargetPostsCountRpc: 'record_analysis_preflight_target_posts_count_v1',
     anonymousBlockRpc: 'block_anonymous_analysis_v2_preflight',
     ownerExclusionRpc: 'set_analysis_v2_preflight_exclusion_with_landing',
 });
@@ -602,6 +603,8 @@ export interface PreflightStore {
         dispatchToken: string;
     }): Promise<boolean>;
     releaseClaim(claim: ClaimedPreflight): Promise<void>;
+    /** Best effort, under the claim lease: lets the B-lite profile fallback recognize an empty feed. */
+    recordTargetPostsCount?(claim: ClaimedPreflight, postsCount: number): Promise<boolean>;
     finalizeReady(claim: ClaimedPreflight, snapshot: ReadyPreflightSnapshot): Promise<void>;
     finalizeReadyFromArchive?(
         claim: ClaimedPreflight,
@@ -1625,6 +1628,16 @@ export function createSupabasePreflightStore(
                 p_claim_token: claim.claimToken,
             });
             if (error) throwRpcError(error, 'claim release');
+        },
+
+        async recordTargetPostsCount(claim, postsCount) {
+            const { data, error } = await client.rpc(PREFLIGHT_DATABASE_NAMES.recordTargetPostsCountRpc, {
+                p_preflight_id: claim.preflightId,
+                p_claim_token: claim.claimToken,
+                p_posts_count: postsCount,
+            });
+            if (error) throwRpcError(error, 'posts count record');
+            return data === true;
         },
 
         async finalizeReady(claim, snapshot) {
@@ -2761,6 +2774,18 @@ export async function processPreflight(
         } else {
             if (archive?.mode === 'capture') {
                 await archive.capture('preflight-blite-policy-v1', [claim.targetInstagramId], false);
+            }
+            if ('postsCount' in profile && store.recordTargetPostsCount) {
+                // Display-only: a lost lease or a missing column must never block readiness,
+                // but it is logged so a half-deployed rollout does not go unnoticed.
+                const recorded = await store.recordTargetPostsCount(claim, profile.postsCount)
+                    .catch(() => null);
+                if (recorded !== true) {
+                    console.warn(JSON.stringify({
+                        event: 'preflight.target_posts_count_unrecorded',
+                        reason: recorded === null ? 'error' : 'rejected',
+                    }));
+                }
             }
             await store.finalizeReady(claim, snapshot);
         }

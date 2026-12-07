@@ -15,6 +15,7 @@ import {
 import { readAnonymousAnalysisV2Preflight } from '@/lib/services/analysis/anonymous-preflight';
 import { precheckoutBliteTerminalStore } from '@/lib/services/precheckout/blite-store';
 import {
+    BLITE_PROFILE_POSTS_COUNT_HEADER,
     BLITE_PROFILE_RESULT_HEADER,
     bliteViewedScreenSchema,
     parseBliteBrowserStatusV1,
@@ -108,6 +109,20 @@ export async function PUT(request: Request): Promise<NextResponse> {
     return empty();
 }
 
+/** The post total the worker recorded; null when unknown or unreadable, which keeps the generic screen. */
+async function recordedTargetPostsCount(preflightId: string): Promise<number | null> {
+    try {
+        const { data, error } = await supabaseAdmin.from('analysis_preflights')
+            .select('target_posts_count')
+            .eq('id', preflightId)
+            .maybeSingle();
+        const value = (data as { target_posts_count?: unknown } | null)?.target_posts_count;
+        return !error && Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : null;
+    } catch {
+        return null;
+    }
+}
+
 async function readStatus(request: Request, preflightId: string, verifiedDevUserId?: string) {
     const stored = await readAuthorizedPreflight(request, preflightId, verifiedDevUserId);
     if (!stored) return empty();
@@ -147,22 +162,28 @@ async function readStatus(request: Request, preflightId: string, verifiedDevUser
     if (body.state === 'complete') return NextResponse.json(body, { status: 200, headers: noStoreHeaders });
 
     const snapshot = stored.readySnapshot;
-    const profileResult = request.headers.get(BLITE_PROFILE_RESULT_HEADER) === '1'
+    const offersProfileResult = request.headers.get(BLITE_PROFILE_RESULT_HEADER) === '1'
         && !verifiedDevUserId && snapshot?.accessMode === 'production'
-        && snapshot.target.isPrivate === false
-        ? {
+        && snapshot.target.isPrivate === false;
+    const profileResult = async () => {
+        if (!offersProfileResult || !snapshot) return null;
+        const postsCount = request.headers.get(BLITE_PROFILE_POSTS_COUNT_HEADER) === '1'
+            ? await recordedTargetPostsCount(preflightId)
+            : null;
+        return {
             state: 'profile_result',
             profile: {
                 followersCount: snapshot.target.followersCount,
                 followingCount: snapshot.target.followingCount,
+                ...(postsCount === null ? {} : { postsCount }),
             },
-        }
-        : null;
+        };
+    };
     if (body.state === 'pending' && statusReadStartedAtMs >= Date.parse(body.deadlineAt)) {
         // Only a read started after the deadline can rule out a just-committed result.
-        return statusResponse(profileResult ?? { state: 'unavailable' }, 200);
+        return statusResponse(await profileResult() ?? { state: 'unavailable' }, 200);
     }
-    if (body.state === 'failed' && profileResult) return statusResponse(profileResult, 200);
+    if (body.state === 'failed' && offersProfileResult) return statusResponse(await profileResult(), 200);
     return NextResponse.json(body, {
         status: body.state === 'pending' ? 202 : 200,
         headers: noStoreHeaders,
