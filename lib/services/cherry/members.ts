@@ -24,3 +24,21 @@ export async function noteCherryMember(
         // Bookkeeping only.
     }
 }
+
+/**
+ * The landing the member last came through (남친 bf / 짝남 crush / 전남친 ex), read on the start screen. Unlike the
+ * first-visit ad arm it also counts organic /ex and ?concept= visits, and it only words the member's texts.
+ * Without `overwrite` (a page known only from the cookie) it fills a blank and leaves an earlier record alone.
+ * Best effort like the member list: runs after noteCherryMember, which makes the row.
+ */
+export async function noteCherryMemberPage(
+    userId: string, record: { page: 'bf' | 'crush' | 'ex'; overwrite: boolean } | null,
+): Promise<void> {
+    if (!record) return;
+    try {
+        const update = supabaseAdmin.from('cherry_members').update({ page_variant: record.page }).eq('user_id', userId);
+        await (record.overwrite ? update : update.is('page_variant', null));
+    } catch {
+        // Bookkeeping only.
+    }
+}

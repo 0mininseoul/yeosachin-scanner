@@ -7,12 +7,15 @@ import { CherryBar } from '@/components/cherry/shell';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberReport } from '@/lib/services/cherry/member';
 import { loadMutualReport } from '@/lib/services/cherry/mutual-report';
-import { cherryOpenGraph } from '@/lib/services/cherry/link-preview';
+import { cherryLinkMetadata } from '@/lib/services/cherry/link-preview';
 import { isCherrySubscriptionSuspended } from '@/lib/services/cherry/target-reports';
 import { cherryUser } from '@/lib/services/cherry/session';
 
 export const dynamic = 'force-dynamic';
-export const metadata: Metadata = cherryOpenGraph('report');
+/** The report card names no one; only the tab title follows the link's `?a=` (see cherryLinkMetadata). */
+export async function generateMetadata({ searchParams }: { searchParams: Promise<{ a?: string | string[] }> }): Promise<Metadata> {
+    return cherryLinkMetadata('report', await searchParams);
+}
 
 export default async function CherryReportPage({ params }: { params: Promise<{ reportId: string }> }) {
     const { reportId } = await params;
