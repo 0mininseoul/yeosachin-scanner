@@ -346,7 +346,7 @@ describe('analyzePrivateAccountNames', () => {
         },
     );
 
-    it.each([400, 401, 404, 422])('keeps a %s that names no content reason loud', async status => {
+    it.each([400, 401, 402, 404, 422])('keeps a %s that names no content reason loud', async status => {
         mocks.analyzeWithGemini.mockRejectedValueOnce(new GeminiGenerationRequestRejectedError(status));
         await expect(analyzePrivateAccountNames(accounts(1), requestId, {
             forChunk: (identity: PrivateNameAnalysisChunkIdentity) => auditSink(identity),

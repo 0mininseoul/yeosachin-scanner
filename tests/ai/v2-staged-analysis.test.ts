@@ -3239,6 +3239,7 @@ describe('V2 staged AI services', () => {
                 () => new Error(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} finish reason MAX_TOKENS.`), /AI_GENERATION_RESPONSE_REJECTED/],
             ['a 401 that names no content reason', 'final', () => new GeminiGenerationRequestRejectedError(401), /AI_GENERATION_REQUEST_ERROR/],
             ['a plain 400', 'final', () => new GeminiGenerationRequestRejectedError(400), /AI_GENERATION_REQUEST_ERROR/],
+            ['a 402 from an exhausted key limit', 'request', () => new GeminiGenerationRequestRejectedError(402), /AI_GENERATION_REQUEST_ERROR/],
             ['a 403 without the caller opting in', undefined, () => new GeminiGenerationRequestRejectedError(403), /AI_GENERATION_REQUEST_ERROR/],
         ] as const)('keeps %s on its current path', async (_label, mode, failure, message) => {
             mocks.analyzeWithGemini.mockRejectedValueOnce(failure());

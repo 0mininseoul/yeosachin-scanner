@@ -474,6 +474,8 @@ describe('analyzeWithGemini generation retry policy', () => {
         ['a malformed request', 400, { raw: 'Invalid value at safety_settings[0].category' }, false],
         ['a missing model', 404, { error_type: 'content_policy_violation' }, false],
         ['bad credentials', 401, { error_type: 'refusal' }, false],
+        // A spent key limit is an operator problem, even when the body names a content reason.
+        ['an exhausted key limit', 402, { error_type: 'content_policy_violation' }, false],
     ] as const)('audits a MonoGPT 4xx with %s as a content rejection only when it is one', async (
         _case, status, metadata, content,
     ) => {
