@@ -656,7 +656,9 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 /* While the floating bar shows, keep the last footer line above it (phones already leave this room). */
 @media (min-width: 768px) { body:has(.dock.is-visible) .site-footer { padding-bottom: calc(36px + 104px + env(safe-area-inset-bottom)); } }
 
-/* Floating call-to-action dock */
+/* Floating call-to-action dock: a detached capsule, never a sheet glued to the screen edge.
+   iOS 26 Safari can leave `bottom` fixed elements where the collapsed toolbar used to be; a floating
+   capsule still reads as intended there, while a full-width sheet looked broken with the page showing below it. */
 
 .dock {
   position: fixed;
@@ -664,27 +666,42 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
   bottom: max(18px, env(safe-area-inset-bottom));
   z-index: 30;
   transform: translate(-50%, calc(100% + 40px));
-  transition: transform 420ms var(--ease-out);
+  opacity: 0;
+  transition: transform 460ms var(--ease-out), opacity 260ms ease;
   pointer-events: none;
 }
 
-.dock.is-visible { transform: translate(-50%, 0); pointer-events: auto; }
+.dock.is-visible { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
 
 .dock-inner {
   display: flex;
   align-items: center;
-  gap: 30px;
-  padding: 10px 10px 10px 30px;
+  gap: 28px;
+  padding: 9px 9px 9px 26px;
   border-radius: 999px;
-  background: #fffaf4f2;
-  border: 1px solid #eccccc;
-  box-shadow: 0 22px 44px -20px #4a1220;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: #fffaf4;
+  border: 1px solid #ecd2cd;
+  box-shadow: 0 1px 0 #fff inset, 0 24px 46px -22px #4a1220cc, 0 3px 10px -4px #4a122033;
 }
 
-.dock-label { margin-bottom: 6px; color: var(--cherry); font-size: 12.5px; font-weight: 800; letter-spacing: -0.03em; white-space: nowrap; }
-.dock .button { min-height: 54px; padding-inline: 28px; font-size: 15px; }
+/* Two short lines: when it ends, then what it is. The words are the approved early-bird line. */
+.dock-label { display: grid; gap: 3px; margin: 0; letter-spacing: -0.03em; white-space: nowrap; line-height: 1.15; }
+.dock-when { display: inline-flex; align-items: center; gap: 7px; color: #8b6c5f; font-size: 12px; font-weight: 700; }
+.dock-when::before {
+  content: '';
+  width: 7px; height: 7px; flex: none; border-radius: 50%;
+  background: var(--cherry-hot);
+  box-shadow: 0 0 0 0 #e0344b66;
+  animation: dock-pulse 2.2s ease-out infinite;
+}
+.dock-deal { color: var(--cherry); font-size: 17px; font-weight: 800; }
+.dock-deal b { font-family: var(--digits); font-size: 1.24em; font-weight: 700; letter-spacing: 0; line-height: 0.8; }
+.dock .button { min-height: 54px; padding-inline: 26px; font-size: 15px; }
+
+@keyframes dock-pulse {
+  0% { box-shadow: 0 0 0 0 #e0344b66; }
+  70%, 100% { box-shadow: 0 0 0 7px #e0344b00; }
+}
 
 /* Hero ID field and launch additions (from design/cherry-open-mockups/landing-open.css) */
 /* One shrinkable column: Safari otherwise sizes it to the input's default width and the form spills out of the hero. */
@@ -931,18 +948,21 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
   .footer-contact > span { color: var(--ink); }
   .footer-business { grid-row: 3; grid-column: 1 / -1; font-size: 11.5px; }
 
-  .dock { --dock-edge: calc(var(--gutter) + 4px); left: 0; right: 0; bottom: 0; transform: translateY(100%); }
+  /* Phones: the same capsule, inset from both edges and floated above the home indicator. */
+  .dock { left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateY(calc(100% + 28px + env(safe-area-inset-bottom))); }
   .dock.is-visible { transform: none; }
   .dock-inner {
-    justify-content: space-between;
-    gap: 16px;
-    padding: 15px var(--dock-edge) calc(15px + env(safe-area-inset-bottom));
-    border-radius: 20px 20px 0 0;
-    border-width: 1px 0 0;
-    box-shadow: 0 -14px 30px -22px #4a1220;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    padding: 7px 7px 7px 17px;
+    border-radius: 24px;
   }
-  .dock-label { margin-bottom: 7px; font-size: clamp(11.5px, 3.2vw, 13px); }
-  .dock .button { flex: 0 1 152px; min-height: 52px; min-width: 0; padding-inline: 8px; font-size: clamp(13px, 3.8vw, 15px); }
+  .dock-label { gap: 4px; }
+  .dock-when { gap: 6px; font-size: 11.5px; }
+  .dock-when::before { width: 6px; height: 6px; }
+  .dock-deal { font-size: clamp(14px, 3.75vw, 16px); }
+  .dock .button { min-height: 50px; padding-inline: clamp(14px, 4.4vw, 20px); border-radius: 18px; font-size: clamp(13.5px, 3.6vw, 15px); }
 }
 
 @supports (height: 1svh) {
