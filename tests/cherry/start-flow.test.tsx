@@ -10,6 +10,8 @@ const seen = vi.hoisted(() => ({
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const requestBillingAuth = vi.fn<(input: { failUrl: string }) => Promise<undefined>>(async () => undefined);
+vi.mock('@/lib/services/toss/browser', () => ({ loadToss: async () => () => ({ payment: () => ({ requestBillingAuth }) }) }));
 vi.mock('@/components/cherry/target-result', () => ({
     CherryTargetResult: (props: { onNotify: () => void; subject: string; reservationVerified: boolean }) => {
         seen.result = props;
@@ -30,7 +32,8 @@ vi.mock('@/components/cherry/plan-card', () => ({
 }));
 
 import { CherryStartFlow } from '@/components/cherry/start-flow';
-import { cherryInitialTerm, cherryStartPage, cherryStartPath, cherryStartSubject, cherryTypedHandle } from '@/components/cherry/start-flow-state';
+import { openTossBilling } from '@/components/cherry/toss-billing';
+import { cherryInitialTerm, cherryStartPage, cherryStartPageRecord, cherryStartPath, cherryStartSubject, cherryTypedHandle } from '@/components/cherry/start-flow-state';
 import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
 
 const CHECK = '33333333-3333-4333-8333-333333333333';
@@ -200,6 +203,19 @@ describe('cherry start choices', () => {
         expect(cherryStartPage({ variant: 'crush', concept: 'ex' })).toBe('crush');
         expect(cherryStartPage({ concept: 'toString' })).toBeNull();
         expect(cherryStartPage({})).toBeNull();
+        // A page the URL names replaces an earlier record; the ad cookie alone only fills a blank.
+        expect(cherryStartPageRecord({ concept: 'ex', cookieVariant: 'bf' })).toEqual({ page: 'ex', overwrite: true });
+        expect(cherryStartPageRecord({ variant: 'crush' })).toEqual({ page: 'crush', overwrite: true });
+        expect(cherryStartPageRecord({ cookieVariant: 'bf' })).toEqual({ page: 'bf', overwrite: false });
+        expect(cherryStartPageRecord({ concept: 'toString' })).toBeNull();
+    });
+
+    it('brings a failed card back to the wording it left from', async () => {
+        window.history.replaceState(null, '', '/cherry/start?check=c1&concept=ex&plan=monthly&username=x');
+        await openTossBilling({ clientKey: 'ck', customerKey: 'cu', email: null, checkId: 'c1' });
+        expect(requestBillingAuth.mock.calls[0][0].failUrl)
+            .toBe(`${window.location.origin}/cherry/start?check=c1&concept=ex&plan=monthly&pay=failed`);
+        window.history.replaceState(null, '', '/');
     });
 
     it('never carries the landing ID into a start address', () => {

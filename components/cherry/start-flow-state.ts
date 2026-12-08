@@ -18,6 +18,18 @@ export function cherryStartPage(input: StartPageInput): 'bf' | 'crush' | 'ex' | 
     return null;
 }
 
+/**
+ * What a start visit may record for the member's texts. A page the URL names (`v`, `concept`) replaces an earlier
+ * record; one read only from the 30-day ad cookie just fills a blank, so a bare link (a failed card's way back,
+ * home's register button) never turns an organic 전남친 visit into the cookie's arm.
+ */
+export function cherryStartPageRecord(input: StartPageInput): { page: 'bf' | 'crush' | 'ex'; overwrite: boolean } | null {
+    const named = cherryStartPage({ variant: input.variant, concept: input.concept });
+    if (named) return { page: named, overwrite: true };
+    const remembered = cherryStartPage({ cookieVariant: input.cookieVariant });
+    return remembered ? { page: remembered, overwrite: false } : null;
+}
+
 /** Who the screens talk about: the landing this visit came through; 남친 when none says. */
 export function cherryStartSubject(input: StartPageInput): CherrySubject {
     const page = cherryStartPage(input);

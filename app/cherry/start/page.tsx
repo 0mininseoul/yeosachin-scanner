@@ -4,7 +4,7 @@ import { noteCherryMember, noteCherryMemberPage } from '@/lib/services/cherry/me
 import { CHERRY_ATTRIBUTION_COOKIE, decodeCherryAttribution } from '@/public/cherry/attribution.mjs';
 import { CherryBar } from '@/components/cherry/shell';
 import { CherryStartFlow } from '@/components/cherry/start-flow';
-import { cherryInitialTerm, cherryStartPage, cherryStartStep, cherryStartSubject } from '@/components/cherry/start-flow-state';
+import { cherryInitialTerm, cherryStartPageRecord, cherryStartStep, cherryStartSubject } from '@/components/cherry/start-flow-state';
 import { cherrySalesOpenFor } from '@/lib/services/cherry/checkout';
 import { resolveCherryPlanOffers, type CherryPlanOffers } from '@/lib/services/cherry/offers';
 import { cherryUser } from '@/lib/services/cherry/session';
@@ -36,7 +36,7 @@ export default async function CherryStartPage({ searchParams }: { searchParams: 
         if (user) {
             await noteCherryMember(user, attributionCookie);
             // The page this visit came through words the member's texts later (see cherryNoticeArm).
-            await noteCherryMemberPage(user.id, cherryStartPage(visit));
+            await noteCherryMemberPage(user.id, cherryStartPageRecord(visit));
         }
         [salesOpen, offers] = await Promise.all([
             cherrySalesOpenFor(user?.id ?? null),
