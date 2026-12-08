@@ -111,6 +111,42 @@ describe('OAuth callback redirects', () => {
         vi.unstubAllEnvs();
     });
 
+    it('ignores a session cookie write that lands after the response instead of crashing', async () => {
+        const set = vi.fn(() => {
+            throw new Error('Cookies can only be modified in a Server Action or Route Handler.');
+        });
+        mocks.cookies.mockResolvedValue({ getAll: vi.fn(() => []), set });
+        let late: (() => void) | undefined;
+        mocks.createServerClient.mockImplementationOnce((_url, _key, config) => ({
+            auth: {
+                // auth-js clears the PKCE verifier; a subscriber can write that change after the response.
+                exchangeCodeForSession: async () => {
+                    late = () => config.cookies.setAll([
+                        { name: 'sb-test-auth-token-code-verifier', value: '', options: { maxAge: 0 } },
+                        { name: 'sb-test-auth-token', value: '', options: { maxAge: 0 } },
+                    ]);
+                    return { data: { user: null, session: null }, error: { message: 'invalid flow state' } };
+                },
+                getUser: mocks.getUser,
+                signOut: mocks.signOut,
+            },
+        }));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            const response = await GET(new Request('https://yeosachin.com/auth/callback?code=oauth-code'));
+            expect(response.headers.get('location')).toContain('error=exchange_failed');
+            expect(late).toBeDefined();
+            expect(() => late?.()).not.toThrow();
+            expect(set).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith('Auth callback cookie write after response ignored');
+        } finally {
+            warn.mockRestore();
+            error.mockRestore();
+        }
+    });
+
     it('accepts a verified Dev Kakao tester without claim, provider, or notification work', async () => {
         configureDevOAuth();
         const user = devOAuthUser('Allowed@example.invalid');

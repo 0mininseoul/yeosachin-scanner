@@ -374,10 +374,20 @@ async function handleGET(
                     return cookieStore.getAll();
                 },
                 setAll(cookiesToSet) {
+                    // auth-js tells its subscribers about session changes outside this handler's awaits
+                    // (a timer after the exchange, or a background refresh of an old cookie), so a write
+                    // can land after the response went out. Next.js then throws, and as an unhandled
+                    // rejection that ends the whole function instance; the write is moot by then.
+                    let late = false;
                     cookiesToSet.forEach(({ name, value, options }) => {
-                        cookieStore.set(name, value, options);
                         sessionCookies.set(name, { value, options });
+                        try {
+                            cookieStore.set(name, value, options);
+                        } catch {
+                            late = true;
+                        }
                     });
+                    if (late) console.warn('Auth callback cookie write after response ignored');
                 },
             },
         }
