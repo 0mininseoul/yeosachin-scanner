@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { cherryAiImage } from './images';
 import { CherryOpenAiError, cherryOpenAiJson, hasCherryOpenAiKey, type CherryOpenAiDeps } from './openai';
 import type { CherryProfile } from './instagram';
 
@@ -15,6 +14,8 @@ export const CHERRY_ANALYSIS_LABELS = ['주로 올리는 게시물', '최근 활
 const TIMEOUT_MS = 20_000;
 /** Photos still loading after this are left out; the captions still go. */
 const IMAGE_WAIT_MS = 5_000;
+/** With less time than this before the deadline the photos are skipped, so the AI keeps its own minimum. */
+const IMAGE_MIN_LEFT_MS = 10_000;
 const IMAGE_LIMIT = 6;
 const POST_LIMIT = 12;
 const CAPTION_LIMIT = 300;
@@ -116,6 +117,11 @@ function tidy(value: string, limit: number): string {
     return text;
 }
 
+/** Loaded on use: the lookup routes on Vercel import this module but never analyse, so they skip sharp and S3. */
+async function loadCherryAiImage(url: string): Promise<string> {
+    return (await import('./images')).cherryAiImage(url);
+}
+
 /** Each photo that loaded in time, in post order; a slow or failed one is simply left out. */
 async function loadPhotos(urls: readonly (string | null)[], load: (url: string) => Promise<string>, waitMs: number): Promise<(string | null)[]> {
     const photos: (string | null)[] = urls.map(() => null);
@@ -137,10 +143,10 @@ export async function analyzeCherryTarget(
     const deadlineAtMs = deps.deadlineAtMs ?? Infinity;
     if (Math.min(TIMEOUT_MS, deadlineAtMs - Date.now()) < MIN_TIMEOUT_MS) return null;
     const nowMs = deps.nowMs ?? Date.now();
-    // Photos get a short wait of their own, never eating the AI's minimum time.
-    const imageWaitMs = Math.max(0, Math.min(IMAGE_WAIT_MS, deadlineAtMs - Date.now() - MIN_TIMEOUT_MS));
+    // Photos get a short wait of their own, and none at all close to the deadline, so the AI keeps its minimum time.
     const urls = profile.posts.slice(0, IMAGE_LIMIT).map(post => post.imageUrl);
-    const photos = imageWaitMs > 0 ? await loadPhotos(urls, deps.loadImage ?? cherryAiImage, imageWaitMs) : urls.map(() => null);
+    const photos = deadlineAtMs - Date.now() >= IMAGE_MIN_LEFT_MS
+        ? await loadPhotos(urls, deps.loadImage ?? loadCherryAiImage, IMAGE_WAIT_MS) : urls.map(() => null);
     // The analysis must finish inside the lookup's own deadline, which keeps it inside the claim's lease.
     const timeoutMs = Math.min(TIMEOUT_MS, deadlineAtMs - Date.now());
     if (timeoutMs < MIN_TIMEOUT_MS) return null;

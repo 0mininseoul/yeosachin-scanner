@@ -116,6 +116,14 @@ describe('pre-analysis with OpenAI', () => {
         }
     });
 
+    it('skips the photos close to the deadline but still analyses the captions', async () => {
+        const loadImage = vi.fn(async () => 'jpeg');
+        const posts = profile().posts.map(post => ({ ...post, imageUrl: 'https://scontent-ssn1-1.cdninstagram.com/v/t51/p.jpg' }));
+        expect(await analyzeCherryTarget({ ...profile(), posts }, { loadImage, deadlineAtMs: NOW + 8_000 })).not.toBeNull();
+        expect(loadImage).not.toHaveBeenCalled();
+        expect(JSON.stringify(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)))).toContain('비밀 캡션');
+    });
+
     it('makes no call without a key', async () => {
         vi.stubEnv('CHERRY_OPENAI_API_KEY', '');
         expect(await analyzeCherryTarget(profile())).toBeNull();
