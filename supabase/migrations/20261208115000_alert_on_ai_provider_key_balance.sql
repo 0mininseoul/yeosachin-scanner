@@ -17,8 +17,10 @@
 --    today so far and the key's own spend today.
 --  * key_expiring: expires_at within provider_key_expiry_days (7).
 -- The alert shows the key's spend today next to the ledger's, so spend outside the ledger shows.
--- Each observation also closes key alerts still waiting to be sent (a Discord retry) that it no
--- longer supports: another key (rotated) or a level this key no longer meets.
+-- Each observation also deletes key alerts still waiting to be sent (a Discord retry) that it no
+-- longer supports: another key (rotated) or a level this key no longer meets. Deleting frees the
+-- day's slot, so the alert queues again if the condition comes back that day, and an older
+-- observation saved late only delays a newer alert to the next sweep.
 -- Thresholds live in public.vertex_ai_budget_day_policy; the day policy switch does not gate them.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -107,9 +109,7 @@ BEGIN
         v_levels := v_levels || 'key_expiring'::text;
     END IF;
 
-    UPDATE public.vertex_ai_budget_alert_outbox AS a
-       SET status = 'failed', failure_code = 'AI_PROVIDER_KEY_ALERT_SUPERSEDED',
-           updated_at = pg_catalog.clock_timestamp()
+    DELETE FROM public.vertex_ai_budget_alert_outbox AS a
      WHERE a.status = 'pending'
        AND a.level IN ('key_low', 'key_floor', 'key_expiring')
        AND NOT (a.key_ref = p_key_ref AND a.level = ANY (v_levels));

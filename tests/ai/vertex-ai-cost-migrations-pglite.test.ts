@@ -608,21 +608,25 @@ describe('Vertex AI cost migrations in PGlite', () => {
                 .rows.filter(row => row.level.startsWith('key_'))).toEqual([]);
             const floorA = await claimKeys();
             expect(floorA.map(row => row.slice(0, 5))).toEqual([['key_floor', keyA, 9, 10, false]]);
-            // Discord asked to retry later, then the workers moved to key B: key A's alert is not sent.
+            // Discord asked to retry later. A higher balance (limit raised, or an older reading saved
+            // late) drops the waiting alert, and it queues again the same day when the balance falls.
             await complete(floorA[0][5], floorA[0][6], 'retry');
+            expect(await outbox()).toEqual([`${keyA} key_floor pending`]);
+            expect(await record(keyA, 100)).toEqual([]);
+            expect(await outbox()).toEqual([]);
+            expect(await record(keyA, 8)).toEqual(['key_floor']);
+            // The workers moved to key B: key A's alert is not sent.
             expect(await record(keyB, 100, soon)).toEqual(['key_expiring']);
-            expect(await outbox()).toEqual([
-                `${keyA} key_floor failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
-                `${keyA} key_low failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
-                `${keyB} key_expiring pending`,
-            ]);
+            expect(await outbox()).toEqual([`${keyB} key_expiring pending`]);
 
             // An unknown balance never counts as zero and reaches the alert as unknown; the expiry still warns.
             expect(await record(keyC, null, soon)).toEqual(['key_expiring']);
             const expiringC = await claimKeys();
             expect(expiringC.map(row => row.slice(0, 5))).toEqual([['key_expiring', keyC, null, 10, true]]);
-            await complete(expiringC[0][5], expiringC[0][6], 'sent');
+            // An alert already handed to the sender is left alone.
             expect(await record('ddddddddddd4', null, null)).toEqual([]);
+            expect(await outbox()).toEqual([`${keyC} key_expiring sending`]);
+            await complete(expiringC[0][5], expiringC[0][6], 'sent');
             // Spend outside the ledger (the key's own 30 today) sets the burn rate: 40 < 2 x 30.
             expect(await record('eeeeeeeeeee5', 40, null, 30)).toEqual(['key_low']);
             // The same key still below the line keeps its alert waiting, and is not queued twice.
@@ -630,13 +634,7 @@ describe('Vertex AI cost migrations in PGlite', () => {
             await expect(asService(
                 "SELECT public.record_ai_provider_key_status_v1('sk-or-v1-raw', 1, 1, 1, NULL)",
             )).rejects.toMatchObject({ message: 'AI_PROVIDER_KEY_STATUS_INVALID' });
-            expect(await outbox()).toEqual([
-                `${keyA} key_floor failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
-                `${keyA} key_low failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
-                `${keyB} key_expiring failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
-                `${keyC} key_expiring sent`,
-                'eeeeeeeeeee5 key_low pending',
-            ]);
+            expect(await outbox()).toEqual([`${keyC} key_expiring sent`, 'eeeeeeeeeee5 key_low pending']);
             expect((await claimKeys()).map(row => row.slice(0, 5))).toEqual([['key_low', 'eeeeeeeeeee5', 40, 30, false]]);
             const privileges = await query<{ anon: boolean; service: boolean }>(
                 `SELECT has_function_privilege('anon',
