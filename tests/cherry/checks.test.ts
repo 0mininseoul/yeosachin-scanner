@@ -270,20 +270,18 @@ describe('Apify account for profile reads', () => {
         manuallyExcluded: false, effectiveRemainingUsd: 1, ...overrides,
     }) as never;
 
-    it('never picks the paid account, nor a free one that is excluded, unhealthy, spent or without a token', () => {
+    it('never picks the paid account, nor a free one that is excluded, unhealthy, spent or without a token; most credit first', () => {
         const inventory = [
-            row('primary'), row('secondary', { workloadRole: 'free', effectiveRemainingUsd: 50 }), row('tertiary', { manuallyExcluded: true }),
-            row('quaternary', { healthState: 'degraded' }), row('quinary', { effectiveRemainingUsd: 0.01 }), row('senary'), row('tenth'),
+            row('primary', { effectiveRemainingUsd: 0.4 }), row('secondary', { workloadRole: 'free', effectiveRemainingUsd: 50 }),
+            row('tertiary', { manuallyExcluded: true, effectiveRemainingUsd: 9 }), row('quaternary', { healthState: 'degraded', effectiveRemainingUsd: 9 }),
+            row('quinary', { effectiveRemainingUsd: 0.01 }), row('senary', { effectiveRemainingUsd: 2.5 }), row('tenth', { effectiveRemainingUsd: 9 }),
         ];
-        expect(eligibleFreeSlots(inventory, { ...env, APIFY_TENTH_API_TOKEN: '' })).toEqual(['primary', 'senary']);
+        expect(eligibleFreeSlots(inventory, { ...env, APIFY_TENTH_API_TOKEN: '' })).toEqual(['senary', 'primary']);
     });
 
-    it('spreads reads over the free accounts and keeps one key on one account', async () => {
-        const loadInventory = async () => SLOTS.map(slot => row(slot));
-        const picked = await Promise.all(Array.from({ length: 200 }, (_, index) => cherryProfileSlot(`check:${index}`, { loadInventory, env })));
-        expect(picked).not.toContain('secondary');
-        expect(new Set(picked).size).toBe(9);
-        expect(await cherryProfileSlot('check:7', { loadInventory, env })).toBe(picked[7]);
+    it('uses the free account with the most credit left, as the free lookup did', async () => {
+        const loadInventory = async () => SLOTS.map((slot, index) => row(slot, { effectiveRemainingUsd: slot === 'octonary' ? 4.5 : 1 + index / 100 }));
+        for (const key of ['check:1', 'report:2', 'target:3']) expect(await cherryProfileSlot(key, { loadInventory, env })).toBe('octonary');
     });
 
     it('falls back to the analyzer preflight spread when the balances cannot be read', async () => {
