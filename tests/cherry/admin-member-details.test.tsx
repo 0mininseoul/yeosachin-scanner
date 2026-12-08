@@ -5,6 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
 import { CherryLookupsView } from '../../app/admin/console/cherry-lookups-view';
 import { lookupRelationships } from '@/lib/services/cherry/admin';
+import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
+import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
 
 it('expands only the selected Cherry member and shows subscription details when available', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -86,4 +88,80 @@ it('totals a lookup against the limit it recorded, or the current one when it re
     expect(lookupRelationships({ ...counts, relationship_limit: 1500 }, 2000)).toEqual({ total: 1803, limit: 1500 });
     expect(lookupRelationships({ ...counts, relationship_limit: null }, 2000)).toEqual({ total: 1803, limit: 2000 });
     expect(lookupRelationships({ followers_count: null, following_count: null, relationship_limit: null }, 2000)).toBeNull();
+});
+
+it('marks a too-large request registrable when its total fits today\'s limit, and keeps the limit it hit', () => {
+    const request = { created_at: '2026-12-09T05:00:00Z', notified_at: null, users: { email: 'member@example.test', name: null, phone_number_normalized: '+821012345678' } };
+    const checks = [
+        { id: 'c-fits', followers_count: 1503, following_count: 300, relationship_limit: 1500 },
+        { id: 'c-over', followers_count: 2100, following_count: 200, relationship_limit: 2000 },
+        { id: 'c-small', followers_count: 286, following_count: 301, relationship_limit: 1500 },
+    ];
+    const [fits, over, gone] = cherryWaitlistRows('too_large', [
+        { ...request, id: 'a', username: 'fits', target_check_id: 'c-fits' },
+        { ...request, id: 'b', username: 'over', target_check_id: 'c-over' },
+        { ...request, id: 'c', username: 'gone', target_check_id: 'c-deleted' },
+    ], checks, 2000);
+    expect(fits).toMatchObject({ total: 1803, limit: 1500, fitsNow: true, member: { phone: '01012345678' } });
+    expect(over).toMatchObject({ total: 2300, limit: 2000, fitsNow: false });
+    expect(gone).toMatchObject({ followers: null, total: null, limit: null, fitsNow: false });
+    // A private account is waiting on private support, not on the limit.
+    const [privateRow] = cherryWaitlistRows('private', [{ ...request, id: 'd', username: 'locked', target_check_id: 'c-small' }], checks, 2000);
+    expect(privateRow).toMatchObject({ total: 587, fitsNow: false });
+});
+
+it('shows both waitlists under the service tools with the registrable badge and each notice state', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const row = {
+        createdAt: '2026-12-09T05:00:00Z', notifiedAt: null, member: { email: 'member@example.test', name: '회원', phone: '01012345678' },
+        followers: 286, following: 301, total: 587, limit: 1500, fitsNow: false,
+    };
+    const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+            maxRelationships: 2000, limit: 200,
+            private: { count: 2, waiting: 1, rows: [
+                { ...row, id: 'p1', username: 'locked' },
+                // 01:30 KST on 12/09.
+                { ...row, id: 'p2', username: 'told', notifiedAt: '2026-12-08T16:30:00Z' },
+            ] },
+            tooLarge: { count: 2, waiting: 2, rows: [
+                { ...row, id: 't1', username: 'fits', followers: 1503, following: 300, total: 1803, fitsNow: true },
+                { ...row, id: 't2', username: 'over', followers: 2100, following: 200, total: 2300, limit: 2000 },
+            ] },
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CherryWaitlistCards reloadKey={1} />));
+        expect(fetchMock).toHaveBeenCalledWith('/api/admin/cherry?view=waitlists', expect.objectContaining({ cache: 'no-store' }));
+        const [privateCard, tooLargeCard] = container.querySelectorAll('section');
+        expect(privateCard.querySelector('h2')?.textContent).toBe('비공개 계정 지원 알림 신청2');
+        const [locked, told] = privateCard.querySelectorAll('tbody tr');
+        expect(locked.textContent).toContain('대기');
+        expect(locked.querySelector('a[href="https://www.instagram.com/locked/"]')?.textContent).toBe('@locked');
+        expect(locked.querySelector('a[href="sms:01012345678"]')?.textContent).toBe('010-1234-5678');
+        expect(told.textContent).toContain('알림 보냄 12/09');
+        expect(privateCard.textContent).not.toContain('지금 등록 가능');
+
+        expect(tooLargeCard.querySelector('h2')?.textContent).toBe('팔로워·팔로잉 한도 상향 알림 신청2');
+        expect(tooLargeCard.querySelector('thead')?.textContent).toContain('지금 한도 2,000명');
+        expect(tooLargeCard.querySelector('.ac-card-h p')?.textContent).toContain('그중 지금 등록 가능 1명');
+        const [fits, over] = tooLargeCard.querySelectorAll('tbody tr');
+        expect(fits.textContent).toContain('1,803');
+        expect(fits.textContent).toContain('1,500명');
+        expect(fits.textContent).toContain('지금 등록 가능');
+        expect(over.textContent).toContain('아직 초과');
+        expect(over.textContent).not.toContain('지금 등록 가능');
+    } finally {
+        act(() => root.unmount());
+        vi.unstubAllGlobals();
+    }
+});
+
+it('labels a sent waitlist notice with its KST day', () => {
+    expect(cherryWaitlistNotice(null)).toBe('대기');
+    expect(cherryWaitlistNotice('2026-12-08T16:30:00Z')).toBe('알림 보냄 12/09');
 });

@@ -7,6 +7,7 @@ import type { CherryAdminAction, loadCherryAdminOverview } from '@/lib/services/
 import { CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/notice-number';
 import { CHERRY_NOTICE_KINDS, CherryManualNoticeRows } from './cherry-manual-notices';
 import { CherryReportHistory, CherryReportRows, useCherryTargetReports } from './cherry-target-report-panel';
+import { CherryWaitlistCards } from './cherry-waitlists';
 import type { ChipTone } from './console-data';
 import { Chip, EmptyRow, ErrorNotice } from './console-ui';
 
@@ -477,7 +478,7 @@ function Tools({ overview, reports, busy, act }: {
     </section>;
 }
 
-/** The 서비스 운영 view: switches and budget, the work waiting, live subscriptions, and tools kept folded. */
+/** The 서비스 운영 view: switches and budget, the work waiting, live subscriptions, tools kept folded, and the waitlists. */
 export function CherryServiceOps({ overview, busy, act, reload }: {
     overview: CherryOverview; busy: boolean; act: Act; reload: () => void;
 }) {
@@ -489,5 +490,6 @@ export function CherryServiceOps({ overview, busy, act, reload }: {
         <Inbox overview={overview} reports={reports} busy={busy || reports.busy} act={act} />
         <LiveSubscriptions overview={overview} busy={busy} act={act} />
         <Tools overview={overview} reports={reports} busy={busy} act={act} />
+        <CherryWaitlistCards reloadKey={overview} />
     </>;
 }
