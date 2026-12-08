@@ -49,11 +49,11 @@ describe('cherry payment analytics', () => {
         });
     });
 
-    it('counts only external members who are not testers and were charged more than 0원', () => {
-        const rows = [row('a', member, 'p1'), row('b', tester, 'p2'), row('c', staff, 'p3'), row('d', member, 'p4')];
+    it('counts only external members who are not testers, at what was actually charged', () => {
+        const rows = [row('a', member, 'p1'), row('b', tester, 'p2'), row('c', staff, 'p3'), row('d', member, 'p4'), row('e', member, 'p5')];
         expect(cherryReportablePayments(rows, {
-            externalUsers: new Set([member, tester]), testers: new Set([tester]), zeroCharged: new Set(['p4']),
-        }).map(kept => kept.id)).toEqual(['a']);
+            externalUsers: new Set([member, tester]), testers: new Set([tester]), charged: new Map([['p4', 0], ['p5', 5000]]),
+        }).map(kept => [kept.id, kept.amount_krw])).toEqual([['a', 39000], ['e', 5000]]);
     });
 
     it('resends recently paid or approved payments still inside the dedup window, without the excluded ones', async () => {
@@ -64,7 +64,8 @@ describe('cherry payment analytics', () => {
                 row('33333333-3333-4333-8333-333333333333', staff, 'p3'), row('44444444-4444-4444-8444-444444444445', member, 'p4')],
             users: [{ id: member }, { id: tester }],
             cherry_settings: { tester_user_ids: [tester] },
-            cherry_payment_events: [{ provider_payment_id: 'p4' }],
+            // The query asks for completed events only (checked below), so a 0원 cancel on the same payment never shows up here.
+            cherry_payment_events: [{ provider_payment_id: 'p4', amount_krw: 0 }, { provider_payment_id: 'p1', amount_krw: 39000 }],
         };
         const fetcher = vi.fn().mockResolvedValue(Response.json({ code: 200 }));
         vi.stubGlobal('fetch', fetcher);
@@ -82,7 +83,8 @@ describe('cherry payment analytics', () => {
         ]));
         expect(db.calls).toEqual(expect.arrayContaining([
             ['users', 'eq', 'traffic_class', 'external'],
-            ['cherry_payment_events', 'eq', 'amount_krw', 0],
+            ['cherry_payment_events', 'in', 'event_type', ['payment.completed', 'subscription_payment.completed']],
+            ['cherry_payment_events', 'gte', 'received_at', '2026-12-02T03:00:00.000Z'],
         ]));
     });
 

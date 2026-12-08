@@ -50,33 +50,49 @@ export function cherryPaymentEvent(payment: Omit<CherryPaidRow, 'provider_paymen
     };
 }
 
+/** The provider's payment events that carry what was actually charged; cancel and end events share the payment ID with 0원. */
+const CHARGE_EVENT_TYPES = ['payment.completed', 'subscription_payment.completed'] as const;
+
 /**
  * Only real revenue counts, as for the analyzer's payments: an external member who is not a Cherry tester,
- * charged more than 0원. A 100% coupon keeps the list price on the payment; only its event row shows 0원.
+ * charged more than 0원. The payment keeps its list price even when a coupon (or an operator-approved partial
+ * charge) changed it, so the amount comes from the provider's completed event when there is one.
  */
-export function cherryReportablePayments<Row extends Pick<CherryPaidRow, 'user_id' | 'provider_payment_id'>>(rows: readonly Row[], known: {
-    externalUsers: ReadonlySet<string>; testers: ReadonlySet<string>; zeroCharged: ReadonlySet<string>;
-}): Row[] {
-    return rows.filter(row => known.externalUsers.has(row.user_id) && !known.testers.has(row.user_id)
-        && !(row.provider_payment_id && known.zeroCharged.has(row.provider_payment_id)));
+export function cherryReportablePayments<Row extends Pick<CherryPaidRow, 'user_id' | 'provider_payment_id' | 'amount_krw'>>(
+    rows: readonly Row[],
+    known: { externalUsers: ReadonlySet<string>; testers: ReadonlySet<string>; charged: ReadonlyMap<string, number> },
+): Row[] {
+    return rows.flatMap(row => {
+        if (!known.externalUsers.has(row.user_id) || known.testers.has(row.user_id)) return [];
+        const charged = row.provider_payment_id ? known.charged.get(row.provider_payment_id) : undefined;
+        if (charged === undefined) return [row];
+        return charged > 0 ? [{ ...row, amount_krw: charged }] : [];
+    });
 }
 
-async function loadKnown(rows: readonly CherryPaidRow[], sinceIso: string) {
+async function loadKnown(rows: readonly CherryPaidRow[], receivedSince: string) {
     const users = [...new Set(rows.map(row => row.user_id))];
     const paymentIds = rows.flatMap(row => row.provider_payment_id ? [row.provider_payment_id] : []);
-    const [external, settings, zero] = await Promise.all([
+    const [external, settings, completed] = await Promise.all([
         supabaseAdmin.from('users').select('id').in('id', users).eq('traffic_class', 'external'),
         supabaseAdmin.from('cherry_settings').select('tester_user_ids').eq('id', true).single(),
         paymentIds.length === 0 ? { data: [], error: null }
-            : supabaseAdmin.from('cherry_payment_events').select('provider_payment_id').in('provider_payment_id', paymentIds)
-                .eq('amount_krw', 0).gte('received_at', sinceIso),
+            : supabaseAdmin.from('cherry_payment_events').select('provider_payment_id, amount_krw').in('provider_payment_id', paymentIds)
+                .in('event_type', [...CHARGE_EVENT_TYPES]).gte('received_at', receivedSince),
     ]);
-    if (external.error || settings.error || zero.error) throw new Error('CHERRY_PAYMENT_ANALYTICS_READ_FAILED');
+    if (external.error || settings.error || completed.error) throw new Error('CHERRY_PAYMENT_ANALYTICS_READ_FAILED');
     const testers = (settings.data as { tester_user_ids?: unknown } | null)?.tester_user_ids;
+    const charged = new Map<string, number>();
+    for (const event of (completed.data ?? []) as { provider_payment_id: unknown; amount_krw: unknown }[]) {
+        const amount = Number(event.amount_krw);
+        if (typeof event.provider_payment_id !== 'string' || !Number.isInteger(amount) || amount < 0) continue;
+        // A repeated delivery carries the same amount; the smaller one is never an overstatement.
+        charged.set(event.provider_payment_id, Math.min(amount, charged.get(event.provider_payment_id) ?? amount));
+    }
     return {
         externalUsers: new Set((external.data ?? []).map(row => String((row as { id: unknown }).id))),
         testers: new Set(Array.isArray(testers) ? testers.map(String) : []),
-        zeroCharged: new Set((zero.data ?? []).map(row => String((row as { provider_payment_id: unknown }).provider_payment_id))),
+        charged,
     };
 }
 
@@ -103,7 +119,9 @@ export async function deliverCherryPaymentAnalytics(options: { now?: number; lim
     if (!parsed.success) throw new Error('CHERRY_PAYMENT_ANALYTICS_INVALID');
     if (parsed.data.length === 0) return 0;
 
-    const reportable = cherryReportablePayments(parsed.data, await loadKnown(parsed.data, dedupSafe));
+    // A completed event arrives after its paid_at; a day of slack covers clock differences.
+    const receivedSince = new Date(now - DEDUP_SAFE_MS - 86_400_000).toISOString();
+    const reportable = cherryReportablePayments(parsed.data, await loadKnown(parsed.data, receivedSince));
     if (reportable.length === 0) return 0;
     const events = reportable.map(cherryPaymentEvent);
     const response = await fetch('https://api2.amplitude.com/batch', {
