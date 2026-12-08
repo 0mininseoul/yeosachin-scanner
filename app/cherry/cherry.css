@@ -61,13 +61,15 @@
 .ch-kakao button { min-height: 56px; border-radius: 999px; font-size: 16px; font-weight: 800; }
 
 /* Step 1: the account field */
-.ch-form { margin-top: 28px; display: grid; gap: 12px; }
-.ch-field { display: grid; gap: 8px; }
+/* One shrinkable column: Safari otherwise sizes it to the input's default width (20 characters of the font) and the
+   input and button spill off a phone screen. */
+.ch-form { margin-top: 28px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.ch-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .ch-field label { font-size: 14px; font-weight: 700; }
 .ch-input { display: flex; align-items: center; min-height: 60px; padding: 0 18px; border: 1.5px solid #cbb9ad; border-radius: 18px; background: #fff; }
 .ch-input:focus-within { border-color: var(--cherry); }
 .ch-input span { color: var(--cherry); font-size: 19px; font-weight: 800; }
-.ch-input input { flex: 1; min-width: 0; padding: 14px 8px; background: transparent; font-size: 17px; outline: none; }
+.ch-input input { flex: 1 1 0; width: 0; min-width: 0; padding: 14px 8px; background: transparent; font-size: 17px; outline: none; }
 .ch-input input::placeholder { color: #9a877b; }
 .ch-facts { margin-top: 26px; display: grid; gap: 10px; }
 .ch-facts li { position: relative; padding-left: 18px; color: var(--muted); font-size: 14px; }
