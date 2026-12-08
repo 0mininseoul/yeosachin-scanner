@@ -107,6 +107,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
     if (deferred) throw new CherryDeferError(`provider_${reservation.outcome}`, deferred);
 
     const client = deps.client(reservation.slot);
+    let rejectedStatus: number | undefined;
     const context = {
         resumeRunId: reservation.outcome === 'resume' ? reservation.runId : undefined,
         logicalProvider: 'apify', actorId: request.actorId,
@@ -114,9 +115,12 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
         invocationDeadlineAtMs: request.deadlineAtMs,
         recordUsage: () => undefined,
         onRunStarted: (runId: string) => deps.update(reservation.id, { status: 'started', run_id: runId }),
-        onRunStartRejected: ({ statusCode }: { statusCode: number }) => deps.update(reservation.id, {
-            status: 'rejected', error_code: `http_${statusCode}`, finished_at: new Date().toISOString(),
-        }),
+        onRunStartRejected: ({ statusCode }: { statusCode: number }) => {
+            rejectedStatus = statusCode;
+            return deps.update(reservation.id, {
+                status: 'rejected', error_code: `http_${statusCode}`, finished_at: new Date().toISOString(),
+            });
+        },
         onRunStartAmbiguous: () => deps.update(reservation.id, {
             status: 'ambiguous', error_code: 'start_unconfirmed', finished_at: new Date().toISOString(),
         }),
@@ -138,7 +142,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
             throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
         }
         if (message.startsWith('SCRAPING_PROVIDER_START_REJECTED_ERROR')) {
-            throw new CherryDeferError('provider_rejected', { delaySeconds: 600 });
+            throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: rejectedStatus });
         }
         throw new CherryDeferError('provider_start_failed', { delaySeconds: 300 });
     }

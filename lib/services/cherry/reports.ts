@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { summarizeCherryAccount } from './ai-summary';
-import { collectCherryProfiles } from './checks';
+import { collectCherryProfilesWithFallback } from './checks';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import { deleteCherryImages, storeCherryImage, type CherryStoredImage } from './images';
 import type { CherryProfile } from './instagram';
@@ -104,9 +104,9 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
     try {
         if (pending.length > 0 && !suspended) {
             const settings = await loadCherrySettings();
-            const { profiles } = await collectCherryProfiles({
+            const { profiles } = await collectCherryProfilesWithFallback({
                 ownerKey: `report:${report.id}`, operation: `details_${events.length}`, subscriptionId: report.subscription_id,
-                slot: 'secondary', usernames: pending.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
+                usernames: pending.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
             });
             await runLimited(pending, AI_CONCURRENCY, async event => {
                 const found = profiles.get(event.username.toLowerCase());

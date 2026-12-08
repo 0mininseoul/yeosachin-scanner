@@ -2,7 +2,7 @@
 export class CherryDeferError extends Error {
     constructor(
         readonly code: string,
-        readonly options: { delaySeconds: number; terminal?: boolean; countAttempt?: boolean },
+        readonly options: { delaySeconds: number; terminal?: boolean; countAttempt?: boolean; providerStatus?: number },
     ) {
         super(code);
         this.name = 'CherryDeferError';

@@ -4,6 +4,7 @@ import {
     canCollect, CHERRY_DIRECTIONS, coverageRatio, diffBaseline, diffObservations, listGap, requiredCoverage,
     type CherryDiff, type CherryDirection, type CherryListAccount, type CherryObservation, type CherryRelation,
 } from './detection';
+import { cherryProfileSlot } from './apify-slots';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import {
     CHERRY_LIST_MIN, CHERRY_PROFILE_USD, CHERRY_RELATIONSHIP_USD_PER_ITEM, parseProfileRows, parseRelationshipRows,
@@ -41,6 +42,8 @@ export interface CherryCheckDeps {
     /** An open report or a block. Checked right before anything is bought. */
     isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     rowsUsed(subscriptionId: string, since: string, checkId: string): Promise<number>;
+    /** The account for a profile read (see cherryProfileSlot); lists always use 'secondary'. */
+    profileSlot(): Promise<ApifyCredentialSlot>;
     now(): number;
 }
 
@@ -53,6 +56,7 @@ const defaultDeps: CherryCheckDeps = {
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
     isSuspended: isCherryTargetSuspended,
+    profileSlot: () => cherryProfileSlot(),
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
 };
@@ -80,6 +84,40 @@ export async function collectCherryProfiles(input: {
         reuseSeconds: input.reuseSeconds ?? PROFILE_REUSE_SECONDS,
     });
     return { profiles: parseProfileRows(result.rows, input.usernames), ledgerId: result.ledgerId };
+}
+
+/** Apify's answers that the account itself cannot run: unauthorized, out of credit, or forbidden. */
+const ACCOUNT_REJECTIONS = new Set([401, 402, 403]);
+
+/**
+ * Only failures known to have bought nothing more: the account refused the start, or the run ended without data.
+ * An unconfirmed start may still be running and is never bought again elsewhere; a run still going, or too little
+ * time, waits for the next try.
+ */
+function freeAccountFailed(error: unknown): error is CherryDeferError {
+    if (!(error instanceof CherryDeferError)) return false;
+    if (error.code === 'provider_run_failed') return true;
+    return error.code === 'provider_rejected' && ACCOUNT_REJECTIONS.has(error.options.providerStatus ?? 0);
+}
+
+/**
+ * A profile read on the free account with the most credit left; when that account fails, the same read runs once on
+ * 'secondary'. A failed run's ledger row lets the same owner and operation reserve again on the other account.
+ */
+export async function collectCherryProfilesWithFallback(
+    input: Omit<Parameters<typeof collectCherryProfiles>[0], 'slot'>,
+    deps: { run?: CherryCheckDeps['run']; profileSlot?: CherryCheckDeps['profileSlot'] } = {},
+): Promise<{ profiles: Map<string, CherryProfileResult>; ledgerId: string }> {
+    const run = deps.run ?? defaultDeps.run;
+    const slot = await (deps.profileSlot ?? defaultDeps.profileSlot)();
+    if (slot === 'secondary') return collectCherryProfiles({ ...input, slot }, run);
+    try {
+        return await collectCherryProfiles({ ...input, slot }, run);
+    } catch (error) {
+        if (!freeAccountFailed(error)) throw error;
+        console.warn('[cherry] profile read on secondary', { reason: error.code, status: error.options.providerStatus ?? null, free: slot });
+        return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
+    }
 }
 
 async function collectList(input: {
@@ -170,6 +208,14 @@ function unavailableCode(observed: CherryProfileResult, subscription: CherrySubs
     return observed.profile.followersCount + observed.profile.followingCount > HARD_LIST_LIMIT ? 'too_large' : null;
 }
 
+/** The reservation's own budget test without the unsettled runs: a fresh balance with room left above the reserve. */
+function secondaryBudgetOpen(settings: CherrySettings, nowMs: number): boolean {
+    const observedAt = Date.parse(settings.apify_observed_at ?? '');
+    if (!Number.isFinite(observedAt) || nowMs - observedAt > 60 * 60_000) return false;
+    const left = (settings.apify_limit_usd ?? 0) - (settings.apify_usage_usd ?? 0) - settings.analyzer_reserve_usd;
+    return left > CHERRY_PROFILE_USD;
+}
+
 async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCheckDeps): Promise<void> {
     const [subscription, settings] = await Promise.all([deps.loadSubscription(check.subscription_id), deps.loadSettings()]);
     if (!subscription || !['preparing', 'active'].includes(subscription.status)) {
@@ -189,10 +235,17 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
         await deps.rpc('cherry_hold_reported_subscription', { p_subscription: subscription.id });
         throw new CherryDeferError('target_reported', { delaySeconds: 600, countAttempt: false });
     }
-    const { profiles, ledgerId } = await collectCherryProfiles({
+    // The lists need 'secondary'. While its budget is closed, a count read on a free account would only be bought again
+    // every hour for nothing, so the check waits the way a reservation refused for budget does.
+    if (!secondaryBudgetOpen(settings, deps.now())) {
+        throw new CherryDeferError('provider_budget', { delaySeconds: 1800, countAttempt: false });
+    }
+    // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
+    // read only when the free account fails.
+    const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
-        subscriptionId: subscription.id, slot: 'secondary', usernames: [subscription.target_username], deadlineAtMs,
-    }, deps.run);
+        subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
+    }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {
         await deps.reject(ledgerId, 'profile_unusable');

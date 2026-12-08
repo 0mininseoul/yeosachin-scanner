@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
+import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
+import { collectCherryProfilesWithFallback, processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
@@ -30,11 +31,15 @@ function setup(options: {
     const reject = vi.fn(async () => undefined);
     const deps: CherryCheckDeps = {
         now: () => NOW,
+        profileSlot: async () => 'tertiary',
         isBlocked: async () => false,
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
         loadRelations: async () => options.relations ?? new Map(),
-        loadSettings: async () => ({ monthly_item_limit: 6000, ...options.settings }) as CherrySettings,
+        loadSettings: async () => ({
+            monthly_item_limit: 6000, apify_limit_usd: 100, apify_usage_usd: 10, analyzer_reserve_usd: 20,
+            apify_observed_at: new Date(NOW - 5 * 60_000).toISOString(), ...options.settings,
+        }) as CherrySettings,
         loadSubscription: async () => ({
             id: 'sub', status: 'active', target_instagram_id: '9001', target_username: 'target', followers_count: 30,
             following_count: 30, followers_listed_at: CREATED, following_listed_at: CREATED, followers_gap: 0, following_gap: 0,
@@ -73,7 +78,18 @@ describe('cherry check', () => {
         expect(payload(calls)).toMatchObject({
             mutuals: 10, items: 60, events: [], followers: { count: 30, gap: 0 }, following: { count: 30, gap: 0 },
         });
-        expect(runs.every(run => run.slot === 'secondary')).toBe(true);
+        // The count read runs on a free account; only the follower and following lists use 'secondary'.
+        expect(runs.map(run => [run.operation.split('_')[0], run.slot])).toEqual([
+            ['profile', 'tertiary'], ['followers', 'secondary'], ['following', 'secondary'],
+        ]);
+    });
+
+    it('buys no count read while the secondary budget for the lists is closed', async () => {
+        for (const settings of [{ apify_usage_usd: 80 }, { apify_observed_at: new Date(NOW - 2 * 3_600_000).toISOString() }]) {
+            const { deps, runs } = setup({ settings });
+            await expect(processCherryCheck(check('daily'), NOW + 500_000, deps)).resolves.toMatchObject({ outcome: 'deferred' });
+            expect(runs).toEqual([]);
+        }
     });
 
     it('spends nothing on lists when both counts are unchanged', async () => {
@@ -251,5 +267,60 @@ describe('cherry paid runs', () => {
             await expect(runCherryActor(request, deps)).rejects.toMatchObject({ code: `provider_${outcome}` });
             expect(start).not.toHaveBeenCalled();
         }
+    });
+});
+
+describe('Apify account for profile reads', () => {
+    const SLOTS = ['primary', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary', 'octonary', 'nonary', 'tenth'] as const;
+    const env = Object.fromEntries([
+        ...SLOTS.map(slot => [`APIFY_${slot.toUpperCase()}_API_TOKEN`, 'token']),
+        ['PREFLIGHT_APIFY_API_TOKEN_SLOTS', 'primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth'],
+    ]);
+    const row = (credentialSlot: (typeof SLOTS)[number], overrides: Record<string, unknown> = {}) => ({
+        credentialSlot, workloadRole: credentialSlot === 'secondary' ? 'paid' : 'free', healthState: 'healthy',
+        manuallyExcluded: false, effectiveRemainingUsd: 1, ...overrides,
+    }) as never;
+
+    it('never picks the paid account, nor a free one that is excluded, unhealthy, spent or without a token; most credit first', () => {
+        const inventory = [
+            row('primary', { effectiveRemainingUsd: 0.4 }), row('secondary', { workloadRole: 'free', effectiveRemainingUsd: 50 }),
+            row('tertiary', { manuallyExcluded: true, effectiveRemainingUsd: 9 }), row('quaternary', { healthState: 'degraded', effectiveRemainingUsd: 9 }),
+            row('quinary', { effectiveRemainingUsd: 0.01 }), row('senary', { effectiveRemainingUsd: 2.5 }), row('tenth', { effectiveRemainingUsd: 9 }),
+        ];
+        expect(eligibleFreeSlots(inventory, { ...env, APIFY_TENTH_API_TOKEN: '' })).toEqual(['senary', 'primary']);
+    });
+
+    it('uses the free account with the most credit left, as the free lookup did', async () => {
+        const loadInventory = async () => SLOTS.map((slot, index) => row(slot, { effectiveRemainingUsd: slot === 'octonary' ? 4.5 : 1 + index / 100 }));
+        expect(await cherryProfileSlot({ loadInventory, env })).toBe('octonary');
+    });
+
+    it('falls back to secondary when no free account is usable or the balances cannot be read', async () => {
+        expect(await cherryProfileSlot({ loadInventory: async () => { throw new Error('down'); }, env })).toBe('secondary');
+        expect(await cherryProfileSlot({ loadInventory: async () => SLOTS.map(slot => row(slot, { effectiveRemainingUsd: 0 })), env })).toBe('secondary');
+    });
+
+    it('runs the read again on secondary only when the free account surely bought nothing', async () => {
+        const request = { ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000 };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const attempt = async (code: string, providerStatus?: number) => {
+            const runs: string[] = [];
+            const run = async (request: CherryRunRequest) => {
+                runs.push(request.slot);
+                if (request.slot !== 'secondary') throw new CherryDeferError(code, { delaySeconds: 300, providerStatus });
+                return { ledgerId: 'l2', attempt: 2, rows: [] };
+            };
+            const outcome = await collectCherryProfilesWithFallback(request, { run, profileSlot: async () => 'quaternary' })
+                .then(() => 'secondary', (error: CherryDeferError) => error.code);
+            return { outcome, runs };
+        };
+        // Out of credit, unauthorized or forbidden, and a run that ended without data, move to secondary.
+        for (const status of [401, 402, 403]) expect(await attempt('provider_rejected', status)).toEqual({ outcome: 'secondary', runs: ['quaternary', 'secondary'] });
+        expect(await attempt('provider_run_failed')).toEqual({ outcome: 'secondary', runs: ['quaternary', 'secondary'] });
+        // A start that may have happened, a server error, a run still going: never bought twice.
+        expect(await attempt('provider_start_failed')).toEqual({ outcome: 'provider_start_failed', runs: ['quaternary'] });
+        expect(await attempt('provider_rejected', 500)).toEqual({ outcome: 'provider_rejected', runs: ['quaternary'] });
+        expect(await attempt('provider_pending')).toEqual({ outcome: 'provider_pending', runs: ['quaternary'] });
+        expect(warn).toHaveBeenCalledWith('[cherry] profile read on secondary', expect.objectContaining({ reason: 'provider_rejected', status: 402 }));
     });
 });

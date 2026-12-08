@@ -1,12 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import {
-    createApifyAccountCreditInventoryStore, type ApifyAccountCreditInventoryClient,
-} from '@/lib/services/analysis/apify-account-credit-inventory';
-import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
-import { APIFY_CREDENTIAL_TOKEN_ENV, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import { createImageProxyPath } from '@/lib/services/media/image-proxy-token';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { collectCherryProfiles } from './checks';
+import { collectCherryProfilesWithFallback } from './checks';
 import { CherryDeferError } from './errors';
 import type { CherryProfile, CherryProfileResult } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
@@ -106,21 +101,6 @@ export function judgeTarget(profile: CherryProfile, limits: { maxRelationships: 
     return 'ok';
 }
 
-/** Uses the free account with the most credit left; the paid account never pays for a lookup. */
-async function lookupSlot(checkId: string): Promise<ApifyCredentialSlot> {
-    try {
-        const inventory = await createApifyAccountCreditInventoryStore(supabaseAdmin as unknown as ApifyAccountCreditInventoryClient).load(900);
-        const best = inventory
-            .filter(row => row.workloadRole === 'free' && !row.manuallyExcluded && row.healthState === 'healthy'
-                && (row.effectiveRemainingUsd ?? 0) > 0.05 && Boolean(process.env[APIFY_CREDENTIAL_TOKEN_ENV[row.credentialSlot]]?.trim()))
-            .sort((a, b) => (b.effectiveRemainingUsd ?? 0) - (a.effectiveRemainingUsd ?? 0))[0];
-        if (best) return best.credentialSlot;
-    } catch {
-        // An unreadable balance falls back to the same fixed spread the analyzer uses.
-    }
-    return selectPreflightApifyCredentialSlot(checkId);
-}
-
 async function claim(id: string): Promise<ClaimedTargetCheck | null> {
     const now = new Date();
     const { data: current, error: readError } = await supabaseAdmin.from('cherry_target_checks').select('attempts').eq('id', id).maybeSingle();
@@ -157,8 +137,8 @@ const defaultDeps: CherryTargetCheckDeps = {
     claim,
     finish,
     collectProfile: async (check, deadlineAtMs) => {
-        const { profiles } = await collectCherryProfiles({
-            ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null, slot: await lookupSlot(check.id),
+        const { profiles } = await collectCherryProfilesWithFallback({
+            ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null,
             usernames: [check.username], deadlineAtMs, reuseSeconds: 3600,
         });
         return profiles.get(check.username);
