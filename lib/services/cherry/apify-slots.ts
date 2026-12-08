@@ -34,8 +34,9 @@ export async function cherryProfileSlot(deps: {
             ?? (() => createApifyAccountCreditInventoryStore(supabaseAdmin as unknown as ApifyAccountCreditInventoryClient).load(900)))();
         const eligible = eligibleFreeSlots(inventory, env);
         if (eligible.length > 0) return eligible[0];
+        console.warn('[cherry] profile read on secondary', { reason: 'no_free_account' });
     } catch {
-        // An unreadable balance falls back to the paid account below.
+        console.warn('[cherry] profile read on secondary', { reason: 'balance_unreadable' });
     }
     return 'secondary';
 }

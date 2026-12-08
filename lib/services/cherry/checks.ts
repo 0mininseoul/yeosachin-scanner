@@ -86,8 +86,19 @@ export async function collectCherryProfiles(input: {
     return { profiles: parseProfileRows(result.rows, input.usernames), ledgerId: result.ledgerId };
 }
 
-/** Failures of the account itself; a run still going, or too little time, waits for the next try instead. */
-const FREE_ACCOUNT_FAILURES = new Set(['provider_rejected', 'provider_start_failed', 'provider_run_failed']);
+/** Apify's answers that the account itself cannot run: unauthorized, out of credit, or forbidden. */
+const ACCOUNT_REJECTIONS = new Set([401, 402, 403]);
+
+/**
+ * Only failures known to have bought nothing more: the account refused the start, or the run ended without data.
+ * An unconfirmed start may still be running and is never bought again elsewhere; a run still going, or too little
+ * time, waits for the next try.
+ */
+function freeAccountFailed(error: unknown): error is CherryDeferError {
+    if (!(error instanceof CherryDeferError)) return false;
+    if (error.code === 'provider_run_failed') return true;
+    return error.code === 'provider_rejected' && ACCOUNT_REJECTIONS.has(error.options.providerStatus ?? 0);
+}
 
 /**
  * A profile read on the free account with the most credit left; when that account fails, the same read runs once on
@@ -103,7 +114,8 @@ export async function collectCherryProfilesWithFallback(
     try {
         return await collectCherryProfiles({ ...input, slot }, run);
     } catch (error) {
-        if (!(error instanceof CherryDeferError) || !FREE_ACCOUNT_FAILURES.has(error.code)) throw error;
+        if (!freeAccountFailed(error)) throw error;
+        console.warn('[cherry] profile read on secondary', { reason: error.code, status: error.options.providerStatus ?? null, free: slot });
         return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
     }
 }
@@ -196,6 +208,14 @@ function unavailableCode(observed: CherryProfileResult, subscription: CherrySubs
     return observed.profile.followersCount + observed.profile.followingCount > HARD_LIST_LIMIT ? 'too_large' : null;
 }
 
+/** The reservation's own budget test without the unsettled runs: a fresh balance with room left above the reserve. */
+function secondaryBudgetOpen(settings: CherrySettings, nowMs: number): boolean {
+    const observedAt = Date.parse(settings.apify_observed_at ?? '');
+    if (!Number.isFinite(observedAt) || nowMs - observedAt > 60 * 60_000) return false;
+    const left = (settings.apify_limit_usd ?? 0) - (settings.apify_usage_usd ?? 0) - settings.analyzer_reserve_usd;
+    return left > CHERRY_PROFILE_USD;
+}
+
 async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCheckDeps): Promise<void> {
     const [subscription, settings] = await Promise.all([deps.loadSubscription(check.subscription_id), deps.loadSettings()]);
     if (!subscription || !['preparing', 'active'].includes(subscription.status)) {
@@ -214,6 +234,11 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     if (await deps.isSuspended({ instagramId: subscription.target_instagram_id, username: subscription.target_username })) {
         await deps.rpc('cherry_hold_reported_subscription', { p_subscription: subscription.id });
         throw new CherryDeferError('target_reported', { delaySeconds: 600, countAttempt: false });
+    }
+    // The lists need 'secondary'. While its budget is closed, a count read on a free account would only be bought again
+    // every hour for nothing, so the check waits the way a reservation refused for budget does.
+    if (!secondaryBudgetOpen(settings, deps.now())) {
+        throw new CherryDeferError('provider_budget', { delaySeconds: 1800, countAttempt: false });
     }
     // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
     // read only when the free account fails.

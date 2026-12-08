@@ -36,7 +36,10 @@ function setup(options: {
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
         loadRelations: async () => options.relations ?? new Map(),
-        loadSettings: async () => ({ monthly_item_limit: 6000, ...options.settings }) as CherrySettings,
+        loadSettings: async () => ({
+            monthly_item_limit: 6000, apify_limit_usd: 100, apify_usage_usd: 10, analyzer_reserve_usd: 20,
+            apify_observed_at: new Date(NOW - 5 * 60_000).toISOString(), ...options.settings,
+        }) as CherrySettings,
         loadSubscription: async () => ({
             id: 'sub', status: 'active', target_instagram_id: '9001', target_username: 'target', followers_count: 30,
             following_count: 30, followers_listed_at: CREATED, following_listed_at: CREATED, followers_gap: 0, following_gap: 0,
@@ -79,6 +82,14 @@ describe('cherry check', () => {
         expect(runs.map(run => [run.operation.split('_')[0], run.slot])).toEqual([
             ['profile', 'tertiary'], ['followers', 'secondary'], ['following', 'secondary'],
         ]);
+    });
+
+    it('buys no count read while the secondary budget for the lists is closed', async () => {
+        for (const settings of [{ apify_usage_usd: 80 }, { apify_observed_at: new Date(NOW - 2 * 3_600_000).toISOString() }]) {
+            const { deps, runs } = setup({ settings });
+            await expect(processCherryCheck(check('daily'), NOW + 500_000, deps)).resolves.toMatchObject({ outcome: 'deferred' });
+            expect(runs).toEqual([]);
+        }
     });
 
     it('spends nothing on lists when both counts are unchanged', async () => {
@@ -289,20 +300,27 @@ describe('Apify account for profile reads', () => {
         expect(await cherryProfileSlot({ loadInventory: async () => SLOTS.map(slot => row(slot, { effectiveRemainingUsd: 0 })), env })).toBe('secondary');
     });
 
-    it('runs the read again on secondary when the free account fails, but not while a run is still going', async () => {
+    it('runs the read again on secondary only when the free account surely bought nothing', async () => {
         const request = { ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000 };
-        const runs: string[] = [];
-        const failing = (code: string) => async (run: CherryRunRequest) => {
-            runs.push(run.slot);
-            if (run.slot !== 'secondary') throw new CherryDeferError(code, { delaySeconds: 300 });
-            return { ledgerId: 'l2', attempt: 2, rows: [] };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const attempt = async (code: string, providerStatus?: number) => {
+            const runs: string[] = [];
+            const run = async (request: CherryRunRequest) => {
+                runs.push(request.slot);
+                if (request.slot !== 'secondary') throw new CherryDeferError(code, { delaySeconds: 300, providerStatus });
+                return { ledgerId: 'l2', attempt: 2, rows: [] };
+            };
+            const outcome = await collectCherryProfilesWithFallback(request, { run, profileSlot: async () => 'quaternary' })
+                .then(() => 'secondary', (error: CherryDeferError) => error.code);
+            return { outcome, runs };
         };
-        await expect(collectCherryProfilesWithFallback(request, { run: failing('provider_rejected'), profileSlot: async () => 'quaternary' }))
-            .resolves.toMatchObject({ ledgerId: 'l2' });
-        expect(runs).toEqual(['quaternary', 'secondary']);
-        runs.length = 0;
-        await expect(collectCherryProfilesWithFallback(request, { run: failing('provider_pending'), profileSlot: async () => 'quaternary' }))
-            .rejects.toMatchObject({ code: 'provider_pending' });
-        expect(runs).toEqual(['quaternary']);
+        // Out of credit, unauthorized or forbidden, and a run that ended without data, move to secondary.
+        for (const status of [401, 402, 403]) expect(await attempt('provider_rejected', status)).toEqual({ outcome: 'secondary', runs: ['quaternary', 'secondary'] });
+        expect(await attempt('provider_run_failed')).toEqual({ outcome: 'secondary', runs: ['quaternary', 'secondary'] });
+        // A start that may have happened, a server error, a run still going: never bought twice.
+        expect(await attempt('provider_start_failed')).toEqual({ outcome: 'provider_start_failed', runs: ['quaternary'] });
+        expect(await attempt('provider_rejected', 500)).toEqual({ outcome: 'provider_rejected', runs: ['quaternary'] });
+        expect(await attempt('provider_pending')).toEqual({ outcome: 'provider_pending', runs: ['quaternary'] });
+        expect(warn).toHaveBeenCalledWith('[cherry] profile read on secondary', expect.objectContaining({ reason: 'provider_rejected', status: 402 }));
     });
 });
