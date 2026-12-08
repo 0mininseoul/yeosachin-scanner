@@ -19,7 +19,9 @@ export async function serveCherryLanding(request: NextRequest, onCherryHost: boo
     // On /ex only ?v=ex marks the Meta ad arm; any other value still shows the 전남친 page as organic.
     const variant = page && requested !== page ? null : requested;
     const source = parseReservationSource(params.get('utm_source'));
-    const phase = cherryLandingPhase();
+    // One clock for the copy and the cache header, so a page is never cached past the switch it was rendered for.
+    const now = Date.now();
+    const phase = cherryLandingPhase(now);
     let html = renderCherryLanding(landingCopyFor(await landing, phase), {
         variant: source ? null : variant,
         concept: page ?? variant ?? parseCherryVariant(params.get('concept')),
@@ -54,7 +56,7 @@ export async function serveCherryLanding(request: NextRequest, onCherryHost: boo
     return new Response(html, {
         headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': indexable ? cherryLandingCacheControl() : 'no-store',
+            'Cache-Control': indexable ? cherryLandingCacheControl(now) : 'no-store',
             ...(!indexable && { 'X-Robots-Tag': 'noindex, nofollow' }),
         },
     });
