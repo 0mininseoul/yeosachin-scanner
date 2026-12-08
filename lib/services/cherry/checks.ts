@@ -18,8 +18,12 @@ import {
 } from './store';
 import { isCherryTargetSuspended } from './target-reports';
 
-/** Public lists above this are not read; the provider cost and completeness both degrade. */
-const HARD_LIST_LIMIT = 2000;
+/**
+ * Public lists above this are not read; the provider cost and completeness both degrade. It is also the total at which a
+ * registered account ends with a refund ('too_large'), so it stays 500 above the registration limit
+ * (cherry_settings.max_relationships, 2,000 since 2026-12-09) to leave a registered account room to grow.
+ */
+const HARD_LIST_LIMIT = 2500;
 const CONFIRM_UNAVAILABLE_SECONDS = 3600;
 const HIDDEN_ALLOWANCE = 3;
 /** A public count must be recent, because a private account is confirmed by a second look an hour later. */

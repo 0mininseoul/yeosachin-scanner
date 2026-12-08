@@ -5,6 +5,7 @@ import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError, type SolapiConfig } from './solapi';
 import { loadCherrySubscription, type CherrySubscription } from './store';
 import { cherryDottedDate } from './kst-dates';
+import { cherryArmLink, cherryNoticeArm, type CherryArm } from './link-preview';
 import { isCherryTargetSuspended } from './target-reports';
 
 export type CherryNotificationKind = 'new_mutual' | 'baseline_ready' | 'baseline_delayed' | 'target_unavailable'
@@ -63,9 +64,12 @@ export function buildCherryMessage(
         reportId: string | null; accounts: string[];
         /** For the mutual report: one page per subscription, its current counts, and the last check. */
         subscriptionId?: string; counts?: { public: number; private: number }; checkedAt?: string | null;
+        /** The landing the member came through, so the link's preview talks about the same person. */
+        arm?: CherryArm;
     },
 ): CherryMessage {
-    const home = `${CANONICAL_APP_ORIGIN}/cherry/home`;
+    const arm = context.arm ?? 'bf';
+    const home = cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/home`, arm);
     const id = `@${target}`;
     switch (kind) {
         case 'new_mutual': {
@@ -75,7 +79,7 @@ export function buildCherryMessage(
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);
             const list = rest > 0 ? [...listed, `외 ${rest}명`].join('\n') : listed.join('\n');
-            const link = `${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`;
+            const link = cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`, arm);
             return {
                 subject: '체리 새 맞팔 알림',
                 text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}`,
@@ -86,7 +90,7 @@ export function buildCherryMessage(
             const counts = context.counts;
             const total = counts ? counts.public + counts.private : Number(payload.mutuals ?? 0);
             const day = context.checkedAt ? cherryDottedDate(context.checkedAt) : '';
-            const link = context.subscriptionId ? `${CANONICAL_APP_ORIGIN}/cherry/reports/${context.subscriptionId}` : home;
+            const link = context.subscriptionId ? cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.subscriptionId}`, arm) : home;
             const split = counts ? `\n공개 ${won.format(counts.public)}명 · 비공개 ${won.format(counts.private)}명` : '';
             return { subject: '체리 맞팔 계정 리포트',
                 text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.`,
@@ -205,6 +209,13 @@ async function accountsForReport(reportId: string | null): Promise<string[]> {
     return (data ?? []).map(row => row.username as string);
 }
 
+/** The landing the member last came through, recorded on the start screen; null before it was recorded. */
+async function memberPage(userId: string): Promise<string | null> {
+    const { data, error } = await supabaseAdmin.from('cherry_members').select('page_variant').eq('user_id', userId).maybeSingle();
+    assertNoDatabaseError('notification_member_page', error);
+    return (data as { page_variant?: string | null } | null)?.page_variant ?? null;
+}
+
 async function mutualCounts(subscriptionId: string): Promise<{ public: number; private: number }> {
     const mutual = () => supabaseAdmin.from('cherry_relations').select('instagram_id', { count: 'exact', head: true })
         .eq('subscription_id', subscriptionId).eq('is_follower', true).eq('is_following', true);
@@ -219,6 +230,8 @@ export interface CherryNotificationStore {
     loadSubscription(id: string): Promise<CherrySubscription | null>;
     loadAccounts(reportId: string | null): Promise<string[]>;
     loadMutualCounts(subscriptionId: string): Promise<{ public: number; private: number }>;
+    /** Only words the link; a store without it, or a failed read, falls back to the subscription's ad arm. */
+    loadMemberPage?(userId: string): Promise<string | null>;
     isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     settle(row: CherryNotificationRow, patch: Record<string, unknown>): Promise<void>;
 }
@@ -228,6 +241,7 @@ export const cherryNotificationStore: CherryNotificationStore = {
     loadSubscription: loadCherrySubscription,
     loadAccounts: accountsForReport,
     loadMutualCounts: mutualCounts,
+    loadMemberPage: memberPage,
     isSuspended: isCherryTargetSuspended,
     settle: async (row, patch) => {
         const { error } = await supabaseAdmin.from('cherry_notifications')
@@ -249,7 +263,7 @@ export type CherryComposedNotice =
  */
 export async function composeCherryNotice(
     row: Pick<CherryNotificationRow, 'subscription_id' | 'kind' | 'report_id' | 'payload'>,
-    store: Pick<CherryNotificationStore, 'loadSubscription' | 'loadAccounts' | 'loadMutualCounts' | 'isSuspended'>,
+    store: Pick<CherryNotificationStore, 'loadSubscription' | 'loadAccounts' | 'loadMutualCounts' | 'loadMemberPage' | 'isSuspended'>,
 ): Promise<CherryComposedNotice> {
     const subscription = await store.loadSubscription(row.subscription_id);
     if (subscription && CHERRY_REPORT_BLOCKED_KINDS.includes(row.kind) && await store.isSuspended({
@@ -258,11 +272,14 @@ export async function composeCherryNotice(
     const accounts = await store.loadAccounts(row.report_id);
     const counts = subscription && row.kind === 'baseline_ready' ? await store.loadMutualCounts(subscription.id) : undefined;
     if (!subscription || (!subscription.recipient_phone && !subscription.recipient_email)) return { outcome: 'canceled' };
+    // The wording of a link must never hold a notice back, so a failed read just keeps the ad arm.
+    const page = store.loadMemberPage ? await store.loadMemberPage(subscription.user_id).catch(() => null) : null;
     return {
         outcome: 'ready', subscription,
         message: buildCherryMessage(row.kind, subscription.target_username, row.payload, {
             reportId: row.report_id, accounts, subscriptionId: subscription.id, counts,
             checkedAt: subscription.last_checked_at ?? subscription.baseline_at,
+            arm: cherryNoticeArm({ page, variant: subscription.variant }),
         }),
     };
 }

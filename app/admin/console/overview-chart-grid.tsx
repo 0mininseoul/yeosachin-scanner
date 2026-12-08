@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type Componen
 import { TrendChart } from './trend-chart';
 
 const ANALYZER_CHARTS = ['visitors', 'signups', 'payers', 'preflight', 'revenue', 'cost'] as const;
-const CHERRY_CHARTS = ['visitors', 'payers', 'cost'] as const;
+const CHERRY_CHARTS = ['visitors', 'payers', 'revenue', 'cost'] as const;
 
 type ChartId = typeof ANALYZER_CHARTS[number];
 export type OverviewCharts = Record<ChartId, ComponentProps<typeof TrendChart>>;

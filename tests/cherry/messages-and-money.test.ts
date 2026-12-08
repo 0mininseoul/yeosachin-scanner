@@ -4,7 +4,9 @@ import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
 import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/services/cherry/manual-notices';
-import { buildCherryMessage, deliverCherryMessage, type CherryDeliveryDeps } from '@/lib/services/cherry/notifications';
+import { cherryLinkMetadata, cherryNoticeArm } from '@/lib/services/cherry/link-preview';
+import { buildCherryMessage, composeCherryNotice, deliverCherryMessage, type CherryDeliveryDeps } from '@/lib/services/cherry/notifications';
+import type { CherrySubscription } from '@/lib/services/cherry/store';
 import { localKoreanNumber, readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError } from '@/lib/services/cherry/solapi';
 import { cancelTossPayment, chargeTossBillingKey, findTossPayment, TossRejectedError, TossUnknownError } from '@/lib/services/cherry/toss';
 
@@ -40,6 +42,43 @@ describe('cherry notices', () => {
         const welcome = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [] });
         expect(welcome.text).toBe('[체리] 체리 구독이 시작됐어요. @maru.onair_의 새 맞팔이 생기면 이 번호로 알려드려요.');
         expect(welcome.link).toBe('https://yeosachin.com/cherry/home');
+    });
+
+    it('words each link for the landing the member came through, without touching the ad arm', async () => {
+        const ex = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [], arm: 'ex' });
+        expect(ex.link).toBe('https://yeosachin.com/cherry/home?a=ex');
+        expect(ex.variables.link).toBe(ex.link);
+        expect(buildCherryMessage('new_mutual', 't', { count: 1 }, { reportId: 'r1', accounts: ['a'], arm: 'crush' }).link)
+            .toBe('https://yeosachin.com/cherry/reports/r1?a=crush');
+        expect(buildCherryMessage('baseline_ready', 't', {}, { reportId: null, accounts: [], subscriptionId: 's1', arm: 'bf' }).link)
+            .toBe('https://yeosachin.com/cherry/reports/s1');
+        // The start screen's record first, then the subscription's ad arm, then 남친.
+        expect(cherryNoticeArm({ page: 'ex', variant: 'crush' })).toBe('ex');
+        expect(cherryNoticeArm({ page: null, variant: 'crush' })).toBe('crush');
+        expect(cherryNoticeArm({ page: 'v', variant: null })).toBe('bf');
+        // The opened page's tab and preview follow `?a=`; anything else stays 남친, and the report card names no one.
+        expect(cherryLinkMetadata('home', { a: 'ex' })).toMatchObject({ title: '체리 · 전남친 맞팔 알리미',
+            openGraph: { title: '체리 · 전남친 맞팔 알리미', images: [{ url: '/cherry/og-ex-regular.jpg' }] } });
+        expect(cherryLinkMetadata('home', { a: ['crush'] })).toMatchObject({ title: '체리 · 남친 맞팔 알리미',
+            openGraph: { images: [{ url: '/cherry/og-home.jpg' }] } });
+        expect(cherryLinkMetadata('report', { a: 'crush' })).toMatchObject({ title: '체리 · 짝남 맞팔 알리미',
+            openGraph: { title: '새 맞팔 리포트 · 체리', images: [{ url: '/cherry/og-report.jpg' }] } });
+
+        const subscription = { id: 's1', user_id: 'u1', target_username: 't', target_instagram_id: '1', variant: 'crush',
+            recipient_phone: '+821012345678', recipient_email: null, last_checked_at: null, baseline_at: null } as unknown as CherrySubscription;
+        const store = {
+            loadSubscription: async () => subscription, loadAccounts: async () => [], loadMutualCounts: async () => ({ public: 0, private: 0 }),
+            isSuspended: async () => false,
+        };
+        const row = { subscription_id: 's1', kind: 'welcome' as const, report_id: null, payload: {} };
+        const linkOf = async (extra: object) => {
+            const composed = await composeCherryNotice(row, { ...store, ...extra });
+            return composed.outcome === 'ready' ? composed.message.link : null;
+        };
+        expect(await linkOf({ loadMemberPage: async () => 'ex' })).toBe('https://yeosachin.com/cherry/home?a=ex');
+        // An unread or missing record keeps the ad arm, and never holds the notice back.
+        expect(await linkOf({ loadMemberPage: async () => { throw new Error('no column'); } })).toBe('https://yeosachin.com/cherry/home?a=crush');
+        expect(await linkOf({})).toBe('https://yeosachin.com/cherry/home?a=crush');
     });
 
     it('uses the next channel only after a clear refusal', async () => {

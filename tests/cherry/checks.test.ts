@@ -182,7 +182,7 @@ describe('cherry check', () => {
             [{ username: 'target', error: 'not_found' }, 'cherry_mark_unavailable', 'not_found'],
             [null, 'cherry_defer_check', undefined],
             [profileRow({ id: '777' }), 'cherry_mark_unavailable', 'not_found'],
-            [profileRow({ followersCount: 1900, followsCount: 200 }), 'cherry_mark_unavailable', 'too_large'],
+            [profileRow({ followersCount: 2300, followsCount: 201 }), 'cherry_mark_unavailable', 'too_large'],
         ];
         for (const [profile, name, code] of cases) {
             const { deps, calls } = setup({ profile });
@@ -190,6 +190,16 @@ describe('cherry check', () => {
             expect(calls.at(-1)?.name).toBe(name);
             if (code) expect(calls.at(-1)?.params.p_code).toBe(code);
         }
+    });
+
+    it('keeps an account registered under the 2,000 limit that grew, reading each list up to 2,500', async () => {
+        const { deps, calls, runs } = setup({
+            profile: profileRow({ followersCount: 2495, followsCount: 5 }), followers: ids(1, 2495), following: ids(5001, 5),
+            subscription: { status: 'preparing' },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.map(run => [run.operation, run.items])).toEqual([['profile_s0', 2], ['followers_s0', 2500], ['following_s0', 25]]);
+        expect(calls.map(call => call.name)).toEqual(['cherry_apply_check']);
     });
 });
 

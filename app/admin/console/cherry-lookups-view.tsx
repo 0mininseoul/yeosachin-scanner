@@ -31,6 +31,11 @@ function count(value: number | null): string {
     return value === null ? '-' : COUNT.format(value);
 }
 
+/** Followers and following together against the registration limit the lookup was judged by. */
+function relationshipText(value: { total: number; limit: number }): string {
+    return `합계 ${COUNT.format(value.total)}명 / 한도 ${COUNT.format(value.limit)}명`;
+}
+
 /** Every Instagram ID typed into Cherry's landing or start page, like the analyzer's Preflight list. */
 export function CherryLookupsView() {
     const [search, setSearch] = useState('');
@@ -91,6 +96,9 @@ export function CherryLookupsView() {
                     <td className="ac-tabular">{count(row.postsCount)}</td>
                     <td>
                         {outcome ? <Chip tone={outcome.tone}>{outcome.label}</Chip> : <span className="ac-muted">결과 없음</span>}
+                        {row.relationships ? <span className={`ac-sub ac-tabular${row.result === 'too_large' ? ' ac-lookup-over' : ''}`} title="팔로워·팔로잉 합계 / 조회 당시 등록 한도">
+                            {relationshipText(row.relationships)}
+                        </span> : null}
                         {row.aiHeadline ? <span className="ac-sub" title={row.aiHeadline}>AI 요약 있음</span> : null}
                         {row.attempts > 1 ? <span className="ac-sub">{row.attempts}번 시도</span> : null}
                     </td>
