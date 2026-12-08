@@ -98,7 +98,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
             {view === 'service' ? <>
             <ErrorNotice message={failed ? '운영 정보를 불러오지 못했습니다.' : null} onRetry={() => void load()} />
             {message ? <p className="ac-alert" role="status">{message}</p> : null}
-            {!overview ? (failed ? null : <Loading label="불러오는 중…" />) : <CherryServiceOps overview={overview} busy={busy} act={act} />}
+            {!overview ? (failed ? null : <Loading label="불러오는 중…" />) : <CherryServiceOps overview={overview} busy={busy} act={act} reload={() => void load()} />}
             </> : null}
         </div></main>
     </div>;

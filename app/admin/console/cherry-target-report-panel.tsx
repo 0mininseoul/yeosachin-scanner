@@ -21,7 +21,7 @@ function outcomeText(action: 'confirm' | 'release', result: Record<string, unkno
         return Number(result.resumed ?? 0) > 0 ? `해제했습니다. 구독 ${result.resumed}건의 수집과 알림을 다시 시작합니다.`
             : '해제했습니다. 같은 계정의 다른 신고가 열려 있거나 차단 중이라 아직 재개하지 않습니다.';
     }
-    return `영구 차단했습니다. 구독 ${result.ended ?? 0}건을 종료하고 환불 ${Number(result.refundKrw ?? 0).toLocaleString('ko-KR')}원을 '환불 필요'에 올렸습니다. `
+    return `영구 차단했습니다. 구독 ${result.ended ?? 0}건을 종료하고 환불 ${Number(result.refundKrw ?? 0).toLocaleString('ko-KR')}원을 처리할 일의 '환불'에 올렸습니다. `
         + '그로블 결제는 그로블에서 부분 환불하고 정기결제를 해지하세요.';
 }
 
@@ -29,9 +29,9 @@ function outcomeText(action: 'confirm' | 'release', result: Record<string, unkno
  * Reports from monitored accounts. Every open report has already stopped collection, notices and report
  * access for that account; an operator confirms the reporter (permanent block, prorated refund) or releases it.
  * Open ones are rows of the 처리할 일 list; every report stays readable under 도구.
+ * `reloadKey`: a new value reads the list again. `onResolved`: called after a confirm or release.
  */
-/** `reloadKey`: a new value reads the list again. */
-export function useCherryTargetReports(reloadKey?: unknown) {
+export function useCherryTargetReports(reloadKey?: unknown, onResolved?: () => void) {
     const [reports, setReports] = useState<CherryTargetReportRow[] | null>(null);
     const [failed, setFailed] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -68,7 +68,8 @@ export function useCherryTargetReports(reloadKey?: unknown) {
                 body: JSON.stringify({ action, reportId: report.id, note: note.slice(0, 500) }),
             });
             setMessage(response.ok ? outcomeText(action, await response.json() as Record<string, unknown>) : '처리하지 못했습니다.');
-            await load();
+            if (response.ok && onResolved) onResolved();
+            else await load();
         } catch {
             setMessage('처리하지 못했습니다.');
         }

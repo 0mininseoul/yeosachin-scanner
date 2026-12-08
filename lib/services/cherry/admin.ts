@@ -79,11 +79,13 @@ export async function loadCherryAdminOverview() {
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
-        rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
-        rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
-        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
+        rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
+        rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
+        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
-        rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial']).order('received_at', { ascending: false }).limit(30)),
+        rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial'])
+            // Nothing closes an event, so the list holds only the last week's.
+            .gte('received_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
         // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble. No age limit,
@@ -102,6 +104,8 @@ export async function loadCherryAdminOverview() {
             || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),
         // Only while nothing sends them on its own; once the switch is on, the worker takes these.
         manualNotices: settings.notifications_enabled ? [] : await loadCherryManualNotices(),
+        // The time the lists were read: the page judges staleness and windows against it, not its own clock.
+        loadedAt: new Date().toISOString(),
     };
 }
 
@@ -330,11 +334,12 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
     if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
     const [{ data, error, count }, paid] = await Promise.all([
         list.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1),
-        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
+        // The summary card must not take the subscription list down with it.
+        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm').catch(() => null),
     ]);
     assertNoDatabaseError('admin_subscriptions', error);
     return {
-        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0), byArm: paidByArm(paid),
+        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0), byArm: paid ? paidByArm(paid) : null,
         rows: ((data ?? []) as unknown as CherrySubscriptionRecordRow[]).map(row => {
             const { users, cherry_payments: payments, ...subscription } = row;
             return {

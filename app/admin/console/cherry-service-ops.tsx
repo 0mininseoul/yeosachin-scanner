@@ -34,6 +34,10 @@ const SUBSCRIPTION_STATUS: Record<string, { label: string; tone: ChipTone }> = {
     paused: { label: '멈춤', tone: 'warn' }, past_due: { label: '결제 대기', tone: 'warn' },
 };
 const NOTIFICATION_STATUS: Record<string, string> = { failed: '실패', unconfirmed: '결과 모름', canceled: '보내지 않음' };
+const REVIEW_REASONS: Record<string, string> = {
+    amount_or_product_mismatch: '결제 금액이나 상품이 주문과 달라요', amount_mismatch: '갱신 금액이 구독 금액과 달라요',
+    order_closed: '이미 닫힌 주문에 결제가 왔어요', subscription_ended: '끝난 구독에 결제가 왔어요', already_subscribed: '이미 이용 중인 회원이 또 결제했어요',
+};
 const PAYMENT_EVENTS: Record<string, string> = {
     cancel_requested: '구매자 취소 요청', unmatched: '주문을 찾지 못한 결제', renewal_before_initial: '첫 결제보다 먼저 온 갱신 결제',
 };
@@ -66,7 +70,7 @@ const SWITCHES = [
 ] as const;
 
 function switchCopy(key: typeof SWITCHES[number]['key'], settings: Settings, channels: CherryOverview['channels']): { role: ReactNode; other: ReactNode } {
-    const lines = `문자 ${channels.sms ? '가능' : '없음'} · 알림톡 ${channels.alimtalk ? '가능' : '없음'}`;
+    const lines = `알림톡 ${channels.alimtalk ? '가능' : '없음'} · 문자 ${channels.sms ? '가능' : '없음'} · 이메일 ${channels.email ? '가능' : '없음'}`;
     if (key === 'sales_enabled') {
         return {
             role: '새 결제와 랜딩 아이디 조회를 받아요.',
@@ -83,25 +87,30 @@ function switchCopy(key: typeof SWITCHES[number]['key'], settings: Settings, cha
         };
     }
     return {
-        role: '새 맞팔 문자를 워커가 자동으로 보내요.',
+        role: '새 맞팔, 구독 시작, 첫 리포트, 환불·만료 안내까지 회원 알림을 워커가 보내요.',
         other: settings.notifications_enabled ? <>워커가 보내고 있어요. {lines}</>
             : <>지금은 아래 <b>보낼 문자</b>를 체리 번호({CHERRY_NOTICE_NUMBER}) 폰에서 직접 보내요. {lines}</>,
     };
 }
 
-function switchQuestion(key: typeof SWITCHES[number]['key'], object: string, settings: Settings): string {
+function switchQuestion(key: typeof SWITCHES[number]['key'], object: string, overview: CherryOverview): string {
+    const { settings } = overview;
     const on = settings[key];
+    const live = overview.subscriptions.filter(row => row.status === 'preparing' || row.status === 'active').length;
     if (key === 'sales_enabled' && !on && !settings.monitoring_enabled) {
         return '감시가 꺼져 있어요. 판매만 켜면 결제한 회원의 첫 목록이 저장되지 않아요. 그래도 판매를 켤까요?';
     }
-    if (key === 'monitoring_enabled' && on && settings.sales_enabled) {
-        return '판매가 켜져 있어요. 감시를 끄면 결제한 회원의 첫 목록과 매일 확인이 멈춰요. 그래도 끌까요?';
+    if (key === 'monitoring_enabled' && on && (live > 0 || settings.sales_enabled)) {
+        return `${live > 0 ? `이용 중인 구독 ${live}건의` : '결제한 회원의'} 첫 목록과 매일 확인이 멈춰요.${settings.sales_enabled ? ' 판매는 켜져 있어요.' : ''} 그래도 감시를 끌까요?`;
+    }
+    if (key === 'notifications_enabled' && !on && overview.manualNotices.length > 0) {
+        return `켜면 보낼 문자 ${overview.manualNotices.length}건을 워커가 보내요. 손으로 이미 보낸 문자는 먼저 '보냄'을 눌러야 두 번 가지 않아요. 알림 발송을 켤까요?`;
     }
     return `${object} ${on ? '끌까요' : '켤까요'}?`;
 }
 
 function Toggle({ on, label, busy, onToggle }: { on: boolean; label: string; busy: boolean; onToggle: () => void }) {
-    return <button type="button" role="switch" className="ac-ops-toggle" aria-checked={on} aria-label={`${label} ${on ? '끄기' : '켜기'}`}
+    return <button type="button" role="switch" className="ac-ops-toggle" aria-checked={on} aria-label={label}
         disabled={busy} onClick={onToggle}><span /></button>;
 }
 
@@ -113,6 +122,9 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
     const free = Math.max(0, overview.availableUsd);
     const share = (value: number) => `${limit > 0 ? Math.max(0, Math.min(100, value / limit * 100)) : 0}%`;
     const usedShare = Math.min(used, limit);
+    // The budget function counts nothing while the last Apify reading is over an hour old.
+    const now = Date.parse(overview.loadedAt);
+    const stale = !settings.apify_observed_at || now - Date.parse(settings.apify_observed_at) > 60 * 60_000;
     return <>
         <section className="ac-ops-state" aria-label="지금 상태">
             {SWITCHES.map(({ key, label, object }) => {
@@ -121,7 +133,7 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
                     <header>
                         <h2>{label}<span>{settings[key] ? '켜짐' : '꺼짐'}</span></h2>
                         <Toggle on={settings[key]} label={label} busy={busy}
-                            onToggle={() => void act({ action: 'settings', patch: { [key]: !settings[key] } }, switchQuestion(key, object, settings))} />
+                            onToggle={() => void act({ action: 'settings', patch: { [key]: !settings[key] } }, switchQuestion(key, object, overview))} />
                     </header>
                     <p className="ac-ops-role">{copy.role}</p>
                     <p className="ac-ops-other">{copy.other}</p>
@@ -130,6 +142,7 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
             <article className="ac-ops-budget">
                 <header><h2>Apify 이번 달</h2><span>{settings.apify_cycle_end_at ? `${day(settings.apify_cycle_end_at)} 초기화` : '초기화일 모름'}</span></header>
                 <p className="ac-ops-budget-big"><b>{usd(free)}</b>체리가 더 쓸 수 있어요</p>
+                {stale ? <p className="ac-ops-warn">Apify 잔액을 60분 넘게 확인하지 못해 여유를 $0으로 보고 있어요. 새 수집은 다음 확인까지 기다려요.</p> : null}
                 <div className="ac-ops-bar" role="img" aria-label={`한도 ${usd(limit)} 중 ${usd(used)} 사용, 판독기 몫 ${usd(keep)}, 체리 여유 ${usd(free)}`}>
                     <i className="ac-ops-bar-used" style={{ width: share(usedShare) }} />
                     <i className="ac-ops-bar-keep" style={{ width: share(Math.min(keep, Math.max(0, limit - usedShare))) }} />
@@ -156,10 +169,11 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
                             onToggle={() => void act({ action: 'settings', patch: { [key]: !settings[key] } }, `${object} ${settings[key] ? '끌까요' : '켤까요'}?`)} />
                         <span>{label}</span>
                     </div>)}
-                <button type="button" className="ac-btn ac-btn--sm" disabled={busy}
+                <button type="button" className="ac-btn ac-btn--sm" disabled={busy || (settings.payment_provider !== 'toss' && !channels.toss)}
                     onClick={() => void act({ action: 'settings', patch: { payment_provider: settings.payment_provider === 'toss' ? 'groble' : 'toss' } }, '결제 수단을 바꿀까요? 새 결제부터 적용됩니다.')}>
                     {settings.payment_provider === 'toss' ? '그로블로 바꾸기' : '토스로 바꾸기'}
                 </button>
+                {channels.toss ? null : <span className="ac-ops-dim">토스 결제 설정이 없어 토스로 바꿀 수 없어요.</span>}
             </div>
         </details>
     </>;
@@ -171,7 +185,17 @@ type Category = 'msg' | 'report' | 'money' | 'collect';
 const CATEGORIES: readonly { key: Category; label: string }[] = [
     { key: 'msg', label: '문자' }, { key: 'report', label: '신고' }, { key: 'money', label: '돈' }, { key: 'collect', label: '수집' },
 ];
-interface Group { key: string; category: Category; title: string; help: ReactNode; count: number; rows: ReactNode }
+interface Group { key: string; category: Category; title: string; help: ReactNode; count: number; rows: ReactNode; known?: boolean }
+
+/** The subscription a check or notice belongs to, from the joined row. */
+function account(row: Row): string {
+    const name = (row.cherry_subscriptions as { target_username?: string } | null)?.target_username;
+    return name ? `@${name}` : '구독 정보 없음';
+}
+function isLive(row: Row): boolean {
+    const status = (row.cherry_subscriptions as { status?: string } | null)?.status;
+    return status === 'preparing' || status === 'active';
+}
 
 function isOpenRefund(refund: Row): boolean {
     const provider = (refund.cherry_payments as { provider?: string } | null)?.provider;
@@ -182,12 +206,11 @@ function Inbox({ overview, reports, busy, act }: {
     overview: CherryOverview; reports: ReturnType<typeof useCherryTargetReports>; busy: boolean; act: Act;
 }) {
     const [filter, setFilter] = useState<Category | 'all'>('all');
-    const usernames = new Map(overview.subscriptions.map(row => [String(row.id), String(row.target_username)]));
-    const account = (subscriptionId: unknown) => {
-        const name = usernames.get(String(subscriptionId));
-        return name ? `@${name}` : '종료된 구독';
-    };
+    const now = Date.parse(overview.loadedAt);
     const refunds = overview.refunds.filter(isOpenRefund);
+    // Notices the operator chose not to send are kept under 도구 for a resend, not counted as work.
+    const problems = overview.notificationProblems.filter(item => item.status !== 'canceled');
+    const reportsKnown = reports.reports !== null;
     const groups: Group[] = [
         {
             key: 'notices', category: 'msg', title: '보낼 문자', count: overview.manualNotices.length,
@@ -195,38 +218,44 @@ function Inbox({ overview, reports, busy, act }: {
             rows: <CherryManualNoticeRows notices={overview.manualNotices} busy={busy} act={act} />,
         },
         {
-            key: 'notification-problems', category: 'msg', title: '보내지 못한 알림', count: overview.notificationProblems.length,
-            help: '결과를 모르는 알림은 이미 도착했을 수 있어 자동으로 다시 보내지 않아요.',
-            rows: overview.notificationProblems.map(item => <li key={String(item.id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>{account(item.subscription_id)}</b><span>{CHERRY_NOTICE_KINDS[String(item.kind)] ?? text(item.kind)} · {when(item.created_at)}</span></div>
+            key: 'notification-problems', category: 'msg', title: '보내지 못한 알림', count: problems.length,
+            help: '최근 7일. 결과를 모르는 알림은 이미 도착했을 수 있어 자동으로 다시 보내지 않아요.',
+            rows: problems.map(item => <li key={String(item.id)} className="ac-ops-row">
+                <div className="ac-ops-meta"><b>{account(item)}</b><span>{CHERRY_NOTICE_KINDS[String(item.kind)] ?? text(item.kind)} · {when(item.created_at)}</span></div>
                 <p className="ac-ops-line">{NOTIFICATION_STATUS[String(item.status)] ?? text(item.status)} <span className="ac-ops-dim">{text(item.channel)} · {text(item.error_code)}</span></p>
                 <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
                     onClick={() => void act({ action: 'resend', notificationId: String(item.id) }, '다시 보낼까요?')}>다시 보내기</button></div>
             </li>),
         },
         {
-            key: 'reports', category: 'report', title: '대상자 신고', count: reports.open.length,
+            key: 'reports', category: 'report', title: '대상자 신고', count: reports.open.length, known: reportsKnown,
             help: '접수 즉시 그 계정의 수집·알림·리포트는 멈춰 있어요.',
             rows: <CherryReportRows state={reports} />,
         },
         {
             key: 'refunds', category: 'money', title: '환불', count: refunds.length,
-            help: '그로블은 판매자 환불 API가 없어요. 그로블 대시보드에서 금액만큼 환불하고 정기결제도 해지한 뒤 완료로 표시해요.',
+            help: '그로블은 판매자 환불 API가 없어 그로블 대시보드에서 환불하고 정기결제도 해지해요. 토스가 거절한 환불은 토스 대시보드에서 직접 환불해요. 마치면 완료로 표시해요.',
             rows: refunds.map(refund => {
                 const payment = refund.cherry_payments as { provider?: string; amount_krw?: number } | null;
                 const subscription = refund.cherry_subscriptions as { target_username?: string; groble_cycle_months?: number | null } | null;
                 const amount = `${WON.format(Number(refund.amount_krw))}원`;
                 const groble = payment?.provider === 'groble';
+                // A Toss request is repeated only after 15 minutes without an answer.
+                const waiting = refund.status === 'processing' && typeof refund.updated_at === 'string'
+                    && now - Date.parse(refund.updated_at) < 15 * 60_000;
                 return <li key={String(refund.id)} className="ac-ops-row">
                     <div className="ac-ops-meta"><b>@{text(subscription?.target_username)}</b>
                         <span>{groble ? `그로블${subscription?.groble_cycle_months ? ` ${subscription.groble_cycle_months}개월 정기` : ''}` : text(payment?.provider)} · {REFUND_REASONS[String(refund.reason)] ?? text(refund.reason)} · {when(refund.requested_at)}</span></div>
                     <p className="ac-ops-line"><b className="ac-tabular">{amount}</b> 환불{payment?.amount_krw && Number(payment.amount_krw) !== Number(refund.amount_krw)
-                        ? <span className="ac-ops-dim"> (결제 {WON.format(Number(payment.amount_krw))}원 중 남은 기간)</span> : null}</p>
+                        ? <span className="ac-ops-dim"> (결제 {WON.format(Number(payment.amount_krw))}원 중 남은 기간)</span> : null}
+                        <span className="ac-ops-dim"> · {REFUND_STATUS[String(refund.status)] ?? text(refund.status)}{refund.failure_code ? ` (${String(refund.failure_code)})` : ''}</span></p>
                     <div className="ac-ops-acts">{refund.status === 'manual_required'
                         ? <button type="button" className="ac-btn" disabled={busy} onClick={() => void act({ action: 'refund_done', refundId: String(refund.id) },
                             groble ? `그로블에서 ${amount}을 환불하고 정기결제도 해지했나요?` : '결제사에서 환불을 마쳤나요?')}>환불 완료</button>
+                        : waiting ? <span className="ac-ops-dim">토스 응답 기다리는 중</span>
                         : <button type="button" className="ac-btn" disabled={busy}
-                            onClick={() => void act({ action: 'refund_approve', refundId: String(refund.id) }, `토스에서 ${amount}을 환불할까요? 되돌릴 수 없습니다.`)}>토스로 환불</button>}</div>
+                            onClick={() => void act({ action: 'refund_approve', refundId: String(refund.id) }, `토스에서 ${amount}을 환불할까요? 되돌릴 수 없습니다.`)}>
+                            {refund.status === 'processing' ? '토스에 다시 요청' : '토스로 환불'}</button>}</div>
                 </li>;
             }),
         },
@@ -242,23 +271,25 @@ function Inbox({ overview, reports, busy, act }: {
         },
         {
             key: 'payment-reviews', category: 'money', title: '확인이 필요한 결제', count: overview.reviews.length + overview.events.length,
-            help: '결제사 대시보드에서 금액과 주문을 확인해요. 여기서 누를 버튼은 없어요.',
+            help: '확인 대기 결제와 최근 7일의 결제 이벤트예요. 결제사 대시보드에서 금액과 주문을 확인해요. 여기서 누를 버튼은 없어요.',
             rows: [...overview.reviews.map(payment => <li key={String(payment.id)} className="ac-ops-row">
                 <div className="ac-ops-meta"><b>{text(payment.provider)} {WON.format(Number(payment.amount_krw))}원</b><span>{when(payment.updated_at)} · {text(payment.provider_payment_id)}</span></div>
-                <p className="ac-ops-line">{payment.status === 'processing' ? '승인 확인 중' : text(payment.review_reason)}</p>
+                <p className="ac-ops-line">{payment.status === 'processing' ? '승인 확인 중' : REVIEW_REASONS[String(payment.review_reason)] ?? text(payment.review_reason)}
+                    <span className="ac-ops-dim"> · 주문 금액이에요. 실제 결제 금액은 아래 결제 이벤트에서 봐요.</span></p>
             </li>), ...overview.events.map(event => <li key={String(event.event_id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>{text(event.provider)} {event.amount_krw ? `${WON.format(Number(event.amount_krw))}원` : ''}</b><span>{when(event.received_at)} · {text(event.provider_payment_id)}</span></div>
+                <div className="ac-ops-meta"><b>{text(event.provider)} {event.amount_krw === null || event.amount_krw === undefined ? '' : Number(event.amount_krw) === 0 ? '0원(쿠폰 등)' : `${WON.format(Number(event.amount_krw))}원`}</b><span>{when(event.received_at)} · {text(event.provider_payment_id)}</span></div>
                 <p className="ac-ops-line">{PAYMENT_EVENTS[String(event.disposition)] ?? '결제 내용 불일치'}</p>
             </li>)],
         },
         {
             key: 'failed-checks', category: 'collect', title: '실패한 수집', count: overview.failedChecks.length,
-            help: '최근 24시간 안에 실패했거나 3번 넘게 다시 시도 중인 수집이에요.',
+            help: '최근 24시간 안에 실패했거나 3번 이상 시도하고도 다시 기다리는 수집이에요.',
             rows: overview.failedChecks.map(check => <li key={String(check.id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>{account(check.subscription_id)}</b><span>{check.kind === 'baseline' ? '첫 목록' : '매일 확인'} · {when(check.created_at)} · {text(check.attempts)}번 시도</span></div>
+                <div className="ac-ops-meta"><b>{account(check)}</b><span>{check.kind === 'baseline' ? '첫 목록' : '매일 확인'} · {when(check.created_at)} · {text(check.attempts)}번 시도</span></div>
                 <p className="ac-ops-line"><code>{text(check.error_code)}</code> <span className="ac-ops-dim">{check.status === 'failed' ? '실패' : '다시 시도 중'}</span></p>
-                <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
-                    onClick={() => void act({ action: 'recheck', subscriptionId: String(check.subscription_id) }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button></div>
+                <div className="ac-ops-acts">{isLive(check) ? <button type="button" className="ac-btn" disabled={busy}
+                    onClick={() => void act({ action: 'recheck', subscriptionId: String(check.subscription_id) }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button>
+                    : <span className="ac-ops-dim">구독이 끝나 다시 확인할 수 없어요</span>}</div>
             </li>),
         },
     ];
@@ -266,7 +297,9 @@ function Inbox({ overview, reports, busy, act }: {
     const total = groups.reduce((sum, group) => sum + group.count, 0);
     const active = filter !== 'all' && counts[filter] > 0 ? filter : 'all';
     const shown = groups.filter(group => group.count > 0 && (active === 'all' || group.category === active));
-    const quiet = groups.filter(group => group.count === 0).map(group => group.title);
+    // A list still loading or failed is neither work nor "none".
+    const quiet = groups.filter(group => group.count === 0 && group.known !== false).map(group => group.title);
+    const unknown = groups.filter(group => group.known === false).map(group => group.title);
     return <section className="ac-card ac-ops-inbox" aria-labelledby="ac-ops-inbox-title">
         <div className="ac-card-h">
             <div><h2 id="ac-ops-inbox-title">처리할 일<span className={`ac-ops-count${total === 0 ? ' is-zero' : ''}`}>{total}</span></h2><p>생기면 여기에 쌓이고, 처리하면 사라져요.</p></div>
@@ -282,7 +315,9 @@ function Inbox({ overview, reports, busy, act }: {
             <h3>{group.title}<span>{group.count}</span><small>{group.help}</small></h3>
             <ul>{group.rows}</ul>
         </div>)}
-        {quiet.length > 0 ? <p className={`ac-ops-clear${total === 0 ? ' is-all' : ''}`}>{total === 0 ? '처리할 일이 없어요.' : `지금 없는 일: ${quiet.join(', ')}`}</p> : null}
+        {unknown.length > 0 && !reports.failed ? <p className="ac-ops-clear ac-ops-pending">{unknown.join(', ')} 확인 중…</p> : null}
+        {quiet.length > 0 ? <p className={`ac-ops-clear${total === 0 && unknown.length === 0 ? ' is-all' : ''}`}>
+            {total === 0 && unknown.length === 0 ? '처리할 일이 없어요.' : `지금 없는 일: ${quiet.join(', ')}`}</p> : null}
     </section>;
 }
 
@@ -328,9 +363,13 @@ function Tool({ title, hint, summary, children }: { title: string; hint: string;
     </details>;
 }
 
-function offerWindow(offer: Row, now: number): 'live' | 'soon' | 'off' {
+type OfferWindow = 'live' | 'soon' | 'ended' | 'off';
+const OFFER_WINDOWS: readonly (readonly [OfferWindow, string])[] = [['live', '판매 중'], ['soon', '예정'], ['ended', '기간 끝'], ['off', '꺼짐']];
+
+/** What a member sees now: the on/off switch first, then the sale window. */
+function offerWindow(offer: Row, now: number): OfferWindow {
     if (!offer.active) return 'off';
-    if (typeof offer.ends_at === 'string' && Date.parse(offer.ends_at) <= now) return 'off';
+    if (typeof offer.ends_at === 'string' && Date.parse(offer.ends_at) <= now) return 'ended';
     return typeof offer.starts_at === 'string' && Date.parse(offer.starts_at) > now ? 'soon' : 'live';
 }
 
@@ -341,9 +380,10 @@ function Tools({ overview, reports, busy, act }: {
     const [username, setUsername] = useState('');
     const [block, setBlock] = useState('');
     const [reservationPhone, setReservationPhone] = useState('');
-    const [now] = useState(() => Date.now());
+    const now = Date.parse(overview.loadedAt);
     const windows = overview.offers.map(offer => offerWindow(offer, now));
-    const offerSummary = [['live', '판매 중'], ['soon', '예정'], ['off', '꺼짐']]
+    const skipped = overview.notificationProblems.filter(item => item.status === 'canceled');
+    const offerSummary = OFFER_WINDOWS
         .map(([key, label]) => [label, windows.filter(value => value === key).length] as const)
         .filter(([, count]) => count > 0).map(([label, count]) => `${label} ${count}`).join(' · ');
     return <section className="ac-ops-tools" aria-labelledby="ac-ops-tools-title">
@@ -380,7 +420,7 @@ function Tools({ overview, reports, busy, act }: {
         <Tool title="요금과 혜택" hint="금액·판매 기간·그로블 결제 주소. 정가는 할인 기준이에요" summary={offerSummary}>
             <div className="ac-table-box"><table className="ac-table" aria-label="요금과 혜택">
                 <thead><tr>{['코드', '이름', '금액', '주기', '대상', '판매 기간', '가격 유지', '결제창', '그로블 상품', '상태'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
-                <tbody>{overview.offers.map((offer, index) => <tr key={String(offer.code)}>
+                <tbody>{overview.offers.length === 0 ? <EmptyRow colSpan={10}>요금이 없습니다.</EmptyRow> : overview.offers.map((offer, index) => <tr key={String(offer.code)}>
                     <td><b>{text(offer.code)}</b></td><td>{text(offer.name)}</td><td className="ac-tabular">{WON.format(Number(offer.price_krw))}원</td>
                     <td>{text(offer.billing_months)}개월</td><td>{offer.audience === 'reservation' ? '사전 예약자' : '모두'}</td>
                     <td className="ac-tabular">{offer.starts_at ? when(offer.starts_at) : '처음부터'} ~ {offer.ends_at ? when(offer.ends_at) : '계속'}</td>
@@ -390,8 +430,11 @@ function Tools({ overview, reports, busy, act }: {
                         const address = product ? window.prompt('그로블 결제 주소(groble.im/payment/ 뒤)', text(offer.groble_payment_address).replace(/^-$/, '')) : null;
                         if (product && address) void act({ action: 'offer', code: String(offer.code), patch: { groble_product_id: product.trim(), groble_payment_address: address.trim() } });
                     }}>{offer.groble_product_id ? text(offer.groble_product_id) : '등록하기'}</button></td>
-                    <td><button type="button" className="ac-link" disabled={busy} onClick={() => void act({ action: 'offer', code: String(offer.code), patch: { active: !offer.active } }, '이 요금의 판매 상태를 바꿀까요?')}>
-                        {windows[index] === 'live' ? '판매 중' : windows[index] === 'soon' ? '예정' : '꺼짐'}</button></td>
+                    <td>{OFFER_WINDOWS.find(([key]) => key === windows[index])?.[1]}{' '}
+                        <button type="button" className="ac-link" disabled={busy} onClick={() => void act({ action: 'offer', code: String(offer.code), patch: { active: !offer.active } },
+                            offer.active ? `${text(offer.name)} 요금을 끌까요? 판매 기간과 상관없이 회원에게 보이지 않아요.`
+                                : `${text(offer.name)} 요금을 켤까요? 판매 기간 안이면 바로 회원에게 보여요.`)}>
+                            {offer.active ? '끄기' : '켜기'}</button></td>
                 </tr>)}</tbody>
             </table></div>
             <div className="ac-tools-bar"><button type="button" className="ac-btn" disabled={busy} onClick={() => {
@@ -401,9 +444,21 @@ function Tools({ overview, reports, busy, act }: {
                 const months = price ? Number(window.prompt('가격 유지 개월 수(없으면 0)')) : 0;
                 if (code && name && price) void act({ action: 'offer', code, patch: { name, price_krw: price, audience: 'everyone', lock_months: months > 0 ? months : null } });
             }}>혜택 추가</button></div>
+            <p className="ac-ops-tool-note">그로블 상품 ID는 그 요금의 첫 결제 웹훅에서 채워져요. 같은 결제 주소를 쓰는 요금은 판매 기간이 겹치지 않아야 해요.</p>
         </Tool>
         <Tool title="신고 기록" hint="처리한 신고까지 모두" summary={reports.reports ? `${reports.reports.length}건` : ''}>
-            {reports.reports ? <CherryReportHistory reports={reports.reports} /> : <p className="ac-ops-tool-note">불러오는 중…</p>}
+            {reports.reports ? <CherryReportHistory reports={reports.reports} />
+                : <p className="ac-ops-tool-note">{reports.failed ? '신고 목록을 불러오지 못했습니다. 위의 다시 시도를 눌러 주세요.' : '불러오는 중…'}</p>}
+        </Tool>
+        <Tool title="건너뛴 문자" hint="'보내지 않음'으로 넘긴 최근 7일 알림. 필요하면 다시 보내요" summary={`${skipped.length}건`}>
+            <div className="ac-table-box"><table className="ac-table" aria-label="건너뛴 문자">
+                <thead><tr>{['대상', '종류', '만든 때', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+                <tbody>{skipped.length === 0 ? <EmptyRow colSpan={4}>건너뛴 문자가 없습니다.</EmptyRow> : skipped.map(item => <tr key={String(item.id)}>
+                    <td>{account(item)}</td><td>{CHERRY_NOTICE_KINDS[String(item.kind)] ?? text(item.kind)}</td><td>{when(item.created_at)}</td>
+                    <td><button type="button" className="ac-link" disabled={busy}
+                        onClick={() => void act({ action: 'resend', notificationId: String(item.id) }, '다시 보낼까요?')}>다시 보내기</button></td>
+                </tr>)}</tbody>
+            </table></div>
         </Tool>
         <Tool title="환불 기록" hint="최근 50건, 처리한 환불까지" summary={`${overview.refunds.length}건`}>
             <div className="ac-table-box"><table className="ac-table" aria-label="환불 기록">
@@ -423,9 +478,12 @@ function Tools({ overview, reports, busy, act }: {
 }
 
 /** The 서비스 운영 view: switches and budget, the work waiting, live subscriptions, and tools kept folded. */
-export function CherryServiceOps({ overview, busy, act }: { overview: CherryOverview; busy: boolean; act: Act }) {
-    // Every reload of the overview (refresh button, after an action) reads the reports again too.
-    const reports = useCherryTargetReports(overview);
+export function CherryServiceOps({ overview, busy, act, reload }: {
+    overview: CherryOverview; busy: boolean; act: Act; reload: () => void;
+}) {
+    // Every reload of the overview (refresh button, after an action) reads the reports again too, and a resolved
+    // report reloads the overview, since a block ends subscriptions and opens refunds.
+    const reports = useCherryTargetReports(overview, reload);
     return <>
         <StateStrip overview={overview} busy={busy} act={act} />
         <Inbox overview={overview} reports={reports} busy={busy || reports.busy} act={act} />
