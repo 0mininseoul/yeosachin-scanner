@@ -56,7 +56,7 @@ export function CherryLookupsView() {
     const data = current?.data;
     const total = data ? Object.values(data.counts).reduce((sum, value) => sum + value, 0) : null;
 
-    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다."
+    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
@@ -95,7 +95,7 @@ export function CherryLookupsView() {
                         {row.attempts > 1 ? <span className="ac-sub">{row.attempts}번 시도</span> : null}
                     </td>
                     <td>{row.member
-                        ? <><b className="ac-strong">{row.member.name || row.member.email}</b>{row.member.name ? <span className="ac-sub">{row.member.email}</span> : null}</>
+                        ? <><b className="ac-strong">{row.member.name || row.member.email}</b><span className="ac-sub">{[row.member.name ? row.member.email : null, row.byOperator ? '운영자가 무료 이용권으로 조회' : null].filter(Boolean).join(' · ') || '회원'}</span></>
                         : <><b className="ac-strong">비로그인</b><span className="ac-sub">{row.visitor ? `방문자 ${row.visitor}` : '방문자 미상'}</span></>}</td>
                     <td>{row.subscription ? <Chip tone={row.subscription === 'active' ? 'ok' : row.subscription === 'ended' ? 'none' : 'warn'}>{SUBSCRIPTION[row.subscription] ?? row.subscription}</Chip> : <span className="ac-muted">-</span>}</td>
                 </tr>;

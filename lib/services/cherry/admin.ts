@@ -358,7 +358,8 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
 
 export const CHERRY_LOOKUP_RESULTS = ['ok', 'private', 'not_found', 'too_large', 'too_small', 'verified', 'blocked', 'unavailable'] as const;
 const lookupQuery = recordQuery.extend({
-    result: z.enum([...CHERRY_LOOKUP_RESULTS, 'pending']).or(z.literal('')).default(''),
+    // An unknown filter shows everything rather than failing the page.
+    result: z.enum([...CHERRY_LOOKUP_RESULTS, 'pending']).or(z.literal('')).catch(''),
 });
 
 interface CherryLookupRecordRow {
@@ -418,8 +419,10 @@ export async function loadCherryTargetChecks(input: unknown) {
             followersCount: row.followers_count, followingCount: row.following_count, postsCount: row.posts_count,
             attempts: row.attempts, createdAt: row.created_at, completedAt: row.completed_at,
             member: row.users ? { email: row.users.email, name: row.users.name } : null,
+            // A free pass from the console looks the account up as `operator:<id>`, not as the member typing it.
+            byOperator: row.ip_hash?.startsWith('operator:') === true,
             // Anonymous visitors are grouped by a short slice of the salted IP hash, never the address.
-            visitor: row.user_id ? null : row.ip_hash ? row.ip_hash.slice(0, 6) : null,
+            visitor: row.user_id || !row.ip_hash || row.ip_hash.startsWith('operator:') ? null : row.ip_hash.slice(0, 6),
             aiHeadline: typeof row.analysis?.headline === 'string' ? row.analysis.headline : null,
             subscription: row.user_id ? subscribed.get(`${row.user_id}|${row.username}`) ?? null : null,
         })),
