@@ -107,6 +107,8 @@ export interface AnalysisV2AiJobFence {
     featureThinkingLevel?: 'LOW';
     /** Pinned per paid order; adds the v2.11 business/pet subject screen and its own identity. */
     featureSubjectScreen?: 'nonpersonal-subject-v1';
+    /** Pinned per paid order with LOW thinking; sends images after the first at LOW under its own identity. */
+    featureFeedMediaResolution?: 'LOW';
     incidentTriageOperations?: ReadonlyMap<string, string>;
     retainedBasicProfileHistory?: RetainedBasicProfileHistory;
     retainedProfileResolver?: { operationKey: string; hasResult: boolean };
@@ -997,6 +999,8 @@ export function createDurableAnalysisV2AiStageRuntime(
             const featureOptions = {
                 ...(fence.featureThinkingLevel ? { featureThinkingLevel: fence.featureThinkingLevel } : {}),
                 ...(fence.featureSubjectScreen ? { featureSubjectScreen: fence.featureSubjectScreen } : {}),
+                ...(fence.featureFeedMediaResolution
+                    ? { featureFeedMediaResolution: fence.featureFeedMediaResolution } : {}),
             };
             const identity = createFeatureAnalysisResultIdentity(input, policyVersion, featureOptions);
             if (fence.retainedFeatureSingleProviderCall
