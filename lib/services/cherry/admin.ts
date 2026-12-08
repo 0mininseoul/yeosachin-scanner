@@ -434,7 +434,8 @@ export async function loadCherryTargetChecks(input: unknown) {
             visitor: row.user_id || !row.ip_hash || row.ip_hash.startsWith('operator:') ? null : row.ip_hash.slice(0, 6),
             aiHeadline: typeof row.analysis?.headline === 'string' ? row.analysis.headline : null,
             // Where the visitor came from; lookups from before it was recorded and console lookups have none ("기록 없음").
-            entry: row.entry_source ? cherryEntryLabel(row.entry_source, row.entry_detail) : null,
+            // A detail without a source is an operator backfill that could not name the channel (20261209052000).
+            entry: row.entry_source ? cherryEntryLabel(row.entry_source, row.entry_detail) : row.entry_detail || null,
             entryTags: cherryEntryTagsText(row.entry_tags),
             subscription: row.user_id ? subscribed.get(`${row.user_id}|${row.username}`) ?? null : null,
         })),
