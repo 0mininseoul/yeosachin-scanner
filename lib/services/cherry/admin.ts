@@ -53,12 +53,6 @@ async function rows(table: string, query: (builder: ReturnType<typeof supabaseAd
     return (data ?? []) as Record<string, unknown>[];
 }
 
-function tally(list: Record<string, unknown>[], key: string): Record<string, number> {
-    const totals: Record<string, number> = {};
-    for (const row of list) totals[String(row[key])] = (totals[String(row[key])] ?? 0) + 1;
-    return totals;
-}
-
 export interface CherryArmRow { arm: string; basis: string; members: number; payments: number; netKrw: number }
 
 /** Rows from cherry_paid_by_arm, labeled the way reservations are split. */
@@ -79,21 +73,19 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
 
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-    const monthAgo = new Date(Date.now() - 30 * 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, runs, notifications, refunds, reviews, events, blocks, waitlist, paid, grobleCancelNeeded] = await Promise.all([
+    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at')
-            .neq('status', 'awaiting_payment').is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
+            // Live ones only: ended subscriptions are read in the 구독 기록 view.
+            .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
-        rows('cherry_provider_runs', table => table.select('status, credential_slot, estimated_cost_usd, created_at').gte('created_at', monthAgo).limit(1000)),
         rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
         rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial']).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
         rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
-        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
         // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble. No age limit,
         // since a six-month plan is billed again months later; Groble's cancel or end takes a row off, oldest first.
         rows('cherry_subscriptions', table => table.select('id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at')
@@ -105,13 +97,7 @@ export async function loadCherryAdminOverview() {
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, subscriptions, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
-        paidByArm: paidByArm(paid),
-        subscriptionTotals: tally(subscriptions, 'status'),
-        checkTotals: tally(checks, 'status'),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
-        runTotals: { ...tally(runs, 'status') },
-        estimatedCostUsd: runs.reduce((sum, run) => sum + Number(run.estimated_cost_usd ?? 0), 0),
-        notificationTotals: tally(notifications, 'status'),
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
             || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),
         // Only while nothing sends them on its own; once the switch is on, the worker takes these.
@@ -342,10 +328,13 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
         .neq('status', 'awaiting_payment');
     const filter = contactFilter(query);
     if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
-    const { data, error, count } = await list.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
+    const [{ data, error, count }, paid] = await Promise.all([
+        list.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1),
+        cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm'),
+    ]);
     assertNoDatabaseError('admin_subscriptions', error);
     return {
-        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
+        count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0), byArm: paidByArm(paid),
         rows: ((data ?? []) as unknown as CherrySubscriptionRecordRow[]).map(row => {
             const { users, cherry_payments: payments, ...subscription } = row;
             return {
