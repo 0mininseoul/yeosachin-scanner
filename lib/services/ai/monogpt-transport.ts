@@ -181,6 +181,14 @@ interface MonogptRequest {
     signal?: AbortSignal;
 }
 
+/**
+ * OpenRouter's image `detail` has no medium level: 'medium' is ignored and 'auto' bills Gemini at
+ * HIGH (~1,090 prompt tokens per image). MEDIUM is reached only through the request-level
+ * `media_resolution`, which OpenRouter passes to Vertex (~540 per image). An image's own 'low' or
+ * 'high' detail still overrides it; 'auto' follows it.
+ */
+const OPENROUTER_MEDIUM_MEDIA_RESOLUTION = 'MEDIA_RESOLUTION_MEDIUM';
+
 function detailFor(resolution: AiMediaResolution | null | undefined): 'low' | 'high' | 'auto' {
     return resolution === 'LOW' ? 'low' : resolution === 'HIGH' ? 'high' : 'auto';
 }
@@ -196,6 +204,12 @@ export async function generateWithMonogpt(input: MonogptRequest) {
     if (input.imageMediaResolutions && input.imageMediaResolutions.length !== input.images.length) {
         throw new Error('MONOGPT_IMAGE_MEDIA_RESOLUTIONS_MISMATCH');
     }
+    // A per-image MEDIUM can only follow a request-level MEDIUM ('auto'); under another level it
+    // would silently be sent at that level instead.
+    if (input.mediaResolution !== 'MEDIUM' && input.imageMediaResolutions?.includes('MEDIUM')) {
+        throw new Error('MONOGPT_IMAGE_MEDIUM_REQUIRES_MEDIUM_REQUEST');
+    }
+    const mediumRequest = input.mediaResolution === 'MEDIUM' && input.images.length > 0;
     const model = `google/${input.model}`;
     const timeout = AbortSignal.timeout(AI_GEMINI_SDK_TIMEOUT_MS);
     const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
@@ -220,6 +234,7 @@ export async function generateWithMonogpt(input: MonogptRequest) {
                     },
                 })),
             ] }],
+            ...(mediumRequest ? { media_resolution: OPENROUTER_MEDIUM_MEDIA_RESOLUTION } : {}),
             provider: { only: ['google-vertex/global'], allow_fallbacks: false, require_parameters: true, data_collection: 'deny', zdr: true },
             usage: { include: true },
             response_format: input.schema
