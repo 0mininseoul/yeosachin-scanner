@@ -2,7 +2,12 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { CherryTargetReportPanel } from '../../app/admin/console/cherry-target-report-panel';
+import { CherryReportRows, useCherryTargetReports } from '../../app/admin/console/cherry-target-report-panel';
+
+function OpenReports() {
+    const state = useCherryTargetReports();
+    return <ul><CherryReportRows state={state} /></ul>;
+}
 
 it('does nothing irreversible when the operator cancels the note prompt', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -18,9 +23,9 @@ it('does nothing irreversible when the operator cancels the note prompt', async 
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
-        await act(async () => root.render(<CherryTargetReportPanel />));
+        await act(async () => root.render(<OpenReports />));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-        const confirm = [...container.querySelectorAll('button')].find(button => button.textContent === '본인 확인(영구 차단)')!;
+        const confirm = [...container.querySelectorAll('button')].find(button => button.textContent === '본인 확인 · 영구 차단')!;
         await act(async () => confirm.click());
         expect(fetch.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')).toHaveLength(0);
     } finally {

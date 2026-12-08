@@ -126,7 +126,16 @@ export function CherrySubscriptionsView() {
     const [filter, setFilter] = useState({ query: '', page: 1 });
     const state = useRecords<Subscriptions>('subscriptions', filter);
     const data = state?.data;
-    return <Card title="구독 기록" description="결제까지 간 구독과 회차별 결제입니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
+    return <><Card title="변형·유입 경로별 결제" description="광고 변형(v=)이나 유입 경로가 있으면 그 값, 없으면 사전 예약 때 남은 값입니다. 신규는 첫 결제 수, 순매출은 환불을 뺀 금액입니다.">
+        <div className="ac-table-box"><table className="ac-table" aria-label="변형·유입 경로별 결제">
+            <thead><tr>{['변형·유입', '기준', '신규', '결제', '순매출'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+            <tbody>{data?.byArm?.length ? data.byArm.map(row => <tr key={`${row.arm}-${row.basis}`}>
+                <td><b>{row.arm}</b></td><td>{row.basis}</td><td className="ac-tabular">{row.members}</td>
+                <td className="ac-tabular">{row.payments}</td><td className="ac-tabular">{WON.format(row.netKrw)}원</td>
+            </tr>) : <EmptyRow colSpan={5}>{state ? (data?.byArm ? '아직 결제가 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+        </table></div>
+    </Card>
+    <Card title="구독 기록" description="결제까지 간 구독과 회차별 결제입니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}건` : ''}</span>
             <Search label="구독 검색" onSearch={query => setFilter({ query, page: 1 })} />
@@ -147,5 +156,5 @@ export function CherrySubscriptionsView() {
             </tr>) : <EmptyRow colSpan={8}>{state ? (data ? '구독 기록이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
         <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => setFilter({ ...filter, page })} />
-    </Card>;
+    </Card></>;
 }
