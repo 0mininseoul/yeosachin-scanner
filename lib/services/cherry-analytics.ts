@@ -3,7 +3,7 @@ import { createClient } from '../supabase/client';
 import { inject } from '@vercel/analytics';
 import { isDevUiTelemetryDisabled } from '../constants/dev-ui';
 import { parseReservationSource } from '@/public/cherry/reservation-source.mjs';
-import { cherryVisitSource } from './cherry-visit-source';
+import { cherrySessionSource, cherryVisitSource } from './cherry-visit-source';
 
 if (!isDevUiTelemetryDisabled()) inject();
 
@@ -33,17 +33,18 @@ const variant = taggedSource || document.documentElement.hasAttribute('data-orga
 const shown = document.documentElement.dataset.variant;
 const concept = shown === 'crush' || shown === 'ex' ? shown : 'bf';
 
-// The first channel of this browser session wins: a later in-site visit says nothing new.
+// The first channel of this browser session wins until a link brings its own utm_source.
 const SOURCE_KEY = 'cherry:analytics:source';
 function visitSource(): string {
-    const seen = cherryVisitSource({ search: window.location.search, referrer: document.referrer, userAgent: navigator.userAgent });
+    const visit = { search: window.location.search, referrer: document.referrer, userAgent: navigator.userAgent };
     try {
-        if (seen !== 'direct') window.sessionStorage.setItem(SOURCE_KEY, seen);
-        else return window.sessionStorage.getItem(SOURCE_KEY) ?? seen;
+        const source = cherrySessionSource(window.sessionStorage.getItem(SOURCE_KEY), visit);
+        window.sessionStorage.setItem(SOURCE_KEY, source);
+        return source;
     } catch {
         // Storage may be unavailable in in-app or private browsers.
+        return cherryVisitSource(visit);
     }
-    return seen;
 }
 const properties = { ...(variant ? { variant } : {}), concept, source: visitSource() };
 

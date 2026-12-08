@@ -69,6 +69,12 @@ describe('cherry analytics identity', () => {
         window.history.replaceState(null, '', '/cherry');
         await import('@/lib/services/cherry-analytics');
         expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { concept: 'bf', source: 'threads' });
+        // A new tagged link is a new channel.
+        vi.resetModules();
+        mocks.track.mockClear();
+        window.history.replaceState(null, '', '/cherry?utm_source=meta');
+        await import('@/lib/services/cherry-analytics');
+        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { concept: 'bf', source: 'meta' });
     });
 
     it('does not reset identity after repeated transient authentication errors', async () => {
@@ -103,5 +109,14 @@ describe('cherry visit source', () => {
         expect(visit('', '', 'Mozilla/5.0 Barcelona 289.0.0')).toBe('threads');
         expect(visit('', '', 'Mozilla/5.0 Instagram 300.0')).toBe('ig');
         expect(visit('', '')).toBe('direct');
+    });
+
+    it('keeps the first channel of the session until a link brings its own utm_source', async () => {
+        const { cherrySessionSource } = await vi.importActual<typeof import('@/lib/services/cherry-visit-source')>('@/lib/services/cherry-visit-source');
+        const back = { search: '', referrer: 'https://yeosachin.com/cherry/start', userAgent: 'Mozilla/5.0 Instagram 300.0' };
+        expect(cherrySessionSource('meta', back)).toBe('meta');
+        expect(cherrySessionSource('direct', back)).toBe('direct');
+        expect(cherrySessionSource(null, back)).toBe('ig');
+        expect(cherrySessionSource('meta', { ...back, search: '?utm_source=threads' })).toBe('threads');
     });
 });

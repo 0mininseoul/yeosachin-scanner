@@ -33,10 +33,25 @@ function referrerSource(referrer: string): string | undefined {
     return REFERRER_SOURCES.find(([domain]) => matches(domain))?.[1] ?? 'referral';
 }
 
-export function cherryVisitSource(visit: { search: string; referrer: string; userAgent: string }): string {
-    const tagged = normalizeAttributionSource(new URLSearchParams(visit.search).get('utm_source'));
+type CherryVisit = { search: string; referrer: string; userAgent: string };
+
+function taggedSource(search: string): string | undefined {
+    return normalizeAttributionSource(new URLSearchParams(search).get('utm_source'));
+}
+
+export function cherryVisitSource(visit: CherryVisit): string {
+    const tagged = taggedSource(visit.search);
     if (tagged) return tagged;
     const referred = visit.referrer ? referrerSource(visit.referrer) : undefined;
     if (referred) return referred;
     return IN_APP_SOURCES.find(([pattern]) => pattern.test(visit.userAgent))?.[1] ?? 'direct';
+}
+
+/**
+ * The channel a landing view counts under. A browser session keeps its first channel, so coming back from the
+ * subscription screens or an in-app browser's user agent does not rename it; only a link with its own
+ * utm_source does.
+ */
+export function cherrySessionSource(first: string | null, visit: CherryVisit): string {
+    return taggedSource(visit.search) ?? normalizeAttributionSource(first) ?? cherryVisitSource(visit);
 }
