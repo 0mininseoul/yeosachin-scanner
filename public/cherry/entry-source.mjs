@@ -118,7 +118,9 @@ function buildEntry(read, keys, entryArm, ref) {
  */
 export function cherryEntryFromVisit(visit) {
   const params = new URLSearchParams(visit.search);
-  return buildEntry(name => params.get(name), 'url', visit.arm, referrerHost(visit.referrer));
+  // As on the landing, a channel tag (utm_source=threads, say) outranks the ad arm: the link was shared there.
+  const visitArm = parseReservationSource(params.get('utm_source')) ? undefined : visit.arm;
+  return buildEntry(name => params.get(name), 'url', visitArm, referrerHost(visit.referrer));
 }
 
 /** @param {CherryEntry} entry */

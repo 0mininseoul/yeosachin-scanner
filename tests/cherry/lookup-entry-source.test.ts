@@ -20,6 +20,14 @@ describe('cherry lookup entry source', () => {
         expect(cherryEntryFromVisit({ search: '', referrer: 'android-app://com.google.android.gm/', arm: null })).toEqual({});
     });
 
+    it('lets a channel tag outrank the ad arm, as the landing does', () => {
+        expect(cherryEntryFromVisit({ search: '?v=crush&utm_source=threads', referrer: '', arm: 'crush' })).toEqual({ utmSource: 'threads' });
+        expect(classifyCherryEntry({ entry: cherryEntryFromVisit({ search: '?v=bf&utm_source=ig', referrer: '', arm: 'bf' }) }))
+            .toEqual({ source: 'instagram', detail: null });
+        // Any other utm_source keeps the arm, like the landing's own rule.
+        expect(cherryEntryFromVisit({ search: '?v=ex&utm_source=meta', referrer: '', arm: 'ex' })).toEqual({ utmSource: 'meta', arm: 'ex' });
+    });
+
     it('treats a sign-in or payment round trip as no information, so it cannot replace a direct first look', () => {
         for (const referrer of [
             'https://kauth.kakao.com/oauth/authorize', 'https://accounts.kakao.com/login', 'https://abcdefgh.supabase.co/auth/v1/callback',
