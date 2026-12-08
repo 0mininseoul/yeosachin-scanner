@@ -46,8 +46,9 @@ export async function POST(request: Request) {
         const result = await requestTargetCheck(username, user?.id ?? null, cherryIpHash(request));
         if (result === 'limited') return cherryJson({ code: 'LIMITED' }, 429);
         if (result.created) {
+            // Read from the request now; the bookkeeping write waits until the answer has gone out.
             const entry = entryOf(request);
-            if (entry) await recordTargetCheckEntry(result.id, entry);
+            if (entry) after(() => recordTargetCheckEntry(result.id, entry));
             after(() => kickCherryWorker({ kind: 'target_check', id: result.id }));
         }
         return cherryJson({ id: result.id });

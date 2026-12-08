@@ -127,6 +127,11 @@ describe('cherry lookup entry source', () => {
 const route = vi.hoisted(() => ({
     request: vi.fn(), record: vi.fn(), kick: vi.fn(), open: vi.fn(), user: vi.fn(),
 }));
+/** Work the route hands to after(), run only once the answer is out. */
+const deferred = vi.hoisted(() => [] as Array<() => unknown>);
+async function runDeferred() {
+    for (const task of deferred.splice(0)) await task();
+}
 vi.mock('@/lib/services/cherry/target-checks', () => ({ requestTargetCheck: route.request, recordTargetCheckEntry: route.record }));
 vi.mock('@/lib/services/cherry/worker-kick', () => ({ kickCherryWorker: route.kick }));
 vi.mock('@/lib/services/cherry/checkout', () => ({ cherrySalesOpenFor: route.open }));
@@ -137,7 +142,7 @@ vi.mock('@/lib/services/cherry/session', async (importOriginal) => ({
 }));
 vi.mock('next/server', async (importOriginal) => ({
     ...(await importOriginal<typeof import('next/server')>()),
-    after: (task: () => unknown) => task(),
+    after: (task: () => unknown) => { deferred.push(task); },
 }));
 
 async function lookup(headers: Record<string, string> = {}) {
@@ -151,6 +156,7 @@ async function lookup(headers: Record<string, string> = {}) {
 describe('POST /api/cherry/target-checks entry source', () => {
     beforeEach(() => {
         for (const mock of Object.values(route)) mock.mockReset();
+        deferred.length = 0;
         route.open.mockResolvedValue(true);
         route.user.mockResolvedValue(null);
         route.record.mockResolvedValue(undefined);
@@ -161,6 +167,9 @@ describe('POST /api/cherry/target-checks entry source', () => {
         const entry = encodeCherryEntry(cherryEntryFromVisit({ search: AD, referrer: '', arm: 'crush' }));
         const response = await lookup({ cookie: `other=1; cherry_entry=${entry}; cherry_attr=s-threads`, 'user-agent': 'Instagram 309' });
         expect(response.status).toBe(200);
+        // The write never holds the answer back.
+        expect(route.record).not.toHaveBeenCalled();
+        await runDeferred();
         expect(route.record).toHaveBeenCalledWith('check-1', {
             source: 'meta_ad', detail: 'crush:c1_crush_v2',
             tags: { utm_source: 'meta', utm_medium: 'paid_social', utm_campaign: 'cherry_ab_1124', utm_content: 'c1_crush_v2', v: 'crush' },
@@ -171,6 +180,7 @@ describe('POST /api/cherry/target-checks entry source', () => {
     it('keeps the first entry of a reused lookup', async () => {
         route.request.mockResolvedValue({ id: 'check-1', created: false });
         expect((await lookup({ cookie: 'cherry_entry=r%3Dwww.google.com' })).status).toBe(200);
+        await runDeferred();
         expect(route.record).not.toHaveBeenCalled();
     });
 
@@ -179,6 +189,7 @@ describe('POST /api/cherry/target-checks entry source', () => {
         const response = await lookup({ cookie: 'cherry_entry=%E0%A4%A; cherry_attr=zzz' });
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ id: 'check-2' });
+        await runDeferred();
         expect(route.record).toHaveBeenCalledWith('check-2', { source: 'direct', detail: null, tags: null });
     });
 });
