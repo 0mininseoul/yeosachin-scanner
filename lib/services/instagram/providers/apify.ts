@@ -52,7 +52,7 @@ interface ApifyProfileReadOptions {
 }
 export const APIFY_RELATIONSHIP_ACTOR_ID =
     'scraping_solutions/instagram-scraper-followers-following-no-cookies';
-const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
+export const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
 export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
 export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
 const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';

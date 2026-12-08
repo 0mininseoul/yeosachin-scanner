@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
-import { collectCherryProfilesWithFallback, processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
+import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuild, type CherryCheckDeps } from '@/lib/services/cherry/checks';
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
 import { runCherryActor, type CherryRunDeps, type CherryRunRequest } from '@/lib/services/cherry/provider-runs';
+import { DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
 
 const CREATED = '2026-12-02T22:00:00.000Z';
@@ -189,6 +190,15 @@ describe('cherry check', () => {
             expect(calls.at(-1)?.name).toBe(name);
             if (code) expect(calls.at(-1)?.params.p_code).toBe(code);
         }
+    });
+});
+
+describe('cherry list build', () => {
+    it('follows the paid analysis build unless the worker pins another', () => {
+        // 0.0.71 was deleted by the provider and every list start was refused with 403 (2026-12-08).
+        expect(relationshipBuild({})).toBe(DEFAULT_APIFY_RELATIONSHIP_BUILD);
+        expect(relationshipBuild({ APIFY_RELATIONSHIP_BUILD: '0.0.99' })).toBe('0.0.99');
+        expect(relationshipBuild({ APIFY_RELATIONSHIP_BUILD: 'latest' })).toBe(DEFAULT_APIFY_RELATIONSHIP_BUILD);
     });
 });
 
