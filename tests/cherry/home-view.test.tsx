@@ -8,7 +8,7 @@ import { CherryHomeView } from '@/components/cherry/home-view';
 import { CHERRY_EVENTS } from '@/lib/services/analytics';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
 
-const tracked = vi.hoisted(() => ({ event: vi.fn() }));
+const tracked = vi.hoisted(() => ({ event: vi.fn<(...args: unknown[]) => boolean>(() => true) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh() {} }) }));
 vi.mock('@/lib/services/analytics', async original => ({
     ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: tracked.event,
@@ -96,6 +96,18 @@ describe('cherry subscription-completed event', () => {
             variant: 'crush', attribution_source: 'ig', cherry_term: '1m', payment_provider: 'groble', renewal: false,
         }]]);
         expect(localStorage.getItem(`amplitude:${CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED}:groble-1:1`)).toBe('1');
+    });
+
+    it('leaves an event that was not queued open for the next view', async () => {
+        tracked.event.mockClear();
+        tracked.event.mockReturnValueOnce(false);
+        const subscription = { ...preparing, id: 'dropped-1' } as CherrySubscription;
+        const mark = `amplitude:${CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED}:dropped-1:1`;
+        await mount(subscription, 'checking', []);
+        expect(localStorage.getItem(mark)).toBeNull();
+        await mount(subscription, 'checking', []);
+        expect(completedCalls()).toHaveLength(2);
+        expect(localStorage.getItem(mark)).toBe('1');
     });
 
     it('counts the home Toss returns to, and not a plain visit', async () => {

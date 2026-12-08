@@ -917,20 +917,23 @@ export function initAmplitude(resolvedUserId: string | null): Promise<boolean> {
     return initializationPromise;
 }
 
+/** Returns whether the event was queued for delivery, so a once-only caller can leave a dropped one open for a retry. */
 export function trackEvent(
     eventName: AnalyticsEvent,
     properties?: Record<string, unknown>,
     insertId?: string,
-): void {
-    if (identityDeliveryBlocked || !APPROVED_EVENTS.has(eventName) || !configuredApiKey()) return;
+): boolean {
+    if (identityDeliveryBlocked || !APPROVED_EVENTS.has(eventName) || !configuredApiKey()) return false;
 
     try {
         enqueue(eventName, validateProperties(eventName, properties), insertId);
         if (initializedSdk) {
             flushQueue();
         }
+        return true;
     } catch {
         // Validation and analytics must never interrupt the product flow.
+        return false;
     }
 }
 
