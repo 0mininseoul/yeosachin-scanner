@@ -2148,8 +2148,9 @@ describe('analyzeWithGemini pinned feed media resolution', () => {
     const images = ['cHJvZmlsZQ==', 'cG9zdC0x', 'cG9zdC0y'];
     const feedLow = [null, 'LOW', 'LOW'] as const;
     // Captured on origin/main before imageMediaResolutions existed: an unflagged v2.11
-    // featureAnalysis call must keep these bytes.
-    const UNFLAGGED_MONOGPT_BODY = '{"model":"google/gemini-3.7-flash","messages":[{"role":"user","content":[{"type":"text","text":"prompt"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cHJvZmlsZQ==","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0x","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0y","detail":"auto"}}]}],"provider":{"only":["google-vertex/global"],"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"usage":{"include":true},"response_format":{"type":"json_schema","json_schema":{"name":"analysis","strict":true,"schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}}},"reasoning":{"effort":"high","exclude":true},"max_tokens":8192}';
+    // featureAnalysis call must keep these bytes. The request-level media_resolution was added
+    // later so MEDIUM is really sent at MEDIUM (detail 'auto' alone bills HIGH).
+    const UNFLAGGED_MONOGPT_BODY = '{"model":"google/gemini-3.7-flash","messages":[{"role":"user","content":[{"type":"text","text":"prompt"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cHJvZmlsZQ==","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0x","detail":"auto"}},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,cG9zdC0y","detail":"auto"}}]}],"media_resolution":"MEDIA_RESOLUTION_MEDIUM","provider":{"only":["google-vertex/global"],"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"usage":{"include":true},"response_format":{"type":"json_schema","json_schema":{"name":"analysis","strict":true,"schema":{"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}}},"reasoning":{"effort":"high","exclude":true},"max_tokens":8192}';
     const UNFLAGGED_VERTEX_PARTS = [
         { text: 'prompt' },
         { inlineData: { mimeType: 'image/jpeg', data: 'cHJvZmlsZQ==' } },
@@ -2263,6 +2264,8 @@ describe('analyzeWithGemini pinned feed media resolution', () => {
     it.each([
         ['a length that differs from the images', { imageMediaResolutions: [null, 'LOW'] }],
         ['an unknown resolution', { imageMediaResolutions: [null, 'LOW', 'ULTRA'] }],
+        ['a per-image MEDIUM', { imageMediaResolutions: [null, 'MEDIUM', 'LOW'] }],
+        ['a per-image HIGH', { imageMediaResolutions: ['HIGH', 'LOW', 'LOW'] }],
         ['another stage', { stage: 'genderResolution', imageMediaResolutions: feedLow }],
         ['another policy', { aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, imageMediaResolutions: feedLow }],
         ['a stateless replay', { replayCapability: issueReplayStatelessCapability(), imageMediaResolutions: feedLow }],
@@ -2282,6 +2285,55 @@ describe('analyzeWithGemini pinned feed media resolution', () => {
         await expect(operation).rejects.toThrow(/imageMediaResolutions is restricted/);
         expect(audit.onBeforeAttempt).not.toHaveBeenCalled();
         expect(mocks.generateContent).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['MEDIUM', 'MEDIA_RESOLUTION_MEDIUM', 'auto'],
+        ['LOW', undefined, 'low'],
+        ['HIGH', undefined, 'high'],
+        [null, undefined, 'auto'],
+    ] as const)('sends a %s MonoGPT request with the matching request-level resolution and image detail', async (
+        mediaResolution, requestLevel, detail,
+    ) => {
+        const fetch = monogptFetch();
+        await generateWithMonogpt({
+            apiKey: 'sk-or-v1-test-placeholder', model: 'gemini-3.7-flash', prompt: 'prompt', images, mediaResolution,
+        });
+        const body = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
+        expect(body.media_resolution).toBe(requestLevel);
+        expect(body.messages[0].content.slice(1).map((part: { image_url: { detail: string } }) => part.image_url.detail))
+            .toEqual([detail, detail, detail]);
+    });
+
+    it('keeps the MEDIUM request level when later images are pinned low', async () => {
+        const fetch = monogptFetch();
+        await generateWithMonogpt({
+            apiKey: 'sk-or-v1-test-placeholder', model: 'gemini-3.7-flash', prompt: 'prompt', images,
+            mediaResolution: 'MEDIUM', imageMediaResolutions: feedLow,
+        });
+        const body = JSON.parse(fetch.mock.calls[0]![1]!.body as string);
+        // OpenRouter: an image's 'low' overrides the request level, 'auto' follows it.
+        expect(body.media_resolution).toBe('MEDIA_RESOLUTION_MEDIUM');
+        expect(body.messages[0].content.slice(1).map((part: { image_url: { detail: string } }) => part.image_url.detail))
+            .toEqual(['auto', 'low', 'low']);
+    });
+
+    it('sends no request-level resolution on a text-only MEDIUM request', async () => {
+        const fetch = monogptFetch();
+        await generateWithMonogpt({
+            apiKey: 'sk-or-v1-test-placeholder', model: 'gemini-3.7-flash', prompt: 'prompt', images: [],
+            mediaResolution: 'MEDIUM',
+        });
+        expect(JSON.parse(fetch.mock.calls[0]![1]!.body as string)).not.toHaveProperty('media_resolution');
+    });
+
+    it('refuses a per-image MEDIUM under another request level', async () => {
+        const fetch = monogptFetch();
+        await expect(generateWithMonogpt({
+            apiKey: 'sk-or-v1-test-placeholder', model: 'gemini-3.7-flash', prompt: 'prompt', images,
+            mediaResolution: 'HIGH', imageMediaResolutions: [null, 'MEDIUM', 'LOW'],
+        })).rejects.toThrow('MONOGPT_IMAGE_MEDIUM_REQUIRES_MEDIUM_REQUEST');
+        expect(fetch).not.toHaveBeenCalled();
     });
 
     it('refuses a MonoGPT request whose per-image list does not match its images', async () => {

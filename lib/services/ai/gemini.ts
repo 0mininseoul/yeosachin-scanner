@@ -1051,7 +1051,8 @@ export async function analyzeWithGemini<T>(
         ? assertSupportedAiStagePolicyVersion(aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION)
         : AI_STAGE_POLICY_VERSION;
     const stagePolicy = stage ? getAiStagePolicy(resolvedPolicyVersion, stage) : null;
-    // Per-image resolution is a pinned production setting of the v2.11 feature call only.
+    // Per-image resolution is a pinned production setting of the v2.11 feature call only, and it
+    // only lowers images: MonoGPT can send a per-image LOW (or HIGH) but not a per-image MEDIUM.
     // Feature analysis never falls back to OpenAI; refuse the override if it ever could.
     if (imageMediaResolutions !== undefined && (
         stage !== 'featureAnalysis'
@@ -1059,8 +1060,7 @@ export async function analyzeWithGemini<T>(
         || statelessReplay
         || ANALYSIS_OPENAI_FALLBACK_STAGES.has(stage)
         || imageMediaResolutions.length !== (images?.length ?? 0)
-        || imageMediaResolutions.some(resolution => resolution !== null
-            && !Object.prototype.hasOwnProperty.call(MEDIA_RESOLUTION_CONFIG, resolution))
+        || imageMediaResolutions.some(resolution => resolution !== null && resolution !== 'LOW')
     )) {
         throw new Error('Gemini imageMediaResolutions is restricted to the pinned v2.11 featureAnalysis call');
     }
