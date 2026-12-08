@@ -27,6 +27,7 @@ type AnalyticsProperties = Record<string, AnalyticsScalar>;
 
 type PropertyName =
     | 'amount_krw'
+    | 'attribution_source'
     | 'campaign'
     | 'cherry_term'
     | 'concept'
@@ -189,6 +190,8 @@ function registeredErrorCodeValidator(value: unknown): string | undefined {
 
 const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     amount_krw: integerValidator(0, 10_000_000),
+    // The channel recorded on a Cherry subscription at checkout, apart from the landing's per-visit `source`.
+    attribution_source: normalizeAttributionSource,
     campaign: enumValidator(['launch_2026', RESULT_SHARE_CAMPAIGN]),
     cherry_term: enumValidator(['1m', '6m']),
     // The Cherry page the visitor saw (bf/crush/ex), ad or not; `variant` stays the Meta ad arm alone.
@@ -278,7 +281,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.PLAN_VIEWED]: ['concept'],
     [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw'],
     [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],
-    [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'source', 'cherry_term', 'payment_provider', 'renewal'],
+    [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'attribution_source', 'cherry_term', 'payment_provider', 'renewal'],
     [EVENTS.LANDING_VIEWED]: ['source', 'medium', 'campaign', 'content', 'term'],
     [EVENTS.TARGET_SUBMITTED]: ['stage', 'source'],
     [EVENTS.AUTH_STARTED]: ['provider'],

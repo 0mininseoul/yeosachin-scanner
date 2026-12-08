@@ -33,7 +33,7 @@ export interface CherryCompletedView {
     /** Subscription and charge, so a renewal on the same device is its own view. */
     key: string;
     properties: {
-        variant?: 'bf' | 'crush' | 'ex'; source?: string; cherry_term: string; payment_provider: 'groble' | 'toss'; renewal: boolean;
+        variant?: 'bf' | 'crush' | 'ex'; attribution_source?: string; cherry_term: string; payment_provider: 'groble' | 'toss'; renewal: boolean;
     };
 }
 
@@ -51,7 +51,7 @@ export function cherryCompletedView(
         key: `${subscription.id}:${paid.cycle}`,
         properties: {
             ...(subscription.variant ? { variant: subscription.variant } : {}),
-            ...(subscription.source ? { source: subscription.source } : {}),
+            ...(subscription.source ? { attribution_source: subscription.source } : {}),
             cherry_term: `${paid.months}m`,
             payment_provider: provider,
             renewal: paid.cycle > 1,

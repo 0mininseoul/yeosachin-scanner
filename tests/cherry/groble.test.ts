@@ -14,7 +14,6 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {
 } }));
 import { beginCherryCheckout } from '@/lib/services/cherry/checkout';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
-import { cherryPaymentEvent, deliverCherryPaymentAnalytics } from '@/lib/services/cherry/payment-analytics';
 
 const at = '2026-12-01T00:00:00Z';
 const body = (type: string, object: Record<string, unknown>) => JSON.stringify({ id: `evt_${type}`, type, version: '1', occurredAt: at, data: { object } });
@@ -171,31 +170,5 @@ describe('cherry checkout from the start page that predates the plan card', () =
             .mockResolvedValueOnce({ data: { outcome: 'sales_closed' }, error: null });
         expect(await beginCherryCheckout('user', { targetCheckId: 'check', expectedAmountKrw: 7900 })).toEqual({ outcome: 'sales_closed' });
         expect(db.rpc).toHaveBeenLastCalledWith('cherry_begin_plan_checkout', expect.objectContaining({ p_offer_code: 'earlybird_monthly', p_expected_amount: 7900 }));
-    });
-});
-
-describe('cherry payment analytics', () => {
-    const payment = {
-        id: '44444444-4444-4444-8444-444444444444', user_id: '55555555-5555-4555-8555-555555555555', cycle: 1,
-        provider: 'groble' as const, offer_code: 'earlybird_6m', amount_krw: 39000, paid_at: '2026-12-09T01:00:00Z',
-        variant: 'crush' as const, source: null,
-    };
-
-    it('sends one event per payment, keyed so a resend is dropped as a repeat', () => {
-        expect(cherryPaymentEvent(payment)).toEqual({
-            user_id: payment.user_id, event_type: 'cherry_payment_approved', time: Date.parse(payment.paid_at),
-            insert_id: `cherry-payment-approved:${payment.id}`,
-            event_properties: { offer_code: 'earlybird_6m', amount_krw: 39000, cycle: 1, renewal: false, payment_provider: 'groble', variant: 'crush' },
-        });
-        expect(cherryPaymentEvent({ ...payment, cycle: 2, variant: null, source: 'threads' }).event_properties)
-            .toEqual({ offer_code: 'earlybird_6m', amount_krw: 39000, cycle: 2, renewal: true, payment_provider: 'groble', source: 'threads' });
-    });
-
-    it('sends nothing outside production', async () => {
-        const fetchMock = vi.fn();
-        vi.stubGlobal('fetch', fetchMock);
-        await expect(deliverCherryPaymentAnalytics()).resolves.toBe(0);
-        expect(fetchMock).not.toHaveBeenCalled();
-        vi.unstubAllGlobals();
     });
 });

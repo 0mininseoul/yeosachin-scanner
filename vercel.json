@@ -42,6 +42,10 @@
             "schedule": "15 0 * * *"
         },
         {
+            "path": "/api/internal/cherry-payment-analytics",
+            "schedule": "30 0 * * *"
+        },
+        {
             "path": "/api/internal/kakao-signup-discord-outbox",
             "schedule": "0 0 * * *"
         },

@@ -93,7 +93,7 @@ describe('cherry subscription-completed event', () => {
         await mount(subscription, 'checking', []);
         await mount(subscription, 'checking', []);
         expect(completedCalls()).toEqual([[CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED, {
-            variant: 'crush', source: 'ig', cherry_term: '1m', payment_provider: 'groble', renewal: false,
+            variant: 'crush', attribution_source: 'ig', cherry_term: '1m', payment_provider: 'groble', renewal: false,
         }]]);
         expect(localStorage.getItem(`amplitude:${CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED}:groble-1:1`)).toBe('1');
     });
