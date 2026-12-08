@@ -38,7 +38,7 @@ describe('landing copy for the 12/1 open', () => {
             '<b>12월 11일 오후 2시에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요.',
             '<p class="is-in"><b>지금 등록한 사람</b><span>누군지 바로 알아요.</span></p>',
             '<p class="overline">신규 등록 마감 임박</p>',
-            '<p class="dock-label"><span class="dock-when">12월 11일 오후 2시</span> <span class="dock-deal">신규 등록 마감</span></p>',
+            '<p class="dock-label"><span class="dock-when">12월 11일 오후 2시</span> <span class="dock-deal">신규 등록이 곧 마감돼요</span></p>',
             '<a class="button button--dark" href="#check" data-check-cta>바로 확인하기</a>',
             '<summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 11일 오후 2시까지 결제하면',
             '비공개 계정은 곧 지원될 예정이에요. 지금 비공개 계정을 입력하고 카카오로 로그인해 두면, 준비됐을 때 카카오톡으로 알려드려요.',
@@ -47,7 +47,11 @@ describe('landing copy for the 12/1 open', () => {
             '<details class="footer-business"><summary>사업자 정보</summary><p lang="en">',
             '<a class="footer-report" href="/report">신고</a>',
         ]) expect(landing, copy).toContain(copy);
-        expect(landing.match(new RegExp(`<span data-nosnippet>${DEADLINE}</span>`, 'g'))).toHaveLength(2);
+        // The hero pill says it closes soon (owner decision 2026-12-09); the waitlist pill keeps the date.
+        const hero = landing.slice(landing.indexOf('<section class="hero shell"'), landing.indexOf('<h1 id="hero-title">'));
+        expect(hero).toContain('<span data-nosnippet>신규 등록이 곧 마감돼요</span>');
+        expect(landing.match(new RegExp(`<span data-nosnippet>${DEADLINE}</span>`, 'g'))).toHaveLength(1);
+        expect(landing.match(/신규 등록이 곧 마감돼요/g)).toHaveLength(2);
         expect(landing.match(/data-check-cta/g)).toHaveLength(2);
         expect(landing.slice(landing.indexOf('<header'), landing.indexOf('</header>'))).not.toContain('지금 바로 확인하기');
     });
