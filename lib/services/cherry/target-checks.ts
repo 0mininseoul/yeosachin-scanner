@@ -1,8 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createImageProxyPath } from '@/lib/services/media/image-proxy-token';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { cherryProfileSlot } from './apify-slots';
-import { collectCherryProfiles } from './checks';
+import { collectCherryProfilesWithFallback } from './checks';
 import { CherryDeferError } from './errors';
 import type { CherryProfile, CherryProfileResult } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
@@ -138,8 +137,8 @@ const defaultDeps: CherryTargetCheckDeps = {
     claim,
     finish,
     collectProfile: async (check, deadlineAtMs) => {
-        const { profiles } = await collectCherryProfiles({
-            ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null, slot: await cherryProfileSlot(`target:${check.id}`),
+        const { profiles } = await collectCherryProfilesWithFallback({
+            ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null,
             usernames: [check.username], deadlineAtMs, reuseSeconds: 3600,
         });
         return profiles.get(check.username);

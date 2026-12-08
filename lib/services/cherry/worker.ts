@@ -2,9 +2,8 @@ import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybi
 import { createServerApifyCreditClientFactory } from '@/lib/services/analysis/apify-account-credit-inventory';
 import { readApifyAccountCredit } from '@/lib/services/analysis/beta-apify-credit-pool';
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import { cherryProfileSlot } from './apify-slots';
 import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from './billing';
-import { collectCherryProfiles, processCherryCheck } from './checks';
+import { collectCherryProfilesWithFallback, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
 import { alertCherryManualNotices } from './manual-notices';
@@ -72,9 +71,8 @@ async function resolveReportAccounts(deadlineAtMs: number): Promise<number> {
     let resolved = 0;
     for (const report of pending) {
         try {
-            const { profiles } = await collectCherryProfiles({
+            const { profiles } = await collectCherryProfilesWithFallback({
                 ownerKey: `target:${report.id}`, operation: 'report_account', subscriptionId: null,
-                slot: await cherryProfileSlot(`target:${report.id}`),
                 usernames: [report.username], deadlineAtMs,
             });
             const found = profiles.get(report.username.toLowerCase());

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
-import { processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
+import { collectCherryProfilesWithFallback, processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
@@ -281,11 +281,28 @@ describe('Apify account for profile reads', () => {
 
     it('uses the free account with the most credit left, as the free lookup did', async () => {
         const loadInventory = async () => SLOTS.map((slot, index) => row(slot, { effectiveRemainingUsd: slot === 'octonary' ? 4.5 : 1 + index / 100 }));
-        for (const key of ['check:1', 'report:2', 'target:3']) expect(await cherryProfileSlot(key, { loadInventory, env })).toBe('octonary');
+        expect(await cherryProfileSlot({ loadInventory, env })).toBe('octonary');
     });
 
-    it('falls back to the analyzer preflight spread when the balances cannot be read', async () => {
-        const slot = await cherryProfileSlot('target:x', { loadInventory: async () => { throw new Error('down'); }, env });
-        expect(slot).not.toBe('secondary');
+    it('falls back to secondary when no free account is usable or the balances cannot be read', async () => {
+        expect(await cherryProfileSlot({ loadInventory: async () => { throw new Error('down'); }, env })).toBe('secondary');
+        expect(await cherryProfileSlot({ loadInventory: async () => SLOTS.map(slot => row(slot, { effectiveRemainingUsd: 0 })), env })).toBe('secondary');
+    });
+
+    it('runs the read again on secondary when the free account fails, but not while a run is still going', async () => {
+        const request = { ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000 };
+        const runs: string[] = [];
+        const failing = (code: string) => async (run: CherryRunRequest) => {
+            runs.push(run.slot);
+            if (run.slot !== 'secondary') throw new CherryDeferError(code, { delaySeconds: 300 });
+            return { ledgerId: 'l2', attempt: 2, rows: [] };
+        };
+        await expect(collectCherryProfilesWithFallback(request, { run: failing('provider_rejected'), profileSlot: async () => 'quaternary' }))
+            .resolves.toMatchObject({ ledgerId: 'l2' });
+        expect(runs).toEqual(['quaternary', 'secondary']);
+        runs.length = 0;
+        await expect(collectCherryProfilesWithFallback(request, { run: failing('provider_pending'), profileSlot: async () => 'quaternary' }))
+            .rejects.toMatchObject({ code: 'provider_pending' });
+        expect(runs).toEqual(['quaternary']);
     });
 });

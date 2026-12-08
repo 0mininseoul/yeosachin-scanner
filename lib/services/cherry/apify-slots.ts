@@ -1,7 +1,6 @@
 import {
     createApifyAccountCreditInventoryStore, type ApifyAccountCreditInventoryClient, type ApifyAccountCreditInventoryRow,
 } from '@/lib/services/analysis/apify-account-credit-inventory';
-import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_CREDENTIAL_TOKEN_ENV, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
@@ -21,10 +20,11 @@ export function eligibleFreeSlots(
 }
 
 /**
- * Profile reads (the free lookup, the daily count check, report accounts) use the free account with the most credit
- * left, the same pool as the analyzer's preflight. 'secondary' is kept for follower and following lists alone.
+ * Every read other than a follower or following list (the free lookup, the daily count check, report accounts) uses
+ * the free account with the most credit left, the same pool as the analyzer's preflight. With no usable free account,
+ * or no readable balance, it falls back to 'secondary'.
  */
-export async function cherryProfileSlot(key: string, deps: {
+export async function cherryProfileSlot(deps: {
     loadInventory?: () => Promise<readonly ApifyAccountCreditInventoryRow[]>;
     env?: Record<string, string | undefined>;
 } = {}): Promise<ApifyCredentialSlot> {
@@ -35,7 +35,7 @@ export async function cherryProfileSlot(key: string, deps: {
         const eligible = eligibleFreeSlots(inventory, env);
         if (eligible.length > 0) return eligible[0];
     } catch {
-        // An unreadable balance falls back to the same fixed spread the analyzer uses.
+        // An unreadable balance falls back to the paid account below.
     }
-    return selectPreflightApifyCredentialSlot(key, env);
+    return 'secondary';
 }

@@ -42,8 +42,8 @@ export interface CherryCheckDeps {
     /** An open report or a block. Checked right before anything is bought. */
     isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     rowsUsed(subscriptionId: string, since: string, checkId: string): Promise<number>;
-    /** The free account for a profile read; lists always use 'secondary'. */
-    profileSlot(key: string): Promise<ApifyCredentialSlot>;
+    /** The account for a profile read (see cherryProfileSlot); lists always use 'secondary'. */
+    profileSlot(): Promise<ApifyCredentialSlot>;
     now(): number;
 }
 
@@ -56,7 +56,7 @@ const defaultDeps: CherryCheckDeps = {
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
     isSuspended: isCherryTargetSuspended,
-    profileSlot: key => cherryProfileSlot(key),
+    profileSlot: () => cherryProfileSlot(),
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
 };
@@ -84,6 +84,28 @@ export async function collectCherryProfiles(input: {
         reuseSeconds: input.reuseSeconds ?? PROFILE_REUSE_SECONDS,
     });
     return { profiles: parseProfileRows(result.rows, input.usernames), ledgerId: result.ledgerId };
+}
+
+/** Failures of the account itself; a run still going, or too little time, waits for the next try instead. */
+const FREE_ACCOUNT_FAILURES = new Set(['provider_rejected', 'provider_start_failed', 'provider_run_failed']);
+
+/**
+ * A profile read on the free account with the most credit left; when that account fails, the same read runs once on
+ * 'secondary'. A failed run's ledger row lets the same owner and operation reserve again on the other account.
+ */
+export async function collectCherryProfilesWithFallback(
+    input: Omit<Parameters<typeof collectCherryProfiles>[0], 'slot'>,
+    deps: { run?: CherryCheckDeps['run']; profileSlot?: CherryCheckDeps['profileSlot'] } = {},
+): Promise<{ profiles: Map<string, CherryProfileResult>; ledgerId: string }> {
+    const run = deps.run ?? defaultDeps.run;
+    const slot = await (deps.profileSlot ?? defaultDeps.profileSlot)();
+    if (slot === 'secondary') return collectCherryProfiles({ ...input, slot }, run);
+    try {
+        return await collectCherryProfiles({ ...input, slot }, run);
+    } catch (error) {
+        if (!(error instanceof CherryDeferError) || !FREE_ACCOUNT_FAILURES.has(error.code)) throw error;
+        return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
+    }
 }
 
 async function collectList(input: {
@@ -193,11 +215,12 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
         await deps.rpc('cherry_hold_reported_subscription', { p_subscription: subscription.id });
         throw new CherryDeferError('target_reported', { delaySeconds: 600, countAttempt: false });
     }
-    const { profiles, ledgerId } = await collectCherryProfiles({
+    // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
+    // read only when the free account fails.
+    const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
-        // The daily count read runs on a free account; 'secondary' pays only for the follower and following lists.
-        subscriptionId: subscription.id, slot: await deps.profileSlot(`check:${check.id}`), usernames: [subscription.target_username], deadlineAtMs,
-    }, deps.run);
+        subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
+    }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {
         await deps.reject(ledgerId, 'profile_unusable');
