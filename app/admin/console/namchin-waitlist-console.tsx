@@ -68,6 +68,7 @@ export function NamchinWaitlistConsole() {
                 <div className="ac-nav-label">운영</div>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=overview`}>개요</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`}>서비스 운영</Link>
+                <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=lookups`}>ID 조회</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=members`}>회원</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>
                 <Link className="ac-nav-btn is-active" href={NAMCHIN_ADMIN_CONSOLE_PATH} aria-current="page">사전 예약 명단</Link>
