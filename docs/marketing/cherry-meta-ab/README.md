@@ -50,6 +50,7 @@ C: https://cherry.yeosachin.com/ex?v=ex&utm_source=meta&utm_medium=paid_social&u
 옛 B-C1·B-C2는 `사전예약 · 선착순 300명` 칩이 있어 끄고, 같은 세트에 `B-C1 질문 v2`, `B-C2 알림 v2`를 새로 둔다. 하루 ₩16,000, 12/11 14:00 KST 종료(랜딩의 신규 등록 마감과 같은 시각). 소재는 C처럼 자물쇠 한 줄을 두고, 그 위에 기울인 빨간 경보 띠 `오늘 신규 등록 마감`을 얹는다. C2는 로고를 좌측 상단으로 올렸다. 사용자 결정(12/9)으로 마감 전 이틀에도 `오늘` 문구를 그대로 쓴다.
 
 - 렌더: `render.mjs v=crush c=1`, `c=2`. `limit=soon`을 붙이면 띠가 `신규 등록 마감 임박`으로 바뀐다(파일명 끝 `_soon`).
+- 12/9 메타가 B-C2 v2를 스팸 정책(판매 불가 항목 거래로 보임, 자동 판정)으로 거절했다. 사용자 결정으로 C2만 인스타 아이디 세 곳을 모자이크하고 자물쇠 줄을 빼서 같은 광고에 다시 제출했다(`mosaic`, `c2Assure: false`). 업로드 파일명 `B-C2-v2b_*`.
 - 링크: `https://cherry.yeosachin.com/?v=crush&utm_source=meta&utm_medium=paid_social&utm_campaign=cherry_ab_1124&utm_content=c1_crush_v2` (C2는 `c2_crush_v2`)
 
 | 필드 | B v2 (짝남) |

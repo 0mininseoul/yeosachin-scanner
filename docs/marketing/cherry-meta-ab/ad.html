@@ -46,14 +46,14 @@
             <article class="push">
               <header><img src="${asset('public/cherry/assets/kakao-symbol.svg')}" alt=""><span>카카오톡</span><time>지금</time></header>
               <p class="push-title">체리</p>
-              <p class="push-text">${shared.c2Message}</p>
+              <p class="push-text">${copy.mosaic ? shared.c2Message.replace(/@[\w.]+/, (handle) => `<span class="mosaic">${handle}</span>`) : shared.c2Message}</p>
               <ul class="push-people">
-                <li><img src="${asset('public/cherry/assets/hero/seoa-profile.jpg')}" alt=""><b>@seoa.ondo_</b></li>
-                <li><img src="${asset('public/cherry/assets/hero/rina-profile.jpg')}" alt=""><b>@rina.wknd_</b></li>
+                <li><img src="${asset('public/cherry/assets/hero/seoa-profile.jpg')}" alt=""><b class="${copy.mosaic ? 'mosaic' : ''}">@seoa.ondo_</b></li>
+                <li><img src="${asset('public/cherry/assets/hero/rina-profile.jpg')}" alt=""><b class="${copy.mosaic ? 'mosaic' : ''}">@rina.wknd_</b></li>
               </ul>
             </article>
             ${limit}
-            ${copy.assure ? offer : ''}
+            ${copy.assure && copy.c2Assure !== false ? offer : ''}
           </div>
           <footer>${brandRow}${copy.assure ? '' : offer}</footer>`,
         3: () => `
@@ -81,6 +81,33 @@
           <footer>${brandRow}${offer}</footer>`,
       };
       ad.innerHTML = scenes[concept]();
+      // Pixelate: draw the text at 1/block scale, then scale it back up without smoothing, like a photo mosaic.
+      document.fonts.ready.then(() => {
+        for (const el of ad.querySelectorAll('.mosaic')) {
+          const block = 9;
+          const style = getComputedStyle(el);
+          const box = el.getBoundingClientRect();
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(box.width / block);
+          canvas.height = Math.ceil(box.height / block);
+          const ctx = canvas.getContext('2d');
+          ctx.scale(1 / block, 1 / block);
+          ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          ctx.letterSpacing = style.letterSpacing;
+          ctx.fillStyle = style.color;
+          ctx.strokeStyle = style.color;
+          // A thick stroke keeps the averaged blocks dark enough to read as a mosaic, not a smudge.
+          ctx.lineWidth = parseFloat(style.fontSize) * 0.16;
+          ctx.lineJoin = 'round';
+          ctx.textBaseline = 'middle';
+          ctx.strokeText(el.textContent, 0, box.height / 2);
+          ctx.fillText(el.textContent, 0, box.height / 2);
+          canvas.className = 'mosaic-canvas';
+          canvas.style.width = `${box.width}px`;
+          canvas.style.height = `${box.height}px`;
+          el.replaceChildren(canvas);
+        }
+      });
       // ?guide=1 draws the left content edge, for alignment checks only.
       if (params.get('guide')) ad.insertAdjacentHTML('beforeend', '<i style="position:absolute;top:0;bottom:0;left:80px;width:2px;background:#00a2ff;z-index:9"></i>');
     </script>
