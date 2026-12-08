@@ -47,7 +47,7 @@ function Analysis({ analysis }: { analysis: NonNullable<CherryTargetView['analys
                 </span> : null}
             </li>)}
         </ol>
-        <p className={styles.aiNote}>공개 프로필을 바탕으로 AI가 정리했어요. 사실과 다를 수 있어요.</p>
+        <p className={styles.aiNote}>공개 프로필과 최근 게시물을 바탕으로 AI가 정리했어요. 사실과 다를 수 있어요.</p>
     </section>;
 }
 

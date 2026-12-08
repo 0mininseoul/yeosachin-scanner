@@ -6,7 +6,7 @@ import { CherryAfterPay, CherryProgressSteps, cherryCycleMonths, type CherryProg
 import { CherrySaveSender } from './save-sender';
 import { koreanDayTime } from './format';
 import { CherryActionButton, CherryPaymentWatch, CherryRenewButton } from './home-actions';
-import { CherryFace, CherryPair } from './shell';
+import { CherryMascot } from './shell';
 
 const won = new Intl.NumberFormat('ko-KR');
 const day = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric' });
@@ -89,7 +89,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
     return <>
         <PaymentNotice pay={pay} />
         {ended ? null : <div style={{ marginTop: 20 }}>
-            <CherryPair left={<CherryFace src={null} name={subscription.target_username} />} right={<CherryFace src={null} name="" open />} />
+            <CherryMascot />
         </div>}
         <h1 className="ch-title" style={{ marginTop: 18 }}>{target}</h1>
         <p className="ch-state ch-lead">

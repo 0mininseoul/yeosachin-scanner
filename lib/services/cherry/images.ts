@@ -56,6 +56,14 @@ async function encode(bytes: Buffer): Promise<{ webp: Buffer; jpegBase64: string
     return { webp, jpegBase64: jpeg.toString('base64') };
 }
 
+/** A post photo for the free pre-analysis: sent to the AI only and never stored. */
+export async function cherryAiImage(url: string): Promise<string> {
+    const jpeg = await sharp(await download(url), { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
+        .rotate().flatten({ background: '#ffffff' })
+        .resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 80 }).toBuffer();
+    return jpeg.toString('base64');
+}
+
 /** Provider image links expire, so a copy is kept for the report and for the summary. */
 export async function storeCherryImage(
     input: { subscriptionId: string; eventId: string; slot: string; url: string }, env: Record<string, string | undefined> = process.env,
