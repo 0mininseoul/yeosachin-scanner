@@ -1,5 +1,8 @@
 -- Too-large accounts (more than max_relationships followers + following) join the same waitlist as private ones:
 -- the result screen asks a signed-in member to leave a request, and `reason` says which limit the account hit.
+set local lock_timeout = '5s';
+set local statement_timeout = '2min';
+
 alter table public.cherry_private_requests
     add column if not exists reason text not null default 'private';
 alter table public.cherry_private_requests
