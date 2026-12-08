@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
+import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from '@/public/cherry/entry-source.mjs';
 import { CherryLoginSheet } from './login-sheet';
 import { CherryPlanCard } from './plan-card';
 import { CherryMascot } from './shell';
@@ -97,6 +98,15 @@ export function CherryStartFlow({
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
     useEffect(() => {
+        // Where the visit came from, for the console's lookup list. The landing usually set it already, and the
+        // first visit that says something stays; a link straight into this screen sets it here.
+        try {
+            const entry = cherryEntryFromVisit({ search: window.location.search, referrer: document.referrer, arm: currentQuery().get('v') });
+            const line = cherryEntryCookieFor(readCherryEntryCookie(document.cookie), entry, window.location.hostname);
+            if (line) document.cookie = line;
+        } catch {
+            // Bookkeeping only.
+        }
         const query = currentQuery();
         if (query.has('username')) return;
         const attribution = cherryAttribution({ variant: query.get('v'), source: query.get('utm_source') });

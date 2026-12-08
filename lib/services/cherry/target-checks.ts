@@ -59,6 +59,20 @@ export async function requestTargetCheck(username: string, userId: string | null
     return result.outcome === 'accepted' && result.id ? { id: result.id, created: result.created === true } : 'limited';
 }
 
+/**
+ * Best effort: where the visitor came from, kept only on the lookup this request created. A reused lookup keeps the
+ * entry of the visit that made it, and a failure here never fails the lookup.
+ */
+export async function recordTargetCheckEntry(id: string, entry: { source: string; detail: string | null }): Promise<void> {
+    try {
+        const { error } = await supabaseAdmin.from('cherry_target_checks')
+            .update({ entry_source: entry.source, entry_detail: entry.detail }).eq('id', id).is('entry_source', null);
+        if (error) console.warn('[cherry] lookup entry not recorded', error.code ?? 'unknown');
+    } catch {
+        console.warn('[cherry] lookup entry not recorded');
+    }
+}
+
 /** The row ID is an unguessable capability; a row already tied to a member is shown only to that member. */
 export async function loadTargetCheck(id: string, userId: string | null): Promise<CherryTargetCheck | null> {
     const { data, error } = await supabaseAdmin.from('cherry_target_checks').select('*').eq('id', id).maybeSingle();

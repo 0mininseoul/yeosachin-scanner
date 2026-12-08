@@ -12,6 +12,7 @@ import { readSolapiConfig } from './solapi';
 import { isCherrySubscriptionSuspended } from './target-reports';
 import { readTossConfig } from './toss';
 import { kickCherryWorker } from './worker-kick';
+import { cherryEntryLabel } from '@/public/cherry/entry-source.mjs';
 
 const uuid = z.string().uuid();
 
@@ -360,7 +361,7 @@ interface CherryLookupRecordRow {
     id: string; username: string; status: 'queued' | 'running' | 'done' | 'failed'; result_code: string | null;
     full_name: string | null; followers_count: number | null; following_count: number | null; posts_count: number | null;
     attempts: number; created_at: string; completed_at: string | null; user_id: string | null; ip_hash: string | null;
-    analysis: { headline?: unknown } | null;
+    analysis: { headline?: unknown } | null; entry_source: string | null; entry_detail: string | null;
     users: { email: string; name: string | null } | null;
 }
 
@@ -377,7 +378,7 @@ export async function loadCherryTargetChecks(input: unknown) {
         if (handle) list = list.ilike('username', `%${handle}%`);
         return list;
     };
-    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, attempts, created_at, completed_at, user_id, ip_hash, analysis, users(email, name)', { count: 'exact' });
+    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, attempts, created_at, completed_at, user_id, ip_hash, analysis, entry_source, entry_detail, users(email, name)', { count: 'exact' });
     if (result === 'pending') list = list.in('status', ['queued', 'running']);
     else if (result) list = list.eq('result_code', result);
     // Counts per outcome for the same search, so the filter shows where lookups end up.
@@ -418,6 +419,8 @@ export async function loadCherryTargetChecks(input: unknown) {
             // Anonymous visitors are grouped by a short slice of the salted IP hash, never the address.
             visitor: row.user_id || !row.ip_hash || row.ip_hash.startsWith('operator:') ? null : row.ip_hash.slice(0, 6),
             aiHeadline: typeof row.analysis?.headline === 'string' ? row.analysis.headline : null,
+            // Where the visitor came from; lookups from before it was recorded and console lookups have none ("기록 없음").
+            entry: row.entry_source ? cherryEntryLabel(row.entry_source, row.entry_detail) : null,
             subscription: row.user_id ? subscribed.get(`${row.user_id}|${row.username}`) ?? null : null,
         })),
     };

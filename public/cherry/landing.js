@@ -1,5 +1,6 @@
 import { parseReservationSource, sourceFromReferrer } from './reservation-source.mjs';
 import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
+import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from './entry-source.mjs';
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -35,6 +36,16 @@ function getReservationSource() {
       // A blocked cookie only loses the attribution, never the page.
     }
   }
+}
+
+// Where this visit came from (ad tags, ad arm, referrer host), for the console's ID lookup list. The first visit
+// that says something wins for a day; the lookup on the start screen reads it.
+try {
+  const entry = cherryEntryFromVisit({ search: window.location.search, referrer: document.referrer, arm: adVariant });
+  const line = cherryEntryCookieFor(readCherryEntryCookie(document.cookie), entry, window.location.hostname);
+  if (line) document.cookie = line;
+} catch {
+  // Bookkeeping only: a blocked cookie loses the entry, never the page.
 }
 
 // The opening runs on CSS alone; any tap, key or scroll goes straight to the page.
