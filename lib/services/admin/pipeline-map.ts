@@ -26,6 +26,7 @@ import {
 import {
     ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS,
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
+    ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT,
     type AnalysisV2StageId,
 } from '@/lib/services/analysis/v2-worker';
 import {
@@ -212,10 +213,11 @@ const PAYMENT: Record<string, NodeSpec> = {
         services: 'Cloud Tasks · Apify 크레딧 풀',
         numbers: [
             { label: '작업 최대 시도', value: `${n(ANALYSIS_V2_JOB_MAX_ATTEMPTS)}회` },
+            { label: '미분류 오류 재시도', value: `${n(ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT)}회` },
             { label: '유료 큐 동시 작업', value: '8개' },
         ],
-        failure: 'preflight가 만료됐으면 다시 묶고, 안 되면 운영자 확인으로 넘깁니다.',
-        code: ['lib/services/earlybird/fulfillment-store.ts', 'lib/services/analysis/fresh-plan-admission.ts', 'lib/services/analysis/v2-tasks.ts'],
+        failure: `preflight가 만료됐으면 다시 묶고, 안 되면 운영자 확인으로 넘깁니다. 작업 실패 코드는 실패 분류표로 묶어 재시도 방식·심각도·알림 대상을 정합니다. 알려진 영구 오류는 바로 주문을 멈추고, 분류되지 않은 오류는 작업 시도 ${n(ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT)}회째까지 큐 백오프로 다시 실행한 뒤 멈춥니다. 재실행은 이미 기록된 AI 호출과 예약된 Apify 실행을 그대로 이어받아 중복 과금하지 않습니다. 단계 안에서 작업 소유권을 잃으면(주문이 이미 끝났거나 임대가 만료됨) 주문을 다시 실패 처리하지 않고 그 배송만 멈춥니다.`,
+        code: ['lib/services/earlybird/fulfillment-store.ts', 'lib/services/analysis/fresh-plan-admission.ts', 'lib/services/analysis/v2-tasks.ts', 'lib/services/analysis/failure-categories.ts'],
     },
 };
 
@@ -346,7 +348,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Gemini (MonoGPT → Vertex AI 직접 → 텍스트 단계만 OpenAI)',
         numbers: [{ label: '외모·노출 배점', value: points(W.appearanceExposure) }],
-        failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. AI 일일 예산(UTC 하루)은 기본 한도를 넘으면 그날 AI를 쓴 유료 주문마다 주문당 허용액만큼 늘어나고, 무료·사전 점검·체리·쿠폰 지출은 자기 지출만으로 기본 한도를 지킵니다. 모든 지출은 고정 안전 상한을 넘지 못합니다. 운영 유료 판독이 이 한도에 닿으면 저장된 작업을 유지하고 5분 뒤 이어가며, 지출이 안전 상한의 경고선·상한이나 주문당 평균 경고선에 닿으면 운영 알림을 보냅니다. 실행·주문 한도는 그대로 적용합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다. 응답이 검증에서 거절된 판독(출력 토큰 한도 초과 포함)은 다시 호출하지 않습니다. 남은 시도가 이 거절과 요청 한도 초과뿐이면 다음 배송이 작업을 이어받을 때 바로 미확정으로 처리하고, 그 밖의 시도(응답 대기·저장 전 성공·시간 제한으로 끊긴 호출·403 등)가 있으면 마지막 실행 배정 후 최대 6분까지 결과를 기다립니다.',
+        failure: '일시적인 DB 저장 오류와 아직 정산 중인 예약 때문에 생긴 예산 부족은 재시도합니다. AI 일일 예산(UTC 하루)은 기본 한도를 넘으면 그날 AI를 쓴 유료 주문마다 주문당 허용액만큼 늘어나고, 무료·사전 점검·체리·쿠폰 지출은 자기 지출만으로 기본 한도를 지킵니다. 모든 지출은 고정 안전 상한을 넘지 못합니다. 운영 유료 판독이 이 한도에 닿으면 저장된 작업을 유지하고 5분 뒤 이어가며, 지출이 안전 상한의 경고선·상한이나 주문당 평균 경고선에 닿으면 운영 알림을 보냅니다. 실행·주문 한도는 그대로 적용합니다. 승인된 확장 배치에서 모델 자리를 기다리는 항목을 유예하고 미결 호출과 비용 기록을 보존합니다. 응답이 검증에서 거절된 판독(출력 토큰 한도 초과 포함)은 다시 호출하지 않습니다. 남은 시도가 이 거절과 요청 한도 초과뿐이면 다음 배송이 작업을 이어받을 때 바로 미확정으로 처리하고, 그 밖의 시도(응답 대기·저장 전 성공·시간 제한으로 끊긴 호출·403 등)가 있으면 마지막 실행 배정 후 최대 6분까지 결과를 기다립니다. MonoGPT가 HTTP 402(키·크레딧 한도)로 거절하고 대체 호출도 답을 주지 못하면 재시도하지 않고 주문을 멈추며, \'외부 서비스 결제·한도 소진\' 분류로 긴급 알림을 보냅니다.',
         code: ['lib/services/ai/v2-staged-analysis.ts', 'lib/services/analysis/v2-ai-scoring-executors.ts', 'lib/services/analysis/v2-ai-result-store.ts'],
     },
     private_names: {
@@ -515,11 +517,12 @@ const RESULT: Record<string, NodeSpec> = {
             '복구 시 저장된 비공개 판독 이미지 중 검증 가능한 자료를 재사용할 수 있습니다. 시험 주문에는 별도 보존 기한이 적용됩니다.',
             '업체·반려동물 판별 주문에서 근거가 있는 업체·반려동물 계정은 주문 감사에 비개인 근거로 남습니다.',
             '운영 콘솔 주문 감사 메뉴가 이 기록을 읽습니다.',
+            '멈춘 유료 주문은 실패 영수증의 원인 코드와 그 분류를 콘솔 주문 상세의 실패 원인 카드와 유료 분석 알림에 보여줍니다. 저장된 코드는 바꾸지 않습니다.',
         ],
         services: '없음',
         numbers: [{ label: '콘솔 메뉴', value: '주문 감사' }],
         failure: '기록이 없으면 주문 감사에 번들 없음으로 표시합니다.',
-        code: ['lib/services/analysis/order-audit-bundle.ts'],
+        code: ['lib/services/analysis/order-audit-bundle.ts', 'lib/services/analysis/failure-cause-read.ts'],
     },
 };
 

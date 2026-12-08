@@ -9,6 +9,7 @@ const ANALYSIS_V2_WORKER_ERROR_CODES = new Set<string>([
     'AI_ATTEMPT_AUDIT_PERSISTENCE_ERROR',
     'AI_GENERATION_INTENT_CONFIG_ERROR',
     'AI_GENERATION_REQUEST_ERROR',
+    'AI_PROVIDER_BILLING_LIMIT_ERROR',
     'AI_GENERATION_RESPONSE_REJECTED_ERROR',
     'AI_RATE_LIMIT_ERROR',
     'AI_RESULT_PERSISTENCE_ERROR',
@@ -287,6 +288,11 @@ const ANALYSIS_V2_WORKER_ERROR_CODES = new Set<string>([
     'SCRAPING_TIMEOUT_ERROR',
     'V2_SCORING_ERROR',
 ]);
+
+/** Every registered worker code, for the failure-category coverage check. */
+export function listAnalysisV2WorkerErrorCodes(): readonly string[] {
+    return [...ANALYSIS_V2_WORKER_ERROR_CODES];
+}
 
 export function isAnalysisV2WorkerErrorCode(value: unknown): value is string {
     return typeof value === 'string' && ANALYSIS_V2_WORKER_ERROR_CODES.has(value);

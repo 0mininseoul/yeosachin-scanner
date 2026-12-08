@@ -41,8 +41,10 @@ import { createAnalysisV2ProfileBatchReadModel } from '../../../lib/services/ana
 import {
     ANALYSIS_V2_FINALIZER_MAX_ATTEMPTS,
     ANALYSIS_V2_JOB_MAX_ATTEMPTS,
+    ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT,
     AnalysisV2JobExecutionError,
     classifyAnalysisV2JobFailure,
+    shouldRetryUnclassifiedAnalysisV2Failure,
     executeAnalysisV2DagJob,
     executeAnalysisV2FoundationJob,
     finalizeAnalysisV2TerminalFailure,
@@ -1885,7 +1887,9 @@ describe('analysis V2 durable DAG worker', () => {
     it('logs the original executor boundary before terminal cleanup throws in Dev', async () => {
         vi.stubEnv('DEPLOYMENT_ROLE', 'dev');
         const initial = baseState();
-        const claim = claimFor(initial, ANALYSIS_V2_RELATIONSHIPS_JOB_KEY, { attemptCount: 2 });
+        const claim = claimFor(initial, ANALYSIS_V2_RELATIONSHIPS_JOB_KEY, {
+            attemptCount: ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT + 1,
+        });
         const jobStore = store(claim);
         const write = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const cleanupError = new Error('temporary cleanup failure');
@@ -1915,11 +1919,12 @@ describe('analysis V2 durable DAG worker', () => {
             expect(JSON.parse(json)).toMatchObject({
                 event: 'analysis_v2.worker_executor_failed',
                 job_key: claim.jobKey,
-                attempt: 2,
+                attempt: ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT + 1,
                 phase: 'stage_execute',
                 disposition: 'permanent',
                 error_name: 'TypeError',
                 error_code: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                failure_category: 'unclassified',
                 error_site: '.next/server/chunks/311.js:4:789',
             });
         } finally {
@@ -1934,7 +1939,10 @@ describe('analysis V2 durable DAG worker', () => {
             for (const code of ['P0001', '12345']) {
                 write.mockClear();
                 await expect(processAnalysisV2TaskDelivery(delivery, {
-                    store: store(bootstrapClaim),
+                    store: store({
+                        ...bootstrapClaim,
+                        attemptCount: ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT + 1,
+                    }),
                     handler: async () => { throw { code, detail: 'private-fixture' }; },
                     terminalFailureFinalizer: async () => undefined,
                     terminalMediaCleanup: async () => undefined,
@@ -2685,25 +2693,126 @@ describe('analysis V2 durable DAG worker', () => {
         expect(jobStore.completeAndFanout).not.toHaveBeenCalled();
     });
 
-    it('fails closed on an opaque legacy handler error without retrying private details', async () => {
+    it('retries an opaque handler error twice, then fails it with the generic code', async () => {
+        const handler = vi.fn(async () => {
+            throw new Error('provider detail private-fixture-marker');
+        });
+        const terminalFailureFinalizer = vi.fn(async () => undefined);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const stores: AnalysisV2JobStore[] = [];
+        const outcomes: Awaited<ReturnType<typeof processAnalysisV2TaskDelivery>>[] = [];
+        try {
+            for (let attemptCount = 1; attemptCount <= ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT + 1; attemptCount++) {
+                const jobStore = store({ ...bootstrapClaim, attemptCount });
+                stores.push(jobStore);
+                outcomes.push(await processAnalysisV2TaskDelivery(delivery, {
+                    store: jobStore,
+                    handler,
+                    terminalFailureFinalizer,
+                    terminalMediaCleanup: vi.fn(async () => undefined),
+                }));
+            }
+            expect(outcomes).toEqual([
+                { status: 'retry', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' },
+                { status: 'retry', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' },
+                { status: 'failed', errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED' },
+            ]);
+            expect(handler).toHaveBeenCalledTimes(3);
+            for (const jobStore of stores.slice(0, 2)) {
+                expect(jobStore.releaseClaim).toHaveBeenCalledWith(expect.anything(), {
+                    errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                    retryable: true,
+                    maxAttempts: ANALYSIS_V2_JOB_MAX_ATTEMPTS,
+                });
+            }
+            expect(stores[2]!.releaseClaim).not.toHaveBeenCalled();
+            expect(terminalFailureFinalizer).toHaveBeenCalledOnce();
+            expect(terminalFailureFinalizer).toHaveBeenCalledWith(
+                expect.objectContaining({ attemptCount: 3 }),
+                'ANALYSIS_V2_JOB_HANDLER_FAILED'
+            );
+            expect(warn).toHaveBeenCalledTimes(2);
+            for (const [json] of [...warn.mock.calls, ...error.mock.calls]) {
+                expect(json).not.toContain('private-fixture-marker');
+            }
+            expect(JSON.parse(warn.mock.calls[0]![0])).toMatchObject({
+                event: 'analysis_v2.worker_executor_failed',
+                severity: 'warn',
+                attempt: 1,
+                disposition: 'permanent',
+                retryable: true,
+                error_code: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                failure_category: 'unclassified',
+            });
+            expect(JSON.parse(error.mock.calls.at(-1)![0])).toMatchObject({
+                severity: 'error',
+                attempt: 3,
+                retryable: false,
+                failure_category: 'unclassified',
+            });
+        } finally {
+            warn.mockRestore();
+            error.mockRestore();
+        }
+    });
+
+    it('bounds unclassified retries by the job attempt count and the job maximum', () => {
+        const generic = classifyAnalysisV2JobFailure(new Error('provider detail'));
+        expect(generic).toMatchObject({
+            code: 'ANALYSIS_V2_JOB_HANDLER_FAILED', disposition: 'permanent', retryable: false,
+        });
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS)).toBe(true);
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, 2, ANALYSIS_V2_JOB_MAX_ATTEMPTS)).toBe(true);
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, 3, ANALYSIS_V2_JOB_MAX_ATTEMPTS)).toBe(false);
+        // A job whose own maximum is reached cannot be released as pending.
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, 1, 1)).toBe(false);
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, 0, ANALYSIS_V2_JOB_MAX_ATTEMPTS)).toBe(false);
+        expect(shouldRetryUnclassifiedAnalysisV2Failure(generic, Number.NaN, ANALYSIS_V2_JOB_MAX_ATTEMPTS)).toBe(false);
+        // Classified permanent failures keep failing fast.
+        for (const code of [
+            'ANALYSIS_V2_RUNTIME_DEPENDENCY_VALIDATION_ERROR',
+            'ANALYSIS_V2_PAID_GENDER_COVERAGE_INCOMPLETE',
+            'SCRAPING_PROVIDER_QUOTA_ERROR',
+        ]) {
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(
+                classifyAnalysisV2JobFailure(new Error(code)), 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS,
+            ), code).toBe(false);
+        }
+        expect(classifyAnalysisV2JobFailure(new Error('ANALYSIS_V2_TRANSIENT_TRANSPORT_ERROR')))
+            .toMatchObject({ disposition: 'transient', retryable: true });
+        // A thrown code missing from the worker registry becomes the generic code, but
+        // one the category rules place as fail-fast or drop still stops at once.
+        for (const code of [
+            'ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT',
+            'PROFILE_GENDER_PLAN_FENCE_MISMATCH',
+        ]) {
+            const source = new Error(code);
+            const failure = classifyAnalysisV2JobFailure(source);
+            expect(failure.code, code).toBe('ANALYSIS_V2_JOB_HANDLER_FAILED');
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(failure, 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS, source), code)
+                .toBe(false);
+        }
+        for (const source of [new Error('provider detail'), new Error('SOMETHING_NOBODY_PLACED')]) {
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(
+                classifyAnalysisV2JobFailure(source), 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS, source,
+            ), source.message).toBe(true);
+        }
+    });
+
+    it('stops a delivery whose stage hit the job fence without terminalizing it', async () => {
         const jobStore = store(bootstrapClaim);
         const terminalFailureFinalizer = vi.fn(async () => undefined);
+        expect(classifyAnalysisV2JobFailure(new AnalysisV2JobFenceError())).toMatchObject({
+            code: 'ANALYSIS_V2_JOB_LEASE_FENCE_MISMATCH', disposition: 'fence', retryable: false,
+        });
         await expect(processAnalysisV2TaskDelivery(delivery, {
             store: jobStore,
-            handler: async () => {
-                throw new Error('provider detail');
-            },
+            handler: async () => { throw new AnalysisV2JobFenceError(); },
             terminalFailureFinalizer,
             terminalMediaCleanup: vi.fn(async () => undefined),
-        })).resolves.toEqual({
-            status: 'failed',
-            errorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
-        });
-        expect(terminalFailureFinalizer).toHaveBeenCalledWith(
-            bootstrapClaim,
-            'ANALYSIS_V2_JOB_HANDLER_FAILED'
-        );
+        })).rejects.toBeInstanceOf(AnalysisV2JobFenceError);
+        expect(terminalFailureFinalizer).not.toHaveBeenCalled();
         expect(jobStore.releaseClaim).not.toHaveBeenCalled();
-        expect(jobStore.completeAndFanout).not.toHaveBeenCalled();
     });
 });

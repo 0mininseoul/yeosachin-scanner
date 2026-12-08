@@ -63,6 +63,7 @@ import type { AnalysisV2ProgressCandidateMediaPreview } from './progress-candida
 import type { ProgressCallPhase } from '@/lib/contracts/analysis-v2';
 import { AnalysisV2AiDurableNarrativeRejectionError } from './v2-ai-result-store';
 import { analysisV2ResultStore } from './v2-result-store';
+import { categorizeAnalysisFailureCode } from './failure-categories';
 import { isRiskPolicyVersion, type RiskPolicyVersion } from '@/lib/domain/analysis/risk-policy';
 import {
     AI_STAGE_POLICY_V211_VERSION,
@@ -314,6 +315,39 @@ export class AnalysisV2JobExecutionError extends Error {
                 : disposition;
         this.retryable = this.disposition === 'transient';
     }
+}
+
+/**
+ * An unclassified failure (the generic handler code) is retried as transient
+ * while the job's attempt count is at most this limit, so it runs at most
+ * limit + 1 times. The count is the durable job-row counter that every claim
+ * raises and nothing resets within a generation, so a deterministic bug stops
+ * after the limit. The Cloud Tasks queue backoff spaces the retries. A retry
+ * re-enters the same audited AI attempts and reserved provider runs, so it
+ * cannot dispatch or start paid work twice.
+ */
+export const ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT = 2;
+
+export function shouldRetryUnclassifiedAnalysisV2Failure(
+    failure: Pick<AnalysisV2JobExecutionError, 'code' | 'disposition'>,
+    attemptCount: number,
+    maxAttempts: number,
+    sourceError?: unknown,
+): boolean {
+    if (failure.disposition !== 'permanent'
+        || categorizeAnalysisFailureCode(failure.code).category !== 'unclassified') return false;
+    // A thrown code the worker registry does not list still reaches here as the generic
+    // code. When the category rules place it in a fail-fast or drop category (a drift,
+    // invalid input, fence or billing code), keep the order stopping at once as before.
+    const sourceCode = sourceError instanceof Error ? failureMessageCode(sourceError.message) : undefined;
+    if (sourceCode && sourceCode !== failure.code) {
+        const { retryPolicy } = categorizeAnalysisFailureCode(sourceCode);
+        if (retryPolicy === 'fail_fast' || retryPolicy === 'drop') return false;
+    }
+    return Number.isSafeInteger(attemptCount)
+        && attemptCount >= 1
+        && attemptCount <= ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT
+        && attemptCount < maxAttempts;
 }
 
 const defaultDagStateStore = createSupabaseAnalysisV2DagStateStore();
@@ -929,6 +963,7 @@ const TRANSIENT_FAILURE_CODES = new Set([
     'ANALYSIS_V2_STAGE_CHECKPOINT_NOT_VISIBLE',
     'ANALYSIS_V2_TARGET_EVIDENCE_NOT_READY',
     'ANALYSIS_V2_TARGET_PROFILE_NOT_READY',
+    'ANALYSIS_V2_TRANSIENT_TRANSPORT_ERROR',
     'DEV_STANDARD_ARCHIVE_STORAGE_RETRY',
     'SCRAPING_DATASET_TRANSIENT_ERROR',
     'SCRAPING_RUN_PENDING_ERROR',
@@ -943,6 +978,7 @@ function isAiAdmissionFailureCode(
 const PERMANENT_FAILURE_CODES = new Set([
     'AI_AMBIGUOUS_GENERATION_ERROR',
     'AI_GENERATION_REQUEST_ERROR',
+    'AI_PROVIDER_BILLING_LIMIT_ERROR',
     'ANALYSIS_V2_AI_ATTEMPT_NOT_RETRYABLE',
     'ANALYSIS_V2_JOB_HANDLER_UNAVAILABLE',
     'ANALYSIS_V2_PROVIDER_RUN_ADOPTION_PERSISTENCE_ERROR',
@@ -1122,6 +1158,15 @@ export function classifyAnalysisV2JobFailure(error: unknown): AnalysisV2JobExecu
             'fence'
         );
     }
+    if (error instanceof AnalysisV2JobFenceError) {
+        // A stage-owned job-row fence (for example the profile gender plan lock)
+        // means the lease expired or the request is no longer running. Like the
+        // DAG and progress fences, the delivery stops without finalizing.
+        return new AnalysisV2JobExecutionError(
+            'ANALYSIS_V2_JOB_LEASE_FENCE_MISMATCH',
+            'fence'
+        );
+    }
     if (error instanceof AnalysisV2ProgressFenceError) {
         return new AnalysisV2JobExecutionError(
             'ANALYSIS_V2_PROGRESS_FENCE_MISMATCH',
@@ -1282,8 +1327,9 @@ function emitAnalysisV2ExecutorFailure(
                 phase,
                 attempt: claim.attemptCount,
                 disposition: failure.disposition,
-                retryable: failure.retryable,
+                retryable: willRetry || failure.retryable,
                 error_code: failure.code,
+                failure_category: categorizeAnalysisFailureCode(failure.code).category,
                 error_name: error instanceof Error ? error.name : 'NonErrorRejection',
                 // Stable codes are thrown from several places, so every failure names its site.
                 error_site: executorErrorSite(error),
@@ -1535,6 +1581,18 @@ export async function processAnalysisV2TaskDelivery(
                 status: 'retry',
                 errorCode: failure.code,
             });
+        }
+        if (shouldRetryUnclassifiedAnalysisV2Failure(failure, claim.attemptCount, maxAttempts, error)) {
+            emitAnalysisV2ExecutorFailure(claim, phase, failure, error, true);
+            const released = await store.releaseClaim(claim, {
+                errorCode: failure.code,
+                retryable: true,
+                maxAttempts,
+            });
+            if (released.status === 'failed' || released.status === 'cancelled') {
+                throw new Error('ANALYSIS_V2_TERMINAL_FAILURE_CLEANUP_REQUIRED');
+            }
+            return Object.freeze({ status: 'retry', errorCode: failure.code });
         }
         const exhausted = failure.retryable
             && claim.attemptCount >= maxAttempts;

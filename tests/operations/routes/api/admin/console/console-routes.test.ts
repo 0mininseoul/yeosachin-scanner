@@ -570,6 +570,65 @@ describe('operator console routes', () => {
         expect(adminOrderStatus(waiting).label).toBe('분석 대기');
     });
 
+    it('adds the stored failure cause to an unfinished order detail only', async () => {
+        const id = '30000000-0000-4000-8000-000000000001';
+        const endpoint = 'https://example.test/api/admin/orders';
+        const unfinished = { ...orderRow(id), requestId, orderStatus: 'analysis_in_progress' };
+        let detailRow: Record<string, unknown> = unfinished;
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_admin_order_detail_with_retained_link') return { data: { rows: [detailRow] }, error: null };
+            if (name === 'load_paid_analysis_failure_causes_v1') {
+                return {
+                    data: [{
+                        order_id: id, alert_id: null,
+                        fulfillment_error_code: 'ANALYSIS_FAILED',
+                        failure_error_code: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+                        failed_job_key: 'track:profile-ai:batch:2',
+                        failed_at: '2026-12-07T15:00:00+00:00',
+                    }],
+                    error: null,
+                };
+            }
+            return { data: [], error: null };
+        });
+
+        const detail = adminOrdersSchema.parse(await (await getOrders(new Request(`${endpoint}?orderId=${id}`))).json());
+        expect(mocks.rpc).toHaveBeenCalledWith('load_paid_analysis_failure_causes_v1', {
+            p_order_ids: [id], p_alert_ids: null,
+        });
+        expect(detail.rows[0]?.failureCause).toEqual({
+            fulfillmentErrorCode: 'ANALYSIS_FAILED',
+            failureErrorCode: 'ANALYSIS_V2_JOB_HANDLER_FAILED',
+            failedJobKey: 'track:profile-ai:batch:2',
+            failedAt: '2026-12-07T15:00:00.000Z',
+        });
+
+        mocks.rpc.mockClear();
+        detailRow = { ...unfinished, orderStatus: 'completed' };
+        const completed = adminOrdersSchema.parse(await (await getOrders(new Request(`${endpoint}?orderId=${id}`))).json());
+        expect(completed.rows[0]?.failureCause).toBeUndefined();
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_paid_analysis_failure_causes_v1', expect.anything());
+
+        mocks.rpc.mockClear();
+        detailRow = unfinished;
+        mocks.rpc.mockImplementation(async (name: string) => {
+            if (name === 'load_admin_order_detail_with_retained_link') return { data: { rows: [detailRow] }, error: null };
+            if (name === 'load_paid_analysis_failure_causes_v1') return { data: null, error: { message: 'missing' } };
+            return { data: [], error: null };
+        });
+        const failOpen = await getOrders(new Request(`${endpoint}?orderId=${id}`));
+        expect(failOpen.status).toBe(200);
+        expect(adminOrdersSchema.parse(await failOpen.json()).rows[0]?.failureCause).toBeUndefined();
+
+        mocks.rpc.mockClear();
+        mocks.rpc.mockImplementation(async (name: string) => name === 'load_admin_orders'
+            ? { data: { rows: [unfinished] }, error: null }
+            : { data: [], error: null });
+        const list = adminOrdersSchema.parse(await (await getOrders(new Request(endpoint))).json());
+        expect(list.rows[0]?.failureCause).toBeUndefined();
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_paid_analysis_failure_causes_v1', expect.anything());
+    });
+
     it('shows precise analysis follow-up for the eligible order without changing its order status', async () => {
         const reviewOrder = {
             ...orderRow('30000000-0000-4000-8000-000000000001'),

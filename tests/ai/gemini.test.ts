@@ -479,6 +479,26 @@ describe('analyzeWithGemini generation retry policy', () => {
             expect.objectContaining({ disposition: 'rate_limited' }));
     });
 
+    it('ends a MonoGPT 402 key limit as the billing-limit code when no fallback answers', async () => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ error: { code: 402 } }, { status: 402 })));
+        mocks.generateContent.mockRejectedValueOnce(Object.assign(new Error('fixture refusal'), { status: 400 }));
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'featureAnalysis', maxAttempts: 3,
+        }))).rejects.toMatchObject({
+            name: 'GeminiGenerationRequestRejectedError',
+            httpStatus: 402,
+            message: expect.stringMatching(/^AI_PROVIDER_BILLING_LIMIT_ERROR:/),
+        });
+
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ disposition: 'rejected' }));
+    });
+
     it('keeps the MonoGPT 403 when the Vertex fallback may have generated', async () => {
         vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
         vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');

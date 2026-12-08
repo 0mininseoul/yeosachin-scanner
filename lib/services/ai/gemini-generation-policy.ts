@@ -16,12 +16,21 @@ export const GEMINI_HTTP_FORBIDDEN_FINISH_REASON = 'REQUEST_HTTP_403';
  */
 export const GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON = 'REQUEST_HTTP_4XX_CONTENT';
 
+/**
+ * HTTP 402: the provider key or account is out of credit or over its spending limit
+ * (MonoGPT/OpenRouter key limit). No retry can succeed until an operator raises the
+ * limit, so it carries its own code and the worker stops the order and alerts at once.
+ */
+export const AI_PROVIDER_BILLING_LIMIT_ERROR_CODE = 'AI_PROVIDER_BILLING_LIMIT_ERROR';
+
 export class GeminiGenerationRequestRejectedError extends Error {
     constructor(
         readonly httpStatus: number | null,
         readonly contentRejected = false,
     ) {
-        super('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
+        super(httpStatus === 402
+            ? `${AI_PROVIDER_BILLING_LIMIT_ERROR_CODE}: the AI provider refused the request for a credit or key limit.`
+            : 'AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
         this.name = 'GeminiGenerationRequestRejectedError';
     }
 }
