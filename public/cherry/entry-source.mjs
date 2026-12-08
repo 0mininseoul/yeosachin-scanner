@@ -56,11 +56,22 @@ function isInternal(host) {
   return host === 'yeosachin.com' || host.endsWith('.yeosachin.com') || host === 'localhost' || host === '127.0.0.1';
 }
 
+/**
+ * Sign-in and payment pages send the visitor back with their own host as the referrer (Kakao login, Supabase auth,
+ * Groble, Toss); that says nothing about where the visit began.
+ * @param {string} host
+ */
+function isRoundTrip(host) {
+  const matches = (/** @type {string} */ domain) => host === domain || host.endsWith(`.${domain}`);
+  return host === 'kauth.kakao.com' || host === 'accounts.kakao.com' || host === 'accounts.google.com'
+    || matches('supabase.co') || matches('groble.im') || matches('tosspayments.com') || matches('toss.im');
+}
+
 /** @param {unknown} value @returns {string | undefined} */
 function host(value) {
   if (typeof value !== 'string') return undefined;
   const cleaned = value.toLowerCase();
-  return HOST.test(cleaned) && !isInternal(cleaned) ? cleaned : undefined;
+  return HOST.test(cleaned) && !isInternal(cleaned) && !isRoundTrip(cleaned) ? cleaned : undefined;
 }
 
 /** @param {string} referrer @returns {string | undefined} */

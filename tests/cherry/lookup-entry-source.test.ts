@@ -3,6 +3,7 @@ import {
     classifyCherryEntry, cherryEntryCookieFor, cherryEntryFromVisit, cherryEntryLabel, cherryEntryTags, cherryEntryTagsText,
     decodeCherryEntry, encodeCherryEntry,
 } from '@/public/cherry/entry-source.mjs';
+import { cherryStartIsReturn } from '@/components/cherry/start-flow-state';
 
 const AD = '?v=crush&utm_source=meta&utm_medium=paid_social&utm_campaign=cherry_ab_1124&utm_content=c1_crush_v2';
 const cookieValue = (line: string | null) => line?.split(';')[0].split('=').slice(1).join('=');
@@ -17,6 +18,29 @@ describe('cherry lookup entry source', () => {
         // Our own pages, odd schemes and junk tags say nothing.
         expect(cherryEntryFromVisit({ search: '?utm_source=<script>', referrer: 'https://cherry.yeosachin.com/ex', arm: 'nope' })).toEqual({});
         expect(cherryEntryFromVisit({ search: '', referrer: 'android-app://com.google.android.gm/', arm: null })).toEqual({});
+    });
+
+    it('treats a sign-in or payment round trip as no information, so it cannot replace a direct first look', () => {
+        for (const referrer of [
+            'https://kauth.kakao.com/oauth/authorize', 'https://accounts.kakao.com/login', 'https://abcdefgh.supabase.co/auth/v1/callback',
+            'https://groble.im/products/1', 'https://pay.toss.im/x', 'https://payment-gateway.tosspayments.com/x', 'https://accounts.google.com/o',
+        ]) {
+            const entry = cherryEntryFromVisit({ search: '', referrer, arm: null });
+            expect(entry).toEqual({});
+            expect(cherryEntryCookieFor('-', entry, 'yeosachin.com')).toBeNull();
+        }
+        // A KakaoTalk share link and a Google search still count.
+        expect(cherryEntryFromVisit({ search: '', referrer: 'https://talk.kakao.com/x', arm: null })).toEqual({ ref: 'talk.kakao.com' });
+        expect(cherryEntryFromVisit({ search: '', referrer: 'https://www.google.com/', arm: null })).toEqual({ ref: 'www.google.com' });
+    });
+
+    it('does not record the start screen when it is a return to an account card', () => {
+        for (const search of ['?check=x&step=plan&v=crush', '?check=x&pay=failed', '?check=x', '?step=private']) {
+            expect(cherryStartIsReturn(new URLSearchParams(search))).toBe(true);
+        }
+        for (const search of ['', '?username=a&v=crush', '?plan=monthly', '?utm_source=threads']) {
+            expect(cherryStartIsReturn(new URLSearchParams(search))).toBe(false);
+        }
     });
 
     it('lets the first visit that says something win, and never stores a full address', () => {

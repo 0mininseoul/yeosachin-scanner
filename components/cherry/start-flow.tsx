@@ -10,7 +10,7 @@ import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } fro
 import { CherryLoginSheet } from './login-sheet';
 import { CherryPlanCard } from './plan-card';
 import { CherryMascot } from './shell';
-import { cherryStartPath, cherryTypedHandle, type CherryStartStep, type CherrySubject } from './start-flow-state';
+import { cherryStartIsReturn, cherryStartPath, cherryTypedHandle, type CherryStartStep, type CherrySubject } from './start-flow-state';
 import styles from './start-flow.module.css';
 import { CherryTargetResult } from './target-result';
 
@@ -98,16 +98,19 @@ export function CherryStartFlow({
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
     useEffect(() => {
-        // Where the visit came from, for the console's lookup list. The landing usually set it already, and the
-        // first visit that says something stays; a link straight into this screen sets it here.
-        try {
-            const entry = cherryEntryFromVisit({ search: window.location.search, referrer: document.referrer, arm: currentQuery().get('v') });
-            const line = cherryEntryCookieFor(readCherryEntryCookie(document.cookie), entry, window.location.hostname);
-            if (line) document.cookie = line;
-        } catch {
-            // Bookkeeping only.
-        }
         const query = currentQuery();
+        // Where the visit came from, for the console's lookup list. The landing usually set it already, and the
+        // first visit that says something stays; a link straight into this screen sets it here. Coming back to an
+        // account card from Kakao login or a payment page (`check`, `step`, `pay`) is not a new visit.
+        if (!cherryStartIsReturn(query)) {
+            try {
+                const entry = cherryEntryFromVisit({ search: window.location.search, referrer: document.referrer, arm: query.get('v') });
+                const line = cherryEntryCookieFor(readCherryEntryCookie(document.cookie), entry, window.location.hostname);
+                if (line) document.cookie = line;
+            } catch {
+                // Bookkeeping only.
+            }
+        }
         if (query.has('username')) return;
         const attribution = cherryAttribution({ variant: query.get('v'), source: query.get('utm_source') });
         if (!attribution) return;
