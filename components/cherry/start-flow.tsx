@@ -8,6 +8,7 @@ import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
 import { CherryLoginSheet } from './login-sheet';
 import { CherryPlanCard } from './plan-card';
+import { CherryMascot } from './shell';
 import { cherryStartPath, cherryTypedHandle, type CherryStartStep, type CherrySubject } from './start-flow-state';
 import styles from './start-flow.module.css';
 import { CherryTargetResult } from './target-result';
@@ -25,7 +26,9 @@ const RESULT_MESSAGES: Record<string, string> = {
     unavailable: '지금은 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
 };
 
-const CHECK_STEPS = ['계정 찾기', '공개 여부 확인', '팔로워·팔로잉 규모 확인', '최근 활동 살펴보기'];
+const CHECK_STEPS = ['계정 찾기', '공개 여부 확인', '팔로워·팔로잉 규모 확인', '최근 게시물 살펴보기', 'AI 분석 정리하기'];
+/** A lookup usually takes 20 to 30 seconds; the bar and steps pace themselves to that. */
+const STEP_SECONDS = 5;
 
 async function postJson(url: string, body: unknown): Promise<{ status: number; data: Record<string, unknown> }> {
     const response = await fetch(url, {
@@ -45,21 +48,13 @@ function CheckingProfile({ username }: { username: string | null }) {
         const timer = setInterval(() => setSeconds(value => value + 1), 1000);
         return () => clearInterval(timer);
     }, []);
-    const current = Math.min(CHECK_STEPS.length - 1, Math.floor(seconds / 3));
-    const progress = Math.min(92, 12 + seconds * 7);
-    const initial = username ? username.slice(0, 1).toUpperCase() : '';
+    const current = Math.min(CHECK_STEPS.length - 1, Math.floor(seconds / STEP_SECONDS));
+    const progress = Math.min(92, Math.round(8 + seconds * 3.2));
     return <section className={styles.load} aria-live="polite">
-        <div className="ch-pair">
-            <svg viewBox="0 0 188 150" aria-hidden="true">
-                <path d="M42 70C46 40 76 14 108 10M146 56C144 36 130 18 108 10" fill="none" stroke="#5c7a3a" strokeWidth="5" strokeLinecap="round" />
-                <path d="M108 10c14-12 34-11 48 0-14 9-33 11-48 0Z" fill="#7a9a4b" />
-            </svg>
-            <span className={`ch-face ${styles.pulse}`} aria-hidden="true">{initial}</span>
-            <span className="ch-face ch-face--open" aria-hidden="true">?</span>
-        </div>
-        {username ? <span className={styles.chip}><span className="ch-face" aria-hidden="true">{initial}</span>@{username}</span> : null}
+        <CherryMascot moving />
+        {username ? <span className={styles.chip}>@{username}</span> : null}
         <h1 className="ch-title">프로필을 확인하고 있어요</h1>
-        <p className="ch-lead">보통 10초 안에 끝나요.<br />이 계정에는 아무 알림도 가지 않아요.</p>
+        <p className="ch-lead">보통 30초 안에 끝나요.<br />이 계정에는 아무 알림도 가지 않아요.</p>
         <div className={styles.bar} role="progressbar" aria-label="프로필 확인 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
             <span style={{ width: `${progress}%` }} />
         </div>

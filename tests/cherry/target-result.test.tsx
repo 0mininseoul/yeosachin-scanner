@@ -88,11 +88,13 @@ describe('pre-analysis result', () => {
         expect(button('새 맞팔 알림 받기')).toBeDefined();
     });
 
-    it('shows a private account with an initial face, no price, and a Kakao login that returns here', async () => {
+    it('shows a private account with a blank face, no price, and a Kakao login that returns here', async () => {
         await show(result(privateView()).element);
         expect(host.querySelector('h1')?.textContent).toBe('비공개 계정이에요');
         expect(text()).toContain('🔒 비공개');
-        expect(host.querySelector('.ch-face')?.textContent).toBe('M');
+        // No photo: a plain profile shape, not a letter of the handle.
+        expect(host.querySelector('.ch-face svg')).not.toBeNull();
+        expect(host.querySelector('.ch-face')?.textContent).toBe('');
         expect([...host.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['286', '301', '42']);
         expect(text()).toContain('비공개 계정은 곧 지원될 예정이에요');
         expect(text()).not.toMatch(/\d[\d,]*원|%|할인/);
@@ -170,7 +172,9 @@ describe('Kakao login sheet', () => {
         expect(dialog?.getAttribute('aria-modal')).toBe('true');
         expect(dialog?.querySelector('h2')?.textContent).toBe('로그인하고 지금 바로 알림 받아보세요');
         expect(text()).toContain('알림은 내 카톡으로만 와요. 이 계정에는 아무 알림도 가지 않아요.');
-        expect(host.querySelector('.ch-face')?.textContent).toBe('M');
+        // No photo: a plain profile shape, not a letter of the handle.
+        expect(host.querySelector('.ch-face svg')).not.toBeNull();
+        expect(host.querySelector('.ch-face')?.textContent).toBe('');
         const login = host.querySelector('[data-auth-redirect]');
         expect(login?.getAttribute('data-auth-redirect')).toBe(redirectTo);
         expect(login?.textContent).toBe('카카오로 3초만에 시작하기');

@@ -61,7 +61,11 @@ if [[ "$MODE" == "print-grants" ]]; then
     "gcloud run services add-iam-policy-binding $SERVICE --project=$PROJECT --region=$REGION --member=serviceAccount:$SCHEDULER_SA --role=roles/run.invoker" \
     "gcloud run services add-iam-policy-binding $SERVICE --project=$PROJECT --region=$REGION --member=serviceAccount:$TASK_SA --role=roles/run.invoker" \
     "gcloud tasks queues add-iam-policy-binding $QUEUE --project=$PROJECT --location=$REGION --member=serviceAccount:$ENQUEUER_SA --role=roles/cloudtasks.enqueuer" \
-    "gcloud scheduler jobs resume $JOB --project=$PROJECT --location=$REGION"
+    "gcloud iam service-accounts add-iam-policy-binding $TASK_SA --project=$PROJECT --member=serviceAccount:$ENQUEUER_SA --role=roles/iam.serviceAccountUser" \
+    "gcloud scheduler jobs resume $JOB --project=$PROJECT --location=$REGION" \
+    "# Vercel production, so a new lookup starts at once instead of at the next minute's tick:" \
+    "#   CHERRY_TASKS_PROJECT=$PROJECT CHERRY_TASKS_LOCATION=$REGION CHERRY_TASKS_QUEUE=$QUEUE" \
+    "#   CHERRY_WORKER_AUDIENCE=$URL CHERRY_TASKS_SERVICE_ACCOUNT_EMAIL=$TASK_SA"
   exit 0
 fi
 

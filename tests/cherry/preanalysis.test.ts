@@ -14,7 +14,8 @@ const NOW = Date.parse('2026-12-02T03:00:00Z');
 const DAY = 86_400_000;
 const PICTURE = 'https://scontent-ssn1-1.cdninstagram.com/v/t51/maru.jpg';
 const ANSWER = {
-    headline: '요즘도 인스타를 자주 쓰는 계정이에요',
+    headline: '운동과 카페 사진을 자주 올리는 계정이에요',
+    posts: '주로 **헬스장 운동 기록**과 카페 사진을 올려요.',
     recentActivity: '마지막 게시물이 **3일 전**이에요.',
     ratio: '팔로잉이 팔로워의 **94%**예요.',
     notification: '**새로 맞팔한 사람**이 누군지 카톡으로 알려드려요.',
@@ -59,14 +60,15 @@ describe('pre-analysis facts', () => {
 });
 
 describe('pre-analysis with OpenAI', () => {
-    it('asks the low-cost model for strict JSON without storing it, and labels the three points', async () => {
+    it('asks the low-cost model for strict JSON without storing it, and labels the four points', async () => {
         const analysis = await analyzeCherryTarget(profile());
         expect(analysis).toEqual({
             headline: ANSWER.headline,
             points: [
-                { label: CHERRY_ANALYSIS_LABELS[0], body: ANSWER.recentActivity },
-                { label: CHERRY_ANALYSIS_LABELS[1], body: ANSWER.ratio },
-                { label: CHERRY_ANALYSIS_LABELS[2], body: ANSWER.notification },
+                { label: CHERRY_ANALYSIS_LABELS[0], body: ANSWER.posts },
+                { label: CHERRY_ANALYSIS_LABELS[1], body: ANSWER.recentActivity },
+                { label: CHERRY_ANALYSIS_LABELS[2], body: ANSWER.ratio },
+                { label: CHERRY_ANALYSIS_LABELS[3], body: ANSWER.notification },
             ],
         });
         const [url, init] = fetchMock.mock.calls[0];
@@ -74,14 +76,52 @@ describe('pre-analysis with OpenAI', () => {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
         const body = JSON.parse(String(init?.body));
         expect(body).toMatchObject({
-            model: 'gpt-6-luna', store: false, reasoning: { effort: 'none' }, max_output_tokens: 600,
+            model: 'gpt-6-luna', store: false, reasoning: { effort: 'none' }, max_output_tokens: 700,
             text: { format: { type: 'json_schema', strict: true } },
         });
-        // Only numbers go out: no name, biography or captions.
+        // The numbers, the biography and the captions go out; the name and the handle do not.
         const sent = JSON.stringify(body);
-        expect(sent).toContain('94');
-        for (const secret of ['소개글 비밀', '비밀 캡션', '마루', 'maru.onair_']) expect(sent).not.toContain(secret);
+        for (const fact of ['94', '소개글 비밀', '비밀 캡션']) expect(sent).toContain(fact);
+        for (const secret of ['마루', 'maru.onair_']) expect(sent).not.toContain(secret);
         expect(init?.signal).toBeInstanceOf(AbortSignal);
+    });
+
+    it('attaches the photos that load in time at low detail, in post order, and marks which posts they belong to', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const url = (id: string) => `https://scontent-ssn1-1.cdninstagram.com/v/t51/${id}.jpg`;
+            const base = profile();
+            const posts = base.posts.map((post, index) => ({ ...post, imageUrl: index === 3 ? null : url(post.id) }));
+            const loadImage = vi.fn(async (link: string) => {
+                if (link === url('b')) throw new Error('blocked');
+                // A photo still loading when the wait ends is left out.
+                if (link === url('c')) return new Promise<string>(() => undefined);
+                return `jpeg-${link.slice(-5, -4)}`;
+            });
+            const pending = analyzeCherryTarget({ ...base, posts }, { loadImage });
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(await pending).not.toBeNull();
+            expect(loadImage).toHaveBeenCalledTimes(4);
+            const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+            const content = body.input[0].content as { type: string; text?: string; image_url?: string; detail?: string }[];
+            expect(content.filter(part => part.type === 'input_image')).toEqual([
+                { type: 'input_image', image_url: 'data:image/jpeg;base64,jpeg-a', detail: 'low' },
+                { type: 'input_image', image_url: 'data:image/jpeg;base64,jpeg-e', detail: 'low' },
+            ]);
+            const facts = JSON.parse(content[0].text!.replace(/^사실: /, ''));
+            expect(facts.latestPosts.map((post: { photo: boolean }) => post.photo)).toEqual([true, false, false, false, true]);
+            expect(facts.latestPosts[0]).toEqual({ daysAgo: 3, caption: '비밀 캡션', photo: true });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('skips the photos close to the deadline but still analyses the captions', async () => {
+        const loadImage = vi.fn(async () => 'jpeg');
+        const posts = profile().posts.map(post => ({ ...post, imageUrl: 'https://scontent-ssn1-1.cdninstagram.com/v/t51/p.jpg' }));
+        expect(await analyzeCherryTarget({ ...profile(), posts }, { loadImage, deadlineAtMs: NOW + 8_000 })).not.toBeNull();
+        expect(loadImage).not.toHaveBeenCalled();
+        expect(JSON.stringify(JSON.parse(String(fetchMock.mock.calls[0][1]?.body)))).toContain('비밀 캡션');
     });
 
     it('makes no call without a key', async () => {
@@ -138,7 +178,7 @@ describe('pre-analysis with OpenAI', () => {
         fetchMock.mockResolvedValue(completed(JSON.stringify({ ...ANSWER, headline: '가'.repeat(90), ratio: '**94%예요\n다음 줄' })));
         const analysis = await analyzeCherryTarget(profile());
         expect(analysis?.headline).toHaveLength(60);
-        expect(analysis?.points[1].body).toBe('94%예요 다음 줄');
+        expect(analysis?.points[2].body).toBe('94%예요 다음 줄');
     });
 });
 
