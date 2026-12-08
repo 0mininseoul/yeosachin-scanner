@@ -92,7 +92,7 @@
 .chp-resv-form { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
 .chp-resv-form label { display: block; font-size: 13.5px; font-weight: 800; }
 .chp-resv-row { display: flex; gap: 8px; margin: 8px 0 0; }
-.chp-resv-row input { flex: 1; min-width: 0; min-height: 48px; padding: 0 14px; border: 1.5px solid var(--line); border-radius: 12px; font-size: 16px; }
+.chp-resv-row input { flex: 1 1 0; width: 0; min-width: 0; min-height: 48px; padding: 0 14px; border: 1.5px solid var(--line); border-radius: 12px; font-size: 16px; }
 .chp-resv-submit { flex: none; min-height: 48px; padding: 0 16px; border-radius: 12px; background: var(--ink); color: #fffaf6; font-size: 14.5px; font-weight: 800; }
 .chp-resv-submit:disabled { opacity: 0.45; }
 .chp-resv-form .ch-error { margin-top: 10px; }
