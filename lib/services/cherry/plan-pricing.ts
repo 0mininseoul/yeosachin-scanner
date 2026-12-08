@@ -1,7 +1,7 @@
 import { CHERRY_LIST_PRICE_KRW } from './contracts';
 
 /** The plans the subscription card sells. Pure, so the card can compute its numbers in the browser. */
-export const CHERRY_PLAN_CODES = ['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m'] as const;
+export const CHERRY_PLAN_CODES = ['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m', 'regular_monthly', 'regular_6m'] as const;
 export type CherryPlanCode = typeof CHERRY_PLAN_CODES[number];
 export type CherryPlanTerm = '1m' | '6m';
 

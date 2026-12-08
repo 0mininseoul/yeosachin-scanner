@@ -19,6 +19,10 @@ const EARLYBIRD: CherryPlanOffers = {
 const RESERVATION: CherryPlanOffers = {
     audience: 'reservation', options: { '1m': option('reservation', 4900), '6m': option('reservation_6m', 27000) },
 };
+// From 12-11 the list price is sold: nothing to strike through, no discount badge.
+const REGULAR: CherryPlanOffers = {
+    audience: 'earlybird', options: { '1m': option('regular_monthly', 10000), '6m': option('regular_6m', 60000) },
+};
 const TARGET = { id: '33333333-3333-4333-8333-333333333333', username: 'maru.onair_', imagePath: null };
 
 let container: HTMLDivElement;
@@ -50,6 +54,17 @@ const button = (label: string) => {
 const priceBlock = () => container.querySelector('.chp-price-block')?.textContent ?? '';
 
 describe('cherry plan card', () => {
+    it('shows the list-price plans without a discount', () => {
+        render(REGULAR);
+        expect(text()).not.toContain('할인');
+        expect(container.querySelector('del')).toBeNull();
+        expect(priceBlock()).toContain('월 10,000원');
+        expect(text()).toContain('60,000원');
+        act(() => button('1개월').click());
+        expect(text()).not.toContain('할인');
+        expect(priceBlock()).toContain('월 10,000원');
+    });
+
     it('shows the six-month early-bird plan per month, with the charge only in the payment terms', () => {
         render(EARLYBIRD);
         expect(text()).toContain('새 맞팔 알림을 시작할게요');

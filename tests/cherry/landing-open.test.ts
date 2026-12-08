@@ -2,6 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderCherryLanding, type CherryVariant } from '@/lib/services/cherry/landing-variant';
+import {
+    AFTER_EARLYBIRD_COPY, CHERRY_EARLYBIRD_ENDS_AT, cherryLandingCacheControl, dropEarlybirdCopy, isCherryEarlybirdOver, withRegularShareImages,
+} from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync('public/cherry/landing.html', 'utf8');
 const EARLYBIRD = '12월 10일까지 얼리버드 최대 35% 할인';
@@ -50,6 +53,34 @@ describe('landing copy for the 12/1 open', () => {
             expect(head).toContain(`${tag.startsWith('og') ? 'property' : 'name'}="${tag}" content="남친이 맞팔하자마자 누군지 카톡으로 알려드려요. ${EARLYBIRD}."`);
         }
         expect(head).toContain(`property="og:image:alt" content="내 남친은 나 몰래 누구랑 맞팔하고 다닐까? 남친 맞팔 알리미 체리 캐릭터와 ${EARLYBIRD}"`);
+    });
+});
+
+describe('landing after the earlybird (12/11 00:00 KST)', () => {
+    it('switches exactly at midnight KST and keeps the CDN from holding the earlybird page past it', () => {
+        expect(CHERRY_EARLYBIRD_ENDS_AT).toBe(Date.parse('2026-12-10T15:00:00Z'));
+        expect(isCherryEarlybirdOver(CHERRY_EARLYBIRD_ENDS_AT - 1)).toBe(false);
+        expect(isCherryEarlybirdOver(CHERRY_EARLYBIRD_ENDS_AT)).toBe(true);
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 2 * 86_400_000)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 120_000)).toBe('public, s-maxage=120');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 1_800_000)).toBe('public, s-maxage=300');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+    });
+
+    it('finds every discount line it replaces', () => {
+        for (const [from] of AFTER_EARLYBIRD_COPY) expect(landing, from).toContain(from);
+    });
+
+    it.each([null, 'crush', 'ex'] as const)('has no discount copy left and uses share cards without it (%s)', (variant) => {
+        const html = withRegularShareImages(renderCherryLanding(dropEarlybirdCopy(landing), { variant, pixelId: null }));
+        for (const left of ['얼리버드', '할인', '12월 10일', '35%', '7,900', '39,000', 'offer-label']) expect(html, left).not.toContain(left);
+        const card = `https://yeosachin.com/cherry/og${variant ? `-${variant}` : ''}-regular.jpg`;
+        expect(html.match(new RegExp(card.replace(/[.\/]/g, '\\$&'), 'g'))).toHaveLength(2);
+        const target = variant === 'crush' ? '짝남이' : variant === 'ex' ? '전남친이' : '남친이';
+        expect(html).toContain(`<p class="dock-label"><span class="dock-when">${target} 맞팔하자마자</span> <span class="dock-deal">누군지 알려드려요</span></p>`);
+        expect(html).toContain(`<p class="waitlist-lede">${target} 맞팔하자마자 누군지 카톡으로 알려드려요.</p>`);
+        expect(html).toContain('<h2 id="waitlist-title">지금 등록해야<br>새 맞팔을<br>바로 알 수 있어요.</h2>');
+        expect(html).toContain('<summary>요금은 얼마인가요?</summary><p>1개월 구독은 월 10,000원, 6개월 구독은 60,000원이에요.');
     });
 });
 
