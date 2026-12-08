@@ -152,12 +152,13 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             <div className="chp-seg" role="group" aria-label="구독 기간">
                 <button type="button" className={term === '1m' ? 'is-on' : undefined} aria-pressed={term === '1m'} onClick={() => setTerm('1m')}>1개월</button>
                 <button type="button" className={term === '6m' ? 'is-on' : undefined} aria-pressed={term === '6m'} onClick={() => setTerm('6m')}>
-                    6개월 <em>{offers.options['6m'].discountPct}% 할인</em>
+                    6개월{offers.options['6m'].discountPct > 0 ? <> <em>{offers.options['6m'].discountPct}% 할인</em></> : null}
                 </button>
             </div>
             <p className="chp-name">{term === '6m' ? '6개월 구독' : '1개월 구독'}{reservation ? ' · 사전예약 회원가' : ''}</p>
             <div className="chp-price-block">
-                <p className="chp-list"><del>월 {won.format(CHERRY_LIST_PRICE_KRW)}원</del><span className="chp-pct">{plan.discountPct}% 할인</span></p>
+                {/* At the list price (regular_*, from 12-11) there is nothing to strike through. */}
+                {plan.discountPct > 0 ? <p className="chp-list"><del>월 {won.format(CHERRY_LIST_PRICE_KRW)}원</del><span className="chp-pct">{plan.discountPct}% 할인</span></p> : null}
                 <div className="chp-price-row">
                     <strong><small>월 </small>{won.format(plan.monthlyKrw)}<small>원</small></strong>
                     {term === '6m' ? <span className="chp-per-day">하루 약 <b>{won.format(plan.perDayKrw)}원</b></span> : null}

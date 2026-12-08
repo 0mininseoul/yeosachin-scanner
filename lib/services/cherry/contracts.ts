@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /** Bump when any consent sentence changes; the accepted version is stored with the subscription. */
 export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v1';
-/** The list price every discount on the card is measured against. It is not sold itself. */
+/** The list price every discount on the card is measured against; sold as regular_* from 2026-12-11. */
 export const CHERRY_LIST_PRICE_KRW = 10000;
 
 /** Shown under the restriction checkbox as it is (design 7-1). */
@@ -74,7 +74,7 @@ export const checkoutRequestSchema = z.object({
      * The plan picked on the card; the server checks the member may buy it. The start page from before the
      * card sends none and means the one-month plan it showed (until the page is connected to the card).
      */
-    offerCode: z.enum(['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m']).optional(),
+    offerCode: z.enum(['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m', 'regular_monthly', 'regular_6m']).optional(),
     /** The price the member saw; a different one is never charged. */
     expectedAmountKrw: z.number().int().positive(),
     termsVersion: z.literal(CHERRY_TERMS_VERSION),

@@ -7,7 +7,7 @@ const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
-    '20261201100000_cherry_open_billing.sql',
+    '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -58,6 +58,9 @@ beforeEach(async () => {
             notifications_enabled = true, payment_provider = 'groble', apify_limit_usd = 100, apify_usage_usd = 10,
             apify_observed_at = now();
         update public.cherry_offers set groble_product_id = null;
+        -- The earlybird era, whatever the day the suite runs: earlybird until tomorrow, the list price from then.
+        update public.cherry_offers set ends_at = now() + interval '1 day' where code in ('earlybird_monthly', 'earlybird_6m');
+        update public.cherry_offers set starts_at = now() + interval '1 day' where code in ('regular_monthly', 'regular_6m');
     `);
 });
 
@@ -122,8 +125,27 @@ describe('cherry plan offers and checkout', () => {
             { code: 'reservation_6m', price_krw: 27000, billing_months: 6, audience: 'reservation', groble_payment_address: 'KVEWDL' },
         ]);
         expect((await offers(USER, `'2027-11-30T23:59:00+09'`)).map(row => row.code)).toEqual(['reservation', 'reservation_6m']);
-        expect((await offers(USER, `'2027-12-01T00:00:00+09'`)).map(row => row.code)).toEqual(['earlybird_monthly', 'earlybird_6m']);
+        expect((await offers(USER, `'2027-12-01T00:00:00+09'`)).map(row => row.code)).toEqual(['regular_monthly', 'regular_6m']);
         expect(await one('select price_krw, active from public.cherry_offers where code = $1', ['standard'])).toEqual({ price_krw: 10000, active: false });
+    });
+
+    it('sells the list price on the same Groble pages once the earlybird ends', async () => {
+        // The boundary as beforeEach set it, not a second now() that may have moved on.
+        const offers = (at: string) => db.query<Record<string, unknown>>(
+            `select code, price_krw, groble_payment_address from public.cherry_resolve_plan_offers($1,
+                (select ends_at from public.cherry_offers where code = 'earlybird_monthly') ${at})`, [USER],
+        ).then(result => result.rows);
+        expect((await offers(`- interval '1 microsecond'`)).map(row => row.code)).toEqual(['earlybird_monthly', 'earlybird_6m']);
+        expect(await offers('')).toEqual([
+            { code: 'regular_monthly', price_krw: 10000, groble_payment_address: 'KEKYDL' },
+            { code: 'regular_6m', price_krw: 60000, groble_payment_address: 'VFVdLk' },
+        ]);
+        await db.exec(`
+            update public.cherry_offers set ends_at = now() - interval '1 second' where code in ('earlybird_monthly', 'earlybird_6m');
+            update public.cherry_offers set starts_at = now() - interval '1 second' where code in ('regular_monthly', 'regular_6m');
+        `);
+        expect(await checkout(USER, 'earlybird_6m', 39000)).toEqual({ outcome: 'offer_unavailable' });
+        expect(await checkout(USER, 'regular_6m', 60000)).toMatchObject({ outcome: 'ready', provider: 'groble', amountKrw: 60000, grobleAddress: 'VFVdLk' });
     });
 
     it('starts a checkout only for an offer the member can buy, at the price shown', async () => {
