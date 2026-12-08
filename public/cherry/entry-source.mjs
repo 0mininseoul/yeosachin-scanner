@@ -256,6 +256,15 @@ function detail(value) {
   return value ? value.slice(0, 80) : null;
 }
 
+/**
+ * @param {Readonly<Record<string, CherryEntrySource>>} table
+ * @param {string | undefined} key
+ * @returns {CherryEntrySource | undefined}
+ */
+function ownSource(table, key) {
+  return key && Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
 /** @type {Readonly<Record<string, CherryEntrySource>>} */
 const RESERVATION_SOURCES = Object.freeze({ threads: 'threads', everytime: 'everytime', x: 'x', ig: 'instagram' });
 
@@ -272,7 +281,8 @@ export function classifyCherryEntry(input) {
   }
   if (entry.utmSource) {
     const reserved = parseReservationSource(entry.utmSource);
-    const known = reserved ? RESERVATION_SOURCES[reserved] : UTM_SOURCES[entry.utmSource];
+    // Own keys only: a tag such as "constructor" must not reach Object.prototype.
+    const known = reserved ? RESERVATION_SOURCES[reserved] : ownSource(UTM_SOURCES, entry.utmSource);
     if (known) return { source: known, detail: detail(entry.utmContent) };
     return { source: 'other_referrer', detail: detail(`utm:${entry.utmSource}`) };
   }
@@ -283,7 +293,8 @@ export function classifyCherryEntry(input) {
   const app = sourceFromUserAgent(input.userAgent ?? '');
   if (app) return { source: app, detail: null };
   const attribution = input.attribution;
-  if (attribution?.source && RESERVATION_SOURCES[attribution.source]) return { source: RESERVATION_SOURCES[attribution.source], detail: null };
+  const attributed = ownSource(RESERVATION_SOURCES, attribution?.source);
+  if (attributed) return { source: attributed, detail: null };
   if (attribution?.variant && ARMS.has(attribution.variant)) return { source: 'meta_ad', detail: attribution.variant };
   return { source: 'direct', detail: null };
 }

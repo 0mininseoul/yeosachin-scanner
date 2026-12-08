@@ -89,6 +89,8 @@ describe('cherry lookup entry source', () => {
         [{ entry: { utmSource: 'ig' } }, 'instagram', null],
         [{ entry: { utmSource: 'kakao' } }, 'kakao', null],
         [{ entry: { utmSource: 'newsletter' } }, 'other_referrer', 'utm:newsletter'],
+        [{ entry: { utmSource: 'constructor' } }, 'other_referrer', 'utm:constructor'],
+        [{ attribution: { source: 'constructor' } }, 'direct', null],
         [{ entry: { ref: 'www.google.co.kr' } }, 'google', null],
         [{ entry: { ref: 'm.search.naver.com' } }, 'naver', null],
         [{ entry: { ref: 'search.daum.net' } }, 'daum', null],
