@@ -8,6 +8,7 @@ const migrations = [
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
     '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
+    '20261208190000_cherry_zero_amount_subscription_payment.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -194,6 +195,27 @@ describe('cherry recurring webhooks', () => {
             .toEqual({ cycle: 2, status: 'paid', amount_krw: 7900 });
         expect((await charge(order, { ...renewal, round: 3, event: 'evt_3', payment: 'mu_3', amount: 9900 })).disposition).toBe('review');
         expect(await count('public.cherry_payments where granted')).toBe(2);
+    });
+
+    it('keeps a 0원 first payment (a 100% coupon) for an operator instead of failing the webhook', async () => {
+        const order = await checkout(USER, 'earlybird_monthly', 7900);
+        expect(await charge(order, { amount: 0 })).toMatchObject({ disposition: 'review' });
+        expect((await subscription(order.subscriptionId)).status).toBe('awaiting_payment');
+        expect(await one('select status, review_reason, provider_payment_id, amount_krw from public.cherry_payments where order_ref = $1', [order.orderRef]))
+            .toEqual({ status: 'review', review_reason: 'amount_or_product_mismatch', provider_payment_id: 'mu_1', amount_krw: 7900 });
+        expect(await one('select amount_krw, disposition from public.cherry_payment_events where event_id = $1', ['evt_1']))
+            .toEqual({ amount_krw: 0, disposition: 'review' });
+    });
+
+    it('records a 0원 renewal as a review event without extending the period', async () => {
+        const { order, subscriptionId } = await startMonthly();
+        const before = await subscription(subscriptionId);
+        expect((await charge(order, { reason: 'RENEWAL', round: 2, event: 'evt_zero', payment: 'mu_zero', amount: 0 })).disposition).toBe('review');
+        expect(await count("public.cherry_payments where provider_payment_id = 'mu_zero'")).toBe(0);
+        expect((await subscription(subscriptionId)).current_period_end).toEqual(before.current_period_end);
+        expect(await one('select disposition from public.cherry_payment_events where event_id = $1', ['evt_zero'])).toEqual({ disposition: 'review' });
+        await expect(charge(order, { reason: 'RENEWAL', round: 3, event: 'evt_neg', payment: 'mu_neg', amount: -1 }))
+            .rejects.toThrow(/CHERRY_SUBSCRIPTION_PAYMENT_INVALID/);
     });
 
     it('records a renewal that arrives before the first payment without starting anything', async () => {
