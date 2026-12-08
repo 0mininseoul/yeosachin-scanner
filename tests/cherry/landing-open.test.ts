@@ -30,6 +30,7 @@ describe('landing copy for the 12/1 open', () => {
             '<p class="is-in"><b>지금 등록한 사람</b><span>누군지 바로 알아요.</span></p>',
             '<p class="overline">얼리버드 할인 중</p>',
             '<p class="dock-label"><span class="dock-when">12월 10일까지</span> <span class="dock-deal">얼리버드 최대 <b>35</b>% 할인</span></p>',
+            '<a class="button button--dark" href="#check" data-check-cta>바로 확인하기</a>',
             '<summary>얼리버드 할인은 언제까지인가요?</summary>',
             '비공개 계정은 곧 지원될 예정이에요. 지금 비공개 계정을 입력하고 카카오로 로그인해 두면, 준비됐을 때 카카오톡으로 알려드려요.',
             '공개 계정이라면 괜찮아요.',
