@@ -730,7 +730,7 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .led-unit { color: #f5a9b4; font-weight: 800; }
 .led.is-tick strong { animation: led-tick 360ms ease-out; }
 /* px first for browsers without container units (iOS 15). */
-.countdown .led > * { font-size: 40px; font-size: 11.2cqi; }
+.countdown .led > * { font-size: min(40px, 8.4vw); font-size: 11.2cqi; }
 .countdown .led-unit { margin: 0 8px 0 3px; margin: 0 2.3cqi 0 0.7cqi; font-size: 12px; font-size: 3.4cqi; }
 @keyframes led-tick { 0% { filter: brightness(1.8); } 100% { filter: none; } }
 

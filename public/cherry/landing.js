@@ -370,7 +370,8 @@ function startEarlybirdCountdown() {
     const seconds = Math.floor(remaining / 1_000);
     const values = [Math.floor(seconds / 86_400), Math.floor(seconds / 3_600) % 24, Math.floor(seconds / 60) % 60, seconds % 60, remaining % 1_000];
     for (const state of boards) if (state.visible) draw(state, values);
-    if (prefersReducedMotion) setTimeout(tick, 1_000 - (remaining % 1_000) + 5);
+    // Counting down, the next whole second comes after the milliseconds left in this one.
+    if (prefersReducedMotion) setTimeout(tick, (remaining % 1_000) + 5);
     else requestAnimationFrame(tick);
   }
 
