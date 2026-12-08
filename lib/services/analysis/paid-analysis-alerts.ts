@@ -3,13 +3,15 @@ import 'server-only';
 import { formatKst } from '@/lib/services/identity/kakao-signup-discord';
 import { categorizeAnalysisFailureCode, rootAnalysisFailureCode } from '@/lib/services/analysis/failure-categories';
 import { loadPaidAnalysisFailureCauses } from '@/lib/services/analysis/failure-cause-read';
+import { readOpenRouterKeyStatus } from '@/lib/services/ai/openrouter-key-status';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 // Operator alerts for paid orders that stopped in manual review or are still running
-// 30 minutes after payment, and for daily AI spend nearing its safety ceiling. The paid
-// worker's five-minute recovery sweep delivers them. Messages carry only an order reference,
-// plan, times, state, error codes, the failure category, the failed pipeline job and dollar
-// totals: never buyer data, target accounts or URLs.
+// 30 minutes after payment, for daily AI spend nearing its safety ceiling and for the
+// OpenRouter key running low or expiring. The paid worker's five-minute recovery sweep
+// delivers them. Messages carry only an order reference, plan, times, state, error codes, the
+// failure category, the failed pipeline job, a 12-character key reference and dollar totals:
+// never buyer data, target accounts, URLs or the key itself.
 
 const MAX_DELIVERY_ATTEMPTS = 3;
 const DISCORD_TIMEOUT_MS = 10_000;
@@ -265,7 +267,11 @@ export async function deliverPaidAnalysisAlerts(options: {
 // warn (spend reached warn_ratio of the hard ceiling), ceiling (98% of it: paid orders are
 // about to wait) and paid_average (ten or more paid orders averaging warn_ratio of the allowance).
 
-export type AiBudgetAlertLevel = 'warn' | 'ceiling' | 'paid_average';
+export type AiBudgetAlertLevel =
+    | 'warn' | 'ceiling' | 'paid_average'
+    // OpenRouter key alerts (migration 20261208115000): balance under the floor, under a couple of
+    // days of recent spend, or the key expiring soon.
+    | 'key_floor' | 'key_low' | 'key_expiring';
 
 export interface AiBudgetAlertItem extends ClaimedAlert {
     level: AiBudgetAlertLevel;
@@ -276,6 +282,13 @@ export interface AiBudgetAlertItem extends ClaimedAlert {
     hard_ceiling_usd: number | string | null;
     paid_order_allowance_usd: number | string | null;
     warn_ratio: number | string | null;
+    key_ref?: string | null;
+    key_limit_usd?: number | string | null;
+    key_remaining_usd?: number | string | null;
+    key_usage_daily_usd?: number | string | null;
+    key_expires_at?: string | null;
+    key_recent_daily_usd?: number | string | null;
+    key_ledger_today_usd?: number | string | null;
 }
 
 function amount(value: number | string | null): number | null {
@@ -298,21 +311,71 @@ function budgetDayWindow(dayKey: string): string {
     return `${formatKst(start)} ~ ${formatKst(end)}`;
 }
 
-export function buildAiBudgetAlertPayload(item: AiBudgetAlertItem) {
+function buildProviderKeyAlertPayload(item: AiBudgetAlertItem, now: Date) {
+    const remaining = amount(item.key_remaining_usd ?? null);
+    const recentDaily = amount(item.key_recent_daily_usd ?? null);
+    const keyToday = amount(item.key_usage_daily_usd ?? null);
+    const ledgerToday = amount(item.key_ledger_today_usd ?? null);
+    const expires = item.key_expires_at ? new Date(item.key_expires_at) : null;
+    const expiresValid = expires !== null && !Number.isNaN(expires.getTime());
+    const daysLeft = expiresValid ? Math.max(0, (expires.getTime() - now.getTime()) / 86_400_000) : null;
+    const keyRef = item.key_ref && /^[0-9a-f]{12}$/.test(item.key_ref) ? `\`${item.key_ref}\`` : '-';
+    const titles: Readonly<Record<string, string>> = {
+        key_floor: '🚨 OpenRouter 키 남은 한도가 최소선 아래예요. 바닥나면 모든 AI 단계가 402로 실패해요',
+        key_low: '⚠️ OpenRouter 키 남은 한도가 최근 사용량 기준 며칠 안에 바닥나요',
+        key_expiring: '⚠️ OpenRouter 키가 곧 만료돼요. 만료되면 모든 AI 단계가 실패해요',
+    };
+    return {
+        embeds: [{
+            title: titles[item.level] ?? '⚠️ OpenRouter 키 알림',
+            description: '새 키: MonoGPT에서 발급 → Secret Manager `analysis-monogpt-openrouter` 새 버전 → paid·preflight 워커를 그 버전으로 배포. 기준: vertex_ai_budget_day_policy (provider_key_floor_usd · provider_key_low_days · provider_key_expiry_days)',
+            color: item.level === 'key_floor' ? 0xED4245 : 0xFEE75C,
+            fields: [
+                { name: '키', value: keyRef, inline: true },
+                { name: '남은 한도', value: usd(remaining), inline: true },
+                { name: '키 한도', value: usd(amount(item.key_limit_usd ?? null)), inline: true },
+                { name: '최근 하루 사용량(원장)', value: usd(recentDaily), inline: true },
+                {
+                    name: '남은 일수(추정)',
+                    value: remaining !== null && recentDaily ? `약 ${(Math.max(0, remaining) / recentDaily).toFixed(1)}일` : '-',
+                    inline: true,
+                },
+                {
+                    name: '만료',
+                    value: expiresValid ? `${formatKst(expires)} · ${daysLeft!.toFixed(1)}일 남음` : '없음',
+                    inline: false,
+                },
+                { name: '오늘 키 사용액(UTC 하루)', value: usd(keyToday), inline: true },
+                { name: '오늘 원장 지출', value: usd(ledgerToday), inline: true },
+                {
+                    name: '원장 밖 지출(추정)',
+                    value: keyToday !== null && ledgerToday !== null ? usd(Math.max(0, keyToday - ledgerToday)) : '-',
+                    inline: true,
+                },
+            ],
+        }],
+        allowed_mentions: { parse: [] },
+    };
+}
+
+export function buildAiBudgetAlertPayload(item: AiBudgetAlertItem, now = new Date()) {
+    if (item.level === 'key_floor' || item.level === 'key_low' || item.level === 'key_expiring') {
+        return buildProviderKeyAlertPayload(item, now);
+    }
     const spent = amount(item.spent_usd);
     const ceiling = amount(item.hard_ceiling_usd);
     const paidSpent = amount(item.paid_spent_usd);
     const allowance = amount(item.paid_order_allowance_usd);
     const ratio = amount(item.warn_ratio);
     const paidOrders = Number.isSafeInteger(item.paid_orders) ? item.paid_orders as number : null;
-    const titles: Readonly<Record<AiBudgetAlertLevel, string>> = {
+    const titles: Readonly<Record<'warn' | 'ceiling' | 'paid_average', string>> = {
         warn: `⚠️ 오늘 AI 지출이 안전 상한의 ${ratio === null ? '경고선' : `${Math.round(ratio * 100)}%`}를 넘었어요`,
         ceiling: '🚨 오늘 AI 지출이 안전 상한에 닿았어요. 유료 분석이 대기할 수 있어요',
         paid_average: '⚠️ 유료 주문당 AI 지출이 허용액에 가까워요',
     };
     return {
         embeds: [{
-            title: titles[item.level] ?? '⚠️ AI 일일 지출 알림',
+            title: titles[item.level as keyof typeof titles] ?? '⚠️ AI 일일 지출 알림',
             description: '조정: vertex_ai_budget_day_policy (hard_ceiling_usd · paid_order_allowance_usd · enabled)',
             color: item.level === 'ceiling' ? 0xED4245 : 0xFEE75C,
             fields: [
@@ -332,17 +395,46 @@ export function buildAiBudgetAlertPayload(item: AiBudgetAlertItem) {
     };
 }
 
+async function recordProviderKeyStatus(env: NodeJS.ProcessEnv, fetcher: typeof fetch): Promise<void> {
+    let status;
+    try {
+        status = await readOpenRouterKeyStatus({ env, fetcher });
+    } catch {
+        operationalFailure('AI_PROVIDER_KEY_STATUS_FAILED');
+        return;
+    }
+    if (!status) return;
+    try {
+        const { error } = await supabaseAdmin.rpc('record_ai_provider_key_status_v1', {
+            p_key_ref: status.keyRef,
+            p_limit_usd: status.limitUsd,
+            p_remaining_usd: status.remainingUsd,
+            p_usage_daily_usd: status.usageDailyUsd,
+            p_expires_at: status.expiresAt,
+        });
+        if (error) operationalFailure('AI_PROVIDER_KEY_RECORD_FAILED');
+    } catch {
+        operationalFailure('AI_PROVIDER_KEY_RECORD_FAILED');
+    }
+}
+
 /**
- * Enqueues today's AI spend alerts and delivers up to `limit` of them.
- * Never throws: an alert problem must not change the recovery sweep's result.
+ * Records the OpenRouter key's status, enqueues today's AI spend and key alerts and delivers up
+ * to `limit` of them. Never throws: an alert problem must not change the recovery sweep's result.
  */
 export async function deliverAiBudgetAlerts(options: {
     limit?: number;
     fetcher?: typeof fetch;
+    /** Reads the OpenRouter key status; separate from the Discord fetcher. */
+    keyFetcher?: typeof fetch;
     env?: NodeJS.ProcessEnv;
 } = {}): Promise<PaidAnalysisAlertSummary> {
-    const config = configuredDiscord(options.env ?? process.env);
+    const env = options.env ?? process.env;
+    const config = configuredDiscord(env);
     if (!config) return { enabled: false, claimed: 0, failed: 0 };
+
+    // Queue today's OpenRouter key balance and expiry alerts before claiming.
+    await recordProviderKeyStatus(env, options.keyFetcher ?? fetch);
 
     let claimed: AiBudgetAlertItem[];
     try {

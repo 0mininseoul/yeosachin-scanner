@@ -17,6 +17,9 @@ const budgetDenialMigration = readFileSync(new URL(
 const paidDayHeadroomMigration = readFileSync(new URL(
     '20261208110000_paid_orders_bring_daily_ai_headroom.sql', migrationsDirectory,
 ), 'utf8');
+const providerKeyAlertMigration = readFileSync(new URL(
+    '20261208115000_alert_on_ai_provider_key_balance.sql', migrationsDirectory,
+), 'utf8');
 
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
 const REQUEST_ID_V24 = '55555555-5555-4555-8555-555555555555';
@@ -248,6 +251,7 @@ describe('Vertex AI cost migrations in PGlite', () => {
             ADD COLUMN actual_amount_krw INTEGER,
             ADD COLUMN status TEXT NOT NULL DEFAULT 'paid'`);
         await db.exec(paidDayHeadroomMigration);
+        await db.exec(providerKeyAlertMigration);
         await query(
             `INSERT INTO public.test_v2_policy_requests(id, policy_versions_snapshot)
              VALUES ($1, $2::jsonb), ($3, $4::jsonb)`,
@@ -560,6 +564,53 @@ describe('Vertex AI cost migrations in PGlite', () => {
                         has_function_privilege(current_user, 'public.claim_vertex_ai_budget_alerts_v1(integer)', 'EXECUTE') AS claim`,
             );
             expect(privileges.rows[0]).toEqual({ policy: false, decision: false, claim: true });
+        });
+
+        it('queues OpenRouter key floor, low-balance and expiry alerts once per day, level and key', async () => {
+            const record = async (keyRef: string, remaining: number | null, expiresAt: string | null = null) => (
+                await asService<{ levels: string[] }>(
+                    'SELECT public.record_ai_provider_key_status_v1($1, 134, $2, 3.5, $3) AS levels',
+                    [keyRef, remaining, expiresAt],
+                )
+            ).rows[0].levels;
+            // 30 settled yesterday: 10 a day over the last three complete UTC days.
+            const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+            await settle(await reserve('key-recent', {
+                dayKey: yesterday, daily: 100, perRun: 100, perOrder: 100, estimatedCost: 30,
+            }), 30);
+            const [keyA, keyB] = ['aaaaaaaaaaa1', 'bbbbbbbbbbb2'];
+            expect(await record(keyA, 100)).toEqual([]);
+            expect(await record(keyA, 19)).toEqual(['key_low']);
+            expect(await record(keyA, 18)).toEqual([]);
+            expect(await record(keyA, 9)).toEqual(['key_floor']);
+            const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
+            expect(await record(keyB, 9, soon)).toEqual(['key_expiring', 'key_floor']);
+            expect(await record(keyB, null, null)).toEqual([]);
+            await expect(asService(
+                "SELECT public.record_ai_provider_key_status_v1('sk-or-v1-raw', 1, 1, 1, NULL)",
+            )).rejects.toMatchObject({ message: 'AI_PROVIDER_KEY_STATUS_INVALID' });
+
+            const claimed = (await asService<{
+                level: string; key_ref: string; key_remaining_usd: string; key_recent_daily_usd: string;
+                key_ledger_today_usd: string; key_expires_at: Date | null;
+            }>('SELECT * FROM public.claim_vertex_ai_budget_alerts_v1(10)')).rows
+                .filter(row => row.level.startsWith('key_'))
+                .map(row => [row.level, row.key_ref, Number(row.key_remaining_usd), Number(row.key_recent_daily_usd),
+                    row.key_expires_at !== null])
+                .sort((left, right) => String(left).localeCompare(String(right)));
+            expect(claimed).toEqual([
+                ['key_expiring', keyB, 9, 10, true],
+                ['key_floor', keyA, 9, 10, false],
+                ['key_floor', keyB, 9, 10, true],
+                ['key_low', keyA, 19, 10, false],
+            ]);
+            const privileges = await query<{ anon: boolean; service: boolean }>(
+                `SELECT has_function_privilege('anon',
+                            'public.record_ai_provider_key_status_v1(text,numeric,numeric,numeric,timestamptz)', 'EXECUTE') AS anon,
+                        has_function_privilege('service_role',
+                            'public.record_ai_provider_key_status_v1(text,numeric,numeric,numeric,timestamptz)', 'EXECUTE') AS service`,
+            );
+            expect(privileges.rows[0]).toEqual({ anon: false, service: true });
         });
     });
 });

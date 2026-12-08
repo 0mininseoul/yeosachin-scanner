@@ -13,6 +13,7 @@ import {
     type AiBudgetAlertItem,
     type PaidAnalysisAlertItem,
 } from '@/lib/services/analysis/paid-analysis-alerts';
+import { openRouterKeyRef } from '@/lib/services/ai/openrouter-key-status';
 
 const env = {
     PAID_ANALYSIS_ALERT_DISCORD_ENABLED: 'true',
@@ -271,6 +272,97 @@ describe('paid analysis alerts', () => {
                 .resolves.toEqual({ enabled: true, claimed: 0, failed: 1 });
             await expect(deliverAiBudgetAlerts({ env: {} as NodeJS.ProcessEnv, fetcher: vi.fn() }))
                 .resolves.toEqual({ enabled: false, claimed: 0, failed: 0 });
+        });
+    });
+
+    describe('OpenRouter key balance and expiry', () => {
+        const KEY = 'sk-or-v1-test-only-not-a-real-key';
+        const keyEnv = { ...env, ANALYSIS_MONOGPT_OPENROUTER_KEY: KEY } as unknown as NodeJS.ProcessEnv;
+        const keyItem = (overrides: Partial<AiBudgetAlertItem> = {}): AiBudgetAlertItem => ({
+            id: 'key-1', claim_token: 'claim-k1', attempts: 1, level: 'key_low', day_key: '2026-12-08',
+            spent_usd: null, paid_spent_usd: null, paid_orders: null, hard_ceiling_usd: null,
+            paid_order_allowance_usd: null, warn_ratio: null,
+            key_ref: '0123456789ab', key_limit_usd: '133.9995', key_remaining_usd: '36', key_usage_daily_usd: '4.5',
+            key_expires_at: '2027-02-28T15:00:00Z', key_recent_daily_usd: '20', key_ledger_today_usd: '1.25',
+            ...overrides,
+        });
+
+        it('records the key status by reference only, then claims and sends', async () => {
+            mocks.rpc.mockImplementation(async (name: string) => (
+                name === 'record_ai_provider_key_status_v1' ? { data: ['key_low'], error: null }
+                    : name === 'claim_vertex_ai_budget_alerts_v1' ? { data: [keyItem()], error: null }
+                        : { data: null, error: null }
+            ));
+            const keyFetcher = vi.fn(async () => new Response(JSON.stringify({ data: {
+                label: 'ignored', limit: 133.9995, limit_remaining: 36, usage_daily: 4.5,
+                expires_at: '2027-02-28T15:00:00Z',
+            } }), { status: 200 }));
+            const fetcher = vi.fn(async () => new Response('{}', { status: 200 }));
+            const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+            await expect(deliverAiBudgetAlerts({ env: keyEnv, fetcher, keyFetcher }))
+                .resolves.toEqual({ enabled: true, claimed: 1, failed: 0 });
+            const [url, init] = keyFetcher.mock.calls[0] as unknown as [string, RequestInit];
+            expect(url).toBe('https://openrouter.ai/api/v1/key');
+            expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
+            expect(mocks.rpc).toHaveBeenCalledWith('record_ai_provider_key_status_v1', {
+                p_key_ref: openRouterKeyRef(KEY), p_limit_usd: 133.9995, p_remaining_usd: 36,
+                p_usage_daily_usd: 4.5, p_expires_at: '2027-02-28T15:00:00.000Z',
+            });
+            expect(openRouterKeyRef(KEY)).toMatch(/^[0-9a-f]{12}$/);
+            const body = String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body);
+            expect(body).not.toContain(KEY);
+            expect(JSON.stringify(mocks.rpc.mock.calls)).not.toContain(KEY);
+            expect(errors).not.toHaveBeenCalled();
+            errors.mockRestore();
+        });
+
+        it('keeps claiming when the key status cannot be read, and never logs the key', async () => {
+            mocks.rpc.mockImplementation(async (name: string) => (
+                name === 'claim_vertex_ai_budget_alerts_v1' ? { data: [], error: null } : { data: null, error: null }
+            ));
+            const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            for (const response of [new Response('{}', { status: 401 }), new Response('not json', { status: 200 }),
+                new Response(JSON.stringify({ data: { limit: 'x' } }), { status: 200 })]) {
+                await expect(deliverAiBudgetAlerts({ env: keyEnv, fetcher: vi.fn(), keyFetcher: vi.fn(async () => response) }))
+                    .resolves.toEqual({ enabled: true, claimed: 0, failed: 0 });
+            }
+            await deliverAiBudgetAlerts({ env: keyEnv, fetcher: vi.fn(), keyFetcher: vi.fn(async () => {
+                throw new Error(`network ${KEY}`);
+            }) });
+            expect(mocks.rpc).not.toHaveBeenCalledWith('record_ai_provider_key_status_v1', expect.anything());
+            expect(errors.mock.calls.map(call => call[1])).toEqual(Array(4).fill({ code: 'AI_PROVIDER_KEY_STATUS_FAILED' }));
+            expect(JSON.stringify(errors.mock.calls)).not.toContain(KEY);
+            errors.mockRestore();
+            // Without a key nothing is read or recorded.
+            const keyFetcher = vi.fn();
+            await deliverAiBudgetAlerts({ env, fetcher: vi.fn(), keyFetcher });
+            expect(keyFetcher).not.toHaveBeenCalled();
+        });
+
+        it('shows balance, days left, expiry and spend outside the ledger', () => {
+            const now = new Date('2026-12-08T07:30:00Z');
+            const low = buildAiBudgetAlertPayload(keyItem(), now);
+            expect(low.allowed_mentions).toEqual({ parse: [] });
+            expect(low.embeds[0].description).toContain('provider_key_floor_usd');
+            expect(low.embeds[0].fields).toEqual([
+                { name: '키', value: '`0123456789ab`', inline: true },
+                { name: '남은 한도', value: '$36.00', inline: true },
+                { name: '키 한도', value: '$134.00', inline: true },
+                { name: '최근 하루 사용량(원장)', value: '$20.00', inline: true },
+                { name: '남은 일수(추정)', value: '약 1.8일', inline: true },
+                { name: '만료', value: '2027-03-01 00:00 (KST) · 82.3일 남음', inline: false },
+                { name: '오늘 키 사용액(UTC 하루)', value: '$4.50', inline: true },
+                { name: '오늘 원장 지출', value: '$1.25', inline: true },
+                { name: '원장 밖 지출(추정)', value: '$3.25', inline: true },
+            ]);
+            const floor = buildAiBudgetAlertPayload(keyItem({ level: 'key_floor', key_expires_at: null }), now);
+            expect(floor.embeds[0].title).toContain('402');
+            expect(floor.embeds[0].color).toBe(0xED4245);
+            expect(floor.embeds[0].fields.find(field => field.name === '만료')?.value).toBe('없음');
+            const expiring = buildAiBudgetAlertPayload(keyItem({ level: 'key_expiring', key_ref: 'sk-or-v1-x' }), now);
+            expect(expiring.embeds[0].title).toContain('만료');
+            expect(expiring.embeds[0].fields[0].value).toBe('-');
         });
     });
 });
