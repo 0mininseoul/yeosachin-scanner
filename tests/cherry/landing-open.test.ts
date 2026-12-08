@@ -8,7 +8,7 @@ import {
 } from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync('public/cherry/landing.html', 'utf8');
-const DEADLINE = '12월 11일 오후 12시 신규 등록 마감';
+const DEADLINE = '12월 11일 오후 2시 신규 등록 마감';
 const DISCOUNT = /얼리버드|할인|35%|21%|7,900|39,000/;
 
 function servedPage(phase: CherryLandingPhase, variant: CherryVariant | null) {
@@ -33,14 +33,14 @@ describe('landing copy for the 12/1 open', () => {
             '<a class="check-example" href="#example">알림 예시 보기</a>',
             '<a class="button button--dark" href="#check" data-check-cta>지금 분석하기</a>',
             '<h2 id="waitlist-title">지금 등록해야<br>새 맞팔 알림을<br>받을 수 있어요.</h2>',
-            '<p class="waitlist-lede">12월 11일 오후 12시가 지나면 당분간 신규 등록을 받지 않아요.</p>',
-            '<h2 id="missed-title">12월 11일 오후 12시,<br>신규 등록이 닫혀요<br><em>지금 등록해야 알 수 있어요</em></h2>',
-            '<b>12월 11일 오후 12시에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요.',
+            '<p class="waitlist-lede">12월 11일 오후 2시가 지나면 당분간 신규 등록을 받지 않아요.</p>',
+            '<h2 id="missed-title">12월 11일 오후 2시,<br>신규 등록이 닫혀요<br><em>지금 등록해야 알 수 있어요</em></h2>',
+            '<b>12월 11일 오후 2시에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요.',
             '<p class="is-in"><b>지금 등록한 사람</b><span>누군지 바로 알아요.</span></p>',
             '<p class="overline">신규 등록 마감 임박</p>',
-            '<p class="dock-label"><span class="dock-when">12월 11일 오후 12시</span> <span class="dock-deal">신규 등록 마감</span></p>',
+            '<p class="dock-label"><span class="dock-when">12월 11일 오후 2시</span> <span class="dock-deal">신규 등록 마감</span></p>',
             '<a class="button button--dark" href="#check" data-check-cta>바로 확인하기</a>',
-            '<summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 11일 오후 12시까지 결제하면',
+            '<summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 11일 오후 2시까지 결제하면',
             '비공개 계정은 곧 지원될 예정이에요. 지금 비공개 계정을 입력하고 카카오로 로그인해 두면, 준비됐을 때 카카오톡으로 알려드려요.',
             '공개 계정이라면 괜찮아요.',
             '<span>카드 정보는 결제창에서만 입력하고, 체리에는 저장되지 않아요. 구독을 해지하면 다음 결제부터 청구되지 않아요.</span>',
@@ -64,7 +64,7 @@ describe('landing copy for the 12/1 open', () => {
         const ends = [...landing.matchAll(/data-deadline-at="([^"]+)"/g)].map(([, at]) => Date.parse(at));
         expect(ends).toEqual([CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EARLYBIRD_ENDS_AT]);
         expect(landing.match(/<!-- deadline-countdown -->/g)).toHaveLength(2);
-        expect(landing).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 12시</span></p>');
+        expect(landing).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>');
     });
 
     it('names the deadline, not a discount, in search and share tags', () => {
@@ -76,13 +76,13 @@ describe('landing copy for the 12/1 open', () => {
             expect(head).toContain(`${tag.startsWith('og') ? 'property' : 'name'}="${tag}" content="남친이 맞팔하자마자 누군지 카톡으로 알려드려요. ${DEADLINE}."`);
         }
         expect(head).toContain(`property="og:image:alt" content="내 남친은 나 몰래 누구랑 맞팔하고 다닐까? 남친 맞팔 알리미 체리 캐릭터와 ${DEADLINE}"`);
-        expect(head.match(/https:\/\/yeosachin\.com\/cherry\/og-deadline\.jpg/g)).toHaveLength(2);
+        expect(head.match(/https:\/\/yeosachin\.com\/cherry\/og-closing\.jpg/g)).toHaveLength(2);
     });
 });
 
-describe('landing phases (12/11 12:00 and 12/31 23:59 KST)', () => {
-    it('switches at 12/11 12:00 and again after 12/31 23:59 KST', () => {
-        expect(CHERRY_EARLYBIRD_ENDS_AT).toBe(Date.parse('2026-12-11T03:00:00Z'));
+describe('landing phases (12/11 14:00 and 12/31 23:59 KST)', () => {
+    it('switches at 12/11 14:00 and again after 12/31 23:59 KST', () => {
+        expect(CHERRY_EARLYBIRD_ENDS_AT).toBe(Date.parse('2026-12-11T05:00:00Z'));
         expect(CHERRY_EXTENDED_DEADLINE_AT).toBe(Date.parse('2026-12-31T15:00:00Z'));
         expect(cherryLandingPhase(CHERRY_EARLYBIRD_ENDS_AT - 1)).toBe('deadline');
         expect(cherryLandingPhase(CHERRY_EARLYBIRD_ENDS_AT)).toBe('extended');
@@ -107,7 +107,7 @@ describe('landing phases (12/11 12:00 and 12/31 23:59 KST)', () => {
 
     it.each([null, 'crush', 'ex'] as const)('extends registration to 12/31 without any discount copy (%s)', (variant) => {
         const html = servedPage('extended', variant);
-        for (const left of ['12월 11일', 'og-deadline', '2026-12-11T12:00:00+09:00']) expect(html, left).not.toContain(left);
+        for (const left of ['12월 11일', 'og-closing', '2026-12-11T14:00:00+09:00']) expect(html, left).not.toContain(left);
         expect(html).not.toMatch(DISCOUNT);
         const target = variant === 'crush' ? '짝남' : variant === 'ex' ? '전남친' : '남친';
         expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 31일까지 신규 등록 특별 연장"`);
@@ -123,7 +123,7 @@ describe('landing phases (12/11 12:00 and 12/31 23:59 KST)', () => {
 
     it.each([null, 'crush', 'ex'] as const)('names no deadline and no discount from 2027 (%s)', (variant) => {
         const html = servedPage('open', variant);
-        for (const left of ['12월 11일', '12월 31일', '마감', '연장', 'offer-label', 'deadline-countdown', 'data-deadline-at', 'led-line', 'og-deadline', 'og-extended']) {
+        for (const left of ['12월 11일', '12월 31일', '마감', '연장', 'offer-label', 'deadline-countdown', 'data-deadline-at', 'led-line', 'og-closing', 'og-extended']) {
             expect(html, left).not.toContain(left);
         }
         expect(html).not.toMatch(DISCOUNT);
@@ -137,7 +137,7 @@ describe('landing phases (12/11 12:00 and 12/31 23:59 KST)', () => {
     });
 
     it('ships a share card for every phase and arm', () => {
-        for (const name of ['og-deadline', 'og-extended', 'og-regular'].flatMap(base => ['', '-crush', '-ex'].map(arm =>
+        for (const name of ['og-closing', 'og-extended', 'og-regular'].flatMap(base => ['', '-crush', '-ex'].map(arm =>
             base === 'og-regular' ? `og${arm}-regular` : `${base}${arm}`))) {
             expect(readFileSync(`public/cherry/${name}.jpg`).length, name).toBeGreaterThan(10_000);
         }

@@ -16,7 +16,7 @@ import { CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT } from '@/lib/ser
 
 const landing = readFileSync(path.join(process.cwd(), 'public/cherry/landing.html'), 'utf8');
 
-// The launch copy checked here is the deadline page: pin the clock before its 12/11 12:00 KST switch.
+// The launch copy checked here is the deadline page: pin the clock before its 12/11 14:00 KST switch.
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 2 * 86_400_000);
@@ -39,7 +39,7 @@ describe('cherry landing routes after the first deadline', () => {
         const { GET } = await routes[route]();
         const response = await GET(new NextRequest(url));
         const html = await response.text();
-        expect(html).not.toMatch(/얼리버드|할인|12월 11일|35%|7,900|39,000|og-deadline/);
+        expect(html).not.toMatch(/얼리버드|할인|12월 11일|35%|7,900|39,000|og-closing/);
         expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 31일까지 신규 등록 특별 연장"`);
         expect(html).toContain(`https://yeosachin.com/cherry/og-extended${arm}.jpg`);
         expect(html).not.toMatch(/\/og(-crush|-ex)?\.jpg/);
@@ -57,7 +57,7 @@ describe('cherry landing routes after the first deadline', () => {
         vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 90_000);
         const { GET } = await routes.app();
         const response = await GET(new NextRequest('https://yeosachin.com/cherry'));
-        expect(await response.text()).toContain('12월 11일 오후 12시 신규 등록 마감');
+        expect(await response.text()).toContain('12월 11일 오후 2시 신규 등록 마감');
         expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=90');
     });
 });
@@ -84,7 +84,7 @@ describe('cherry landing variant', () => {
             '<span>전남친은 나랑 헤어지고</span>',
             '인스타 아이디 하나면 돼요',
             'placeholder="전남친 인스타그램 아이디"',
-            '/cherry/og-deadline-ex.jpg',
+            '/cherry/og-closing-ex.jpg',
             'class="fallback-count">전남친 팔로잉',
         ]) expect(html).toContain(text);
     });
@@ -114,7 +114,7 @@ describe('cherry landing variant', () => {
             '내 짝남은 내가 모르는 사이',
             '인스타 아이디 하나면 돼요',
             'placeholder="짝남 인스타그램 아이디"',
-            '/cherry/og-deadline-crush.jpg',
+            '/cherry/og-closing-crush.jpg',
             'class="fallback-count">짝남 팔로잉',
         ]) expect(html).toContain(text);
     });
@@ -139,7 +139,7 @@ describe('cherry landing variant', () => {
             const target = query === '?v=crush' ? '짝남' : '남친';
             expect(html).toContain(`<title>체리 · ${target} 맞팔 알리미</title>`);
             expect(html).toContain(`${target}이 맞팔하자마자 누군지 카톡으로 알려드려요.`);
-            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 11일 오후 12시 신규 등록 마감"`);
+            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 11일 오후 2시 신규 등록 마감"`);
             expect(html.match(/<details>/g)).toHaveLength(5);
             expect(html).not.toContain('<details open>');
         },
@@ -225,8 +225,8 @@ describe('cherry landing variant', () => {
     });
 
     it('ships the crush and ex share images', () => {
-        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-deadline-crush.jpg')).length).toBeGreaterThan(10_000);
-        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-deadline-ex.jpg')).length).toBeGreaterThan(10_000);
+        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-closing-crush.jpg')).length).toBeGreaterThan(10_000);
+        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-closing-ex.jpg')).length).toBeGreaterThan(10_000);
     });
 });
 
