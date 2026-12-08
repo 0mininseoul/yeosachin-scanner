@@ -4,6 +4,7 @@ import { z } from 'zod';
 export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v2';
 /** Versions checkout still takes: a card opened before a deploy keeps the sentences it showed. v1 had the payment-terms line. */
 const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', CHERRY_TERMS_VERSION] as const;
+export type CherryAcceptedTermsVersion = typeof ACCEPTED_TERMS_VERSIONS[number];
 /** The list price every discount on the card is measured against; sold as regular_* from 2026-12-11. */
 export const CHERRY_LIST_PRICE_KRW = 10000;
 
