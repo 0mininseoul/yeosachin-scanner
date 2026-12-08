@@ -302,13 +302,13 @@ if ('IntersectionObserver' in window) {
   watcher.observe(document.querySelector('#waitlist'));
 }
 
-// Earlybird countdown: the hero board and the floating bar run off one clock, down to the millisecond.
-// The page leaves the boards out once the earlybird is over; a page opened just before hides them at zero.
+// Registration deadline countdown: the hero board and the floating bar run off one clock, down to the millisecond.
+// The server swaps the deadline at each moment; a page opened just before hides the boards at zero.
 // Only boards on screen are redrawn, and with reduced motion the clock moves once a second.
-function startEarlybirdCountdown() {
-  const boards = Array.from(document.querySelectorAll('[data-earlybird-ends-at]'), (board) => ({
+function startDeadlineCountdown() {
+  const boards = Array.from(document.querySelectorAll('[data-deadline-at]'), (board) => ({
     board,
-    endsAt: Date.parse(board.dataset.earlybirdEndsAt),
+    endsAt: Date.parse(board.dataset.deadlineAt),
     digits: Array.from(board.querySelectorAll('.led strong'), (strong) => strong.firstChild),
     tiles: board.querySelectorAll('.led'),
     face: board.querySelector('[role="timer"]'),
@@ -317,6 +317,7 @@ function startEarlybirdCountdown() {
   }));
   if (!boards.length) return;
   const endsAt = boards[0].endsAt;
+  const spoken = document.querySelector('.countdown-caption span')?.textContent?.trim() || '마감까지';
   const hideAll = () => {
     for (const { board } of boards) board.hidden = true;
     for (const offer of document.querySelectorAll('.dock-offer')) offer.classList.remove('has-timer');
@@ -356,7 +357,7 @@ function startEarlybirdCountdown() {
       }
     }
     if (values[3] !== state.previous[3]) {
-      state.face?.setAttribute('aria-label', `얼리버드 할인 마감까지 ${values[0]}일 ${values[1]}시간 ${values[2]}분 ${values[3]}초`);
+      state.face?.setAttribute('aria-label', `${spoken} ${values[0]}일 ${values[1]}시간 ${values[2]}분 ${values[3]}초`);
     }
     state.previous = values;
   }
@@ -378,4 +379,4 @@ function startEarlybirdCountdown() {
   tick();
 }
 
-startEarlybirdCountdown();
+startDeadlineCountdown();

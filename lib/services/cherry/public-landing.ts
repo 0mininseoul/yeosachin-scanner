@@ -4,7 +4,7 @@ import type { NextRequest } from 'next/server';
 import { parseCherryVariant, renderCherryLanding } from '@/lib/services/cherry/landing-variant';
 import { CHERRY_PUBLIC_URL } from '@/lib/constants/cherry-public-url';
 import { CHERRY_LEGACY_URL, isCherryDomainLive } from './public-domain';
-import { cherryLandingCacheControl, dropEarlybirdCopy, isCherryEarlybirdOver, withRegularShareImages } from './landing-earlybird';
+import { cherryLandingCacheControl, cherryLandingPhase, landingCopyFor, shareImagesFor } from './landing-earlybird';
 import { parseReservationSource } from '@/public/cherry/reservation-source.mjs';
 
 // Read once per instance: Meta ad clicks carry a unique fbclid, so most of them miss the CDN cache.
@@ -19,13 +19,15 @@ export async function serveCherryLanding(request: NextRequest, onCherryHost: boo
     // On /ex only ?v=ex marks the Meta ad arm; any other value still shows the 전남친 page as organic.
     const variant = page && requested !== page ? null : requested;
     const source = parseReservationSource(params.get('utm_source'));
-    const earlybirdOver = isCherryEarlybirdOver();
-    let html = renderCherryLanding(earlybirdOver ? dropEarlybirdCopy(await landing) : await landing, {
+    // One clock for the copy and the cache header, so a page is never cached past the switch it was rendered for.
+    const now = Date.now();
+    const phase = cherryLandingPhase(now);
+    let html = renderCherryLanding(landingCopyFor(await landing, phase), {
         variant: source ? null : variant,
         concept: page ?? variant ?? parseCherryVariant(params.get('concept')),
         pixelId: process.env.CHERRY_META_PIXEL_ID?.trim() || null,
     });
-    if (earlybirdOver) html = withRegularShareImages(html);
+    html = shareImagesFor(html, phase);
     if (onCherryHost && page === 'ex') {
         html = html
             .replace(/<title>[^<]*<\/title>/, '<title>체리 · 인스타 전남친 맞팔 알리미</title>')
@@ -54,7 +56,7 @@ export async function serveCherryLanding(request: NextRequest, onCherryHost: boo
     return new Response(html, {
         headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            'Cache-Control': indexable ? cherryLandingCacheControl() : 'no-store',
+            'Cache-Control': indexable ? cherryLandingCacheControl(now) : 'no-store',
             ...(!indexable && { 'X-Robots-Tag': 'noindex, nofollow' }),
         },
     });
