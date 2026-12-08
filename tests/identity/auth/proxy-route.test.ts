@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server';
 import { encodeURIPath } from 'next/dist/shared/lib/encode-uri-path';
+import { readFileSync } from 'node:fs';
+import { posix, resolve } from 'node:path';
 
 const mocks = vi.hoisted(() => ({
     createServerClient: vi.fn(),
@@ -107,9 +109,37 @@ describe('Cherry public domain', () => {
         expect((await proxy(new NextRequest(newUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome'))).headers.get('location'))
             .toBe(oldUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome');
         expect((await proxy(new NextRequest(newUrl + '/cherry/attribution.mjs'))).headers.get('x-middleware-next')).toBe('1');
+        expect((await proxy(new NextRequest(newUrl + '/cherry/entry-source.mjs'))).headers.get('x-middleware-next')).toBe('1');
         expect(unstable_doesMiddlewareMatch({
             config, nextConfig: {}, url: newUrl + '/favicon.ico', headers: { host: 'cherry.yeosachin.com' },
         })).toBe(true);
+    });
+
+    // A module the landing imports but the Cherry host refuses kills the whole landing script.
+    it('serves every file the landing page and its modules load on the Cherry host', async () => {
+        const root = resolve(process.cwd(), 'public');
+        const html = readFileSync(resolve(root, 'cherry/landing.html'), 'utf8');
+        const files = new Set([...html.matchAll(/(?:src|href)="(\/cherry\/[^"?#]+\.\w+)/g)].map((match) => match[1]));
+        const modules = new Set<string>();
+        const pending = ['/cherry/landing.js'];
+        while (pending.length > 0) {
+            const file = pending.pop()!;
+            if (modules.has(file)) continue;
+            modules.add(file);
+            files.add(file);
+            const source = readFileSync(resolve(root, '.' + file), 'utf8');
+            for (const match of source.matchAll(/(?:\bfrom\s*|\bimport\(\s*)(['"])(\.{1,2}\/[^'"]+)\1/g)) {
+                pending.push(posix.join(posix.dirname(file), match[2]));
+            }
+        }
+        expect(files).toContain('/cherry/entry-source.mjs');
+        expect([...files].some((file) => file.startsWith('/cherry/3d/shared-'))).toBe(true);
+        const refused: string[] = [];
+        for (const file of files) {
+            const response = await proxy(new NextRequest(newUrl + file));
+            if (response.headers.get('x-middleware-next') !== '1') refused.push(file);
+        }
+        expect(refused).toEqual([]);
     });
 });
 

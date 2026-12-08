@@ -13,7 +13,7 @@ export function cherryRequestHostname(request: NextRequest): string {
     return request.headers.get('host')?.split(':')[0]?.toLowerCase() || request.nextUrl.hostname;
 }
 
-const PUBLIC_ASSET = /^\/cherry\/(?:(?:assets|3d)\/(?:[\w.-]+\/)*[\w.-]+|landing\.(?:css|js)|intro\.js|analytics\.js|campaign\.mjs|reservation-source\.mjs|attribution\.mjs|logo\.png)$/;
+const PUBLIC_ASSET = /^\/cherry\/(?:(?:assets|3d)\/(?:[\w.-]+\/)*[\w.-]+|landing\.(?:css|js)|intro\.js|analytics\.js|campaign\.mjs|reservation-source\.mjs|attribution\.mjs|entry-source\.mjs|logo\.png)$/;
 const MAIN_PAGE = /^\/(?:privacy|cherry\/(?:start|home|login|refund|reports\/[^/]+))$/;
 const RESERVATIONS = '/api/cherry/reservations';
 const TARGET_REPORTS = '/api/cherry/target-reports';
