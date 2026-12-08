@@ -8,7 +8,7 @@ import {
     VertexDispatchWindow,
     vertexDispatchFetch,
 } from './vertex-dispatch-window';
-import { generateWithMonogpt, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
+import { generateWithMonogpt, isMonogptBudgetLimitReason, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
 import {
     ANALYSIS_OPENAI_FALLBACK_STAGES,
     generateWithOpenAiFallback,
@@ -48,9 +48,10 @@ import {
     AI_AMBIGUOUS_GENERATION_ERROR_PREFIX,
     AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX,
     AI_RATE_LIMIT_ERROR_PREFIX,
-    GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
     classifyGeminiGenerationError,
     GeminiGenerationRequestRejectedError,
+    geminiRequestRejectionFinishReason,
+    readGeminiContentRejection,
     readGeminiHttpStatus,
 } from './gemini-generation-policy';
 import {
@@ -433,7 +434,7 @@ class RetryableGeminiRateLimitError extends Error {
     }
 }
 
-function sanitizeGenerationError(error: unknown, providerDispatched: boolean): Error {
+function sanitizeGenerationError(error: unknown, providerDispatched: boolean, budgetLimited: boolean): Error {
     const disposition = classifyGeminiGenerationError(error);
     if (disposition === 'rate_limited') {
         return new RetryableGeminiRateLimitError();
@@ -444,7 +445,12 @@ function sanitizeGenerationError(error: unknown, providerDispatched: boolean): E
         );
     }
     if (providerDispatched) {
-        return new GeminiGenerationRequestRejectedError(readGeminiHttpStatus(error));
+        // A MonoGPT 403 that names a budget or key limit is reported as the 402 it means, so no
+        // stage settles it as a refusal of this request: it stays loud for an operator.
+        return new GeminiGenerationRequestRejectedError(
+            budgetLimited ? 402 : readGeminiHttpStatus(error),
+            !budgetLimited && readGeminiContentRejection(error),
+        );
     }
     return new Error('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
 }
@@ -1498,7 +1504,11 @@ export async function analyzeWithGemini<T>(
                     throw generationError;
                 }
                 const disposition = classifyGeminiGenerationError(generationError);
-                const safeError = sanitizeGenerationError(generationError, providerDispatchStarted);
+                const monogptForbiddenReason = generationError instanceof MonogptForbiddenError
+                    ? await generationError.providerReason : null;
+                const safeError = sanitizeGenerationError(
+                    generationError, providerDispatchStarted, isMonogptBudgetLimitReason(monogptForbiddenReason),
+                );
                 await emitAttemptTelemetry({
                     tokenUsage: null,
                     usageComplete: false,
@@ -1519,8 +1529,8 @@ export async function analyzeWithGemini<T>(
                     disposition,
                     // This transport termination is distinct from pre-dispatch rejection
                     // and from a finish reason carried by a generated candidate.
-                    finishReason: safeError instanceof GeminiGenerationRequestRejectedError && safeError.httpStatus === 403
-                        ? GEMINI_HTTP_FORBIDDEN_FINISH_REASON : null,
+                    finishReason: safeError instanceof GeminiGenerationRequestRejectedError
+                        ? geminiRequestRejectionFinishReason(safeError) : null,
                     ...(includeCostTelemetry
                         ? {
                             preDispatchCostUsd: budgetReservation?.estimatedCostUsd ?? null,
@@ -1535,13 +1545,12 @@ export async function analyzeWithGemini<T>(
                         model: modelName,
                         attempt: attemptNumber,
                         http_status: safeError.httpStatus,
-                        ...(safeError.httpStatus === 403
-                            ? {
-                                provider_reason: generationError instanceof MonogptForbiddenError
-                                    ? await generationError.providerReason
-                                    : readVertexForbiddenReason(generationError),
-                            }
-                            : {}),
+                        ...(safeError.contentRejected ? { content_rejected: true } : {}),
+                        ...(generationError instanceof MonogptForbiddenError
+                            ? { provider_reason: monogptForbiddenReason }
+                            : safeError.httpStatus === 403
+                                ? { provider_reason: readVertexForbiddenReason(generationError) }
+                                : {}),
                     }));
                 }
                 throw devRateLimitSettlementError ?? safeError;

@@ -56,8 +56,12 @@ import {
 } from './replay-stateless-capability';
 import {
     AnalysisV2AiFeatureOverviewUnavailableError,
+    AnalysisV2AiFeatureUnavailableError,
     isAnalysisV2AiDeterministicFallbackError,
     isAnalysisV2RejectedRequestFallback,
+    isAnalysisV2SettledRequestRejection,
+    isAnalysisV2StoredResultInvalid,
+    markAnalysisV2StoredResultInvalid,
 } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import {
     buildV211EvidenceSpecificOverview,
@@ -1529,13 +1533,41 @@ function featureEscalationReason(
         : null;
 }
 
+/** Names the first schema issue by kind and letter-only field shape, never by value. */
+function storedResultIssue(error: z.ZodError): { code: string; path: string } {
+    const first = error.issues[0];
+    const path = (first?.path ?? []).slice(0, 12).map(segment => typeof segment === 'number'
+        ? '*'
+        : typeof segment === 'string' && /^[A-Za-z]{1,40}$/.test(segment) ? segment : '?');
+    return { code: first?.code ?? 'unknown', path: path.length === 0 ? '$' : path.join('.') };
+}
+
 async function prepareStagedResult<T>(
     audit: StagedAiAuditContext,
     schema: z.ZodType<T>
 ): Promise<{ cached: T | null; startingAttempt: number; singleProviderCall?: true }> {
     const prepared = await audit.prepare();
+    let cached: T | null = null;
+    if (prepared.result !== null) {
+        const parsed = schema.safeParse(prepared.result);
+        if (!parsed.success) {
+            // The checkpoint was accepted when it was stored, so the stage's rules changed or
+            // drifted since. Rereading it fails every time; the stage decides whether it can
+            // regenerate once or hold this candidate.
+            const issue = storedResultIssue(parsed.error);
+            console.warn(JSON.stringify({
+                event: 'analysis_v2.ai_stored_result_invalid',
+                stage: audit.resultIdentity.stage,
+                prompt_version: audit.resultIdentity.promptVersion,
+                schema_issue_code: issue.code,
+                schema_issue_path: issue.path,
+            }));
+            throw markAnalysisV2StoredResultInvalid(parsed.error);
+        }
+        cached = parsed.data;
+    }
     return {
-        cached: prepared.result === null ? null : schema.parse(prepared.result),
+        cached,
         startingAttempt: prepared.startingAttempt,
         ...(prepared.singleProviderCall ? { singleProviderCall: true as const } : {}),
     };
@@ -2925,10 +2957,13 @@ export async function genderTriageMicrobatch(
         // Unlike legacy single-account stages, an ambiguous *paid batch* is terminal for this
         // batch membership. Replaying or splitting it would risk charging a successful peer
         // twice. Keep this policy local to v2.9 so old stage fallback semantics remain exact.
+        // A stored batch that no longer passes the schema holds this batch as uncertain too:
+        // its accounts stay unresolved instead of failing the order.
         if (
             isAnalysisV2AiDeterministicFallbackError(error)
             || isAnalysisV2RejectedRequestFallback(error, 'genderTriage')
             || isAmbiguousGeminiGenerationError(error)
+            || isAnalysisV2StoredResultInvalid(error)
         ) {
             return projected.map(account => ({
                 accountId: account.accountId,
@@ -3497,6 +3532,8 @@ export async function featureAnalysis(
         return finalizeFeatureAnalysis(projection, features);
     } catch (error) {
         if (thinkingLevel !== undefined) throw error;
+        // A stored feature that fails today's schema holds only this candidate as unavailable.
+        if (isAnalysisV2StoredResultInvalid(error)) throw new AnalysisV2AiFeatureUnavailableError();
         if (repairOverview && error instanceof z.ZodError && error.issues.length > 0
             && error.issues.every(issue => {
                 const path = issue.path.join('.');
@@ -3650,19 +3687,35 @@ function buildPartnerSafetyResult(input: {
     });
 }
 
+/**
+ * Suffix of the one regeneration a stored result gets after it stops passing the stage schema.
+ * The prompt is unchanged; the new prompt version gives the regeneration its own operation key,
+ * attempt ledger, budget reservation and checkpoint, so the rejected checkpoint stays as audited.
+ */
+export const STORED_RESULT_REGENERATION_PROMPT_SUFFIX = ':stored-regen-v1';
+
+function partnerSafetyPromptVersion(policyVersion: AiStagePolicyVersion, storedResultRegeneration?: boolean) {
+    return storedResultRegeneration
+        ? `${getAiStagePolicy(policyVersion, 'partnerSafety').promptVersion}${STORED_RESULT_REGENERATION_PROMPT_SUFFIX}`
+        : undefined;
+}
+
 export function createPartnerSafetyResultIdentity(
     rawInput: PartnerSafetyInput,
     policyVersion: AiStagePolicyVersion = AI_STAGE_POLICY_VERSION,
     followupOutputHeadroom?: boolean,
+    storedResultRegeneration?: boolean,
 ): AnalysisV2AiResultIdentity | null {
     const input = partnerSafetyInputSchema.parse(rawInput);
     if (!input.contactSheet) return null;
+    const promptVersion = partnerSafetyPromptVersion(policyVersion, storedResultRegeneration);
     return stagedResultIdentity('partnerSafety', partnerSafetyPrompt(input), [{
         selectionId: input.contactSheet.selectionId,
         kind: 'contact_sheet',
         normalizedJpegBase64: input.contactSheet.normalizedJpegBase64,
     }], 'request', policyVersion, {
         maxOutputTokens: paidFollowupOutputLimit(policyVersion, 'partnerSafety', followupOutputHeadroom),
+        ...(promptVersion ? { promptVersion } : {}),
     });
 }
 
@@ -3673,7 +3726,12 @@ export function createPartnerSafetyResultIdentity(
 export async function partnerSafetyAnalysis(
     rawInput: PartnerSafetyInput,
     rawAuditContext?: StagedAiAuditContext,
-    options: { aiStagePolicyVersion?: AiStagePolicyVersion; followupOutputHeadroom?: boolean } = {},
+    options: {
+        aiStagePolicyVersion?: AiStagePolicyVersion;
+        followupOutputHeadroom?: boolean;
+        /** Run the one regeneration of a stored result that failed the schema. */
+        storedResultRegeneration?: boolean;
+    } = {},
 ): Promise<PartnerSafetyResult> {
     const input = partnerSafetyInputSchema.parse(rawInput);
     if (!input.contactSheet) {
@@ -3692,11 +3750,14 @@ export async function partnerSafetyAnalysis(
         throw new Error('A durable partner-safety audit context is required.');
     }
     const prompt = partnerSafetyPrompt(input);
+    const promptVersion = partnerSafetyPromptVersion(policyVersion, options.storedResultRegeneration);
     const identity = stagedResultIdentity('partnerSafety', prompt, [{
         selectionId: input.contactSheet.selectionId,
         kind: 'contact_sheet',
         normalizedJpegBase64: input.contactSheet.normalizedJpegBase64,
-    }], 'request', policyVersion, { escalationReason: null, maxOutputTokens: outputLimit });
+    }], 'request', policyVersion, {
+        escalationReason: null, maxOutputTokens: outputLimit, ...(promptVersion ? { promptVersion } : {}),
+    });
     const audit = parseAuditContext(rawAuditContext, identity);
     const responseSchema = partnerSafetyResponseSchemaFor(input.contactSheet);
     let assessment: z.infer<typeof partnerSafetyModelResponseSchema>;
@@ -3718,10 +3779,14 @@ export async function partnerSafetyAnalysis(
                 onAttemptTelemetry: audit.onAttemptTelemetry,
                 ...costRouteGenerationOptions(costRoute),
                 ...(outputLimit === undefined ? {} : { maxOutputTokens: outputLimit }),
+                ...(promptVersion ? { promptVersion } : {}),
                 ...stagedTelemetryOptions(audit, costRoute),
                 }
             ));
     } catch (error) {
+        // A stored assessment that fails the schema has no rejection receipt, so the database
+        // would refuse a fallback row for it. The caller regenerates once under a new key.
+        if (isAnalysisV2StoredResultInvalid(error)) throw error;
         if (
             !isAnalysisV2AiDeterministicFallbackError(error)
             && !isAnalysisV2RejectedRequestFallback(error, 'partnerSafety')
@@ -5135,6 +5200,12 @@ export async function highRiskNarrative(
         rejectionFeedback?: boolean;
         /** Rethrow a rejected summary so the caller can regenerate before the local repair. */
         deferLocalRepair?: boolean;
+        /**
+         * v2.11 summaries only. 'request': a provider refusal (403, or a 400/422 content
+         * rejection) settles this candidate with the template copy built from verified inputs.
+         * 'final': so does a rejected response, because no regeneration is left.
+         */
+        finalRejectionTemplate?: 'request' | 'final';
         escalationReason?: VertexAiEscalationReason | null;
         maxOutputTokens?: number;
     } = {},
@@ -5174,6 +5245,29 @@ export async function highRiskNarrative(
     type NarrativeResponse = z.infer<typeof highRiskNarrativeModelResponseSchema>;
     let response: NarrativeResponse;
     let auditedRejection: { repair?: NarrativeResponse; repairError?: unknown } | undefined;
+    // Only a rejection with a durable receipt qualifies: the database accepts a fallback row only
+    // for an operation whose request was refused or whose response was rejected. A stored result
+    // that fails the schema has neither, so it keeps its own path.
+    const templateFallback = (error: unknown): HighRiskNarrativeResult | undefined => {
+        const mode = options.finalRejectionTemplate;
+        if (!mode || !interactionSummary || policyVersion !== AI_STAGE_POLICY_V211_VERSION) return undefined;
+        const refused = isAnalysisV2SettledRequestRejection(error);
+        const rejected = mode === 'final' && !isAnalysisV2StoredResultInvalid(error)
+            && error instanceof Error && error.message.startsWith(AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX);
+        if (!refused && !rejected) return undefined;
+        const copy = repairInteractionSummary(input, media, sanitized, summaryVersion, profileFirst, responseSchema);
+        const parsed = copy ? responseSchema.safeParse(copy) : undefined;
+        if (!parsed?.success) return undefined;
+        console.warn(JSON.stringify({
+            event: 'analysis_v2.narrative_template_fallback',
+            reason: refused ? 'request_rejected' : 'response_rejected',
+        }));
+        return highRiskNarrativeResultSchemaFor(input, policyVersion).parse({
+            lines: [parsed.data.lines[0].text, parsed.data.lines[1].text],
+            evidenceRefs: [parsed.data.lines[0].evidenceRefs, parsed.data.lines[1].evidenceRefs],
+            source: 'safe_fallback',
+        });
+    };
     try {
         const prepared = await prepareStagedResult(audit, responseSchema);
         response = prepared.cached ?? responseSchema.parse(await analyzeWithGemini(
@@ -5226,6 +5320,8 @@ export async function highRiskNarrative(
         if (repaired) {
             response = repaired;
         } else {
+            const template = templateFallback(error);
+            if (template) return template;
             if (
                 !isAnalysisV2AiDeterministicFallbackError(error)
                 && !(error instanceof z.ZodError)

@@ -37,6 +37,7 @@ import {
     AnalysisV2AiTerminalUnavailableError,
 } from './v2-ai-fallback-policy';
 import {
+    GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON,
     GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
     GeminiGenerationRequestRejectedError,
 } from '@/lib/services/ai/gemini-generation-policy';
@@ -1236,6 +1237,13 @@ function isUsagelessForbidden(attempt: AnalysisV2AiAttemptRecord): boolean {
         && attempt.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON;
 }
 
+/** A terminal 400/422 content rejection that reported no usage; see the finish reason's note. */
+function isUsagelessContentRejection(attempt: AnalysisV2AiAttemptRecord): boolean {
+    return attempt.status === 'rejected' && attempt.terminalizedAt !== null
+        && attempt.usageMetadataStatus === 'missing'
+        && attempt.finishReason === GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON;
+}
+
 /** Bridges staged Gemini calls to checkpoint recovery, the intent ledger, and atomic results. */
 export function createAnalysisV2AiAuditAdapter<T>(
     options: CreateAnalysisV2AiAuditAdapterOptions<T>
@@ -1475,6 +1483,11 @@ export function createAnalysisV2AiAuditAdapter<T>(
                     terminal = true;
                     durableFeatureForbidden = resultIdentity.stage === 'featureAnalysis';
                     throw new GeminiGenerationRequestRejectedError(403);
+                }
+                if (last && isUsagelessContentRejection(last)
+                    && allowsAnalysisV2RejectedRequestFallback(resultIdentity.stage)) {
+                    terminal = true;
+                    throw new GeminiGenerationRequestRejectedError(null, true);
                 }
                 if (
                     (attempts.length === 4

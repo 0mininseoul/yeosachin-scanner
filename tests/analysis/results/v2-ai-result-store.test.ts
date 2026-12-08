@@ -2,6 +2,7 @@ import { channel } from 'node:diagnostics_channel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
+    GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON,
     GEMINI_HTTP_FORBIDDEN_FINISH_REASON,
     GeminiGenerationRequestRejectedError,
 } from '@/lib/services/ai/gemini-generation-policy';
@@ -1046,6 +1047,45 @@ describe('analysis V2 Gemini audit adapter', () => {
             } as unknown as AnalysisV2AiResultStore,
         });
         await expect(adapter.prepare()).rejects.toBeInstanceOf(GeminiGenerationRequestRejectedError);
+        expect(attemptStore.reserve).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['genderTriage', true],
+        ['highRiskNarrative', true],
+        ['featureAnalysis', false],
+        ['genderResolution', false],
+    ] as const)('replays a persisted content rejection for %s as settled only where the stage settles it', async (stage, settled) => {
+        const stageIdentity = identity({ stage, cacheScope: 'request' });
+        const attemptStore = {
+            reserve: vi.fn(),
+            terminalize: vi.fn(),
+            loadOperation: vi.fn().mockResolvedValue([reservation({
+                stage,
+                operationKey: stageIdentity.operationKey,
+                status: 'rejected',
+                usageMetadataStatus: 'missing',
+                usageComplete: false,
+                latencyMs: 800,
+                finishReason: GEMINI_HTTP_CONTENT_REJECTED_FINISH_REASON,
+                terminalizedAt: '2026-07-14T03:00:01.000Z',
+            })]),
+        };
+        const adapter = createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: stageIdentity, resultSchema, attemptStore,
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+                terminalizeSuccess: vi.fn(),
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        if (settled) {
+            const rejection = await adapter.prepare().catch((error: unknown) => error);
+            expect(rejection).toBeInstanceOf(GeminiGenerationRequestRejectedError);
+            expect(rejection).toMatchObject({ httpStatus: null, contentRejected: true });
+        } else {
+            await expect(adapter.prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        }
         expect(attemptStore.reserve).not.toHaveBeenCalled();
     });
 

@@ -63,7 +63,11 @@ import { planGenderTriageMicrobatches } from '@/lib/services/ai/gender-triage-mi
 import type { DevStandardProfileDelivery } from '@/lib/services/dev-ui/standard-profile-delivery';
 import type { ProfileReadySnapshot } from './v2-profile-media-inputs';
 import { planProfileGender, type PinProfileGenderPlan, type ProfileGenderGroup } from './v2-profile-gender-plan';
-import { AnalysisV2AiFeatureUnavailableError, AnalysisV2AiTerminalUnavailableError } from './v2-ai-fallback-policy';
+import {
+    AnalysisV2AiFeatureUnavailableError,
+    AnalysisV2AiTerminalUnavailableError,
+    isAnalysisV2StoredResultInvalid,
+} from './v2-ai-fallback-policy';
 import {
     AnalysisV2AiResultRecoveredCutoffError,
     AnalysisV2AiResultRecoveryPendingError,
@@ -1175,20 +1179,36 @@ export function createDurableAnalysisV2AiStageRuntime(
                     source: 'feature_only',
                 };
             }
-            const audit = adapter(
-                createAudit,
-                fence,
-                identity,
-                partnerSafetyModelResponseSchema
-            );
-            const result = await runPartnerSafety(
-                input,
-                audit,
-                { aiStagePolicyVersion: policyVersion, followupOutputHeadroom: fence.followupOutputHeadroom },
-            );
+            const options = { aiStagePolicyVersion: policyVersion, followupOutputHeadroom: fence.followupOutputHeadroom };
+            let operationIdentity = identity;
+            let result: Awaited<ReturnType<typeof runPartnerSafety>>;
+            try {
+                result = await runPartnerSafety(
+                    input,
+                    adapter(createAudit, fence, identity, partnerSafetyModelResponseSchema),
+                    options,
+                );
+            } catch (error) {
+                // A stored assessment that no longer passes the schema is regenerated once under
+                // its own operation key. Its ledger and budget reservation are new; a regenerated
+                // checkpoint is reused on redelivery, so no delivery pays for it twice.
+                // A recovery-only pass may read a stored result but never dispatch, so a new
+                // operation there could only wait for a call that never comes.
+                if (!isAnalysisV2StoredResultInvalid(error) || fence.schedulerRecoveryOnly) throw error;
+                const regenerated = createPartnerSafetyResultIdentity(
+                    input, policyVersion, fence.followupOutputHeadroom, true,
+                );
+                if (!regenerated) throw error;
+                operationIdentity = regenerated;
+                result = await runPartnerSafety(
+                    input,
+                    adapter(createAudit, fence, regenerated, partnerSafetyModelResponseSchema),
+                    { ...options, storedResultRegeneration: true },
+                );
+            }
             return {
                 result,
-                operationKey: identity.operationKey,
+                operationKey: operationIdentity.operationKey,
                 resultHash: result.source === 'gemini' && result.assessment
                     ? analysisV2CanonicalAiResultHash(result.assessment)
                     : null,
@@ -1244,17 +1264,22 @@ export function createDurableAnalysisV2AiStageRuntime(
             let { identity } = prepared;
             let result: HighRiskNarrativeResult;
             try {
+                // A provider refusal settles this candidate with the template copy at once.
                 result = await runNarrative(input, prepared.audit, {
-                    ...runOptions, ...(interactionSummary ? { deferLocalRepair: true } : {}),
+                    ...runOptions,
+                    ...(interactionSummary ? { deferLocalRepair: true, finalRejectionTemplate: 'request' as const } : {}),
                 });
             } catch (error) {
                 // A rejected summary, now or on redelivery, gets one regeneration that lists the
-                // checks. Its own operation key keeps the receipt; the local repair is the last resort.
+                // checks. Its own operation key keeps the receipt; the local repair, then the
+                // template copy, are the last resort, so one candidate no longer fails the order.
                 if (!interactionSummary || !(error instanceof Error)
                     || !error.message.startsWith(AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX)) throw error;
                 const retry = prepareVersion(version, true);
                 identity = retry.identity;
-                result = await runNarrative(input, retry.audit, { ...runOptions, rejectionFeedback: true });
+                result = await runNarrative(input, retry.audit, {
+                    ...runOptions, rejectionFeedback: true, finalRejectionTemplate: 'final',
+                });
             }
             const modelEnvelope = {
                 lines: [

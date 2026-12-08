@@ -11,6 +11,7 @@ import {
 import { remainingResolverAdmissionWait, withStandardResolverAdmission } from '@/lib/services/ai/standard-resolver-admission';
 import devRegistry from '@/config/dev-ui-deployment.json';
 import { ApiError } from '@google/genai';
+import { isAnalysisV2SettledRequestRejection } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import { z, type ZodType } from 'zod';
 import { issueReplayStatelessCapability } from '@/lib/services/ai/replay-stateless-capability';
 import {
@@ -184,9 +185,41 @@ describe('analyzeWithGemini generation retry policy', () => {
     });
 
     it.each([
-        ['workspace budget', { limit_source: 'openrouter_workspace_budget' }, undefined, 'OPENROUTER_WORKSPACE_BUDGET'],
-        ['key budget', { limit_source: 'openrouter_key_limit' }, undefined, 'OPENROUTER_KEY_LIMIT'],
-        ['guardrail budget', { limit_source: 'openrouter_guardrail_budget' }, undefined, 'OPENROUTER_GUARDRAIL_BUDGET'],
+        ['workspace budget', 'openrouter_workspace_budget', 'OPENROUTER_WORKSPACE_BUDGET'],
+        ['key budget', 'openrouter_key_limit', 'OPENROUTER_KEY_LIMIT'],
+        ['guardrail budget', 'openrouter_guardrail_budget', 'OPENROUTER_GUARDRAIL_BUDGET'],
+    ] as const)('reports a MonoGPT 403 for a %s as the loud 402 it means, never a settled refusal', async (
+        _case, limitSource, reason,
+    ) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        vi.stubEnv('ANALYSIS_OPENAI_API_KEY', '');
+        vi.stubEnv('CHERRY_OPENAI_API_KEY', '');
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'busy', status: 429 }));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        const fetch = vi.fn().mockResolvedValue(Response.json({
+            error: { code: 403, message: 'private-fixture-message', metadata: { limit_source: limitSource } },
+        }, { status: 403 }));
+        vi.stubGlobal('fetch', fetch);
+
+        const error = await analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'highRiskNarrative', maxAttempts: 3,
+        }).catch((caught: unknown) => caught);
+
+        expect(error).toMatchObject({ httpStatus: 402, contentRejected: false });
+        expect(isAnalysisV2SettledRequestRejection(error)).toBe(false);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', finishReason: null, usageMetadataStatus: 'missing',
+        }));
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: 402, provider_reason: reason });
+        expect(warn.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-fixture|sk-or-v1-test-placeholder/);
+    });
+
+    it.each([
         ['content policy', { error_type: 'content_policy_violation' }, undefined, 'OPENROUTER_CONTENT_POLICY_VIOLATION'],
         ['provider refusal', { error_type: 'refusal' }, undefined, 'OPENROUTER_REFUSAL'],
         ['permission', { error_type: 'permission_denied' }, undefined, 'OPENROUTER_PERMISSION_DENIED'],
@@ -465,6 +498,45 @@ describe('analyzeWithGemini generation retry policy', () => {
         expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             disposition: 'rejected', finishReason: 'REQUEST_HTTP_403',
         }));
+    });
+
+    it.each([
+        ['an OpenRouter content error type', 400, { error_type: 'content_policy_violation' }, true],
+        ['a Google block reason', 400, { raw: '{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}' }, true],
+        ['an escaped Google block reason', 422, { raw: { body: '{\\"finishReason\\":\\"SAFETY\\"}' } }, true],
+        ['a malformed request', 400, { raw: 'Invalid value at safety_settings[0].category' }, false],
+        ['a missing model', 404, { error_type: 'content_policy_violation' }, false],
+        ['bad credentials', 401, { error_type: 'refusal' }, false],
+        // A spent key limit is an operator problem, even when the body names a content reason.
+        ['an exhausted key limit', 402, { error_type: 'content_policy_violation' }, false],
+    ] as const)('audits a MonoGPT 4xx with %s as a content rejection only when it is one', async (
+        _case, status, metadata, content,
+    ) => {
+        vi.stubEnv('ANALYSIS_GEMINI_PROVIDER', 'monogpt');
+        vi.stubEnv('ANALYSIS_MONOGPT_OPENROUTER_KEY', 'sk-or-v1-test-placeholder');
+        // The Vertex fallback also refuses, so the attempt ends with the MonoGPT rejection.
+        mocks.generateContent.mockRejectedValueOnce(new ApiError({ message: 'denied', status: 403 }));
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const audit = stageAuditOptions();
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({
+            error: { code: status, message: 'private-fixture-message', metadata },
+        }, { status })));
+
+        await expect(withVertexDispatchAuthorization(async () => true, () => analyzeWithGemini('prompt', undefined, {
+            ...audit, schema: responseSchema, stage: 'privateAccountName', maxAttempts: 3,
+        }))).rejects.toMatchObject({
+            name: 'GeminiGenerationRequestRejectedError', httpStatus: status, contentRejected: content,
+        });
+
+        expect(audit.onAttemptTelemetry).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            disposition: 'rejected', usageMetadataStatus: 'missing',
+            finishReason: content ? 'REQUEST_HTTP_4XX_CONTENT' : null,
+        }));
+        const diagnostic = warn.mock.calls.map(([entry]) => String(entry))
+            .find(entry => entry.includes('gemini.generation_request_rejected'));
+        expect(JSON.parse(diagnostic ?? '{}')).toMatchObject({ http_status: status });
+        expect(JSON.parse(diagnostic ?? '{}').content_rejected).toBe(content ? true : undefined);
+        expect(warn.mock.calls.flat().map(String).join(' ')).not.toMatch(/private-fixture/);
     });
 
     it.each([
