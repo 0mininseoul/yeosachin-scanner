@@ -1,0 +1,110 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import type { CHERRY_LOOKUP_RESULTS, loadCherryTargetChecks } from '@/lib/services/cherry/admin';
+import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
+import type { ChipTone } from './console-data';
+
+type Lookups = Awaited<ReturnType<typeof loadCherryTargetChecks>>;
+type Outcome = typeof CHERRY_LOOKUP_RESULTS[number] | 'pending';
+type Filter = { query: string; result: Outcome | ''; page: number };
+
+const DATE_TIME = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', dateStyle: 'medium', timeStyle: 'medium', hour12: false });
+const COUNT = new Intl.NumberFormat('ko-KR');
+/** What the visitor was told, in the order the start page decides it. */
+const OUTCOMES: Record<Outcome, { label: string; tone: ChipTone }> = {
+    ok: { label: '등록 가능', tone: 'ok' },
+    private: { label: '비공개 계정', tone: 'restricted' },
+    too_large: { label: '인원 초과', tone: 'warn' },
+    too_small: { label: '인원 부족', tone: 'warn' },
+    verified: { label: '인증 계정', tone: 'warn' },
+    blocked: { label: '등록 차단', tone: 'block' },
+    not_found: { label: '없는 계정', tone: 'none' },
+    unavailable: { label: '확인 실패', tone: 'block' },
+    pending: { label: '확인 중', tone: 'info' },
+};
+const SUBSCRIPTION: Record<string, string> = {
+    preparing: '구독 준비 중', active: '구독 중', paused: '구독 멈춤', past_due: '결제 대기', ended: '구독 종료',
+};
+
+function count(value: number | null): string {
+    return value === null ? '-' : COUNT.format(value);
+}
+
+/** Every Instagram ID typed into Cherry's landing or start page, like the analyzer's Preflight list. */
+export function CherryLookupsView() {
+    const [search, setSearch] = useState('');
+    const [filter, setFilter] = useState<Filter>({ query: '', result: '', page: 1 });
+    const [state, setState] = useState<{ key: string; data: Lookups | null } | null>(null);
+    const [version, setVersion] = useState(0);
+    const key = `${filter.query}|${filter.result}|${filter.page}|${version}`;
+
+    useEffect(() => {
+        const controller = new AbortController();
+        const params = new URLSearchParams({ view: 'lookups', q: filter.query, result: filter.result, page: String(filter.page) });
+        fetch(`/api/admin/cherry?${params}`, { cache: 'no-store', signal: controller.signal })
+            .then(async response => {
+                if (!response.ok) throw new Error('unavailable');
+                return response.json() as Promise<Lookups>;
+            })
+            .then(data => { if (!controller.signal.aborted) setState({ key, data }); })
+            .catch(() => { if (!controller.signal.aborted) setState({ key, data: null }); });
+        return () => controller.abort();
+    }, [key, filter.query, filter.result, filter.page]);
+
+    const current = state?.key === key ? state : null;
+    const data = current?.data;
+    const total = data ? Object.values(data.counts).reduce((sum, value) => sum + value, 0) : null;
+
+    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다."
+        actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
+        <div className="ac-tools-bar">
+            <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
+            <label className="ac-field ac-field--inline">결과
+                <select value={filter.result} onChange={event => setFilter({ ...filter, result: event.target.value as Outcome | '', page: 1 })}>
+                    <option value="">전체{total === null ? '' : ` (${COUNT.format(total)})`}</option>
+                    {(Object.keys(OUTCOMES) as Outcome[]).map(value => <option key={value} value={value}>
+                        {OUTCOMES[value].label}{data ? ` (${COUNT.format(data.counts[value])})` : ''}
+                    </option>)}
+                </select>
+            </label>
+            <form className="ac-search" role="search" onSubmit={event => { event.preventDefault(); setFilter({ ...filter, query: search.trim(), page: 1 }); }}>
+                <label htmlFor="cherry-lookup-search" className="ac-sr">인스타그램 아이디 검색</label>
+                <input id="cherry-lookup-search" type="search" autoComplete="off" maxLength={60} value={search} placeholder="인스타그램 아이디" onChange={event => setSearch(event.target.value)} />
+                <button className="ac-btn" type="submit">검색</button>
+                {filter.query ? <button className="ac-link" type="button" onClick={() => { setSearch(''); setFilter({ ...filter, query: '', page: 1 }); }}>초기화</button> : null}
+            </form>
+        </div>
+        {current && !data ? <ErrorNotice message="ID 조회 기록을 불러오지 못했습니다." onRetry={() => setVersion(value => value + 1)} /> : null}
+        <div className="ac-table-box"><table className="ac-table" aria-label="ID 조회 기록">
+            <thead><tr>{['입력 일시', '입력한 아이디', '팔로워', '팔로잉', '게시물', '결과', '입력한 사람', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+            <tbody>{data?.rows.length ? data.rows.map(row => {
+                const outcome = row.result ? OUTCOMES[row.result as Outcome] : null;
+                return <tr key={row.id}>
+                    <td className="ac-muted"><time dateTime={row.createdAt}>{DATE_TIME.format(new Date(row.createdAt))}</time></td>
+                    <td>
+                        <a className="ac-strong ac-lookup-handle" href={`https://www.instagram.com/${encodeURIComponent(row.username)}/`} target="_blank" rel="noreferrer noopener">@{row.username}</a>
+                        <span className="ac-sub">{row.fullName || (row.result === 'pending' ? '확인 중' : '이름 없음')}</span>
+                    </td>
+                    <td className="ac-tabular">{count(row.followersCount)}</td>
+                    <td className="ac-tabular">{count(row.followingCount)}</td>
+                    <td className="ac-tabular">{count(row.postsCount)}</td>
+                    <td>
+                        {outcome ? <Chip tone={outcome.tone}>{outcome.label}</Chip> : <span className="ac-muted">결과 없음</span>}
+                        {row.aiHeadline ? <span className="ac-sub" title={row.aiHeadline}>AI 요약 있음</span> : null}
+                        {row.attempts > 1 ? <span className="ac-sub">{row.attempts}번 시도</span> : null}
+                    </td>
+                    <td>{row.member
+                        ? <><b className="ac-strong">{row.member.name || row.member.email}</b><span className="ac-sub">{[row.member.name ? row.member.email : null, row.byOperator ? '운영자가 무료 이용권으로 조회' : null].filter(Boolean).join(' · ') || '회원'}</span></>
+                        : <><b className="ac-strong">비로그인</b><span className="ac-sub">{row.visitor ? `방문자 ${row.visitor}` : '방문자 미상'}</span></>}</td>
+                    <td>{row.subscription ? <Chip tone={row.subscription === 'active' ? 'ok' : row.subscription === 'ended' ? 'none' : 'warn'}>{SUBSCRIPTION[row.subscription] ?? row.subscription}</Chip> : <span className="ac-muted">-</span>}</td>
+                </tr>;
+            }) : <EmptyRow colSpan={8}>{current ? (data ? (filter.query || filter.result ? '조건에 맞는 조회가 없습니다.' : '아직 입력된 아이디가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+        </table></div>
+        {data && (filter.page > 1 || data.hasNext) ? <div className="ac-tools-bar" aria-label="페이지">
+            <button className="ac-btn" type="button" disabled={filter.page === 1} onClick={() => setFilter({ ...filter, page: filter.page - 1 })}>이전</button>
+            <span>{filter.page}페이지</span>
+            <button className="ac-btn" type="button" disabled={!data.hasNext} onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>다음</button>
+        </div> : null}
+    </Card>;
+}

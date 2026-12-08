@@ -355,3 +355,76 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
         }),
     };
 }
+
+export const CHERRY_LOOKUP_RESULTS = ['ok', 'private', 'not_found', 'too_large', 'too_small', 'verified', 'blocked', 'unavailable'] as const;
+const lookupQuery = recordQuery.extend({
+    // An unknown filter shows everything rather than failing the page.
+    result: z.enum([...CHERRY_LOOKUP_RESULTS, 'pending']).or(z.literal('')).catch(''),
+});
+
+interface CherryLookupRecordRow {
+    id: string; username: string; status: 'queued' | 'running' | 'done' | 'failed'; result_code: string | null;
+    full_name: string | null; followers_count: number | null; following_count: number | null; posts_count: number | null;
+    attempts: number; created_at: string; completed_at: string | null; user_id: string | null; ip_hash: string | null;
+    analysis: { headline?: unknown } | null;
+    users: { email: string; name: string | null } | null;
+}
+
+/**
+ * Every account ID typed into the landing or start page, newest first, with the public counts its lookup found.
+ * A repeat of the same ID by the same visitor within 30 minutes reuses the earlier lookup, so it shows once.
+ */
+export async function loadCherryTargetChecks(input: unknown) {
+    const { query, page, result } = lookupQuery.parse(input ?? {});
+    const from = (page - 1) * PAGE_SIZE;
+    const handle = query.replace(/^@+/, '').toLowerCase().replace(/[\\%_]/g, '\\$&');
+    const filtered = (select: string, options: { count: 'exact'; head?: boolean }) => {
+        let list = supabaseAdmin.from('cherry_target_checks').select(select, options);
+        if (handle) list = list.ilike('username', `%${handle}%`);
+        return list;
+    };
+    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, attempts, created_at, completed_at, user_id, ip_hash, analysis, users(email, name)', { count: 'exact' });
+    if (result === 'pending') list = list.in('status', ['queued', 'running']);
+    else if (result) list = list.eq('result_code', result);
+    // Counts per outcome for the same search, so the filter shows where lookups end up.
+    const countFor = async (outcome: typeof CHERRY_LOOKUP_RESULTS[number] | 'pending') => {
+        const head = filtered('id', { count: 'exact', head: true });
+        const { count, error } = await (outcome === 'pending' ? head.in('status', ['queued', 'running']) : head.eq('result_code', outcome));
+        assertNoDatabaseError('admin_target_check_counts', error);
+        return [outcome, count ?? 0] as const;
+    };
+    const [listed, counts] = await Promise.all([
+        list.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + PAGE_SIZE - 1),
+        Promise.all([...CHERRY_LOOKUP_RESULTS, 'pending' as const].map(countFor)),
+    ]);
+    assertNoDatabaseError('admin_target_checks', listed.error);
+    const records = (listed.data ?? []) as unknown as CherryLookupRecordRow[];
+    // A lookup "became" a subscription when the same member registered the same account.
+    const members = [...new Set(records.flatMap(row => row.user_id ? [row.user_id] : []))];
+    const subscriptions = members.length === 0 ? [] : await rows('cherry_subscriptions', table => table
+        .select('user_id, target_username, status').in('user_id', members).neq('status', 'awaiting_payment')
+        .order('created_at', { ascending: false }));
+    const subscribed = new Map<string, string>();
+    for (const row of subscriptions) {
+        const key = `${row.user_id}|${row.target_username}`;
+        if (!subscribed.has(key)) subscribed.set(key, String(row.status));
+    }
+    return {
+        count: listed.count ?? 0, hasNext: from + PAGE_SIZE < (listed.count ?? 0),
+        counts: Object.fromEntries(counts) as Record<typeof CHERRY_LOOKUP_RESULTS[number] | 'pending', number>,
+        rows: records.map(row => ({
+            id: row.id, username: row.username, fullName: row.full_name,
+            // A failed lookup ran out of attempts; the visitor saw "확인할 수 없어요".
+            result: row.status === 'failed' ? 'unavailable' : row.status === 'queued' || row.status === 'running' ? 'pending' : row.result_code,
+            followersCount: row.followers_count, followingCount: row.following_count, postsCount: row.posts_count,
+            attempts: row.attempts, createdAt: row.created_at, completedAt: row.completed_at,
+            member: row.users ? { email: row.users.email, name: row.users.name } : null,
+            // A free pass from the console looks the account up as `operator:<id>`, not as the member typing it.
+            byOperator: row.ip_hash?.startsWith('operator:') === true,
+            // Anonymous visitors are grouped by a short slice of the salted IP hash, never the address.
+            visitor: row.user_id || !row.ip_hash || row.ip_hash.startsWith('operator:') ? null : row.ip_hash.slice(0, 6),
+            aiHeadline: typeof row.analysis?.headline === 'string' ? row.analysis.headline : null,
+            subscription: row.user_id ? subscribed.get(`${row.user_id}|${row.username}`) ?? null : null,
+        })),
+    };
+}

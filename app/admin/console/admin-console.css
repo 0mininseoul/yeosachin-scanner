@@ -504,3 +504,7 @@ td.ac-empty { text-align: center; }
 .ac-manual-text { margin: 0; padding: 10px 12px; border-radius: 8px; background: #fff; border: 1px solid var(--ac-line-soft); font: inherit; font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ac-manual-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ac-manual-actions .ac-btn { flex: 1 1 120px; min-height: 44px; text-decoration: none; }
+
+/* Cherry ID lookup log: the typed handle opens the public profile without looking like a stray browser link. */
+.ac-lookup-handle { color: inherit; text-decoration: none; }
+.ac-lookup-handle:hover, .ac-lookup-handle:focus-visible { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }
