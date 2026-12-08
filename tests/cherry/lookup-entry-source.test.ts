@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    classifyCherryEntry, cherryEntryCookieFor, cherryEntryFromVisit, cherryEntryLabel, decodeCherryEntry, encodeCherryEntry,
+    classifyCherryEntry, cherryEntryCookieFor, cherryEntryFromVisit, cherryEntryLabel, cherryEntryTags, cherryEntryTagsText,
+    decodeCherryEntry, encodeCherryEntry,
 } from '@/public/cherry/entry-source.mjs';
 
 const AD = '?v=crush&utm_source=meta&utm_medium=paid_social&utm_campaign=cherry_ab_1124&utm_content=c1_crush_v2';
@@ -9,7 +10,10 @@ const cookieValue = (line: string | null) => line?.split(';')[0].split('=').slic
 describe('cherry lookup entry source', () => {
     it('keeps only the tags, the ad arm and the referrer host of a visit', () => {
         expect(cherryEntryFromVisit({ search: AD, referrer: 'https://l.instagram.com/?u=secret&e=abc', arm: 'crush' }))
-            .toEqual({ utmSource: 'meta', utmMedium: 'paid_social', utmContent: 'c1_crush_v2', arm: 'crush', ref: 'l.instagram.com' });
+            .toEqual({
+                utmSource: 'meta', utmMedium: 'paid_social', utmCampaign: 'cherry_ab_1124', utmContent: 'c1_crush_v2', arm: 'crush',
+                ref: 'l.instagram.com',
+            });
         // Our own pages, odd schemes and junk tags say nothing.
         expect(cherryEntryFromVisit({ search: '?utm_source=<script>', referrer: 'https://cherry.yeosachin.com/ex', arm: 'nope' })).toEqual({});
         expect(cherryEntryFromVisit({ search: '', referrer: 'android-app://com.google.android.gm/', arm: null })).toEqual({});
@@ -34,6 +38,23 @@ describe('cherry lookup entry source', () => {
         expect(decodeCherryEntry(encodeURIComponent('r=https://evil.example/path?x=1'))).toBeUndefined();
         expect(cherryEntryCookieFor('garbage', { ref: 'www.google.com' }, 'yeosachin.com')).not.toBeNull();
         expect(decodeCherryEntry(encodeCherryEntry({ utmSource: 'threads' }))).toEqual({ utmSource: 'threads' });
+    });
+
+    it('stores the utm tags, ad arm and referrer host for the console, and reads them back defensively', () => {
+        const ad = cherryEntryFromVisit({ search: AD, referrer: 'https://l.instagram.com/x', arm: 'crush' });
+        const tags = cherryEntryTags(decodeCherryEntry(encodeCherryEntry(ad)));
+        expect(tags).toEqual({
+            utm_source: 'meta', utm_medium: 'paid_social', utm_campaign: 'cherry_ab_1124', utm_content: 'c1_crush_v2', v: 'crush',
+            ref: 'l.instagram.com',
+        });
+        expect(cherryEntryTagsText(tags)).toBe(
+            'utm_source=meta · utm_medium=paid_social · utm_campaign=cherry_ab_1124 · utm_content=c1_crush_v2 · v=crush · ref=l.instagram.com');
+        expect(cherryEntryTags({})).toBeNull();
+        expect(cherryEntryTags(undefined)).toBeNull();
+        expect(cherryEntryTagsText({ utm_source: 'threads' })).toBe('utm_source=threads');
+        expect(cherryEntryTagsText({ utm_source: '<b>', v: 'zz', ref: 'https://x.com/a', other: 'y' })).toBeNull();
+        expect(cherryEntryTagsText(null)).toBeNull();
+        expect(cherryEntryTagsText(['utm_source'])).toBeNull();
     });
 
     it.each([
@@ -114,7 +135,10 @@ describe('POST /api/cherry/target-checks entry source', () => {
         const entry = encodeCherryEntry(cherryEntryFromVisit({ search: AD, referrer: '', arm: 'crush' }));
         const response = await lookup({ cookie: `other=1; cherry_entry=${entry}; cherry_attr=s-threads`, 'user-agent': 'Instagram 309' });
         expect(response.status).toBe(200);
-        expect(route.record).toHaveBeenCalledWith('check-1', { source: 'meta_ad', detail: 'crush:c1_crush_v2' });
+        expect(route.record).toHaveBeenCalledWith('check-1', {
+            source: 'meta_ad', detail: 'crush:c1_crush_v2',
+            tags: { utm_source: 'meta', utm_medium: 'paid_social', utm_campaign: 'cherry_ab_1124', utm_content: 'c1_crush_v2', v: 'crush' },
+        });
         expect(route.kick).toHaveBeenCalledWith({ kind: 'target_check', id: 'check-1' });
     });
 
@@ -129,6 +153,6 @@ describe('POST /api/cherry/target-checks entry source', () => {
         const response = await lookup({ cookie: 'cherry_entry=%E0%A4%A; cherry_attr=zzz' });
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ id: 'check-2' });
-        expect(route.record).toHaveBeenCalledWith('check-2', { source: 'direct', detail: null });
+        expect(route.record).toHaveBeenCalledWith('check-2', { source: 'direct', detail: null, tags: null });
     });
 });

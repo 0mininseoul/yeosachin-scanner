@@ -7,7 +7,7 @@ import { normalizeTargetUsername } from '@/lib/services/cherry/instagram';
 import { cherryJson, cherryUser, readCherryMutation } from '@/lib/services/cherry/session';
 import { kickCherryWorker } from '@/lib/services/cherry/worker-kick';
 import { CHERRY_ATTRIBUTION_COOKIE, decodeCherryAttribution } from '@/public/cherry/attribution.mjs';
-import { CHERRY_ENTRY_COOKIE, classifyCherryEntry, decodeCherryEntry } from '@/public/cherry/entry-source.mjs';
+import { CHERRY_ENTRY_COOKIE, cherryEntryTags, classifyCherryEntry, decodeCherryEntry } from '@/public/cherry/entry-source.mjs';
 
 /**
  * Where the visitor came from, from the landing's cookies and the browser itself; only a short key and detail are
@@ -19,11 +19,15 @@ function entryOf(request: Request) {
             const [name, ...rest] = part.trim().split('=');
             return [name, rest.join('=')] as const;
         }));
-        return classifyCherryEntry({
-            entry: decodeCherryEntry(cookies.get(CHERRY_ENTRY_COOKIE)),
-            userAgent: request.headers.get('user-agent'),
-            attribution: decodeCherryAttribution(cookies.get(CHERRY_ATTRIBUTION_COOKIE)),
-        });
+        const entry = decodeCherryEntry(cookies.get(CHERRY_ENTRY_COOKIE));
+        return {
+            ...classifyCherryEntry({
+                entry, userAgent: request.headers.get('user-agent'),
+                attribution: decodeCherryAttribution(cookies.get(CHERRY_ATTRIBUTION_COOKIE)),
+            }),
+            // The visit's own utm tags, ad arm and referrer host, shown beside the channel in the console.
+            tags: cherryEntryTags(entry),
+        };
     } catch {
         return null;
     }

@@ -25,14 +25,19 @@ export const cherryEntrySourceLabels = Object.freeze({
 
 /** @typedef {keyof typeof cherryEntrySourceLabels} CherryEntrySource */
 /**
- * What the visit itself said. Only tags, the ad arm and a referrer host are kept, never a full URL.
- * @typedef {{ utmSource?: string, utmMedium?: string, utmContent?: string, arm?: 'bf' | 'crush' | 'ex', ref?: string }} CherryEntry
+ * What the visit itself said. Only utm tags, the ad arm and a referrer host are kept, never a full URL.
+ * @typedef {{ utmSource?: string, utmMedium?: string, utmCampaign?: string, utmContent?: string, arm?: 'bf' | 'crush' | 'ex', ref?: string }} CherryEntry
  */
 
 const ARM_LABELS = Object.freeze({ bf: '남친', crush: '짝남', ex: '전남친' });
 const ARMS = new Set(Object.keys(ARM_LABELS));
 const TAG = /^[a-z0-9][a-z0-9._-]{0,59}$/;
 const HOST = /^[a-z0-9.-]{1,100}$/;
+/** Entry field, its URL parameter (and stored tag name), and its short cookie key. */
+const UTM_FIELDS = /** @type {const} */ ([
+  ['utmSource', 'utm_source', 's'], ['utmMedium', 'utm_medium', 'm'],
+  ['utmCampaign', 'utm_campaign', 'n'], ['utmContent', 'utm_content', 'c'],
+]);
 
 /** @param {unknown} value */
 function tag(value) {
@@ -51,14 +56,20 @@ function isInternal(host) {
   return host === 'yeosachin.com' || host.endsWith('.yeosachin.com') || host === 'localhost' || host === '127.0.0.1';
 }
 
+/** @param {unknown} value @returns {string | undefined} */
+function host(value) {
+  if (typeof value !== 'string') return undefined;
+  const cleaned = value.toLowerCase();
+  return HOST.test(cleaned) && !isInternal(cleaned) ? cleaned : undefined;
+}
+
 /** @param {string} referrer @returns {string | undefined} */
 function referrerHost(referrer) {
   if (!referrer) return undefined;
   try {
     const url = new URL(referrer);
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
-    const host = url.hostname.toLowerCase();
-    return HOST.test(host) && !isInternal(host) ? host : undefined;
+    return host(url.hostname);
   } catch {
     return undefined;
   }
@@ -66,7 +77,27 @@ function referrerHost(referrer) {
 
 /** @param {CherryEntry} entry */
 function isEmpty(entry) {
-  return !entry.utmSource && !entry.utmMedium && !entry.utmContent && !entry.arm && !entry.ref;
+  return Object.keys(entry).length === 0;
+}
+
+/**
+ * @param {(name: string) => unknown} read the value for a URL parameter / cookie key
+ * @param {'url' | 'cookie'} keys
+ * @param {unknown} entryArm
+ * @param {string | undefined} ref
+ * @returns {CherryEntry}
+ */
+function buildEntry(read, keys, entryArm, ref) {
+  /** @type {CherryEntry} */
+  const entry = {};
+  for (const [field, param, short] of UTM_FIELDS) {
+    const value = tag(read(keys === 'url' ? param : short));
+    if (value) entry[field] = value;
+  }
+  const visitArm = arm(entryArm);
+  if (visitArm) entry.arm = visitArm;
+  if (ref) entry.ref = ref;
+  return entry;
 }
 
 /**
@@ -76,27 +107,13 @@ function isEmpty(entry) {
  */
 export function cherryEntryFromVisit(visit) {
   const params = new URLSearchParams(visit.search);
-  /** @type {CherryEntry} */
-  const entry = {};
-  const utmSource = tag(params.get('utm_source'));
-  const utmMedium = tag(params.get('utm_medium'));
-  const utmContent = tag(params.get('utm_content'));
-  const visitArm = arm(visit.arm);
-  const ref = referrerHost(visit.referrer);
-  if (utmSource) entry.utmSource = utmSource;
-  if (utmMedium) entry.utmMedium = utmMedium;
-  if (utmContent) entry.utmContent = utmContent;
-  if (visitArm) entry.arm = visitArm;
-  if (ref) entry.ref = ref;
-  return entry;
+  return buildEntry(name => params.get(name), 'url', visit.arm, referrerHost(visit.referrer));
 }
 
 /** @param {CherryEntry} entry */
 export function encodeCherryEntry(entry) {
   const params = new URLSearchParams();
-  if (entry.utmSource) params.set('s', entry.utmSource);
-  if (entry.utmMedium) params.set('m', entry.utmMedium);
-  if (entry.utmContent) params.set('c', entry.utmContent);
+  for (const [field, , short] of UTM_FIELDS) if (entry[field]) params.set(short, /** @type {string} */ (entry[field]));
   if (entry.arm) params.set('a', entry.arm);
   if (entry.ref) params.set('r', entry.ref);
   // An empty visit is stored too, as "-": the first look was direct.
@@ -109,7 +126,7 @@ export function encodeCherryEntry(entry) {
  * @returns {CherryEntry | undefined}
  */
 export function decodeCherryEntry(value) {
-  if (typeof value !== 'string' || !value || value.length > 400) return undefined;
+  if (typeof value !== 'string' || !value || value.length > 600) return undefined;
   let text;
   try {
     text = decodeURIComponent(value);
@@ -118,20 +135,46 @@ export function decodeCherryEntry(value) {
   }
   if (text === '-') return {};
   const params = new URLSearchParams(text);
-  /** @type {CherryEntry} */
-  const entry = {};
-  const utmSource = tag(params.get('s'));
-  const utmMedium = tag(params.get('m'));
-  const utmContent = tag(params.get('c'));
-  const entryArm = arm(params.get('a'));
-  const ref = params.get('r')?.toLowerCase();
-  if (utmSource) entry.utmSource = utmSource;
-  if (utmMedium) entry.utmMedium = utmMedium;
-  if (utmContent) entry.utmContent = utmContent;
-  if (entryArm) entry.arm = entryArm;
-  if (ref && HOST.test(ref) && !isInternal(ref)) entry.ref = ref;
+  const entry = buildEntry(name => params.get(name), 'cookie', params.get('a'), host(params.get('r')));
   // A cookie whose every field is unreadable counts as none, so it cannot hold a later visit back.
   return isEmpty(entry) ? undefined : entry;
+}
+
+/**
+ * What is stored with a lookup and shown in the console: the utm tags, the ad arm (`v`) and the referrer host
+ * (`ref`), under their URL names. Null when the visit said nothing.
+ * @param {CherryEntry | undefined} entry
+ * @returns {Record<string, string> | null}
+ */
+export function cherryEntryTags(entry) {
+  if (!entry || isEmpty(entry)) return null;
+  /** @type {Record<string, string>} */
+  const tags = {};
+  for (const [field, param] of UTM_FIELDS) if (entry[field]) tags[param] = /** @type {string} */ (entry[field]);
+  if (entry.arm) tags.v = entry.arm;
+  if (entry.ref) tags.ref = entry.ref;
+  return tags;
+}
+
+/**
+ * Console side: stored tags read back defensively, in a fixed order, e.g.
+ * "utm_source=meta · utm_medium=paid_social · utm_campaign=cherry_ab_1124 · utm_content=c1_crush_v2 · v=crush".
+ * @param {unknown} stored
+ * @returns {string | null}
+ */
+export function cherryEntryTagsText(stored) {
+  if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return null;
+  const record = /** @type {Record<string, unknown>} */ (stored);
+  const parts = [];
+  for (const [, param] of UTM_FIELDS) {
+    const value = tag(record[param]);
+    if (value) parts.push(`${param}=${value}`);
+  }
+  const storedArm = arm(record.v);
+  if (storedArm) parts.push(`v=${storedArm}`);
+  const ref = host(record.ref);
+  if (ref) parts.push(`ref=${ref}`);
+  return parts.length ? parts.join(' · ') : null;
 }
 
 /**
