@@ -157,7 +157,8 @@ describe('pre-analysis result', () => {
         await show(result(tooLargeView()).element);
         expect(host.querySelector('h1')?.textContent).toBe('팔로워·팔로잉이 많은 계정이에요');
         expect([...host.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['1,240', '612', '88']);
-        expect(text()).toContain('1,500명이 넘는 계정은 곧 지원될 예정이에요');
+        expect(text()).toContain('2,000명이 넘는 계정은 곧 지원될 예정이에요');
+        expect(text()).toContain('지금은 팔로워와 팔로잉을 합쳐 2,000명까지만 새 맞팔 알림을 받을 수 있어요.');
         expect(text()).not.toContain('🔒 비공개');
         expect(text()).not.toMatch(/\d[\d,]*원|%|할인/);
         expect(button('새 맞팔 알림 받기')).toBeUndefined();
@@ -171,7 +172,7 @@ describe('pre-analysis result', () => {
         expect(fetchMock).toHaveBeenCalledWith('/api/cherry/private-requests', expect.objectContaining({
             method: 'POST', body: JSON.stringify({ targetCheckId: ID }),
         }));
-        expect(text()).toContain('1,500명이 넘는 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.');
+        expect(text()).toContain('2,000명이 넘는 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.');
     });
 
     it('confirms a verified reservation instead of the fold', async () => {

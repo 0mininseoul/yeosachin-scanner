@@ -8,6 +8,7 @@ const migrations = [
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
     '20261201200000_cherry_open_preanalysis.sql', '20261208223000_cherry_too_large_alert_requests.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+const relationshipLimit = readFileSync(new URL('../../supabase/migrations/20261209042000_cherry_relationship_limit_2000.sql', import.meta.url), 'utf8');
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 let db: PGlite;
@@ -44,7 +45,7 @@ beforeAll(async () => {
             email text primary key, phone text not null unique, consented_at timestamptz not null default now()
         );
     `);
-    for (const sql of migrations) await db.exec(sql);
+    for (const sql of [...migrations, relationshipLimit]) await db.exec(sql);
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -108,5 +109,47 @@ describe('cherry private-account support requests', () => {
         expect(new Set(grants.rows.map(row => row.grantee))).not.toContain('anon');
         expect(new Set(grants.rows.map(row => row.grantee))).not.toContain('authenticated');
         expect(new Set(grants.rows.map(row => row.grantee))).toContain('service_role');
+    });
+});
+
+describe('cherry relationship limit', () => {
+    const limits = async () => Object.fromEntries((await db.query<{ username: string; relationship_limit: number | null }>(
+        'select username, relationship_limit from public.cherry_target_checks')).rows.map(row => [row.username, row.relationship_limit]));
+    const setting = async () => (await one<{ value: number }>('select max_relationships as value from public.cherry_settings')).value;
+
+    it('marks lookups judged so far with 1,500, raises the setting to 2,000, and changes nothing when run again', async () => {
+        await check({ result: 'too_large', username: 'judged_big' });
+        await check({ result: 'ok', username: 'judged_ok' });
+        await db.query(`insert into public.cherry_target_checks (username) values ('still_waiting')`);
+        await db.query(`insert into public.cherry_target_checks (username, status, result_code) values ('never_found', 'done', 'not_found')`);
+        await db.exec(`update public.cherry_target_checks set relationship_limit = null; update public.cherry_settings set max_relationships = 1500;`);
+
+        await db.exec(relationshipLimit);
+        expect(await limits()).toEqual({ judged_big: 1500, judged_ok: 1500, still_waiting: null, never_found: null });
+        expect(await setting()).toBe(2000);
+
+        // A lookup judged after the change keeps the limit the worker wrote; a second run leaves everything as it is.
+        await db.query(`insert into public.cherry_target_checks (username, status, result_code, followers_count, following_count, relationship_limit)
+            values ('judged_later', 'done', 'ok', 1500, 499, 2000)`);
+        await db.exec(relationshipLimit);
+        expect(await limits()).toEqual({ judged_big: 1500, judged_ok: 1500, still_waiting: null, never_found: null, judged_later: 2000 });
+        expect(await setting()).toBe(2000);
+        const constraints = await one<{ n: number }>(`select count(*)::int as n from pg_catalog.pg_constraint
+            where conrelid = 'public.cherry_target_checks'::regclass and conname = 'cherry_target_checks_relationship_limit_check'`);
+        expect(constraints.n).toBe(1);
+    });
+
+    it('keeps the limit within the setting\'s range and the table closed to browser roles', async () => {
+        const id = await check({ result: 'ok' });
+        for (const bad of [99, 5001]) {
+            await expect(db.query('update public.cherry_target_checks set relationship_limit = $2 where id = $1', [id, bad])).rejects.toThrow();
+        }
+        await db.query('update public.cherry_target_checks set relationship_limit = 2000 where id = $1', [id]);
+        const table = await one<{ rls: boolean }>(`select relrowsecurity as rls from pg_catalog.pg_class where oid = 'public.cherry_target_checks'::regclass`);
+        expect(table.rls).toBe(true);
+        const grants = await db.query<{ grantee: string }>(
+            `select distinct grantee from information_schema.role_table_grants where table_name = 'cherry_target_checks'`);
+        expect(new Set(grants.rows.map(row => row.grantee))).not.toContain('anon');
+        expect(new Set(grants.rows.map(row => row.grantee))).not.toContain('authenticated');
     });
 });

@@ -216,7 +216,7 @@ describe('target lookup view', () => {
 });
 
 describe('processing a lookup', () => {
-    function run(result: CherryProfileResult, settings: Partial<{ ai_enabled: boolean }> = {}, deadlineAtMs = NOW + 60_000) {
+    function run(result: CherryProfileResult, settings: Partial<{ ai_enabled: boolean; max_relationships: number }> = {}, deadlineAtMs = NOW + 60_000) {
         const finish = vi.fn<CherryTargetCheckDeps['finish']>(async () => undefined);
         const deps: Partial<CherryTargetCheckDeps> = {
             claim: async id => ({ id, username: 'maru.onair_', attempts: 1, lease_token: 'lease' }) as never,
@@ -265,6 +265,18 @@ describe('processing a lookup', () => {
         const { patch } = await run({ status: 'found', profile: profile() }, { ai_enabled: false });
         expect(patch).toMatchObject({ result_code: 'ok', analysis: null });
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('judges followers and following together against the limit and records that limit with the counts', async () => {
+        const judged = (followersCount: number, followingCount: number, extra: Partial<CherryProfile> = {}) => run(
+            { status: 'found', profile: profile({ followersCount, followingCount, ...extra }) }, { ai_enabled: false, max_relationships: 2000 },
+        ).then(({ patch }) => patch);
+        expect(await judged(1700, 300)).toMatchObject({ result_code: 'ok', followers_count: 1700, following_count: 300, relationship_limit: 2000 });
+        expect(await judged(1700, 301)).toMatchObject({ result_code: 'too_large', followers_count: 1700, relationship_limit: 2000 });
+        expect(await judged(1700, 301, { isPrivate: true })).toMatchObject({ result_code: 'private', relationship_limit: 2000 });
+        const missing = (await run({ status: 'not_found' })).patch;
+        expect(missing).toMatchObject({ result_code: 'not_found' });
+        expect(missing).not.toHaveProperty('relationship_limit');
     });
 });
 

@@ -94,6 +94,7 @@ describe('cherry start flow', () => {
         await render({ signedIn: true, initialStep: 'plan' });
         expect(text()).toContain('계정 확인 시간이 지났어요. 아이디를 다시 입력해 주세요.');
         expect(container.querySelector('input[name="username"]')).not.toBeNull();
+        expect(text()).toContain('팔로워와 팔로잉을 합쳐 2,000명까지 확인해요.');
         expect(window.location.search).toBe('');
     });
 

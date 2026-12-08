@@ -359,9 +359,21 @@ const lookupQuery = recordQuery.extend({
 interface CherryLookupRecordRow {
     id: string; username: string; status: 'queued' | 'running' | 'done' | 'failed'; result_code: string | null;
     full_name: string | null; followers_count: number | null; following_count: number | null; posts_count: number | null;
+    relationship_limit: number | null;
     attempts: number; created_at: string; completed_at: string | null; user_id: string | null; ip_hash: string | null;
     analysis: { headline?: unknown } | null;
     users: { email: string; name: string | null } | null;
+}
+
+/**
+ * Followers and following together against the registration limit the lookup was judged by; null without counts.
+ * A lookup finished by a worker that did not record its limit yet falls back to the current setting.
+ */
+export function lookupRelationships(
+    row: Pick<CherryLookupRecordRow, 'followers_count' | 'following_count' | 'relationship_limit'>, currentLimit: number,
+): { total: number; limit: number } | null {
+    if (row.followers_count === null || row.following_count === null) return null;
+    return { total: row.followers_count + row.following_count, limit: row.relationship_limit ?? currentLimit };
 }
 
 /**
@@ -377,7 +389,7 @@ export async function loadCherryTargetChecks(input: unknown) {
         if (handle) list = list.ilike('username', `%${handle}%`);
         return list;
     };
-    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, attempts, created_at, completed_at, user_id, ip_hash, analysis, users(email, name)', { count: 'exact' });
+    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, relationship_limit, attempts, created_at, completed_at, user_id, ip_hash, analysis, users(email, name)', { count: 'exact' });
     if (result === 'pending') list = list.in('status', ['queued', 'running']);
     else if (result) list = list.eq('result_code', result);
     // Counts per outcome for the same search, so the filter shows where lookups end up.
@@ -387,9 +399,10 @@ export async function loadCherryTargetChecks(input: unknown) {
         assertNoDatabaseError('admin_target_check_counts', error);
         return [outcome, count ?? 0] as const;
     };
-    const [listed, counts] = await Promise.all([
+    const [listed, counts, settings] = await Promise.all([
         list.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + PAGE_SIZE - 1),
         Promise.all([...CHERRY_LOOKUP_RESULTS, 'pending' as const].map(countFor)),
+        loadCherrySettings(),
     ]);
     assertNoDatabaseError('admin_target_checks', listed.error);
     const records = (listed.data ?? []) as unknown as CherryLookupRecordRow[];
@@ -411,6 +424,7 @@ export async function loadCherryTargetChecks(input: unknown) {
             // A failed lookup ran out of attempts; the visitor saw "확인할 수 없어요".
             result: row.status === 'failed' ? 'unavailable' : row.status === 'queued' || row.status === 'running' ? 'pending' : row.result_code,
             followersCount: row.followers_count, followingCount: row.following_count, postsCount: row.posts_count,
+            relationships: lookupRelationships(row, settings.max_relationships),
             attempts: row.attempts, createdAt: row.created_at, completedAt: row.completed_at,
             member: row.users ? { email: row.users.email, name: row.users.name } : null,
             // A free pass from the console looks the account up as `operator:<id>`, not as the member typing it.

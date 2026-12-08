@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
+import { CherryLookupsView } from '../../app/admin/console/cherry-lookups-view';
+import { lookupRelationships } from '@/lib/services/cherry/admin';
 
 it('expands only the selected Cherry member and shows subscription details when available', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -42,4 +44,46 @@ it('expands only the selected Cherry member and shows subscription details when 
         act(() => root.unmount());
         vi.unstubAllGlobals();
     }
+});
+
+it('shows each looked-up account\'s followers and following together against its limit, stressing one over it', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const at = '2026-12-09T05:00:00Z';
+    const lookup = {
+        fullName: null, postsCount: 10, attempts: 1, createdAt: at, completedAt: at, member: null, byOperator: false,
+        visitor: 'abc123', aiHeadline: null, subscription: null,
+    };
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+            count: 3, hasNext: false,
+            counts: { ok: 1, private: 0, not_found: 1, too_large: 1, too_small: 0, verified: 0, blocked: 0, unavailable: 0, pending: 0 },
+            rows: [
+                { ...lookup, id: 'a', username: 'big', result: 'too_large', followersCount: 1503, followingCount: 300, relationships: { total: 1803, limit: 1500 } },
+                { ...lookup, id: 'b', username: 'fits', result: 'ok', followersCount: 1500, followingCount: 300, relationships: { total: 1800, limit: 2000 } },
+                { ...lookup, id: 'c', username: 'gone', result: 'not_found', followersCount: null, followingCount: null, postsCount: null, relationships: null },
+            ],
+        }),
+    }));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CherryLookupsView />));
+        const [over, fits, gone] = container.querySelectorAll('tbody tr');
+        expect(over.textContent).toContain('인원 초과');
+        expect(over.querySelector('.ac-lookup-over')?.textContent).toBe('합계 1,803명 / 한도 1,500명');
+        expect(fits.textContent).toContain('합계 1,800명 / 한도 2,000명');
+        expect(fits.querySelector('.ac-lookup-over')).toBeNull();
+        expect(gone.textContent).not.toContain('합계');
+    } finally {
+        act(() => root.unmount());
+        vi.unstubAllGlobals();
+    }
+});
+
+it('totals a lookup against the limit it recorded, or the current one when it recorded none', () => {
+    const counts = { followers_count: 1503, following_count: 300 };
+    expect(lookupRelationships({ ...counts, relationship_limit: 1500 }, 2000)).toEqual({ total: 1803, limit: 1500 });
+    expect(lookupRelationships({ ...counts, relationship_limit: null }, 2000)).toEqual({ total: 1803, limit: 2000 });
+    expect(lookupRelationships({ followers_count: null, following_count: null, relationship_limit: null }, 2000)).toBeNull();
 });
