@@ -196,7 +196,8 @@ export function CherryStartFlow({
         void findAccount(initialUsername, 'landing');
     }, [findAccount, initialCheckId, initialUsername, salesOpen]);
 
-    const planShown = Boolean(planOpen && signedIn && target?.result === 'ok' && offers);
+    // The card renders only while sales are open; the closed screen replaces it.
+    const planShown = Boolean(salesOpen && planOpen && signedIn && target?.result === 'ok' && offers);
     useEffect(() => {
         if (planShown && target) trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept });
     }, [concept, planShown, target]);

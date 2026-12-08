@@ -214,6 +214,13 @@ describe('cherry start funnel events', () => {
         expect(tracked.once).not.toHaveBeenCalledWith('cherry_lookup_started', expect.anything(), expect.anything());
     });
 
+    it('does not count the card while new registrations are closed', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, initialStep: 'plan', salesOpen: false });
+        expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요');
+        expect(tracked.once).not.toHaveBeenCalledWith('cherry_plan_viewed', expect.anything(), expect.anything());
+    });
+
     it('marks an expired check once, by its ID', async () => {
         fetchMock.mockResolvedValue(json({ error: 'not_found' }, 404));
         await render();
