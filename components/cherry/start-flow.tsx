@@ -20,7 +20,7 @@ const EXPIRED = '계정 확인 시간이 지났어요. 아이디를 다시 입�
 const RESULT_MESSAGES: Record<string, string> = {
     not_found: '찾을 수 없는 아이디예요. 철자를 다시 확인해 주세요.',
     too_small: '맞팔을 확인하기에는 팔로워와 팔로잉이 너무 적어요.',
-    verified: '인증 배지가 있는 계정은 목록을 끝까지 확인할 수 없어 등록할 수 없어요.',
+    verified: '블루체크가 있는 계정은 너무 월클이어서 등록할 수 없어요.',
     blocked: '등록할 수 없는 계정이에요.',
     unavailable: '지금은 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
 };
