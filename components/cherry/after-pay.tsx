@@ -20,10 +20,43 @@ export interface CherryProgressInput {
     subscription: CherrySubscription;
     /** Mutuals stored by the first list. */
     mutuals: number;
-    /** What was charged for this period, and for how many months. */
-    paid: { amountKrw: number; months: number } | null;
+    /** What was charged for this period, for how many months, and which charge of the subscription it was. */
+    paid: { amountKrw: number; months: number; cycle: number; paidAt: string | null } | null;
     /** The next daily check, or its estimate while the first list is being stored. */
     firstCheckAt: string | null;
+}
+
+/** A charge this recent means the member came from paying, not from reopening an old return link. */
+const COMPLETED_VIEW_WINDOW_MS = 24 * 3_600_000;
+
+export interface CherryCompletedView {
+    /** Subscription and charge, so a renewal on the same device is its own view. */
+    key: string;
+    properties: {
+        variant?: 'bf' | 'crush' | 'ex'; source?: string; cherry_term: string; payment_provider: 'groble' | 'toss'; renewal: boolean;
+    };
+}
+
+/**
+ * The `cherry_subscription_completed_viewed` event for the screen a payment returns to, or null when no
+ * fresh paid charge is behind it: a free grant, a charge not recorded yet, or a link reopened days later.
+ */
+export function cherryCompletedView(
+    { subscription, paid }: Pick<CherryProgressInput, 'subscription' | 'paid'>, nowMs: number,
+): CherryCompletedView | null {
+    const provider = subscription.payment_provider;
+    const paidMs = paid?.paidAt ? Date.parse(paid.paidAt) : Number.NaN;
+    if (provider === 'grant' || !paid || !Number.isFinite(paidMs) || nowMs - paidMs > COMPLETED_VIEW_WINDOW_MS) return null;
+    return {
+        key: `${subscription.id}:${paid.cycle}`,
+        properties: {
+            ...(subscription.variant ? { variant: subscription.variant } : {}),
+            ...(subscription.source ? { source: subscription.source } : {}),
+            cherry_term: `${paid.months}m`,
+            payment_provider: provider,
+            renewal: paid.cycle > 1,
+        },
+    };
 }
 
 type StepState = 'done' | 'run' | 'wait';

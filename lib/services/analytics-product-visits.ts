@@ -64,6 +64,8 @@ export const CHERRY_EVENTS = Object.freeze({
     PLAN_VIEWED: 'cherry_plan_viewed',
     CHECKOUT_STARTED: 'cherry_checkout_started',
     CHECKOUT_REDIRECTED: 'cherry_checkout_redirected',
+    /** The member sees the screen a payment returns to with the subscription started. */
+    SUBSCRIPTION_COMPLETED_VIEWED: 'cherry_subscription_completed_viewed',
 } as const);
 
 /**

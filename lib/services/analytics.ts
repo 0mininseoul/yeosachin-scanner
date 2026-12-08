@@ -53,6 +53,7 @@ type PropertyName =
     | 'plan_id'
     | 'preflight_id'
     | 'provider'
+    | 'renewal'
     | 'request_id'
     | 'required_plan_id'
     | 'result_count'
@@ -226,6 +227,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     plan_id: enumValidator(['basic', 'standard', 'plus']),
     preflight_id: uuidValidator,
     provider: enumValidator(['google', 'kakao']),
+    renewal: (value) => typeof value === 'boolean' ? value : undefined,
     request_id: uuidValidator,
     required_plan_id: enumValidator(['basic', 'standard', 'plus']),
     result_count: integerValidator(0, 10_000),
@@ -276,6 +278,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.PLAN_VIEWED]: ['concept'],
     [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw'],
     [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],
+    [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'source', 'cherry_term', 'payment_provider', 'renewal'],
     [EVENTS.LANDING_VIEWED]: ['source', 'medium', 'campaign', 'content', 'term'],
     [EVENTS.TARGET_SUBMITTED]: ['stage', 'source'],
     [EVENTS.AUTH_STARTED]: ['provider'],
