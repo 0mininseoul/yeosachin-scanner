@@ -1,8 +1,9 @@
 -- Drop the database leftovers of the self-hosted Instagram crawlers that #1063 (selfhosted_auth) and
 -- #1064 (anonymous selfhosted / web_profile_info) removed from the analysis code on 2026-12-07.
 -- Only objects that nothing references any more: no application code, script, worker, test,
--- database function, view, trigger, foreign key or cron job. Both tables held one test row each
--- (2026-08 canary). No CASCADE: if anything still depends on an object, the migration fails.
+-- database function, view, trigger or foreign key (pg_cron is not installed). The gate table holds
+-- its one singleton row; the last reservation was 2026-12-07 13:40 KST, before the reader was
+-- removed. No CASCADE: if anything still depends on an object, the migration fails.
 --
 -- Kept on purpose, because live functions still reference them. They go with the per-order
 -- function cleanup (phase 2), which rewrites those functions anyway:
