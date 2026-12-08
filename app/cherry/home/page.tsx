@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { cherryCycleMonths } from '@/components/cherry/after-pay';
+import { cherryCycleMonths, type CherryProgressInput } from '@/components/cherry/after-pay';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar } from '@/components/cherry/shell';
 import { noteCherryMember } from '@/lib/services/cherry/members';
@@ -27,12 +27,14 @@ async function loadRefund(subscriptionId: string): Promise<CherryHomeRefund | nu
     return data?.[0] ? { amountKrw: data[0].amount_krw, status: data[0].status } : null;
 }
 
-/** The latest charge, for the first step of the after-payment screen. */
-async function loadPaid(subscription: CherrySubscription): Promise<{ amountKrw: number; months: number } | null> {
-    const { data, error } = await supabaseAdmin.from('cherry_payments').select('amount_krw').eq('subscription_id', subscription.id)
+/** The latest charge, for the first step of the after-payment screen and its analytics event. */
+async function loadPaid(subscription: CherrySubscription): Promise<CherryProgressInput['paid']> {
+    const { data, error } = await supabaseAdmin.from('cherry_payments').select('amount_krw, cycle, paid_at').eq('subscription_id', subscription.id)
         .in('status', ['paid', 'partially_refunded']).order('cycle', { ascending: false }).limit(1);
     assertNoDatabaseError('home_paid', error);
-    return data?.[0] ? { amountKrw: data[0].amount_krw, months: cherryCycleMonths(subscription) } : null;
+    return data?.[0] ? {
+        amountKrw: data[0].amount_krw, months: cherryCycleMonths(subscription), cycle: data[0].cycle, paidAt: data[0].paid_at ?? null,
+    } : null;
 }
 
 async function loadProgress(subscription: CherrySubscription, nowMs: number) {

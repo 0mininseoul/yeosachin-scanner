@@ -9,9 +9,16 @@ const seen = vi.hoisted(() => ({
     card: null as null | { initialTerm: string },
 }));
 
+const tracked = vi.hoisted(() => ({ event: vi.fn(), once: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const requestBillingAuth = vi.fn<(input: { failUrl: string }) => Promise<undefined>>(async () => undefined);
 vi.mock('@/lib/services/toss/browser', () => ({ loadToss: async () => () => ({ payment: () => ({ requestBillingAuth }) }) }));
+vi.mock('@/lib/services/analytics', async original => ({
+    ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: tracked.event,
+}));
+vi.mock('@/lib/services/cherry-funnel-analytics', async original => ({
+    ...await original<typeof import('@/lib/services/cherry-funnel-analytics')>(), trackCherryOnce: tracked.once,
+}));
 vi.mock('@/components/cherry/target-result', () => ({
     CherryTargetResult: (props: { onNotify: () => void; subject: string; reservationVerified: boolean }) => {
         seen.result = props;
@@ -62,6 +69,8 @@ beforeEach(() => {
     vi.stubGlobal('fetch', fetchMock);
     window.scrollTo = vi.fn();
     fetchMock.mockReset();
+    tracked.event.mockReset();
+    tracked.once.mockReset();
     seen.result = null;
     seen.sheet = null;
     seen.card = null;
@@ -183,6 +192,40 @@ describe('cherry start flow', () => {
         expect(text()).toContain('프로필을 확인하고 있어요');
         expect(text()).toContain('@maru.onair_');
         expect(window.location.search).toBe(`?check=${CHECK}&concept=crush`);
+    });
+});
+
+describe('cherry start funnel events', () => {
+    it('records the hand-off lookup, its result, the notify tap and the card under the page the visitor saw', async () => {
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => init?.method === 'POST' ? json({ id: CHECK }) : json(VIEW));
+        window.history.replaceState(null, '', '/cherry/start?username=maru.onair_&concept=crush');
+        await render({ initialCheckId: null, initialUsername: 'maru.onair_', subject: '짝남', signedIn: true });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_started', CHECK, { concept: 'crush', trigger: 'landing' });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'crush', lookup_result: 'ok' });
+        act(() => seen.result!.onNotify());
+        expect(tracked.event).toHaveBeenCalledWith('cherry_notify_clicked', { concept: 'crush', signed_in: true });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush' });
+    });
+
+    it('counts a lookup that could not start as a finished one with its reason', async () => {
+        fetchMock.mockResolvedValue(json({ error: 'rate_limited' }, 429));
+        await render({ initialCheckId: null, initialUsername: 'maru.onair_', subject: '전남친' });
+        expect(tracked.event).toHaveBeenCalledWith('cherry_lookup_completed', { concept: 'ex', lookup_result: 'limited' });
+        expect(tracked.once).not.toHaveBeenCalledWith('cherry_lookup_started', expect.anything(), expect.anything());
+    });
+
+    it('does not count the card while new registrations are closed', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, initialStep: 'plan', salesOpen: false });
+        expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요');
+        expect(tracked.once).not.toHaveBeenCalledWith('cherry_plan_viewed', expect.anything(), expect.anything());
+    });
+
+    it('marks an expired check once, by its ID', async () => {
+        fetchMock.mockResolvedValue(json({ error: 'not_found' }, 404));
+        await render();
+        expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'bf', lookup_result: 'expired' });
     });
 });
 

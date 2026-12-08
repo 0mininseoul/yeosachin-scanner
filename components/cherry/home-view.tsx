@@ -2,7 +2,8 @@ import Link from 'next/link';
 import { cherryDottedDate } from '@/lib/services/cherry/kst-dates';
 import type { MemberOverview } from '@/lib/services/cherry/member';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
-import { CherryAfterPay, CherryProgressSteps, cherryCycleMonths, type CherryProgressInput } from './after-pay';
+import { CherryAfterPay, CherryProgressSteps, cherryCompletedView, cherryCycleMonths, type CherryProgressInput } from './after-pay';
+import { CherryCompletedViewed } from './completed-viewed';
 import { CherrySaveSender } from './save-sender';
 import { koreanDayTime } from './format';
 import { CherryActionButton, CherryPaymentWatch, CherryRenewButton } from './home-actions';
@@ -80,13 +81,20 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
         && nowMs - Date.parse(subscription.first_paid_at) > 86_400_000;
     const steps = progress && !suspended && ['preparing', 'active'].includes(subscription.status)
         ? { ...progress, subscription, mutuals: overview.mutuals } : null;
+    // Groble returns with ?pay=checking to the subscription-started screen; Toss returns with ?pay=done to this home.
+    const completed = steps && (pay === 'checking' || pay === 'done') ? cherryCompletedView(steps, nowMs) : null;
+    const viewed = completed ? <CherryCompletedViewed view={completed} /> : null;
     if (pay === 'checking' && steps) {
-        return <CherryAfterPay progress={steps} late={latePreparing ? <LatePreparing /> : null} />;
+        return <>
+            {viewed}
+            <CherryAfterPay progress={steps} late={latePreparing ? <LatePreparing /> : null} />
+        </>;
     }
     // Until the first new-mutual report the member keeps seeing where things stand.
     const onboarding = steps && (subscription.status === 'preparing' || overview.reports.length === 0) ? steps : null;
 
     return <>
+        {viewed}
         <PaymentNotice pay={pay} />
         {ended ? null : <div style={{ marginTop: 20 }}>
             <CherryMascot />

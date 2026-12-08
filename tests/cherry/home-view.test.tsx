@@ -1,9 +1,19 @@
+/** @vitest-environment jsdom */
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { cherryCompletedView } from '@/components/cherry/after-pay';
 import { CherryHomeView } from '@/components/cherry/home-view';
+import { CHERRY_EVENTS } from '@/lib/services/analytics';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
 
+const tracked = vi.hoisted(() => ({ event: vi.fn<(...args: unknown[]) => boolean>(() => true) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh() {} }) }));
+vi.mock('@/lib/services/analytics', async original => ({
+    ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: tracked.event,
+}));
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = Date.parse('2026-12-20T03:00:00Z');
 const base = {
@@ -54,7 +64,7 @@ describe('cherry screen after payment', () => {
         const preparing = { ...base, status: 'preparing', baseline_at: null, last_checked_at: null } as unknown as CherrySubscription;
         const html = renderToStaticMarkup(<CherryHomeView subscription={preparing} overview={{ ...overview, reports: [] }}
             refund={null} pay="checking" nowMs={NOW} renewalPriceKrw={7900} suspended={false}
-            progress={{ paid: { amountKrw: 7900, months: 1 }, firstCheckAt: null }} />);
+            progress={{ paid: { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' }, firstCheckAt: null }} />);
         const header = html.indexOf('구독이 시작됐어요');
         const sender = html.indexOf('알림 번호를 저장해 주세요');
         const steps = html.indexOf('지금 이렇게 준비하고 있어요');
@@ -62,5 +72,60 @@ describe('cherry screen after payment', () => {
         expect(sender).toBeGreaterThan(header);
         expect(steps).toBeGreaterThan(sender);
         expect(html.slice(steps)).toMatch(/^지금 이렇게 준비하고 있어요<\/h2><p class="ch-steps-note">화면은 나가셔도 괜찮아요\.<\/p>/);
+    });
+});
+
+describe('cherry subscription-completed event', () => {
+    const preparing = { ...base, status: 'preparing', baseline_at: null, last_checked_at: null } as unknown as CherrySubscription;
+    const fresh = { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' };
+    const completedCalls = () => tracked.event.mock.calls.filter(([event]) => event === CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED);
+    async function mount(subscription: CherrySubscription, pay: string | null, reports = overview.reports) {
+        const host = document.createElement('div');
+        const root = createRoot(host);
+        await act(async () => root.render(<CherryHomeView subscription={subscription} overview={{ ...overview, reports }} refund={null}
+            pay={pay} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={{ paid: fresh, firstCheckAt: null }} />));
+        act(() => root.unmount());
+    }
+
+    it('counts the screen Groble returns to once per charge on this device', async () => {
+        tracked.event.mockClear();
+        const subscription = { ...preparing, id: 'groble-1', variant: 'crush', source: 'ig' } as CherrySubscription;
+        await mount(subscription, 'checking', []);
+        await mount(subscription, 'checking', []);
+        expect(completedCalls()).toEqual([[CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED, {
+            variant: 'crush', attribution_source: 'ig', cherry_term: '1m', payment_provider: 'groble', renewal: false,
+        }]]);
+        expect(localStorage.getItem(`amplitude:${CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED}:groble-1:1`)).toBe('1');
+    });
+
+    it('leaves an event that was not queued open for the next view', async () => {
+        tracked.event.mockClear();
+        tracked.event.mockReturnValueOnce(false);
+        const subscription = { ...preparing, id: 'dropped-1' } as CherrySubscription;
+        const mark = `amplitude:${CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED}:dropped-1:1`;
+        await mount(subscription, 'checking', []);
+        expect(localStorage.getItem(mark)).toBeNull();
+        await mount(subscription, 'checking', []);
+        expect(completedCalls()).toHaveLength(2);
+        expect(localStorage.getItem(mark)).toBe('1');
+    });
+
+    it('counts the home Toss returns to, and not a plain visit', async () => {
+        tracked.event.mockClear();
+        await mount({ ...base, id: 'toss-1', payment_provider: 'toss' } as CherrySubscription, null);
+        expect(completedCalls()).toEqual([]);
+        await mount({ ...base, id: 'toss-1', payment_provider: 'toss' } as CherrySubscription, 'done');
+        expect(completedCalls()).toEqual([[CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED,
+            { cherry_term: '1m', payment_provider: 'toss', renewal: false }]]);
+    });
+
+    it('skips grants, unrecorded charges and links reopened a day later, and marks renewals', () => {
+        expect(cherryCompletedView({ subscription: { ...base, payment_provider: 'grant' } as CherrySubscription, paid: fresh }, NOW)).toBeNull();
+        expect(cherryCompletedView({ subscription: base, paid: null }, NOW)).toBeNull();
+        expect(cherryCompletedView({ subscription: base, paid: { ...fresh, paidAt: null } }, NOW)).toBeNull();
+        expect(cherryCompletedView({ subscription: base, paid: { ...fresh, paidAt: '2026-12-19T02:59:00Z' } }, NOW)).toBeNull();
+        expect(cherryCompletedView({ subscription: base, paid: { ...fresh, months: 6, cycle: 2 } }, NOW)).toEqual({
+            key: 's1:2', properties: { cherry_term: '6m', payment_provider: 'groble', renewal: true },
+        });
     });
 });

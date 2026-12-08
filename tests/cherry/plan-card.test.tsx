@@ -3,10 +3,15 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const analytics = vi.hoisted(() => ({ track: vi.fn(), flush: vi.fn(async () => undefined) }));
 vi.mock('@/components/auth-buttons', () => ({ AuthButtons: () => null }));
 vi.mock('@/components/cherry/toss-billing', () => ({ openTossBilling: vi.fn() }));
+vi.mock('@/lib/services/analytics', async original => ({
+    ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: analytics.track, flushAnalytics: analytics.flush,
+}));
 
 import { CherryPlanCard } from '@/components/cherry/plan-card';
+import { openTossBilling } from '@/components/cherry/toss-billing';
 import { checkoutRequestSchema } from '@/lib/services/cherry/contracts';
 import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
 
@@ -124,6 +129,19 @@ describe('cherry plan card', () => {
             consents: { terms: true, privacy: true, restriction: true },
         });
         expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요.');
+    });
+
+    it('records the checkout start and, before leaving for the card window, its hand-off', async () => {
+        analytics.track.mockReset();
+        analytics.flush.mockClear();
+        fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'ready', provider: 'toss', clientKey: 'ck', customerKey: 'cu' }) });
+        act(() => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} concept="crush" />));
+        act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+        await act(async () => button('체리 시작하기').click());
+        const properties = { concept: 'crush', cherry_term: '6m', amount_krw: 39000 };
+        expect(analytics.track).toHaveBeenNthCalledWith(1, 'cherry_checkout_started', properties);
+        expect(analytics.track).toHaveBeenNthCalledWith(2, 'cherry_checkout_redirected', { ...properties, payment_provider: 'toss' });
+        expect(analytics.flush.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(openTossBilling).mock.invocationCallOrder[0]);
     });
 
     it('still takes a checkout from a card opened before the consent wording changed', () => {

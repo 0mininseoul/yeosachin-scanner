@@ -52,9 +52,20 @@ export const EVENTS = {
 
 export const CHERRY_EVENTS = Object.freeze({
     VIEWED: 'cherry_viewed',
+    // Any call to action, the ID submit included (kept as it was so earlier charts still read the same).
     CTA_CLICKED: 'cherry_cta_clicked',
     RESERVATION_SUBMITTED: 'cherry_reservation_submitted',
     RESERVATION_COMPLETED: 'cherry_reservation_completed',
+    // Sales funnel (2026-12-09): the landing's ID submit, then the start page on yeosachin.com.
+    CHECK_SUBMITTED: 'cherry_check_submitted',
+    LOOKUP_STARTED: 'cherry_lookup_started',
+    LOOKUP_COMPLETED: 'cherry_lookup_completed',
+    NOTIFY_CLICKED: 'cherry_notify_clicked',
+    PLAN_VIEWED: 'cherry_plan_viewed',
+    CHECKOUT_STARTED: 'cherry_checkout_started',
+    CHECKOUT_REDIRECTED: 'cherry_checkout_redirected',
+    /** The member sees the screen a payment returns to with the subscription started. */
+    SUBSCRIPTION_COMPLETED_VIEWED: 'cherry_subscription_completed_viewed',
 } as const);
 
 /**

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { after, NextResponse } from 'next/server';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { handleCherryGrobleEvent } from '@/lib/services/cherry/groble';
+import { deliverCherryPaymentAnalytics } from '@/lib/services/cherry/payment-analytics';
 import { isJsonRequest } from '@/lib/services/earlybird/contracts';
 import { deliverCherryPaymentDiscordNotifications, deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import {
@@ -325,7 +326,10 @@ async function handlePOST(
             },
         });
         if (cherryDisposition === 'activated' || cherryDisposition === 'renewed') {
-            const deliver = () => deliverCherryPaymentDiscordNotifications({ limit: 10 }).then(() => undefined).catch(() => undefined);
+            // The Discord note and the Amplitude payment event are both best-effort.
+            const deliver = () => Promise.allSettled([
+                deliverCherryPaymentDiscordNotifications({ limit: 10 }), deliverCherryPaymentAnalytics(),
+            ]).then(() => undefined);
             try {
                 after(deliver);
             } catch {

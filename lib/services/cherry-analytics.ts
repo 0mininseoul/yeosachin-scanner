@@ -3,6 +3,7 @@ import { createClient } from '../supabase/client';
 import { inject } from '@vercel/analytics';
 import { isDevUiTelemetryDisabled } from '../constants/dev-ui';
 import { parseReservationSource } from '@/public/cherry/reservation-source.mjs';
+import { cherrySessionSource, cherryVisitSource } from './cherry-visit-source';
 
 if (!isDevUiTelemetryDisabled()) inject();
 
@@ -28,7 +29,24 @@ const taggedSource = parseReservationSource(new URLSearchParams(window.location.
 const variant = taggedSource || document.documentElement.hasAttribute('data-organic-concept')
     ? undefined
     : document.documentElement.dataset.variant;
-const properties = variant ? { variant } : undefined;
+// The page the visitor actually saw, ad or not (an organic /ex or ?concept=crush included).
+const shown = document.documentElement.dataset.variant;
+const concept = shown === 'crush' || shown === 'ex' ? shown : 'bf';
+
+// The first channel of this browser session wins until a link brings its own utm_source.
+const SOURCE_KEY = 'cherry:analytics:source';
+function visitSource(): string {
+    const visit = { search: window.location.search, referrer: document.referrer, userAgent: navigator.userAgent };
+    try {
+        const source = cherrySessionSource(window.sessionStorage.getItem(SOURCE_KEY), visit);
+        window.sessionStorage.setItem(SOURCE_KEY, source);
+        return source;
+    } catch {
+        // Storage may be unavailable in in-app or private browsers.
+        return cherryVisitSource(visit);
+    }
+}
+const properties = { ...(variant ? { variant } : {}), concept, source: visitSource() };
 
 trackEvent(CHERRY_EVENTS.VIEWED, properties);
 
@@ -42,6 +60,7 @@ document.addEventListener('click', event => {
 // The form leaves the page right away, so it waits (briefly) for this event to be sent first.
 window.addEventListener('cherry-check-submitted', event => {
     trackEvent(CHERRY_EVENTS.CTA_CLICKED, properties);
+    trackEvent(CHERRY_EVENTS.CHECK_SUBMITTED, properties);
     (event as CustomEvent<{ waitUntil?: (delivery: Promise<unknown>) => void } | null>).detail?.waitUntil?.(flushAnalytics());
 });
 window.addEventListener('cherry-reservation-submitted', () => trackEvent(CHERRY_EVENTS.RESERVATION_SUBMITTED, properties));

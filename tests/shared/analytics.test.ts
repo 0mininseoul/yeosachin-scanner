@@ -263,6 +263,27 @@ describe('Amplitude analytics adapter', () => {
         ]);
     });
 
+    it('keeps the cherry funnel properties to their closed values and drops anything else', async () => {
+        enableBrowser();
+        const analytics = await loadAnalytics();
+        await analytics.initAmplitude(null);
+        analytics.markAnalyticsIdentityReady();
+
+        analytics.trackEvent(analytics.CHERRY_EVENTS.CHECK_SUBMITTED, { variant: 'ex', concept: 'ex', source: 'Meta', username: 'maru.onair_' });
+        analytics.trackEvent(analytics.CHERRY_EVENTS.LOOKUP_COMPLETED, { concept: 'crush', lookup_result: 'too_large', checkId: VALID_USER_ID });
+        analytics.trackEvent(analytics.CHERRY_EVENTS.LOOKUP_COMPLETED, { concept: 'girlfriend', lookup_result: 'weird' });
+        analytics.trackEvent(analytics.CHERRY_EVENTS.CHECKOUT_REDIRECTED, {
+            concept: 'bf', cherry_term: '6m', amount_krw: 39000, payment_provider: 'groble',
+        });
+
+        expect(amplitudeMocks.track.mock.calls).toEqual([
+            ['cherry_check_submitted', { variant: 'ex', concept: 'ex', source: 'meta' }],
+            ['cherry_lookup_completed', { concept: 'crush', lookup_result: 'too_large' }],
+            ['cherry_lookup_completed', {}],
+            ['cherry_checkout_redirected', { concept: 'bf', cherry_term: '6m', amount_krw: 39000, payment_provider: 'groble' }],
+        ]);
+    });
+
     it('deduplicates one B-lite event per preflight across repeated calls', async () => {
         enableBrowser();
         const analytics = await loadAnalytics();
