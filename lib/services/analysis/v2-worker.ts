@@ -332,10 +332,19 @@ export function shouldRetryUnclassifiedAnalysisV2Failure(
     failure: Pick<AnalysisV2JobExecutionError, 'code' | 'disposition'>,
     attemptCount: number,
     maxAttempts: number,
+    sourceError?: unknown,
 ): boolean {
-    return failure.disposition === 'permanent'
-        && categorizeAnalysisFailureCode(failure.code).category === 'unclassified'
-        && Number.isSafeInteger(attemptCount)
+    if (failure.disposition !== 'permanent'
+        || categorizeAnalysisFailureCode(failure.code).category !== 'unclassified') return false;
+    // A thrown code the worker registry does not list still reaches here as the generic
+    // code. When the category rules place it in a fail-fast or drop category (a drift,
+    // invalid input, fence or billing code), keep the order stopping at once as before.
+    const sourceCode = sourceError instanceof Error ? failureMessageCode(sourceError.message) : undefined;
+    if (sourceCode && sourceCode !== failure.code) {
+        const { retryPolicy } = categorizeAnalysisFailureCode(sourceCode);
+        if (retryPolicy === 'fail_fast' || retryPolicy === 'drop') return false;
+    }
+    return Number.isSafeInteger(attemptCount)
         && attemptCount >= 1
         && attemptCount <= ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT
         && attemptCount < maxAttempts;
@@ -1573,7 +1582,7 @@ export async function processAnalysisV2TaskDelivery(
                 errorCode: failure.code,
             });
         }
-        if (shouldRetryUnclassifiedAnalysisV2Failure(failure, claim.attemptCount, maxAttempts)) {
+        if (shouldRetryUnclassifiedAnalysisV2Failure(failure, claim.attemptCount, maxAttempts, error)) {
             emitAnalysisV2ExecutorFailure(claim, phase, failure, error, true);
             const released = await store.releaseClaim(claim, {
                 errorCode: failure.code,

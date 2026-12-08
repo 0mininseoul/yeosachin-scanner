@@ -191,6 +191,27 @@ describe('paid analysis alerts', () => {
         ]);
     });
 
+    it('sends a stopped-order alert without its cause when the cause read hangs', async () => {
+        vi.useFakeTimers();
+        try {
+            const claimed = [item({ id: '7d0f4c1e-1111-4a2b-8c3d-000000000004' })];
+            mocks.rpc.mockImplementation((name: string) => {
+                if (name === 'claim_paid_analysis_alerts_v1') return Promise.resolve({ data: claimed, error: null });
+                if (name === 'load_paid_analysis_failure_causes_v1') return new Promise(() => undefined);
+                return Promise.resolve({ data: null, error: null });
+            });
+            const fetcher = vi.fn<typeof fetch>(async () => new Response('{}', { status: 200 }));
+
+            const delivered = deliverPaidAnalysisAlerts({ env, fetcher });
+            await vi.advanceTimersByTimeAsync(3_000);
+            await expect(delivered).resolves.toEqual({ enabled: true, claimed: 1, failed: 0 });
+            const body = JSON.parse(fetcher.mock.calls[0]![1]?.body as string);
+            expect(body.embeds[0].fields.map((field: { name: string }) => field.name)).not.toContain('원인 코드');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     describe('daily AI spend', () => {
         const budget = (overrides: Partial<AiBudgetAlertItem> = {}): AiBudgetAlertItem => ({
             id: 'budget-1',

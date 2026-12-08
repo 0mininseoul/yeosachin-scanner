@@ -2781,6 +2781,23 @@ describe('analysis V2 durable DAG worker', () => {
         }
         expect(classifyAnalysisV2JobFailure(new Error('ANALYSIS_V2_TRANSIENT_TRANSPORT_ERROR')))
             .toMatchObject({ disposition: 'transient', retryable: true });
+        // A thrown code missing from the worker registry becomes the generic code, but
+        // one the category rules place as fail-fast or drop still stops at once.
+        for (const code of [
+            'ANALYSIS_V2_STANDARD_TARGET_POST_ATTESTATION_DRIFT',
+            'PROFILE_GENDER_PLAN_FENCE_MISMATCH',
+        ]) {
+            const source = new Error(code);
+            const failure = classifyAnalysisV2JobFailure(source);
+            expect(failure.code, code).toBe('ANALYSIS_V2_JOB_HANDLER_FAILED');
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(failure, 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS, source), code)
+                .toBe(false);
+        }
+        for (const source of [new Error('provider detail'), new Error('SOMETHING_NOBODY_PLACED')]) {
+            expect(shouldRetryUnclassifiedAnalysisV2Failure(
+                classifyAnalysisV2JobFailure(source), 1, ANALYSIS_V2_JOB_MAX_ATTEMPTS, source,
+            ), source.message).toBe(true);
+        }
     });
 
     it('stops a delivery whose stage hit the job fence without terminalizing it', async () => {
