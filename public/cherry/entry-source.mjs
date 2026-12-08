@@ -264,7 +264,7 @@ function detail(value) {
  * @returns {CherryEntrySource | undefined}
  */
 function ownSource(table, key) {
-  return key && Object.hasOwn(table, key) ? table[key] : undefined;
+  return key && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 }
 
 /** @type {Readonly<Record<string, CherryEntrySource>>} */
@@ -307,12 +307,12 @@ export function classifyCherryEntry(input) {
  * @param {string | null | undefined} entryDetail
  */
 export function cherryEntryLabel(source, entryDetail) {
-  if (!source || !Object.hasOwn(cherryEntrySourceLabels, source)) return '기록 없음';
+  if (!source || !Object.prototype.hasOwnProperty.call(cherryEntrySourceLabels, source)) return '기록 없음';
   const name = cherryEntrySourceLabels[/** @type {CherryEntrySource} */ (source)];
   if (!entryDetail) return name;
   if (source === 'meta_ad') {
     const [entryArm, content] = entryDetail.split(':');
-    const armName = Object.hasOwn(ARM_LABELS, entryArm) ? ARM_LABELS[/** @type {'bf' | 'crush' | 'ex'} */ (entryArm)] : null;
+    const armName = Object.prototype.hasOwnProperty.call(ARM_LABELS, entryArm) ? ARM_LABELS[/** @type {'bf' | 'crush' | 'ex'} */ (entryArm)] : null;
     const extra = armName ? content : entryDetail.replace(/^:/, '');
     return [name, armName].filter(Boolean).join(' · ') + (extra ? ` (${extra})` : '');
   }

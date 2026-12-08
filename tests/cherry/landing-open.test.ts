@@ -347,3 +347,12 @@ describe('landing ID field', () => {
         }
     });
 });
+
+describe('landing scripts on older in-app browsers', () => {
+    // Object.hasOwn needs iOS 15.4; a TypeError at module load stops the whole landing script there.
+    it('does not use Object.hasOwn in the modules the landing loads', () => {
+        for (const file of ['landing.js', 'attribution.mjs', 'reservation-source.mjs', 'entry-source.mjs', 'campaign.mjs']) {
+            expect(readFileSync(`public/cherry/${file}`, 'utf8'), file).not.toMatch(/Object\.hasOwn\(/);
+        }
+    });
+});
