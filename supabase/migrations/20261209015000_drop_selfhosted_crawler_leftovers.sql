@@ -13,8 +13,11 @@
 --   checkpoint_analysis_v2_profile_primary, load_analysis_v2_reusable_target_profile_run
 --     (no code caller since #1064, but pglite tests still use them as setup)
 --
--- Rollback: re-create the objects from 20260716130001_add_selfhosted_profile_global_gate.sql and
--- 20260803140000_add_authenticated_selfhosted_scraper_receipts.sql. No caller needs them.
+-- Rollback: re-run 20260716130001_add_selfhosted_profile_global_gate.sql in full, and from
+-- 20260803140000_add_authenticated_selfhosted_scraper_receipts.sql only the JSON helper (lines 53-75),
+-- the checkpoint (86-235) and the loader (237-327); its receipt table still exists. Current code has no
+-- caller. Code from before #1063/#1064 still calls the gate, so restore these objects before rolling
+-- a worker or Vercel deployment back past those PRs.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
@@ -52,5 +55,24 @@ DROP FUNCTION IF EXISTS public.checkpoint_analysis_v2_selfhosted_auth_run(
 );
 DROP FUNCTION IF EXISTS public.load_analysis_v2_selfhosted_auth_run(uuid, text, uuid, text, text, text);
 DROP FUNCTION IF EXISTS public.analysis_v2_selfhosted_auth_run_json(public.analysis_v2_selfhosted_auth_runs);
+
+DO $verify$
+BEGIN
+    IF to_regclass('public.selfhosted_profile_request_start_gate') IS NOT NULL
+       OR EXISTS (
+           SELECT 1
+             FROM pg_catalog.pg_proc p
+            WHERE p.pronamespace = 'public'::regnamespace
+              AND p.proname IN (
+                  'reserve_selfhosted_profile_request_start',
+                  'checkpoint_analysis_v2_selfhosted_auth_run',
+                  'load_analysis_v2_selfhosted_auth_run',
+                  'analysis_v2_selfhosted_auth_run_json'
+              )
+       ) THEN
+        RAISE EXCEPTION 'SELFHOSTED_CRAWLER_LEFTOVER_DROP_INCOMPLETE';
+    END IF;
+END
+$verify$;
 
 COMMIT;
