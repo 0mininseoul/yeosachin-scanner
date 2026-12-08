@@ -14,6 +14,12 @@ window.COPY = {
     c2Lead: '짝남이 딴 여자랑 맞팔하면',
     c3Label: '짝남 팔로잉',
     c4Friend: '야 너 짝남 어제 어떤 여자랑 맞팔했던데?',
+    // Sales-era v2 (2026-12-09): the reservation chip gives way to the lock line, as on arm C.
+    assure: '짝남에게 완전 비밀 보장',
+    // Alarm band. `limit` is only true on 12/11 (the ad set ends 14:00 KST); ?limit=soon renders the
+    // wording for the days before it.
+    limit: '오늘 신규 등록 마감',
+    limitSoon: '신규 등록 마감 임박',
   },
   // Arm C (2026-11-27): no pre-reservation or deadline wording, so the ad keeps running after 12/1.
   ex: {

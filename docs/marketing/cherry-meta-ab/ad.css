@@ -201,3 +201,26 @@ footer { position: absolute; left: var(--side); right: var(--side); bottom: var(
 .ad--story.v-ex.c2 footer { top: calc(var(--top) + 100px); }
 .ad--story.v-ex.c2 h1 { top: calc(var(--top) + 212px); }
 .ad--story.v-ex.c2 .lock { top: calc(var(--top) + 572px); }
+
+/* 짝남 v2 (2026-12-09): brand on top like arm C, and the registration deadline as a chip above the lock line. */
+.v-crush.c2 footer { top: var(--top); bottom: auto; }
+.v-crush.c2 h1 { top: calc(var(--top) + 112px); }
+.v-crush.c2 .lock { top: calc(var(--top) + 392px); }
+.ad--story.v-crush.c2 footer { top: calc(var(--top) + 40px); }
+.ad--story.v-crush.c2 h1 { top: calc(var(--top) + 152px); }
+.ad--story.v-crush.c2 .lock { top: calc(var(--top) + 452px); }
+
+/* Alarm band: the one hot-red block on the canvas, tilted like a tape slapped on late. */
+.urgent { position: relative; display: inline-flex; align-items: center; gap: 22px; align-self: flex-start; padding: 18px 40px 20px 18px; border-radius: 22px; overflow: hidden; background: linear-gradient(100deg, #ff3150, #d8102e 70%, #b80a26); color: #fff; transform: rotate(-2.5deg); transform-origin: left center; box-shadow: 0 22px 44px -14px #d8102ee6, inset 0 2px 0 #ffffff40, inset 0 -3px 0 #0000002e; }
+.urgent::before { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(-55deg, #ffffff17 0 16px, transparent 16px 34px); }
+.urgent b { position: relative; font-size: 50px; font-weight: 900; letter-spacing: -0.05em; text-shadow: 0 2px 0 #8f12304d; }
+.urgent-icon { position: relative; display: grid; place-items: center; flex: none; width: 74px; height: 74px; border-radius: 50%; background: #fff; color: #d8102e; box-shadow: 0 0 0 7px #ffffff3d, 0 0 0 14px #ffffff17; }
+.urgent-icon svg { width: 46px; height: 46px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+.c2 .urgent { box-shadow: 0 0 60px -6px #ff3150b3, 0 22px 44px -14px #000c, inset 0 2px 0 #ffffff40, inset 0 -3px 0 #0000002e; }
+.c1 .stack .urgent { margin: 6px 0 4px 2px; }
+.c1 .stack .urgent + .assure { margin-top: -10px; }
+.lock .urgent { display: flex; width: max-content; margin-top: 46px; }
+.lock .urgent + .assure { margin-top: 32px; }
+.ad--story .lock .urgent { margin-top: 60px; }
+.ad--story .lock .urgent + .assure { margin-top: 40px; }
+.ad--story.v-crush.c1 .cherry { bottom: 10px; right: -230px; }

@@ -1,5 +1,5 @@
 // Renders every concept × variant × size to out/ with the installed Google Chrome.
-// Run from the repository root:  node docs/marketing/cherry-meta-ab/render.mjs [c=1] [v=bf]
+// Run from the repository root:  node docs/marketing/cherry-meta-ab/render.mjs [c=1] [v=bf] [limit=soon]
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,8 +23,9 @@ try {
       if (filter.v && filter.v !== v) continue;
       for (const [s, [ratio, width, height]] of Object.entries(sizes)) {
         const url = new URL(pathToFileURL(path.join(here, 'ad.html')));
-        url.search = new URLSearchParams({ c, v, s }).toString();
-        const file = path.join(out, `c${c}-${slug}_${v}_${ratio}.png`);
+        const extra = filter.limit ? { limit: filter.limit } : {};
+        url.search = new URLSearchParams({ c, v, s, ...extra }).toString();
+        const file = path.join(out, `c${c}-${slug}_${v}_${ratio}${filter.limit ? `_${filter.limit}` : ''}.png`);
         execFileSync(chrome, [
           '--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run',
           `--user-data-dir=${profile}`, '--force-device-scale-factor=1',

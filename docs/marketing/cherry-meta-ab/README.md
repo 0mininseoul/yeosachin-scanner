@@ -45,6 +45,19 @@ C: https://cherry.yeosachin.com/ex?v=ex&utm_source=meta&utm_medium=paid_social&u
 | 제목 | 전남친 맞팔 알리미 체리 |
 | 버튼 | 자세히 보기 |
 
+## B 짝남 v2 (2026-12-09, 판매 기간)
+
+옛 B-C1·B-C2는 `사전예약 · 선착순 300명` 칩이 있어 끄고, 같은 세트에 `B-C1 질문 v2`, `B-C2 알림 v2`를 새로 둔다. 하루 ₩16,000, 12/11 14:00 KST 종료(랜딩의 신규 등록 마감과 같은 시각). 소재는 C처럼 자물쇠 한 줄을 두고, 그 위에 기울인 빨간 경보 띠 `오늘 신규 등록 마감`을 얹는다. C2는 로고를 좌측 상단으로 올렸다. 사용자 결정(12/9)으로 마감 전 이틀에도 `오늘` 문구를 그대로 쓴다.
+
+- 렌더: `render.mjs v=crush c=1`, `c=2`. `limit=soon`을 붙이면 띠가 `신규 등록 마감 임박`으로 바뀐다(파일명 끝 `_soon`).
+- 링크: `https://cherry.yeosachin.com/?v=crush&utm_source=meta&utm_medium=paid_social&utm_campaign=cherry_ab_1124&utm_content=c1_crush_v2` (C2는 `c2_crush_v2`)
+
+| 필드 | B v2 (짝남) |
+|---|---|
+| 기본 문구 | 짝남 인스타 팔로잉, 이제 몰래 뒤지지 마세요. 짝남이 새로 맞팔하면 누군지 바로 알려드려요. 짝남에게는 절대 알림이 가지 않아요.<br>🍒 오늘 신규 등록 마감 |
+| 제목 | 짝남 맞팔 알리미 체리 |
+| 버튼 | 자세히 보기 |
+
 ## 광고 텍스트
 
 | 필드 | A (남친) | B (짝남) |

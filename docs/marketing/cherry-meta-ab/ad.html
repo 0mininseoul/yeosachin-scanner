@@ -9,7 +9,7 @@
   <body>
     <main class="ad" id="ad"></main>
     <script>
-      // ?c=1..4 & v=bf|crush|ex & s=feed|story
+      // ?c=1..4 & v=bf|crush|ex & s=feed|story & limit=soon
       const params = new URLSearchParams(location.search);
       const concept = Number(params.get('c') ?? 1);
       const variant = Object.hasOwn(window.COPY, params.get('v')) ? params.get('v') : 'bf';
@@ -26,6 +26,9 @@
       const offer = copy.assure
         ? `<p class="assure"><span class="assure-icon">${lockIcon}</span><b>${copy.assure}</b></p>`
         : `<p class="offer"><b>${shared.offer}</b></p>`;
+      const alarmIcon = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7"/><path d="M12 10v3.5l2.4 1.6"/><path d="M3.8 6.2 6.6 3.6M20.2 6.2 17.4 3.6"/></svg>';
+      const limitText = params.get('limit') === 'soon' ? copy.limitSoon : copy.limit;
+      const limit = limitText ? `<p class="urgent"><span class="urgent-icon">${alarmIcon}</span><b>${limitText}</b></p>` : '';
       const brandRow = `<p class="brand"><img src="${asset('public/cherry/logo.png')}" alt=""><span>${copy.brand}</span></p>`;
 
       const scenes = {
@@ -34,6 +37,7 @@
           ${brandRow}
           <div class="stack">
             <h1><span class="lead">${copy.c1Lead}</span>${shared.c1Punch.map((line) => `<span class="punch">${line}</span>`).join('')}</h1>
+            ${limit}
             ${offer}
           </div>`,
         2: () => `
@@ -48,6 +52,7 @@
                 <li><img src="${asset('public/cherry/assets/hero/rina-profile.jpg')}" alt=""><b>@rina.wknd_</b></li>
               </ul>
             </article>
+            ${limit}
             ${copy.assure ? offer : ''}
           </div>
           <footer>${brandRow}${copy.assure ? '' : offer}</footer>`,
