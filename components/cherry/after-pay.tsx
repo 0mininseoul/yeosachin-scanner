@@ -36,7 +36,7 @@ function Step({ state, number, title, children }: { state: StepState; number: nu
 }
 
 /** Payment → first list → daily checks → first alert, shown until the first new-mutual report exists. */
-export function CherryProgressSteps({ subscription, mutuals, paid, firstCheckAt }: CherryProgressInput) {
+export function CherryProgressSteps({ subscription, mutuals, paid, firstCheckAt, note }: CherryProgressInput & { note?: string }) {
     const stored = subscription.baseline_at !== null;
     const checked = stored && subscription.last_checked_at !== null
         && Date.parse(subscription.last_checked_at) > Date.parse(subscription.baseline_at!);
@@ -44,6 +44,7 @@ export function CherryProgressSteps({ subscription, mutuals, paid, firstCheckAt 
         : `${paid?.months ?? 1}개월 구독 · ${won.format(paid?.amountKrw ?? subscription.price_krw)}원`;
     return <section className="ch-steps">
         <h2>지금 이렇게 준비하고 있어요</h2>
+        {note ? <p className="ch-steps-note">{note}</p> : null}
         <ol>
             <Step state="done" number={1} title="① 결제 확인"><small>{charge}</small></Step>
             {stored
@@ -101,9 +102,10 @@ export function CherryAfterPay({ progress, late }: { progress: CherryProgressInp
             <h1 className="ch-title">구독이 시작됐어요</h1>
             <p className="ch-lead">@{progress.subscription.target_username}의 새 맞팔을<br />매일 확인해서 알려드릴게요.</p>
         </section>
-        {late}
-        <CherryProgressSteps {...progress} />
+        {/* Saving the sender comes first: an unsaved number's links are not tappable on iPhone. */}
         <CherrySaveSender />
+        {late}
+        <CherryProgressSteps {...progress} note="화면은 나가셔도 괜찮아요." />
         <CherryAlertPreview />
         <Link className="ch-button ch-button--quiet ch-home-link" href="/cherry/home" prefetch={false}>내 서비스로 가기</Link>
     </>;

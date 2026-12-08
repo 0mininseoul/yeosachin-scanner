@@ -14,7 +14,6 @@ import './plan-card.css';
 
 const won = new Intl.NumberFormat('ko-KR');
 const INCLUDED = ['등록 계정 1개 매일 확인', '새 맞팔이 생기면 바로 알림', '새 맞팔 계정 상세 리포트'];
-const RESERVATION_DEADLINE = '혜택가는 2027년 11월 30일까지 시작 가능';
 
 const OUTCOME_MESSAGES: Record<string, string> = {
     sales_closed: '지금은 신규 등록을 받지 않고 있어요.',
@@ -107,8 +106,6 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     const reservation = offers.audience === 'reservation';
     const plan = offers.options[term];
     const ready = CHERRY_CONSENTS.every(item => accepted.has(item.id));
-    const paymentTerms = `${term === '6m' ? '6개월마다' : '매월'} ${won.format(plan.priceKrw)}원 자동 결제 · 언제든 해지`
-        + (reservation ? ` · ${RESERVATION_DEADLINE}` : '');
 
     function toggle(id: CherryConsentId, checked: boolean) {
         const next = new Set(accepted);
@@ -189,7 +186,6 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 <input id={`chp-${item.id}`} type="checkbox" checked={accepted.has(item.id)} onChange={event => toggle(item.id, event.target.checked)} />
                 <label htmlFor={`chp-${item.id}`} className="chp-text">
                     <span className="chp-req">[필수]</span> {item.label}
-                    {item.id === 'terms' ? <span className="chp-note">{paymentTerms}</span> : null}
                     {item.id === 'restriction' ? <span className="chp-limit">{item.detail[0]}</span> : null}
                 </label>
                 {item.id === 'restriction' ? null : <button type="button" className="chp-view" aria-expanded={open === item.id}

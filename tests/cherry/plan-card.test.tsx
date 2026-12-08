@@ -7,6 +7,7 @@ vi.mock('@/components/auth-buttons', () => ({ AuthButtons: () => null }));
 vi.mock('@/components/cherry/toss-billing', () => ({ openTossBilling: vi.fn() }));
 
 import { CherryPlanCard } from '@/components/cherry/plan-card';
+import { checkoutRequestSchema } from '@/lib/services/cherry/contracts';
 import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
 
 const option = (code: CherryPlanOption['code'], priceKrw: number): CherryPlanOption => {
@@ -59,13 +60,12 @@ describe('cherry plan card', () => {
         expect(text()).not.toContain('할인');
         expect(container.querySelector('del')).toBeNull();
         expect(priceBlock()).toContain('월 10,000원');
-        expect(text()).toContain('60,000원');
         act(() => button('1개월').click());
         expect(text()).not.toContain('할인');
         expect(priceBlock()).toContain('월 10,000원');
     });
 
-    it('shows the six-month early-bird plan per month, with the charge only in the payment terms', () => {
+    it('shows the six-month early-bird plan per month, leaving the charge to the Groble checkout', () => {
         render(EARLYBIRD);
         expect(text()).toContain('새 맞팔 알림을 시작할게요');
         expect(priceBlock()).toContain('월 10,000원');
@@ -73,7 +73,12 @@ describe('cherry plan card', () => {
         expect(priceBlock()).toContain('6,500');
         expect(priceBlock()).toContain('하루 약 214원');
         expect(priceBlock()).not.toContain('39,000');
-        expect(text()).toContain('6개월마다 39,000원 자동 결제 · 언제든 해지');
+        expect(text()).not.toContain('자동 결제');
+        expect(text()).toContain('[필수] 이용약관 동의');
+        expect(text()).toContain('[필수] 이용 전 확인 사항');
+        expect(text()).toContain('이용 중 거부 사실을 알게 되면 모니터링을 중단해야 해요.');
+        expect(text()).not.toContain('결제 조건');
+        expect(text()).not.toContain('스토킹');
         expect(text()).toContain('추천');
         expect(text()).not.toContain('매일 아침');
         expect(button('체리 시작하기').disabled).toBe(true);
@@ -85,17 +90,18 @@ describe('cherry plan card', () => {
         expect(priceBlock()).toContain('7,900');
         expect(priceBlock()).toContain('21% 할인');
         expect(priceBlock()).not.toContain('하루 약');
-        expect(text()).toContain('매월 7,900원 자동 결제 · 언제든 해지');
+        expect(text()).not.toContain('자동 결제');
         expect(button('체리 시작하기')).toBeTruthy();
     });
 
-    it('shows the reservation plans with their start deadline and no number link', () => {
+    it('shows the reservation plans without a payment-terms line and no number link', () => {
         render(RESERVATION);
         expect(text()).toContain('사전예약 전용 혜택가로');
         expect(text()).toContain('지금 시작할 수 있어요');
         expect(priceBlock()).toContain('55% 할인');
         expect(priceBlock()).toContain('하루 약 148원');
-        expect(text()).toContain('6개월마다 27,000원 자동 결제 · 언제든 해지 · 혜택가는 2027년 11월 30일까지 시작 가능');
+        expect(text()).not.toContain('자동 결제');
+        expect(text()).not.toContain('2027년 11월 30일까지 시작 가능');
         expect(text()).toContain('앞으로 추가될 기능을 누구보다 먼저 이용');
         expect(text()).not.toContain('예약한 번호로 혜택가 받기');
         act(() => button('1개월').click());
@@ -114,10 +120,20 @@ describe('cherry plan card', () => {
         const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
         expect(url).toBe('/api/cherry/checkout');
         expect(JSON.parse(String(init.body))).toEqual({
-            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v1',
+            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v2',
             consents: { terms: true, privacy: true, restriction: true },
         });
         expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요.');
+    });
+
+    it('still takes a checkout from a card opened before the consent wording changed', () => {
+        const body = (termsVersion: string) => ({
+            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion,
+            consents: { terms: true, privacy: true, restriction: true },
+        });
+        expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v2')).success).toBe(true);
+        expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v1')).success).toBe(true);
+        expect(checkoutRequestSchema.safeParse(body('cherry-2026-11-v0')).success).toBe(false);
     });
 
     it('links a reservation by number and reloads the offers when it is claimed', async () => {
