@@ -66,6 +66,29 @@ export function parseSegmentationTotal(body: unknown): number | null {
     return value === undefined ? null : Math.round(value);
 }
 
+/**
+ * Visitors from a start hour to the end of that KST day, from an hourly uniques series. Amplitude dedupes uniques
+ * only by whole days and ignores an hour in `start`, so each hour counts on its own: a visitor seen in two of those
+ * hours counts twice.
+ */
+export function sumHourlyFrom(body: unknown, startHour: number): number | null {
+    const parsed = segmentationSchema.safeParse(body);
+    if (!parsed.success) return null;
+    const values = parsed.data.data.series[0];
+    if (!values || values.length !== parsed.data.data.xValues.length) return null;
+    let total = 0;
+    parsed.data.data.xValues.forEach((label, index) => {
+        const hour = Number(/T(\d{2}):/.exec(label)?.[1] ?? Number.NaN);
+        if (Number.isInteger(hour) && hour >= startHour) total += values[index]!;
+    });
+    return Math.round(total);
+}
+
+/** KST hour (0–23) of an instant. */
+export function kstHour(value: Date): number {
+    return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', hourCycle: 'h23' }).format(value));
+}
+
 /** Latest completed KST five-minute bucket. Segmentation also returns future buckets as zero. */
 export function parseRealtimeActiveUsers(body: unknown, now: Date): number | null {
     const parsed = segmentationSchema.safeParse(body);
@@ -138,13 +161,30 @@ export async function loadAmplitudeVisitorMetrics(input: {
     const query = (start: string, finish: string, interval = '1') => getJson(credentials,
         '/api/2/events/segmentation', { e: event, m: 'uniques', i: interval, start, end: finish }, input.fetchImpl ?? fetch);
 
+    /**
+     * A window that starts at KST midnight is one deduped range. One that starts within a day (Cherry: 12/8 21:00)
+     * takes that first day hour by hour from its start hour, plus the following whole days deduped: an upper bound,
+     * since a visitor counted in more than one of those parts counts more than once.
+     */
+    async function loadVisitorsSince(dailyBody?: unknown): Promise<number | null> {
+        const startHour = kstHour(input.conversionSince);
+        if (startHour === 0) {
+            return parseSegmentationTotal(conversionStart === daysAgo(13) && dailyBody !== undefined ? dailyBody : await query(conversionStart, end));
+        }
+        const firstDay = sumHourlyFrom(await query(conversionStart, conversionStart, '-3600000'), startHour);
+        const nextDay = amplitudeDate(new Date(input.conversionSince.getTime() + dayMs));
+        if (firstDay === null || nextDay > end) return firstDay;
+        const rest = parseSegmentationTotal(await query(nextDay, end));
+        return rest === null ? null : firstDay + rest;
+    }
+
     async function load(): Promise<AmplitudeVisitorMetrics> {
         const realtimeDate = amplitudeDate(new Date(input.now.getTime() - 5 * 60_000));
         // Each product uses at most two concurrent requests on the shared project.
         const [realtime, daily] = await Promise.all([
             query(realtimeDate, end, '-300000'), query(daysAgo(13), end),
         ]);
-        const sinceConversion = conversionStart === daysAgo(13) ? daily : await query(conversionStart, end);
+        const visitorsSinceConversion = await loadVisitorsSince(daily);
         for (const [key, entry] of closedWeekCache) {
             if (entry.expiresAt <= Date.now()) closedWeekCache.delete(key);
         }
@@ -174,7 +214,7 @@ export async function loadAmplitudeVisitorMetrics(input: {
             activeNow: parseRealtimeActiveUsers(realtime, input.now),
             daily: parseSegmentationSeries(daily),
             weekly: weekly.length ? weekly : null,
-            visitorsSinceConversion: parseSegmentationTotal(sinceConversion),
+            visitorsSinceConversion,
         };
         return Object.values(value).every(metric => metric === null) ? EMPTY_VISITOR_METRICS : value;
     }

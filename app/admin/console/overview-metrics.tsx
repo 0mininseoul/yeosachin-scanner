@@ -35,10 +35,17 @@ function sum(values: readonly (number | null)[]): number | null {
 
 type MetricsProps = { overview: ConsoleOverview | null; cherry?: boolean };
 
+/** "12/8 21시" for a window that starts within a day, "11/19" for one that starts at KST midnight. */
+export function conversionSinceLabel(iso: string): { label: string; withinDay: boolean } {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: 'numeric', hourCycle: 'h23',
+    }).formatToParts(new Date(iso)).map(part => [part.type, part.value]));
+    const hour = Number(parts.hour);
+    return { label: `${parts.month}/${parts.day}${hour ? ` ${hour}시` : ''}`, withinDay: hour !== 0 };
+}
+
 export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
-    const since = overview && new Intl.DateTimeFormat('ko-KR', {
-        timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric',
-    }).format(new Date(overview.conversionSince));
+    const since = overview ? conversionSinceLabel(overview.conversionSince) : null;
     return <div className="ac-kpis ac-kpis--main">
         <Card className="ac-kpi ac-kpi--main">
             <div className="ac-kpi-l">현재 접속 중인 유저<span className="ac-live"><i />실시간</span></div>
@@ -51,9 +58,11 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
             <div className="ac-meta">{overview ? `오늘 +${formatCount(overview.signups.today)} · 최근 7일 +${formatCount(overview.signups.last7Days)}` : '불러오는 중'}</div>
         </Card>
         <Card className="ac-kpi ac-kpi--main">
-            <div className="ac-kpi-l">방문자 대비 결제전환율<span className="ac-kpi-tag">{since ? `${since} 이후` : '집계 기간'}</span></div>
+            <div className="ac-kpi-l">방문자 대비 결제전환율<span className="ac-kpi-tag">{since ? `${since.label} 이후` : '집계 기간'}</span></div>
             <div className="ac-kpi-v">{overview ? (overview.conversion.ratePercent === null ? '미상' : overview.conversion.ratePercent.toFixed(2)) : '…'}{overview?.conversion.ratePercent != null ? <small>%</small> : null}</div>
-            <div className="ac-meta">{overview ? `결제자 ${formatCount(overview.conversion.payers)}명 / 순방문자 ${formatCount(overview.conversion.visitors)}명` : '불러오는 중'}</div>
+            <div className="ac-meta" title={since?.withinDay ? 'Amplitude는 하루 단위로만 중복을 없애서, 시작일은 시간대별 방문자를 더했습니다. 순방문자가 실제보다 조금 많게 잡힐 수 있습니다.' : undefined}>
+                {overview ? `결제자 ${formatCount(overview.conversion.payers)}명 / 순방문자 ${formatCount(overview.conversion.visitors)}명${since?.withinDay ? ' (시작일은 시간대별 합산)' : ''}` : '불러오는 중'}
+            </div>
         </Card>
     </div>;
 }
@@ -138,7 +147,9 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
             totalNote: overview?.revenue ? `${kstDayLabel(overview.revenue.since)}부터 누적` : '누적 매출',
             series: [{ name: '매출', color: '#087c8c', fill: 'rgba(8,124,140,0.22)', values: buckets.map(bucket => bucket.revenueKrw) }],
             format: formatKrw,
-            note: overview?.revenue ? '결제일 기준 · 환불·취소 및 환불 예정 제외 · 부분 환불액 차감' : '매출 데이터를 불러오지 못했습니다.',
+            note: !overview?.revenue ? '매출 데이터를 불러오지 못했습니다.'
+                : cherry ? '결제일 기준 순매출 · 환불액 차감 (전액 환불·0원 처리한 테스트 결제는 0원)'
+                    : '결제일 기준 · 환불·취소 및 환불 예정 제외 · 부분 환불액 차감',
         },
         cost: {
             ...chartLabels,

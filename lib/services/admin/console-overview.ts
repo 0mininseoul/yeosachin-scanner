@@ -11,11 +11,15 @@ import {
 
 /** Start of the visitor → payer conversion window (11/19 00:00 KST). */
 export const DEFAULT_CONVERSION_SINCE = '2026-11-19T00:00:00+09:00';
+/** Cherry counts from the sales reopening with the deadline landing (owner decision: 12/8 21:00 KST). */
+export const CHERRY_CONVERSION_SINCE = '2026-12-08T21:00:00+09:00';
 
-export function conversionSince(env: Record<string, string | undefined> = process.env): Date {
-    const configured = env.ADMIN_CONSOLE_CONVERSION_SINCE?.trim();
-    const parsed = new Date(configured || DEFAULT_CONVERSION_SINCE);
-    return Number.isNaN(parsed.getTime()) ? new Date(DEFAULT_CONVERSION_SINCE) : parsed;
+export function conversionSince(env: Record<string, string | undefined> = process.env, product?: OverviewProduct): Date {
+    const cherry = product === 'cherry';
+    const fallback = cherry ? CHERRY_CONVERSION_SINCE : DEFAULT_CONVERSION_SINCE;
+    const configured = (cherry ? env.CHERRY_CONSOLE_CONVERSION_SINCE : env.ADMIN_CONSOLE_CONVERSION_SINCE)?.trim();
+    const parsed = new Date(configured || fallback);
+    return Number.isNaN(parsed.getTime()) ? new Date(fallback) : parsed;
 }
 
 type RpcClient = {
@@ -150,8 +154,8 @@ async function loadPreflightTrend(client: RpcClient, now: string): Promise<Prefl
     return parsed.success ? parsed.data : undefined;
 }
 
-async function loadRevenueTrend(client: RpcClient, now: string): Promise<RevenueTrend | undefined> {
-    const { data, error } = await client.rpc('load_admin_analyzer_revenue_trend', { p_now: now });
+async function loadRevenueTrend(client: RpcClient, now: string, cherry: boolean): Promise<RevenueTrend | undefined> {
+    const { data, error } = await client.rpc(cherry ? 'load_admin_cherry_revenue_trend' : 'load_admin_analyzer_revenue_trend', { p_now: now });
     if (error) return undefined;
     const parsed = revenueTrendSchema.safeParse(data);
     return parsed.success ? parsed.data : undefined;
@@ -179,7 +183,7 @@ export async function loadConsoleOverview(input: {
     env?: Record<string, string | undefined>;
 }): Promise<ConsoleOverview> {
     const now = input.now ?? new Date();
-    const since = conversionSince(input.env);
+    const since = conversionSince(input.env, input.product);
     const nowIso = now.toISOString();
     const cherry = input.product === 'cherry';
     const [rpcResult, visitors, preflight, analysisWait, customerQueue, revenue] = await Promise.all([
@@ -192,7 +196,7 @@ export async function loadConsoleOverview(input: {
         cherry ? undefined : loadPreflightTrend(input.client, nowIso).catch(() => undefined),
         cherry ? null : loadAnalysisWait(input.client, nowIso).catch(() => null),
         cherry ? null : loadCustomerQueue(input.client, nowIso, input.env).catch(() => null),
-        cherry ? undefined : loadRevenueTrend(input.client, nowIso).catch(() => undefined),
+        loadRevenueTrend(input.client, nowIso, cherry).catch(() => undefined),
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
