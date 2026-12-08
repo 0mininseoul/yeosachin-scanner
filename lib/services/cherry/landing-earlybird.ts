@@ -36,9 +36,12 @@ export function isCherryEarlybirdOver(now = Date.now()): boolean {
     return now >= CHERRY_EARLYBIRD_ENDS_AT;
 }
 
-/** The landing source without the discount copy. */
+/** The countdown boards (hero and floating bar) sit between these markers in the landing source. */
+const COUNTDOWN_BLOCK = /\n[ \t]*<!-- earlybird-countdown -->[\s\S]*?<!-- \/earlybird-countdown -->/g;
+
+/** The landing source without the discount copy and its countdown. */
 export function dropEarlybirdCopy(html: string): string {
-    return AFTER_EARLYBIRD_COPY.reduce((page, [from, to]) => page.replaceAll(from, to), html);
+    return AFTER_EARLYBIRD_COPY.reduce((page, [from, to]) => page.replaceAll(from, to), html.replace(COUNTDOWN_BLOCK, ''));
 }
 
 /** After the variant swaps: the share cards whose pill named the discount have copies without it. */

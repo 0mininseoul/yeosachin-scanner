@@ -45,6 +45,13 @@ describe('landing copy for the 12/1 open', () => {
         expect(landing.match(/data-check-cta/g)).toHaveLength(3);
     });
 
+    it('counts down to the earlybird end in the hero and the floating bar', () => {
+        const ends = [...landing.matchAll(/data-earlybird-ends-at="([^"]+)"/g)].map(([, at]) => Date.parse(at));
+        expect(ends).toEqual([CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EARLYBIRD_ENDS_AT]);
+        expect(landing.match(/<!-- earlybird-countdown -->/g)).toHaveLength(2);
+        expect(landing).toContain('<p class="countdown-caption"><span>얼리버드 할인 마감까지</span><span>12월 10일 자정</span></p>');
+    });
+
     it('describes the early-bird offer in search and share tags', () => {
         const head = landing.slice(0, landing.indexOf('</head>'));
         expect(head).toContain(`<meta name="description" content="체리 · 남친 맞팔 알리미. 남자친구의 새 인스타그램 맞팔 소식을 카카오 알림톡으로 받아보세요. ${EARLYBIRD}.">`);
@@ -77,7 +84,9 @@ describe('landing after the earlybird (12/11 00:00 KST)', () => {
 
     it.each([null, 'crush', 'ex'] as const)('has no discount copy left and uses share cards without it (%s)', (variant) => {
         const html = withRegularShareImages(renderCherryLanding(dropEarlybirdCopy(landing), { variant, pixelId: null }));
-        for (const left of ['얼리버드', '할인', '12월 10일', '35%', '7,900', '39,000', 'offer-label']) expect(html, left).not.toContain(left);
+        for (const left of ['얼리버드', '할인', '12월 10일', '35%', '7,900', '39,000', 'offer-label', 'earlybird-countdown', 'data-earlybird-ends-at', 'led-line']) {
+            expect(html, left).not.toContain(left);
+        }
         const card = `https://yeosachin.com/cherry/og${variant ? `-${variant}` : ''}-regular.jpg`;
         expect(html.match(new RegExp(card.replace(/[.\/]/g, '\\$&'), 'g'))).toHaveLength(2);
         const target = variant === 'crush' ? '짝남이' : variant === 'ex' ? '전남친이' : '남친이';
@@ -237,6 +246,27 @@ describe('landing ID field', () => {
             await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), { timeout: 1500 });
         } finally {
             window.removeEventListener('cherry-check-submitted', stall);
+        }
+    });
+
+    it('shows the time left to the earlybird end on both boards, down to the millisecond', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000 - 5);
+            await openPage('');
+            const boards = [...document.querySelectorAll<HTMLElement>('[data-earlybird-ends-at]')];
+            expect(boards).toHaveLength(2);
+            for (const board of boards) {
+                expect(board.hidden).toBe(false);
+                expect([...board.querySelectorAll('.led strong')].map((digit) => digit.textContent)).toEqual(['01', '02', '03', '04', '005']);
+            }
+            expect(document.querySelector('[role="timer"]')?.getAttribute('aria-label')).toBe('얼리버드 할인 마감까지 1일 2시간 3분 4초');
+
+            vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT);
+            await openPage('');
+            for (const board of document.querySelectorAll<HTMLElement>('[data-earlybird-ends-at]')) expect(board.hidden).toBe(true);
+        } finally {
+            vi.useRealTimers();
         }
     });
 });

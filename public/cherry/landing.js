@@ -301,3 +301,57 @@ if ('IntersectionObserver' in window) {
   watcher.observe(checkForm);
   watcher.observe(document.querySelector('#waitlist'));
 }
+
+// Earlybird countdown: the hero board and the floating bar run off one clock, down to the millisecond.
+// The page leaves the boards out once the earlybird is over; a page opened just before keeps them hidden at zero.
+function startEarlybirdCountdown() {
+  const boards = Array.from(document.querySelectorAll('[data-earlybird-ends-at]'), (board) => ({
+    board,
+    endsAt: Date.parse(board.dataset.earlybirdEndsAt),
+    digits: Array.from(board.querySelectorAll('.led strong'), (strong) => strong.firstChild),
+    tiles: board.querySelectorAll('.led'),
+    face: board.querySelector('[role="timer"]'),
+  })).filter(({ endsAt }) => Number.isFinite(endsAt) && endsAt > Date.now());
+  if (!boards.length) return;
+  const endsAt = boards[0].endsAt;
+  for (const { board } of boards) {
+    board.hidden = false;
+    // Join the hero entrance already under way instead of starting its delay now.
+    for (const animation of board.getAnimations?.() ?? []) animation.currentTime = document.timeline.currentTime;
+  }
+  let previous = [];
+
+  function tick() {
+    const remaining = endsAt - Date.now();
+    if (remaining <= 0) {
+      for (const { board } of boards) board.hidden = true;
+      return;
+    }
+    const seconds = Math.floor(remaining / 1_000);
+    const values = [Math.floor(seconds / 86_400), Math.floor(seconds / 3_600) % 24, Math.floor(seconds / 60) % 60, seconds % 60, remaining % 1_000];
+    const isFirstFrame = previous.length === 0;
+    for (const [index, value] of values.entries()) {
+      if (value === previous[index]) continue;
+      const formatted = String(value).padStart(index === 4 ? 3 : 2, '0');
+      for (const { digits, tiles } of boards) {
+        digits[index].data = formatted;
+        if (index < 4 && !isFirstFrame && !prefersReducedMotion) {
+          tiles[index].classList.remove('is-tick');
+          void tiles[index].offsetWidth;
+          tiles[index].classList.add('is-tick');
+        }
+      }
+    }
+    if (values[3] !== previous[3]) {
+      for (const { face } of boards) {
+        face?.setAttribute('aria-label', `얼리버드 할인 마감까지 ${values[0]}일 ${values[1]}시간 ${values[2]}분 ${values[3]}초`);
+      }
+    }
+    previous = values;
+    requestAnimationFrame(tick);
+  }
+
+  tick();
+}
+
+startEarlybirdCountdown();
