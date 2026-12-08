@@ -54,8 +54,25 @@ function Analysis({ analysis }: { analysis: NonNullable<CherryTargetView['analys
 type RequestState = 'idle' | 'sending' | 'done' | 'failed' | 'login';
 const REQUEST_TIMEOUT_MS = 15_000;
 
-/** Private accounts are not monitored yet: a signed-in member leaves a request to hear when they are. */
-function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signedIn: boolean }) {
+/** Accounts that cannot be monitored yet, and the wording for each. */
+const WAITLIST = {
+    private: {
+        title: '비공개 계정이에요',
+        heading: '비공개 계정은 곧 지원될 예정이에요',
+        body: '지금은 공개 계정만 새 맞팔 알림을 받을 수 있어요. 카카오로 로그인해 두면, 비공개 계정 알림이 준비됐을 때 카카오톡으로 가장 먼저 알려드릴게요.',
+        done: '비공개 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.',
+    },
+    too_large: {
+        title: '팔로워·팔로잉이 많은 계정이에요',
+        heading: '1,500명이 넘는 계정은 곧 지원될 예정이에요',
+        body: '지금은 팔로워와 팔로잉을 합쳐 1,500명까지만 새 맞팔 알림을 받을 수 있어요. 카카오로 로그인해 두면, 이 계정 알림이 준비됐을 때 카카오톡으로 가장 먼저 알려드릴게요.',
+        done: '1,500명이 넘는 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.',
+    },
+} as const;
+type WaitlistKind = keyof typeof WAITLIST;
+
+/** Private and too-large accounts are not monitored yet: a signed-in member leaves a request to hear when they are. */
+function WaitlistRequest({ target, signedIn, kind }: { target: CherryTargetView; signedIn: boolean; kind: WaitlistKind }) {
     const [state, setState] = useState<RequestState>(signedIn ? 'idle' : 'login');
     const started = useRef(false);
     const send = useCallback(async () => {
@@ -88,7 +105,7 @@ function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signed
     if (state === 'done') {
         return <div className={styles.requested} role="status">
             <strong>알림 신청을 받았어요</strong>
-            <p>비공개 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.</p>
+            <p>{WAITLIST[kind].done}</p>
         </div>;
     }
     if (state === 'login') {
@@ -105,8 +122,8 @@ function PrivateRequest({ target, signedIn }: { target: CherryTargetView; signed
 }
 
 /**
- * The free lookup's result for an account that was found: `ok` (public) or `private`.
- * Other results (not found, too large, blocked, ...) keep start-flow's own messages and never come here.
+ * The free lookup's result for an account that was found: `ok` (public), `private` or `too_large`.
+ * Other results (not found, too small, blocked, ...) keep start-flow's own messages and never come here.
  */
 export function CherryTargetResult({ target, subject, signedIn, reservationVerified, onNotify, onRestart }: {
     target: CherryTargetView; subject: '남친' | '짝남' | '전남친';
@@ -114,18 +131,20 @@ export function CherryTargetResult({ target, subject, signedIn, reservationVerif
     onNotify: () => void; onRestart: () => void;
 }) {
     const again = <button type="button" className={`ch-text-button ${styles.again}`} onClick={onRestart}>이 계정이 아니에요</button>;
-    if (target.isPrivate) {
+    const waitlist: WaitlistKind | null = target.isPrivate ? 'private' : target.result === 'too_large' ? 'too_large' : null;
+    if (waitlist) {
+        const copy = WAITLIST[waitlist];
         return <div className={styles.result}>
             <section className={styles.found}>
                 <span className={styles.eyebrow}>✓ 프로필 확인 완료</span>
-                <h1 className="ch-title">비공개 계정이에요</h1>
+                <h1 className="ch-title">{copy.title}</h1>
             </section>
             <Profile target={target} />
             {again}
             <section className={styles.private}>
-                <h3>비공개 계정은 곧 지원될 예정이에요</h3>
-                <p>지금은 공개 계정만 새 맞팔 알림을 받을 수 있어요. 카카오로 로그인해 두면, 비공개 계정 알림이 준비됐을 때 카카오톡으로 가장 먼저 알려드릴게요.</p>
-                <PrivateRequest target={target} signedIn={signedIn} />
+                <h3>{copy.heading}</h3>
+                <p>{copy.body}</p>
+                <WaitlistRequest target={target} signedIn={signedIn} kind={waitlist} />
                 {reservationVerified
                     ? <p className={styles.resvDone}>사전예약 혜택이 확인됐어요</p>
                     : <details className={styles.resv}>

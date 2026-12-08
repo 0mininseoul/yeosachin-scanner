@@ -6,7 +6,7 @@ const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
-    '20261201200000_cherry_open_preanalysis.sql',
+    '20261201200000_cherry_open_preanalysis.sql', '20261208223000_cherry_too_large_alert_requests.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -68,6 +68,15 @@ describe('cherry private-account support requests', () => {
         const row = await one<{ username: string; instagram_id: string; target_check_id: string }>(
             'select username, instagram_id, target_check_id from public.cherry_private_requests where user_id = $1', [USER]);
         expect(row).toEqual({ username: 'private_target', instagram_id: '9001', target_check_id: id });
+    });
+
+    it('takes a too-large lookup too and records which limit the account hit', async () => {
+        expect(await request(USER, await check())).toEqual({ outcome: 'requested', created: true });
+        expect(await request(USER, await check({ result: 'too_large', username: 'big_target' }))).toEqual({ outcome: 'requested', created: true });
+        const rows = await db.query<{ username: string; reason: string }>(
+            'select username, reason from public.cherry_private_requests where user_id = $1 order by username', [USER]);
+        expect(rows.rows).toEqual([{ username: 'big_target', reason: 'too_large' }, { username: 'private_target', reason: 'private' }]);
+        await expect(db.query(`update public.cherry_private_requests set reason = 'ok' where user_id = $1`, [USER])).rejects.toThrow();
     });
 
     it('accepts only a live private lookup the member may see', async () => {

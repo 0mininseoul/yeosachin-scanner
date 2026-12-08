@@ -19,7 +19,6 @@ const EXPIRED = '계정 확인 시간이 지났어요. 아이디를 다시 입�
 
 const RESULT_MESSAGES: Record<string, string> = {
     not_found: '찾을 수 없는 아이디예요. 철자를 다시 확인해 주세요.',
-    too_large: '팔로워와 팔로잉을 합쳐 1,500명이 넘는 계정은 아직 등록할 수 없어요.',
     too_small: '맞팔을 확인하기에는 팔로워와 팔로잉이 너무 적어요.',
     verified: '인증 배지가 있는 계정은 목록을 끝까지 확인할 수 없어 등록할 수 없어요.',
     blocked: '등록할 수 없는 계정이에요.',
@@ -198,7 +197,8 @@ export function CherryStartFlow({
     // From the tap (or the landing's hand-off) until the lookup is done.
     if ((checkId && !target) || (!checkId && busy && checking)) return <CheckingProfile username={checking} />;
 
-    if (target && (target.result === 'ok' || target.isPrivate)) {
+    // Private and too-large accounts show their profile with a request to hear when they can be monitored.
+    if (target && (target.result === 'ok' || target.isPrivate || target.result === 'too_large')) {
         if (planOpen && signedIn && target.result === 'ok') {
             const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
             if (!offers) {

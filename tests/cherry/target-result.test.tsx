@@ -30,6 +30,8 @@ function view(overrides: Partial<CherryTargetView> = {}): CherryTargetView {
 }
 const privateView = (overrides: Partial<CherryTargetView> = {}) =>
     view({ result: 'private', isPrivate: true, analysis: null, imagePath: null, followersCount: 286, followingCount: 301, postsCount: 42, ...overrides });
+const tooLargeView = (overrides: Partial<CherryTargetView> = {}) =>
+    view({ result: 'too_large', analysis: null, followersCount: 1240, followingCount: 612, postsCount: 88, ...overrides });
 
 let root: Root;
 let host: HTMLDivElement;
@@ -148,6 +150,28 @@ describe('pre-analysis result', () => {
         expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
         expect(text()).toContain('신청하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
         expect(button('카카오 로그인하고 알림 받기')?.disabled).toBe(false);
+    });
+
+    it('shows a too-large account with its profile and the same waitlist request', async () => {
+        fetchMock.mockResolvedValue(Response.json({ requested: true }));
+        await show(result(tooLargeView()).element);
+        expect(host.querySelector('h1')?.textContent).toBe('팔로워·팔로잉이 많은 계정이에요');
+        expect([...host.querySelectorAll('dd')].map(item => item.textContent)).toEqual(['1,240', '612', '88']);
+        expect(text()).toContain('1,500명이 넘는 계정은 곧 지원될 예정이에요');
+        expect(text()).not.toContain('🔒 비공개');
+        expect(text()).not.toMatch(/\d[\d,]*원|%|할인/);
+        expect(button('새 맞팔 알림 받기')).toBeUndefined();
+        expect(host.querySelector('[data-auth-redirect]')?.getAttribute('data-auth-redirect')).toBe(`/cherry/start?check=${ID}&step=private`);
+        expect(text()).toContain('혹시 사전예약자이신가요?');
+
+        act(() => root.unmount());
+        root = createRoot(host);
+        await show(result(tooLargeView(), { signedIn: true }).element);
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(fetchMock).toHaveBeenCalledWith('/api/cherry/private-requests', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ targetCheckId: ID }),
+        }));
+        expect(text()).toContain('1,500명이 넘는 계정 알림이 준비되면 카카오톡으로 가장 먼저 알려드릴게요.');
     });
 
     it('confirms a verified reservation instead of the fold', async () => {

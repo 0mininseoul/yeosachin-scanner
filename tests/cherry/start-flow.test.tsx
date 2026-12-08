@@ -94,6 +94,13 @@ describe('cherry start flow', () => {
         expect(window.location.search).toBe('');
     });
 
+    it('shows a too-large account as a result, not as an error on the ID input', async () => {
+        fetchMock.mockResolvedValue(json({ ...VIEW, result: 'too_large', followersCount: 1240, followingCount: 612 }));
+        await render();
+        expect(text()).toContain('result');
+        expect(container.querySelector('input[name="username"]')).toBeNull();
+    });
+
     it('opens the Kakao sheet for a signed-out visitor, returning to this account’s card', async () => {
         fetchMock.mockResolvedValue(json(VIEW));
         await render();
