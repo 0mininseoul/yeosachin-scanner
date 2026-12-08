@@ -132,6 +132,25 @@ describe('Groble webhook signature verification', () => {
         })).not.toThrow();
     });
 
+    it('accepts another store\'s current signature with that store\'s secret, and nothing else', () => {
+        const rawBody = JSON.stringify(paymentPayload());
+        const verify = (signedWith: string, storeSecrets?: readonly string[]) => () => verifyGrobleWebhookSignature({
+            rawBody,
+            timestamp: TIMESTAMP,
+            signature: signature(signedWith, TIMESTAMP, rawBody),
+            previousSignature: null,
+            secret: SECRET,
+            previousSecret: PREVIOUS_SECRET,
+            storeSecrets,
+            nowMs: NOW_MS,
+        });
+        expect(verify('cherry-store-secret', ['cherry-store-secret'])).not.toThrow();
+        expect(verify('cherry-store-secret')).toThrow();
+        expect(verify('someone-else', ['cherry-store-secret'])).toThrow();
+        // The rotation secret still only signs the previous-signature header.
+        expect(verify(PREVIOUS_SECRET, ['cherry-store-secret'])).toThrow();
+    });
+
     it('rejects malformed, invalid, and stale signatures', () => {
         const rawBody = JSON.stringify(paymentPayload());
         const validSignature = signature(SECRET, TIMESTAMP, rawBody);

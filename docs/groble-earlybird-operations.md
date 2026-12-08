@@ -35,6 +35,7 @@ GROBLE_PLUS_PRODUCT_ID=<Plus webhook content.id>
 GROBLE_PLUS_PAYMENT_ADDRESS=<Plus 결제 URL의 payment/ 뒤 주소>
 GROBLE_WEBHOOK_SECRET=<Groble webhook secret>
 GROBLE_WEBHOOK_PREVIOUS_SECRET=<키 교체 기간에만 이전 secret>
+GROBLE_CHERRY_WEBHOOK_SECRET=<체리 스토어 웹훅 secret: 같은 URL로 오는 체리 스토어 서명용>
 ```
 
 상품 ID와 결제창 주소는 서로 다른 값으로 관리하며 영문, 숫자, `_`, `-`만 허용한다. 상품 ID는 webhook `content.id` 검증에만 사용하고, 결제창 주소는 URL 생성에만 사용한다. Webhook secret 교체 중에는 현재 서명과 이전 서명을 각각 공식 헤더로 검증하고, 교체가 끝나면 이전 secret을 제거한다.

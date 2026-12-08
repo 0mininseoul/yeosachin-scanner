@@ -254,6 +254,7 @@ async function handlePOST(
             previousSignature: request.headers.get('x-groble-signature-previous'),
             secret: config.webhookSecret,
             previousSecret: config.webhookPreviousSecret,
+            storeSecrets: config.webhookCherryStoreSecret ? [config.webhookCherryStoreSecret] : [],
         });
     } catch {
         return reject(

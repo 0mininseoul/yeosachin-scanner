@@ -17,6 +17,8 @@ export type GrobleConfig = Readonly<{
     paymentAddresses: GrobleItems;
     webhookSecret: string;
     webhookPreviousSecret: string | null;
+    /** The Cherry store's own webhook signing secret (a separate Groble store posting to the same URL). */
+    webhookCherryStoreSecret: string | null;
 }>;
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -37,6 +39,10 @@ export function readGrobleConfig(env: Environment = process.env): GrobleConfig {
     const previousSecretValue = env.GROBLE_WEBHOOK_PREVIOUS_SECRET?.trim();
     const previousSecret = previousSecretValue
         ? requiredValue(env, 'GROBLE_WEBHOOK_PREVIOUS_SECRET', secretSchema)
+        : null;
+
+    const cherryStoreSecret = env.GROBLE_CHERRY_WEBHOOK_SECRET?.trim()
+        ? requiredValue(env, 'GROBLE_CHERRY_WEBHOOK_SECRET', secretSchema)
         : null;
 
     const basicProductId = requiredValue(env, 'GROBLE_BASIC_PRODUCT_ID', productIdSchema);
@@ -74,6 +80,7 @@ export function readGrobleConfig(env: Environment = process.env): GrobleConfig {
         }),
         webhookSecret: requiredValue(env, 'GROBLE_WEBHOOK_SECRET', secretSchema),
         webhookPreviousSecret: previousSecret,
+        webhookCherryStoreSecret: cherryStoreSecret,
     });
 }
 
