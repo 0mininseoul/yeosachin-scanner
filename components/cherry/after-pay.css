@@ -26,6 +26,7 @@
 .ch-confetti i { position: absolute; width: 8px; height: 14px; border-radius: 3px; }
 .ch-steps { margin-top: 28px; }
 .ch-steps h2, .ch-preview h2 { font-size: 17px; font-weight: 800; letter-spacing: -0.03em; }
+.ch-steps-note { margin-top: 4px; color: var(--muted); font-size: 13.5px; }
 .ch-steps ol { margin-top: 14px; }
 .ch-steps li { position: relative; display: grid; grid-template-columns: 32px 1fr; gap: 14px; padding-bottom: 22px; }
 .ch-steps li:not(:last-child)::before { content: ''; position: absolute; left: 15px; top: 34px; bottom: 2px; width: 2px; background: var(--line); }
@@ -80,6 +81,7 @@
 
 /* Save the notice sender, so iPhone opens the links in our texts */
 .ch-sender { margin-top: 6px; margin-bottom: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 22px; background: #fff; }
+.ch-celebrate + .ch-sender { margin-top: 14px; margin-bottom: 0; }
 .ch-sender-head { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: start; }
 .ch-sender-head img { width: 48px; height: 48px; border-radius: 50%; }
 .ch-sender h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }

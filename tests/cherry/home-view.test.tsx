@@ -48,3 +48,19 @@ describe('cherry home for a Groble recurring plan', () => {
         expect(render({ ...base, groble_cycle_months: null } as unknown as CherrySubscription)).toContain('연장하기');
     });
 });
+
+describe('cherry screen after payment', () => {
+    it('puts the sender card right under the header and tells the member they may leave', () => {
+        const preparing = { ...base, status: 'preparing', baseline_at: null, last_checked_at: null } as unknown as CherrySubscription;
+        const html = renderToStaticMarkup(<CherryHomeView subscription={preparing} overview={{ ...overview, reports: [] }}
+            refund={null} pay="checking" nowMs={NOW} renewalPriceKrw={7900} suspended={false}
+            progress={{ paid: { amountKrw: 7900, months: 1 }, firstCheckAt: null }} />);
+        const header = html.indexOf('구독이 시작됐어요');
+        const sender = html.indexOf('알림 번호를 저장해 주세요');
+        const steps = html.indexOf('지금 이렇게 준비하고 있어요');
+        expect(header).toBeGreaterThan(-1);
+        expect(sender).toBeGreaterThan(header);
+        expect(steps).toBeGreaterThan(sender);
+        expect(html.slice(steps)).toMatch(/^지금 이렇게 준비하고 있어요<\/h2><p class="ch-steps-note">화면은 나가셔도 괜찮아요\.<\/p>/);
+    });
+});

@@ -75,7 +75,6 @@
 .chp-text { flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.55; cursor: pointer; }
 .chp-req { color: var(--cherry); font-weight: 800; }
 .chp-view { flex: none; color: var(--muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.chp-note { display: block; margin-top: 4px; color: var(--muted); font-size: 12.5px; }
 .chp-limit { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .chp-detail { flex-basis: 100%; padding-left: 34px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 .chp-detail p + p { margin-top: 4px; }

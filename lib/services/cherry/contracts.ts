@@ -1,20 +1,22 @@
 import { z } from 'zod';
 
-/** Bump when any consent sentence changes; the accepted version is stored with the subscription. */
-export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v1';
+/** Bump when any consent sentence changes; the version the member saw is stored with the subscription. */
+export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v2';
+/** Versions checkout still takes: a card opened before a deploy keeps the sentences it showed. v1 had the payment-terms line. */
+const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', CHERRY_TERMS_VERSION] as const;
 /** The list price every discount on the card is measured against; sold as regular_* from 2026-12-11. */
 export const CHERRY_LIST_PRICE_KRW = 10000;
 
 /** Shown under the restriction checkbox as it is (design 7-1). */
 export const CHERRY_RESTRICTION_TEXT = '만약 등록 대상자가 이 서비스로 자신의 계정을 모니터링하는 것을 거부한 사실을 알고 있다면 등록할 수 없어요. '
-    + '이용 중 거부 사실을 알게 되면 모니터링을 중단해야 하고, 서비스와 리포트를 스토킹이나 괴롭힘에 이용하면 안 돼요.';
+    + '이용 중 거부 사실을 알게 되면 모니터링을 중단해야 해요.';
 
 /**
  * The three required checkout consents. Automatic billing and refund terms live in the terms and the refund
  * page; receiving the alerts is part of the service itself, so it has no checkbox of its own.
  */
 export const CHERRY_CONSENTS = [
-    { id: 'terms', label: '이용약관·결제 조건 동의', detail: [] },
+    { id: 'terms', label: '이용약관 동의', detail: [] },
     {
         id: 'privacy',
         label: '개인정보 수집·이용 동의',
@@ -24,7 +26,7 @@ export const CHERRY_CONSENTS = [
             '리포트 사진은 30일, 목록과 리포트는 이용 종료 30일 뒤에 삭제해요. 결제 기록은 관련 법령에 따라 보관해요.',
         ],
     },
-    { id: 'restriction', label: '이용 제한 확인', detail: [CHERRY_RESTRICTION_TEXT] },
+    { id: 'restriction', label: '이용 전 확인 사항', detail: [CHERRY_RESTRICTION_TEXT] },
 ] as const satisfies readonly { id: string; label: string; detail: readonly string[] }[];
 
 export type CherryConsentId = typeof CHERRY_CONSENTS[number]['id'];
@@ -77,7 +79,7 @@ export const checkoutRequestSchema = z.object({
     offerCode: z.enum(['reservation', 'reservation_6m', 'earlybird_monthly', 'earlybird_6m', 'regular_monthly', 'regular_6m']).optional(),
     /** The price the member saw; a different one is never charged. */
     expectedAmountKrw: z.number().int().positive(),
-    termsVersion: z.literal(CHERRY_TERMS_VERSION),
+    termsVersion: z.enum(ACCEPTED_TERMS_VERSIONS),
     consents: z.object({ terms: z.literal(true), privacy: z.literal(true), restriction: z.literal(true) }).strict(),
 }).strict();
 
