@@ -319,11 +319,18 @@ describe('analyzePrivateAccountNames', () => {
         expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
     });
 
-    it.each(['live', 'replay'] as const)(
-        'keeps the original private-account rows as undetermined after a confirmed %s rejection',
-        async source => {
+    it.each([
+        ['live', 'forbidden'],
+        ['replay', 'forbidden'],
+        ['live', 'content'],
+        ['replay', 'content'],
+    ] as const)(
+        'keeps the original private-account rows as undetermined after a confirmed %s %s rejection',
+        async (source, kind) => {
             const input = accounts(2);
-            const rejected = new GeminiGenerationRequestRejectedError(403);
+            const rejected = kind === 'forbidden'
+                ? new GeminiGenerationRequestRejectedError(403)
+                : new GeminiGenerationRequestRejectedError(400, true);
             const audit = {
                 forChunk: (identity: PrivateNameAnalysisChunkIdentity) => auditSink(
                     identity,
@@ -338,6 +345,13 @@ describe('analyzePrivateAccountNames', () => {
             expect(mocks.analyzeWithGemini).toHaveBeenCalledTimes(source === 'live' ? 1 : 0);
         },
     );
+
+    it.each([400, 401, 402, 404, 422])('keeps a %s that names no content reason loud', async status => {
+        mocks.analyzeWithGemini.mockRejectedValueOnce(new GeminiGenerationRequestRejectedError(status));
+        await expect(analyzePrivateAccountNames(accounts(1), requestId, {
+            forChunk: (identity: PrivateNameAnalysisChunkIdentity) => auditSink(identity),
+        })).rejects.toMatchObject({ httpStatus: status, contentRejected: false });
+    });
 
     it('normalizes usernames and strips, compacts, and truncates full names in the prompt', async () => {
         const longName = `<b>김\u0000 서연</b> ${'가'.repeat(150)}`;

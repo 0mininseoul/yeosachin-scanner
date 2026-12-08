@@ -73,7 +73,8 @@ function classifyForbiddenResponse(value: unknown): MonogptForbiddenReason | nul
     return metadata?.error_type ? forbiddenReasonByErrorType[metadata.error_type] : null;
 }
 
-async function readForbiddenResponse(response: Response): Promise<MonogptForbiddenReason | null> {
+/** Reads a small JSON error body within a short deadline; anything else yields null. */
+async function readBoundedErrorJson(response: Response): Promise<unknown> {
     const body = response.body;
     if (!body) return null;
     if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')
@@ -84,7 +85,7 @@ async function readForbiddenResponse(response: Response): Promise<MonogptForbidd
 
     const reader = body.getReader();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    async function read(): Promise<MonogptForbiddenReason | null> {
+    async function read(): Promise<unknown> {
         const chunks: Uint8Array[] = [];
         let bytes = 0;
         while (true) {
@@ -94,7 +95,7 @@ async function readForbiddenResponse(response: Response): Promise<MonogptForbidd
             if (bytes > MAX_FORBIDDEN_BODY_BYTES) return null;
             chunks.push(next.value);
         }
-        return classifyForbiddenResponse(JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')));
+        return JSON.parse(Buffer.concat(chunks, bytes).toString('utf8')) as unknown;
     }
 
     try {
@@ -109,6 +110,51 @@ async function readForbiddenResponse(response: Response): Promise<MonogptForbidd
         void reader.cancel().catch(() => {});
         reader.releaseLock();
     }
+}
+
+async function readForbiddenResponse(response: Response): Promise<MonogptForbiddenReason | null> {
+    return classifyForbiddenResponse(await readBoundedErrorJson(response));
+}
+
+/** Only these statuses can carry a content rejection; 401, 402, 404 and the rest stay loud. */
+const CONTENT_REJECTION_STATUSES = new Set([400, 422]);
+const contentErrorEnvelopeSchema = z.object({
+    error: z.object({ code: z.union([z.literal(400), z.literal(422)]), metadata: z.unknown().optional() }),
+});
+const contentErrorMetadataSchema = z.object({
+    error_type: z.enum(['content_policy_violation', 'refusal']).optional().catch(undefined),
+    raw: z.unknown().optional(),
+});
+// A Google block reason, as Vertex reports it on a blocked prompt or candidate.
+const GOOGLE_CONTENT_BLOCK_REASON = new RegExp(
+    String.raw`\b(?:block_?reason|finish_?reason)\b[\\"'\s:=]*(?:BLOCK_REASON_)?`
+        + String.raw`(?:SAFETY|PROHIBITED_CONTENT|BLOCKLIST|SPII|IMAGE_SAFETY|IMAGE_PROHIBITED_CONTENT|JAILBREAK|MODEL_ARMOR)\b`,
+    'i',
+);
+
+/**
+ * True only when a 400 or 422 body names a content or safety reason: OpenRouter's own error type,
+ * or a Google block reason in the upstream error. A malformed request names neither.
+ */
+export function isMonogptContentRejectionBody(value: unknown): boolean {
+    const envelope = contentErrorEnvelopeSchema.safeParse(value);
+    if (!envelope.success) return false;
+    const metadata = contentErrorMetadataSchema.safeParse(envelope.data.error.metadata).data;
+    if (!metadata) return false;
+    if (metadata.error_type) return true;
+    const raw = typeof metadata.raw === 'string' ? metadata.raw
+        : metadata.raw === undefined ? '' : JSON.stringify(metadata.raw);
+    return GOOGLE_CONTENT_BLOCK_REASON.test(raw);
+}
+
+const budgetLimitReasons: ReadonlySet<MonogptForbiddenReason> = new Set(Object.values(forbiddenReasonByBudgetSource));
+
+/**
+ * A 403 whose body names a budget or key limit: the same operator problem as a 402 (no retry
+ * or other candidate can succeed until the limit is raised), never a refusal of this request.
+ */
+export function isMonogptBudgetLimitReason(reason: MonogptForbiddenReason | null): boolean {
+    return reason !== null && budgetLimitReasons.has(reason);
 }
 
 export class MonogptForbiddenError extends Error {
@@ -173,7 +219,14 @@ export async function generateWithMonogpt(input: MonogptRequest) {
         }),
     });
     if (response.status === 403) throw new MonogptForbiddenError(readForbiddenResponse(response));
-    if (!response.ok) throw Object.assign(new Error('MONOGPT_GENERATION_HTTP_ERROR'), { status: response.status });
+    if (!response.ok) {
+        const contentRejected = CONTENT_REJECTION_STATUSES.has(response.status)
+            && isMonogptContentRejectionBody(await readBoundedErrorJson(response));
+        throw Object.assign(new Error('MONOGPT_GENERATION_HTTP_ERROR'), {
+            status: response.status,
+            ...(contentRejected ? { contentRejected: true } : {}),
+        });
+    }
     const value: unknown = await response.json();
     const envelope = responseSchema.safeParse(value);
     const usage = value && typeof value === 'object' && 'usage' in value ? value.usage : undefined;
