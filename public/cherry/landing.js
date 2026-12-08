@@ -262,6 +262,12 @@ checkForm.addEventListener('submit', (event) => {
     return;
   }
   const deliveries = [];
+  // The Meta ad sets optimize for Lead: since the open, starting the free check is that lead.
+  // Only the ad arm is named, as the reservation Lead did; the beacon gets a moment before the page leaves.
+  if (typeof window.fbq === 'function') {
+    window.fbq('track', 'Lead', { content_name: adVariant ?? 'none' });
+    deliveries.push(new Promise((resolve) => setTimeout(resolve, 300)));
+  }
   window.dispatchEvent(new CustomEvent('cherry-check-submitted', { detail: { waitUntil: (promise) => deliveries.push(promise) } }));
   if (!deliveries.length) return;
   event.preventDefault();
