@@ -20,8 +20,10 @@ window.COPY = {
     // wording for the days before it.
     limit: '오늘 신규 등록 마감',
     limitSoon: '신규 등록 마감 임박',
-    // C2 resubmission (2026-12-09, after Meta's spam rejection): Instagram handles pixelated, no lock line.
-    mosaic: true,
+    // C2 resubmission (2026-12-09, after Meta's spam rejection): no handle shown — the message names the
+    // account as 짝남 인스타, the two new mutuals are masked like Instagram does — and no lock line.
+    c2Account: '짝남 인스타',
+    maskHandles: true,
     c2Assure: false,
   },
   // Arm C (2026-11-27): no pre-reservation or deadline wording, so the ad keeps running after 12/1.

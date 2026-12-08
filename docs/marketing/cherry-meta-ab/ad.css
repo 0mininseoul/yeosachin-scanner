@@ -225,8 +225,6 @@ footer { position: absolute; left: var(--side); right: var(--side); bottom: var(
 .ad--story .lock .urgent + .assure { margin-top: 40px; }
 .ad--story.v-crush.c1 .cherry { bottom: 10px; right: -230px; }
 
-/* C2 resubmission: pixelated handles (drawn by ad.html), and the block sits a little lower without the lock line. */
-.mosaic { display: inline-block; vertical-align: middle; }
-.mosaic-canvas { display: block; image-rendering: pixelated; }
+/* C2 resubmission: the block sits a little lower without the lock line. */
 .v-crush.c2 .lock .urgent { margin-top: 56px; }
 .ad--story.v-crush.c2 .lock .urgent { margin-top: 72px; }
