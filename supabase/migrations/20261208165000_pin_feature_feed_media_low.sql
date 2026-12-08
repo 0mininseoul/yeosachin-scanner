@@ -24,6 +24,11 @@ BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
+-- Take both locks up front, analysis_requests first: a paid insert holds analysis_requests and
+-- then reads the rollout row from the pin trigger, so locking rollout first could deadlock it.
+LOCK TABLE public.analysis_requests, public.analysis_v2_display_name_triage_rollout
+    IN ACCESS EXCLUSIVE MODE;
+
 ALTER TABLE public.analysis_v2_display_name_triage_rollout
     ADD COLUMN feature_feed_media_low_starts_at timestamptz,
     ADD COLUMN feature_feed_media_low_ends_at timestamptz,
