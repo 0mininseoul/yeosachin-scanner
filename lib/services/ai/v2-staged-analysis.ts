@@ -39,6 +39,7 @@ import {
     AI_STAGE_POLICY_V212_VERSION,
     aiStagePolicySupports,
     getAiStagePolicy,
+    type AiMediaResolution,
     type AiStageName,
     type AiStagePolicyVersion,
     type AiThinkingLevel,
@@ -3069,14 +3070,46 @@ function assertFeatureSubjectScreen(
     }
 }
 
+/**
+ * Production feed media override, pinned per paid order
+ * (analysis_requests.feature_feed_media_low, only next to feature_thinking_low).
+ * The first selected image (the profile photo when the candidate has one) keeps the
+ * request media resolution and every later image is sent at LOW. Model, thinking,
+ * request media resolution, schema and output limit stay as they are; the identity
+ * differs only by its prompt version.
+ */
+export type FeatureFeedMediaResolution = 'LOW';
+export const FEATURE_FEED_LOW_PROMPT_VERSION = 'feature-analysis-v5-feed-low-v1';
+export const FEATURE_SUBJECT_SCREEN_FEED_LOW_PROMPT_VERSION = 'feature-analysis-v5-subject-v1-feed-low-v1';
+
+function assertFeatureFeedMediaResolution(
+    policyVersion: AiStagePolicyVersion,
+    feedMediaResolution: unknown,
+    thinkingLevel: unknown,
+): asserts feedMediaResolution is FeatureFeedMediaResolution | undefined {
+    if (feedMediaResolution === undefined) return;
+    // The evaluated quality holds only under the pinned LOW thinking level.
+    if (feedMediaResolution !== 'LOW' || policyVersion !== AI_STAGE_POLICY_V211_VERSION
+        || thinkingLevel !== 'LOW') {
+        throw new Error('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+    }
+}
+
+/** Position-based: the first image keeps the request resolution (null), the rest go at LOW. */
+export function featureFeedLowImageMediaResolutions(count: number): (AiMediaResolution | null)[] {
+    return Array.from({ length: count }, (_, index) => (index === 0 ? null : 'LOW'));
+}
+
 function projectFeatureAnalysis(
     rawInput: FeatureAnalysisInput,
     policyVersion: AiStagePolicyVersion,
     escalationOverride?: VertexAiEscalationReason | null,
     thinkingLevel?: FeatureEvalThinkingLevel | FeatureProductionThinkingLevel,
     subjectScreen?: FeatureSubjectScreen,
+    feedMediaResolution?: FeatureFeedMediaResolution,
 ) {
     assertFeatureSubjectScreen(policyVersion, subjectScreen);
+    assertFeatureFeedMediaResolution(policyVersion, feedMediaResolution, thinkingLevel);
     const input = featureAnalysisInputSchema.parse(rawInput);
     const media = selectedMedia(input.media, MAX_FEATURE_FEED_MEDIA);
     const escalationReason = escalationOverride
@@ -3097,9 +3130,17 @@ function projectFeatureAnalysis(
                     schemaVersion: FEATURE_SUBJECT_SCREEN_SCHEMA_VERSION,
                 }
                 : {}),
+            // Unflagged requests spread nothing here, so their identity bytes stay as they were.
+            ...(feedMediaResolution
+                ? {
+                    promptVersion: subjectScreen
+                        ? FEATURE_SUBJECT_SCREEN_FEED_LOW_PROMPT_VERSION
+                        : FEATURE_FEED_LOW_PROMPT_VERSION,
+                }
+                : {}),
         },
     );
-    return { input, media, escalationReason, prompt, identity, subjectScreen };
+    return { input, media, escalationReason, prompt, identity, subjectScreen, feedMediaResolution };
 }
 
 export function createFeatureAnalysisResultIdentity(
@@ -3109,12 +3150,13 @@ export function createFeatureAnalysisResultIdentity(
         escalationReason?: VertexAiEscalationReason | null;
         featureThinkingLevel?: FeatureProductionThinkingLevel;
         featureSubjectScreen?: FeatureSubjectScreen;
+        featureFeedMediaResolution?: FeatureFeedMediaResolution;
     } = {},
 ): AnalysisV2AiResultIdentity {
     assertFeatureProductionThinkingLevel(policyVersion, options.featureThinkingLevel);
     return projectFeatureAnalysis(
         rawInput, policyVersion, options.escalationReason, options.featureThinkingLevel,
-        options.featureSubjectScreen,
+        options.featureSubjectScreen, options.featureFeedMediaResolution,
     ).identity;
 }
 
@@ -3429,6 +3471,11 @@ export async function featureAnalysis(
         featureThinkingLevel?: FeatureProductionThinkingLevel;
         /** Production per-order screen; asks the model for subjectKind under its own prompt version. */
         featureSubjectScreen?: FeatureSubjectScreen;
+        /**
+         * Production per-order feed media override (only with featureThinkingLevel LOW): every
+         * image after the first is sent at LOW under its own prompt version.
+         */
+        featureFeedMediaResolution?: FeatureFeedMediaResolution;
         paidBasic2047Replay?: PaidBasic2047FeatureReplay & { repeatFeatureReplay?: true };
         paidBasic1601Replay?: PaidBasic2047FeatureReplay;
         paidBasic010351Replay?: PaidBasic2047FeatureReplay;
@@ -3461,9 +3508,18 @@ export async function featureAnalysis(
     )) {
         throw new Error('ANALYSIS_V2_FEATURE_SUBJECT_POLICY_INVALID');
     }
+    const feedMediaResolution = options.featureFeedMediaResolution;
+    if (feedMediaResolution !== undefined && (
+        thinkingLevel !== undefined || options.replayCapability !== undefined
+        || options.escalationReason !== undefined || options.paidBasic2047Replay
+        || options.paidBasic1601Replay || options.paidBasic010351Replay
+    )) {
+        throw new Error('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+    }
+    assertFeatureFeedMediaResolution(policyVersion, feedMediaResolution, productionThinkingLevel);
     const projection = projectFeatureAnalysis(
         rawInput, policyVersion, options.escalationReason, thinkingLevel ?? productionThinkingLevel,
-        subjectScreen,
+        subjectScreen, feedMediaResolution,
     );
     const { input, media, escalationReason, prompt } = projection;
     const approvedReplay = options.paidBasic2047Replay ?? options.paidBasic1601Replay ?? options.paidBasic010351Replay;
@@ -3521,8 +3577,11 @@ export async function featureAnalysis(
                     ? { maxAttempts: 1, disableSdkRetries: true, retryResponseRejections: false }
                     : {}),
                 ...(approvedReplay ? { promptVersion: identity.promptVersion } : {}),
-                ...(subjectScreen
+                ...(subjectScreen || feedMediaResolution
                     ? { promptVersion: identity.promptVersion, schemaVersion: identity.schemaVersion }
+                    : {}),
+                ...(feedMediaResolution
+                    ? { imageMediaResolutions: featureFeedLowImageMediaResolutions(media.length) }
                     : {}),
                 ...(options.replayCapability
                     ? { replayCapability: options.replayCapability }

@@ -967,6 +967,66 @@ describe('durable V2 AI stage runtime', () => {
         });
     });
 
+    it('binds a pinned feed media fence to the feed-low identity and call options', async () => {
+        const input = {
+            triage: {
+                assessment: {
+                    inferredGender: 'female', confidence: 'high', ownerConsistency: 'same_person',
+                    evidenceSelectionIds: ['profile:fixture'],
+                },
+                routingDecision: 'route_to_feature_analysis',
+                routingReason: 'conserve_female_recall',
+                analyzedSelectionIds: ['profile:fixture'],
+            },
+            bio: null,
+            media: [{ selectionId: 'profile:fixture', kind: 'profile', normalizedJpegBase64: '/9j/2Q==' }],
+            captions: [],
+        } as const;
+        const stop = new Error('stop after capture');
+        const runFeatures = vi.fn().mockRejectedValue(stop);
+        const baseAudit = cachedAuditFactory({}).createAudit;
+        const audits: Parameters<typeof baseAudit>[0][] = [];
+        const runtime = createDurableAnalysisV2AiStageRuntime({
+            runFeatures,
+            createAudit: options => {
+                audits.push(options);
+                return baseAudit(options);
+            },
+        });
+        const v211Fence = { ...fence, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION };
+        for (const subject of [false, true]) {
+            await expect(runtime.features(structuredClone(input) as never, {
+                ...v211Fence, featureThinkingLevel: 'LOW', featureFeedMediaResolution: 'LOW',
+                ...(subject ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const } : {}),
+            })).rejects.toBe(stop);
+        }
+        const identity = (subject: boolean) => createFeatureAnalysisResultIdentity(
+            structuredClone(input) as never, AI_STAGE_POLICY_V211_VERSION, {
+                featureThinkingLevel: 'LOW', featureFeedMediaResolution: 'LOW',
+                ...(subject ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const } : {}),
+            },
+        );
+        expect(audits.map(options => options.resultIdentity)).toEqual([identity(false), identity(true)]);
+        expect(identity(false).promptVersion).toBe('feature-analysis-v5-feed-low-v1');
+        expect(identity(true).promptVersion).toBe('feature-analysis-v5-subject-v1-feed-low-v1');
+        expect(runFeatures.mock.calls.map(call => call[2])).toStrictEqual([{
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            featureThinkingLevel: 'LOW',
+            featureFeedMediaResolution: 'LOW',
+        }, {
+            aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+            featureThinkingLevel: 'LOW',
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+            featureFeedMediaResolution: 'LOW',
+        }]);
+        // Without LOW the runtime refuses before any audit or provider work.
+        await expect(runtime.features(structuredClone(input) as never, {
+            ...v211Fence, featureFeedMediaResolution: 'LOW',
+        })).rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_INVALID');
+        expect(audits).toHaveLength(2);
+        expect(runFeatures).toHaveBeenCalledTimes(2);
+    });
+
     it('permits only the pinned paid feature correction as a single provider call', async () => {
         const input = {
             triage: {

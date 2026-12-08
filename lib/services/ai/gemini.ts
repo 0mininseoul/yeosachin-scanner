@@ -21,6 +21,7 @@ import {
     FinishReason,
     GoogleGenAI,
     MediaResolution,
+    PartMediaResolutionLevel,
     ThinkingLevel,
     type GenerateContentConfig,
     type Part,
@@ -56,6 +57,7 @@ import {
 } from './gemini-generation-policy';
 import {
     AI_STAGE_POLICY_VERSION,
+    AI_STAGE_POLICY_V211_VERSION,
     AI_STAGE_POLICY_V212_VERSION,
     AI_GEMINI_LEASE_SECONDS,
     AI_GEMINI_SDK_TIMEOUT_MS,
@@ -354,6 +356,13 @@ export interface AnalyzeWithGeminiOptions<T> {
     model?: string;
     thinkingLevel?: AiThinkingLevel;
     mediaResolution?: AiMediaResolution;
+    /**
+     * Per-image media resolution, aligned with `images`; null keeps the request resolution.
+     * Only the pinned v2.11 featureAnalysis feed override uses it. MonoGPT sends it as each
+     * image's detail and Vertex as each part's mediaResolution. A stage that may fall back to
+     * OpenAI is refused, since that transport has no per-image setting.
+     */
+    imageMediaResolutions?: readonly (AiMediaResolution | null)[];
     maxOutputTokens?: number;
     /** Omitted by default (model default applies). Callers needing deterministic output (e.g. the name-only gender batch) pass 0. */
     temperature?: number;
@@ -614,6 +623,12 @@ const MEDIA_RESOLUTION_CONFIG: Record<AiMediaResolution, MediaResolution> = {
     LOW: MediaResolution.MEDIA_RESOLUTION_LOW,
     MEDIUM: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
     HIGH: MediaResolution.MEDIA_RESOLUTION_HIGH,
+};
+
+const PART_MEDIA_RESOLUTION_CONFIG: Record<AiMediaResolution, PartMediaResolutionLevel> = {
+    LOW: PartMediaResolutionLevel.MEDIA_RESOLUTION_LOW,
+    MEDIUM: PartMediaResolutionLevel.MEDIA_RESOLUTION_MEDIUM,
+    HIGH: PartMediaResolutionLevel.MEDIA_RESOLUTION_HIGH,
 };
 
 function validateExplicitModel(model: string | undefined): string | undefined {
@@ -940,6 +955,7 @@ export async function analyzeWithGemini<T>(
         model,
         thinkingLevel,
         mediaResolution,
+        imageMediaResolutions,
         maxOutputTokens,
         temperature,
         promptVersion,
@@ -1035,6 +1051,19 @@ export async function analyzeWithGemini<T>(
         ? assertSupportedAiStagePolicyVersion(aiStagePolicyVersion ?? AI_STAGE_POLICY_VERSION)
         : AI_STAGE_POLICY_VERSION;
     const stagePolicy = stage ? getAiStagePolicy(resolvedPolicyVersion, stage) : null;
+    // Per-image resolution is a pinned production setting of the v2.11 feature call only.
+    // Feature analysis never falls back to OpenAI; refuse the override if it ever could.
+    if (imageMediaResolutions !== undefined && (
+        stage !== 'featureAnalysis'
+        || resolvedPolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+        || statelessReplay
+        || ANALYSIS_OPENAI_FALLBACK_STAGES.has(stage)
+        || imageMediaResolutions.length !== (images?.length ?? 0)
+        || imageMediaResolutions.some(resolution => resolution !== null
+            && !Object.prototype.hasOwnProperty.call(MEDIA_RESOLUTION_CONFIG, resolution))
+    )) {
+        throw new Error('Gemini imageMediaResolutions is restricted to the pinned v2.11 featureAnalysis call');
+    }
     if (maxImages !== undefined && (
         !Number.isSafeInteger(maxImages)
         || maxImages < 0
@@ -1124,6 +1153,7 @@ export async function analyzeWithGemini<T>(
         ? stagePolicy.profileImageLimit + stagePolicy.feedImageLimit
         : imagePolicy.maxImages;
     const selectedImages = images?.slice(0, maxImages ?? policyMaxImages) ?? [];
+    const selectedImageMediaResolutions = imageMediaResolutions?.slice(0, selectedImages.length);
     // Production B-lite uses Vertex JSON mode; the local parser keeps the full contract.
     // Dev owner-start grants bind their reservation to the complete provider schema.
     const responseJsonSchema = !devLiveBudget && !stage && analysisType === 'precheckout_blite'
@@ -1219,14 +1249,19 @@ export async function analyzeWithGemini<T>(
 
                 // 이미지가 있으면 추가
                 if (selectedImages.length > 0) {
-                    for (const image of selectedImages) {
+                    selectedImages.forEach((image, index) => {
+                        const partResolution = selectedImageMediaResolutions?.[index];
                         parts.push({
                             inlineData: {
                                 mimeType: 'image/jpeg',
                                 data: image,
                             },
+                            // Only an overridden image carries its own level; the rest use the config.
+                            ...(partResolution
+                                ? { mediaResolution: { level: PART_MEDIA_RESOLUTION_CONFIG[partResolution] } }
+                                : {}),
                         });
-                    }
+                    });
                 }
 
                 const config: GenerateContentConfig = {
@@ -1268,6 +1303,9 @@ export async function analyzeWithGemini<T>(
                             apiKey: monogptKey!, model: modelName, prompt, images: selectedImages,
                             schema: responseJsonSchema, thinkingLevel: resolvedThinkingLevel,
                             mediaResolution: resolvedMediaResolution, maxOutputTokens: resolvedMaxOutputTokens,
+                            ...(selectedImageMediaResolutions
+                                ? { imageMediaResolutions: selectedImageMediaResolutions }
+                                : {}),
                             temperature, signal: abortSignal,
                         });
                         monogptCostUsd = result.costUsd;

@@ -174,9 +174,15 @@ interface MonogptRequest {
     schema?: Record<string, unknown>;
     thinkingLevel?: AiThinkingLevel | null;
     mediaResolution?: AiMediaResolution | null;
+    /** Per-image override aligned with `images`; null keeps `mediaResolution`. */
+    imageMediaResolutions?: readonly (AiMediaResolution | null)[];
     maxOutputTokens?: number;
     temperature?: number;
     signal?: AbortSignal;
+}
+
+function detailFor(resolution: AiMediaResolution | null | undefined): 'low' | 'high' | 'auto' {
+    return resolution === 'LOW' ? 'low' : resolution === 'HIGH' ? 'high' : 'auto';
 }
 
 export function readMonogptKey(model: string): string {
@@ -187,10 +193,13 @@ export function readMonogptKey(model: string): string {
 }
 
 export async function generateWithMonogpt(input: MonogptRequest) {
+    if (input.imageMediaResolutions && input.imageMediaResolutions.length !== input.images.length) {
+        throw new Error('MONOGPT_IMAGE_MEDIA_RESOLUTIONS_MISMATCH');
+    }
     const model = `google/${input.model}`;
     const timeout = AbortSignal.timeout(AI_GEMINI_SDK_TIMEOUT_MS);
     const signal = input.signal ? AbortSignal.any([timeout, input.signal]) : timeout;
-    const detail = input.mediaResolution === 'LOW' ? 'low' : input.mediaResolution === 'HIGH' ? 'high' : 'auto';
+    const detail = detailFor(input.mediaResolution);
     const response = await vertexDispatchFetch(OPENROUTER_COMPLETIONS, {
         method: 'POST',
         redirect: 'error',
@@ -204,8 +213,11 @@ export async function generateWithMonogpt(input: MonogptRequest) {
             model,
             messages: [{ role: 'user', content: [
                 { type: 'text', text: input.prompt },
-                ...input.images.map(image => ({
-                    type: 'image_url', image_url: { url: `data:image/jpeg;base64,${image}`, detail },
+                ...input.images.map((image, index) => ({
+                    type: 'image_url', image_url: {
+                        url: `data:image/jpeg;base64,${image}`,
+                        detail: input.imageMediaResolutions?.[index] ? detailFor(input.imageMediaResolutions[index]) : detail,
+                    },
                 })),
             ] }],
             provider: { only: ['google-vertex/global'], allow_fallbacks: false, require_parameters: true, data_collection: 'deny', zdr: true },

@@ -4805,7 +4805,7 @@ describe('V2 AI and scoring executors', () => {
         expect(memoryState.final?.candidates).toHaveLength(4);
     });
 
-    it.each(['disabled', 'older policy', 'policy read failure', 'capture write failure'])(
+    it.each(['disabled', 'older policy', 'policy read failure', 'capture write failure', 'feed-low order'])(
         'keeps the Standard worker score and narrative fanout when eval capture encounters %s',
         async scenario => {
             const { memoryState, deps, seal } = finalScoreCaptureFixture();
@@ -4824,6 +4824,20 @@ describe('V2 AI and scoring executors', () => {
             if (scenario === 'capture write failure') {
                 capture.mockRejectedValue(new Error('fixture capture write failure'));
             }
+            if (scenario === 'feed-low order') {
+                // The evaluation compares against an unflagged HIGH key, so a pinned order is skipped.
+                Object.assign(worker.aiPolicyStore, {
+                    loadAiRuntimePolicy: vi.fn(async () => ({
+                        snapshot: {
+                            pipeline: 'v2', risk: 'risk-policy-v2.5', aiStage: AI_STAGE_POLICY_V211_VERSION,
+                            scheduler: 'ai-scheduler-v1',
+                        },
+                        followupOutputHeadroom: false,
+                        featureThinkingLevel: 'LOW' as const,
+                        featureFeedMediaResolution: 'LOW' as const,
+                    })),
+                });
+            }
 
             await expect(worker.run()).resolves.toMatchObject([{ jobKey: ANALYSIS_V2_NARRATIVE_JOB_KEY }]);
             expect(memoryState.final?.candidates).toEqual(calculateV2FinalScores({
@@ -4832,7 +4846,13 @@ describe('V2 AI and scoring executors', () => {
                 riskPolicyVersion: 'risk-policy-v2.5',
             }));
             expect(deps.resultStore.checkpointScores).toHaveBeenCalledOnce();
-            expect(worker.aiPolicyStore.loadAiStagePolicyVersion).toHaveBeenCalledTimes(scenario === 'disabled' ? 0 : 1);
+            // A pinned order reads its version from the runtime policy instead.
+            expect(worker.aiPolicyStore.loadAiStagePolicyVersion)
+                .toHaveBeenCalledTimes(scenario === 'disabled' || scenario === 'feed-low order' ? 0 : 1);
+            if (scenario === 'feed-low order') {
+                expect((worker.aiPolicyStore as { loadAiRuntimePolicy?: unknown }).loadAiRuntimePolicy)
+                    .toHaveBeenCalled();
+            }
             expect(capture).toHaveBeenCalledTimes(scenario === 'capture write failure' ? 1 : 0);
             expect(seal).not.toHaveBeenCalled();
             expect(deps.sourceMediaArchive.loadBundle).not.toHaveBeenCalled();
@@ -6999,6 +7019,89 @@ describe('v2.11 profile AI redelivery', () => {
         };
         await expect(run(1, { schedulerCapability: 'legacy' }))
             .rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_MISMATCH');
+        expect(runFeatures).not.toHaveBeenCalled();
+
+        await expect(run(1)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect(runFeatures).toHaveBeenCalledTimes(accounts.length);
+        const keys = [...durable.keys()].sort();
+        await expect(run(2)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
+        expect([...durable.keys()].sort()).toEqual(keys);
+        expect(runFeatures).toHaveBeenCalledTimes(accounts.length);
+    });
+
+    it('pins and runs feed-low feature keys on a LOW paid order with the feed marker', async () => {
+        const accounts = [profile('fixture.feed.one'), profile('fixture.feed.two'), profile('fixture.feed.three')];
+        const durable = new Map<string, unknown>();
+        let pinned: readonly ProfileGenderGroup[] | undefined;
+        const receipts = mediaInputFixture(() => Boolean(pinned));
+        const { archive } = retainedProfileArchive();
+        const deps = dependencies(memory(), {
+            profileMediaInputs: receipts.store,
+            sourceMediaArchive: archive,
+            normalizeMedia: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+            profileBatches: { loadExactBatch: async () => ({
+                requestedUsernames: accounts.map(account => account.username),
+                results: accounts.map(account => ({
+                    username: account.username, status: 'success' as const, profile: account,
+                })),
+            }) },
+        });
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async (input, audit, options) => {
+                const feedLow = createFeatureAnalysisResultIdentity(input, AI_STAGE_POLICY_V211_VERSION, {
+                    featureThinkingLevel: 'LOW', featureFeedMediaResolution: 'LOW',
+                });
+                expect(options).toStrictEqual({
+                    aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION, featureThinkingLevel: 'LOW',
+                    featureFeedMediaResolution: 'LOW',
+                });
+                expect(audit.operationKey).toBe(feedLow.operationKey);
+                expect(audit.resultIdentity).toEqual(feedLow);
+                expect(feedLow.promptVersion).toBe('feature-analysis-v5-feed-low-v1');
+                expect(audit.operationKey).not.toBe(createFeatureAnalysisResultIdentity(
+                    input, AI_STAGE_POLICY_V211_VERSION, { featureThinkingLevel: 'LOW' },
+                ).operationKey);
+                expect([...receipts.rows.values()].filter(row => row.stage === 'feature_remainder')
+                    .map(row => row.operationKey)).toContain(audit.operationKey);
+                return feature(input.media.map(row => row.selectionId), 'verified_female');
+            },
+        );
+        const createRuntime = () => createDurableAnalysisV2AiStageRuntime({
+            pinProfileGenderPlan: async (_fence, groups) => {
+                pinned ??= [...groups];
+                return { kind: 'pinned', groups: [...pinned] };
+            },
+            createSchedulerOperationStore: options => ({
+                async claim({ key }) {
+                    return durable.has(key)
+                        ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                        : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                },
+                async commitReady({ key, value }) { durable.set(key, value); },
+            }),
+            runGenderMicrobatch: async members => members.map(({ accountId, input }) => ({
+                accountId, source: 'checkpoint' as const,
+                result: triage(input.media.map(row => row.selectionId), 'female'),
+            })),
+            runFeatures,
+        });
+        const run = (generation: number, overrides: Record<string, unknown> = {}) => {
+            const job = context('profile_ai', {
+                jobKey: 'track:profile-ai:batch:0', batch: 0, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                state: state({ planId: 'standard' }),
+            });
+            return createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: createRuntime() }).profile_ai!({
+                ...job, schedulerCapability: 'scheduler-v1', featureThinkingLevel: 'LOW',
+                featureFeedMediaResolution: 'LOW',
+                handlerDeadlineAtMs: performance.now() + 300_000, claim: { ...job.claim, generation },
+                ...overrides,
+            });
+        };
+        // The feed marker exists only next to LOW thinking on a v2.11 scheduler-v1 order.
+        await expect(run(1, { featureThinkingLevel: undefined }))
+            .rejects.toThrow('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_MISMATCH');
+        await expect(run(1, { schedulerCapability: 'legacy' }))
+            .rejects.toThrow(/ANALYSIS_V2_FEATURE_(THINKING|FEED_MEDIA)_POLICY_MISMATCH/);
         expect(runFeatures).not.toHaveBeenCalled();
 
         await expect(run(1)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
