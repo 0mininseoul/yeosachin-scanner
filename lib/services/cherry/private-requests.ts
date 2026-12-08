@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 
-/** A private account cannot be monitored yet; a member may ask to hear when it can. */
+/** A private or too-large account cannot be monitored yet; a member may ask to hear when it can. */
 export const privateRequestSchema = z.object({ targetCheckId: z.string().uuid() }).strict();
 
 export async function requestCherryPrivateSupport(userId: string, targetCheckId: string): Promise<'requested' | 'not_found'> {
