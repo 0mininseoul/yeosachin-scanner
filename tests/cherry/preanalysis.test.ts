@@ -15,10 +15,11 @@ const DAY = 86_400_000;
 const PICTURE = 'https://scontent-ssn1-1.cdninstagram.com/v/t51/maru.jpg';
 const ANSWER = {
     headline: '운동과 카페 사진을 자주 올리는 계정이에요',
+    personality: '짧고 유쾌한 글과 친구들과 찍은 사진이 많아 **밝고 사교적인 편**으로 보여요.',
     posts: '주로 **헬스장 운동 기록**과 카페 사진을 올려요.',
     recentActivity: '마지막 게시물이 **3일 전**이에요.',
     ratio: '팔로잉이 팔로워의 **94%**예요.',
-    notification: '**새로 맞팔한 사람**이 누군지 카톡으로 알려드려요.',
+    notification: '**새로 맞팔한 사람**이 누군지 알려드려요.',
 };
 
 function profile(overrides: Partial<CherryProfile> = {}): CherryProfile {
@@ -60,15 +61,16 @@ describe('pre-analysis facts', () => {
 });
 
 describe('pre-analysis with OpenAI', () => {
-    it('asks the low-cost model for strict JSON without storing it, and labels the four points', async () => {
+    it('asks the low-cost model for strict JSON without storing it, and labels the five points', async () => {
         const analysis = await analyzeCherryTarget(profile());
         expect(analysis).toEqual({
             headline: ANSWER.headline,
             points: [
-                { label: CHERRY_ANALYSIS_LABELS[0], body: ANSWER.posts },
-                { label: CHERRY_ANALYSIS_LABELS[1], body: ANSWER.recentActivity },
-                { label: CHERRY_ANALYSIS_LABELS[2], body: ANSWER.ratio },
-                { label: CHERRY_ANALYSIS_LABELS[3], body: ANSWER.notification },
+                { label: CHERRY_ANALYSIS_LABELS[0], body: ANSWER.personality },
+                { label: CHERRY_ANALYSIS_LABELS[1], body: ANSWER.posts },
+                { label: CHERRY_ANALYSIS_LABELS[2], body: ANSWER.recentActivity },
+                { label: CHERRY_ANALYSIS_LABELS[3], body: ANSWER.ratio },
+                { label: CHERRY_ANALYSIS_LABELS[4], body: ANSWER.notification },
             ],
         });
         const [url, init] = fetchMock.mock.calls[0];
@@ -76,7 +78,7 @@ describe('pre-analysis with OpenAI', () => {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-key');
         const body = JSON.parse(String(init?.body));
         expect(body).toMatchObject({
-            model: 'gpt-6-luna', store: false, reasoning: { effort: 'none' }, max_output_tokens: 700,
+            model: 'gpt-6-luna', store: false, reasoning: { effort: 'none' }, max_output_tokens: 1_000,
             text: { format: { type: 'json_schema', strict: true } },
         });
         // The numbers, the biography and the captions go out; the name and the handle do not.
@@ -178,7 +180,7 @@ describe('pre-analysis with OpenAI', () => {
         fetchMock.mockResolvedValue(completed(JSON.stringify({ ...ANSWER, headline: '가'.repeat(90), ratio: '**94%예요\n다음 줄' })));
         const analysis = await analyzeCherryTarget(profile());
         expect(analysis?.headline).toHaveLength(60);
-        expect(analysis?.points[2].body).toBe('94%예요 다음 줄');
+        expect(analysis?.points[3].body).toBe('94%예요 다음 줄');
     });
 });
 

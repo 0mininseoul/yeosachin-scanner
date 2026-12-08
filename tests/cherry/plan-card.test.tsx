@@ -100,7 +100,9 @@ describe('cherry plan card', () => {
         expect(text()).not.toContain('예약한 번호로 혜택가 받기');
         act(() => button('1개월').click());
         expect(priceBlock()).toContain('51% 할인');
-        expect(text()).toContain('1개월 구독 · 사전예약 회원가');
+        // The tabs already say the term; the card carries no extra plan-name or VAT line.
+        expect(text()).not.toContain('사전예약 회원가');
+        expect(text()).not.toContain('부가세 포함');
     });
 
     it('sends the picked plan, the price shown, and all three consents', async () => {
