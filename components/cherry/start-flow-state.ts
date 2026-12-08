@@ -66,6 +66,14 @@ export function cherryStartPath(checkId: string | null, step: CherryStartStep | 
     return rest ? `/cherry/start?${rest}` : '/cherry/start';
 }
 
+/**
+ * A start-page address that returns to an existing account card: after Kakao login (`step`), a failed payment
+ * (`pay`) or a reload (`check`). Its referrer is the login or payment page, not where the visit began.
+ */
+export function cherryStartIsReturn(query: URLSearchParams): boolean {
+    return query.has('check') || query.has('step') || query.has('pay');
+}
+
 /** How a typed ID reads on the loading screen before the lookup answers: no `@`, no profile-link prefix. */
 export function cherryTypedHandle(input: string): string | null {
     const typed = input.trim();

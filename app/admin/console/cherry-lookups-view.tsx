@@ -61,7 +61,7 @@ export function CherryLookupsView() {
     const data = current?.data;
     const total = data ? Object.values(data.counts).reduce((sum, value) => sum + value, 0) : null;
 
-    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다."
+    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
@@ -82,7 +82,7 @@ export function CherryLookupsView() {
         </div>
         {current && !data ? <ErrorNotice message="ID 조회 기록을 불러오지 못했습니다." onRetry={() => setVersion(value => value + 1)} /> : null}
         <div className="ac-table-box"><table className="ac-table" aria-label="ID 조회 기록">
-            <thead><tr>{['입력 일시', '입력한 아이디', '팔로워', '팔로잉', '게시물', '결과', '입력한 사람', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+            <thead><tr>{['입력 일시', '입력한 아이디', '팔로워', '팔로잉', '게시물', '결과', '입력한 사람', '유입 경로', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
             <tbody>{data?.rows.length ? data.rows.map(row => {
                 const outcome = row.result ? OUTCOMES[row.result as Outcome] : null;
                 return <tr key={row.id}>
@@ -105,9 +105,13 @@ export function CherryLookupsView() {
                     <td>{row.member
                         ? <><b className="ac-strong">{row.member.name || row.member.email}</b><span className="ac-sub">{[row.member.name ? row.member.email : null, row.byOperator ? '운영자가 무료 이용권으로 조회' : null].filter(Boolean).join(' · ') || '회원'}</span></>
                         : <><b className="ac-strong">비로그인</b><span className="ac-sub">{row.visitor ? `방문자 ${row.visitor}` : '방문자 미상'}</span></>}</td>
+                    <td>
+                        {row.entry ? row.entry : <span className="ac-muted">기록 없음</span>}
+                        {row.entryTags ? <span className="ac-sub ac-entry-tags">{row.entryTags}</span> : null}
+                    </td>
                     <td>{row.subscription ? <Chip tone={row.subscription === 'active' ? 'ok' : row.subscription === 'ended' ? 'none' : 'warn'}>{SUBSCRIPTION[row.subscription] ?? row.subscription}</Chip> : <span className="ac-muted">-</span>}</td>
                 </tr>;
-            }) : <EmptyRow colSpan={8}>{current ? (data ? (filter.query || filter.result ? '조건에 맞는 조회가 없습니다.' : '아직 입력된 아이디가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+            }) : <EmptyRow colSpan={9}>{current ? (data ? (filter.query || filter.result ? '조건에 맞는 조회가 없습니다.' : '아직 입력된 아이디가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
         {data && (filter.page > 1 || data.hasNext) ? <div className="ac-tools-bar" aria-label="페이지">
             <button className="ac-btn" type="button" disabled={filter.page === 1} onClick={() => setFilter({ ...filter, page: filter.page - 1 })}>이전</button>

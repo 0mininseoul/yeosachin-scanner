@@ -499,6 +499,8 @@ td.ac-empty { text-align: center; }
 /* Cherry ID lookup log: the typed handle opens the public profile without looking like a stray browser link. */
 .ac-lookup-handle { color: inherit; text-decoration: none; }
 .ac-lookup-handle:hover, .ac-lookup-handle:focus-visible { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }
+/* Entry UTM tags under the channel: long tag values wrap instead of widening the table. */
+.ac-entry-tags { max-width: 280px; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
 
 /* ---------- Cherry 서비스 운영: state strip, 처리할 일, live subscriptions, folded tools ---------- */
 .ac-ops-state { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr); gap: 12px; }
