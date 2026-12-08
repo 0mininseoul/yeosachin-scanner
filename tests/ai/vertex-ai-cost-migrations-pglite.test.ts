@@ -567,54 +567,77 @@ describe('Vertex AI cost migrations in PGlite', () => {
         });
 
         it('queues OpenRouter key floor, low-balance and expiry alerts once per day, level and key', async () => {
-            const record = async (keyRef: string, remaining: number | null, expiresAt: string | null = null) => (
+            const record = async (keyRef: string, remaining: number | null, expiresAt: string | null = null, today = 3.5) => (
                 await asService<{ levels: string[] }>(
-                    'SELECT public.record_ai_provider_key_status_v1($1, 134, $2, 3.5, $3) AS levels',
-                    [keyRef, remaining, expiresAt],
+                    'SELECT public.record_ai_provider_key_status_v1($1, 134, $2, $3, $4) AS levels',
+                    [keyRef, remaining, today, expiresAt],
                 )
             ).rows[0].levels;
+            type KeyRow = {
+                id: string; claim_token: string; level: string; key_ref: string; key_remaining_usd: number | null;
+                key_recent_daily_usd: number | null; key_expires_at: Date | null;
+            };
+            const claimKeys = async () => (await asService<KeyRow>(
+                `SELECT id, claim_token, level, key_ref, key_remaining_usd::float8 AS key_remaining_usd,
+                        key_recent_daily_usd::float8 AS key_recent_daily_usd, key_expires_at
+                   FROM public.claim_vertex_ai_budget_alerts_v2(10) WHERE level LIKE 'key\\_%'`,
+            )).rows.map(row => [row.level, row.key_ref, row.key_remaining_usd, row.key_recent_daily_usd,
+                row.key_expires_at !== null, row.id, row.claim_token] as const);
+            const complete = (id: string, token: string, outcome: 'sent' | 'retry') => asService(
+                'SELECT public.complete_vertex_ai_budget_alert_v1($1, $2, $3, NULL, 900)', [id, token, outcome],
+            );
+            const outbox = async () => (await query<{ row: string }>(
+                `SELECT concat_ws(' ', key_ref, level, status, failure_code) AS row
+                   FROM public.vertex_ai_budget_alert_outbox WHERE level LIKE 'key\\_%' ORDER BY key_ref, level`,
+            )).rows.map(row => row.row);
             // 30 settled yesterday: 10 a day over the last three complete UTC days.
             const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
             await settle(await reserve('key-recent', {
                 dayKey: yesterday, daily: 100, perRun: 100, perOrder: 100, estimatedCost: 30,
             }), 30);
-            const [keyA, keyB] = ['aaaaaaaaaaa1', 'bbbbbbbbbbb2'];
+            const [keyA, keyB, keyC] = ['aaaaaaaaaaa1', 'bbbbbbbbbbb2', 'ccccccccccc3'];
+            const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
             expect(await record(keyA, 100)).toEqual([]);
             expect(await record(keyA, 19)).toEqual(['key_low']);
             expect(await record(keyA, 18)).toEqual([]);
+            // The floor replaces the low alert that has not gone out yet.
             expect(await record(keyA, 9)).toEqual(['key_floor']);
-            const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
-            expect(await record(keyB, 9, soon)).toEqual(['key_expiring', 'key_floor']);
-            // An unknown balance never counts as zero; the expiry still warns.
-            expect(await record('ccccccccccc3', null, soon)).toEqual(['key_expiring']);
-            expect(await record('ddddddddddd4', null, null)).toEqual([]);
-            // Spend outside the ledger (the key's own 30 today) sets the burn rate: 40 < 2 x 30.
-            expect((await asService<{ levels: string[] }>(
-                "SELECT public.record_ai_provider_key_status_v1('eeeeeeeeeee5', 134, 40, 30, NULL) AS levels",
-            )).rows[0].levels).toEqual(['key_low']);
-            await expect(asService(
-                "SELECT public.record_ai_provider_key_status_v1('sk-or-v1-raw', 1, 1, 1, NULL)",
-            )).rejects.toMatchObject({ message: 'AI_PROVIDER_KEY_STATUS_INVALID' });
 
             // The deployed worker's v1 claim cannot render key alerts and never takes them.
             expect((await asService<{ level: string }>('SELECT level FROM public.claim_vertex_ai_budget_alerts_v1(10)'))
                 .rows.filter(row => row.level.startsWith('key_'))).toEqual([]);
-            const claimed = (await asService<{
-                level: string; key_ref: string; key_remaining_usd: string; key_recent_daily_usd: string;
-                key_ledger_today_usd: string; key_expires_at: Date | null;
-            }>('SELECT * FROM public.claim_vertex_ai_budget_alerts_v2(10)')).rows
-                .filter(row => row.level.startsWith('key_'))
-                .map(row => [row.level, row.key_ref, Number(row.key_remaining_usd), Number(row.key_recent_daily_usd),
-                    row.key_expires_at !== null])
-                .sort((left, right) => String(left).localeCompare(String(right)));
-            expect(claimed).toEqual([
-                ['key_expiring', keyB, 9, 10, true],
-                ['key_expiring', 'ccccccccccc3', 0, 10, true],
-                ['key_floor', keyA, 9, 10, false],
-                ['key_floor', keyB, 9, 10, true],
-                ['key_low', keyA, 19, 10, false],
-                ['key_low', 'eeeeeeeeeee5', 40, 30, false],
+            const floorA = await claimKeys();
+            expect(floorA.map(row => row.slice(0, 5))).toEqual([['key_floor', keyA, 9, 10, false]]);
+            // Discord asked to retry later, then the workers moved to key B: key A's alert is not sent.
+            await complete(floorA[0][5], floorA[0][6], 'retry');
+            expect(await record(keyB, 100, soon)).toEqual(['key_expiring']);
+            expect(await outbox()).toEqual([
+                `${keyA} key_floor failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
+                `${keyA} key_low failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
+                `${keyB} key_expiring pending`,
             ]);
+
+            // An unknown balance never counts as zero and reaches the alert as unknown; the expiry still warns.
+            expect(await record(keyC, null, soon)).toEqual(['key_expiring']);
+            const expiringC = await claimKeys();
+            expect(expiringC.map(row => row.slice(0, 5))).toEqual([['key_expiring', keyC, null, 10, true]]);
+            await complete(expiringC[0][5], expiringC[0][6], 'sent');
+            expect(await record('ddddddddddd4', null, null)).toEqual([]);
+            // Spend outside the ledger (the key's own 30 today) sets the burn rate: 40 < 2 x 30.
+            expect(await record('eeeeeeeeeee5', 40, null, 30)).toEqual(['key_low']);
+            // The same key still below the line keeps its alert waiting, and is not queued twice.
+            expect(await record('eeeeeeeeeee5', 39, null, 30)).toEqual([]);
+            await expect(asService(
+                "SELECT public.record_ai_provider_key_status_v1('sk-or-v1-raw', 1, 1, 1, NULL)",
+            )).rejects.toMatchObject({ message: 'AI_PROVIDER_KEY_STATUS_INVALID' });
+            expect(await outbox()).toEqual([
+                `${keyA} key_floor failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
+                `${keyA} key_low failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
+                `${keyB} key_expiring failed AI_PROVIDER_KEY_ALERT_SUPERSEDED`,
+                `${keyC} key_expiring sent`,
+                'eeeeeeeeeee5 key_low pending',
+            ]);
+            expect((await claimKeys()).map(row => row.slice(0, 5))).toEqual([['key_low', 'eeeeeeeeeee5', 40, 30, false]]);
             const privileges = await query<{ anon: boolean; service: boolean }>(
                 `SELECT has_function_privilege('anon',
                             'public.record_ai_provider_key_status_v1(text,numeric,numeric,numeric,timestamptz)', 'EXECUTE') AS anon,

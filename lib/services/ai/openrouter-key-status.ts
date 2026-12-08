@@ -8,14 +8,16 @@ import { z } from 'zod';
 const OPENROUTER_KEY_STATUS_URL = 'https://openrouter.ai/api/v1/key';
 const STATUS_TIMEOUT_MS = 5_000;
 
-const usd = z.number().finite().nullable().optional();
+// limit and limit_remaining must be present (null means no limit), so a renamed or missing
+// field fails loudly instead of turning the balance alert off.
+const usd = z.number().finite().nullable();
 const keyStatusSchema = z.object({
     data: z.object({
         limit: usd,
         limit_remaining: usd,
-        usage_daily: usd,
+        usage_daily: usd.optional(),
         expires_at: z.string().nullable().optional(),
-    }),
+    }).refine(data => data.limit === null || data.limit_remaining !== null),
 });
 
 export interface OpenRouterKeyStatus {
@@ -54,8 +56,8 @@ export async function readOpenRouterKeyStatus(options: {
     if (expiresAt && Number.isNaN(expiresAt.getTime())) throw new Error('OPENROUTER_KEY_STATUS_INVALID');
     return {
         keyRef: openRouterKeyRef(key),
-        limitUsd: data.limit ?? null,
-        remainingUsd: data.limit_remaining ?? null,
+        limitUsd: data.limit,
+        remainingUsd: data.limit_remaining,
         usageDailyUsd: data.usage_daily ?? null,
         expiresAt: expiresAt ? expiresAt.toISOString() : null,
     };

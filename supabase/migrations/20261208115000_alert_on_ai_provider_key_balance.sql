@@ -2,9 +2,10 @@
 --
 -- Every Gemini call goes through one OpenRouter key with a hard limit and no reset. On
 -- 2026-12-08 02:56 KST key version 2 reached its $160 limit and every MonoGPT call got HTTP
--- 402 until the workers moved to another key. Only four light stages have an OpenAI fallback, so
--- featureAnalysis and the rest stop. The internal budget ledger cannot see the key's limit, and
--- local evals spend from the same key outside the ledger.
+-- 402 until the workers moved to another key. Vertex, the next fallback, did not answer either, and
+-- only four light stages have an OpenAI fallback, so featureAnalysis and the rest stopped. The
+-- internal budget ledger cannot see the key's limit, and local evals spend from the same key
+-- outside the ledger.
 --
 -- The paid worker's five-minute recovery sweep now reads the key's own status (GET
 -- https://openrouter.ai/api/v1/key: limit, limit_remaining, usage_daily, expires_at) and records
@@ -16,6 +17,8 @@
 --    today so far and the key's own spend today.
 --  * key_expiring: expires_at within provider_key_expiry_days (7).
 -- The alert shows the key's spend today next to the ledger's, so spend outside the ledger shows.
+-- Each observation also closes key alerts still waiting to be sent (a Discord retry) that it no
+-- longer supports: another key (rotated) or a level this key no longer meets.
 -- Thresholds live in public.vertex_ai_budget_day_policy; the day policy switch does not gate them.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -103,6 +106,13 @@ BEGIN
     IF p_expires_at < v_now + pg_catalog.make_interval(days => v_policy.provider_key_expiry_days) THEN
         v_levels := v_levels || 'key_expiring'::text;
     END IF;
+
+    UPDATE public.vertex_ai_budget_alert_outbox AS a
+       SET status = 'failed', failure_code = 'AI_PROVIDER_KEY_ALERT_SUPERSEDED',
+           updated_at = pg_catalog.clock_timestamp()
+     WHERE a.status = 'pending'
+       AND a.level IN ('key_low', 'key_floor', 'key_expiring')
+       AND NOT (a.key_ref = p_key_ref AND a.level = ANY (v_levels));
 
     WITH inserted AS (
         INSERT INTO public.vertex_ai_budget_alert_outbox (

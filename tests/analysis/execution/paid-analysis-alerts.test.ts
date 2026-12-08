@@ -322,8 +322,11 @@ describe('paid analysis alerts', () => {
                 name === 'claim_vertex_ai_budget_alerts_v2' ? { data: [], error: null } : { data: null, error: null }
             ));
             const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            // A missing balance field, or a limit with no balance, would silently turn the alert off.
             for (const response of [new Response('{}', { status: 401 }), new Response('not json', { status: 200 }),
-                new Response(JSON.stringify({ data: { limit: 'x' } }), { status: 200 })]) {
+                new Response(JSON.stringify({ data: { limit: 'x' } }), { status: 200 }),
+                new Response(JSON.stringify({ data: { label: 'sample' } }), { status: 200 }),
+                new Response(JSON.stringify({ data: { limit: 134, limit_remaining: null } }), { status: 200 })]) {
                 await expect(deliverAiBudgetAlerts({ env: keyEnv, fetcher: vi.fn(), keyFetcher: vi.fn(async () => response) }))
                     .resolves.toEqual({ enabled: true, claimed: 0, failed: 0, keyStatus: 'failed' });
             }
@@ -331,7 +334,7 @@ describe('paid analysis alerts', () => {
                 throw new Error(`network ${KEY}`);
             }) });
             expect(mocks.rpc).not.toHaveBeenCalledWith('record_ai_provider_key_status_v1', expect.anything());
-            expect(errors.mock.calls.map(call => call[1])).toEqual(Array(4).fill({ code: 'AI_PROVIDER_KEY_STATUS_FAILED' }));
+            expect(errors.mock.calls.map(call => call[1])).toEqual(Array(6).fill({ code: 'AI_PROVIDER_KEY_STATUS_FAILED' }));
             expect(JSON.stringify(errors.mock.calls)).not.toContain(KEY);
             errors.mockRestore();
             // Without a key nothing is read or recorded.
@@ -349,7 +352,7 @@ describe('paid analysis alerts', () => {
                 { name: '키', value: '`0123456789ab`', inline: true },
                 { name: '남은 한도', value: '$36.00', inline: true },
                 { name: '키 한도', value: '$134.00', inline: true },
-                { name: '최근 하루 사용량(원장)', value: '$20.00', inline: true },
+                { name: '하루 사용량(판정 기준)', value: '$20.00', inline: true },
                 { name: '남은 일수(추정)', value: '약 1.8일', inline: true },
                 { name: '만료', value: '2027-03-01 00:00 (KST) · 82.3일 남음', inline: false },
                 { name: '오늘 키 사용액(UTC 하루)', value: '$4.50', inline: true },

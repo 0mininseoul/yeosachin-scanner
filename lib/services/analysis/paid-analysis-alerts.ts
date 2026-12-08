@@ -321,9 +321,9 @@ function buildProviderKeyAlertPayload(item: AiBudgetAlertItem, now: Date) {
     const daysLeft = expiresValid ? Math.max(0, (expires.getTime() - now.getTime()) / 86_400_000) : null;
     const keyRef = item.key_ref && /^[0-9a-f]{12}$/.test(item.key_ref) ? `\`${item.key_ref}\`` : '-';
     const titles: Readonly<Record<string, string>> = {
-        key_floor: '🚨 OpenRouter 키 남은 한도가 최소선 아래예요. 바닥나면 OpenAI 대체가 없는 판독(featureAnalysis 등)이 402로 멈춰요',
+        key_floor: '🚨 OpenRouter 키 남은 한도가 최소선 아래예요. 바닥난 뒤 Vertex 대체도 답하지 못하면 OpenAI 대체가 없는 판독(featureAnalysis 등)이 402로 멈춰요',
         key_low: '⚠️ OpenRouter 키 남은 한도가 최근 사용량 기준 며칠 안에 바닥나요',
-        key_expiring: '⚠️ OpenRouter 키가 곧 만료돼요. 만료되면 OpenAI 대체가 없는 판독이 멈춰요',
+        key_expiring: '⚠️ OpenRouter 키가 곧 만료돼요. 만료된 뒤 Vertex 대체도 답하지 못하면 OpenAI 대체가 없는 판독이 멈춰요',
     };
     return {
         embeds: [{
@@ -334,7 +334,7 @@ function buildProviderKeyAlertPayload(item: AiBudgetAlertItem, now: Date) {
                 { name: '키', value: keyRef, inline: true },
                 { name: '남은 한도', value: usd(remaining), inline: true },
                 { name: '키 한도', value: usd(amount(item.key_limit_usd ?? null)), inline: true },
-                { name: '최근 하루 사용량(원장)', value: usd(recentDaily), inline: true },
+                { name: '하루 사용량(판정 기준)', value: usd(recentDaily), inline: true },
                 {
                     name: '남은 일수(추정)',
                     value: remaining !== null && recentDaily ? `약 ${(Math.max(0, remaining) / recentDaily).toFixed(1)}일` : '-',
