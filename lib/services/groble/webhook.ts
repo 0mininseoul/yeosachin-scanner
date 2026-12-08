@@ -114,6 +114,11 @@ export interface VerifyGrobleWebhookSignatureInput {
     previousSignature: string | null;
     secret: string;
     previousSecret: string | null;
+    /**
+     * Signing secrets of the other Groble stores that post to this same URL (Cherry sells from its own store).
+     * Each store signs `x-groble-signature` with its own secret, so these are tried on the current signature.
+     */
+    storeSecrets?: readonly string[];
     nowMs?: number;
 }
 
@@ -189,7 +194,12 @@ export function verifyGrobleWebhookSignature(
         calculateSignature(input.previousSecret, input.timestamp, input.rawBody)
     );
 
-    if (!currentMatches && !previousMatches) {
+    const storeMatches = (input.storeSecrets ?? []).some(secret => matchesSignature(
+        input.signature,
+        calculateSignature(secret, input.timestamp as string, input.rawBody)
+    ));
+
+    if (!currentMatches && !previousMatches && !storeMatches) {
         throw new Error('Invalid Groble webhook signature.');
     }
 }
