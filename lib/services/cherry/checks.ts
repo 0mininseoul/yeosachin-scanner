@@ -1,4 +1,4 @@
-import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID } from '@/lib/services/instagram/providers/apify';
+import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
     canCollect, CHERRY_DIRECTIONS, coverageRatio, diffBaseline, diffObservations, listGap, requiredCoverage,
@@ -20,7 +20,6 @@ import { isCherryTargetSuspended } from './target-reports';
 
 /** Public lists above this are not read; the provider cost and completeness both degrade. */
 const HARD_LIST_LIMIT = 2000;
-const RELATIONSHIP_BUILD = '0.0.71';
 const CONFIRM_UNAVAILABLE_SECONDS = 3600;
 const HIDDEN_ALLOWANCE = 3;
 /** A public count must be recent, because a private account is confirmed by a second look an hour later. */
@@ -63,7 +62,8 @@ const defaultDeps: CherryCheckDeps = {
 
 export function relationshipBuild(env: Record<string, string | undefined> = process.env): string {
     const build = env.APIFY_RELATIONSHIP_BUILD?.trim();
-    return build && /^\d+\.\d+\.\d+$/.test(build) ? build : RELATIONSHIP_BUILD;
+    // The paid analysis's pinned build: the provider deletes old builds, and a start on a deleted one is refused (403).
+    return build && /^\d+\.\d+\.\d+$/.test(build) ? build : DEFAULT_APIFY_RELATIONSHIP_BUILD;
 }
 
 /** One ledger series per check; an operator retry starts a new one. */
