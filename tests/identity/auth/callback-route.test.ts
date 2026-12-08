@@ -119,9 +119,12 @@ describe('OAuth callback redirects', () => {
         let late: (() => void) | undefined;
         mocks.createServerClient.mockImplementationOnce((_url, _key, config) => ({
             auth: {
-                // auth-js clears the PKCE verifier and reports the change from a timer.
+                // auth-js clears the PKCE verifier; a subscriber can write that change after the response.
                 exchangeCodeForSession: async () => {
-                    late = () => config.cookies.setAll([{ name: 'sb-test-auth-token-code-verifier', value: '', options: { maxAge: 0 } }]);
+                    late = () => config.cookies.setAll([
+                        { name: 'sb-test-auth-token-code-verifier', value: '', options: { maxAge: 0 } },
+                        { name: 'sb-test-auth-token', value: '', options: { maxAge: 0 } },
+                    ]);
                     return { data: { user: null, session: null }, error: { message: 'invalid flow state' } };
                 },
                 getUser: mocks.getUser,
@@ -135,7 +138,8 @@ describe('OAuth callback redirects', () => {
             expect(response.headers.get('location')).toContain('error=exchange_failed');
             expect(late).toBeDefined();
             expect(() => late?.()).not.toThrow();
-            expect(set).toHaveBeenCalledTimes(1);
+            expect(set).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledTimes(1);
             expect(warn).toHaveBeenCalledWith('Auth callback cookie write after response ignored');
         } finally {
             warn.mockRestore();
