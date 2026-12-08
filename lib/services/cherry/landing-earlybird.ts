@@ -2,14 +2,14 @@
  * The landing names a registration deadline and counts down to it. Registration itself stays open (owner decision
  * 2026-12-08); only the copy and the share cards change at each moment.
  *
- * - until CHERRY_EARLYBIRD_ENDS_AT (12/11 12:00 KST): "12월 11일 오후 12시 신규 등록 마감" — the source copy.
+ * - until CHERRY_EARLYBIRD_ENDS_AT (12/11 14:00 KST): "12월 11일 오후 2시 신규 등록 마감" — the source copy.
  *   The earlybird prices end at the same instant (cherry_offers earlybird_* ends_at, regular_* starts_at).
  * - until CHERRY_EXTENDED_DEADLINE_AT (12/31 23:59 KST): "12월 31일까지 신규 등록 특별 연장".
  * - after that: no deadline and no countdown.
  *
  * Discounts are named only in the FAQ, and only while the earlybird lasts.
  */
-export const CHERRY_EARLYBIRD_ENDS_AT = Date.parse('2026-12-11T12:00:00+09:00');
+export const CHERRY_EARLYBIRD_ENDS_AT = Date.parse('2026-12-11T14:00:00+09:00');
 export const CHERRY_EXTENDED_DEADLINE_AT = Date.parse('2027-01-01T00:00:00+09:00');
 
 export type CherryLandingPhase = 'deadline' | 'extended' | 'open';
@@ -19,19 +19,19 @@ export function cherryLandingPhase(now = Date.now()): CherryLandingPhase {
     return now < CHERRY_EXTENDED_DEADLINE_AT ? 'extended' : 'open';
 }
 
-const DEADLINE_LABEL = '12월 11일 오후 12시 신규 등록 마감';
+const DEADLINE_LABEL = '12월 11일 오후 2시 신규 등록 마감';
 const EXTENDED_LABEL = '12월 31일까지 신규 등록 특별 연장';
 const LABEL_PILL = '\n          <p class="offer-label offer-label--private"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true">'
     + '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M9.5 2.5h5"/></svg>'
     + `<span data-nosnippet>${DEADLINE_LABEL}</span></p>`;
-const EARLYBIRD_FAQ = '<details><summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 11일 오후 12시까지 결제하면 1개월 구독은 월 7,900원(21% 할인), '
+const EARLYBIRD_FAQ = '<details><summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 11일 오후 2시까지 결제하면 1개월 구독은 월 7,900원(21% 할인), '
     + '6개월 구독은 39,000원(35% 할인)으로 시작할 수 있어요. 언제든 해지할 수 있어요.</p></details>';
 const REGULAR_FAQ = '<details><summary>요금은 얼마인가요?</summary><p>1개월 구독은 월 10,000원, 6개월 구독은 60,000원이에요. 언제든 해지할 수 있어요.</p></details>';
-const MISSED_TITLE = '<h2 id="missed-title">12월 11일 오후 12시,<br>신규 등록이 닫혀요<br><em>지금 등록해야 알 수 있어요</em></h2>';
-const MISSED_BODY = '<p>체리는 <b>12월 11일 오후 12시에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요. '
+const MISSED_TITLE = '<h2 id="missed-title">12월 11일 오후 2시,<br>신규 등록이 닫혀요<br><em>지금 등록해야 알 수 있어요</em></h2>';
+const MISSED_BODY = '<p>체리는 <b>12월 11일 오후 2시에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요. '
     + '등록하지 않으면 남친이 누구랑 맞팔하든 모르고 지나가요.</p>';
-const WAITLIST_LEDE = '<p class="waitlist-lede">12월 11일 오후 12시가 지나면 당분간 신규 등록을 받지 않아요.</p>';
-const DOCK_LABEL = '<p class="dock-label"><span class="dock-when">12월 11일 오후 12시</span> <span class="dock-deal">신규 등록 마감</span></p>';
+const WAITLIST_LEDE = '<p class="waitlist-lede">12월 11일 오후 2시가 지나면 당분간 신규 등록을 받지 않아요.</p>';
+const DOCK_LABEL = '<p class="dock-label"><span class="dock-when">12월 11일 오후 2시</span> <span class="dock-deal">신규 등록 마감</span></p>';
 
 /**
  * Exact strings of public/cherry/landing.html and what they become once the first deadline passes. Applied to the
@@ -40,8 +40,8 @@ const DOCK_LABEL = '<p class="dock-label"><span class="dock-when">12월 11일 �
  */
 export const EXTENDED_COPY: readonly (readonly [from: string, to: string])[] = [
     [DEADLINE_LABEL, EXTENDED_LABEL],
-    ['data-deadline-at="2026-12-11T12:00:00+09:00"', 'data-deadline-at="2027-01-01T00:00:00+09:00"'],
-    ['<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 12시</span></p>',
+    ['data-deadline-at="2026-12-11T14:00:00+09:00"', 'data-deadline-at="2027-01-01T00:00:00+09:00"'],
+    ['<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>',
         '<p class="countdown-caption"><span>특별 연장 마감까지</span><span>12월 31일 밤 11시 59분</span></p>'],
     ['aria-label="신규 등록 마감까지 남은 시간"', 'aria-label="특별 연장 마감까지 남은 시간"'],
     ['<p class="overline">신규 등록 마감 임박</p>', '<p class="overline">신규 등록 특별 연장</p>'],
@@ -80,7 +80,7 @@ export function landingCopyFor(html: string, phase: CherryLandingPhase): string 
 /** After the variant swaps: each phase has its own share cards, so a crawler never keeps a card past its moment. */
 export function shareImagesFor(html: string, phase: CherryLandingPhase): string {
     if (phase === 'deadline') return html;
-    return html.replace(/https:\/\/yeosachin\.com\/cherry\/og-deadline(-crush|-ex)?\.jpg/g, (_, arm: string | undefined) =>
+    return html.replace(/https:\/\/yeosachin\.com\/cherry\/og-closing(-crush|-ex)?\.jpg/g, (_, arm: string | undefined) =>
         phase === 'extended' ? `https://yeosachin.com/cherry/og-extended${arm ?? ''}.jpg` : `https://yeosachin.com/cherry/og${arm ?? ''}-regular.jpg`);
 }
 
