@@ -249,7 +249,7 @@ describe('paid analysis alerts', () => {
 
         it('completes each claim on the budget outbox and never throws', async () => {
             mocks.rpc.mockImplementation(async (name: string) => (
-                name === 'claim_vertex_ai_budget_alerts_v1'
+                name === 'claim_vertex_ai_budget_alerts_v2'
                     ? { data: [budget(), budget({ id: 'budget-2', claim_token: 'claim-b2', level: 'paid_average' })], error: null }
                     : { data: null, error: null }
             ));
@@ -257,8 +257,8 @@ describe('paid analysis alerts', () => {
                 .mockResolvedValueOnce(new Response('{}', { status: 200 }))
                 .mockResolvedValueOnce(new Response('{}', { status: 400 }));
             await expect(deliverAiBudgetAlerts({ env, fetcher }))
-                .resolves.toEqual({ enabled: true, claimed: 2, failed: 1 });
-            expect(mocks.rpc).toHaveBeenCalledWith('claim_vertex_ai_budget_alerts_v1', { p_limit: 3 });
+                .resolves.toEqual({ enabled: true, claimed: 2, failed: 1, keyStatus: 'no_key' });
+            expect(mocks.rpc).toHaveBeenCalledWith('claim_vertex_ai_budget_alerts_v2', { p_limit: 3 });
             const completions = mocks.rpc.mock.calls
                 .filter(([name]) => name === 'complete_vertex_ai_budget_alert_v1')
                 .map(([, args]) => [args.p_id, args.p_outcome, args.p_failure_code]);
@@ -269,7 +269,7 @@ describe('paid analysis alerts', () => {
 
             mocks.rpc.mockRejectedValue(new Error('db down'));
             await expect(deliverAiBudgetAlerts({ env, fetcher: vi.fn() }))
-                .resolves.toEqual({ enabled: true, claimed: 0, failed: 1 });
+                .resolves.toEqual({ enabled: true, claimed: 0, failed: 1, keyStatus: 'no_key' });
             await expect(deliverAiBudgetAlerts({ env: {} as NodeJS.ProcessEnv, fetcher: vi.fn() }))
                 .resolves.toEqual({ enabled: false, claimed: 0, failed: 0 });
         });
@@ -290,7 +290,7 @@ describe('paid analysis alerts', () => {
         it('records the key status by reference only, then claims and sends', async () => {
             mocks.rpc.mockImplementation(async (name: string) => (
                 name === 'record_ai_provider_key_status_v1' ? { data: ['key_low'], error: null }
-                    : name === 'claim_vertex_ai_budget_alerts_v1' ? { data: [keyItem()], error: null }
+                    : name === 'claim_vertex_ai_budget_alerts_v2' ? { data: [keyItem()], error: null }
                         : { data: null, error: null }
             ));
             const keyFetcher = vi.fn(async () => new Response(JSON.stringify({ data: {
@@ -301,7 +301,7 @@ describe('paid analysis alerts', () => {
             const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
             await expect(deliverAiBudgetAlerts({ env: keyEnv, fetcher, keyFetcher }))
-                .resolves.toEqual({ enabled: true, claimed: 1, failed: 0 });
+                .resolves.toEqual({ enabled: true, claimed: 1, failed: 0, keyStatus: 'recorded' });
             const [url, init] = keyFetcher.mock.calls[0] as unknown as [string, RequestInit];
             expect(url).toBe('https://openrouter.ai/api/v1/key');
             expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
@@ -319,13 +319,13 @@ describe('paid analysis alerts', () => {
 
         it('keeps claiming when the key status cannot be read, and never logs the key', async () => {
             mocks.rpc.mockImplementation(async (name: string) => (
-                name === 'claim_vertex_ai_budget_alerts_v1' ? { data: [], error: null } : { data: null, error: null }
+                name === 'claim_vertex_ai_budget_alerts_v2' ? { data: [], error: null } : { data: null, error: null }
             ));
             const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             for (const response of [new Response('{}', { status: 401 }), new Response('not json', { status: 200 }),
                 new Response(JSON.stringify({ data: { limit: 'x' } }), { status: 200 })]) {
                 await expect(deliverAiBudgetAlerts({ env: keyEnv, fetcher: vi.fn(), keyFetcher: vi.fn(async () => response) }))
-                    .resolves.toEqual({ enabled: true, claimed: 0, failed: 0 });
+                    .resolves.toEqual({ enabled: true, claimed: 0, failed: 0, keyStatus: 'failed' });
             }
             await deliverAiBudgetAlerts({ env: keyEnv, fetcher: vi.fn(), keyFetcher: vi.fn(async () => {
                 throw new Error(`network ${KEY}`);

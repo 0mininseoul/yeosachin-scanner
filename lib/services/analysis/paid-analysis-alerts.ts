@@ -321,9 +321,9 @@ function buildProviderKeyAlertPayload(item: AiBudgetAlertItem, now: Date) {
     const daysLeft = expiresValid ? Math.max(0, (expires.getTime() - now.getTime()) / 86_400_000) : null;
     const keyRef = item.key_ref && /^[0-9a-f]{12}$/.test(item.key_ref) ? `\`${item.key_ref}\`` : '-';
     const titles: Readonly<Record<string, string>> = {
-        key_floor: '🚨 OpenRouter 키 남은 한도가 최소선 아래예요. 바닥나면 모든 AI 단계가 402로 실패해요',
+        key_floor: '🚨 OpenRouter 키 남은 한도가 최소선 아래예요. 바닥나면 OpenAI 대체가 없는 판독(featureAnalysis 등)이 402로 멈춰요',
         key_low: '⚠️ OpenRouter 키 남은 한도가 최근 사용량 기준 며칠 안에 바닥나요',
-        key_expiring: '⚠️ OpenRouter 키가 곧 만료돼요. 만료되면 모든 AI 단계가 실패해요',
+        key_expiring: '⚠️ OpenRouter 키가 곧 만료돼요. 만료되면 OpenAI 대체가 없는 판독이 멈춰요',
     };
     return {
         embeds: [{
@@ -395,15 +395,23 @@ export function buildAiBudgetAlertPayload(item: AiBudgetAlertItem, now = new Dat
     };
 }
 
-async function recordProviderKeyStatus(env: NodeJS.ProcessEnv, fetcher: typeof fetch): Promise<void> {
+export interface AiBudgetAlertSummary extends PaidAnalysisAlertSummary {
+    /** recorded: key status stored; no_key: this process has no OpenRouter key; failed: not read or not stored. */
+    keyStatus?: 'recorded' | 'no_key' | 'failed';
+}
+
+async function recordProviderKeyStatus(
+    env: NodeJS.ProcessEnv,
+    fetcher: typeof fetch,
+): Promise<NonNullable<AiBudgetAlertSummary['keyStatus']>> {
     let status;
     try {
         status = await readOpenRouterKeyStatus({ env, fetcher });
     } catch {
         operationalFailure('AI_PROVIDER_KEY_STATUS_FAILED');
-        return;
+        return 'failed';
     }
-    if (!status) return;
+    if (!status) return 'no_key';
     try {
         const { error } = await supabaseAdmin.rpc('record_ai_provider_key_status_v1', {
             p_key_ref: status.keyRef,
@@ -412,10 +420,12 @@ async function recordProviderKeyStatus(env: NodeJS.ProcessEnv, fetcher: typeof f
             p_usage_daily_usd: status.usageDailyUsd,
             p_expires_at: status.expiresAt,
         });
-        if (error) operationalFailure('AI_PROVIDER_KEY_RECORD_FAILED');
+        if (!error) return 'recorded';
     } catch {
-        operationalFailure('AI_PROVIDER_KEY_RECORD_FAILED');
+        // Reported below.
     }
+    operationalFailure('AI_PROVIDER_KEY_RECORD_FAILED');
+    return 'failed';
 }
 
 /**
@@ -428,27 +438,27 @@ export async function deliverAiBudgetAlerts(options: {
     /** Reads the OpenRouter key status; separate from the Discord fetcher. */
     keyFetcher?: typeof fetch;
     env?: NodeJS.ProcessEnv;
-} = {}): Promise<PaidAnalysisAlertSummary> {
+} = {}): Promise<AiBudgetAlertSummary> {
     const env = options.env ?? process.env;
     const config = configuredDiscord(env);
     if (!config) return { enabled: false, claimed: 0, failed: 0 };
 
     // Queue today's OpenRouter key balance and expiry alerts before claiming.
-    await recordProviderKeyStatus(env, options.keyFetcher ?? fetch);
+    const keyStatus = await recordProviderKeyStatus(env, options.keyFetcher ?? fetch);
 
     let claimed: AiBudgetAlertItem[];
     try {
-        const { data, error } = await supabaseAdmin.rpc('claim_vertex_ai_budget_alerts_v1', {
+        const { data, error } = await supabaseAdmin.rpc('claim_vertex_ai_budget_alerts_v2', {
             p_limit: Math.max(1, Math.min(options.limit ?? 3, 10)),
         });
         if (error) {
             operationalFailure('AI_BUDGET_OUTBOX_CLAIM_FAILED');
-            return { enabled: true, claimed: 0, failed: 1 };
+            return { enabled: true, claimed: 0, failed: 1, keyStatus };
         }
         claimed = (data ?? []) as AiBudgetAlertItem[];
     } catch {
         operationalFailure('AI_BUDGET_OUTBOX_CLAIM_FAILED');
-        return { enabled: true, claimed: 0, failed: 1 };
+        return { enabled: true, claimed: 0, failed: 1, keyStatus };
     }
 
     const sent = await Promise.all(claimed.map(item => sendClaimedItem(
@@ -458,5 +468,5 @@ export async function deliverAiBudgetAlerts(options: {
         config,
         options.fetcher ?? fetch,
     )));
-    return { enabled: true, claimed: claimed.length, failed: sent.filter(ok => !ok).length };
+    return { enabled: true, claimed: claimed.length, failed: sent.filter(ok => !ok).length, keyStatus };
 }

@@ -585,24 +585,35 @@ describe('Vertex AI cost migrations in PGlite', () => {
             expect(await record(keyA, 9)).toEqual(['key_floor']);
             const soon = new Date(Date.now() + 3 * 86_400_000).toISOString();
             expect(await record(keyB, 9, soon)).toEqual(['key_expiring', 'key_floor']);
-            expect(await record(keyB, null, null)).toEqual([]);
+            // An unknown balance never counts as zero; the expiry still warns.
+            expect(await record('ccccccccccc3', null, soon)).toEqual(['key_expiring']);
+            expect(await record('ddddddddddd4', null, null)).toEqual([]);
+            // Spend outside the ledger (the key's own 30 today) sets the burn rate: 40 < 2 x 30.
+            expect((await asService<{ levels: string[] }>(
+                "SELECT public.record_ai_provider_key_status_v1('eeeeeeeeeee5', 134, 40, 30, NULL) AS levels",
+            )).rows[0].levels).toEqual(['key_low']);
             await expect(asService(
                 "SELECT public.record_ai_provider_key_status_v1('sk-or-v1-raw', 1, 1, 1, NULL)",
             )).rejects.toMatchObject({ message: 'AI_PROVIDER_KEY_STATUS_INVALID' });
 
+            // The deployed worker's v1 claim cannot render key alerts and never takes them.
+            expect((await asService<{ level: string }>('SELECT level FROM public.claim_vertex_ai_budget_alerts_v1(10)'))
+                .rows.filter(row => row.level.startsWith('key_'))).toEqual([]);
             const claimed = (await asService<{
                 level: string; key_ref: string; key_remaining_usd: string; key_recent_daily_usd: string;
                 key_ledger_today_usd: string; key_expires_at: Date | null;
-            }>('SELECT * FROM public.claim_vertex_ai_budget_alerts_v1(10)')).rows
+            }>('SELECT * FROM public.claim_vertex_ai_budget_alerts_v2(10)')).rows
                 .filter(row => row.level.startsWith('key_'))
                 .map(row => [row.level, row.key_ref, Number(row.key_remaining_usd), Number(row.key_recent_daily_usd),
                     row.key_expires_at !== null])
                 .sort((left, right) => String(left).localeCompare(String(right)));
             expect(claimed).toEqual([
                 ['key_expiring', keyB, 9, 10, true],
+                ['key_expiring', 'ccccccccccc3', 0, 10, true],
                 ['key_floor', keyA, 9, 10, false],
                 ['key_floor', keyB, 9, 10, true],
                 ['key_low', keyA, 19, 10, false],
+                ['key_low', 'eeeeeeeeeee5', 40, 30, false],
             ]);
             const privileges = await query<{ anon: boolean; service: boolean }>(
                 `SELECT has_function_privilege('anon',

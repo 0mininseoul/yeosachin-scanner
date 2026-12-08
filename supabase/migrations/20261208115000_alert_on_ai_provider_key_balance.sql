@@ -1,8 +1,9 @@
 -- Alert before the production OpenRouter key runs out or expires.
 --
 -- Every Gemini call goes through one OpenRouter key with a hard limit and no reset. On
--- 2026-12-08 02:56 KST key version 2 reached its $160 limit and every AI call got HTTP 402 until
--- the workers moved to another key. The internal budget ledger cannot see the key's limit, and
+-- 2026-12-08 02:56 KST key version 2 reached its $160 limit and every MonoGPT call got HTTP
+-- 402 until the workers moved to another key. Only four light stages have an OpenAI fallback, so
+-- featureAnalysis and the rest stop. The internal budget ledger cannot see the key's limit, and
 -- local evals spend from the same key outside the ledger.
 --
 -- The paid worker's five-minute recovery sweep now reads the key's own status (GET
@@ -10,8 +11,9 @@
 -- it here with a 12-character SHA-256 reference of the key, never the key. One Discord alert per
 -- UTC day, level and key goes through public.vertex_ai_budget_alert_outbox:
 --  * key_floor: limit_remaining below provider_key_floor_usd ($15, about one Plus order at most).
---  * key_low: otherwise below provider_key_low_days (2) days of recent ledger spend, where a day
---    of spend is the larger of the last three complete UTC days' average and today so far.
+--  * key_low: otherwise below provider_key_low_days (2) days of recent spend, where a day of
+--    spend is the largest of the ledger's last three complete UTC days' average, the ledger
+--    today so far and the key's own spend today.
 --  * key_expiring: expires_at within provider_key_expiry_days (7).
 -- The alert shows the key's spend today next to the ledger's, so spend outside the ledger shows.
 -- Thresholds live in public.vertex_ai_budget_day_policy; the day policy switch does not gate them.
@@ -19,14 +21,7 @@ BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
-ALTER TABLE public.vertex_ai_budget_day_policy
-    ADD COLUMN provider_key_floor_usd numeric NOT NULL DEFAULT 15
-        CHECK (provider_key_floor_usd > 0 AND provider_key_floor_usd <= 10000),
-    ADD COLUMN provider_key_low_days numeric NOT NULL DEFAULT 2
-        CHECK (provider_key_low_days > 0 AND provider_key_low_days <= 30),
-    ADD COLUMN provider_key_expiry_days integer NOT NULL DEFAULT 7
-        CHECK (provider_key_expiry_days BETWEEN 1 AND 90);
-
+-- Lock the outbox before the policy, in the order the claim RPC takes them.
 ALTER TABLE public.vertex_ai_budget_alert_outbox
     DROP CONSTRAINT vertex_ai_budget_alert_outbox_level_check,
     DROP CONSTRAINT vertex_ai_budget_alert_outbox_episode_key,
@@ -43,6 +38,14 @@ ALTER TABLE public.vertex_ai_budget_alert_outbox
         CASE WHEN level IN ('key_low', 'key_floor', 'key_expiring')
             THEN key_ref ~ '^[0-9a-f]{12}$' ELSE key_ref = '' END),
     ADD CONSTRAINT vertex_ai_budget_alert_outbox_episode_key UNIQUE (day_key, level, key_ref);
+
+ALTER TABLE public.vertex_ai_budget_day_policy
+    ADD COLUMN provider_key_floor_usd numeric NOT NULL DEFAULT 15
+        CHECK (provider_key_floor_usd > 0 AND provider_key_floor_usd <= 10000),
+    ADD COLUMN provider_key_low_days numeric NOT NULL DEFAULT 2
+        CHECK (provider_key_low_days > 0 AND provider_key_low_days <= 30),
+    ADD COLUMN provider_key_expiry_days integer NOT NULL DEFAULT 7
+        CHECK (provider_key_expiry_days BETWEEN 1 AND 90);
 
 -- Called by the paid worker's recovery sweep with the key's own status. Returns the levels it
 -- queued (empty when nothing is new today).
@@ -89,7 +92,8 @@ BEGIN
       FROM public.vertex_ai_budget_reservations AS r
      WHERE r.day_key BETWEEN v_today - 3 AND v_today
        AND r.state IN ('reserved', 'settled');
-    v_daily := GREATEST(v_recent, v_today_spent);
+    -- The key's own spend today counts too, so spend outside the ledger (evals) still warns.
+    v_daily := GREATEST(v_recent, v_today_spent, COALESCE(p_usage_daily_usd, 0));
 
     IF p_remaining_usd < v_policy.provider_key_floor_usd THEN
         v_levels := v_levels || 'key_floor'::text;
@@ -121,10 +125,74 @@ REVOKE ALL ON FUNCTION public.record_ai_provider_key_status_v1(text, numeric, nu
 GRANT EXECUTE ON FUNCTION public.record_ai_provider_key_status_v1(text, numeric, numeric, numeric, timestamptz)
     TO service_role;
 
--- Same claim as 20261208110000 plus the key snapshot columns. The deployed worker reads the
--- result by column name, so the extra columns are compatible with it.
-DROP FUNCTION public.claim_vertex_ai_budget_alerts_v1(integer);
-CREATE FUNCTION public.claim_vertex_ai_budget_alerts_v1(p_limit integer)
+-- v1 stays for the deployed worker, which cannot render key alerts: it now claims only the three
+-- spend levels, so a worker on older code (rollout, rollback) never sends a key alert as a
+-- generic spend alert and marks it sent. Same signature and result shape as 20261208110000.
+CREATE OR REPLACE FUNCTION public.claim_vertex_ai_budget_alerts_v1(p_limit integer)
+RETURNS TABLE (
+    id uuid,
+    claim_token uuid,
+    attempts integer,
+    level text,
+    day_key date,
+    spent_usd numeric,
+    paid_spent_usd numeric,
+    paid_orders integer,
+    hard_ceiling_usd numeric,
+    paid_order_allowance_usd numeric,
+    warn_ratio numeric
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+#variable_conflict use_column
+BEGIN
+    IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 10 THEN
+        RAISE EXCEPTION 'VERTEX_AI_BUDGET_ALERT_LIMIT_INVALID';
+    END IF;
+
+    -- A claim left in sending for five minutes may or may not have reached Discord.
+    UPDATE public.vertex_ai_budget_alert_outbox a
+    SET status = 'ambiguous_failed', failure_code = 'CLAIM_EXPIRED_AMBIGUOUS',
+        claim_token = NULL, claimed_at = NULL, updated_at = clock_timestamp()
+    WHERE a.status = 'sending' AND a.claimed_at < clock_timestamp() - interval '5 minutes';
+
+    INSERT INTO public.vertex_ai_budget_alert_outbox (day_key, level)
+    SELECT c.day_key, c.level
+    FROM public.vertex_ai_budget_alert_candidates_v1() c
+    ON CONFLICT ON CONSTRAINT vertex_ai_budget_alert_outbox_episode_key DO NOTHING;
+
+    RETURN QUERY
+    WITH picked AS (
+        SELECT a.id
+        FROM public.vertex_ai_budget_alert_outbox a
+        WHERE a.status = 'pending' AND a.next_attempt_at <= clock_timestamp()
+          AND a.level IN ('warn', 'ceiling', 'paid_average')
+        ORDER BY a.next_attempt_at, a.created_at
+        LIMIT p_limit
+        FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+        UPDATE public.vertex_ai_budget_alert_outbox a
+        SET status = 'sending', claim_token = gen_random_uuid(), claimed_at = clock_timestamp(),
+            attempts = a.attempts + 1, updated_at = clock_timestamp()
+        FROM picked
+        WHERE a.id = picked.id
+        RETURNING a.id, a.claim_token, a.attempts, a.level, a.day_key
+    )
+    SELECT c.id, c.claim_token, c.attempts, c.level, c.day_key,
+           s.spent_usd, s.paid_spent_usd, s.paid_orders, s.hard_ceiling_usd,
+           s.paid_order_allowance_usd, s.warn_ratio
+    FROM claimed c
+    LEFT JOIN LATERAL public.vertex_ai_budget_day_status_v1(c.day_key) s ON true;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.claim_vertex_ai_budget_alerts_v1(integer)
+    FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_vertex_ai_budget_alerts_v1(integer) TO service_role;
+
+-- v2 claims every level and adds the key snapshot. Workers built with this change call it.
+CREATE FUNCTION public.claim_vertex_ai_budget_alerts_v2(p_limit integer)
 RETURNS TABLE (
     id uuid,
     claim_token uuid,
@@ -193,8 +261,8 @@ BEGIN
     LEFT JOIN LATERAL public.vertex_ai_budget_day_status_v1(c.day_key) s ON true;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.claim_vertex_ai_budget_alerts_v1(integer)
+REVOKE ALL ON FUNCTION public.claim_vertex_ai_budget_alerts_v2(integer)
     FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.claim_vertex_ai_budget_alerts_v1(integer) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_vertex_ai_budget_alerts_v2(integer) TO service_role;
 
 COMMIT;
