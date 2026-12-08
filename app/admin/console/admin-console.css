@@ -493,6 +493,8 @@ td.ac-empty { text-align: center; }
 .ac-order-live-progress dl > div { display: flex; justify-content: space-between; gap: 12px; }
 .ac-order-live-progress dd { margin: 0; font-variant-numeric: tabular-nums; }
 
+/* Cherry ID lookup log: the total of an account over the registration limit stands out under '인원 초과'. */
+.ac-sub.ac-lookup-over { color: #9e2318; font-weight: 600; }
 
 /* Cherry ID lookup log: the typed handle opens the public profile without looking like a stray browser link. */
 .ac-lookup-handle { color: inherit; text-decoration: none; }

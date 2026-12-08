@@ -245,7 +245,7 @@ export function CherryStartFlow({
         </form>
         <ul className="ch-facts">
             <li>공개 계정만 등록할 수 있어요.</li>
-            <li>팔로워와 팔로잉을 합쳐 1,500명까지 확인해요.</li>
+            <li>팔로워와 팔로잉을 합쳐 2,000명까지 확인해요.</li>
             <li>확인하는 계정에 로그인하거나 알림을 보내지 않아요.</li>
         </ul>
     </>;

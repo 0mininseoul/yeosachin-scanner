@@ -56,12 +56,13 @@ describe('landing copy for the 12/1 open', () => {
         expect(landing.slice(landing.indexOf('<header'), landing.indexOf('</header>'))).not.toContain('지금 바로 확인하기');
     });
 
-    it('names the discount only in the FAQ', () => {
+    it('names the discount only in the FAQ, where the 2,000 registration limit is stated', () => {
         const faq = /<section class="faq shell"[\s\S]*?<\/section>/;
         expect(landing).toMatch(faq);
         expect(landing.match(faq)?.[0]).toMatch(DISCOUNT);
         expect(landing.replace(faq, '')).not.toMatch(DISCOUNT);
         expect(landing).not.toContain('12월 10일');
+        expect(landing.match(faq)?.[0]).toContain('팔로워와 팔로잉 합계가 2,000명 이하인 계정 1개를 등록할 수 있어요.');
     });
 
     it('counts down to the registration deadline in the hero and the floating bar', () => {

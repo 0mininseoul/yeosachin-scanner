@@ -154,11 +154,15 @@ export async function processTargetCheck(
     const deps = { ...defaultDeps, ...overrides };
     const check = await deps.claim(id);
     if (!check) return 'skipped';
-    const complete = (result_code: CherryTargetResult, profile?: CherryProfile, analysis: CherryTargetAnalysis | null = null) => deps.finish(check, {
+    const complete = (
+        result_code: CherryTargetResult, found?: { profile: CherryProfile; relationshipLimit: number }, analysis: CherryTargetAnalysis | null = null,
+    ) => deps.finish(check, {
         status: 'done', result_code, completed_at: new Date().toISOString(),
-        ...(profile ? {
-            instagram_id: profile.id, full_name: profile.fullName, followers_count: profile.followersCount,
-            following_count: profile.followingCount, posts_count: profile.postsCount, profile_pic_url: profile.profilePicUrl, analysis,
+        ...(found ? {
+            instagram_id: found.profile.id, full_name: found.profile.fullName, followers_count: found.profile.followersCount,
+            following_count: found.profile.followingCount, posts_count: found.profile.postsCount, profile_pic_url: found.profile.profilePicUrl, analysis,
+            // The limit the counts were judged against, so the console can show the total against it after the setting moves.
+            relationship_limit: found.relationshipLimit,
         } : {}),
     });
     try {
@@ -170,7 +174,7 @@ export async function processTargetCheck(
             const verdict = blocked ? 'blocked' : judgeTarget(result.profile, { maxRelationships: settings.max_relationships });
             // Only an account that can be registered gets the AI summary; its failure never changes the verdict.
             const analysis = verdict === 'ok' && settings.ai_enabled ? await deps.analyze(result.profile, deadlineAtMs).catch(() => null) : null;
-            await complete(verdict, result.profile, analysis);
+            await complete(verdict, { profile: result.profile, relationshipLimit: settings.max_relationships }, analysis);
         } else await complete('unavailable');
         return 'done';
     } catch (error) {
