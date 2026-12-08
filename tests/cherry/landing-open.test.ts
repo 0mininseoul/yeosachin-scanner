@@ -283,20 +283,24 @@ describe('landing ID field', () => {
     });
 
     it.each([
-        ['?v=crush&utm_source=meta', 'crush', 'crush'],
-        ['?v=ex&utm_source=meta', 'ex', 'ex'],
-        ['', null, 'none'],
-    ] as const)('tells the Meta pixel that a check started, as a Lead: %s', async (query, variant, name) => {
+        ['?v=crush&utm_source=meta', { variant: 'crush' }, 'crush'],
+        ['?v=ex&utm_source=meta', { variant: 'ex' }, 'ex'],
+        ['?concept=crush&utm_source=threads', { concept: 'crush' }, 'none'],
+        ['', {}, 'none'],
+    ] as const)('tells the Meta pixel that a check started, as a Lead: %s', async (query, options, name) => {
         const fbq = vi.fn();
         Object.assign(window, { fbq });
         try {
-            await openPage(query, { variant });
+            await openPage(query, options);
             const leave = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
             expect(submit('').prevented).toBe(true);
             expect(fbq).not.toHaveBeenCalled();
             expect(submit('maru.onair_').prevented).toBe(true);
             expect(fbq).toHaveBeenCalledTimes(1);
             expect(fbq).toHaveBeenCalledWith('track', 'Lead', { content_name: name });
+            // The beacon gets a moment before the page leaves.
+            await new Promise(resolve => setTimeout(resolve, 150));
+            expect(leave).not.toHaveBeenCalled();
             await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), { timeout: 1500 });
         } finally {
             Reflect.deleteProperty(window, 'fbq');
