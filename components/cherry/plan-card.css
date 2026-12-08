@@ -29,10 +29,8 @@
 .chp-seg em { font-style: normal; font-size: 12px; font-weight: 800; letter-spacing: -0.01em; color: var(--cherry); }
 .chp-plan--premium .chp-seg button:not(.is-on) em { color: #ff9dab; }
 
-.chp-name { margin-top: 20px; font-size: 15px; font-weight: 800; }
-.chp-plan--premium .chp-name { color: #ffd9dd; }
 /* Two rows: struck list price with a flat discount tag, then the monthly price with the per-day chip. */
-.chp-price-block { margin-top: 14px; }
+.chp-price-block { margin-top: 22px; }
 .chp-list { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; line-height: 1; }
 .chp-plan--light .chp-list del { color: #a3938a; text-decoration-thickness: 1.5px; }
 .chp-plan--premium .chp-list del { color: #b39a91; text-decoration-thickness: 1.5px; }
@@ -86,7 +84,6 @@
 .chp-pay { margin-top: 20px; }
 .chp-pay .ch-error { margin-bottom: 14px; }
 .chp-start { min-height: 58px; font-size: 17px; box-shadow: 0 14px 26px -16px #251b17; }
-.chp-vat { margin-top: 10px; text-align: center; font-size: 12.5px; }
 .chp-resv { margin-top: 14px; text-align: center; color: var(--muted); font-size: 13px; }
 .chp-resv-link { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .chp-resv-form { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }

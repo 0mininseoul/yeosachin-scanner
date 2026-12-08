@@ -155,7 +155,6 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                     6개월{offers.options['6m'].discountPct > 0 ? <> <em>{offers.options['6m'].discountPct}% 할인</em></> : null}
                 </button>
             </div>
-            <p className="chp-name">{term === '6m' ? '6개월 구독' : '1개월 구독'}{reservation ? ' · 사전예약 회원가' : ''}</p>
             <div className="chp-price-block">
                 {/* At the list price (regular_*, from 12-11) there is nothing to strike through. */}
                 {plan.discountPct > 0 ? <p className="chp-list"><del>월 {won.format(CHERRY_LIST_PRICE_KRW)}원</del><span className="chp-pct">{plan.discountPct}% 할인</span></p> : null}
@@ -211,7 +210,6 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 : <button type="button" className="ch-button chp-start" disabled={!ready || busy} onClick={() => void pay()}>
                     {busy ? '결제창을 여는 중' : '체리 시작하기'}
                 </button>}
-            <p className="ch-note chp-vat">부가세 포함</p>
             {reservation ? null : <ReservationByNumber onClaimed={onOffersChanged} />}
         </div>
     </section>;
