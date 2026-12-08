@@ -8,7 +8,7 @@ export const reservationSourceLabels = Object.freeze({
 
 /** @param {unknown} value */
 export function parseReservationSource(value) {
-  if (typeof value !== 'string' || !Object.hasOwn(reservationSourceLabels, value)) return undefined;
+  if (typeof value !== 'string' || !Object.prototype.hasOwnProperty.call(reservationSourceLabels, value)) return undefined;
   return /** @type {keyof typeof reservationSourceLabels} */ (value);
 }
 
