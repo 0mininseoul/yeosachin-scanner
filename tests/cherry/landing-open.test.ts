@@ -282,6 +282,27 @@ describe('landing ID field', () => {
         }
     });
 
+    it.each([
+        ['?v=crush&utm_source=meta', 'crush', 'crush'],
+        ['?v=ex&utm_source=meta', 'ex', 'ex'],
+        ['', null, 'none'],
+    ] as const)('tells the Meta pixel that a check started, as a Lead: %s', async (query, variant, name) => {
+        const fbq = vi.fn();
+        Object.assign(window, { fbq });
+        try {
+            await openPage(query, { variant });
+            const leave = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
+            expect(submit('').prevented).toBe(true);
+            expect(fbq).not.toHaveBeenCalled();
+            expect(submit('maru.onair_').prevented).toBe(true);
+            expect(fbq).toHaveBeenCalledTimes(1);
+            expect(fbq).toHaveBeenCalledWith('track', 'Lead', { content_name: name });
+            await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), { timeout: 1500 });
+        } finally {
+            Reflect.deleteProperty(window, 'fbq');
+        }
+    });
+
     it('leaves after a short wait even when delivery never finishes', async () => {
         await openPage('');
         const leave = vi.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => undefined);
