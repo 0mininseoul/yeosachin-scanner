@@ -19,7 +19,7 @@ const successorGenderMigration = readFileSync(new URL(
     import.meta.url,
 ), 'utf8');
 const feedMediaMigration = readFileSync(new URL(
-    '../../../supabase/migrations/20261208140000_pin_feature_feed_media_low.sql',
+    '../../../supabase/migrations/20261208165000_pin_feature_feed_media_low.sql',
     import.meta.url,
 ), 'utf8');
 
