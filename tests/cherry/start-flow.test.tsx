@@ -30,7 +30,7 @@ vi.mock('@/components/cherry/plan-card', () => ({
 }));
 
 import { CherryStartFlow } from '@/components/cherry/start-flow';
-import { cherryInitialTerm, cherryStartPath, cherryStartSubject, cherryTypedHandle } from '@/components/cherry/start-flow-state';
+import { cherryInitialTerm, cherryStartPage, cherryStartPath, cherryStartSubject, cherryTypedHandle } from '@/components/cherry/start-flow-state';
 import { planPricing, type CherryPlanOffers, type CherryPlanOption } from '@/lib/services/cherry/plan-pricing';
 
 const CHECK = '33333333-3333-4333-8333-333333333333';
@@ -195,6 +195,11 @@ describe('cherry start choices', () => {
         expect(cherryStartSubject({ variant: 'nope', concept: 'crush', cookieVariant: 'ex' })).toBe('짝남');
         expect(cherryStartSubject({ cookieVariant: 'ex' })).toBe('전남친');
         expect(cherryStartSubject({ concept: 'toString' })).toBe('남친');
+        // What the start screen records for the member's texts: only a visit that says something.
+        expect(cherryStartPage({ concept: 'ex' })).toBe('ex');
+        expect(cherryStartPage({ variant: 'crush', concept: 'ex' })).toBe('crush');
+        expect(cherryStartPage({ concept: 'toString' })).toBeNull();
+        expect(cherryStartPage({})).toBeNull();
     });
 
     it('never carries the landing ID into a start address', () => {

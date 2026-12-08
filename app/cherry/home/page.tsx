@@ -1,7 +1,9 @@
+import type { Metadata } from 'next';
 import { cherryCycleMonths } from '@/components/cherry/after-pay';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar } from '@/components/cherry/shell';
 import { noteCherryMember } from '@/lib/services/cherry/members';
+import { cherryLinkMetadata } from '@/lib/services/cherry/link-preview';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberOverview } from '@/lib/services/cherry/member';
 import { assertNoDatabaseError, cherryRpc } from '@/lib/services/cherry/rpc';
@@ -12,6 +14,11 @@ import { isCherrySubscriptionSuspended } from '@/lib/services/cherry/target-repo
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 export const dynamic = 'force-dynamic';
+
+/** A text's link carries the member's landing as `?a=`, so its preview and tab talk about the same person. */
+export async function generateMetadata({ searchParams }: { searchParams: Promise<{ a?: string | string[] }> }): Promise<Metadata> {
+    return cherryLinkMetadata('home', await searchParams);
+}
 
 async function loadRefund(subscriptionId: string): Promise<CherryHomeRefund | null> {
     const { data, error } = await supabaseAdmin.from('cherry_refunds').select('amount_krw, status').eq('subscription_id', subscriptionId)

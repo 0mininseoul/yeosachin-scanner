@@ -24,3 +24,17 @@ export async function noteCherryMember(
         // Bookkeeping only.
     }
 }
+
+/**
+ * The landing the member last came through (남친 bf / 짝남 crush / 전남친 ex), read on the start screen. Unlike the
+ * first-visit ad arm it also counts organic /ex and ?concept= visits, and it only words the member's texts.
+ * Best effort like the member list: runs after noteCherryMember, which makes the row.
+ */
+export async function noteCherryMemberPage(userId: string, page: 'bf' | 'crush' | 'ex' | null): Promise<void> {
+    if (!page) return;
+    try {
+        await supabaseAdmin.from('cherry_members').update({ page_variant: page }).eq('user_id', userId);
+    } catch {
+        // Bookkeeping only.
+    }
+}

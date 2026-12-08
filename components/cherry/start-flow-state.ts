@@ -5,15 +5,23 @@ export type CherrySubject = '남친' | '짝남' | '전남친';
 
 const VARIANT_SUBJECT = new Map<string, CherrySubject>([['bf', '남친'], ['crush', '짝남'], ['ex', '전남친']]);
 
-/** The link's ad arm first, then an organic landing's concept, then the landing cookie; 남친 when none says. */
-export function cherryStartSubject(input: {
-    variant?: string | null; concept?: string | null; cookieVariant?: string | null;
-}): CherrySubject {
+type StartPageInput = { variant?: string | null; concept?: string | null; cookieVariant?: string | null };
+
+/**
+ * The landing this visit came through: the link's ad arm first, then an organic landing's concept, then the
+ * landing cookie. Null when none says, so a bare start link never overwrites what an earlier visit recorded.
+ */
+export function cherryStartPage(input: StartPageInput): 'bf' | 'crush' | 'ex' | null {
     for (const value of [input.variant, input.concept, input.cookieVariant]) {
-        const subject = value ? VARIANT_SUBJECT.get(value) : undefined;
-        if (subject) return subject;
+        if (value === 'bf' || value === 'crush' || value === 'ex') return value;
     }
-    return '남친';
+    return null;
+}
+
+/** Who the screens talk about: the landing this visit came through; 남친 when none says. */
+export function cherryStartSubject(input: StartPageInput): CherrySubject {
+    const page = cherryStartPage(input);
+    return page ? VARIANT_SUBJECT.get(page) ?? '남친' : '남친';
 }
 
 /** The card's first term: the Groble entry page `?plan=monthly` opens on one month, anything else on six. */
