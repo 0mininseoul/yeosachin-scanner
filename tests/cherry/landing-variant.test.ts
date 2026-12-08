@@ -12,18 +12,18 @@ vi.mock('@/lib/services/admin/operator-route', async (importOriginal) => ({
 import { CRUSH_REPLACEMENTS, EX_REPLACEMENTS, parseCherryVariant, renderCherryLanding } from '@/lib/services/cherry/landing-variant';
 
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
-import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
+import { CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT } from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync(path.join(process.cwd(), 'public/cherry/landing.html'), 'utf8');
 
-// The launch copy checked here is the earlybird page: pin the clock before its 12/11 00:00 KST switch.
+// The launch copy checked here is the deadline page: pin the clock before its 12/11 12:00 KST switch.
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 2 * 86_400_000);
 });
 afterEach(() => vi.useRealTimers());
 
-describe('cherry landing routes after the earlybird', () => {
+describe('cherry landing routes after the first deadline', () => {
     const routes = {
         app: () => import('@/app/cherry/route'),
         public: () => import('@/app/cherry-public-landing/route'),
@@ -34,24 +34,30 @@ describe('cherry landing routes after the earlybird', () => {
         ['app', 'https://yeosachin.com/cherry?v=crush&utm_source=meta', '짝남', '-crush'],
         ['public', 'https://cherry.yeosachin.com/cherry-public-landing', '남친', ''],
         ['ex', 'https://cherry.yeosachin.com/cherry-public-landing/ex', '전남친', '-ex'],
-    ] as const)('%s %s serves the list-price page', async (route, url, target, arm) => {
+    ] as const)('%s %s serves the extended-registration page, then the plain one', async (route, url, target, arm) => {
         vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT + 5_000);
         const { GET } = await routes[route]();
         const response = await GET(new NextRequest(url));
         const html = await response.text();
-        expect(html).not.toMatch(/얼리버드|할인|12월 10일|35%|7,900|39,000|offer-label/);
-        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리"`);
-        expect(html).toContain(`https://yeosachin.com/cherry/og${arm}-regular.jpg`);
+        expect(html).not.toMatch(/얼리버드|할인|12월 11일|35%|7,900|39,000|og-deadline/);
+        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 31일까지 신규 등록 특별 연장"`);
+        expect(html).toContain(`https://yeosachin.com/cherry/og-extended${arm}.jpg`);
         expect(html).not.toMatch(/\/og(-crush|-ex)?\.jpg/);
+
+        vi.setSystemTime(CHERRY_EXTENDED_DEADLINE_AT + 5_000);
+        const later = await (await GET(new NextRequest(url))).text();
+        expect(later).not.toMatch(/얼리버드|할인|마감|연장|offer-label|og-extended/);
+        expect(later).toContain(`property="og:title" content="${target} 맞팔 알리미 체리"`);
+        expect(later).toContain(`https://yeosachin.com/cherry/og${arm}-regular.jpg`);
         // The cherry host preview here is not indexable and never cached; the app route is.
         if (route === 'app') expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=300, stale-while-revalidate=3600');
     });
 
-    it('caches the earlybird page only up to the switch', async () => {
+    it('caches the deadline page only up to the switch', async () => {
         vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 90_000);
         const { GET } = await routes.app();
         const response = await GET(new NextRequest('https://yeosachin.com/cherry'));
-        expect(await response.text()).toContain('얼리버드');
+        expect(await response.text()).toContain('12월 11일 오후 12시 신규 등록 마감');
         expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=90');
     });
 });
@@ -78,7 +84,7 @@ describe('cherry landing variant', () => {
             '<span>전남친은 나랑 헤어지고</span>',
             '인스타 아이디 하나면 돼요',
             'placeholder="전남친 인스타그램 아이디"',
-            '/cherry/og-ex.jpg',
+            '/cherry/og-deadline-ex.jpg',
             'class="fallback-count">전남친 팔로잉',
         ]) expect(html).toContain(text);
     });
@@ -108,7 +114,7 @@ describe('cherry landing variant', () => {
             '내 짝남은 내가 모르는 사이',
             '인스타 아이디 하나면 돼요',
             'placeholder="짝남 인스타그램 아이디"',
-            '/cherry/og-crush.jpg',
+            '/cherry/og-deadline-crush.jpg',
             'class="fallback-count">짝남 팔로잉',
         ]) expect(html).toContain(text);
     });
@@ -133,7 +139,7 @@ describe('cherry landing variant', () => {
             const target = query === '?v=crush' ? '짝남' : '남친';
             expect(html).toContain(`<title>체리 · ${target} 맞팔 알리미</title>`);
             expect(html).toContain(`${target}이 맞팔하자마자 누군지 카톡으로 알려드려요.`);
-            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 10일까지 얼리버드 최대 35% 할인"`);
+            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 11일 오후 12시 신규 등록 마감"`);
             expect(html.match(/<details>/g)).toHaveLength(5);
             expect(html).not.toContain('<details open>');
         },
@@ -219,8 +225,8 @@ describe('cherry landing variant', () => {
     });
 
     it('ships the crush and ex share images', () => {
-        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-crush.jpg')).length).toBeGreaterThan(10_000);
-        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-ex.jpg')).length).toBeGreaterThan(10_000);
+        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-deadline-crush.jpg')).length).toBeGreaterThan(10_000);
+        expect(readFileSync(path.join(process.cwd(), 'public/cherry/og-deadline-ex.jpg')).length).toBeGreaterThan(10_000);
     });
 });
 
