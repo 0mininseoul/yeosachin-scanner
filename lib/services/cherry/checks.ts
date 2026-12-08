@@ -4,6 +4,7 @@ import {
     canCollect, CHERRY_DIRECTIONS, coverageRatio, diffBaseline, diffObservations, listGap, requiredCoverage,
     type CherryDiff, type CherryDirection, type CherryListAccount, type CherryObservation, type CherryRelation,
 } from './detection';
+import { cherryProfileSlot } from './apify-slots';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import {
     CHERRY_LIST_MIN, CHERRY_PROFILE_USD, CHERRY_RELATIONSHIP_USD_PER_ITEM, parseProfileRows, parseRelationshipRows,
@@ -41,6 +42,8 @@ export interface CherryCheckDeps {
     /** An open report or a block. Checked right before anything is bought. */
     isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     rowsUsed(subscriptionId: string, since: string, checkId: string): Promise<number>;
+    /** The free account for a profile read; lists always use 'secondary'. */
+    profileSlot(key: string): Promise<ApifyCredentialSlot>;
     now(): number;
 }
 
@@ -53,6 +56,7 @@ const defaultDeps: CherryCheckDeps = {
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
     isSuspended: isCherryTargetSuspended,
+    profileSlot: key => cherryProfileSlot(key),
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
 };
@@ -191,7 +195,8 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     }
     const { profiles, ledgerId } = await collectCherryProfiles({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
-        subscriptionId: subscription.id, slot: 'secondary', usernames: [subscription.target_username], deadlineAtMs,
+        // The daily count read runs on a free account; 'secondary' pays only for the follower and following lists.
+        subscriptionId: subscription.id, slot: await deps.profileSlot(`check:${check.id}`), usernames: [subscription.target_username], deadlineAtMs,
     }, deps.run);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {

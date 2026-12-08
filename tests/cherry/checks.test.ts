@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
 import { processCherryCheck, type CherryCheckDeps } from '@/lib/services/cherry/checks';
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
@@ -30,6 +31,7 @@ function setup(options: {
     const reject = vi.fn(async () => undefined);
     const deps: CherryCheckDeps = {
         now: () => NOW,
+        profileSlot: async () => 'tertiary',
         isBlocked: async () => false,
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
@@ -73,7 +75,10 @@ describe('cherry check', () => {
         expect(payload(calls)).toMatchObject({
             mutuals: 10, items: 60, events: [], followers: { count: 30, gap: 0 }, following: { count: 30, gap: 0 },
         });
-        expect(runs.every(run => run.slot === 'secondary')).toBe(true);
+        // The count read runs on a free account; only the follower and following lists use 'secondary'.
+        expect(runs.map(run => [run.operation.split('_')[0], run.slot])).toEqual([
+            ['profile', 'tertiary'], ['followers', 'secondary'], ['following', 'secondary'],
+        ]);
     });
 
     it('spends nothing on lists when both counts are unchanged', async () => {
@@ -251,5 +256,38 @@ describe('cherry paid runs', () => {
             await expect(runCherryActor(request, deps)).rejects.toMatchObject({ code: `provider_${outcome}` });
             expect(start).not.toHaveBeenCalled();
         }
+    });
+});
+
+describe('Apify account for profile reads', () => {
+    const SLOTS = ['primary', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary', 'octonary', 'nonary', 'tenth'] as const;
+    const env = Object.fromEntries([
+        ...SLOTS.map(slot => [`APIFY_${slot.toUpperCase()}_API_TOKEN`, 'token']),
+        ['PREFLIGHT_APIFY_API_TOKEN_SLOTS', 'primary,tertiary,quaternary,quinary,senary,septenary,octonary,nonary,tenth'],
+    ]);
+    const row = (credentialSlot: (typeof SLOTS)[number], overrides: Record<string, unknown> = {}) => ({
+        credentialSlot, workloadRole: credentialSlot === 'secondary' ? 'paid' : 'free', healthState: 'healthy',
+        manuallyExcluded: false, effectiveRemainingUsd: 1, ...overrides,
+    }) as never;
+
+    it('never picks the paid account, nor a free one that is excluded, unhealthy, spent or without a token', () => {
+        const inventory = [
+            row('primary'), row('secondary', { workloadRole: 'free', effectiveRemainingUsd: 50 }), row('tertiary', { manuallyExcluded: true }),
+            row('quaternary', { healthState: 'degraded' }), row('quinary', { effectiveRemainingUsd: 0.01 }), row('senary'), row('tenth'),
+        ];
+        expect(eligibleFreeSlots(inventory, { ...env, APIFY_TENTH_API_TOKEN: '' })).toEqual(['primary', 'senary']);
+    });
+
+    it('spreads reads over the free accounts and keeps one key on one account', async () => {
+        const loadInventory = async () => SLOTS.map(slot => row(slot));
+        const picked = await Promise.all(Array.from({ length: 200 }, (_, index) => cherryProfileSlot(`check:${index}`, { loadInventory, env })));
+        expect(picked).not.toContain('secondary');
+        expect(new Set(picked).size).toBe(9);
+        expect(await cherryProfileSlot('check:7', { loadInventory, env })).toBe(picked[7]);
+    });
+
+    it('falls back to the analyzer preflight spread when the balances cannot be read', async () => {
+        const slot = await cherryProfileSlot('target:x', { loadInventory: async () => { throw new Error('down'); }, env });
+        expect(slot).not.toBe('secondary');
     });
 });

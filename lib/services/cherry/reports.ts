@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { summarizeCherryAccount } from './ai-summary';
+import { cherryProfileSlot } from './apify-slots';
 import { collectCherryProfiles } from './checks';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import { deleteCherryImages, storeCherryImage, type CherryStoredImage } from './images';
@@ -106,7 +107,7 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
             const settings = await loadCherrySettings();
             const { profiles } = await collectCherryProfiles({
                 ownerKey: `report:${report.id}`, operation: `details_${events.length}`, subscriptionId: report.subscription_id,
-                slot: 'secondary', usernames: pending.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
+                slot: await cherryProfileSlot(`report:${report.id}`), usernames: pending.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
             });
             await runLimited(pending, AI_CONCURRENCY, async event => {
                 const found = profiles.get(event.username.toLowerCase());
