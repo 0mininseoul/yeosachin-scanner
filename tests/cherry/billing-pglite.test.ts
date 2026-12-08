@@ -9,6 +9,7 @@ const migrations = [
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
     '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
+    '20261208213000_cherry_tester_zero_amount_payment.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -195,6 +196,22 @@ describe('cherry recurring webhooks', () => {
             .toEqual({ cycle: 2, status: 'paid', amount_krw: 7900 });
         expect((await charge(order, { ...renewal, round: 3, event: 'evt_3', payment: 'mu_3', amount: 9900 })).disposition).toBe('review');
         expect(await count('public.cherry_payments where granted')).toBe(2);
+    });
+
+    it('activates a tester\'s 0원 first payment (a 100% coupon) but no one else\'s', async () => {
+        await db.query('update public.cherry_settings set tester_user_ids = $1', [[USER]]);
+        const order = await checkout(USER, 'earlybird_monthly', 7900);
+        expect(await charge(order, { amount: 0 })).toMatchObject({ disposition: 'activated' });
+        // Paid: the subscription prepares its first list like any paid order.
+        expect((await subscription(order.subscriptionId)).status).toBe('preparing');
+        expect(await one('select status, granted, amount_krw from public.cherry_payments where order_ref = $1', [order.orderRef]))
+            .toEqual({ status: 'paid', granted: true, amount_krw: 7900 });
+        expect(await one('select amount_krw, disposition from public.cherry_payment_events where event_id = $1', ['evt_1']))
+            .toEqual({ amount_krw: 0, disposition: 'activated' });
+
+        const other = await checkout(OTHER, 'earlybird_monthly', 7900);
+        expect(await charge(other, { amount: 0, payment: 'mu_2', event: 'evt_2' })).toMatchObject({ disposition: 'review' });
+        expect((await subscription(other.subscriptionId)).status).toBe('awaiting_payment');
     });
 
     it('keeps a 0원 first payment (a 100% coupon) for an operator instead of failing the webhook', async () => {
