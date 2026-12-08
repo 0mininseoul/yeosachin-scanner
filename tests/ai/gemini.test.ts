@@ -2264,6 +2264,8 @@ describe('analyzeWithGemini pinned feed media resolution', () => {
     it.each([
         ['a length that differs from the images', { imageMediaResolutions: [null, 'LOW'] }],
         ['an unknown resolution', { imageMediaResolutions: [null, 'LOW', 'ULTRA'] }],
+        ['a per-image MEDIUM', { imageMediaResolutions: [null, 'MEDIUM', 'LOW'] }],
+        ['a per-image HIGH', { imageMediaResolutions: ['HIGH', 'LOW', 'LOW'] }],
         ['another stage', { stage: 'genderResolution', imageMediaResolutions: feedLow }],
         ['another policy', { aiStagePolicyVersion: AI_STAGE_POLICY_V212_VERSION, imageMediaResolutions: feedLow }],
         ['a stateless replay', { replayCapability: issueReplayStatelessCapability(), imageMediaResolutions: feedLow }],
