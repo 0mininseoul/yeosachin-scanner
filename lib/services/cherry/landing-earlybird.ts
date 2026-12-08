@@ -47,9 +47,13 @@ export function withRegularShareImages(html: string): string {
         `https://yeosachin.com/cherry/og${arm ?? ''}-regular.jpg`);
 }
 
-/** The CDN keeps the earlybird page no later than the moment it ends. */
+/**
+ * The CDN keeps the earlybird page no later than the moment it ends: in the last 65 minutes (300s fresh
+ * plus 3600s stale) the max-age is the whole seconds left, and the last second is not cached at all.
+ */
 export function cherryLandingCacheControl(now = Date.now()): string {
-    const left = Math.floor((CHERRY_EARLYBIRD_ENDS_AT - now) / 1000);
-    if (left > 0 && left < 3900) return `public, s-maxage=${Math.max(1, Math.min(300, left))}`;
-    return 'public, s-maxage=300, stale-while-revalidate=3600';
+    const leftMs = CHERRY_EARLYBIRD_ENDS_AT - now;
+    if (leftMs <= 0 || leftMs >= 3_900_000) return 'public, s-maxage=300, stale-while-revalidate=3600';
+    if (leftMs < 1000) return 'private, no-store';
+    return `public, s-maxage=${Math.min(300, Math.floor(leftMs / 1000))}`;
 }

@@ -130,11 +130,13 @@ describe('cherry plan offers and checkout', () => {
     });
 
     it('sells the list price on the same Groble pages once the earlybird ends', async () => {
+        // The boundary as beforeEach set it, not a second now() that may have moved on.
         const offers = (at: string) => db.query<Record<string, unknown>>(
-            `select code, price_krw, groble_payment_address from public.cherry_resolve_plan_offers($1, ${at})`, [USER],
+            `select code, price_krw, groble_payment_address from public.cherry_resolve_plan_offers($1,
+                (select ends_at from public.cherry_offers where code = 'earlybird_monthly') ${at})`, [USER],
         ).then(result => result.rows);
-        expect((await offers(`now() + interval '1 day' - interval '1 second'`)).map(row => row.code)).toEqual(['earlybird_monthly', 'earlybird_6m']);
-        expect(await offers(`now() + interval '1 day'`)).toEqual([
+        expect((await offers(`- interval '1 microsecond'`)).map(row => row.code)).toEqual(['earlybird_monthly', 'earlybird_6m']);
+        expect(await offers('')).toEqual([
             { code: 'regular_monthly', price_krw: 10000, groble_payment_address: 'KEKYDL' },
             { code: 'regular_6m', price_krw: 60000, groble_payment_address: 'VFVdLk' },
         ]);

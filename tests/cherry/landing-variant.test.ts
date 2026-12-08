@@ -12,8 +12,49 @@ vi.mock('@/lib/services/admin/operator-route', async (importOriginal) => ({
 import { CRUSH_REPLACEMENTS, EX_REPLACEMENTS, parseCherryVariant, renderCherryLanding } from '@/lib/services/cherry/landing-variant';
 
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
+import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync(path.join(process.cwd(), 'public/cherry/landing.html'), 'utf8');
+
+// The launch copy checked here is the earlybird page: pin the clock before its 12/11 00:00 KST switch.
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 2 * 86_400_000);
+});
+afterEach(() => vi.useRealTimers());
+
+describe('cherry landing routes after the earlybird', () => {
+    const routes = {
+        app: () => import('@/app/cherry/route'),
+        public: () => import('@/app/cherry-public-landing/route'),
+        ex: () => import('@/app/cherry-public-landing/ex/route'),
+    };
+    it.each([
+        ['app', 'https://yeosachin.com/cherry', '남친', ''],
+        ['app', 'https://yeosachin.com/cherry?v=crush&utm_source=meta', '짝남', '-crush'],
+        ['public', 'https://cherry.yeosachin.com/cherry-public-landing', '남친', ''],
+        ['ex', 'https://cherry.yeosachin.com/cherry-public-landing/ex', '전남친', '-ex'],
+    ] as const)('%s %s serves the list-price page', async (route, url, target, arm) => {
+        vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT + 5_000);
+        const { GET } = await routes[route]();
+        const response = await GET(new NextRequest(url));
+        const html = await response.text();
+        expect(html).not.toMatch(/얼리버드|할인|12월 10일|35%|7,900|39,000|offer-label/);
+        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리"`);
+        expect(html).toContain(`https://yeosachin.com/cherry/og${arm}-regular.jpg`);
+        expect(html).not.toMatch(/\/og(-crush|-ex)?\.jpg/);
+        // The cherry host preview here is not indexable and never cached; the app route is.
+        if (route === 'app') expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+    });
+
+    it('caches the earlybird page only up to the switch', async () => {
+        vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 90_000);
+        const { GET } = await routes.app();
+        const response = await GET(new NextRequest('https://yeosachin.com/cherry'));
+        expect(await response.text()).toContain('얼리버드');
+        expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=90');
+    });
+});
 
 describe('cherry landing variant', () => {
     it('parses only the two exact variant values', () => {

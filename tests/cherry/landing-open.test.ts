@@ -65,6 +65,10 @@ describe('landing after the earlybird (12/11 00:00 KST)', () => {
         expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 120_000)).toBe('public, s-maxage=120');
         expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 1_800_000)).toBe('public, s-maxage=300');
         expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 1_500)).toBe('public, s-maxage=1');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 500)).toBe('private, no-store');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 3_900_000)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+        expect(cherryLandingCacheControl(CHERRY_EARLYBIRD_ENDS_AT - 3_899_999)).toBe('public, s-maxage=300');
     });
 
     it('finds every discount line it replaces', () => {
