@@ -8,7 +8,7 @@ import {
     VertexDispatchWindow,
     vertexDispatchFetch,
 } from './vertex-dispatch-window';
-import { generateWithMonogpt, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
+import { generateWithMonogpt, isMonogptBudgetLimitReason, MonogptForbiddenError, readMonogptKey } from './monogpt-transport';
 import {
     ANALYSIS_OPENAI_FALLBACK_STAGES,
     generateWithOpenAiFallback,
@@ -434,7 +434,7 @@ class RetryableGeminiRateLimitError extends Error {
     }
 }
 
-function sanitizeGenerationError(error: unknown, providerDispatched: boolean): Error {
+function sanitizeGenerationError(error: unknown, providerDispatched: boolean, budgetLimited: boolean): Error {
     const disposition = classifyGeminiGenerationError(error);
     if (disposition === 'rate_limited') {
         return new RetryableGeminiRateLimitError();
@@ -445,9 +445,11 @@ function sanitizeGenerationError(error: unknown, providerDispatched: boolean): E
         );
     }
     if (providerDispatched) {
+        // A MonoGPT 403 that names a budget or key limit is reported as the 402 it means, so no
+        // stage settles it as a refusal of this request: it stays loud for an operator.
         return new GeminiGenerationRequestRejectedError(
-            readGeminiHttpStatus(error),
-            readGeminiContentRejection(error),
+            budgetLimited ? 402 : readGeminiHttpStatus(error),
+            !budgetLimited && readGeminiContentRejection(error),
         );
     }
     return new Error('AI_GENERATION_REQUEST_ERROR: Gemini rejected the generation request.');
@@ -1502,7 +1504,11 @@ export async function analyzeWithGemini<T>(
                     throw generationError;
                 }
                 const disposition = classifyGeminiGenerationError(generationError);
-                const safeError = sanitizeGenerationError(generationError, providerDispatchStarted);
+                const monogptForbiddenReason = generationError instanceof MonogptForbiddenError
+                    ? await generationError.providerReason : null;
+                const safeError = sanitizeGenerationError(
+                    generationError, providerDispatchStarted, isMonogptBudgetLimitReason(monogptForbiddenReason),
+                );
                 await emitAttemptTelemetry({
                     tokenUsage: null,
                     usageComplete: false,
@@ -1540,13 +1546,11 @@ export async function analyzeWithGemini<T>(
                         attempt: attemptNumber,
                         http_status: safeError.httpStatus,
                         ...(safeError.contentRejected ? { content_rejected: true } : {}),
-                        ...(safeError.httpStatus === 403
-                            ? {
-                                provider_reason: generationError instanceof MonogptForbiddenError
-                                    ? await generationError.providerReason
-                                    : readVertexForbiddenReason(generationError),
-                            }
-                            : {}),
+                        ...(generationError instanceof MonogptForbiddenError
+                            ? { provider_reason: monogptForbiddenReason }
+                            : safeError.httpStatus === 403
+                                ? { provider_reason: readVertexForbiddenReason(generationError) }
+                                : {}),
                     }));
                 }
                 throw devRateLimitSettlementError ?? safeError;

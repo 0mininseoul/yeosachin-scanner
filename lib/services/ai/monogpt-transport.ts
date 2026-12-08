@@ -147,6 +147,16 @@ export function isMonogptContentRejectionBody(value: unknown): boolean {
     return GOOGLE_CONTENT_BLOCK_REASON.test(raw);
 }
 
+const budgetLimitReasons: ReadonlySet<MonogptForbiddenReason> = new Set(Object.values(forbiddenReasonByBudgetSource));
+
+/**
+ * A 403 whose body names a budget or key limit: the same operator problem as a 402 (no retry
+ * or other candidate can succeed until the limit is raised), never a refusal of this request.
+ */
+export function isMonogptBudgetLimitReason(reason: MonogptForbiddenReason | null): boolean {
+    return reason !== null && budgetLimitReasons.has(reason);
+}
+
 export class MonogptForbiddenError extends Error {
     readonly status = 403;
 

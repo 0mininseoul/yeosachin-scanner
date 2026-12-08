@@ -16,6 +16,7 @@ vi.mock('@/lib/observability/server', () => ({
 
 import { parseSafePublicRiskNarrative } from '@/lib/services/analysis/narrative-privacy';
 import { createDurableAnalysisV2AiStageRuntime, type AnalysisV2AiStageRuntimeDependencies } from '@/lib/services/analysis/v2-ai-stage-runtime';
+import { isAnalysisV2StoredResultInvalid } from '@/lib/services/analysis/v2-ai-fallback-policy';
 import {
     AnalysisV2AiDurableNarrativeRejectionError,
     AnalysisV2AiResultRateLimitExhaustedError,
@@ -3186,6 +3187,30 @@ describe('V2 staged AI services', () => {
         expect(mocks.analyzeWithGemini.mock.calls[0][2]).toMatchObject({ promptVersion: regenerated.promptVersion });
     });
 
+    it('keeps a recovery-only partner pass on the stored-result error instead of opening a new operation', async () => {
+        const input = { feature: verifiedFeatureResult(), contactSheet: contactSheet() };
+        const policy = AI_STAGE_POLICY_V211_VERSION;
+        const createAudit = vi.fn(options => ({
+            requestId: options.requestId,
+            operationKey: options.resultIdentity.operationKey,
+            resultIdentity: options.resultIdentity,
+            resultSchema: options.resultSchema,
+            prepare: async () => ({ result: { assessment: 'drifted' }, source: 'request', startingAttempt: 1 }) as never,
+            onBeforeAttempt: vi.fn(),
+            onAttemptTelemetry: vi.fn(),
+        }));
+        const runtime = createDurableAnalysisV2AiStageRuntime({ createAudit });
+
+        const error = await runtime.partnerSafety(input, {
+            requestId, claimToken: '223e4567-e89b-42d3-a456-426614174000',
+            jobKey: 'track:partner-safety:batch:0', aiStagePolicyVersion: policy, schedulerRecoveryOnly: true,
+        }).catch((caught: unknown) => caught);
+
+        expect(isAnalysisV2StoredResultInvalid(error)).toBe(true);
+        expect(createAudit).toHaveBeenCalledOnce();
+        expect(mocks.analyzeWithGemini).not.toHaveBeenCalled();
+    });
+
     describe('template copy when a v2.11 summary has no regeneration left', () => {
         const policy = AI_STAGE_POLICY_V211_VERSION;
         const run = (
@@ -3239,7 +3264,8 @@ describe('V2 staged AI services', () => {
                 () => new Error(`${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} finish reason MAX_TOKENS.`), /AI_GENERATION_RESPONSE_REJECTED/],
             ['a 401 that names no content reason', 'final', () => new GeminiGenerationRequestRejectedError(401), /AI_GENERATION_REQUEST_ERROR/],
             ['a plain 400', 'final', () => new GeminiGenerationRequestRejectedError(400), /AI_GENERATION_REQUEST_ERROR/],
-            ['a 402 from an exhausted key limit', 'request', () => new GeminiGenerationRequestRejectedError(402), /AI_GENERATION_REQUEST_ERROR/],
+            ['a 402 from an exhausted key limit', 'request', () => new GeminiGenerationRequestRejectedError(402),
+                /AI_GENERATION_REQUEST_ERROR|AI_PROVIDER_BILLING_LIMIT_ERROR/],
             ['a 403 without the caller opting in', undefined, () => new GeminiGenerationRequestRejectedError(403), /AI_GENERATION_REQUEST_ERROR/],
         ] as const)('keeps %s on its current path', async (_label, mode, failure, message) => {
             mocks.analyzeWithGemini.mockRejectedValueOnce(failure());

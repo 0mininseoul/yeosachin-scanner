@@ -1192,7 +1192,9 @@ export function createDurableAnalysisV2AiStageRuntime(
                 // A stored assessment that no longer passes the schema is regenerated once under
                 // its own operation key. Its ledger and budget reservation are new; a regenerated
                 // checkpoint is reused on redelivery, so no delivery pays for it twice.
-                if (!isAnalysisV2StoredResultInvalid(error)) throw error;
+                // A recovery-only pass may read a stored result but never dispatch, so a new
+                // operation there could only wait for a call that never comes.
+                if (!isAnalysisV2StoredResultInvalid(error) || fence.schedulerRecoveryOnly) throw error;
                 const regenerated = createPartnerSafetyResultIdentity(
                     input, policyVersion, fence.followupOutputHeadroom, true,
                 );
