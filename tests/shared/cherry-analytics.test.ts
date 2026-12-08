@@ -6,7 +6,10 @@ vi.mock('@/lib/supabase/client', () => ({ createClient: () => ({ auth: { getUser
 vi.mock('@/lib/constants/dev-ui', () => ({ isDevUiTelemetryDisabled: () => false }));
 vi.mock('@vercel/analytics', () => ({ inject: vi.fn() }));
 vi.mock('@/lib/services/analytics', () => ({
-    CHERRY_EVENTS: { VIEWED: 'cherry_viewed', CTA_CLICKED: 'cta', RESERVATION_SUBMITTED: 'submitted', RESERVATION_COMPLETED: 'completed' },
+    CHERRY_EVENTS: {
+        VIEWED: 'cherry_viewed', CTA_CLICKED: 'cta', RESERVATION_SUBMITTED: 'submitted', RESERVATION_COMPLETED: 'completed',
+        CHECK_SUBMITTED: 'check',
+    },
     initAmplitude: mocks.init,
     markAnalyticsIdentityReady: mocks.ready,
     trackEvent: mocks.track,
@@ -21,15 +24,16 @@ describe('cherry analytics identity', () => {
         delete document.documentElement.dataset.variant;
         document.documentElement.removeAttribute('data-organic-concept');
         window.history.replaceState(null, '', '/cherry');
+        window.sessionStorage.clear();
     });
 
     it('tags cherry events with the landing variant', async () => {
         mocks.getUser.mockResolvedValue({ data: { user: null }, error: { name: 'AuthSessionMissingError' } });
         document.documentElement.dataset.variant = 'crush';
         await import('@/lib/services/cherry-analytics');
-        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { variant: 'crush' });
+        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { variant: 'crush', concept: 'crush', source: 'direct' });
         window.dispatchEvent(new Event('cherry-reservation-completed'));
-        expect(mocks.track).toHaveBeenLastCalledWith('completed', { variant: 'crush' });
+        expect(mocks.track).toHaveBeenLastCalledWith('completed', { variant: 'crush', concept: 'crush', source: 'direct' });
     });
 
     it('counts an ID submission and asks the form to wait until it is sent', async () => {
@@ -40,7 +44,10 @@ describe('cherry analytics identity', () => {
         await import('@/lib/services/cherry-analytics');
         const waitUntil = vi.fn();
         window.dispatchEvent(new CustomEvent('cherry-check-submitted', { detail: { waitUntil } }));
-        expect(mocks.track).toHaveBeenLastCalledWith('cta', { variant: 'ex' });
+        const properties = { variant: 'ex', concept: 'ex', source: 'direct' };
+        expect(mocks.track).toHaveBeenCalledWith('cta', properties);
+        // Its own event too, so the funnel can tell the submit from a tap that only scrolls to the field.
+        expect(mocks.track).toHaveBeenLastCalledWith('check', properties);
         expect(waitUntil).toHaveBeenCalledWith(sent);
     });
 
@@ -49,7 +56,19 @@ describe('cherry analytics identity', () => {
         document.documentElement.dataset.variant = 'crush';
         document.documentElement.setAttribute('data-organic-concept', '');
         await import('@/lib/services/cherry-analytics');
-        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', undefined);
+        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { concept: 'crush', source: 'direct' });
+    });
+
+    it('keeps the session’s first channel when a later page in the site says nothing', async () => {
+        mocks.getUser.mockResolvedValue({ data: { user: null }, error: { name: 'AuthSessionMissingError' } });
+        window.history.replaceState(null, '', '/cherry?utm_source=threads');
+        await import('@/lib/services/cherry-analytics');
+        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { concept: 'bf', source: 'threads' });
+        vi.resetModules();
+        mocks.track.mockClear();
+        window.history.replaceState(null, '', '/cherry');
+        await import('@/lib/services/cherry-analytics');
+        expect(mocks.track).toHaveBeenCalledWith('cherry_viewed', { concept: 'bf', source: 'threads' });
     });
 
     it('does not reset identity after repeated transient authentication errors', async () => {
@@ -64,5 +83,25 @@ describe('cherry analytics identity', () => {
         await import('@/lib/services/cherry-analytics');
         await vi.waitFor(() => expect(mocks.init).toHaveBeenCalledWith(null));
         expect(mocks.ready).toHaveBeenCalled();
+    });
+});
+
+describe('cherry visit source', () => {
+    it('reads the link tag, then the referring site, then the in-app browser', async () => {
+        const { cherryVisitSource } = await vi.importActual<typeof import('@/lib/services/cherry-visit-source')>('@/lib/services/cherry-visit-source');
+        const visit = (search: string, referrer = '', userAgent = 'Mozilla/5.0') => cherryVisitSource({ search, referrer, userAgent });
+        expect(visit('?v=crush&utm_source=meta&utm_medium=paid_social')).toBe('meta');
+        expect(visit('?utm_source=ig')).toBe('ig');
+        expect(visit('', 'https://www.google.co.kr/')).toBe('google');
+        expect(visit('', 'https://m.search.naver.com/search.naver?query=x')).toBe('naver');
+        expect(visit('', 'https://www.threads.com/@someone/post/1')).toBe('threads');
+        expect(visit('', 'https://l.instagram.com/?u=x')).toBe('ig');
+        expect(visit('', 'https://t.co/abc')).toBe('x');
+        expect(visit('', 'https://blog.example.org/post')).toBe('referral');
+        // Moving within Cherry's own sites is not a channel; an in-app browser still names its app.
+        expect(visit('', 'https://cherry.yeosachin.com/', 'Mozilla/5.0 KAKAOTALK 10.4.5')).toBe('kakao');
+        expect(visit('', '', 'Mozilla/5.0 Barcelona 289.0.0')).toBe('threads');
+        expect(visit('', '', 'Mozilla/5.0 Instagram 300.0')).toBe('ig');
+        expect(visit('', '')).toBe('direct');
     });
 });

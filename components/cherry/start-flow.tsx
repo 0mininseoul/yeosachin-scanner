@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CHERRY_EVENTS, trackEvent } from '@/lib/services/analytics';
+import { cherryConceptFor, trackCherryOnce } from '@/lib/services/cherry-funnel-analytics';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
@@ -93,6 +95,7 @@ export function CherryStartFlow({
     const [error, setError] = useState<string | null>(paymentFailed ? '결제가 완료되지 않았어요. 다시 시도하거나 다른 카드를 사용해 주세요.' : null);
     const [busy, setBusy] = useState(Boolean(salesOpen && !initialCheckId && initialUsername?.trim()));
     const autoStarted = useRef(false);
+    const concept = cherryConceptFor(subject);
 
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
@@ -126,16 +129,25 @@ export function CherryStartFlow({
         const poll = async () => {
             try {
                 const response = await fetch(`/api/cherry/target-checks/${checkId}`, { cache: 'no-store', signal: controller.signal });
-                if (response.status === 404) return restart(EXPIRED);
+                if (response.status === 404) {
+                    trackCherryOnce(CHERRY_EVENTS.LOOKUP_COMPLETED, checkId, { concept, lookup_result: 'expired' });
+                    return restart(EXPIRED);
+                }
                 if (response.ok) {
                     const view = await response.json() as CherryTargetView;
-                    if (view.status === 'done') return setTarget(view);
+                    if (view.status === 'done') {
+                        trackCherryOnce(CHERRY_EVENTS.LOOKUP_COMPLETED, checkId, { concept, lookup_result: view.result ?? 'unavailable' });
+                        return setTarget(view);
+                    }
                     setChecking(view.username);
                 }
             } catch {
                 if (controller.signal.aborted) return;
             }
-            if (Date.now() - startedAt > POLL_LIMIT_MS) return restart(RESULT_MESSAGES.unavailable);
+            if (Date.now() - startedAt > POLL_LIMIT_MS) {
+                trackCherryOnce(CHERRY_EVENTS.LOOKUP_COMPLETED, checkId, { concept, lookup_result: 'timeout' });
+                return restart(RESULT_MESSAGES.unavailable);
+            }
             timer = setTimeout(poll, POLL_MS);
         };
         void poll();
@@ -143,15 +155,17 @@ export function CherryStartFlow({
             controller.abort();
             clearTimeout(timer);
         };
-    }, [checkId, restart, target]);
+    }, [checkId, concept, restart, target]);
 
-    const findAccount = useCallback(async (input: string) => {
+    /** `trigger`: the landing's hand-off (`?username=`) or an ID typed on this screen. */
+    const findAccount = useCallback(async (input: string, trigger: 'landing' | 'start') => {
         setBusy(true);
         setError(null);
         setChecking(cherryTypedHandle(input));
         try {
             const { status, data } = await postJson('/api/cherry/target-checks', { username: input });
             if (status === 200 && typeof data.id === 'string') {
+                trackCherryOnce(CHERRY_EVENTS.LOOKUP_STARTED, data.id, { concept, trigger });
                 setTarget(null);
                 setCheckId(data.id);
                 return window.history.replaceState(null, '', cherryStartPath(data.id, null, currentQuery()));
@@ -159,27 +173,37 @@ export function CherryStartFlow({
             // A failed lookup must not repeat on reload and spend the day's checks.
             window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
             setChecking(null);
+            trackEvent(CHERRY_EVENTS.LOOKUP_COMPLETED, {
+                concept, lookup_result: status === 400 ? 'invalid' : status === 429 ? 'limited' : status === 403 ? 'closed' : 'unavailable',
+            });
             setError(status === 400 ? '인스타그램 아이디를 다시 확인해 주세요. 영문, 숫자, 마침표, 밑줄만 쓸 수 있어요.'
                 : status === 429 ? '오늘 확인할 수 있는 횟수를 모두 썼어요. 내일 다시 시도해 주세요.'
                     : RESULT_MESSAGES.unavailable);
         } catch {
             window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
             setChecking(null);
+            trackEvent(CHERRY_EVENTS.LOOKUP_COMPLETED, { concept, lookup_result: 'network' });
             setError('인터넷 연결을 확인하고 다시 시도해 주세요.');
         } finally {
             setBusy(false);
         }
-    }, []);
+    }, [concept]);
 
     // The landing's form sends the ID here (`?username=`), so the check starts without a second tap.
     useEffect(() => {
         if (autoStarted.current || !salesOpen || initialCheckId || !initialUsername?.trim()) return;
         autoStarted.current = true;
-        void findAccount(initialUsername);
+        void findAccount(initialUsername, 'landing');
     }, [findAccount, initialCheckId, initialUsername, salesOpen]);
+
+    const planShown = Boolean(planOpen && signedIn && target?.result === 'ok' && offers);
+    useEffect(() => {
+        if (planShown && target) trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept });
+    }, [concept, planShown, target]);
 
     function notify() {
         if (!target) return;
+        trackEvent(CHERRY_EVENTS.NOTIFY_CLICKED, { concept, signed_in: signedIn });
         if (!signedIn) return setSheetOpen(true);
         setPlanOpen(true);
         window.history.replaceState(null, '', cherryStartPath(target.id, 'plan', currentQuery()));
@@ -212,7 +236,7 @@ export function CherryStartFlow({
             // A failed payment's notice belongs to that attempt; it goes once the card is used again.
             return <div onClickCapture={() => setError(null)}>
                 {error ? <p className="ch-error" role="alert">{error}</p> : null}
-                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email}
+                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email} concept={concept}
                     target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
                     onOffersChanged={() => router.refresh()} />
                 {again}
@@ -230,7 +254,7 @@ export function CherryStartFlow({
     const problem = target?.result ? RESULT_MESSAGES[target.result] ?? RESULT_MESSAGES.unavailable : null;
     return <>
         <h1 className="ch-title">{subject} 인스타 아이디를 알려주세요</h1>
-        <form className="ch-form" onSubmit={event => { event.preventDefault(); if (!busy) void findAccount(username); }}>
+        <form className="ch-form" onSubmit={event => { event.preventDefault(); if (!busy) void findAccount(username, 'start'); }}>
             <div className="ch-field">
                 <label htmlFor="ch-username">{subject} 인스타그램 아이디</label>
                 <div className="ch-input">

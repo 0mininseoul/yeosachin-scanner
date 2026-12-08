@@ -28,6 +28,8 @@ type AnalyticsProperties = Record<string, AnalyticsScalar>;
 type PropertyName =
     | 'amount_krw'
     | 'campaign'
+    | 'cherry_term'
+    | 'concept'
     | 'content'
     | 'decision'
     | 'demo_mode'
@@ -42,10 +44,12 @@ type PropertyName =
     | 'following_bucket'
     | 'gender_confirmation_outcome'
     | 'is_shared'
+    | 'lookup_result'
     | 'medium'
     | 'notice_dismiss_scope'
     | 'order_id'
     | 'parent_state'
+    | 'payment_provider'
     | 'plan_id'
     | 'preflight_id'
     | 'provider'
@@ -54,10 +58,12 @@ type PropertyName =
     | 'result_count'
     | 'share_channel'
     | 'share_outcome'
+    | 'signed_in'
     | 'source'
     | 'stage'
     | 'status'
     | 'term'
+    | 'trigger'
     | 'variant';
 
 type PropertyValidator = (value: unknown) => AnalyticsScalar | undefined;
@@ -183,6 +189,9 @@ function registeredErrorCodeValidator(value: unknown): string | undefined {
 const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     amount_krw: integerValidator(0, 10_000_000),
     campaign: enumValidator(['launch_2026', RESULT_SHARE_CAMPAIGN]),
+    cherry_term: enumValidator(['1m', '6m']),
+    // The Cherry page the visitor saw (bf/crush/ex), ad or not; `variant` stays the Meta ad arm alone.
+    concept: enumValidator(['bf', 'crush', 'ex']),
     content: enumValidator(['hero-a', ...RESULT_SHARE_CHANNELS]),
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
@@ -205,10 +214,15 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     following_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', 'over_1200']),
     gender_confirmation_outcome: enumValidator(['confirmed', 'rejected']),
     is_shared: (value) => typeof value === 'boolean' ? value : undefined,
+    lookup_result: enumValidator([
+        'ok', 'private', 'not_found', 'too_large', 'too_small', 'verified', 'blocked', 'unavailable',
+        'invalid', 'limited', 'closed', 'expired', 'timeout', 'network',
+    ]),
     medium: enumValidator(['direct', 'organic', 'paid_social', 'referral']),
     notice_dismiss_scope: enumValidator(['snoozed', 'permanent']),
     order_id: uuidValidator,
     parent_state: enumValidator(['pending', 'processing', 'ready', 'expired', 'unknown']),
+    payment_provider: enumValidator(['groble', 'toss']),
     plan_id: enumValidator(['basic', 'standard', 'plus']),
     preflight_id: uuidValidator,
     provider: enumValidator(['google', 'kakao']),
@@ -217,6 +231,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     result_count: integerValidator(0, 10_000),
     share_channel: enumValidator(['clipboard', 'instagram_dm', 'kakao', 'web_share']),
     share_outcome: enumValidator(['started', 'succeeded', 'cancelled', 'failed', 'confirmed', 'opened']),
+    signed_in: (value) => typeof value === 'boolean' ? value : undefined,
     source: normalizeAttributionSource,
     stage: enumValidator([
         'analysis',
@@ -243,16 +258,24 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
         'refunded',
     ]),
     term: enumValidator(['detector']),
+    trigger: enumValidator(['landing', 'start']),
     variant: enumValidator(['bf', 'crush', 'ex']),
 };
 
 const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [PRODUCT_PAGE_EVENTS.analyzer]: [],
     [PRODUCT_PAGE_EVENTS.cherry]: [],
-    [CHERRY_EVENTS.VIEWED]: ['variant'],
-    [CHERRY_EVENTS.CTA_CLICKED]: ['variant'],
+    [CHERRY_EVENTS.VIEWED]: ['variant', 'concept', 'source'],
+    [CHERRY_EVENTS.CTA_CLICKED]: ['variant', 'concept', 'source'],
     [CHERRY_EVENTS.RESERVATION_SUBMITTED]: ['variant'],
     [CHERRY_EVENTS.RESERVATION_COMPLETED]: ['variant'],
+    [CHERRY_EVENTS.CHECK_SUBMITTED]: ['variant', 'concept', 'source'],
+    [CHERRY_EVENTS.LOOKUP_STARTED]: ['concept', 'trigger'],
+    [CHERRY_EVENTS.LOOKUP_COMPLETED]: ['concept', 'lookup_result'],
+    [CHERRY_EVENTS.NOTIFY_CLICKED]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.PLAN_VIEWED]: ['concept'],
+    [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw'],
+    [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],
     [EVENTS.LANDING_VIEWED]: ['source', 'medium', 'campaign', 'content', 'term'],
     [EVENTS.TARGET_SUBMITTED]: ['stage', 'source'],
     [EVENTS.AUTH_STARTED]: ['provider'],

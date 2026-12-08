@@ -1,6 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { appRedirectUrlForRequest } from '@/lib/constants/app-url';
 import { completeTossBilling } from '@/lib/services/cherry/billing';
+import { deliverCherryPaymentAnalytics } from '@/lib/services/cherry/payment-analytics';
 import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import { requireCherryMember } from '@/lib/services/cherry/session';
 
@@ -26,7 +27,10 @@ export async function GET(request: Request) {
     try {
         const outcome = await completeTossBilling({ userId: member.userId, authKey, customerKey });
         if (outcome === 'paid') {
-            const deliver = () => deliverCherryPaymentDiscordNotifications({ limit: 10 }).then(() => undefined).catch(() => undefined);
+            // The Discord note and the Amplitude payment event are both best-effort.
+            const deliver = () => Promise.allSettled([
+                deliverCherryPaymentDiscordNotifications({ limit: 10 }), deliverCherryPaymentAnalytics(),
+            ]).then(() => undefined);
             try {
                 after(deliver);
             } catch {

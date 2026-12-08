@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
+import { CHERRY_EVENTS, flushAnalytics, trackEvent } from '@/lib/services/analytics';
+import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
 import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
@@ -88,8 +90,10 @@ function ReservationByNumber({ onClaimed }: { onClaimed: () => void }) {
  * The subscription card (mockups 04 and 05): one plan per term, the three required consents, and the
  * button to Groble's payment window. The member's plans come from resolveCherryPlanOffers on the server.
  */
-export function CherryPlanCard({ offers, initialTerm, target, email, onOffersChanged }: {
+export function CherryPlanCard({ offers, initialTerm, target, email, onOffersChanged, concept }: {
     offers: CherryPlanOffers; initialTerm: CherryPlanTerm;
+    /** The page the member came through, for analytics only. */
+    concept?: CherryConcept;
     target: { id: string; username: string; imagePath: string | null };
     email: string | null;
     /** 번호로 사전예약을 연결한 뒤 서버에서 카드를 다시 받기 위해 부른다. */
@@ -118,6 +122,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         submitted.current = true;
         setBusy(true);
         setError(null);
+        const tracked = { concept, cherry_term: term, amount_krw: plan.priceKrw };
+        trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, tracked);
         try {
             const { status, data } = await postJson('/api/cherry/checkout', {
                 targetCheckId: target.id, offerCode: plan.code, expectedAmountKrw: plan.priceKrw, termsVersion: CHERRY_TERMS_VERSION,
@@ -125,9 +131,14 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             });
             if (status === 401) return window.location.reload();
             if (data.outcome === 'ready' && data.provider === 'groble' && typeof data.redirectUrl === 'string') {
+                // Leaving for Groble drops unsent events, so give them a moment (bounded) first.
+                trackEvent(CHERRY_EVENTS.CHECKOUT_REDIRECTED, { ...tracked, payment_provider: 'groble' });
+                await flushAnalytics();
                 return window.location.assign(data.redirectUrl);
             }
             if (data.outcome === 'ready' && data.provider === 'toss') {
+                trackEvent(CHERRY_EVENTS.CHECKOUT_REDIRECTED, { ...tracked, payment_provider: 'toss' });
+                await flushAnalytics();
                 return await openTossBilling({ clientKey: String(data.clientKey), customerKey: String(data.customerKey), email, checkId: target.id });
             }
             setRelogin(data.outcome === 'phone_required');
