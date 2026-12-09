@@ -7,7 +7,7 @@ import type { CherryProfile, CherryProfileResult } from '@/lib/services/cherry/i
 import { CherryOpenAiError } from '@/lib/services/cherry/openai';
 import { analyzeCherryTarget, CHERRY_ANALYSIS_LABELS, targetFacts } from '@/lib/services/cherry/target-analysis';
 import {
-    processTargetCheck, targetLookupPreview, targetView, type CherryLookupPreviewRow, type CherryTargetCheck, type CherryTargetCheckDeps,
+    claimVisitorTargetChecks, processTargetCheck, targetLookupPreview, targetView, type CherryLookupPreviewRow, type CherryTargetCheck, type CherryTargetCheckDeps,
 } from '@/lib/services/cherry/target-checks';
 
 const NOW = Date.parse('2026-12-02T03:00:00Z');
@@ -366,5 +366,53 @@ describe('report summary with OpenAI', () => {
         vi.stubEnv('CHERRY_OPENAI_API_KEY', '');
         await expect(summarizeCherryAccount(input)).rejects.toBeInstanceOf(CherryOpenAiError);
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+});
+
+describe('signing in after a signed-out lookup', () => {
+    const BROWSER = '7f0c2f4e-1b2a-4c3d-8e9f-0a1b2c3d4e5f';
+    const CHECK = '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b';
+    function recorder(error: unknown = null) {
+        const updates: Array<{ patch: unknown; filters: string[] }> = [];
+        const db = {
+            from: (table: string) => ({
+                update: (patch: unknown) => {
+                    const entry = { patch, filters: [`table:${table}`] };
+                    updates.push(entry);
+                    const chain = {
+                        is: (column: string, value: unknown) => { entry.filters.push(`${column} is ${value}`); return chain; },
+                        eq: (column: string, value: unknown) => { entry.filters.push(`${column} = ${value}`); return chain; },
+                        or: (filter: string) => { entry.filters.push(`or ${filter}`); return chain; },
+                        then: (resolve: (value: { error: unknown }) => void) => resolve({ error }),
+                    };
+                    return chain;
+                },
+            }),
+        };
+        return { db: db as never, updates };
+    }
+
+    it('gives the member every signed-out lookup from this browser and the one the sign-in came back to', async () => {
+        const { db, updates } = recorder();
+        await claimVisitorTargetChecks('member-1', { browserId: BROWSER, checkId: CHECK }, db);
+        expect(updates).toEqual([
+            { patch: { user_id: 'member-1' }, filters: ['table:cherry_target_checks', 'user_id is null', `browser_id = ${BROWSER}`] },
+            { patch: { user_id: 'member-1' }, filters: ['table:cherry_target_checks', 'user_id is null', `id = ${CHECK}`, `or browser_id.is.null,browser_id.eq.${BROWSER}`] },
+        ]);
+    });
+
+    it('takes a lookup from another browser only when it predates browsers, and never fails the page', async () => {
+        const { db, updates } = recorder();
+        await claimVisitorTargetChecks('member-1', { browserId: null, checkId: CHECK }, db);
+        expect(updates).toEqual([
+            { patch: { user_id: 'member-1' }, filters: ['table:cherry_target_checks', 'user_id is null', `id = ${CHECK}`, 'browser_id is null'] },
+        ]);
+        const nothing = recorder();
+        await claimVisitorTargetChecks('member-1', { browserId: null, checkId: null }, nothing.db);
+        expect(nothing.updates).toEqual([]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        await expect(claimVisitorTargetChecks('member-1', { browserId: BROWSER, checkId: null }, recorder({ code: '42501' }).db)).resolves.toBeUndefined();
+        expect(warn).toHaveBeenCalledWith('[cherry] visitor lookups not claimed');
+        warn.mockRestore();
     });
 });
