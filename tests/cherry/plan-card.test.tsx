@@ -234,7 +234,7 @@ describe('cherry plan card', () => {
                 checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
             }));
             analytics.track.mockReset();
-            await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="1m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
             expect(url).toBe('/api/cherry/checkout');
             expect(JSON.parse(String(init.body))).toMatchObject({
@@ -249,11 +249,47 @@ describe('cherry plan card', () => {
             window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
                 checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
             }));
-            await act(async () => root.render(<CherryPlanCard offers={RESERVATION} initialTerm="1m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            await act(async () => root.render(<CherryPlanCard offers={RESERVATION} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             expect(fetchMock).not.toHaveBeenCalled();
             expect(text()).toContain('사전예약 혜택가가 적용됐어요');
             expect(priceBlock()).toContain('4,500');
             expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('false');
+        });
+
+        it('drops the saved start when the visitor changes the card or logs in for the reservation', async () => {
+            renderVisitor(EARLYBIRD);
+            act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+            await act(async () => button('체리 시작하기').click());
+            expect(window.sessionStorage.getItem('cherry_pending_pay')).not.toBeNull();
+            act(() => (container.querySelector('#chp-terms') as HTMLInputElement).click());
+            expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+
+            act(() => (container.querySelector('#chp-terms') as HTMLInputElement).click());
+            await act(async () => button('체리 시작하기').click());
+            act(() => button('1개월').click());
+            expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+
+            await act(async () => button('체리 시작하기').click());
+            act(() => button('예약한 번호로 혜택가 받기').click());
+            expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+        });
+
+        it('does not go on with a start saved for another term than the one login came back on', async () => {
+            window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
+                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+            }));
+            await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('true');
+        });
+
+        it('keeps the start through a second login for the phone number', async () => {
+            fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'phone_required' }) });
+            render(EARLYBIRD);
+            act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+            await act(async () => button('체리 시작하기').click());
+            expect(text()).toContain('카카오로 다시 로그인하고 전화번호 제공에 동의해 주세요');
+            expect(JSON.parse(window.sessionStorage.getItem('cherry_pending_pay')!)).toMatchObject({ term: '6m', code: 'earlybird_6m' });
         });
 
         it('ignores a waiting start for another lookup or an old one', async () => {

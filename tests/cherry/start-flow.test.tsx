@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const seen = vi.hoisted(() => ({
     result: null as null | { onNotify: () => void; subject: string; reservationVerified: boolean },
-    sheet: null as null | { open: boolean; redirectTo: string },
+    sheet: null as null | { open: boolean; redirectTo: string; onClose: () => void },
     card: null as null | { initialTerm: string; signedIn?: boolean; onSignIn?: (reason: 'pay' | 'reservation', term: '1m' | '6m') => void },
 }));
 
@@ -26,7 +26,7 @@ vi.mock('@/components/cherry/target-result', () => ({
     },
 }));
 vi.mock('@/components/cherry/login-sheet', () => ({
-    CherryLoginSheet: (props: { open: boolean; redirectTo: string }) => {
+    CherryLoginSheet: (props: { open: boolean; redirectTo: string; onClose: () => void }) => {
         seen.sheet = props;
         return props.open ? <p>login sheet</p> : null;
     },
@@ -126,6 +126,11 @@ describe('cherry start flow', () => {
         expect(text()).toContain('login sheet');
         expect(seen.sheet).toMatchObject({ open: true, redirectTo: `/cherry/start?check=${CHECK}&step=plan&plan=6m` });
         expect(tracked.event).toHaveBeenCalledWith('cherry_login_sheet_opened', { concept: 'bf', reason: 'pay' });
+        // Closing the login drops the start saved for it.
+        window.sessionStorage.setItem('cherry_pending_pay', '{}');
+        act(() => seen.sheet!.onClose());
+        expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+        expect(text()).not.toContain('login sheet');
     });
 
     it('brings login back to the card on the term it was showing, keeping the link’s wording', async () => {

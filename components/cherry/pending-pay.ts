@@ -22,6 +22,15 @@ export function savePendingPay(pending: CherryPendingPay): void {
     }
 }
 
+/** The visitor changed the card or closed the login: a saved start no longer says what they chose. */
+export function clearPendingPay(): void {
+    try {
+        window.sessionStorage.removeItem(KEY);
+    } catch {
+        // Nothing saved, then.
+    }
+}
+
 /** Reads and forgets the saved start, if it is for this lookup and recent. */
 export function takePendingPay(checkId: string, now = Date.now()): CherryPendingPay | null {
     let raw: string | null = null;

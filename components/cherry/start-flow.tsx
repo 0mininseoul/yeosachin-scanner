@@ -11,6 +11,7 @@ import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attr
 import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from '@/public/cherry/entry-source.mjs';
 import { CherryLoginSheet } from './login-sheet';
 import { CherryLookupForm } from './lookup-form';
+import { clearPendingPay } from './pending-pay';
 import { CherryPlanCard } from './plan-card';
 import { CherryMascot } from './shell';
 import {
@@ -261,7 +262,11 @@ export function CherryStartFlow({
                     }} />
                 {again}
                 <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
-                    redirectTo={cherryStartPath(target.id, 'plan', from)} onClose={() => setSheetOpen(false)} />
+                    redirectTo={cherryStartPath(target.id, 'plan', from)} onClose={() => {
+                        // Closing the login drops the start it was asked for; tapping again saves a new one.
+                        clearPendingPay();
+                        setSheetOpen(false);
+                    }} />
             </div>;
         }
         return <CherryTargetResult target={target} subject={subject} signedIn={signedIn}

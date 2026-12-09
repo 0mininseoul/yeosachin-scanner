@@ -10,7 +10,7 @@ import {
 } from '@/lib/services/cherry/contracts';
 import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
-import { ALL_CHERRY_CONSENTS, savePendingPay, takePendingPay } from './pending-pay';
+import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
 import { cherryStartPath } from './start-flow-state';
 import { openTossBilling } from './toss-billing';
@@ -47,6 +47,13 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
 }
 
 const two = (value: number) => String(value).padStart(2, '0');
+
+/** This page's query with the card's term, so a login comes back on it (and picks up the start saved for it). */
+function withTerm(term: CherryPlanTerm): URLSearchParams {
+    const query = new URLSearchParams(window.location.search);
+    query.set('plan', term);
+    return query;
+}
 const PRICE_SWITCH_GRACE_MS = 5_000;
 
 /** "1일 02:13:45", or "02:13:45" on the last day. */
@@ -169,6 +176,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         if (checked) next.add(id); else next.delete(id);
         setAccepted(next);
         setNotice(null);
+        // A start saved before login stands only for the card as it was then.
+        clearPendingPay();
         trackEvent(CHERRY_EVENTS.PLAN_CONSENT_CHANGED, {
             ...seen, consent: id, checked, consents_ready: CHERRY_CONSENTS.every(item => next.has(item.id)),
         });
@@ -177,12 +186,14 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     function toggleAll(checked: boolean) {
         setAccepted(new Set(checked ? ALL_CHERRY_CONSENTS : []));
         setNotice(null);
+        clearPendingPay();
         trackEvent(CHERRY_EVENTS.PLAN_CONSENT_CHANGED, { ...seen, consent: 'all', checked, consents_ready: checked });
     }
 
     function pickTerm(next: CherryPlanTerm) {
         if (next === term) return;
         setTerm(next);
+        clearPendingPay();
         trackEvent(CHERRY_EVENTS.PLAN_TERM_SELECTED, { ...seen, cherry_term: next });
     }
 
@@ -205,14 +216,15 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         if (!signedIn || resumed.current) return;
         resumed.current = true;
         const pending = takePendingPay(target.id);
-        if (!pending) return;
+        // Login comes back on the term it was asked from (`plan=`); anything else is not that start.
+        if (!pending || pending.term !== initialTerm) return;
         const option = offers.options[pending.term];
         setTerm(pending.term);
         const sameTerms = pending.termsVersion === CHERRY_TERMS_VERSION;
         const samePrice = option.code === pending.code && option.priceKrw === pending.priceKrw;
         const outcome = !sameTerms ? 'terms_changed' : samePrice ? 'continued' : 'price_changed';
         trackEvent(CHERRY_EVENTS.PAY_RESUMED, { concept, cherry_term: pending.term, resume_outcome: outcome });
-        if (!sameTerms) return;
+        if (!sameTerms) return setNotice('이용약관이 바뀌었어요. 내용을 확인하고 다시 동의해 주세요.');
         const all = new Set<CherryConsentId>(ALL_CHERRY_CONSENTS);
         setAccepted(all);
         if (outcome === 'continued') {
@@ -272,6 +284,10 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 return await openTossBilling({ clientKey: String(data.clientKey), customerKey: String(data.customerKey), email, checkId: target.id });
             }
             setRelogin(data.outcome === 'phone_required');
+            // Logging in again for the phone number keeps this start, so it goes on once they are back.
+            if (data.outcome === 'phone_required') savePendingPay({
+                checkId: target.id, term: chosen.term, code: choice.code, priceKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION, at: Date.now(),
+            });
             setError(OUTCOME_MESSAGES[String(data.outcome)] ?? OUTCOME_MESSAGES.payment_unavailable);
             // The plans this member may buy changed under the card: ask the server again.
             if (data.outcome === 'price_changed' || data.outcome === 'offer_unavailable') onOffersChanged();
@@ -342,7 +358,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             {error ? <p className="ch-error" role="alert">{error}</p> : null}
             {!error && notice ? <p className="ch-error chp-notice" role="alert">{notice}</p> : null}
             {relogin
-                ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', new URLSearchParams(window.location.search))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
+                ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', withTerm(term))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
                 // Before the consents the button looks off but still answers a tap, so the visitor learns what is missing.
                 : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={start}>
                     {busy ? '결제창을 여는 중' : '체리 시작하기'}
@@ -351,6 +367,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 trackEvent(CHERRY_EVENTS.PLAN_RESERVATION_OPENED, seen);
                 // Linking a reservation needs a member: a visitor logs in, and a reserver's price comes with it.
                 if (signedIn) return true;
+                // This login is for the reservation, not a start tapped earlier.
+                clearPendingPay();
                 onSignIn?.('reservation', term);
                 return false;
             }} />}
