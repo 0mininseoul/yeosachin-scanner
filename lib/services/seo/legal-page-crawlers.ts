@@ -1,4 +1,5 @@
-export const LEGAL_PAGE_PATHS = ['/privacy', '/terms'];
+// Cherry's own documents keep the treatment they had while they were part of /privacy and /terms.
+export const LEGAL_PAGE_PATHS = ['/privacy', '/terms', '/cherry/privacy', '/cherry/terms'];
 
 const AI_FETCHERS = [
     'GPTBot', 'OAI-SearchBot', 'ChatGPT-User',

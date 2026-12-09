@@ -36,9 +36,13 @@ export function CherryMascot({ moving = false }: { moving?: boolean }) {
     </span>;
 }
 
-/** A small corner link for the monitored account, kept out of the way of members. */
+/** Small corner links: Cherry's own terms and privacy policy, and 신고 for the monitored account. Kept out of the way of members. */
 export function CherryFooter({ live }: { live: boolean }) {
     // The public address is cherry.yeosachin.com/report; before the domain is live the page is reached directly.
     const href = live ? new URL('report', CHERRY_PUBLIC_URL).href : '/cherry/report';
-    return <footer className="ch-foot"><a href={href}>신고</a></footer>;
+    return <footer className="ch-foot">
+        <a href="/cherry/terms">이용약관</a>
+        <a href="/cherry/privacy">개인정보처리방침</a>
+        <a href={href}>신고</a>
+    </footer>;
 }

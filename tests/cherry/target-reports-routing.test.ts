@@ -20,6 +20,15 @@ describe('Cherry report host routing', () => {
         expect(routing('cherry.yeosachin.com', '/report', 'POST')?.status).toBe(404);
         expect(routing('cherry.yeosachin.com', '/rep%6frt')?.status).toBe(404);
     });
+
+    // The footer links on Cherry-host screens are relative; Cherry's own legal documents live on the main host.
+    it.each(['/cherry/terms', '/cherry/privacy'])('sends %s on the Cherry host to the main host', (pathname) => {
+        const response = routing('cherry.yeosachin.com', pathname);
+        expect(response?.status).toBe(308);
+        expect(response?.headers.get('location')).toBe(`https://yeosachin.com${pathname}`);
+        expect(routing('cherry.yeosachin.com', `${pathname}/other`)?.status).toBe(404);
+        expect(routing('yeosachin.com', pathname)).toBeUndefined();
+    });
 });
 
 describe('Cherry report intake', () => {

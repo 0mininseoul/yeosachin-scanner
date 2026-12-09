@@ -43,7 +43,7 @@ export default function CherryRefundPage() {
             <Section title="환불" items={REFUND} />
             <Section title="사전예약 혜택가 조건" items={RESERVATION} />
             <p className="ch-note" style={{ marginTop: 24 }}>
-                자세한 조건은 <Link href="/terms" className="underline">이용약관</Link> 제17조를 따라요.
+                자세한 조건은 <Link href="/cherry/terms#subscription" className="underline">체리 이용약관</Link> 제7조부터 제9조까지를 따라요.
             </p>
         </main>
     );

@@ -106,6 +106,8 @@ describe('Cherry public domain', () => {
         expect((await proxy(new NextRequest(oldUrl + '/cherry-public-landing'))).status).toBe(404);
         expect((await proxy(new NextRequest(newUrl + '/api/cherry/checkout', { method: 'POST' }))).status).toBe(404);
         expect((await proxy(new NextRequest(newUrl + '/cherry/home'))).headers.get('location')).toBe(oldUrl + '/cherry/home');
+        expect((await proxy(new NextRequest(newUrl + '/cherry/terms'))).headers.get('location')).toBe(oldUrl + '/cherry/terms');
+        expect((await proxy(new NextRequest(newUrl + '/cherry/privacy'))).headers.get('location')).toBe(oldUrl + '/cherry/privacy');
         expect((await proxy(new NextRequest(newUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome'))).headers.get('location'))
             .toBe(oldUrl + '/cherry/login?redirectTo=%2Fcherry%2Fhome');
         expect((await proxy(new NextRequest(newUrl + '/cherry/attribution.mjs'))).headers.get('x-middleware-next')).toBe('1');
@@ -207,6 +209,8 @@ describe('authentication proxy redirects', () => {
         ['/terms.prefetch.rsc', 'Claude-Agent/1.0', 'GET'],
         ['/terms.segments/__PAGE__.segment.rsc', 'CCBot/2.0', 'GET'],
         ['/%70rivacy', 'Claude-SearchBot/1.0', 'GET'],
+        ['/cherry/terms', 'GPTBot/1.4', 'GET'],
+        ['/cherry/privacy/', 'ClaudeBot/1.0', 'GET'],
     ])('withholds the legal document at %s from %s on %s', async (path, agent, method) => {
         const response = await proxy(new NextRequest(`https://yeosachin.com${path}`, {
             method, headers: { 'User-Agent': agent },
@@ -222,6 +226,8 @@ describe('authentication proxy redirects', () => {
         ['/privacy?notice=1', 'Googlebot/2.1', 'noindex, nosnippet, noarchive'],
         ['/terms', 'Googlebot/2.1', 'noindex, nosnippet, noarchive'],
         ['/terms', 'Applebot/0.1', 'noindex, nosnippet, noarchive'],
+        ['/cherry/terms', 'Mozilla/5.0', 'noindex, nosnippet, noarchive'],
+        ['/cherry/privacy', 'Googlebot/2.1', 'noindex, nosnippet, noarchive'],
         ['/', 'GPTBot/1.4', null],
         ['/cherry', 'Googlebot/2.1', null],
         ['/guide/wijang-yeosachin', 'ChatGPT-User/1.0', null],

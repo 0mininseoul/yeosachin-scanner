@@ -249,8 +249,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 {item.id !== 'restriction' && open === item.id ? <div className="chp-detail" id={`chp-${item.id}-detail`}>
                     {item.detail.map(line => <p key={line}>{line}</p>)}
                     {item.id === 'terms'
-                        ? <p><Link href="/terms" target="_blank">이용약관</Link> · <Link href="/cherry/refund" target="_blank">환불 안내</Link></p>
-                        : <p><Link href="/privacy#namchin" target="_blank">개인정보처리방침</Link></p>}
+                        ? <p><Link href="/cherry/terms" target="_blank">이용약관</Link> · <Link href="/cherry/refund" target="_blank">환불 안내</Link></p>
+                        : <p><Link href="/cherry/privacy" target="_blank">개인정보처리방침</Link></p>}
                 </div> : null}
             </div>)}
         </div>
