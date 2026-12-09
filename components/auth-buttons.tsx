@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { isCherryPath } from '@/lib/services/cherry/paths';
 import {
     appOriginForRequest,
     appRedirectUrlForRequest,
@@ -18,6 +19,8 @@ import {
 } from '@/lib/services/analytics-auth';
 
 type OAuthProvider = 'kakao' | 'google';
+
+const KAKAO_SCOPE = 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number';
 
 interface OAuthOptions {
     redirectTo: string;
@@ -102,8 +105,10 @@ export function AuthButtons({
             addAnonymousPreflightOAuthContinuation(callbackUrl, nextUrl);
             // Supabase joins its native scopes with spaces. Kakao expects its
             // consent items to arrive in the provider's comma-separated scope.
+            // A Cherry login also asks for the Kakao Talk channel consent (plusfriends, 필수 in the app since 2026-12-09)
+            // so the consent screen offers the Cherry channel (the app's 대표 채널). The analyzer's logins stay as they were.
             const queryParams = provider === 'kakao' ? {
-                scope: 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number',
+                scope: `${KAKAO_SCOPE}${isCherryPath(nextUrl.pathname) ? ',plusfriends' : ''}`,
                 ...(promptKakaoLogin ? { prompt: 'login' } : {}),
             } : undefined;
             const { error } = await performOAuthSignIn({
