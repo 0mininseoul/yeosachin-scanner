@@ -1,7 +1,9 @@
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import { cherryCycleMonths, type CherryProgressInput } from '@/components/cherry/after-pay';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar } from '@/components/cherry/shell';
+import { CHERRY_BROWSER_COOKIE, readCherryBrowserId } from '@/lib/services/cherry/browser-id';
 import { noteCherryMember } from '@/lib/services/cherry/members';
 import { cherryLinkMetadata } from '@/lib/services/cherry/link-preview';
 import { CherrySignIn } from '@/components/cherry/sign-in';
@@ -10,6 +12,7 @@ import { assertNoDatabaseError, cherryRpc } from '@/lib/services/cherry/rpc';
 import { cherryUser } from '@/lib/services/cherry/session';
 import { cherryFirstCheckEstimate } from '@/lib/services/cherry/kst-dates';
 import { loadCherrySettings, loadMemberSubscription, type CherrySubscription } from '@/lib/services/cherry/store';
+import { claimVisitorTargetChecks } from '@/lib/services/cherry/target-checks';
 import { isCherrySubscriptionSuspended } from '@/lib/services/cherry/target-reports';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
@@ -65,6 +68,8 @@ export default async function CherryHomePage({ searchParams }: { searchParams: P
     }
     const query = await searchParams;
     await noteCherryMember(user);
+    // A sign-in from the landing comes here: lookups made signed out in this browser become the member's.
+    await claimVisitorTargetChecks(user.id, { browserId: readCherryBrowserId((await cookies()).get(CHERRY_BROWSER_COOKIE)?.value), checkId: null });
     const home = await loadHome(user.id);
     return <main className="ch-column">
         <CherryBar signOut />

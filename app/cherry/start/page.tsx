@@ -1,6 +1,8 @@
 import { cookies } from 'next/headers';
 import { z } from 'zod';
+import { CHERRY_BROWSER_COOKIE, readCherryBrowserId } from '@/lib/services/cherry/browser-id';
 import { noteCherryMember, noteCherryMemberPage } from '@/lib/services/cherry/members';
+import { claimVisitorTargetChecks } from '@/lib/services/cherry/target-checks';
 import { CHERRY_ATTRIBUTION_COOKIE, decodeCherryAttribution } from '@/public/cherry/attribution.mjs';
 import { CherryBar } from '@/components/cherry/shell';
 import { CherryStartFlow } from '@/components/cherry/start-flow';
@@ -18,7 +20,8 @@ const one = (value: string | string[] | undefined) => typeof value === 'string' 
 export default async function CherryStartPage({ searchParams }: { searchParams: Promise<Partial<Query>> }) {
     const query = await searchParams;
     const check = z.string().uuid().safeParse(query.check);
-    const attributionCookie = (await cookies()).get(CHERRY_ATTRIBUTION_COOKIE)?.value;
+    const jar = await cookies();
+    const attributionCookie = jar.get(CHERRY_ATTRIBUTION_COOKIE)?.value;
     // Wording follows the link's ad arm, then an organic landing's concept, then the landing cookie.
     const linkVariant = one(query.v);
     const visit = {
@@ -42,6 +45,10 @@ export default async function CherryStartPage({ searchParams }: { searchParams: 
             cherrySalesOpenFor(user?.id ?? null),
             // Without plans the card says registration is closed; the free check still works.
             user ? resolveCherryPlanOffers(user.id).catch(() => null) : Promise.resolve(null),
+            // Lookups made signed out in this browser, and the one this sign-in came back to, become the member's.
+            user ? claimVisitorTargetChecks(user.id, {
+                browserId: readCherryBrowserId(jar.get(CHERRY_BROWSER_COOKIE)?.value), checkId: check.success ? check.data : null,
+            }) : Promise.resolve(),
         ]);
     } catch {
         // Without settings nothing can be sold, so the closed screen is the safe answer.

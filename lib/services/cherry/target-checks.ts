@@ -91,6 +91,32 @@ export async function recordTargetCheckBrowser(id: string, browserId: string): P
     }
 }
 
+type ClaimDb = Pick<typeof supabaseAdmin, 'from'>;
+
+/**
+ * A visitor who signs in owns the lookups they made signed out: every one from this browser, and the lookup the
+ * sign-in came back to when it is from this browser or from before browsers were recorded. The console then shows the
+ * member as the one who typed them, and the start page shows them only to that member. Best effort.
+ */
+export async function claimVisitorTargetChecks(
+    userId: string, from: { browserId: string | null; checkId: string | null }, db: ClaimDb = supabaseAdmin,
+): Promise<void> {
+    try {
+        const claim = () => db.from('cherry_target_checks').update({ user_id: userId }).is('user_id', null);
+        const work = [];
+        if (from.browserId) work.push(claim().eq('browser_id', from.browserId));
+        if (from.checkId) {
+            const one = claim().eq('id', from.checkId);
+            // browserId is a checked UUID, so it is safe inside the filter.
+            work.push(from.browserId ? one.or(`browser_id.is.null,browser_id.eq.${from.browserId}`) : one.is('browser_id', null));
+        }
+        const results = await Promise.all(work);
+        if (results.some(result => result.error)) console.warn('[cherry] visitor lookups not claimed');
+    } catch {
+        console.warn('[cherry] visitor lookups not claimed');
+    }
+}
+
 /** The row ID is an unguessable capability; a row already tied to a member is shown only to that member. */
 export async function loadTargetCheck(id: string, userId: string | null): Promise<CherryTargetCheck | null> {
     const { data, error } = await supabaseAdmin.from('cherry_target_checks').select('*').eq('id', id).maybeSingle();
