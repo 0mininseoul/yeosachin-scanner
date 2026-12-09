@@ -83,23 +83,15 @@
 .ch-mutual-link:hover strong { color: var(--cherry); }
 .ch-mutual-link strong { display: block; font-weight: 800; transition: color 150ms ease; }
 
-/* Save the notice sender, so iPhone opens the links in our texts */
-.ch-sender { margin-top: 6px; margin-bottom: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 22px; background: #fff; }
-.ch-celebrate + .ch-sender { margin-top: 14px; margin-bottom: 0; }
-.ch-sender-head { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: start; }
-.ch-sender-head img { width: 48px; height: 48px; border-radius: 50%; }
-.ch-sender h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }
-.ch-sender p { margin-top: 4px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
-.ch-sender p b { color: var(--ink); font-family: var(--digits); font-weight: 700; white-space: nowrap; }
-.ch-sender p.ch-sender-promise { margin-top: 6px; color: var(--ink); font-size: 13px; font-weight: 700; }
-.ch-sender .ch-button { margin-top: 14px; }
-.ch-sender-copy { display: block; margin: 10px auto 0; padding: 6px 10px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-
-/* Text message preview: the notice with its report link */
-.s-head { display: grid; justify-items: center; gap: 4px; padding: 14px 0 10px; border-bottom: 1px solid #efe7de; background: #fbf8f4; }
-.s-head img { width: 40px; height: 40px; border-radius: 50%; }
-.s-head p { font-size: 12px; font-weight: 700; color: var(--ink); }
-.s-body { display: grid; gap: 6px; padding: 14px 14px 22px; }
-.s-date { justify-self: center; margin-bottom: 6px; color: #8e8e93; font-size: 11.5px; }
-.s-bubble { justify-self: start; max-width: 82%; padding: 9px 13px; border-radius: 18px; background: #e9e9eb; color: #1c1c1e; font-size: 14px; line-height: 1.42; }
-.s-url { color: #0a63d1; text-decoration: underline; text-underline-offset: 2px; word-break: break-all; }
+/* Alimtalk preview: the new-mutual notice as KakaoTalk shows it */
+.k-chat { display: grid; gap: 10px; padding: 14px 12px 18px; background: #b2c7da; border-color: #a5bacd; }
+.k-date { justify-self: center; padding: 3px 10px; border-radius: 999px; background: #0000001a; color: #fff; font-size: 11.5px; }
+.k-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 9px; }
+.k-avatar { width: 38px; height: 38px; border-radius: 13px; background: #fff; }
+.k-message { max-width: 290px; }
+.k-name { margin-bottom: 5px; color: #2b3a46; font-size: 12px; }
+.k-card { overflow: hidden; border-radius: 15px; background: #fff; color: #1c1c1e; }
+.k-card-top { display: flex; align-items: center; gap: 7px; padding: 9px 13px; background: #fee500; color: #191600; font-size: 12px; font-weight: 800; }
+.k-card-body { display: grid; gap: 8px; padding: 14px 14px 12px; font-size: 13.5px; line-height: 1.5; }
+.k-button { display: grid; place-items: center; min-height: 40px; margin-top: 4px; border-radius: 10px; background: #f2f2f2; font-size: 13px; font-weight: 800; }
+.k-time { margin-top: 5px; color: #40515e; font-size: 11px; }

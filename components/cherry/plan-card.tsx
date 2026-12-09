@@ -8,7 +8,7 @@ import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
 import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
-import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
+import { CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT, cherryLandingPhase } from '@/lib/services/cherry/landing-earlybird';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
@@ -93,6 +93,85 @@ function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
         <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />얼리버드 할인 종료까지</span>
         <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(CHERRY_EARLYBIRD_ENDS_AT - now)}</b>
     </div>;
+}
+
+/** The registration deadline the landing counts down to now, or null once none is named (landing-earlybird.ts). */
+function registrationDeadline(now: number): { label: string; endsAt: number } | null {
+    const phase = cherryLandingPhase(now);
+    if (phase === 'deadline') return { label: '신규 등록 마감까지', endsAt: CHERRY_EARLYBIRD_ENDS_AT };
+    return phase === 'extended' ? { label: '특별 연장 마감까지', endsAt: CHERRY_EXTENDED_DEADLINE_AT } : null;
+}
+
+/** "1일 02:13:45.678", or "02:13:45.678" on the last day; without the milliseconds when motion is reduced. */
+function deadlineClock(ms: number, calm = false): string {
+    return calm ? countdownText(ms) : `${countdownText(ms)}.${String(Math.floor(ms % 1000)).padStart(3, '0')}`;
+}
+
+/** About 30 updates a second: the milliseconds still run, at half the work of every frame. */
+const CLOCK_FRAME_MS = 33;
+
+/**
+ * The second line of 체리 시작하기 (owner pick A, 2026-12-10): the same deadline as the landing, down to the
+ * millisecond. The digits are written straight into the DOM, so the card itself does not re-render, and only
+ * while the button is on screen. With reduced motion they move once a second, without milliseconds. Until the
+ * clock starts the line holds its place (hidden), so the label does not jump. Screen readers keep the button's
+ * name, "체리 시작하기".
+ */
+function CtaCountdown() {
+    // undefined: not started yet; null: no deadline named any more.
+    const [deadline, setDeadline] = useState<{ label: string; first: string } | null | undefined>(undefined);
+    const line = useRef<HTMLSpanElement>(null);
+    const clock = useRef<HTMLElement>(null);
+    useEffect(() => {
+        let frame = 0;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let drawn = 0;
+        let visible = true;
+        const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+        const show = (at: number, next: ReturnType<typeof registrationDeadline>) =>
+            setDeadline(next ? { label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at), calm) } : null);
+        let current = registrationDeadline(Date.now());
+        show(Date.now(), current);
+        const schedule = () => {
+            if (!current || !visible) return;
+            if (calm) timer = setTimeout(tick, ((current.endsAt - Date.now()) % 1000) + 5);
+            else frame = requestAnimationFrame(tick);
+        };
+        function tick() {
+            const now = Date.now();
+            if (current && now >= current.endsAt) {
+                // 12/11 14:00 moves on to the extension; after 12/31 the line goes.
+                current = registrationDeadline(now);
+                show(now, current);
+            }
+            if (!current) return;
+            if (calm || now - drawn >= CLOCK_FRAME_MS) {
+                drawn = now;
+                if (clock.current) clock.current.textContent = deadlineClock(current.endsAt - now, calm);
+            }
+            schedule();
+        }
+        // Off screen (scrolled away, or under the login sheet) the clock rests.
+        const watcher = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+            const next = entries.some(entry => entry.isIntersecting);
+            if (next === visible) return;
+            visible = next;
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+            if (visible) tick();
+        });
+        if (watcher && line.current) watcher.observe(line.current);
+        tick();
+        return () => {
+            watcher?.disconnect();
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+        };
+    }, []);
+    if (deadline === null) return null;
+    return <span ref={line} className="chp-start-timer" aria-hidden="true" style={deadline ? undefined : { visibility: 'hidden' }}>
+        <i className="chp-timer-dot" />{deadline?.label ?? '신규 등록 마감까지'} <b ref={clock}>{deadline?.first ?? '00:00:00.000'}</b>
+    </span>;
 }
 
 /** "Did you pre-reserve?" under the early-bird card: links the reservation by its number, no SMS code. */
@@ -361,7 +440,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', withTerm(term))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
                 // Before the consents the button looks off but still answers a tap, so the visitor learns what is missing.
                 : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={start}>
-                    {busy ? '결제창을 여는 중' : '체리 시작하기'}
+                    {busy ? '결제창을 여는 중' : <><span className="chp-start-label">체리 시작하기</span><CtaCountdown /></>}
                 </button>}
             {reservation ? null : <ReservationByNumber onClaimed={onOffersChanged} onOpen={() => {
                 trackEvent(CHERRY_EVENTS.PLAN_RESERVATION_OPENED, seen);
