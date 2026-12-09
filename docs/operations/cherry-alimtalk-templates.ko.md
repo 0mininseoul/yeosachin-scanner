@@ -225,4 +225,4 @@
 
 - 솔라피 API 키는 허용 IP에서만 발송된다. `cherry-worker`는 모든 외부 요청을 Cloud NAT(`cherry-egress-router`/`cherry-egress-nat`, 전용 서브넷 `cherry-egress` 10.20.0.0/26)로 내보내고, 고정 IP는 `cherry-egress-ip`(34.158.207.190)다. 배포 스크립트가 이 네트워크 설정을 유지한다.
 - `new_mutual`(새 맞팔 알림) 본문은 항상 같은 모양이다. 예전에 맞팔이었을 수 있는 계정은 알림에 따로 적지 않고 리포트 화면에서만 표시한다.
-- 결제 후 화면과 홈에서는 카카오톡 채널 버튼 대신 알림 번호 저장 카드(`components/cherry/save-sender.tsx`, 연락처 파일 `/cherry/contact.vcf`)를 보여 준다.
+- 2026-12-10부터 플랜 화면·결제 후 화면·홈은 알림톡으로 안내한다(사업자 결정, PR #1137·#1138). 알림 번호 저장 카드는 삭제했고, 연락처 파일 `/cherry/contact.vcf`만 남아 있다.

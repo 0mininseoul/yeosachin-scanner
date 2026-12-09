@@ -93,6 +93,5 @@
 .k-card { overflow: hidden; border-radius: 15px; background: #fff; color: #1c1c1e; }
 .k-card-top { display: flex; align-items: center; gap: 7px; padding: 9px 13px; background: #fee500; color: #191600; font-size: 12px; font-weight: 800; }
 .k-card-body { display: grid; gap: 8px; padding: 14px 14px 12px; font-size: 13.5px; line-height: 1.5; }
-.k-card-body b { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; }
 .k-button { display: grid; place-items: center; min-height: 40px; margin-top: 4px; border-radius: 10px; background: #f2f2f2; font-size: 13px; font-weight: 800; }
 .k-time { margin-top: 5px; color: #40515e; font-size: 11px; }

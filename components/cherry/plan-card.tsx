@@ -102,28 +102,42 @@ function registrationDeadline(now: number): { label: string; endsAt: number } | 
     return phase === 'extended' ? { label: '특별 연장 마감까지', endsAt: CHERRY_EXTENDED_DEADLINE_AT } : null;
 }
 
-/** "1일 02:13:45.678", or "02:13:45.678" on the last day. */
-function deadlineClock(ms: number): string {
-    return `${countdownText(ms)}.${String(Math.floor(ms % 1000)).padStart(3, '0')}`;
+/** "1일 02:13:45.678", or "02:13:45.678" on the last day; without the milliseconds when motion is reduced. */
+function deadlineClock(ms: number, calm = false): string {
+    return calm ? countdownText(ms) : `${countdownText(ms)}.${String(Math.floor(ms % 1000)).padStart(3, '0')}`;
 }
+
+/** About 30 updates a second: the milliseconds still run, at half the work of every frame. */
+const CLOCK_FRAME_MS = 33;
 
 /**
  * The second line of 체리 시작하기 (owner pick A, 2026-12-10): the same deadline as the landing, down to the
- * millisecond. The digits are written straight into the DOM each frame, so the card itself does not re-render;
- * with reduced motion they move once a second. Screen readers keep the button's name, "체리 시작하기".
+ * millisecond. The digits are written straight into the DOM, so the card itself does not re-render, and only
+ * while the button is on screen. With reduced motion they move once a second, without milliseconds. Until the
+ * clock starts the line holds its place (hidden), so the label does not jump. Screen readers keep the button's
+ * name, "체리 시작하기".
  */
 function CtaCountdown() {
-    const [deadline, setDeadline] = useState<{ label: string; first: string } | null>(null);
+    // undefined: not started yet; null: no deadline named any more.
+    const [deadline, setDeadline] = useState<{ label: string; first: string } | null | undefined>(undefined);
+    const line = useRef<HTMLSpanElement>(null);
     const clock = useRef<HTMLElement>(null);
     useEffect(() => {
         let frame = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
+        let drawn = 0;
+        let visible = true;
+        const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         const show = (at: number, next: ReturnType<typeof registrationDeadline>) =>
-            setDeadline(next ? { label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at)) } : null);
+            setDeadline(next ? { label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at), calm) } : null);
         let current = registrationDeadline(Date.now());
         show(Date.now(), current);
-        const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-        const tick = () => {
+        const schedule = () => {
+            if (!current || !visible) return;
+            if (calm) timer = setTimeout(tick, ((current.endsAt - Date.now()) % 1000) + 5);
+            else frame = requestAnimationFrame(tick);
+        };
+        function tick() {
             const now = Date.now();
             if (current && now >= current.endsAt) {
                 // 12/11 14:00 moves on to the extension; after 12/31 the line goes.
@@ -131,19 +145,32 @@ function CtaCountdown() {
                 show(now, current);
             }
             if (!current) return;
-            if (clock.current) clock.current.textContent = deadlineClock(current.endsAt - now);
-            if (calm) timer = setTimeout(tick, ((current.endsAt - now) % 1000) + 5);
-            else frame = requestAnimationFrame(tick);
-        };
+            if (calm || now - drawn >= CLOCK_FRAME_MS) {
+                drawn = now;
+                if (clock.current) clock.current.textContent = deadlineClock(current.endsAt - now, calm);
+            }
+            schedule();
+        }
+        // Off screen (scrolled away, or under the login sheet) the clock rests.
+        const watcher = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+            const next = entries.some(entry => entry.isIntersecting);
+            if (next === visible) return;
+            visible = next;
+            cancelAnimationFrame(frame);
+            clearTimeout(timer);
+            if (visible) tick();
+        });
+        if (watcher && line.current) watcher.observe(line.current);
         tick();
         return () => {
+            watcher?.disconnect();
             cancelAnimationFrame(frame);
             clearTimeout(timer);
         };
     }, []);
-    if (!deadline) return null;
-    return <span className="chp-start-timer" aria-hidden="true">
-        <i className="chp-timer-dot" />{deadline.label} <b ref={clock}>{deadline.first}</b>
+    if (deadline === null) return null;
+    return <span ref={line} className="chp-start-timer" aria-hidden="true" style={deadline ? undefined : { visibility: 'hidden' }}>
+        <i className="chp-timer-dot" />{deadline?.label ?? '신규 등록 마감까지'} <b ref={clock}>{deadline?.first ?? '00:00:00.000'}</b>
     </span>;
 }
 

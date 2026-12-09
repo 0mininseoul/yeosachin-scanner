@@ -318,6 +318,19 @@ describe('cherry start button deadline', () => {
         expect(start.querySelector('.chp-start-timer')?.getAttribute('aria-hidden')).toBe('true');
     });
 
+    it('leaves the milliseconds out when the visitor asks for less motion', () => {
+        at('2026-12-10T12:00:00+09:00');
+        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce') }));
+        try {
+            render(EARLYBIRD);
+            expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 1일 02:00:00');
+        } finally {
+            vi.unstubAllGlobals();
+            vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+            vi.stubGlobal('fetch', fetchMock);
+        }
+    });
+
     it('names the extension after 12/11 14:00 and drops the line after 12/31', () => {
         at('2026-12-20T00:00:00+09:00');
         render(REGULAR);
