@@ -60,17 +60,21 @@ describe('cherry home for a Groble recurring plan', () => {
 });
 
 describe('cherry screen after payment', () => {
-    it('puts the sender card right under the header and tells the member they may leave', () => {
+    it('tells the member they may leave, and that notices come as Alimtalk', () => {
         const preparing = { ...base, status: 'preparing', baseline_at: null, last_checked_at: null } as unknown as CherrySubscription;
         const html = renderToStaticMarkup(<CherryHomeView subscription={preparing} overview={{ ...overview, reports: [] }}
             refund={null} pay="checking" nowMs={NOW} renewalPriceKrw={7900} suspended={false}
             progress={{ paid: { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' }, firstCheckAt: null }} />);
         const header = html.indexOf('구독이 시작됐어요');
-        const sender = html.indexOf('알림 번호를 저장해 주세요');
         const steps = html.indexOf('지금 이렇게 준비하고 있어요');
         expect(header).toBeGreaterThan(-1);
-        expect(sender).toBeGreaterThan(header);
-        expect(steps).toBeGreaterThan(sender);
+        expect(steps).toBeGreaterThan(header);
+        // Alimtalk from the start (owner, 2026-12-10): no texts, no number to save.
+        expect(html).toContain('④ 새 맞팔이 생기면 카카오 알림톡');
+        expect(html).toContain('이런 알림톡이 와요');
+        expect(html).toContain('새 맞팔 보기');
+        expect(html).not.toContain('문자');
+        expect(html).not.toContain('알림 번호를 저장해 주세요');
         expect(html.slice(steps)).toMatch(/^지금 이렇게 준비하고 있어요<\/h2><p class="ch-steps-note">화면은 나가셔도 괜찮아요\.<\/p>/);
     });
 });

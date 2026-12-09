@@ -302,3 +302,30 @@ describe('cherry plan card', () => {
         });
     });
 });
+
+describe('cherry start button deadline', () => {
+    afterEach(() => vi.useRealTimers());
+
+    const at = (iso: string) => vi.useFakeTimers({ now: Date.parse(iso), toFake: ['Date'] });
+
+    it('counts down to the registration deadline under the label, to the millisecond', () => {
+        at('2026-12-10T12:00:00+09:00');
+        render(EARLYBIRD);
+        const start = button('체리 시작하기');
+        expect(start.querySelector('.chp-start-label')?.textContent).toBe('체리 시작하기');
+        expect(start.querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 1일 02:00:00.000');
+        // The changing digits stay out of the button's spoken name.
+        expect(start.querySelector('.chp-start-timer')?.getAttribute('aria-hidden')).toBe('true');
+    });
+
+    it('names the extension after 12/11 14:00 and drops the line after 12/31', () => {
+        at('2026-12-20T00:00:00+09:00');
+        render(REGULAR);
+        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('특별 연장 마감까지 12일 00:00:00.000');
+        act(() => root.unmount());
+        root = createRoot(container);
+        vi.setSystemTime(Date.parse('2027-01-02T00:00:00+09:00'));
+        render(REGULAR);
+        expect(button('체리 시작하기').querySelector('.chp-start-timer')).toBeNull();
+    });
+});

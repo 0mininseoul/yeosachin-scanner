@@ -90,7 +90,12 @@
 
 .chp-pay { margin-top: 20px; }
 .chp-pay .ch-error { margin-bottom: 14px; }
-.chp-start { min-height: 58px; font-size: 17px; box-shadow: 0 14px 26px -16px #251b17; }
+.chp-start { flex-direction: column; gap: 4px; min-height: 58px; padding-block: 8px; font-size: 17px; box-shadow: 0 14px 26px -16px #251b17; }
+.chp-start-label { line-height: 1.2; }
+/* The deadline under the label (pick A): pink words, white digits, the dot of the bar above. */
+.chp-start-timer { display: inline-flex; align-items: center; gap: 6px; color: #ff9dab; font-size: 12.5px; font-weight: 800; line-height: 1.2; white-space: nowrap; }
+.chp-start-timer .chp-timer-dot { width: 6px; height: 6px; background: #ff5a70; box-shadow: none; }
+.chp-start-timer b { color: #fff; font-family: var(--digits); font-size: 15px; font-weight: 700; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
 /* Before the consents: looks off, still takes the tap that says what is missing. */
 .chp-start[aria-disabled='true'] { opacity: 0.45; box-shadow: none; }
 .chp-resv { margin-top: 14px; text-align: center; color: var(--muted); font-size: 13px; }
