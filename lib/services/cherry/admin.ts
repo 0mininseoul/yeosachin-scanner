@@ -305,12 +305,15 @@ export async function loadCherryMembers(input: unknown) {
         .neq('status', 'awaiting_payment').order('created_at', { ascending: false }));
     const latest = new Map<string, Record<string, unknown>>();
     for (const row of subscriptions) if (!latest.has(String(row.user_id))) latest.set(String(row.user_id), row);
+    // Ever paid for an analysis, refunds included: the same rule as the analyzer's member list.
+    const analyzerPaid = new Set((ids.length === 0 ? [] : await rows('admin_user_paid_orders', table => table
+        .select('user_id').in('user_id', ids))).map(row => String(row.user_id)));
     return {
         count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
         rows: members.map(member => ({
             userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
             nickname: member.users.nickname, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
-            signedUpViaCherry: member.signed_up_via_cherry, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
+            signedUpViaCherry: member.signed_up_via_cherry, analyzerPaid: analyzerPaid.has(member.user_id), arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
             createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
             subscription: latest.get(member.user_id) ?? null,
         })),
