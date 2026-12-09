@@ -18,7 +18,7 @@ it('expands only the selected Cherry member and shows subscription details when 
             count: 2, hasNext: false,
             rows: [
                 { ...member, userId: 'first', gender: 'female', birthyear: '1997', email: 'first@example.test', subscription: { status: 'active', target_username: 'example', price_krw: 9900 } },
-                { ...member, userId: 'second', signedUpViaCherry: false, analyzerPaid: true, gender: null, birthyear: null, email: 'second@example.test', subscription: null },
+                { ...member, userId: 'second', signedUpViaCherry: false, analyzerPaid: true, reserved: true, gender: null, birthyear: null, email: 'second@example.test', subscription: null },
                 { ...member, userId: 'third', signedUpViaCherry: false, analyzerPaid: false, gender: null, birthyear: null, email: 'third@example.test', subscription: null },
             ],
         }),
@@ -30,6 +30,9 @@ it('expands only the selected Cherry member and shows subscription details when 
         const [first, second] = container.querySelectorAll<HTMLButtonElement>('tbody button');
         expect([...container.querySelectorAll('tbody tr')].map(row => row.children[2]?.textContent))
             .toEqual(['체리로 가입', '판독기 유료회원', '판독기 무료회원']);
+        // Only the member whose phone is on the pre-reservation list carries the badge.
+        expect([...container.querySelectorAll('tbody tr')].map(row => row.children[0]?.textContent?.includes('사전예약자')))
+            .toEqual([false, true, false]);
         act(() => first.click());
         expect(first.getAttribute('aria-expanded')).toBe('true');
         expect(container.querySelector('#cherry-member-first')?.textContent).toContain('9,900원');

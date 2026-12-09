@@ -309,12 +309,18 @@ export async function loadCherryMembers(input: unknown) {
     // lookup fails, so the list still loads.
     const analyzerPaid = ids.length === 0 ? new Set<string>() : await rows('admin_user_paid_orders', table => table
         .select('user_id').in('user_id', ids)).then(paid => new Set(paid.map(row => String(row.user_id))), () => null);
+    // Pre-reservers, matched by the Kakao account's phone number (both sides are stored as +8210…). Unknown (null) when
+    // the lookup fails.
+    const phones = [...new Set(members.map(member => member.users.phone_number_normalized).filter((value): value is string => !!value))];
+    const reserved = phones.length === 0 ? new Set<string>() : await rows('namchin_launch_reservations', table => table
+        .select('phone').in('phone', phones)).then(found => new Set(found.map(row => String(row.phone))), () => null);
     return {
         count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
         rows: members.map(member => ({
             userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
             nickname: member.users.nickname, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
-            signedUpViaCherry: member.signed_up_via_cherry, analyzerPaid: analyzerPaid ? analyzerPaid.has(member.user_id) : null, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
+            signedUpViaCherry: member.signed_up_via_cherry, analyzerPaid: analyzerPaid ? analyzerPaid.has(member.user_id) : null,
+            reserved: reserved ? !!member.users.phone_number_normalized && reserved.has(member.users.phone_number_normalized) : null, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
             createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
             subscription: latest.get(member.user_id) ?? null,
         })),

@@ -69,6 +69,7 @@ function memberDetails(row: Members['rows'][number]) {
         ['이메일', row.email],
         ['휴대폰', phone(row.phone)],
         ['가입 경로', joinedVia(row)],
+        ['사전예약', row.reserved === null ? '확인 못 함' : row.reserved ? '예 (휴대폰 번호 일치)' : '아니요'],
         ['변형·유입', row.arm ?? '-'],
         ['계정 가입 시각', dateTime(row.createdAt)],
         ['체리 처음 방문', dateTime(row.joinedAt)],
@@ -109,7 +110,7 @@ export function CherryMembersView() {
                 const panelId = `cherry-member-${row.userId}`;
                 return <Fragment key={row.userId}>
                     <tr>
-                        <td><b>{row.email}</b>{row.name ? <><br />{row.name}</> : null}</td>
+                        <td><b>{row.email}</b>{row.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}{row.name ? <><br />{row.name}</> : null}</td>
                         <td className="ac-tabular">{phone(row.phone)}</td>
                         <td>{joinedVia(row)}</td>
                         <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
