@@ -39,6 +39,18 @@ import {
 
 export const APIFY_PROFILE_ACTOR_ID = 'apify/instagram-profile-scraper';
 export const APIFY_PROFILE_NO_ITEMS_ERROR = 'SCRAPING_INCOMPLETE_ERROR: Apify returned no_items for the requested profile.';
+const APIFY_PROFILE_TERMINAL_RUN_ERROR_PREFIX = 'SCRAPING_ERROR: Apify profile actor 실행 실패 (status=';
+const APIFY_PROFILE_TERMINAL_RUN_STATUSES = new Set(['TIMED-OUT', 'FAILED', 'ABORTED']);
+export type ApifyProfileTerminalRunStatus = 'TIMED-OUT' | 'FAILED' | 'ABORTED';
+
+/** The Apify status of a single-profile run that ended without succeeding, or null. */
+export function apifyProfileTerminalRunStatus(error: unknown): ApifyProfileTerminalRunStatus | null {
+    if (!(error instanceof Error) || !error.message.startsWith(APIFY_PROFILE_TERMINAL_RUN_ERROR_PREFIX)) {
+        return null;
+    }
+    const status = error.message.slice(APIFY_PROFILE_TERMINAL_RUN_ERROR_PREFIX.length).replace(/\)\.$/, '');
+    return APIFY_PROFILE_TERMINAL_RUN_STATUSES.has(status) ? status as ApifyProfileTerminalRunStatus : null;
+}
 export const APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD = 0.0026;
 export const APIFY_PROFILE_SUMMARY_RUN_MAX_CHARGE_USD = 0.003;
 const APIFY_PROFILE_SUMMARY_WAIT_LIMIT_SECS = 75;
@@ -1543,7 +1555,7 @@ export function makeApifyProvider(
                     `Apify profile run status=${run.status}; retry the checkpointed run.`
                 );
             }
-            throw new Error(`SCRAPING_ERROR: Apify profile actor 실행 실패 (status=${run.status}).`);
+            throw new Error(`${APIFY_PROFILE_TERMINAL_RUN_ERROR_PREFIX}${run.status}).`);
         }
         if (!run.defaultDatasetId) {
             throw new Error('SCRAPING_SCHEMA_ERROR: Apify profile run에 defaultDatasetId가 없습니다.');
