@@ -15,6 +15,8 @@ export interface CherryListAccount {
     fullName: string | null;
     isPrivate: boolean;
     isVerified: boolean;
+    /** The provider's link to the profile picture; it expires within days (see avatars.ts). */
+    pictureUrl?: string;
 }
 
 export interface CherryRelation extends CherryListAccount {

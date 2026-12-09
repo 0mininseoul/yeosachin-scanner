@@ -1,3 +1,4 @@
+import { type CherryAvatarSource, cherryAvatarSources, noteCherryAvatars } from './avatars';
 import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
@@ -48,6 +49,8 @@ export interface CherryCheckDeps {
     /** The account for a profile read (see cherryProfileSlot); lists always use 'secondary'. */
     profileSlot(): Promise<ApifyCredentialSlot>;
     now(): number;
+    /** Records the picture links a check read for the report's pictures. Best effort; absent in tests. */
+    noteAvatars?(subscriptionId: string, sources: readonly CherryAvatarSource[]): Promise<void>;
 }
 
 const defaultDeps: CherryCheckDeps = {
@@ -62,6 +65,7 @@ const defaultDeps: CherryCheckDeps = {
     profileSlot: () => cherryProfileSlot(),
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
+    noteAvatars: noteCherryAvatars,
 };
 
 export function relationshipBuild(env: Record<string, string | undefined> = process.env): string {
@@ -200,6 +204,10 @@ async function applyDiff(
             supplement: diff.events.filter(event => event.kind === 'supplement').length,
         },
     } });
+    // After the lists are applied, so the database knows the current mutuals. Never fails the applied check.
+    await deps.noteAvatars?.(check.subscription_id, cherryAvatarSources(profile, lists.values())).catch((error: unknown) => {
+        console.warn('[cherry] avatar links not recorded', { code: cherryErrorCode(error) });
+    });
 }
 
 /** A target that can no longer be served ends with a refund instead of failing, and charging, every day. */

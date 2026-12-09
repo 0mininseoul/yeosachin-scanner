@@ -12,6 +12,8 @@ const migrations = [
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
     '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+// Applied after the list: the migration test below replays the list's last file on its own.
+const avatars = readFileSync(new URL('../../supabase/migrations/20261209090000_cherry_profile_avatars.sql', import.meta.url), 'utf8');
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 const THIRD = '33333333-3333-4333-8333-333333333333';
@@ -44,6 +46,11 @@ beforeAll(async () => {
         );
     `);
     for (const sql of migrations) await db.exec(sql);
+    // Columns later migrations added to lookups, read by the retention batch the avatar migration replaces.
+    await db.exec(`alter table public.cherry_target_checks add column if not exists analysis jsonb,
+        add column if not exists profile_pic_url text, add column if not exists completed_at timestamptz,
+        add column if not exists lease_token uuid, add column if not exists lease_expires_at timestamptz`);
+    await db.exec(avatars);
 }, 60_000);
 afterAll(async () => db.close());
 
@@ -256,6 +263,59 @@ describe('cherry target reports', () => {
         expect(await rpc('cherry_mutual_report($1,$2)', [mine, OTHER])).toBeNull();
     });
 
+    it('keeps the pictures of the registered account and current mutuals, and stores each picture once', async () => {
+        const mine = await activate(USER);
+        const key = (n: number) => `cherry/v1/${'a'.repeat(32)}/${String(n).repeat(32)}.webp`;
+        const link = (anchor: string) => ({ url: `https://scontent.cdninstagram.com/v/${anchor}?oe=6A000000`, anchor });
+        // '2' follows only one way and '3' is unknown: neither is kept.
+        expect(await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([
+            { id: '9001', ...link('t1.jpg') }, { id: '1', ...link('p1.jpg') }, { id: '2', ...link('p2.jpg') }, { id: '3', ...link('p3.jpg') },
+        ])])).toBe(2);
+        const claimed = await rpc<{ instagramId: string; anchor: string; subscriptionId: string }[]>('cherry_claim_avatars($1)', [10]);
+        expect(claimed.map(row => row.instagramId).sort()).toEqual(['1', '9001']);
+        expect(await rpc('cherry_claim_avatars($1)', [10])).toEqual([]);
+        await rpc('cherry_settle_avatars($1)', [JSON.stringify(claimed.map((row, index) => ({ ...row, key: key(index + 1) })))]);
+
+        const shown = await rpc<{ avatar: string; accounts: { avatar: string | null; instagramId: string }[] }>('cherry_mutual_report($1,$2)', [mine, USER]);
+        expect(shown.avatar).toMatch(/^[0-9a-f]{10}$/);
+        expect(shown.accounts).toEqual([expect.objectContaining({ instagramId: '1', avatar: expect.stringMatching(/^[0-9a-f]{10}$/) })]);
+        expect(await rpc('cherry_member_avatar($1,$2,$3)', [mine, '1', USER])).toMatchObject({ key: expect.stringMatching(/^cherry\/v1\//), suspended: false });
+        expect(await rpc('cherry_member_avatar($1,$2,$3)', [mine, '1', OTHER])).toBeNull();
+
+        // The same picture again is left alone; a new one is copied again.
+        expect(await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([{ id: '1', ...link('p1.jpg') }])])).toBe(0);
+        expect(await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([{ id: '1', ...link('p1b.jpg') }])])).toBe(1);
+        // Three failed copies give the picture up until a newer one appears.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            await db.exec(`update public.cherry_avatars set next_attempt_at = now() - interval '1 second'`);
+            const [row] = await rpc<{ instagramId: string; anchor: string; subscriptionId: string }[]>('cherry_claim_avatars($1)', [10]);
+            await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: null }])]);
+        }
+        await db.exec(`update public.cherry_avatars set next_attempt_at = now() - interval '1 second'`);
+        expect(await rpc('cherry_claim_avatars($1)', [10])).toEqual([]);
+        expect(await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([{ id: '1', ...link('p1b.jpg') }])])).toBe(0);
+        expect((await rpc<{ accounts: { avatar: string | null }[] }>('cherry_mutual_report($1,$2)', [mine, USER])).accounts[0].avatar)
+            .toBe(shown.accounts[0].avatar);
+    });
+
+    it('deletes the stored pictures with the account and before an ended subscription is purged', async () => {
+        const mine = await activate(USER);
+        await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([{ id: '1', url: 'https://scontent.cdninstagram.com/v/p1.jpg', anchor: 'p1.jpg' }])]);
+        const [row] = await rpc<Record<string, string>[]>('cherry_claim_avatars($1)', [10]);
+        const stored = `cherry/v1/${'b'.repeat(32)}/${'c'.repeat(32)}.webp`;
+        await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: stored }])]);
+        expect(await rpc('cherry_account_image_keys($1)', [USER])).toEqual([stored]);
+
+        await db.exec(`update public.cherry_subscriptions set status = 'ended', ended_at = now() - interval '31 days' where id = '${mine}'`);
+        await rpc('cherry_retention_batch($1)', [50]);
+        expect((await one<{ purged_at: string | null }>('select purged_at from public.cherry_subscriptions where id = $1', [mine])).purged_at).toBeNull();
+        const expired = await rpc<{ key: string }[]>('cherry_avatar_retention($1)', [50]);
+        expect(expired.map(item => item.key)).toEqual([stored]);
+        expect(await rpc('cherry_drop_avatars($1)', [JSON.stringify(expired)])).toBe(1);
+        await rpc('cherry_retention_batch($1)', [50]);
+        expect((await one<{ purged_at: string | null }>('select purged_at from public.cherry_subscriptions where id = $1', [mine])).purged_at).not.toBeNull();
+    });
+
     it('gives the paused time back on release and keeps a payment made during the hold', async () => {
         const mine = await activate(USER);
         await report();
@@ -332,6 +392,8 @@ describe('cherry target reports', () => {
             await db.exec(`set role ${role}`);
             await expect(db.query('select * from public.cherry_target_reports')).rejects.toThrow('permission denied');
             await expect(db.query(`select public.cherry_target_suspended(null, 'x')`)).rejects.toThrow('permission denied');
+            await expect(db.query('select * from public.cherry_avatars')).rejects.toThrow('permission denied');
+            await expect(db.query(`select public.cherry_claim_avatars(1)`)).rejects.toThrow('permission denied');
             await expect(db.query(`select public.cherry_submit_target_report('x','x@y.co','self','','ip',5,300)`)).rejects.toThrow('permission denied');
             await db.exec('reset role');
         }

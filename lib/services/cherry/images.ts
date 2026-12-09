@@ -22,6 +22,13 @@ export function cherryImageKey(subscriptionId: string, eventId: string, slot: st
     return `cherry/v1/${digest(`subscription:${subscriptionId}`)}/${digest(`event:${eventId}:${slot}`)}.webp`;
 }
 
+/** One key per account and subscription: a new picture replaces the old one in place. */
+export function cherryAvatarKey(subscriptionId: string, instagramId: string, secret: string): string {
+    if (secret.length < 16) throw new Error('CHERRY_IMAGE_SECRET_INVALID');
+    const digest = (value: string) => createHmac('sha256', secret).update(value).digest('hex').slice(0, 32);
+    return `cherry/v1/${digest(`subscription:${subscriptionId}`)}/${digest(`avatar:${instagramId}`)}.webp`;
+}
+
 function imageSecret(env: Record<string, string | undefined>): string {
     return env.ANALYSIS_V2_RESULT_IMAGE_OBJECT_HMAC_SECRET?.trim() ?? '';
 }
@@ -75,6 +82,22 @@ export async function storeCherryImage(
         Bucket: bucket, Key: key, Body: webp, ContentType: 'image/webp', CacheControl: 'private, max-age=86400',
     }));
     return { key, webp, jpegBase64 };
+}
+
+/** A profile picture for the mutual report, as a small square. */
+export async function storeCherryAvatar(
+    input: { subscriptionId: string; instagramId: string; url: string }, env: Record<string, string | undefined> = process.env,
+): Promise<string> {
+    const webp = await sharp(await download(input.url), { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
+        .rotate().flatten({ background: '#ffffff' })
+        .resize({ width: 160, height: 160, fit: 'cover' }).webp({ quality: 80 }).toBuffer();
+    if (webp.byteLength > MAX_BYTES) throw new Error('CHERRY_IMAGE_TOO_LARGE');
+    const key = cherryAvatarKey(input.subscriptionId, input.instagramId, imageSecret(env));
+    const { bucket, client } = bucketClient(env);
+    await client.send(new PutObjectCommand({
+        Bucket: bucket, Key: key, Body: webp, ContentType: 'image/webp', CacheControl: 'private, max-age=86400',
+    }));
+    return key;
 }
 
 export async function readCherryImage(key: string): Promise<Buffer> {

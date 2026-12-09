@@ -47,7 +47,10 @@
 
 
 /* Mutual report (07) */
-.ch-report .ch-mutual-title { margin-top: 18px; font-size: 25px; line-height: 1.35; }
+.ch-mutual-who { display: flex; align-items: center; gap: 10px; margin-top: 18px; color: var(--night-muted); font-size: 14px; font-weight: 800; }
+.ch-mutual-who .ch-face { width: 56px; height: 56px; box-shadow: 0 0 0 2px var(--night-accent), 0 0 0 5px #ffffff14; }
+.ch-mutual-who span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch-report .ch-mutual-title { margin-top: 14px; font-size: 25px; line-height: 1.35; overflow-wrap: anywhere; }
 .ch-report .ch-mutual-title span { display: block; margin-top: 4px; color: var(--night-muted); font-size: 15px; font-weight: 700; letter-spacing: -0.01em; }
 .ch-sum { margin-top: 18px; display: grid; grid-template-columns: 1.2fr 1fr 1fr; border-radius: 20px; background: #2a141a; box-shadow: 0 0 0 1px #4a2b33 inset; }
 .ch-sum div { padding: 14px 16px; }
@@ -63,7 +66,8 @@
 .ch-tabs b { margin-left: 4px; font-family: var(--digits); font-size: 17px; }
 .ch-tabs button[aria-selected='true'] b { color: var(--night-accent); }
 .ch-mutuals li { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-bottom: 1px solid #3a2128; }
-.ch-avatar { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 50%; color: #4a1a26; font-size: 17px; font-weight: 800; }
+.ch-avatar { display: grid; place-items: center; width: 46px; height: 46px; flex: none; overflow: hidden; border-radius: 50%; color: #4a1a26; font-size: 17px; font-weight: 800; }
+.ch-avatar img { width: 100%; height: 100%; object-fit: cover; }
 .ch-who { flex: 1; min-width: 0; }
 .ch-who b { display: block; font-size: 15px; font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ch-who small { display: block; color: var(--night-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

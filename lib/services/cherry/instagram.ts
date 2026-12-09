@@ -20,6 +20,7 @@ const relationshipRow = z.object({
     full_name: z.string().nullish(),
     is_private: z.boolean(),
     is_verified: z.boolean(),
+    profile_pic_url: z.string().nullish(),
 }).passthrough();
 
 const httpsUrl = z.string().url().refine(value => value.startsWith('https://'));
@@ -100,6 +101,7 @@ export function parseRelationshipRows(
             id: parsed.data.id, username: parsed.data.username.toLowerCase(),
             fullName: parsed.data.full_name?.trim().slice(0, 120) || null,
             isPrivate: parsed.data.is_private, isVerified: parsed.data.is_verified,
+            ...(parsed.data.profile_pic_url?.startsWith('https://') && { pictureUrl: parsed.data.profile_pic_url }),
         });
     }
     return [...result.values()];

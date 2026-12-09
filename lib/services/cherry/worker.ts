@@ -2,6 +2,7 @@ import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybi
 import { createServerApifyCreditClientFactory } from '@/lib/services/analysis/apify-account-credit-inventory';
 import { readApifyAccountCredit } from '@/lib/services/analysis/beta-apify-credit-pool';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { captureCherryAvatars, forgetCherryAvatars } from './avatars';
 import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from './billing';
 import { collectCherryProfilesWithFallback, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
@@ -93,13 +94,15 @@ async function runRetention(nowMs: number): Promise<unknown> {
     // Once a day in the quiet early morning (04:00-04:10 KST).
     const kst = new Date(nowMs + 9 * 3_600_000);
     if (kst.getUTCHours() !== 4 || kst.getUTCMinutes() >= 10) return 'skipped';
+    // Before the batch, which purges a subscription only once its pictures are gone.
+    const avatars = await forgetCherryAvatars();
     const batch = await cherryRpc<{ events: { id: string; images: { key?: string }[] }[]; purged: number }>('cherry_retention_batch', { p_limit: 50 });
     for (const event of batch.events) {
         await deleteCherryImages(event.images.map(image => image.key ?? '').filter(Boolean));
         const { error } = await supabaseAdmin.from('cherry_mutual_events').update({ images: [] }).eq('id', event.id);
         assertNoDatabaseError('retention_images', error);
     }
-    return { images: batch.events.length, purged: batch.purged };
+    return { images: batch.events.length, avatars, purged: batch.purged };
 }
 
 /** One scheduled minute. A failed step is reported and never blocks the next one. */
@@ -132,6 +135,8 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
     // Last, so notices queued by this minute's checks are in the same Discord line.
     await step('manual_alert', () => alertCherryManualNotices());
+    // Report pictures: copied in small batches, after everything a member is waiting for.
+    await step('avatars', () => captureCherryAvatars(Math.min(deadlineAtMs, Date.now() + 40_000)));
     await step('retention', () => runRetention(Date.now()));
     return summary;
 }
