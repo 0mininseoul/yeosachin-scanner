@@ -175,6 +175,21 @@ describe('Dev mock checkout and order reading UI', () => {
         expect(callback.pathname).toBe('/auth/callback');
         expect(callback.searchParams.get('next')).toBe('/admin0min');
     });
+    it('asks a Cherry login for the Kakao Talk channel consent, and only a Cherry login', async () => {
+        vi.stubEnv('NEXT_PUBLIC_DEPLOYMENT_ROLE', 'production');
+        browser.jsdom.reconfigure({ url: 'https://yeosachin.com/cherry/start?check=abc' });
+        vi.spyOn(authAnalytics, 'beginPendingAuthEvent').mockReturnValue(false);
+        oauth.signInWithOAuth.mockResolvedValue({ error: null });
+
+        await render(<AuthButtons redirectTo="/cherry/start?check=abc&step=plan" />);
+        await click('카카오로 3초 만에 시작하기');
+
+        const input = oauth.signInWithOAuth.mock.calls[0][0];
+        expect(input.options.queryParams).toEqual({
+            scope: 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number,plusfriends',
+        });
+        expect(new URL(input.options.redirectTo).searchParams.get('next')).toBe('/cherry/start?check=abc&step=plan');
+    });
     it('loads the existing result UI through Dev V2 without auto sharing, feedback, or deletion calls', async () => {
         const snapshot = buildDevUiPlanSnapshot().basic;
         const fixture = projectDevUiResult({ runId, orderId, preflightId: orderId, targetInstagramId: 'dev_synthetic', planId: 'basic', pricingVersion: snapshot.pricingVersion,
