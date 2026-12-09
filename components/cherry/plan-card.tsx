@@ -46,6 +46,7 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
 }
 
 const two = (value: number) => String(value).padStart(2, '0');
+const PRICE_SWITCH_GRACE_MS = 5_000;
 
 /** "1일 02:13:45", or "02:13:45" on the last day. */
 function countdownText(ms: number): string {
@@ -69,7 +70,8 @@ function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
         const tick = () => {
             const current = Date.now();
             setNow(current);
-            if (!done && current >= CHERRY_EARLYBIRD_ENDS_AT) {
+            // A few seconds late, so a phone clock running ahead of the server's still gets the new prices.
+            if (!done && current >= CHERRY_EARLYBIRD_ENDS_AT + PRICE_SWITCH_GRACE_MS) {
                 done = true;
                 ended.current();
             }
