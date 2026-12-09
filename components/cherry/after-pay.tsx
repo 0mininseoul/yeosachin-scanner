@@ -108,7 +108,7 @@ function CherryAlertPreview() {
             <div className="s-body">
                 <p className="s-date">예시 · 오전 9:07</p>
                 <p className="s-bubble">
-                    [체리] 등록하신 @maru.onair_ 계정에서 새 맞팔 2명을 확인했어요.<br /><br />@seoa.ondo_<br />@rina.wknd_<br /><br />
+                    [체리] 신청하신 맞팔 알림이에요.<br />등록하신 @maru.onair_ 계정에서 새 맞팔 2명을 확인했어요.<br /><br />새 맞팔 계정 아이디:<br />@seoa.ondo_<br />@rina.wknd_<br /><br />※ 이 메시지는 고객님이 신청하신 맞팔 알림으로, 등록하신 계정에 새 맞팔이 확인될 때마다 발송돼요.<br /><br />
                     <span className="s-url">https://yeosachin.com/cherry/reports/…</span>
                 </p>
             </div>

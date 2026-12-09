@@ -32,14 +32,14 @@ export interface CherryNotificationRow {
  */
 export const CHERRY_ALIMTALK_TEMPLATE_TEXT = {
     welcome: '[체리] 체리 구독이 시작됐어요. #{target}의 새 맞팔이 생기면 바로 알려드려요.',
-    baseline_ready: '[체리] #{target}님의 맞팔 계정 리포트 (#{date})\n\n현재 맞팔 #{count}명을 저장했어요.\n공개 #{public}명 · 비공개 #{private}명\n내일부터 매일 새 맞팔을 확인해요.',
-    new_mutual: '[체리] 등록하신 #{target} 계정에서 새 맞팔 #{count}명을 확인했어요.\n\n#{accounts}',
-    baseline_delayed: '[체리] 기다리게 해서 죄송해요. #{target} 계정의 첫 목록을 아직 저장하지 못했어요. 계속 준비하거나 전액 환불을 받을 수 있어요.',
+    baseline_ready: '[체리] 신청하신 #{target}님의 맞팔 계정 리포트 (#{date})\n\n현재 맞팔 #{count}명을 저장했어요.\n공개 #{public}명 · 비공개 #{private}명\n내일부터 매일 새 맞팔을 확인해요.\n\n※ 이 메시지는 고객님이 신청하신 맞팔 계정 알림으로, 맞팔 계정 확인 결과가 있을 때 발송돼요.',
+    new_mutual: '[체리] 신청하신 맞팔 알림이에요.\n등록하신 #{target} 계정에서 새 맞팔 #{count}명을 확인했어요.\n\n새 맞팔 계정 아이디:\n#{accounts}\n\n※ 이 메시지는 고객님이 신청하신 맞팔 알림으로, 등록하신 계정에 새 맞팔이 확인될 때마다 발송돼요.',
+    baseline_delayed: '[체리] 결제하신 체리 구독에서 등록하신 #{target} 계정의 첫 목록을 아직 저장하지 못했어요. 기다리게 해서 죄송해요. 계속 준비하거나 전액 환불을 받을 수 있어요.',
     target_unavailable: '[체리] #{target} 계정이 #{reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.\n남은 기간 요금 #{refund}원을 환불해 드려요.',
     target_unavailable_norefund: '[체리] #{target} 계정이 #{reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.',
     refund_done: '[체리] #{refund}원 환불을 마쳤어요. 카드사에 따라 3~4영업일이 걸릴 수 있어요.',
-    renewal_due: '[체리] 이용권이 #{date}에 끝나요. 이어서 이용하려면 연장해 주세요.',
-    subscription_lapsed: '[체리] 이용권이 끝나 #{target} 계정 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.',
+    renewal_due: '[체리] 이용 중인 체리 이용권이 #{date}에 끝나요.',
+    subscription_lapsed: '[체리] 이용권이 끝나 #{target} 계정 확인을 멈췄어요.',
     payment_failed: '[체리] 정기 결제가 승인되지 않았어요. 결제 수단을 확인해 주세요.',
     price_change: '[체리] 혜택 기간이 끝나 #{date} 이후 결제부터 월 #{price}원이 적용돼요. 원하지 않으면 그 전에 해지할 수 있어요.',
     // Registered ahead of their sender: for members waiting on a private account or a higher limit.
@@ -173,7 +173,7 @@ export function buildCherryMessage(
             // Without the date or the public and private split the text is not the template's shape: a text message.
             const split = counts ? `\n공개 ${won.format(counts.public)}명 · 비공개 ${won.format(counts.private)}명` : '';
             return { subject: '체리 맞팔 계정 리포트', link, alimtalk: null,
-                text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.` };
+                text: `[체리] 신청하신 ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.\n\n※ 이 메시지는 고객님이 신청하신 맞팔 계정 알림으로, 맞팔 계정 확인 결과가 있을 때 발송돼요.` };
         }
         case 'baseline_delayed':
             return templated('체리 준비 지연 안내', 'baseline_delayed', { target: id }, home);

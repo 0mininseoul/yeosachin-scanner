@@ -31,7 +31,7 @@ describe('cherry notices', () => {
         expect(message.link).toBe('https://yeosachin.com/cherry/reports/r1');
         expect(message.text).not.toContain('http');
         const possible = buildCherryMessage('new_mutual', 'target', { count: 1, confirmed: 0 }, { reportId: 'r2', accounts: ['a'] });
-        expect(possible.text).toBe('[체리] 등록하신 @target 계정에서 새 맞팔 1명을 확인했어요.\n\n@a');
+        expect(possible.text).toBe('[체리] 신청하신 맞팔 알림이에요.\n등록하신 @target 계정에서 새 맞팔 1명을 확인했어요.\n\n새 맞팔 계정 아이디:\n@a\n\n※ 이 메시지는 고객님이 신청하신 맞팔 알림으로, 등록하신 계정에 새 맞팔이 확인될 때마다 발송돼요.');
     });
 
     it('sends the mutual report as one page with its date and public and private counts', () => {
@@ -119,12 +119,12 @@ describe('cherry notices', () => {
             .filter(template => template !== 'private_ready' && template !== 'limit_raised')));
         // Numbers and dates read the same in the text and the variables; the arm stays on the path.
         const texts = cases.map(([notice]) => notice.text);
-        expect(texts[1]).toBe('[체리] @maru님의 맞팔 계정 리포트 (2026.12.01)\n\n현재 맞팔 1,301명을 저장했어요.\n공개 1,234명 · 비공개 67명\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(texts[1]).toBe('[체리] 신청하신 @maru님의 맞팔 계정 리포트 (2026.12.01)\n\n현재 맞팔 1,301명을 저장했어요.\n공개 1,234명 · 비공개 67명\n내일부터 매일 새 맞팔을 확인해요.\n\n※ 이 메시지는 고객님이 신청하신 맞팔 계정 알림으로, 맞팔 계정 확인 결과가 있을 때 발송돼요.');
         expect(cases[1][0].alimtalk?.variables).toMatchObject({ count: '1,301', public: '1,234', path: 'cherry/reports/s1?a=crush' });
-        expect(texts[2]).toBe('[체리] 등록하신 @maru 계정에서 새 맞팔 1,500명을 확인했어요.\n\n@a\n@b\n@c\n외 1,497명');
+        expect(texts[2]).toBe('[체리] 신청하신 맞팔 알림이에요.\n등록하신 @maru 계정에서 새 맞팔 1,500명을 확인했어요.\n\n새 맞팔 계정 아이디:\n@a\n@b\n@c\n외 1,497명\n\n※ 이 메시지는 고객님이 신청하신 맞팔 알림으로, 등록하신 계정에 새 맞팔이 확인될 때마다 발송돼요.');
         expect(texts[5]).toBe('[체리] @maru 계정이 비공개로 전환되어 이용을 중지했어요. 다음 결제는 청구되지 않아요.\n남은 기간 요금 12,345원을 환불해 드려요.');
         expect(texts[6]).toBe('[체리] @maru 계정이 확인 중단 대상이 되어 이용을 중지했어요. 다음 결제는 청구되지 않아요.');
-        expect(texts[9]).toBe('[체리] 이용권이 12월 31일에 끝나요. 이어서 이용하려면 연장해 주세요.');
+        expect(texts[9]).toBe('[체리] 이용 중인 체리 이용권이 12월 31일에 끝나요.');
         expect(cases[0][0].alimtalk?.variables.path).toBe('cherry/home?a=ex');
     });
 
@@ -133,13 +133,13 @@ describe('cherry notices', () => {
             reportId: null, accounts: [], subscriptionId: 's1', ...context,
         });
         const noDate = report({ counts: { public: 2, private: 1 } });
-        expect(noDate.text).toBe('[체리] @maru님의 맞팔 계정 리포트\n\n현재 맞팔 3명을 저장했어요.\n공개 2명 · 비공개 1명\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(noDate.text).toBe('[체리] 신청하신 @maru님의 맞팔 계정 리포트\n\n현재 맞팔 3명을 저장했어요.\n공개 2명 · 비공개 1명\n내일부터 매일 새 맞팔을 확인해요.\n\n※ 이 메시지는 고객님이 신청하신 맞팔 계정 알림으로, 맞팔 계정 확인 결과가 있을 때 발송돼요.');
         expect(noDate.alimtalk).toBeNull();
         const noSplit = report({ checkedAt: '2026-11-30T00:12:00Z' });
-        expect(noSplit.text).toBe('[체리] @maru님의 맞팔 계정 리포트 (2026.11.30)\n\n현재 맞팔 3명을 저장했어요.\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(noSplit.text).toBe('[체리] 신청하신 @maru님의 맞팔 계정 리포트 (2026.11.30)\n\n현재 맞팔 3명을 저장했어요.\n내일부터 매일 새 맞팔을 확인해요.\n\n※ 이 메시지는 고객님이 신청하신 맞팔 계정 알림으로, 맞팔 계정 확인 결과가 있을 때 발송돼요.');
         expect(noSplit.alimtalk).toBeNull();
         const unlisted = buildCherryMessage('new_mutual', 'maru', { count: 2 }, { reportId: 'r1', accounts: [] });
-        expect(unlisted.text).toBe('[체리] 등록하신 @maru 계정에서 새 맞팔 2명을 확인했어요.\n\n외 2명');
+        expect(unlisted.text).toBe('[체리] 신청하신 맞팔 알림이에요.\n등록하신 @maru 계정에서 새 맞팔 2명을 확인했어요.\n\n새 맞팔 계정 아이디:\n외 2명\n\n※ 이 메시지는 고객님이 신청하신 맞팔 알림으로, 등록하신 계정에 새 맞팔이 확인될 때마다 발송돼요.');
         expect(unlisted.alimtalk).toBeNull();
         expect(buildCherryMessage('renewal_due', 'maru', {}, { reportId: null, accounts: [] }).alimtalk).toBeNull();
         expect(cherryAlimtalkPath('https://yeosachin.com/cherry/reports/r1?a=crush')).toBe('cherry/reports/r1?a=crush');
