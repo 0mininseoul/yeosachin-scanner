@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readCherryImage } from '@/lib/services/cherry/images';
 import { loadMemberImage } from '@/lib/services/cherry/mutual-report';
+import { cherryReportReader } from '@/lib/services/cherry/report-access';
 import { cherryJson, cherryUser } from '@/lib/services/cherry/session';
 
 const parameters = z.object({ eventId: z.string().uuid(), index: z.coerce.number().int().min(0).max(6) });
@@ -11,7 +12,8 @@ export async function GET(_request: Request, context: { params: Promise<{ eventI
     if (!parsed.success || !user) return cherryJson({ code: 'NOT_FOUND' }, 404);
     try {
         // Checked on every request: an old link stops working the moment the account is reported.
-        const image = await loadMemberImage(parsed.data.eventId, parsed.data.index, user.id);
+        const reader = await cherryReportReader(user.id, { event: parsed.data.eventId });
+        const image = await loadMemberImage(parsed.data.eventId, parsed.data.index, reader);
         if (image?.suspended) return cherryJson({ code: 'SUSPENDED' }, 403);
         if (!image?.key) return cherryJson({ code: 'NOT_FOUND' }, 404);
         return new Response(new Uint8Array(await readCherryImage(image.key)), {
