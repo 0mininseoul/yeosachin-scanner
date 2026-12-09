@@ -2119,14 +2119,16 @@ describe('analysis V2 durable DAG worker', () => {
         const terminalFailureFinalizer = vi.fn(async () => undefined);
         const terminalMediaCleanup = vi.fn(async () => undefined);
 
-        await expect(processAnalysisV2TaskDelivery(delivery, {
+        const fence = await processAnalysisV2TaskDelivery(delivery, {
             store: jobStore,
             handler: async () => {
                 throw new Error('ANALYSIS_V2_AI_SCORING_STAGE_FENCE_MISMATCH');
             },
             terminalFailureFinalizer,
             terminalMediaCleanup,
-        })).rejects.toBeInstanceOf(AnalysisV2JobFenceError);
+        }).catch((error: unknown) => error);
+        expect(fence).toBeInstanceOf(AnalysisV2JobFenceError);
+        expect((fence as AnalysisV2JobFenceError).sourceCode).toBe('ANALYSIS_V2_AI_SCORING_STAGE_FENCE_MISMATCH');
         expect(terminalFailureFinalizer).not.toHaveBeenCalled();
         expect(terminalMediaCleanup).not.toHaveBeenCalled();
         expect(jobStore.releaseClaim).not.toHaveBeenCalled();

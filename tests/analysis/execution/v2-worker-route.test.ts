@@ -366,7 +366,9 @@ describe('analysis V2 worker route', () => {
     });
 
     it('acknowledges a stale generation but retries early delivery and a busy lease', async () => {
-        mocks.process.mockRejectedValueOnce(new AnalysisV2JobFenceError());
+        mocks.process.mockRejectedValueOnce(
+            new AnalysisV2JobFenceError('ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH'),
+        );
         const stale = await POST(request());
         expect(stale.status).toBe(200);
         await expect(stale.json()).resolves.toEqual({ status: 'stale_delivery' });
@@ -388,6 +390,7 @@ describe('analysis V2 worker route', () => {
                     job_key: payload.jobKey,
                     disposition: 'stale_delivery',
                     error_code: 'ANALYSIS_V2_JOB_FENCE_MISMATCH',
+                    fence_source_code: 'ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH',
                 }),
             }),
             expect.objectContaining({

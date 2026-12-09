@@ -15,6 +15,7 @@ import {
 import { GeminiGenerationRequestRejectedError } from '@/lib/services/ai/gemini-generation-policy';
 import {
     APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES,
+    isApifyProviderLifecycleError,
 } from '@/lib/services/instagram/providers/apify-relationship';
 import { AnalysisV2AiDurableNarrativeRejectionError, AnalysisV2AiResultRecoveryPendingError } from '../../../lib/services/analysis/v2-ai-result-store';
 import { VertexAiBudgetExceededError } from '@/lib/services/ai/vertex-ai-cost-policy';
@@ -139,6 +140,9 @@ describe('analysis V2 worker error codes', () => {
         ['RESULT_IMAGE_CAPTURE_SOURCE_DRIFT', 'permanent'],
         ['ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT', 'permanent'],
         ['ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR', 'transient'],
+        ['ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME', 'transient'],
+        ['ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN', 'permanent'],
+        ['ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED', 'permanent'],
     ])('preserves the worker receipt and retry behavior for %s', (code, disposition) => {
         expect(classifyAnalysisV2JobFailure(new Error(code))).toMatchObject({ code, disposition });
     });
@@ -239,6 +243,17 @@ describe('analysis V2 worker error codes', () => {
             });
         }
     );
+
+    it('carries a refused profile replacement run through the provider callback as permanent', () => {
+        const code = 'ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN';
+        expect(APIFY_DURABLE_PROVIDER_CALLBACK_ERROR_CODES).toContain(code);
+        expect(isApifyProviderLifecycleError(new Error(code))).toBe(true);
+        expect(classifyAnalysisV2JobFailure(new Error(code))).toMatchObject({
+            code,
+            disposition: 'permanent',
+            retryable: false,
+        });
+    });
 
     it('preserves an authorized test credential-policy mismatch as permanent', () => {
         const code = 'ANALYSIS_V2_AUTHORIZED_TEST_POLICY_SLOT_MISMATCH';

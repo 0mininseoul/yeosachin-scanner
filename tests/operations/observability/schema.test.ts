@@ -383,6 +383,18 @@ describe('sanitizeOperationalEvent', () => {
         expect(unknown.fields.error_code).toBeUndefined();
     });
 
+    it('keeps a registered stale-delivery fence source code and drops anything else', () => {
+        const sanitize = (fenceSourceCode: string) => sanitizeOperationalEvent({
+            event: 'analysis_v2.worker_completed',
+            severity: 'info',
+            fields: { disposition: 'stale_delivery', fence_source_code: fenceSourceCode },
+        }).fields.fence_source_code;
+
+        expect(sanitize('ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH'))
+            .toBe('ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH');
+        expect(sanitize('BUYER_PRIVATE_SECRET')).toBeUndefined();
+    });
+
     it('accepts the repository registered operational subsystem codes', () => {
         for (const errorCode of [
             'AI_RATE_LIMIT_ERROR',
