@@ -61,7 +61,7 @@ export function CherryLoginSheet({ open, target, redirectTo, onClose }: {
                 <summary>사전예약하셨나요?<Chevron className={styles.chevron} /></summary>
                 <p>예약한 휴대폰 번호의 카카오 계정으로 로그인하면 <b>사전예약 혜택가</b>가 자동으로 적용돼요.</p>
             </details>
-            <p className={styles.fine}>로그인 시 <a href="/terms">이용약관</a> 및 <a href="/privacy#namchin">개인정보처리방침</a>에 동의한 것으로 간주합니다.</p>
+            <p className={styles.fine}>로그인 시 <a href="/cherry/terms">이용약관</a> 및 <a href="/cherry/privacy">개인정보처리방침</a>에 동의한 것으로 간주합니다.</p>
         </section>
     </div>;
 }

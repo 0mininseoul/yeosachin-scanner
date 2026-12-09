@@ -1,7 +1,7 @@
 /* Track E screens: after payment (mockup 06), mutual report (07), report form, footer. Tokens come from app/cherry/cherry.css. */
 
-/* Footer: one small corner link, out of members' way. */
-.ch-foot { display: flex; justify-content: flex-end; width: min(520px, 100%); margin-inline: auto; padding: 0 20px 18px; }
+/* Footer: small corner links, out of members' way. */
+.ch-foot { display: flex; justify-content: flex-end; gap: 14px; width: min(520px, 100%); margin-inline: auto; padding: 0 20px 18px; }
 .ch-foot a { padding: 6px 2px; color: #b3a294; font-size: 11.5px; }
 .ch-foot a:hover { color: var(--muted); }
 .ch-report + .ch-foot { width: 100%; max-width: none; padding-inline: max(20px, calc((100% - 480px) / 2)); background: var(--night); }

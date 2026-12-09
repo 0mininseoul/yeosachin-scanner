@@ -22,7 +22,7 @@ describe('search discovery routes', () => {
         expect(robots()).toEqual({ rules: { userAgent: '*', disallow: '/' } });
     });
 
-    it('adds the two legal pages only to the AI group and preserves private path exclusions', async () => {
+    it('adds the legal pages only to the AI group and preserves private path exclusions', async () => {
         const { default: robots } = await import('@/app/robots');
 
         expect(robots()).toEqual({
@@ -38,6 +38,8 @@ describe('search discovery routes', () => {
                         ...PRIVATE_CRAWL_PATHS,
                         '/privacy$', '/privacy?', '/privacy/$', '/privacy/?',
                         '/terms$', '/terms?', '/terms/$', '/terms/?',
+                        '/cherry/privacy$', '/cherry/privacy?', '/cherry/privacy/$', '/cherry/privacy/?',
+                        '/cherry/terms$', '/cherry/terms?', '/cherry/terms/$', '/cherry/terms/?',
                     ],
                 },
             ],

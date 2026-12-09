@@ -14,7 +14,7 @@ export function cherryRequestHostname(request: NextRequest): string {
 }
 
 const PUBLIC_ASSET = /^\/cherry\/(?:(?:assets|3d)\/(?:[\w.-]+\/)*[\w.-]+|landing\.(?:css|js)|intro\.js|analytics\.js|campaign\.mjs|reservation-source\.mjs|attribution\.mjs|entry-source\.mjs|logo\.png)$/;
-const MAIN_PAGE = /^\/(?:privacy|cherry\/(?:start|home|login|refund|reports\/[^/]+))$/;
+const MAIN_PAGE = /^\/(?:privacy|cherry\/(?:start|home|login|refund|terms|privacy|reports\/[^/]+))$/;
 const RESERVATIONS = '/api/cherry/reservations';
 const TARGET_REPORTS = '/api/cherry/target-reports';
 export const CHERRY_REPORT_PUBLIC_PATH = '/report';

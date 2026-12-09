@@ -270,7 +270,7 @@ describe('Kakao login sheet', () => {
         expect(login?.textContent).toBe('카카오로 3초만에 시작하기');
         expect(text()).toContain('사전예약하셨나요?');
         expect(text()).toContain('예약한 휴대폰 번호의 카카오 계정으로 로그인하면 사전예약 혜택가가 자동으로 적용돼요.');
-        expect([...host.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/terms', '/privacy#namchin']);
+        expect([...host.querySelectorAll('a')].map(link => link.getAttribute('href'))).toEqual(['/cherry/terms', '/cherry/privacy']);
         await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
         expect(onClose).toHaveBeenCalledTimes(1);
         await click(host.querySelector('[data-sheet-scrim]') ?? undefined);

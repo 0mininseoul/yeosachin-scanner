@@ -1,0 +1,42 @@
+/* Cherry's terms and privacy policy: long reading on a phone, in the Cherry paper and ink. */
+.doc { padding-bottom: 56px; }
+.eyebrow { margin-top: 24px; color: var(--cherry); font-size: 13px; font-weight: 800; letter-spacing: -0.01em; }
+.doc :global(.ch-title) { margin-top: 6px; }
+.lead { margin-top: 14px; display: grid; gap: 10px; color: var(--muted); font-size: 14px; line-height: 1.7; }
+.effective {
+    margin-top: 18px; display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px;
+    background: var(--hero); color: var(--ink); font-size: 13px; font-weight: 700;
+}
+
+.body { margin-top: 8px; font-size: 14.5px; line-height: 1.75; overflow-wrap: anywhere; word-break: keep-all; }
+.lead a, .body a, .closing a { color: var(--cherry); text-decoration: underline; text-underline-offset: 3px; }
+.body strong { font-weight: 800; }
+.body ol, .body ul { margin-top: 8px; display: grid; gap: 6px; padding-left: 1.35em; }
+.body ol { list-style: decimal; }
+.body ul { list-style: disc; }
+.body li::marker { color: var(--muted); }
+.body li > ul { margin-top: 6px; }
+.body p + p, .body p + ol, .body p + ul, .body ol + p, .body ul + p { margin-top: 8px; }
+
+.article { padding-top: 26px; margin-top: 26px; border-top: 1px solid var(--line); scroll-margin-top: 16px; }
+.article h2 { font-size: 16.5px; font-weight: 800; line-height: 1.45; letter-spacing: -0.03em; }
+.article h2 + * { margin-top: 10px; }
+.article h3 { margin-top: 18px; font-size: 14.5px; font-weight: 800; }
+
+.note { margin-top: 10px; color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+.pairs { margin-top: 12px; border-top: 1px solid var(--line); }
+.pairs > div { padding: 11px 0; border-bottom: 1px solid var(--line); }
+.pairs dt { font-size: 14px; font-weight: 800; }
+.pairs dd { margin-top: 2px; color: var(--muted); font-size: 13.5px; line-height: 1.65; }
+
+/* Tables become stacked cards: seven columns do not fit a 390px screen. */
+.body .cards { margin-top: 12px; display: grid; gap: 10px; padding: 0; list-style: none; }
+.card { padding: 14px 16px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
+.card h3 { margin: 0; font-size: 14.5px; font-weight: 800; letter-spacing: -0.02em; }
+.card dl { margin-top: 8px; display: grid; gap: 8px; }
+.card dt { color: var(--muted); font-size: 12.5px; font-weight: 700; }
+.card dd { margin-top: 1px; font-size: 13.5px; line-height: 1.65; }
+
+.closing { margin-top: 36px; padding-top: 18px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; line-height: 1.75; }
+.closing p + p { margin-top: 10px; }
