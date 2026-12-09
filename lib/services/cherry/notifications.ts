@@ -158,7 +158,10 @@ export function buildCherryMessage(
             const rest = Math.max(0, count - listed.length);
             const list = rest > 0 ? [...listed, `외 ${won.format(rest)}명`].join('\n') : listed.join('\n');
             const link = cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`, arm);
-            return templated('체리 새 맞팔 알림', 'new_mutual', { target: id, count: won.format(count), accounts: list }, link, listed.length > 0);
+            const message = templated('체리 새 맞팔 알림', 'new_mutual', { target: id, count: won.format(count), accounts: list }, link, listed.length > 0);
+            // Without an ID to list, the "새 맞팔 계정 아이디:" heading and its "외 N명" line say nothing the count does not.
+            if (listed.length === 0) message.text = message.text.replace(`\n\n새 맞팔 계정 아이디:\n${list}`, '');
+            return message;
         }
         case 'baseline_ready': {
             const counts = context.counts;
