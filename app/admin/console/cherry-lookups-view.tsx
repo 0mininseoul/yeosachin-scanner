@@ -24,6 +24,51 @@ const OUTCOMES: Record<Outcome, { label: string; tone: ChipTone }> = {
     unavailable: { label: '확인 실패', tone: 'block' },
     pending: { label: '확인 중', tone: 'info' },
 };
+/** The outcomes the operator reads as shares at the top; every other one, and a lookup still running, counts as 기타. */
+const SHARE_GROUPS = [
+    { key: 'ok', label: '등록 가능' },
+    { key: 'private', label: '비공개 계정' },
+    { key: 'too_large', label: '인원 초과' },
+    { key: 'not_found', label: '없는 계정' },
+    { key: 'verified', label: '인증 계정' },
+] as const;
+const OTHER_OUTCOMES = (Object.keys(OUTCOMES) as Outcome[]).filter(value => !SHARE_GROUPS.some(group => group.key === value));
+const PERCENT = new Intl.NumberFormat('ko-KR', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+export type LookupShare = { key: typeof SHARE_GROUPS[number]['key'] | 'other'; label: string; count: number; share: number };
+
+/** Each named outcome's share of every lookup in the counts, then 기타 for the rest; shares are 0 when there is none. */
+export function lookupShares(counts: Record<Outcome, number>): { total: number; groups: LookupShare[] } {
+    const total = (Object.keys(OUTCOMES) as Outcome[]).reduce((sum, value) => sum + (counts[value] ?? 0), 0);
+    const named = SHARE_GROUPS.map(group => ({ key: group.key, label: group.label, count: counts[group.key] ?? 0 }));
+    const other = OTHER_OUTCOMES.reduce((sum, value) => sum + (counts[value] ?? 0), 0);
+    return {
+        total,
+        groups: [...named, { key: 'other' as const, label: '기타', count: other }]
+            .map(group => ({ ...group, share: total > 0 ? group.count / total : 0 })),
+    };
+}
+
+function LookupShares({ counts, query }: { counts: Record<Outcome, number>; query: string }) {
+    const { total, groups } = lookupShares(counts);
+    if (total === 0) return null;
+    return <div className="ac-lookup-shares" role="group" aria-label="조회 결과 비율">
+        <div className="ac-lookup-share-bar" aria-hidden="true">
+            {groups.filter(group => group.count > 0).map(group => <span key={group.key} className={`ac-share-${group.key}`} style={{ width: `${group.share * 100}%` }} />)}
+        </div>
+        <dl className="ac-lookup-share-list">
+            {groups.map(group => <div key={group.key} className="ac-lookup-share">
+                <dt><i className={`ac-share-${group.key}`} aria-hidden="true" />{group.label}</dt>
+                <dd><b className="ac-tabular">{PERCENT.format(group.share)}</b><span className="ac-tabular">{COUNT.format(group.count)}건</span></dd>
+            </div>)}
+        </dl>
+        <p className="ac-lookup-share-note">
+            {query ? `'${query}' 검색 결과 ${COUNT.format(total)}건 기준. ` : `전체 ${COUNT.format(total)}건 기준. `}
+            기타: {OTHER_OUTCOMES.map(value => OUTCOMES[value].label).join('·')}
+        </p>
+    </div>;
+}
+
 const SUBSCRIPTION: Record<string, string> = {
     preparing: '구독 준비 중', active: '구독 중', paused: '구독 멈춤', past_due: '결제 대기', ended: '구독 종료',
 };
@@ -65,6 +110,7 @@ export function CherryLookupsView() {
 
     return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다. '결과 화면'은 그 조회 뒤 방문자가 시작 화면에서 본 모습을 저장된 기록으로 다시 그립니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
+        {data ? <LookupShares counts={data.counts} query={filter.query} /> : null}
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
             <label className="ac-field ac-field--inline">결과
