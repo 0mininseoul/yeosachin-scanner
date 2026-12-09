@@ -37,9 +37,12 @@ export function cherryStartSubject(input: StartPageInput): CherrySubject {
     return page ? VARIANT_SUBJECT.get(page) ?? '남친' : '남친';
 }
 
-/** The card's first term: the Groble entry page `?plan=monthly` opens on one month, anything else on six. */
+/**
+ * The card's first term: one month (owner, 2026-12-09 — every six-month checkout that day was left unpaid while the
+ * only payment was monthly). `?plan=6m` (or `6months`) still opens on six; the Groble entry page sends `?plan=monthly`.
+ */
 export function cherryInitialTerm(plan: string | null | undefined): CherryPlanTerm {
-    return plan === 'monthly' ? '1m' : '6m';
+    return plan === '6m' || plan === '6months' ? '6m' : '1m';
 }
 
 export type CherryStartStep = 'plan' | 'private';

@@ -230,10 +230,12 @@ describe('cherry start funnel events', () => {
 });
 
 describe('cherry start choices', () => {
-    it('opens the card on six months unless the entry page asks for monthly', () => {
+    it('opens the card on one month unless the link asks for six', () => {
         expect(cherryInitialTerm('monthly')).toBe('1m');
+        expect(cherryInitialTerm(null)).toBe('1m');
+        expect(cherryInitialTerm('anything')).toBe('1m');
         expect(cherryInitialTerm('6months')).toBe('6m');
-        expect(cherryInitialTerm(null)).toBe('6m');
+        expect(cherryInitialTerm('6m')).toBe('6m');
     });
 
     it('words the screens from the link, then the concept, then the cookie', () => {
