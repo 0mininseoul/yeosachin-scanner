@@ -82,14 +82,17 @@ function operation(base: string, check: CherryCheck): string {
 export async function collectCherryProfiles(input: {
     ownerKey: string; operation: string; subscriptionId: string | null; slot: ApifyCredentialSlot;
     usernames: readonly string[]; deadlineAtMs: number; reuseSeconds?: number;
+    /** The Apify run's own limit; see CherryRunRequest.waitUntilDeadline for a lookup's shorter one. */
+    timeoutSecs?: number; waitUntilDeadline?: boolean;
 }, run: CherryCheckDeps['run'] = defaultDeps.run): Promise<{ profiles: Map<string, CherryProfileResult>; ledgerId: string }> {
     const charge = Number((input.usernames.length * CHERRY_PROFILE_USD).toFixed(6));
     const result = await run({
         ownerKey: input.ownerKey, operation: input.operation, subscriptionId: input.subscriptionId, slot: input.slot,
         actorId: APIFY_PROFILE_ACTOR_ID, input: { usernames: [...input.usernames] }, items: input.usernames.length + 1,
         maxChargeUsd: charge, executionMaxChargeUsd: Number((charge + 0.0004).toFixed(6)),
-        estimatedUsdPerItem: 0.0023, timeoutSecs: 300, deadlineAtMs: input.deadlineAtMs,
+        estimatedUsdPerItem: 0.0023, timeoutSecs: input.timeoutSecs ?? 300, deadlineAtMs: input.deadlineAtMs,
         reuseSeconds: input.reuseSeconds ?? PROFILE_REUSE_SECONDS,
+        ...(input.waitUntilDeadline ? { waitUntilDeadline: true } : {}),
     });
     return { profiles: parseProfileRows(result.rows, input.usernames), ledgerId: result.ledgerId };
 }
