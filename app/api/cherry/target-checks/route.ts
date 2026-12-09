@@ -1,7 +1,8 @@
 import { after } from 'next/server';
 import { cherrySalesOpenFor } from '@/lib/services/cherry/checkout';
+import { cherryBrowserCookie, cherryBrowserId } from '@/lib/services/cherry/browser-id';
 import { cherryIpHash } from '@/lib/services/cherry/ip-hash';
-import { recordTargetCheckEntry, requestTargetCheck } from '@/lib/services/cherry/target-checks';
+import { recordTargetCheckBrowser, recordTargetCheckEntry, requestTargetCheck } from '@/lib/services/cherry/target-checks';
 import { targetRequestSchema } from '@/lib/services/cherry/contracts';
 import { normalizeTargetUsername } from '@/lib/services/cherry/instagram';
 import { cherryJson, cherryUser, readCherryMutation } from '@/lib/services/cherry/session';
@@ -45,13 +46,18 @@ export async function POST(request: Request) {
         if (!await cherrySalesOpenFor(user?.id ?? null)) return cherryJson({ code: 'SALES_CLOSED' }, 403);
         const result = await requestTargetCheck(username, user?.id ?? null, cherryIpHash(request));
         if (result === 'limited') return cherryJson({ code: 'LIMITED' }, 429);
+        // The same browser's lookups count as one person in the console; a first lookup gives the browser its ID.
+        const browser = cherryBrowserId(request.headers.get('cookie'));
         if (result.created) {
             // Read from the request now; the bookkeeping write waits until the answer has gone out.
             const entry = entryOf(request);
             if (entry) after(() => recordTargetCheckEntry(result.id, entry));
+            after(() => recordTargetCheckBrowser(result.id, browser.id));
             after(() => kickCherryWorker({ kind: 'target_check', id: result.id }));
         }
-        return cherryJson({ id: result.id });
+        const response = cherryJson({ id: result.id });
+        if (browser.isNew) response.headers.append('Set-Cookie', cherryBrowserCookie(browser.id));
+        return response;
     } catch {
         return cherryJson({ code: 'UNAVAILABLE' }, 503);
     }

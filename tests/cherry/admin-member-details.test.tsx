@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
-import { lookupRelationships } from '@/lib/services/cherry/admin';
+import { lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
 
@@ -66,6 +66,7 @@ it('shows each looked-up account\'s followers and following together against its
         json: async () => ({
             count: 3, hasNext: false,
             counts: { ok: 1, private: 0, not_found: 1, too_large: 1, too_small: 0, verified: 0, blocked: 0, unavailable: 0, pending: 0 },
+            people: { counts: { ok: 1, private: 2, too_large: 0, mixed: 1, other: 0 }, total: 4, excluded: 2, byIp: 3 },
             rows: [
                 { ...lookup, id: 'a', username: 'big', result: 'too_large', followersCount: 1503, followingCount: 300, relationships: { total: 1803, limit: 1500 } },
                 { ...lookup, id: 'b', username: 'fits', result: 'ok', followersCount: 1500, followingCount: 300, relationships: { total: 1800, limit: 2000 } },
@@ -83,6 +84,21 @@ it('shows each looked-up account\'s followers and following together against its
         expect(fits.textContent).toContain('합계 1,800명 / 한도 2,000명');
         expect(fits.querySelector('.ac-lookup-over')).toBeNull();
         expect(gone.textContent).not.toContain('합계');
+
+        // The shares switch between lookups and people at the top right.
+        const shares = container.querySelector('.ac-lookup-shares');
+        expect(shares?.textContent).toContain('아이디별 결과');
+        expect(shares?.textContent).toContain('1건');
+        const toPeople = [...(shares?.querySelectorAll('.ac-seg button') ?? [])].find(item => item.textContent === '유저');
+        await act(async () => (toPeople as HTMLButtonElement | undefined)?.click());
+        const people = container.querySelector('.ac-lookup-shares');
+        expect(people?.textContent).toContain('사람별 결과');
+        expect([...(people?.querySelectorAll('.ac-lookup-share') ?? [])].map(item => item.textContent)).toEqual([
+            '등록 가능 있었음25.0%1명', '비공개 때문50.0%2명', '인원 초과 때문0.0%0명', '비공개·인원 초과 둘 다25.0%1명', '기타0.0%0명',
+        ]);
+        expect(people?.textContent).toContain('전체 4명 기준');
+        expect(people?.textContent).toContain('그중 3명');
+        expect(people?.textContent).toContain('그것만 조회한 2명');
     } finally {
         act(() => root.unmount());
         vi.unstubAllGlobals();
@@ -238,6 +254,32 @@ it('shows both waitlists under the service tools with the registrable badge and 
 it('labels a sent waitlist notice with its KST day', () => {
     expect(cherryWaitlistNotice(null)).toBe('대기');
     expect(cherryWaitlistNotice('2026-12-08T16:30:00Z')).toBe('알림 보냄 12/09');
+});
+
+it('counts ID lookups per person: member, then browser, then IP for lookups from before browsers were recorded', () => {
+    const row = (overrides: Partial<CherryLookupPersonRow>): CherryLookupPersonRow => ({
+        user_id: null, browser_id: null, ip_hash: null, status: 'done', result_code: 'ok', ...overrides,
+    });
+    const result = lookupPeople([
+        // A member, their earlier visitor lookup in the same browser, and one from before browsers were recorded on their IP.
+        row({ user_id: 'm1', browser_id: 'b1', ip_hash: 'ip1', result_code: 'private' }),
+        row({ browser_id: 'b1', ip_hash: 'ip9', result_code: 'ok' }),
+        row({ ip_hash: 'ip1', result_code: 'too_large' }),
+        row({ user_id: 'm1', ip_hash: 'ip1', result_code: 'not_found' }),
+        // One browser, two IPs: one person whose lookups were all private.
+        row({ browser_id: 'b2', ip_hash: 'ip2', result_code: 'private' }),
+        row({ browser_id: 'b2', ip_hash: 'ip3', result_code: 'private' }),
+        // Two old visitor lookups from one IP: one person, private and too large.
+        row({ ip_hash: 'ip4', result_code: 'private' }), row({ ip_hash: 'ip4', result_code: 'too_large' }),
+        // Two browsers on one IP stay two people.
+        row({ browser_id: 'b5', ip_hash: 'ip5', result_code: 'too_large' }), row({ browser_id: 'b6', ip_hash: 'ip5', result_code: 'too_large' }),
+        // A missing account says nothing; a person with only those is left out, and a failed one is 기타.
+        row({ browser_id: 'b7', result_code: 'not_found' }), row({ browser_id: 'b7', result_code: 'verified' }),
+        row({ browser_id: 'b8', status: 'failed', result_code: null }), row({ browser_id: 'b8', result_code: 'not_found' }),
+        // A console lookup is no visitor.
+        row({ user_id: 'm9', ip_hash: 'operator:admin', result_code: 'private' }),
+    ]);
+    expect(result).toEqual({ counts: { ok: 1, private: 1, too_large: 2, mixed: 1, other: 1 }, total: 6, excluded: 1, byIp: 2 });
 });
 
 it('splits ID lookups into the five named outcomes and 기타 for the rest', () => {
