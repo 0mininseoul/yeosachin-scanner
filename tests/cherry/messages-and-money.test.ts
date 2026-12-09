@@ -1,18 +1,23 @@
 import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
 import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/services/cherry/manual-notices';
 import { cherryLinkMetadata, cherryNoticeArm } from '@/lib/services/cherry/link-preview';
-import { buildCherryMessage, composeCherryNotice, deliverCherryMessage, type CherryDeliveryDeps } from '@/lib/services/cherry/notifications';
+import {
+    buildCherryMessage, CHERRY_ALIMTALK_BUTTON_URL, CHERRY_ALIMTALK_BUTTONS, CHERRY_ALIMTALK_TEMPLATE_TEXT, cherryAlimtalkPath,
+    cherryAlimtalkVariableNames, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
+    type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage,
+} from '@/lib/services/cherry/notifications';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
 import { localKoreanNumber, readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError } from '@/lib/services/cherry/solapi';
 import { cancelTossPayment, chargeTossBillingKey, findTossPayment, TossRejectedError, TossUnknownError } from '@/lib/services/cherry/toss';
 
 const solapi = { apiKey: 'key', apiSecret: 'secret', sender: '0212345678', channelId: 'pf', templates: { new_mutual: 'tpl' } };
 const message = buildCherryMessage('new_mutual', 'target', { count: 5 }, { reportId: 'r1', accounts: ['a', 'b', 'c', 'd'] });
-const input = { id: 'n1', kind: 'new_mutual' as const, phone: '+821012345678', email: 'me@example.com', message };
+const input = { id: 'n1', phone: '+821012345678', email: 'me@example.com', message };
 const deps = (overrides: Partial<CherryDeliveryDeps>): CherryDeliveryDeps => ({
     solapi, email: { apiKey: 'k', from: 'cherry@example.com' }, sendSolapi: vi.fn(async () => ({ groupId: 'G' })),
     sendEmail: vi.fn(async () => 'email-id'), ...overrides,
@@ -22,7 +27,7 @@ const json = (status: number, body: unknown) => vi.fn(async () => new Response(J
 describe('cherry notices', () => {
     it('lists at most three accounts and links to the report', () => {
         expect(message.text).toContain('새 맞팔 5명');
-        expect(message.variables.accounts).toBe('@a\n@b\n@c\n외 2명');
+        expect(message.alimtalk?.variables.accounts).toBe('@a\n@b\n@c\n외 2명');
         expect(message.link).toBe('https://yeosachin.com/cherry/reports/r1');
         expect(message.text).not.toContain('http');
         const possible = buildCherryMessage('new_mutual', 'target', { count: 1, confirmed: 0 }, { reportId: 'r2', accounts: ['a'] });
@@ -38,16 +43,18 @@ describe('cherry notices', () => {
         expect(report.text).toContain('공개 251명 · 비공개 67명');
         expect(report.text).toContain('내일부터 매일 새 맞팔을 확인해요.');
         expect(report.link).toBe('https://yeosachin.com/cherry/reports/s1');
-        expect(report.variables).toMatchObject({ date: '2026.11.30', count: '318', public: '251', private: '67' });
+        expect(report.alimtalk).toEqual({ template: 'baseline_ready', variables: {
+            target: '@maru.onair_', date: '2026.11.30', count: '318', public: '251', private: '67', path: 'cherry/reports/s1',
+        } });
         const welcome = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [] });
-        expect(welcome.text).toBe('[체리] 체리 구독이 시작됐어요. @maru.onair_의 새 맞팔이 생기면 이 번호로 알려드려요.');
+        expect(welcome.text).toBe('[체리] 체리 구독이 시작됐어요. @maru.onair_의 새 맞팔이 생기면 바로 알려드려요.');
         expect(welcome.link).toBe('https://yeosachin.com/cherry/home');
     });
 
     it('words each link for the landing the member came through, without touching the ad arm', async () => {
         const ex = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [], arm: 'ex' });
         expect(ex.link).toBe('https://yeosachin.com/cherry/home?a=ex');
-        expect(ex.variables.link).toBe(ex.link);
+        expect(ex.alimtalk?.variables.path).toBe('cherry/home?a=ex');
         expect(buildCherryMessage('new_mutual', 't', { count: 1 }, { reportId: 'r1', accounts: ['a'], arm: 'crush' }).link)
             .toBe('https://yeosachin.com/cherry/reports/r1?a=crush');
         expect(buildCherryMessage('baseline_ready', 't', {}, { reportId: null, accounts: [], subscriptionId: 's1', arm: 'bf' }).link)
@@ -79,6 +86,107 @@ describe('cherry notices', () => {
         // An unread or missing record keeps the ad arm, and never holds the notice back.
         expect(await linkOf({ loadMemberPage: async () => { throw new Error('no column'); } })).toBe('https://yeosachin.com/cherry/home?a=crush');
         expect(await linkOf({})).toBe('https://yeosachin.com/cherry/home?a=crush');
+    });
+
+    it('writes each notice as its registered Alimtalk template, with the link after the origin as the button path', () => {
+        const none = { reportId: null, accounts: [] };
+        const cases: [CherryMessage, CherryAlimtalkTemplate][] = [
+            [buildCherryMessage('welcome', 'maru', {}, { ...none, arm: 'ex' }), 'welcome'],
+            [buildCherryMessage('baseline_ready', 'maru', {}, {
+                ...none, subscriptionId: 's1', counts: { public: 1234, private: 67 }, checkedAt: '2026-11-30T16:00:00Z', arm: 'crush',
+            }), 'baseline_ready'],
+            [buildCherryMessage('new_mutual', 'maru', { count: 1500 }, { reportId: 'r1', accounts: ['a', 'b', 'c'] }), 'new_mutual'],
+            [buildCherryMessage('new_mutual', 'maru', { count: 1 }, { reportId: 'r1', accounts: ['a'] }), 'new_mutual'],
+            [buildCherryMessage('baseline_delayed', 'maru', {}, none), 'baseline_delayed'],
+            [buildCherryMessage('target_unavailable', 'maru', { code: 'private', refundKrw: 12345 }, none), 'target_unavailable'],
+            [buildCherryMessage('target_unavailable', 'maru', { code: 'blocked', refundKrw: 0 }, none), 'target_unavailable_norefund'],
+            [buildCherryMessage('target_unavailable', 'maru', { code: 'gone' }, none), 'target_unavailable_norefund'],
+            [buildCherryMessage('refund_done', 'maru', { refundKrw: 3900 }, none), 'refund_done'],
+            [buildCherryMessage('renewal_due', 'maru', { periodEnd: '2026-12-31T05:00:00Z' }, none), 'renewal_due'],
+            [buildCherryMessage('subscription_lapsed', 'maru', {}, none), 'subscription_lapsed'],
+            [buildCherryMessage('payment_failed', 'maru', {}, none), 'payment_failed'],
+            [buildCherryMessage('price_change', 'maru', { periodEnd: '2026-12-31T05:00:00Z', priceKrw: 9900 }, none), 'price_change'],
+        ];
+        for (const [notice, template] of cases) {
+            expect(notice.alimtalk?.template).toBe(template);
+            const variables = notice.alimtalk?.variables ?? {};
+            expect(Object.keys(variables)).toEqual([...cherryAlimtalkVariableNames(template), 'path']);
+            expect(fillCherryAlimtalk(CHERRY_ALIMTALK_TEMPLATE_TEXT[template], variables)).toBe(notice.text);
+            expect(fillCherryAlimtalk(CHERRY_ALIMTALK_BUTTON_URL, variables)).toBe(notice.link);
+        }
+        // Every template with a sender is covered; the two waitlist notices have none yet.
+        expect(new Set(cases.map(([, template]) => template))).toEqual(new Set(Object.keys(CHERRY_ALIMTALK_TEMPLATE_TEXT)
+            .filter(template => template !== 'private_ready' && template !== 'limit_raised')));
+        // Numbers and dates read the same in the text and the variables; the arm stays on the path.
+        const texts = cases.map(([notice]) => notice.text);
+        expect(texts[1]).toBe('[체리] @maru님의 맞팔 계정 리포트 (2026.12.01)\n\n현재 맞팔 1,301명을 저장했어요.\n공개 1,234명 · 비공개 67명\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(cases[1][0].alimtalk?.variables).toMatchObject({ count: '1,301', public: '1,234', path: 'cherry/reports/s1?a=crush' });
+        expect(texts[2]).toBe('[체리] 등록하신 @maru 계정에서 새 맞팔 1,500명을 확인했어요.\n\n@a\n@b\n@c\n외 1,497명');
+        expect(texts[5]).toBe('[체리] @maru 계정이 비공개로 전환되어 이용을 중지했어요. 다음 결제는 청구되지 않아요.\n남은 기간 요금 12,345원을 환불해 드려요.');
+        expect(texts[6]).toBe('[체리] @maru 계정이 확인 중단 대상이 되어 이용을 중지했어요. 다음 결제는 청구되지 않아요.');
+        expect(texts[9]).toBe('[체리] 이용권이 12월 31일에 끝나요. 이어서 이용하려면 연장해 주세요.');
+        expect(cases[0][0].alimtalk?.variables.path).toBe('cherry/home?a=ex');
+    });
+
+    it('sends a text message when the text cannot match its template or the link leaves the site', () => {
+        const report = (context: object) => buildCherryMessage('baseline_ready', 'maru', { mutuals: 3 }, {
+            reportId: null, accounts: [], subscriptionId: 's1', ...context,
+        });
+        const noDate = report({ counts: { public: 2, private: 1 } });
+        expect(noDate.text).toBe('[체리] @maru님의 맞팔 계정 리포트\n\n현재 맞팔 3명을 저장했어요.\n공개 2명 · 비공개 1명\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(noDate.alimtalk).toBeNull();
+        const noSplit = report({ checkedAt: '2026-11-30T00:12:00Z' });
+        expect(noSplit.text).toBe('[체리] @maru님의 맞팔 계정 리포트 (2026.11.30)\n\n현재 맞팔 3명을 저장했어요.\n내일부터 매일 새 맞팔을 확인해요.');
+        expect(noSplit.alimtalk).toBeNull();
+        const unlisted = buildCherryMessage('new_mutual', 'maru', { count: 2 }, { reportId: 'r1', accounts: [] });
+        expect(unlisted.text).toBe('[체리] 등록하신 @maru 계정에서 새 맞팔 2명을 확인했어요.\n\n외 2명');
+        expect(unlisted.alimtalk).toBeNull();
+        expect(buildCherryMessage('renewal_due', 'maru', {}, { reportId: null, accounts: [] }).alimtalk).toBeNull();
+        expect(cherryAlimtalkPath('https://yeosachin.com/cherry/reports/r1?a=crush')).toBe('cherry/reports/r1?a=crush');
+        for (const link of ['https://yeosachin.com', 'https://yeosachin.com/', 'https://yeosachin.com.evil.example/x', 'http://yeosachin.com/x',
+            'https://evil.example/https://yeosachin.com/x', 'https://yeosachin.com//evil.example', null]) {
+            expect(cherryAlimtalkPath(link)).toBeNull();
+        }
+    });
+
+    it('sends the template the message names, with the text message as its substitute', async () => {
+        const send = vi.fn<CherryDeliveryDeps['sendSolapi']>(async () => ({ groupId: 'G' }));
+        const config = { ...solapi, templates: { target_unavailable: 'tpl-refund', target_unavailable_norefund: 'tpl-none', baseline_ready: 'tpl-report' } };
+        const stop = buildCherryMessage('target_unavailable', 'maru', { code: 'private', refundKrw: 0 }, { reportId: null, accounts: [] });
+        expect(await deliverCherryMessage({ ...input, message: stop }, deps({ solapi: config, sendSolapi: send })))
+            .toEqual({ status: 'sent', channel: 'alimtalk', messageId: 'G' });
+        expect(send.mock.calls[0][1]).toEqual({ to: input.phone, subject: stop.subject, text: stop.text, kakao: {
+            templateId: 'tpl-none', variables: { target: '@maru', reason: '비공개로 전환되어', path: 'cherry/home' },
+            fallbackText: `${stop.text}\n\nhttps://yeosachin.com/cherry/home`,
+        } });
+        // A text off its template's shape skips Alimtalk even when the template is set up.
+        const noDate = buildCherryMessage('baseline_ready', 'maru', {}, { reportId: null, accounts: [], subscriptionId: 's1', counts: { public: 1, private: 0 } });
+        expect(await deliverCherryMessage({ ...input, message: noDate }, deps({ solapi: config, sendSolapi: send })))
+            .toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
+        expect(send.mock.calls[1][1]).toEqual({ to: input.phone, subject: noDate.subject, text: `${noDate.text}\n\n${noDate.link}` });
+    });
+
+    it('lists the same templates, buttons, variables and keys in the registration doc', () => {
+        const doc = readFileSync(new URL('../../docs/operations/cherry-alimtalk-templates.ko.md', import.meta.url), 'utf8');
+        const sections = doc.split(/^### /m).slice(1).map(section => section.split(/^## /m)[0]);
+        const documented = sections.map(section => {
+            const key = /^`(\w+)`/.exec(section)?.[1] as CherryAlimtalkTemplate;
+            const button = /^- 버튼\(웹 링크\): "([^"]+)" → `([^`]+)`$/m.exec(section);
+            return {
+                key, text: /```text\n([\s\S]*?)\n```/.exec(section)?.[1], button: button?.[1], url: button?.[2],
+                variables: Array.from(/^- 변수: (.*)$/m.exec(section)?.[1].matchAll(/#\{(\w+)\}/g) ?? [], match => match[1]),
+            };
+        });
+        expect(documented.map(entry => entry.key)).toEqual(Object.keys(CHERRY_ALIMTALK_TEMPLATE_TEXT));
+        for (const entry of documented) {
+            expect(entry).toEqual({
+                key: entry.key, text: CHERRY_ALIMTALK_TEMPLATE_TEXT[entry.key], button: CHERRY_ALIMTALK_BUTTONS[entry.key],
+                url: 'https://yeosachin.com/#{path}', variables: [...cherryAlimtalkVariableNames(entry.key), 'path'],
+            });
+        }
+        expect(CHERRY_ALIMTALK_BUTTON_URL).toBe('https://yeosachin.com/#{path}');
+        const env = JSON.parse(/```json\n([\s\S]*?)\n```/.exec(doc)?.[1] ?? '{}') as Record<string, string>;
+        expect(Object.keys(env)).toEqual(Object.keys(CHERRY_ALIMTALK_TEMPLATE_TEXT));
     });
 
     it('uses the next channel only after a clear refusal', async () => {
@@ -115,13 +223,23 @@ describe('cherry notices', () => {
 
     it('sends Alimtalk with a text fallback, and reads refusals from the answer', async () => {
         const request = json(200, { groupInfo: { groupId: 'G1', count: { total: 1, registeredFailed: 0 } }, failedMessageList: [] });
-        await expect(sendSolapi(solapi, { to: '+821012345678', subject: 's', text: 't', kakao: { templateId: 'tpl', variables: { target: '@x' } } }, request as never))
+        const fallbackText = `${'가'.repeat(46)}\n\nhttps://yeosachin.com/cherry/home`;
+        const kakao = { templateId: 'tpl', variables: { target: '@x', path: 'cherry/home' }, fallbackText };
+        await expect(sendSolapi(solapi, { to: '+821012345678', subject: 's', text: 't', kakao }, request as never))
             .resolves.toEqual({ groupId: 'G1' });
         const [url, init] = request.mock.calls[0] as unknown as [string, RequestInit];
         const body = JSON.parse(String(init.body)).messages[0];
         expect(url).toBe('https://api.solapi.com/messages/v4/send-many/fast');
-        expect(body).toMatchObject({ to: '01012345678', from: '0212345678', type: 'ATA',
-            kakaoOptions: { pfId: 'pf', templateId: 'tpl', disableSms: false, variables: { '#{target}': '@x' } } });
+        expect(body).toEqual({ to: '01012345678', from: '0212345678', text: 't', type: 'ATA', subject: 's',
+            kakaoOptions: { pfId: 'pf', templateId: 'tpl', disableSms: false, variables: { '#{target}': '@x', '#{path}': 'cherry/home' } },
+            // When Kakao fails after accepting it, Solapi sends this instead of the template text.
+            replacements: [{ to: '01012345678', from: '0212345678', text: fallbackText, type: 'LMS', subject: 's' }] });
+        await sendSolapi(solapi, { to: '01012345678', subject: 's', text: 't', kakao: { ...kakao, fallbackText: 'short' } }, request as never);
+        await sendSolapi({ ...solapi, channelId: null }, { to: '01012345678', subject: 's', text: 't', kakao }, request as never);
+        const [short, noChannel] = request.mock.calls.slice(1)
+            .map(call => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[0]);
+        expect(short.replacements).toEqual([{ to: '01012345678', from: '0212345678', text: 'short', type: 'SMS' }]);
+        expect(noChannel).toEqual({ to: '01012345678', from: '0212345678', text: fallbackText, type: 'LMS', subject: 's' });
         expect((init.headers as Record<string, string>).Authorization).toMatch(/^HMAC-SHA256 apiKey=key, date=.+, salt=.+, signature=[0-9a-f]{64}$/);
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(400, { errorCode: 'ValidationError' }) as never)).rejects.toBeInstanceOf(SolapiRejectedError);
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(200, {
