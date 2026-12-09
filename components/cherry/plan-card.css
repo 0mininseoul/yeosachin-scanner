@@ -2,6 +2,14 @@
 .chp-chip { display: inline-flex; align-items: center; gap: 8px; margin-top: 4px; padding: 6px 12px 6px 6px; border: 1px solid var(--line); border-radius: 999px; background: #fff; font-size: 14px; font-weight: 800; }
 .chp-chip .ch-face { width: 28px; height: 28px; font-size: 12px; }
 .chp-title { margin-top: 16px; }
+.chp-timer { position: sticky; top: 8px; z-index: 5; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; padding: 11px 16px; border-radius: 16px; background: linear-gradient(135deg, #e0344b 0%, #c01836 55%, #8f1230 100%); color: #fff; box-shadow: 0 16px 30px -20px #8f1230, 0 0 0 1px #ffffff1f inset; }
+.chp-timer-label { display: grid; gap: 2px; min-width: 0; font-size: 14px; font-weight: 800; line-height: 1.3; }
+.chp-timer-label > span { display: inline-flex; align-items: center; gap: 7px; }
+.chp-timer-label small { font-size: 12px; font-weight: 600; color: #ffe1e5; }
+.chp-timer-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px #ffffff40; animation: chp-timer-pulse 1s ease-in-out infinite alternate; }
+.chp-timer-clock { flex: none; font-size: 21px; font-weight: 900; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; white-space: nowrap; }
+@keyframes chp-timer-pulse { from { opacity: 1; } to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .chp-timer-dot { animation: none; } }
 
 .chp-plan { position: relative; margin-top: 22px; padding: 20px 20px 22px; border-radius: 26px; }
 .chp-plan--light { background: #fff; border: 1.5px solid var(--line); box-shadow: 0 22px 40px -34px #54442b; }
