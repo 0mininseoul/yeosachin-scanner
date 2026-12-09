@@ -68,7 +68,7 @@ function memberDetails(row: Members['rows'][number]) {
         ['출생연도', row.birthyear || '-'],
         ['이메일', row.email],
         ['휴대폰', phone(row.phone)],
-        ['가입 경로', row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'],
+        ['가입 경로', joinedVia(row)],
         ['변형·유입', row.arm ?? '-'],
         ['계정 가입 시각', dateTime(row.createdAt)],
         ['체리 처음 방문', dateTime(row.joinedAt)],
@@ -81,6 +81,13 @@ function memberDetails(row: Members['rows'][number]) {
             ['현재 이용 기간 종료', dateTime(subscription.current_period_end)],
         ] : []),
     ];
+}
+
+/** Signed up through Cherry, or an analyzer member who has paid for an analysis (refunded included) or never has. */
+function joinedVia(row: Members['rows'][number]): string {
+    if (row.signedUpViaCherry) return '체리로 가입';
+    if (row.analyzerPaid === null) return '판독기 회원';
+    return row.analyzerPaid ? '판독기 유료회원' : '판독기 무료회원';
 }
 
 /** People who signed in through Cherry. Those who only ever used Cherry are not in the analyzer's member list. */
@@ -104,7 +111,7 @@ export function CherryMembersView() {
                     <tr>
                         <td><b>{row.email}</b>{row.name ? <><br />{row.name}</> : null}</td>
                         <td className="ac-tabular">{phone(row.phone)}</td>
-                        <td>{row.signedUpViaCherry ? '체리로 가입' : '판독기 회원'}</td>
+                        <td>{joinedVia(row)}</td>
                         <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
                         <td>{row.subscription ? <><Chip tone={row.subscription.status === 'active' ? 'ok' : row.subscription.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.subscription.status)] ?? String(row.subscription.status)}</Chip> @{String(row.subscription.target_username)}</> : '없음'}</td>
                         <td><button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined} onClick={() => setOpen(expanded ? null : row.userId)}>{expanded ? '접기' : '상세 보기'}</button></td>
