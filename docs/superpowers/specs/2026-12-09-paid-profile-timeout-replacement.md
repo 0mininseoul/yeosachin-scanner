@@ -71,13 +71,18 @@ A를 권장한다. C의 일반화는 이번에 하지 않고, 대신 `stale_deli
 배치 결과가 전부 실패일 때만, 저장 RPC를 부르기 전에 실행 기록 상태를 읽는다(정상 배치는 추가 호출 없음).
 
 - `succeeded`가 아니면 저장하지 않는다.
-  - 4.1 대상이면 `ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME`(신규, 일시 오류 → 재시도, 다음 시도가 4.2로 교체)
-  - 그 외(대상 프로필, 매출 테스트 등)는 `ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED`로 즉시 실패(지금은 7번 조용히 소진).
+  - 4.1 대상이고 교체 가능한 상태(`timed_out`·`failed`)이면 `ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME`(신규, 일시 오류 → 재시도, 다음 시도가 4.2로 교체)
+  - 아직 실행 중(`starting`·`running`)이면 같은 일시 코드로 다음 시도에서 그 실행을 이어받는다. Apify 어댑터는 종료 상태를 먼저 저장한 뒤 결과를 돌려주므로 실제로는 거의 생기지 않는다.
+  - 그 외(`aborted`·`rejected`, 또는 대상 프로필·매출 테스트·지정 복구처럼 4.1 비대상)는 `ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED`로 즉시 실패한다(지금은 7번 조용히 소진). `aborted`를 일시 코드로 두면 다음 시도가 같은 키를 다시 골라 소진까지 반복하므로 명시 실패로 둔다(독립 리뷰 지적 반영).
 - 실행이 성공했는데 결과가 전부 실패인 경우(전원 없는 계정 등)는 지금처럼 저장한다.
 
-### 4.5 펜스 원인 로그
+### 4.5 펜스 원인 로그와 정산 지연 로그
 
 `AnalysisV2JobFenceError`에 원래 코드(예: `ANALYSIS_V2_PROFILE_CHECKPOINT_FENCE_MISMATCH`)를 담고, 라우트의 `stale_delivery` 로그에 `fenceSourceCode`로 남긴다(로그 필드 이름은 `fence_source_code`, 등록된 오류 코드만 기록). 처리 방식(버림)은 그대로다.
+
+워커가 그 자리에서 정산하지 못하면(4.2) `analysis_v2.provider_usage_reconcile_deferred` 경고 로그에 요청·작업 키와 정산 실패 사유(`failure_reason`, 정산 스윕의 사유 목록)를 남긴다. 원격 상태 불일치처럼 오래가는 원인도 일시 코드로 재시도하다 소진될 수 있으므로, 이 로그로 원인을 바로 볼 수 있게 한다.
+
+운영 참고: 이 변경 뒤 과금된 실패나 3번째 실패로 멈춘 배치에는 실행 기록이 2~3건 남는다. 수동 재개 함수 `resume_paid_profile_batch_after_unbilled_timeout_v1`(#1132)은 배치당 실행 기록 1건을 전제로 하므로 이런 배치에는 쓸 수 없다. 이런 배치를 다시 살리는 운영 도구는 이번 범위가 아니며, 필요하면 후속 작업으로 만든다.
 
 ### 4.6 결정이 필요한 질문
 

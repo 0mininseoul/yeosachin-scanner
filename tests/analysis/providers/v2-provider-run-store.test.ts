@@ -1324,6 +1324,19 @@ describe('analysis V2 provider run store', () => {
         );
     });
 
+    it('keeps a refused profile replacement run code for the worker', async () => {
+        const { rpc, client } = clientWithRpc();
+        rpc.mockResolvedValueOnce({
+            data: null,
+            error: { code: 'P0001', message: 'ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN' },
+        });
+        const store = createAnalysisV2ProviderRunStore(client);
+
+        await expect(store.reserve(identity)).rejects.toThrow(
+            /^ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN$/
+        );
+    });
+
     it('rejects a replay whose stored immutable identity changed', async () => {
         const { rpc, client } = clientWithRpc();
         rpc.mockResolvedValueOnce({

@@ -137,7 +137,11 @@ import {
     type AnalysisV2ProviderRunStore,
     type StoredAnalysisV2ProviderRun,
 } from './v2-provider-run-store';
-import { reconcileAnalysisV2ProviderRunUsageNow } from './v2-provider-lifecycle';
+import { operationalLogger } from '@/lib/observability/server';
+import {
+    reconcileAnalysisV2ProviderRunUsageNow,
+    type AnalysisV2ProviderReconciliationFailure,
+} from './v2-provider-lifecycle';
 import {
     analysisV2ProviderRunAdoptionStore,
     bindAdoptedProviderRunOrFallback,
@@ -278,6 +282,26 @@ interface ResolvedDependencies {
     env: Record<string, string | undefined>;
 }
 
+/** Records why a worker could not settle a failed run yet; the job retries as not ready. */
+function reportDeferredUsageReconciliation(
+    run: StoredAnalysisV2ProviderRun,
+    failure: AnalysisV2ProviderReconciliationFailure,
+): void {
+    try {
+        operationalLogger.emit({
+            event: 'analysis_v2.provider_usage_reconcile_deferred',
+            severity: 'warn',
+            fields: {
+                analysis_request_id: run.requestId,
+                job_key: run.jobKey,
+                failure_reason: failure.reason,
+            },
+        });
+    } catch {
+        // Telemetry must not change the worker's retry behaviour.
+    }
+}
+
 function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependencies {
     const providerRunStore = input.providerRunStore ?? analysisV2ProviderRunStore;
     const env = input.env ?? process.env;
@@ -320,7 +344,11 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         revenueGenderRoutingAssessorFactory: input.revenueGenderRoutingAssessorFactory ?? null,
         revenueGenderRoutingAssessor: input.revenueGenderRoutingAssessor ?? null,
         reconcileProviderRunUsage: input.reconcileProviderRunUsage
-            ?? (run => reconcileAnalysisV2ProviderRunUsageNow(run, { store: providerRunStore, env })),
+            ?? (run => reconcileAnalysisV2ProviderRunUsageNow(run, {
+                store: providerRunStore,
+                env,
+                onUsageReconciliationFailure: failure => reportDeferredUsageReconciliation(run, failure),
+            })),
         env,
     };
 }
@@ -1971,6 +1999,8 @@ async function loadRetainedAbortedProfile(input: {
 const PROFILE_RUN_REPLACEMENT_LIMIT = 2;
 const REPLACEABLE_PROFILE_RUN_STATUSES: ReadonlySet<StoredAnalysisV2ProviderRun['status']> =
     new Set(['timed_out', 'failed']);
+const PROFILE_RUN_IN_FLIGHT_STATUSES: ReadonlySet<StoredAnalysisV2ProviderRun['status']> =
+    new Set(['starting', 'running']);
 const PROFILE_BATCH_JOB_KEY_PATTERN = /^track:profiles:batch:[0-9]+$/;
 
 /**
@@ -2150,7 +2180,7 @@ async function durableFreshApifyProfiles(input: {
     }
 
     let stored: AnalysisV2ProfileFetchResume | undefined;
-    let providerRunNotSucceeded = false;
+    let providerRunNotSucceeded: StoredAnalysisV2ProviderRun['status'] | null = null;
     await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
         providerRun: binding.checkpoint,
@@ -2170,7 +2200,7 @@ async function durableFreshApifyProfiles(input: {
                     operationKey,
                 });
                 if (run && run.status !== 'succeeded') {
-                    providerRunNotSucceeded = true;
+                    providerRunNotSucceeded = run.status;
                     return;
                 }
             }
@@ -2188,7 +2218,12 @@ async function durableFreshApifyProfiles(input: {
     });
 
     if (providerRunNotSucceeded) {
-        throw new Error(replacementEligible
+        // A run still in flight resumes on the next attempt; a replaceable one is
+        // replaced there. Any other ending (aborted, rejected, or a request that
+        // keeps its single run) stops the batch with an explicit code.
+        const retryable = PROFILE_RUN_IN_FLIGHT_STATUSES.has(providerRunNotSucceeded)
+            || (replacementEligible && REPLACEABLE_PROFILE_RUN_STATUSES.has(providerRunNotSucceeded));
+        throw new Error(retryable
             ? 'ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME'
             : 'ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
     }

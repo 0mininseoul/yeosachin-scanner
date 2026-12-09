@@ -4450,14 +4450,16 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     describe('unbilled timed-out profile run replacement', () => {
-        const usernames = ['alice'];
-        const baseKey = createAnalysisV2ProviderOperationKey(
-            'profile-fallback', canonicalProviderInput(['profile-fallback-v2', ...usernames]),
-        );
-        const replacementKey = (generation: number) => createAnalysisV2ProviderOperationKey(
-            'profile-fallback',
-            canonicalProviderInput(['profile-fallback-replacement-v1', baseKey, String(generation)]),
-        );
+        const usernames = ['rehearsal_alpha', 'rehearsal_beta'];
+        // Pinned: the production SQL (paid_coupon_profile_replay_provider_key) derived these
+        // same keys in the 2026-12-09 rollback rehearsal. A drift here would make every
+        // replacement reservation fail ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN.
+        const baseKey = 'profile-fallback:2f706d5f424cc979168545cc8be3859bfc16d4cf5aac071f0cf6125229b1074f';
+        const generationKeys = [
+            baseKey,
+            'profile-fallback:b690efdaacbe4ef7a5687ab3c8e3913420d2eeb495b02dfa3919876b502f53ee',
+            'profile-fallback:8e314870a1060b09e05af23e619d8caa7c6ef65ee802fbb190d865fc884d96db',
+        ];
         const env = { ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'secondary' };
 
         function replacementHarness(overrides: Partial<AnalysisV2CollectionRequestContext> = {}) {
@@ -4465,14 +4467,16 @@ describe('analysis V2 concrete collection executors', () => {
             const providers = providerStore();
             providers.load.mockImplementation(async input => runs.get(input.operationKey) ?? null);
             providers.bindAdapterCheckpoint.mockImplementation(async input => {
-                if (!runs.has(input.operationKey)) runs.set(input.operationKey, storedRun(input, 'running'));
+                const existing = runs.get(input.operationKey);
+                if (!existing) runs.set(input.operationKey, storedRun(input, 'running'));
                 return {
-                    stored: null,
+                    stored: existing ?? null,
                     checkpoint: {
                         logicalProvider: input.logicalProvider,
                         actorId: input.actorId,
                         credentialSlot: input.credentialSlot,
                         maxChargeUsd: input.maxChargeUsd,
+                        ...(existing?.runId ? { resumeRunId: existing.runId } : {}),
                         onBeforeRunStart: vi.fn(),
                         onRunStarted: vi.fn(),
                     },
@@ -4482,11 +4486,14 @@ describe('analysis V2 concrete collection executors', () => {
                 const run = runs.get(operationKey)!;
                 runs.set(operationKey, { ...run, status, terminalizedAt: capturedAt });
             };
-            const reconcileProviderRunUsage = vi.fn(async (run: StoredAnalysisV2ProviderRun) => ({
-                ...run, actualUsageUsd: 0, usageReconciledAt: capturedAt,
-            } as StoredAnalysisV2ProviderRun | null));
+            const reconcileProviderRunUsage = vi.fn(async (run: StoredAnalysisV2ProviderRun) => {
+                const settled = { ...run, actualUsageUsd: 0, usageReconciledAt: capturedAt };
+                runs.set(run.operationKey, settled);
+                return settled as StoredAnalysisV2ProviderRun | null;
+            });
             const profileStore = inMemoryProfileStore(null);
-            /** Each call ends its run with `status`; a succeeded run returns a profile. */
+            const fetcherStatuses: StoredAnalysisV2ProviderRun['status'][] = [];
+            /** Each call ends its run with the next status; a succeeded run returns profiles. */
             const fetcher = vi.fn(async (
                 requested: readonly string[],
                 options: Parameters<typeof import('@/lib/services/instagram/scraper').getProfilesBatchV2>[1],
@@ -4494,19 +4501,18 @@ describe('analysis V2 concrete collection executors', () => {
                 const operationKey = providers.bindAdapterCheckpoint.mock.calls.at(-1)![0].operationKey;
                 const status = fetcherStatuses.shift() ?? 'succeeded';
                 terminalize(operationKey, status);
-                const results = (status === 'succeeded'
-                    ? [success('alice', 'apify')]
-                    : [failure('alice', 'apify')]) as ProfileAttemptResult[];
+                const results = requested.map(username => (status === 'succeeded'
+                    ? success(username, 'apify')
+                    : failure(username, 'apify'))) as ProfileAttemptResult[];
                 await options.persistAttemptOutcomes({
                     attempt: 'fresh_apify', source: 'apify', requestedUsernames: requested, results,
                 });
                 return {
                     results,
-                    profiles: status === 'succeeded' ? [profile('alice')] : [],
-                    frozenUnresolvedUsernames: status === 'succeeded' ? [] : ['alice'],
+                    profiles: status === 'succeeded' ? requested.map(username => profile(username)) : [],
+                    frozenUnresolvedUsernames: status === 'succeeded' ? [] : [...requested],
                 };
             });
-            const fetcherStatuses: StoredAnalysisV2ProviderRun['status'][] = [];
             const topology = createAnalysisV2CollectionTopology('profiles', usernames);
             const execute = () => createAnalysisV2ProfileFetchExecutor({
                 requestContextStore: contextStore(requestContext(overrides)),
@@ -4517,10 +4523,11 @@ describe('analysis V2 concrete collection executors', () => {
                 reconcileProviderRunUsage,
                 env,
             })(stageContext('profile_fetch', state({ relationships: relationshipManifest(topology) }), 0));
-            return { runs, providers, profileStore, fetcher, fetcherStatuses, reconcileProviderRunUsage, execute };
+            const boundKeys = () => providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.operationKey);
+            return { runs, providers, profileStore, fetcher, fetcherStatuses, reconcileProviderRunUsage, execute, boundKeys };
         }
 
-        it('retries a $0 timed-out run under the next generation key and checkpoints that run', async () => {
+        it('retries a $0 timed-out run under the next generation key and reads that checkpoint back', async () => {
             const harness = replacementHarness();
             harness.fetcherStatuses.push('timed_out', 'succeeded');
 
@@ -4531,12 +4538,21 @@ describe('analysis V2 concrete collection executors', () => {
             expect(harness.reconcileProviderRunUsage).toHaveBeenCalledExactlyOnceWith(
                 expect.objectContaining({ operationKey: baseKey, status: 'timed_out' }),
             );
-            expect(harness.providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.operationKey))
-                .toEqual([baseKey, replacementKey(1)]);
+            expect(harness.boundKeys()).toEqual([baseKey, generationKeys[1]]);
             expect(vi.mocked(harness.profileStore.store.checkpointFreshApify).mock.calls.map(([input]) => input))
-                .toEqual([expect.objectContaining({ operationKey: replacementKey(1), freshAdmission: 'paid_earlybird' })]);
+                .toEqual([expect.objectContaining({ operationKey: generationKeys[1], freshAdmission: 'paid_earlybird' })]);
             const inputHashes = harness.providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.inputHash);
             expect(new Set(inputHashes).size).toBe(1);
+
+            // A redelivery after the checkpoint picks the same generation and starts nothing.
+            await harness.execute();
+            expect(harness.boundKeys()).toEqual([baseKey, generationKeys[1], generationKeys[1]]);
+            expect(harness.fetcher).toHaveBeenCalledTimes(2);
+            expect(harness.profileStore.store.checkpointFreshApify).toHaveBeenCalledOnce();
+            // The walk hands the already settled base row over again; the real settlement returns it unread.
+            expect(harness.reconcileProviderRunUsage).toHaveBeenLastCalledWith(
+                expect.objectContaining({ operationKey: baseKey, actualUsageUsd: 0, usageReconciledAt: capturedAt }),
+            );
         });
 
         it('replaces a $0 failed run at most twice, then stops without another run', async () => {
@@ -4547,8 +4563,7 @@ describe('analysis V2 concrete collection executors', () => {
                 await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME');
             }
             await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
-            expect(harness.providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.operationKey))
-                .toEqual([baseKey, replacementKey(1), replacementKey(2)]);
+            expect(harness.boundKeys()).toEqual(generationKeys);
             expect(harness.fetcher).toHaveBeenCalledTimes(3);
             expect(harness.profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
         });
@@ -4562,7 +4577,7 @@ describe('analysis V2 concrete collection executors', () => {
             }));
 
             await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
-            expect(harness.providers.bindAdapterCheckpoint).toHaveBeenCalledOnce();
+            expect(harness.boundKeys()).toEqual([baseKey]);
             expect(harness.fetcher).toHaveBeenCalledOnce();
         });
 
@@ -4573,7 +4588,16 @@ describe('analysis V2 concrete collection executors', () => {
             harness.reconcileProviderRunUsage.mockResolvedValueOnce(null);
 
             await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
-            expect(harness.providers.bindAdapterCheckpoint).toHaveBeenCalledOnce();
+            expect(harness.boundKeys()).toEqual([baseKey]);
+        });
+
+        it('stops an aborted run with an explicit code instead of retrying it', async () => {
+            const harness = replacementHarness();
+            harness.fetcherStatuses.push('aborted');
+
+            await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
+            expect(harness.reconcileProviderRunUsage).not.toHaveBeenCalled();
+            expect(harness.profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
         });
 
         it('fails an ineligible recovery request explicitly instead of fencing on the checkpoint', async () => {
@@ -4582,8 +4606,7 @@ describe('analysis V2 concrete collection executors', () => {
 
             await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
             expect(harness.reconcileProviderRunUsage).not.toHaveBeenCalled();
-            expect(harness.providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.operationKey))
-                .toEqual([baseKey]);
+            expect(harness.boundKeys()).toEqual([baseKey]);
             expect(harness.profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
         });
     });

@@ -134,6 +134,7 @@ export const OPERATIONAL_EVENT_NAMES = [
     'analysis_v2.worker_retry',
     'analysis_v2.worker_failed',
     'analysis_v2.worker_executor_failed',
+    'analysis_v2.provider_usage_reconcile_deferred',
     'analysis_v2.progress_fail_open',
     'analysis_v2.fresh_admission_enqueued',
     'analysis_v2.request_queued',
@@ -432,6 +433,18 @@ const REGISTERED_FAILURE_REASONS = new Set<string>([
     'DEV_STANDARD_EVAL_FEATURE_MISSING',
     'DEV_STANDARD_EVAL_MEDIA_MISSING',
     'DEV_STANDARD_EVAL_FEATURE_IDENTITY_CHANGED',
+    // ANALYSIS_V2_PROVIDER_RECONCILIATION_FAILURE_REASONS (v2-provider-lifecycle.ts).
+    'provider_auth_failed',
+    'provider_run_missing',
+    'provider_rate_limited',
+    'provider_read_failed',
+    'remote_status_mismatch',
+    'remote_usage_missing',
+    'remote_usage_invalid',
+    'ledger_write_failed',
+    'revenue_settlement_unavailable',
+    'revenue_settlement_failed',
+    'stored_run_invalid',
 ]);
 // Zod 4 issue kinds. The kind names the broken rule and never carries a value.
 const REGISTERED_SCHEMA_ISSUE_CODES = new Set<string>([
