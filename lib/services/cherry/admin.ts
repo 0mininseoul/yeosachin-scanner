@@ -9,6 +9,7 @@ import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './st
 import { loadCherryManualNotices } from './manual-notices';
 import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
 import { readSolapiConfig } from './solapi';
+import { targetLookupPreview, type CherryLookupPreview, type CherryLookupPreviewRow } from './target-checks';
 import { isCherrySubscriptionSuspended } from './target-reports';
 import { readTossConfig } from './toss';
 import { kickCherryWorker } from './worker-kick';
@@ -439,4 +440,18 @@ export async function loadCherryTargetChecks(input: unknown) {
             subscription: row.user_id ? subscribed.get(`${row.user_id}|${row.username}`) ?? null : null,
         })),
     };
+}
+
+/**
+ * The screen one lookup ended on, for the list's "결과 화면" button; null for an unknown ID. Read from the stored row,
+ * so it opens long after the visitor's 30 minutes and never runs the public lookup route or its analytics.
+ */
+export async function loadCherryLookupPreview(id: unknown): Promise<CherryLookupPreview | null> {
+    const parsed = uuid.safeParse(id);
+    if (!parsed.success) return null;
+    const { data, error } = await supabaseAdmin.from('cherry_target_checks')
+        .select('id, username, status, result_code, full_name, followers_count, following_count, posts_count, profile_pic_url, analysis, user_id, created_at, entry_source, entry_detail, entry_tags')
+        .eq('id', parsed.data).maybeSingle();
+    assertNoDatabaseError('admin_target_check_preview', error);
+    return data ? targetLookupPreview(data as unknown as CherryLookupPreviewRow) : null;
 }

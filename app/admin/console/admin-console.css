@@ -37,8 +37,10 @@
     letter-spacing: -0.005em;
 }
 .ac-app *, .ac-app *::before, .ac-app *::after { box-sizing: border-box; }
-.ac-app h1, .ac-app h2, .ac-app h3 { letter-spacing: -0.02em; }
-.ac-app button, .ac-app input, .ac-app select { font: inherit; }
+/* These stop at the Cherry phone copy (ID 조회 → 결과 화면), which keeps the public page's own type.
+   :where() keeps their specificity what it was. */
+.ac-app :is(h1, h2, h3):where(:not(.ac-phone-screen *)) { letter-spacing: -0.02em; }
+.ac-app :is(button, input, select):where(:not(.ac-phone-screen *)) { font: inherit; }
 
 /* ---------- side ---------- */
 .ac-side { flex: 1 1 236px; display: flex; flex-direction: column; gap: 24px; padding: 20px 14px; background: var(--ac-side); color: #e8ecf1; }
@@ -501,6 +503,24 @@ td.ac-empty { text-align: center; }
 .ac-lookup-handle:hover, .ac-lookup-handle:focus-visible { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }
 /* Entry UTM tags under the channel: long tag values wrap instead of widening the table. */
 .ac-entry-tags { max-width: 280px; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+
+/* Cherry ID lookup → 결과 화면: the start page the visitor saw, in a 390px phone frame beside the list. */
+.ac-lookup-screen-btn { display: flex; width: fit-content; margin-top: 6px; }
+.ac-lookup-preview { width: min(500px, 100%); }
+.ac-lookup-preview-body { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 18px 24px; }
+.ac-lookup-preview-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; font-weight: 600; color: var(--ac-text-2); }
+.ac-lookup-preview-notes { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--ac-muted); }
+.ac-lookup-preview-notes .is-warn { color: #9e2318; font-weight: 600; }
+.ac-phone {
+    flex: none; align-self: center; width: 410px; max-width: 100%; height: min(800px, max(540px, calc(100dvh - 260px)));
+    border: 10px solid #161a20; border-radius: 46px; overflow: hidden; background: #161a20; box-shadow: 0 22px 44px -28px #172036aa;
+}
+/* Paperlogy and the page's own size and spacing instead of the console's; the title's vw clamp reads the phone's width. */
+.ac-phone-screen.ch-app {
+    height: 100%; min-height: 0; overflow-y: auto; overscroll-behavior: contain; container-type: inline-size;
+    font-family: var(--font-paperlogy), ui-sans-serif, system-ui, -apple-system, sans-serif; letter-spacing: normal;
+}
+.ac-phone-screen .ch-title { font-size: clamp(27px, 7.6cqi, 34px); }
 
 /* ---------- Cherry 서비스 운영: state strip, 처리할 일, live subscriptions, folded tools ---------- */
 .ac-ops-state { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.35fr); gap: 12px; }

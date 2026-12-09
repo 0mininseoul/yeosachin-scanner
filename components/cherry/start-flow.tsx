@@ -10,23 +10,19 @@ import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attribution.mjs';
 import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from '@/public/cherry/entry-source.mjs';
 import { CherryLoginSheet } from './login-sheet';
+import { CherryLookupForm } from './lookup-form';
 import { CherryPlanCard } from './plan-card';
 import { CherryMascot } from './shell';
-import { cherryStartIsReturn, cherryStartPath, cherryTypedHandle, type CherryStartStep, type CherrySubject } from './start-flow-state';
+import {
+    CHERRY_RESULT_MESSAGES, cherryLookupShowsAccount, cherryResultMessage, cherryStartIsReturn, cherryStartPath, cherryTypedHandle,
+    type CherryStartStep, type CherrySubject,
+} from './start-flow-state';
 import styles from './start-flow.module.css';
 import { CherryTargetResult } from './target-result';
 
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
 const EXPIRED = '계정 확인 시간이 지났어요. 아이디를 다시 입력해 주세요.';
-
-const RESULT_MESSAGES: Record<string, string> = {
-    not_found: '찾을 수 없는 아이디예요. 철자를 다시 확인해 주세요.',
-    too_small: '맞팔을 확인하기에는 팔로워와 팔로잉이 너무 적어요.',
-    verified: '블루체크가 있는 계정은 너무 월클이어서 등록할 수 없어요.',
-    blocked: '등록할 수 없는 계정이에요.',
-    unavailable: '지금은 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
-};
 
 const CHECK_STEPS = ['계정 찾기', '공개 여부 확인', '팔로워·팔로잉 규모 확인', '최근 게시물 살펴보기', 'AI 분석 정리하기'];
 /** A lookup usually takes 20 to 30 seconds; the bar and steps pace themselves to that. */
@@ -159,7 +155,7 @@ export function CherryStartFlow({
             }
             if (Date.now() - startedAt > POLL_LIMIT_MS) {
                 trackCherryOnce(CHERRY_EVENTS.LOOKUP_COMPLETED, checkId, { concept, lookup_result: 'timeout' });
-                return restart(RESULT_MESSAGES.unavailable);
+                return restart(CHERRY_RESULT_MESSAGES.unavailable);
             }
             timer = setTimeout(poll, POLL_MS);
         };
@@ -191,7 +187,7 @@ export function CherryStartFlow({
             });
             setError(status === 400 ? '인스타그램 아이디를 다시 확인해 주세요. 영문, 숫자, 마침표, 밑줄만 쓸 수 있어요.'
                 : status === 429 ? '오늘 확인할 수 있는 횟수를 모두 썼어요. 내일 다시 시도해 주세요.'
-                    : RESULT_MESSAGES.unavailable);
+                    : CHERRY_RESULT_MESSAGES.unavailable);
         } catch {
             window.history.replaceState(null, '', cherryStartPath(null, null, currentQuery()));
             setChecking(null);
@@ -236,7 +232,7 @@ export function CherryStartFlow({
     if ((checkId && !target) || (!checkId && busy && checking)) return <CheckingProfile username={checking} />;
 
     // Private and too-large accounts show their profile with a request to hear when they can be monitored.
-    if (target && (target.result === 'ok' || target.isPrivate || target.result === 'too_large')) {
+    if (target && cherryLookupShowsAccount(target)) {
         if (planOpen && signedIn && target.result === 'ok') {
             const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
             if (!offers) {
@@ -265,26 +261,7 @@ export function CherryStartFlow({
         </>;
     }
 
-    const problem = target?.result ? RESULT_MESSAGES[target.result] ?? RESULT_MESSAGES.unavailable : null;
-    return <>
-        <h1 className="ch-title">{subject} 인스타 아이디를 알려주세요</h1>
-        <form className="ch-form" onSubmit={event => { event.preventDefault(); if (!busy) void findAccount(username, 'start'); }}>
-            <div className="ch-field">
-                <label htmlFor="ch-username">{subject} 인스타그램 아이디</label>
-                <div className="ch-input">
-                    <span aria-hidden="true">@</span>
-                    <input id="ch-username" name="username" value={username} autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                        autoComplete="off" inputMode="text" maxLength={120} placeholder="아이디 또는 프로필 링크" required
-                        onChange={event => setUsername(event.target.value)} data-amp-mask />
-                </div>
-            </div>
-            {error || problem ? <p className="ch-error" role="alert">{error ?? problem}</p> : null}
-            <button type="submit" className="ch-button" disabled={busy || username.trim() === ''}>{busy ? '확인 요청 중' : '계정 확인하기'}</button>
-        </form>
-        <ul className="ch-facts">
-            <li>공개 계정만 등록할 수 있어요.</li>
-            <li>팔로워와 팔로잉을 합쳐 2,000명까지 확인해요.</li>
-            <li>확인하는 계정에 로그인하거나 알림을 보내지 않아요.</li>
-        </ul>
-    </>;
+    const problem = target?.result ? cherryResultMessage(target.result) : null;
+    return <CherryLookupForm subject={subject} username={username} message={error || problem} busy={busy}
+        onUsernameChange={setUsername} onSubmit={() => { if (!busy) void findAccount(username, 'start'); }} />;
 }

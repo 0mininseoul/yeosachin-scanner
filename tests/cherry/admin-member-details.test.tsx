@@ -81,6 +81,74 @@ it('shows each looked-up account\'s followers and following together against its
     }
 });
 
+it('opens a finished lookup\'s screen from the stored row in a phone copy that only reads the console API', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const at = '2026-12-01T05:00:00Z';
+    const lookup = {
+        fullName: '마루', followersCount: 412, followingCount: 388, postsCount: 57, relationships: null, attempts: 1, createdAt: at, completedAt: at,
+        member: null, byOperator: false, visitor: 'abc123', aiHeadline: null, subscription: null, entry: '메타 광고', entryTags: 'v=crush',
+    };
+    const list = {
+        count: 2, hasNext: false,
+        counts: { ok: 1, private: 0, not_found: 0, too_large: 0, too_small: 0, verified: 0, blocked: 0, unavailable: 0, pending: 1 },
+        rows: [
+            { ...lookup, id: '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', username: 'maru.onair_', result: 'ok' },
+            { ...lookup, id: '1c9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', username: 'still', result: 'pending' },
+        ],
+    };
+    const preview = {
+        target: {
+            id: '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루',
+            followersCount: 412, followingCount: 388, postsCount: 57, imagePath: null, isPrivate: false, analysis: null,
+        },
+        signedIn: false, arm: 'crush', mediaRemoved: true,
+    };
+    const fetchMock = vi.fn(async (url: string) => ({
+        ok: true, json: async () => url.includes('view=lookups') ? list : preview,
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CherryLookupsView />));
+        const [done, pending] = container.querySelectorAll('tbody tr');
+        expect(pending.textContent).not.toContain('결과 화면');
+        const open = [...done.querySelectorAll('button')].find(item => item.textContent === '결과 화면');
+        await act(async () => open?.click());
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+            expect.stringContaining('view=lookups'), '/api/admin/cherry?view=lookup&id=0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b',
+        ]);
+        const dialog = container.querySelector('dialog');
+        expect(dialog?.querySelector('h2')?.textContent).toBe('@maru.onair_ 결과 화면');
+        const phone = dialog?.querySelector('.ac-phone-screen.ch-app');
+        expect(phone?.querySelector('h1')?.textContent).toBe('짝남 계정을 찾았어요!');
+        expect(dialog?.textContent).toContain('7일이 지나 사진·AI 분석은 삭제됨');
+
+        const subject = [...(dialog?.querySelectorAll('.ac-seg button') ?? [])].find(item => item.textContent === '전남친');
+        await act(async () => (subject as HTMLButtonElement).click());
+        expect(phone?.querySelector('h1')?.textContent).toBe('전남친 계정을 찾았어요!');
+
+        // The copy's own buttons and links act on nothing.
+        for (const target of phone?.querySelectorAll('button, a') ?? []) {
+            const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+            await act(async () => target.dispatchEvent(event));
+            if (target.tagName === 'A') expect(event.defaultPrevented).toBe(true);
+        }
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(phone?.querySelector('h1')?.textContent).toBe('전남친 계정을 찾았어요!');
+
+        const close = [...(dialog?.querySelectorAll('button') ?? [])].find(item => item.textContent === '닫기');
+        await act(async () => close?.click());
+        expect(container.querySelector('dialog')).toBeNull();
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+    }
+});
+
 it('totals a lookup against the limit it recorded, or the current one when it recorded none', () => {
     const counts = { followers_count: 1503, following_count: 300 };
     expect(lookupRelationships({ ...counts, relationship_limit: 1500 }, 2000)).toEqual({ total: 1803, limit: 1500 });

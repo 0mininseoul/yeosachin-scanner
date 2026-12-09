@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { CHERRY_LOOKUP_RESULTS, loadCherryTargetChecks } from '@/lib/services/cherry/admin';
+import { CherryLookupPreviewDrawer } from './cherry-lookup-preview';
 import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
 import type { ChipTone } from './console-data';
 
@@ -42,6 +43,7 @@ export function CherryLookupsView() {
     const [filter, setFilter] = useState<Filter>({ query: '', result: '', page: 1 });
     const [state, setState] = useState<{ key: string; data: Lookups | null } | null>(null);
     const [version, setVersion] = useState(0);
+    const [screen, setScreen] = useState<{ id: string; username: string } | null>(null);
     const key = `${filter.query}|${filter.result}|${filter.page}|${version}`;
 
     useEffect(() => {
@@ -61,7 +63,7 @@ export function CherryLookupsView() {
     const data = current?.data;
     const total = data ? Object.values(data.counts).reduce((sum, value) => sum + value, 0) : null;
 
-    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다."
+    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다. '결과 화면'은 그 조회 뒤 방문자가 시작 화면에서 본 모습을 저장된 기록으로 다시 그립니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
@@ -101,6 +103,8 @@ export function CherryLookupsView() {
                         </span> : null}
                         {row.aiHeadline ? <span className="ac-sub" title={row.aiHeadline}>AI 요약 있음</span> : null}
                         {row.attempts > 1 ? <span className="ac-sub">{row.attempts}번 시도</span> : null}
+                        {outcome && row.result !== 'pending' ? <button type="button" className="ac-btn ac-btn--sm ac-lookup-screen-btn"
+                            aria-label={`@${row.username} 결과 화면 보기`} onClick={() => setScreen({ id: row.id, username: row.username })}>결과 화면</button> : null}
                     </td>
                     <td>{row.member
                         ? <><b className="ac-strong">{row.member.name || row.member.email}</b><span className="ac-sub">{[row.member.name ? row.member.email : null, row.byOperator ? '운영자가 무료 이용권으로 조회' : null].filter(Boolean).join(' · ') || '회원'}</span></>
@@ -118,5 +122,6 @@ export function CherryLookupsView() {
             <span>{filter.page}페이지</span>
             <button className="ac-btn" type="button" disabled={!data.hasNext} onClick={() => setFilter({ ...filter, page: filter.page + 1 })}>다음</button>
         </div> : null}
+        {screen ? <CherryLookupPreviewDrawer key={screen.id} lookup={screen} onClose={() => setScreen(null)} /> : null}
     </Card>;
 }

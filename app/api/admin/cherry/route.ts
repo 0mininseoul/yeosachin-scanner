@@ -1,6 +1,7 @@
 import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operator-route';
 import {
-    cherryAdminActionSchema, loadCherryAdminOverview, loadCherryMembers, loadCherrySubscriptionHistory, loadCherryTargetChecks, runCherryAdminAction,
+    cherryAdminActionSchema, loadCherryAdminOverview, loadCherryLookupPreview, loadCherryMembers, loadCherrySubscriptionHistory, loadCherryTargetChecks,
+    runCherryAdminAction,
 } from '@/lib/services/cherry/admin';
 import { readCherryMutation } from '@/lib/services/cherry/session';
 
@@ -15,6 +16,10 @@ export async function GET(request: Request) {
         if (search.get('view') === 'members') return privateJson(await loadCherryMembers(records));
         if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory(records));
         if (search.get('view') === 'lookups') return privateJson(await loadCherryTargetChecks({ ...records, result: search.get('result') ?? undefined }));
+        if (search.get('view') === 'lookup') {
+            const preview = await loadCherryLookupPreview(search.get('id'));
+            return preview ? privateJson(preview) : privateJson({ error: 'not_found' }, 404);
+        }
         return privateJson(await loadCherryAdminOverview());
     } catch {
         return privateJson({ error: 'unavailable' }, 503);
