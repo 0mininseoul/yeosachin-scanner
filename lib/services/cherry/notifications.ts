@@ -151,8 +151,9 @@ export function buildCherryMessage(
     const id = `@${target}`;
     switch (kind) {
         case 'new_mutual': {
-            // One fixed shape for every report, so a single Alimtalk template matches it. Uncertain accounts are
-            // marked on the report page instead. With no account to list the text has no list, so it goes as a text.
+            // One fixed shape for every report, so a single Alimtalk template matches it. Accounts judged 'possible'
+            // are listed like the rest: no member screen or notice says an account may have been a mutual before
+            // (owner, 2026-12-10). With no account to list the text has no list, so it goes as a text.
             const count = Number(payload.count ?? context.accounts.length);
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);

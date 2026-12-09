@@ -27,7 +27,6 @@ describe('landing copy for the 12/1 open', () => {
     it('carries the approved launch copy from the mockup build', () => {
         for (const copy of [
             '<title>체리 · 남친 맞팔 알리미</title>',
-            '<p class="demo-note">12월까지는 알림을 카카오톡 대신 문자로 보내드려요.</p>',
             'placeholder="남친 인스타그램 아이디"',
             '<button class="button button--dark check-submit" type="submit">지금 바로 확인하기</button>',
             '<a class="check-example" href="#example">알림 예시 보기</a>',
@@ -54,6 +53,8 @@ describe('landing copy for the 12/1 open', () => {
         expect(landing.match(/신규 등록이 곧 마감돼요/g)).toHaveLength(2);
         expect(landing.match(/data-check-cta/g)).toHaveLength(2);
         expect(landing.slice(landing.indexOf('<header'), landing.indexOf('</header>'))).not.toContain('지금 바로 확인하기');
+        // Notices are Alimtalk from the start (owner, 2026-12-10): no "texts until December" line.
+        expect(landing).not.toContain('문자로 보내드려요');
     });
 
     it('names the discount only in the FAQ, where the 2,000 registration limit is stated', () => {

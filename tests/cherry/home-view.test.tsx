@@ -1,6 +1,7 @@
 /** @vitest-environment jsdom */
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { readdirSync, readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { cherryCompletedView } from '@/components/cherry/after-pay';
@@ -131,5 +132,24 @@ describe('cherry subscription-completed event', () => {
         expect(cherryCompletedView({ subscription: base, paid: { ...fresh, months: 6, cycle: 2 } }, NOW)).toEqual({
             key: 's1:2', properties: { cherry_term: '6m', payment_provider: 'groble', renewal: true },
         });
+    });
+});
+
+describe('cherry never tells a member an account may have been a mutual before (owner, 2026-12-10)', () => {
+    const OLD_MUTUAL = /앞선 목록|빠져 있던|빠졌던|예전부터 맞팔|맞팔이었을 가능성/;
+
+    it('lists late mutuals on home without saying they were missed before', () => {
+        const html = renderToStaticMarkup(<CherryHomeView subscription={base}
+            overview={{ ...overview, supplements: [{ username: 'late.one', detectedAt: '2026-12-15T00:00:00Z' }] }}
+            refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} />);
+        expect(html).toContain('나중에 보인 맞팔');
+        expect(html).toContain('@late.one');
+        expect(html).not.toMatch(OLD_MUTUAL);
+    });
+
+    it('keeps that wording out of every Cherry member component', () => {
+        for (const file of readdirSync('components/cherry').filter(name => /\.tsx?$/.test(name))) {
+            expect(readFileSync(`components/cherry/${file}`, 'utf8'), file).not.toMatch(OLD_MUTUAL);
+        }
     });
 });

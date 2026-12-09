@@ -139,7 +139,6 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
 
         {overview.supplements.length > 0 && !suspended ? <section className="ch-section">
             <h2 className="ch-heading">나중에 보인 맞팔</h2>
-            <p className="ch-note" style={{ marginTop: 6 }}>앞선 목록에서 빠져 있던 계정이에요. 언제 맞팔이 됐는지 알 수 없어 따로 알리지 않았어요.</p>
             <dl className="ch-lines">{overview.supplements.map(item => <div key={`${item.username}-${item.detectedAt}`}>
                 <dt>@{item.username}</dt><dd>{day.format(new Date(item.detectedAt))}</dd>
             </div>)}</dl>

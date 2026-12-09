@@ -430,7 +430,6 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
   background: #efeee4;
 }
 
-.demo-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; word-break: keep-all; }
 .demo-copy > p:not(.overline), .trust-lede, .missed-copy > p:last-child { max-width: 430px; text-wrap: pretty; margin-top: 16px; color: var(--muted); font-size: 16px; line-height: 1.7; word-break: keep-all; }
 /* Progress of the film below, in three beats. */
 .film-steps { list-style: none; display: grid; gap: 14px; max-width: 340px; margin: 28px 0 0; padding: 0; }
