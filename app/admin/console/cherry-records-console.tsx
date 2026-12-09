@@ -146,7 +146,7 @@ export function CherrySubscriptionsView() {
             <tbody>{data?.rows.length ? data.rows.map(row => <tr key={String(row.id)}>
                 <td>{day(row.first_paid_at ?? row.created_at)}</td>
                 <td><b>{row.email}</b><br /><span className="ac-tabular">{phone(row.phone)}</span></td>
-                <td>@{String(row.target_username)}</td>
+                <td>@{String(row.target_username)}{row.status === 'awaiting_payment' ? null : <><br /><a className="ac-link" href={`/cherry/reports/${String(row.id)}`} target="_blank" rel="noopener noreferrer">맞팔 리포트 보기</a></>}</td>
                 <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${String(row.status_reason)}` : ''}{row.cancel_at_period_end ? ' 해지 예약' : ''}</td>
                 <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원 (${String(row.payment_provider)})`}</td>
                 <td>{row.variant ? `v=${String(row.variant)}` : row.source ? `utm=${String(row.source)}` : '-'}{row.attribution === 'reservation' ? ' (사전 예약)' : ''}</td>

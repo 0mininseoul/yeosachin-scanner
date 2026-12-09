@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { readCherryImage } from '@/lib/services/cherry/images';
 import { loadMemberAvatar } from '@/lib/services/cherry/mutual-report';
+import { cherryReportReader } from '@/lib/services/cherry/report-access';
 import { cherryJson, cherryUser } from '@/lib/services/cherry/session';
 
 const parameters = z.object({ subscriptionId: z.string().uuid(), instagramId: z.string().regex(/^[1-9]\d{0,30}$/) });
@@ -11,7 +12,8 @@ export async function GET(_request: Request, context: { params: Promise<{ subscr
     const user = await cherryUser();
     if (!parsed.success || !user) return cherryJson({ code: 'NOT_FOUND' }, 404);
     try {
-        const image = await loadMemberAvatar(parsed.data.subscriptionId, parsed.data.instagramId, user.id);
+        const reader = await cherryReportReader(user.id, { subscriptionOrReport: parsed.data.subscriptionId });
+        const image = await loadMemberAvatar(parsed.data.subscriptionId, parsed.data.instagramId, reader);
         if (image?.suspended) return cherryJson({ code: 'SUSPENDED' }, 403);
         if (!image?.key) return cherryJson({ code: 'NOT_FOUND' }, 404);
         return new Response(new Uint8Array(await readCherryImage(image.key)), {
