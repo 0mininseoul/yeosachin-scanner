@@ -43,8 +43,9 @@ export default async function CherryStartPage({ searchParams }: { searchParams: 
         }
         [salesOpen, offers] = await Promise.all([
             cherrySalesOpenFor(user?.id ?? null),
+            // A visitor sees the card too (everyone's prices); login may then bring a reservation price.
             // Without plans the card says registration is closed; the free check still works.
-            user ? resolveCherryPlanOffers(user.id).catch(() => null) : Promise.resolve(null),
+            resolveCherryPlanOffers(user?.id ?? null).catch(() => null),
             // Lookups made signed out in this browser, and the one this sign-in came back to, become the member's.
             user ? claimVisitorTargetChecks(user.id, {
                 browserId: readCherryBrowserId(jar.get(CHERRY_BROWSER_COOKIE)?.value), checkId: check.success ? check.data : null,

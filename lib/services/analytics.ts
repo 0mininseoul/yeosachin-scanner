@@ -29,8 +29,11 @@ type PropertyName =
     | 'amount_krw'
     | 'attribution_source'
     | 'campaign'
+    | 'checked'
     | 'cherry_term'
     | 'concept'
+    | 'consent'
+    | 'consents_ready'
     | 'content'
     | 'decision'
     | 'demo_mode'
@@ -54,10 +57,13 @@ type PropertyName =
     | 'plan_id'
     | 'preflight_id'
     | 'provider'
+    | 'reason'
     | 'renewal'
     | 'request_id'
     | 'required_plan_id'
     | 'result_count'
+    | 'resume_outcome'
+    | 'resumed'
     | 'share_channel'
     | 'share_outcome'
     | 'signed_in'
@@ -193,9 +199,12 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     // The channel recorded on a Cherry subscription at checkout, apart from the landing's per-visit `source`.
     attribution_source: normalizeAttributionSource,
     campaign: enumValidator(['launch_2026', RESULT_SHARE_CAMPAIGN]),
+    checked: (value) => typeof value === 'boolean' ? value : undefined,
     cherry_term: enumValidator(['1m', '6m']),
     // The Cherry page the visitor saw (bf/crush/ex), ad or not; `variant` stays the Meta ad arm alone.
     concept: enumValidator(['bf', 'crush', 'ex']),
+    consent: enumValidator(['all', 'terms', 'privacy', 'restriction']),
+    consents_ready: (value) => typeof value === 'boolean' ? value : undefined,
     content: enumValidator(['hero-a', ...RESULT_SHARE_CHANNELS]),
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
@@ -230,10 +239,13 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     plan_id: enumValidator(['basic', 'standard', 'plus']),
     preflight_id: uuidValidator,
     provider: enumValidator(['google', 'kakao']),
+    reason: enumValidator(['pay', 'reservation']),
     renewal: (value) => typeof value === 'boolean' ? value : undefined,
     request_id: uuidValidator,
     required_plan_id: enumValidator(['basic', 'standard', 'plus']),
     result_count: integerValidator(0, 10_000),
+    resume_outcome: enumValidator(['continued', 'price_changed', 'terms_changed']),
+    resumed: (value) => typeof value === 'boolean' ? value : undefined,
     share_channel: enumValidator(['clipboard', 'instagram_dm', 'kakao', 'web_share']),
     share_outcome: enumValidator(['started', 'succeeded', 'cancelled', 'failed', 'confirmed', 'opened']),
     signed_in: (value) => typeof value === 'boolean' ? value : undefined,
@@ -278,9 +290,17 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.LOOKUP_STARTED]: ['concept', 'trigger'],
     [CHERRY_EVENTS.LOOKUP_COMPLETED]: ['concept', 'lookup_result'],
     [CHERRY_EVENTS.NOTIFY_CLICKED]: ['concept', 'signed_in'],
-    [CHERRY_EVENTS.PLAN_VIEWED]: ['concept'],
-    [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw'],
+    [CHERRY_EVENTS.PLAN_VIEWED]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw', 'resumed'],
     [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],
+    [CHERRY_EVENTS.PLAN_TERM_SELECTED]: ['concept', 'signed_in', 'cherry_term'],
+    [CHERRY_EVENTS.PLAN_CONSENT_CHANGED]: ['concept', 'signed_in', 'consent', 'checked', 'consents_ready'],
+    [CHERRY_EVENTS.PLAN_CONSENT_OPENED]: ['concept', 'signed_in', 'consent'],
+    [CHERRY_EVENTS.PLAN_PAY_SEEN]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.PLAN_RESERVATION_OPENED]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.PAY_CLICKED]: ['concept', 'signed_in', 'cherry_term', 'amount_krw', 'consents_ready'],
+    [CHERRY_EVENTS.LOGIN_SHEET_OPENED]: ['concept', 'reason'],
+    [CHERRY_EVENTS.PAY_RESUMED]: ['concept', 'cherry_term', 'resume_outcome'],
     [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'attribution_source', 'cherry_term', 'payment_provider', 'renewal'],
     [EVENTS.LANDING_VIEWED]: ['source', 'medium', 'campaign', 'content', 'term'],
     [EVENTS.TARGET_SUBMITTED]: ['stage', 'source'],

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const seen = vi.hoisted(() => ({
     result: null as null | { onNotify: () => void; subject: string; reservationVerified: boolean },
-    sheet: null as null | { open: boolean; redirectTo: string },
-    card: null as null | { initialTerm: string },
+    sheet: null as null | { open: boolean; redirectTo: string; onClose: () => void },
+    card: null as null | { initialTerm: string; signedIn?: boolean; onSignIn?: (reason: 'pay' | 'reservation', term: '1m' | '6m') => void },
 }));
 
 const tracked = vi.hoisted(() => ({ event: vi.fn(), once: vi.fn() }));
@@ -26,13 +26,13 @@ vi.mock('@/components/cherry/target-result', () => ({
     },
 }));
 vi.mock('@/components/cherry/login-sheet', () => ({
-    CherryLoginSheet: (props: { open: boolean; redirectTo: string }) => {
+    CherryLoginSheet: (props: { open: boolean; redirectTo: string; onClose: () => void }) => {
         seen.sheet = props;
         return props.open ? <p>login sheet</p> : null;
     },
 }));
 vi.mock('@/components/cherry/plan-card', () => ({
-    CherryPlanCard: (props: { initialTerm: string }) => {
+    CherryPlanCard: (props: { initialTerm: string; signedIn?: boolean; onSignIn?: (reason: 'pay' | 'reservation', term: '1m' | '6m') => void }) => {
         seen.card = props;
         return <p>plan card</p>;
     },
@@ -114,22 +114,39 @@ describe('cherry start flow', () => {
         expect(container.querySelector('input[name="username"]')).toBeNull();
     });
 
-    it('opens the Kakao sheet for a signed-out visitor, returning to this account’s card', async () => {
+    it('shows a signed-out visitor the card first, and Kakao login only when the card asks for it', async () => {
         fetchMock.mockResolvedValue(json(VIEW));
         await render();
         expect(text()).toContain('result');
         act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(text()).not.toContain('login sheet');
+        expect(seen.card).toMatchObject({ signedIn: false });
+        act(() => seen.card!.onSignIn!('pay', '6m'));
         expect(text()).toContain('login sheet');
-        expect(seen.sheet).toMatchObject({ open: true, redirectTo: `/cherry/start?check=${CHECK}&step=plan` });
-        expect(seen.card).toBeNull();
+        expect(seen.sheet).toMatchObject({ open: true, redirectTo: `/cherry/start?check=${CHECK}&step=plan&plan=6m` });
+        expect(tracked.event).toHaveBeenCalledWith('cherry_login_sheet_opened', { concept: 'bf', reason: 'pay' });
+        // Closing the login drops the start saved for it.
+        window.sessionStorage.setItem('cherry_pending_pay', '{}');
+        act(() => seen.sheet!.onClose());
+        expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+        expect(text()).not.toContain('login sheet');
     });
 
-    it('keeps the Groble entry plan through the login round trip', async () => {
+    it('brings login back to the card on the term it was showing, keeping the link’s wording', async () => {
         fetchMock.mockResolvedValue(json(VIEW));
-        window.history.replaceState(null, '', `/cherry/start?check=${CHECK}&plan=monthly&v=ex`);
+        window.history.replaceState(null, '', `/cherry/start?check=${CHECK}&plan=6m&v=ex`);
         await render();
         act(() => seen.result!.onNotify());
-        expect(seen.sheet!.redirectTo).toBe(`/cherry/start?check=${CHECK}&step=plan&v=ex&plan=monthly`);
+        act(() => seen.card!.onSignIn!('pay', '1m'));
+        expect(seen.sheet!.redirectTo).toBe(`/cherry/start?check=${CHECK}&step=plan&v=ex&plan=1m`);
+    });
+
+    it('returns a signed-out reload of the card to the card', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ initialStep: 'plan' });
+        expect(text()).toContain('plan card');
+        expect(seen.card).toMatchObject({ signedIn: false });
     });
 
     it('shows the card right away for a signed-in member', async () => {
@@ -205,7 +222,7 @@ describe('cherry start funnel events', () => {
         expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'crush', lookup_result: 'ok' });
         act(() => seen.result!.onNotify());
         expect(tracked.event).toHaveBeenCalledWith('cherry_notify_clicked', { concept: 'crush', signed_in: true });
-        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush' });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush', signed_in: true });
     });
 
     it('counts a lookup that could not start as a finished one with its reason', async () => {

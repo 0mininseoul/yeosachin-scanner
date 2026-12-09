@@ -260,8 +260,9 @@ describe('Kakao login sheet', () => {
         await show(<CherryLoginSheet open target={{ username: 'maru.onair_', imagePath: null }} redirectTo={redirectTo} onClose={onClose} />);
         const dialog = host.querySelector('[role="dialog"]');
         expect(dialog?.getAttribute('aria-modal')).toBe('true');
-        expect(dialog?.querySelector('h2')?.textContent).toBe('로그인하고 지금 바로 알림 받아보세요');
-        expect(text()).toContain('알림은 내 카톡으로만 와요. 이 계정에는 아무 알림도 가지 않아요.');
+        expect(dialog?.querySelector('h2')?.textContent).toBe('카카오로 로그인하고 시작해요');
+        // Why Kakao: the notices go out as Alimtalk (owner, 2026-12-10).
+        expect(text()).toContain('새 맞팔 알림을 카카오 알림톡으로 보내드려서 카카오 로그인이 필요해요.');
         // No photo: a plain profile shape, not a letter of the handle.
         expect(host.querySelector('.ch-face svg')).not.toBeNull();
         expect(host.querySelector('.ch-face')?.textContent).toBe('');

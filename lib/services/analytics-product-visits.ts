@@ -64,6 +64,17 @@ export const CHERRY_EVENTS = Object.freeze({
     PLAN_VIEWED: 'cherry_plan_viewed',
     CHECKOUT_STARTED: 'cherry_checkout_started',
     CHECKOUT_REDIRECTED: 'cherry_checkout_redirected',
+    // The plan card (2026-12-10): where visitors stop between seeing the card and starting a checkout.
+    PLAN_TERM_SELECTED: 'cherry_plan_term_selected',
+    PLAN_CONSENT_CHANGED: 'cherry_plan_consent_changed',
+    PLAN_CONSENT_OPENED: 'cherry_plan_consent_opened',
+    PLAN_PAY_SEEN: 'cherry_plan_pay_seen',
+    PLAN_RESERVATION_OPENED: 'cherry_plan_reservation_opened',
+    /** Every tap on 체리 시작하기, signed out or before the consents too; checkout_started follows only a real start. */
+    PAY_CLICKED: 'cherry_pay_clicked',
+    LOGIN_SHEET_OPENED: 'cherry_login_sheet_opened',
+    /** Back from Kakao login with a start that was waiting for it. */
+    PAY_RESUMED: 'cherry_pay_resumed',
     /** The member sees the screen a payment returns to with the subscription started. */
     SUBSCRIPTION_COMPLETED_VIEWED: 'cherry_subscription_completed_viewed',
 } as const);

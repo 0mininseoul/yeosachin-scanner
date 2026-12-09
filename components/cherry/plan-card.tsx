@@ -10,13 +10,14 @@ import {
 } from '@/lib/services/cherry/contracts';
 import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
+import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
 import { cherryStartPath } from './start-flow-state';
 import { openTossBilling } from './toss-billing';
 import './plan-card.css';
 
 const won = new Intl.NumberFormat('ko-KR');
-const INCLUDED = ['등록 계정 1개 매일 확인', '새 맞팔이 생기면 바로 알림', '새 맞팔 계정 상세 리포트'];
+const INCLUDED = ['등록 계정 1개 매일 확인', '새 맞팔이 생기면 카카오 알림톡으로 바로 알림', '새 맞팔 계정 상세 리포트'];
 
 const OUTCOME_MESSAGES: Record<string, string> = {
     sales_closed: '지금은 신규 등록을 받지 않고 있어요.',
@@ -46,6 +47,13 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
 }
 
 const two = (value: number) => String(value).padStart(2, '0');
+
+/** This page's query with the card's term, so a login comes back on it (and picks up the start saved for it). */
+function withTerm(term: CherryPlanTerm): URLSearchParams {
+    const query = new URLSearchParams(window.location.search);
+    query.set('plan', term);
+    return query;
+}
 const PRICE_SWITCH_GRACE_MS = 5_000;
 
 /** "1일 02:13:45", or "02:13:45" on the last day. */
@@ -88,7 +96,7 @@ function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
 }
 
 /** "Did you pre-reserve?" under the early-bird card: links the reservation by its number, no SMS code. */
-function ReservationByNumber({ onClaimed }: { onClaimed: () => void }) {
+function ReservationByNumber({ onClaimed, onOpen }: { onClaimed: () => void; onOpen: () => boolean }) {
     const [open, setOpen] = useState(false);
     const [phone, setPhone] = useState('');
     const [message, setMessage] = useState<string | null>(null);
@@ -113,7 +121,7 @@ function ReservationByNumber({ onClaimed }: { onClaimed: () => void }) {
 
     if (!open) {
         return <p className="chp-resv">사전예약하셨나요?{' '}
-            <button type="button" className="chp-resv-link" onClick={() => setOpen(true)}>예약한 번호로 혜택가 받기</button>
+            <button type="button" className="chp-resv-link" onClick={() => { if (onOpen()) setOpen(true); }}>예약한 번호로 혜택가 받기</button>
         </p>;
     }
     return <form className="chp-resv-form" onSubmit={event => { event.preventDefault(); void claim(); }}>
@@ -131,10 +139,15 @@ function ReservationByNumber({ onClaimed }: { onClaimed: () => void }) {
 
 /**
  * The subscription card (mockups 04 and 05): one plan per term, the three required consents, and the
- * button to Groble's payment window. The member's plans come from resolveCherryPlanOffers on the server.
+ * button to the payment window. The plans come from resolveCherryPlanOffers on the server, for a visitor too.
+ * A visitor sees the whole card; Kakao login comes only when they tap 체리 시작하기 (or the reservation link),
+ * and a tap made before login goes on by itself once they are back (pending-pay.ts).
  */
-export function CherryPlanCard({ offers, initialTerm, target, email, onOffersChanged, concept }: {
+export function CherryPlanCard({ offers, initialTerm, target, email, onOffersChanged, concept, signedIn = true, onSignIn }: {
     offers: CherryPlanOffers; initialTerm: CherryPlanTerm;
+    signedIn?: boolean;
+    /** Opens Kakao login for a visitor; the card has saved any start waiting for it. */
+    onSignIn?: (reason: 'pay' | 'reservation', term: CherryPlanTerm) => void;
     /** The page the member came through, for analytics only. */
     concept?: CherryConcept;
     target: { id: string; username: string; imagePath: string | null };
@@ -148,29 +161,115 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [relogin, setRelogin] = useState(false);
+    const [notice, setNotice] = useState<string | null>(null);
     const submitted = useRef(false);
+    const resumed = useRef(false);
+    const payArea = useRef<HTMLDivElement>(null);
 
     const reservation = offers.audience === 'reservation';
     const plan = offers.options[term];
     const ready = CHERRY_CONSENTS.every(item => accepted.has(item.id));
+    const seen = { concept, signed_in: signedIn };
 
     function toggle(id: CherryConsentId, checked: boolean) {
         const next = new Set(accepted);
         if (checked) next.add(id); else next.delete(id);
         setAccepted(next);
+        setNotice(null);
+        // A start saved before login stands only for the card as it was then.
+        clearPendingPay();
+        trackEvent(CHERRY_EVENTS.PLAN_CONSENT_CHANGED, {
+            ...seen, consent: id, checked, consents_ready: CHERRY_CONSENTS.every(item => next.has(item.id)),
+        });
     }
 
-    async function pay() {
-        if (submitted.current || !ready) return;
+    function toggleAll(checked: boolean) {
+        setAccepted(new Set(checked ? ALL_CHERRY_CONSENTS : []));
+        setNotice(null);
+        clearPendingPay();
+        trackEvent(CHERRY_EVENTS.PLAN_CONSENT_CHANGED, { ...seen, consent: 'all', checked, consents_ready: checked });
+    }
+
+    function pickTerm(next: CherryPlanTerm) {
+        if (next === term) return;
+        setTerm(next);
+        clearPendingPay();
+        trackEvent(CHERRY_EVENTS.PLAN_TERM_SELECTED, { ...seen, cherry_term: next });
+    }
+
+    // How many visitors scroll down to the button at all.
+    useEffect(() => {
+        const area = payArea.current;
+        if (!area || typeof IntersectionObserver === 'undefined') return;
+        const watcher = new IntersectionObserver(entries => {
+            if (!entries.some(entry => entry.isIntersecting)) return;
+            watcher.disconnect();
+            trackEvent(CHERRY_EVENTS.PLAN_PAY_SEEN, { concept, signed_in: signedIn });
+        });
+        watcher.observe(area);
+        return () => watcher.disconnect();
+    }, [concept, signedIn]);
+
+    // Back from Kakao login: a start tapped before it goes on with the same plan and consents. A different
+    // price now (a reservation found at login) or new terms is shown first instead of being charged unseen.
+    useEffect(() => {
+        if (!signedIn || resumed.current) return;
+        resumed.current = true;
+        const pending = takePendingPay(target.id);
+        // Login comes back on the term it was asked from (`plan=`); anything else is not that start.
+        if (!pending || pending.term !== initialTerm) return;
+        const option = offers.options[pending.term];
+        setTerm(pending.term);
+        const sameTerms = pending.termsVersion === CHERRY_TERMS_VERSION;
+        const samePrice = option.code === pending.code && option.priceKrw === pending.priceKrw;
+        const outcome = !sameTerms ? 'terms_changed' : samePrice ? 'continued' : 'price_changed';
+        trackEvent(CHERRY_EVENTS.PAY_RESUMED, { concept, cherry_term: pending.term, resume_outcome: outcome });
+        if (!sameTerms) return setNotice('이용약관이 바뀌었어요. 내용을 확인하고 다시 동의해 주세요.');
+        const all = new Set<CherryConsentId>(ALL_CHERRY_CONSENTS);
+        setAccepted(all);
+        if (outcome === 'continued') {
+            void pay({ term: pending.term, accepted: all, resumed: true });
+            return;
+        }
+        setNotice(offers.audience === 'reservation'
+            ? '사전예약 혜택가가 적용됐어요. 금액을 확인하고 체리 시작하기를 눌러 주세요.'
+            : '요금이 바뀌었어요. 금액을 확인하고 체리 시작하기를 눌러 주세요.');
+        // The start runs once, after login; the rest of the card stays as it was.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    /** Every tap on 체리 시작하기. Before the consents it says what is missing; signed out it saves the start and logs in. */
+    function start() {
+        trackEvent(CHERRY_EVENTS.PAY_CLICKED, {
+            ...seen, cherry_term: term, amount_krw: plan.priceKrw, consents_ready: ready,
+        });
+        if (busy) return;
+        if (!ready) {
+            setError(null);
+            return setNotice('필수 항목에 모두 동의해 주세요.');
+        }
+        if (!signedIn) {
+            savePendingPay({
+                checkId: target.id, term, code: plan.code, priceKrw: plan.priceKrw, termsVersion: CHERRY_TERMS_VERSION, at: Date.now(),
+            });
+            return onSignIn?.('pay', term);
+        }
+        void pay();
+    }
+
+    async function pay(chosen: { term: CherryPlanTerm; accepted: Set<CherryConsentId>; resumed?: boolean } = { term, accepted }) {
+        const choice = offers.options[chosen.term];
+        if (submitted.current || !CHERRY_CONSENTS.every(item => chosen.accepted.has(item.id))) return;
         submitted.current = true;
         setBusy(true);
         setError(null);
-        const tracked = { concept, cherry_term: term, amount_krw: plan.priceKrw };
-        trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, tracked);
+        setNotice(null);
+        const tracked = { concept, cherry_term: chosen.term, amount_krw: choice.priceKrw };
+        trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, { ...tracked, resumed: chosen.resumed === true });
         try {
             const { status, data } = await postJson('/api/cherry/checkout', {
-                targetCheckId: target.id, offerCode: plan.code, expectedAmountKrw: plan.priceKrw, termsVersion: CHERRY_TERMS_VERSION,
-                consents: Object.fromEntries(CHERRY_CONSENTS.map(item => [item.id, accepted.has(item.id)])),
+                targetCheckId: target.id, offerCode: choice.code, expectedAmountKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION,
+                consents: Object.fromEntries(CHERRY_CONSENTS.map(item => [item.id, chosen.accepted.has(item.id)])),
             });
             if (status === 401) return window.location.reload();
             if (data.outcome === 'ready' && data.provider === 'groble' && typeof data.redirectUrl === 'string') {
@@ -185,6 +284,10 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 return await openTossBilling({ clientKey: String(data.clientKey), customerKey: String(data.customerKey), email, checkId: target.id });
             }
             setRelogin(data.outcome === 'phone_required');
+            // Logging in again for the phone number keeps this start, so it goes on once they are back.
+            if (data.outcome === 'phone_required') savePendingPay({
+                checkId: target.id, term: chosen.term, code: choice.code, priceKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION, at: Date.now(),
+            });
             setError(OUTCOME_MESSAGES[String(data.outcome)] ?? OUTCOME_MESSAGES.payment_unavailable);
             // The plans this member may buy changed under the card: ask the server again.
             if (data.outcome === 'price_changed' || data.outcome === 'offer_unavailable') onOffersChanged();
@@ -203,8 +306,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         <div className={`chp-plan ${term === '6m' ? 'chp-plan--premium' : 'chp-plan--light'}`}>
             {term === '6m' ? <span className="chp-ribbon">{reservation ? '사전예약 혜택' : '추천'}</span> : null}
             <div className="chp-seg" role="group" aria-label="구독 기간">
-                <button type="button" className={term === '1m' ? 'is-on' : undefined} aria-pressed={term === '1m'} onClick={() => setTerm('1m')}>1개월</button>
-                <button type="button" className={term === '6m' ? 'is-on' : undefined} aria-pressed={term === '6m'} onClick={() => setTerm('6m')}>
+                <button type="button" className={term === '1m' ? 'is-on' : undefined} aria-pressed={term === '1m'} onClick={() => pickTerm('1m')}>1개월</button>
+                <button type="button" className={term === '6m' ? 'is-on' : undefined} aria-pressed={term === '6m'} onClick={() => pickTerm('6m')}>
                     6개월{offers.options['6m'].discountPct > 0 ? <> <em>{offers.options['6m'].discountPct}% 할인</em></> : null}
                 </button>
             </div>
@@ -226,16 +329,9 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             </p>
         </div>
 
-        {/* The landing shows KakaoTalk notices; until Alimtalk is approved, members learn before paying that texts come instead. */}
-        <aside className="chp-beta">
-            <b>12월까지는 문자로 알려드려요</b>
-            <p>12월은 베타 기간이라 새 맞팔 알림과 리포트 링크를 문자로 보내드려요. 카카오 알림톡이 열리면 알림톡으로 바꿔 드릴게요.</p>
-        </aside>
-
         <div className="chp-consents" role="group" aria-label="결제 전 동의">
             <div className="chp-row chp-all">
-                <input id="chp-all" type="checkbox" checked={ready}
-                    onChange={event => setAccepted(new Set(event.target.checked ? CHERRY_CONSENTS.map(item => item.id) : []))} />
+                <input id="chp-all" type="checkbox" checked={ready} onChange={event => toggleAll(event.target.checked)} />
                 <label htmlFor="chp-all" className="chp-text">모두 동의</label>
             </div>
             {CHERRY_CONSENTS.map(item => <div className="chp-row" key={item.id}>
@@ -245,7 +341,10 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                     {item.id === 'restriction' ? <span className="chp-limit">{item.detail[0]}</span> : null}
                 </label>
                 {item.id === 'restriction' ? null : <button type="button" className="chp-view" aria-expanded={open === item.id}
-                    aria-controls={`chp-${item.id}-detail`} onClick={() => setOpen(open === item.id ? null : item.id)}>보기</button>}
+                    aria-controls={`chp-${item.id}-detail`} onClick={() => {
+                        if (open !== item.id) trackEvent(CHERRY_EVENTS.PLAN_CONSENT_OPENED, { ...seen, consent: item.id });
+                        setOpen(open === item.id ? null : item.id);
+                    }}>보기</button>}
                 {item.id !== 'restriction' && open === item.id ? <div className="chp-detail" id={`chp-${item.id}-detail`}>
                     {item.detail.map(line => <p key={line}>{line}</p>)}
                     {item.id === 'terms'
@@ -255,14 +354,24 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             </div>)}
         </div>
 
-        <div className="chp-pay">
+        <div className="chp-pay" ref={payArea}>
             {error ? <p className="ch-error" role="alert">{error}</p> : null}
+            {!error && notice ? <p className="ch-error chp-notice" role="alert">{notice}</p> : null}
             {relogin
-                ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', new URLSearchParams(window.location.search))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
-                : <button type="button" className="ch-button chp-start" disabled={!ready || busy} onClick={() => void pay()}>
+                ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', withTerm(term))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
+                // Before the consents the button looks off but still answers a tap, so the visitor learns what is missing.
+                : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={start}>
                     {busy ? '결제창을 여는 중' : '체리 시작하기'}
                 </button>}
-            {reservation ? null : <ReservationByNumber onClaimed={onOffersChanged} />}
+            {reservation ? null : <ReservationByNumber onClaimed={onOffersChanged} onOpen={() => {
+                trackEvent(CHERRY_EVENTS.PLAN_RESERVATION_OPENED, seen);
+                // Linking a reservation needs a member: a visitor logs in, and a reserver's price comes with it.
+                if (signedIn) return true;
+                // This login is for the reservation, not a start tapped earlier.
+                clearPendingPay();
+                onSignIn?.('reservation', term);
+                return false;
+            }} />}
         </div>
     </section>;
 }
