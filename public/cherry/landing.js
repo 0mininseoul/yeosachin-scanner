@@ -2,6 +2,20 @@ import { parseReservationSource, sourceFromReferrer } from './reservation-source
 import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
 import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from './entry-source.mjs';
 
+// The landing is served from the Cherry host, which cannot read the main host's session, so the main host is asked
+// whether this browser is signed in. A signed-in member gets 내 서비스 in place of 로그인.
+const headerLogin = document.querySelector('.header-login');
+if (headerLogin) {
+  fetch(new URL('/api/cherry/session', headerLogin.href), { credentials: 'include', cache: 'no-store' })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((session) => {
+      if (session?.signedIn !== true) return;
+      headerLogin.textContent = '내 서비스';
+      headerLogin.href = new URL('/cherry/home', headerLogin.href).href;
+    })
+    .catch(() => {});
+}
+
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const sourceKey = 'cherry:pre-reservation:2026-11:source';

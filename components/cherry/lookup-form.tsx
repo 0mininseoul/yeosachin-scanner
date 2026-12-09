@@ -6,8 +6,10 @@ import type { CherrySubject } from './start-flow-state';
  * The start page's ID field: shown first, and again with a red message when a lookup found nothing to register.
  * Without `onSubmit` (the console's copy of the screen) the field is read-only and the button sends nothing.
  */
-export function CherryLookupForm({ subject, username, message, busy, onUsernameChange, onSubmit }: {
+export function CherryLookupForm({ subject, username, message, notFound = false, busy, onUsernameChange, onSubmit }: {
     subject: CherrySubject; username: string; message: string | null; busy: boolean;
+    /** The message says the ID does not exist: offer the Instagram app, where the exact ID can be checked. */
+    notFound?: boolean;
     onUsernameChange?: (value: string) => void; onSubmit?: () => void;
 }) {
     return <>
@@ -23,6 +25,9 @@ export function CherryLookupForm({ subject, username, message, busy, onUsernameC
                 </div>
             </div>
             {message ? <p className="ch-error" role="alert">{message}</p> : null}
+            {/* On phones the Instagram link opens the app. */}
+            {message && notFound ? <a className="ch-error-link" href="https://www.instagram.com/" target="_blank" rel="noreferrer noopener">
+                인스타그램 앱 열어서 아이디 확인하기</a> : null}
             <button type="submit" className="ch-button" disabled={busy || username.trim() === ''}>{busy ? '확인 요청 중' : '계정 확인하기'}</button>
         </form>
         <ul className="ch-facts">

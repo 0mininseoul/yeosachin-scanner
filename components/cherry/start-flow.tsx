@@ -262,6 +262,6 @@ export function CherryStartFlow({
     }
 
     const problem = target?.result ? cherryResultMessage(target.result) : null;
-    return <CherryLookupForm subject={subject} username={username} message={error || problem} busy={busy}
+    return <CherryLookupForm subject={subject} username={username} message={error || problem} notFound={!error && target?.result === 'not_found'} busy={busy}
         onUsernameChange={setUsername} onSubmit={() => { if (!busy) void findAccount(username, 'start'); }} />;
 }

@@ -67,7 +67,7 @@ export default async function CherryHomePage({ searchParams }: { searchParams: P
     await noteCherryMember(user);
     const home = await loadHome(user.id);
     return <main className="ch-column">
-        <CherryBar />
+        <CherryBar signOut />
         <CherryHomeView {...home} pay={typeof query.pay === 'string' ? query.pay : null} />
     </main>;
 }

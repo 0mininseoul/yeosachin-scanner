@@ -17,7 +17,8 @@ export function CherryLookupScreen({ target, subject, signedIn }: { target: Cher
             {cherryLookupShowsAccount(target)
                 // Whether the member's reservation was confirmed then is not kept, so the fold shows as for most visitors.
                 ? <CherryTargetResult preview target={target} subject={subject} signedIn={signedIn} reservationVerified={false} />
-                : <CherryLookupForm subject={subject} username={target.username} message={cherryResultMessage(target.result ?? 'unavailable')} busy={false} />}
+                : <CherryLookupForm subject={subject} username={target.username} message={cherryResultMessage(target.result ?? 'unavailable')}
+                    notFound={target.result === 'not_found'} busy={false} />}
         </main>
         <CherryFooter live />
     </>;

@@ -1,13 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
 import { CHERRY_EVENTS, flushAnalytics, trackEvent } from '@/lib/services/analytics';
 import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
 import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
+import { CHERRY_EARLYBIRD_ENDS_AT } from '@/lib/services/cherry/landing-earlybird';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import { CherryFace } from './shell';
 import { cherryStartPath } from './start-flow-state';
@@ -42,6 +43,48 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), cache: 'no-store',
     });
     return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, unknown> };
+}
+
+const two = (value: number) => String(value).padStart(2, '0');
+const PRICE_SWITCH_GRACE_MS = 5_000;
+
+/** "1일 02:13:45", or "02:13:45" on the last day. */
+function countdownText(ms: number): string {
+    const seconds = Math.floor(ms / 1000);
+    const days = Math.floor(seconds / 86_400);
+    const clock = `${two(Math.floor(seconds / 3600) % 24)}:${two(Math.floor(seconds / 60) % 60)}:${two(seconds % 60)}`;
+    return days > 0 ? `${days}일 ${clock}` : clock;
+}
+
+/**
+ * The bar over the early-bird card: counts down to the end of the early-bird prices (CHERRY_EARLYBIRD_ENDS_AT,
+ * 12/11 14:00 KST, the same instant as cherry_offers earlybird_* ends_at), then asks the server for the new prices.
+ * The clock starts after mount, so the server's markup and the first render agree.
+ */
+function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
+    const [now, setNow] = useState<number | null>(null);
+    const ended = useRef(onEnded);
+    useEffect(() => { ended.current = onEnded; }, [onEnded]);
+    useEffect(() => {
+        let done = false;
+        const tick = () => {
+            const current = Date.now();
+            setNow(current);
+            // A few seconds late, so a phone clock running ahead of the server's still gets the new prices.
+            if (!done && current >= CHERRY_EARLYBIRD_ENDS_AT + PRICE_SWITCH_GRACE_MS) {
+                done = true;
+                ended.current();
+            }
+        };
+        tick();
+        const timer = window.setInterval(tick, 1000);
+        return () => window.clearInterval(timer);
+    }, []);
+    if (now !== null && now >= CHERRY_EARLYBIRD_ENDS_AT) return null;
+    return <div className="chp-timer" role="timer" aria-live="off" aria-label="얼리버드 할인 종료까지 남은 시간">
+        <span className="chp-timer-label"><span><i className="chp-timer-dot" aria-hidden="true" />얼리버드 할인 종료까지</span><small>12월 11일(금) 오후 2시 종료</small></span>
+        <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(CHERRY_EARLYBIRD_ENDS_AT - now)}</b>
+    </div>;
 }
 
 /** "Did you pre-reserve?" under the early-bird card: links the reservation by its number, no SMS code. */
@@ -153,6 +196,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     }
 
     return <section className="chp" aria-label="구독 요금제">
+        {offers.audience === 'earlybird' && offers.options['1m'].code === 'earlybird_monthly'
+            ? <EarlybirdCountdown onEnded={onOffersChanged} /> : null}
         <span className="chp-chip"><CherryFace src={target.imagePath} name={target.username} />@{target.username}</span>
         <h1 className="ch-title chp-title">{reservation ? <>사전예약 전용 혜택가로<br />지금 시작할 수 있어요</> : '새 맞팔 알림을 시작할게요'}</h1>
         <div className={`chp-plan ${term === '6m' ? 'chp-plan--premium' : 'chp-plan--light'}`}>
