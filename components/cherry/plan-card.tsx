@@ -82,7 +82,7 @@ function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
     }, []);
     if (now !== null && now >= CHERRY_EARLYBIRD_ENDS_AT) return null;
     return <div className="chp-timer" role="timer" aria-live="off" aria-label="얼리버드 할인 종료까지 남은 시간">
-        <span className="chp-timer-label"><span><i className="chp-timer-dot" aria-hidden="true" />얼리버드 할인 종료까지</span><small>12월 11일(금) 오후 2시 종료</small></span>
+        <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />얼리버드 할인 종료까지</span>
         <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(CHERRY_EARLYBIRD_ENDS_AT - now)}</b>
     </div>;
 }

@@ -3,17 +3,41 @@ import { cherryAttribution, cherryAttributionCookie } from './attribution.mjs';
 import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from './entry-source.mjs';
 
 // The landing is served from the Cherry host, which cannot read the main host's session, so the main host is asked
-// whether this browser is signed in. A signed-in member gets 내 서비스 in place of 로그인.
+// whether this browser is signed in. A signed-in member gets a 내 서비스 button in place of 로그인.
 const headerLogin = document.querySelector('.header-login');
 if (headerLogin) {
   fetch(new URL('/api/cherry/session', headerLogin.href), { credentials: 'include', cache: 'no-store' })
     .then((response) => (response.ok ? response.json() : null))
     .then((session) => {
       if (session?.signedIn !== true) return;
-      headerLogin.textContent = '내 서비스';
+      headerLogin.innerHTML = '내 서비스<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
       headerLogin.href = new URL('/cherry/home', headerLogin.href).href;
+      headerLogin.classList.add('is-member');
+      headerLogin.removeAttribute('aria-haspopup');
     })
     .catch(() => {});
+}
+
+// 로그인 opens the Kakao login right here instead of the login screen. Its button opens a main-host page that hands
+// over to Kakao at once (/cherry/login/kakao). Without dialog support the link still goes to the login screen.
+const loginDialog = document.querySelector('#login-dialog');
+if (headerLogin && loginDialog && typeof loginDialog.showModal === 'function') {
+  const kakao = loginDialog.querySelector('[data-login-kakao]');
+  headerLogin.addEventListener('click', (event) => {
+    if (headerLogin.classList.contains('is-member') || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    document.documentElement.classList.add('is-locked');
+    loginDialog.showModal();
+    // The dialog itself takes focus, so a tap does not light up the close button's focus ring. Tab reaches the controls.
+    loginDialog.focus();
+  });
+  loginDialog.addEventListener('close', () => document.documentElement.classList.remove('is-locked'));
+  // A click on the dimmed backdrop lands on the dialog itself; the card fills the dialog.
+  loginDialog.addEventListener('click', (event) => { if (event.target === loginDialog) loginDialog.close(); });
+  loginDialog.querySelector('[data-login-close]')?.addEventListener('click', () => loginDialog.close());
+  kakao?.addEventListener('click', () => kakao.setAttribute('aria-busy', 'true'));
+  // Back from Kakao may bring this page back from the browser's cache: the button works again.
+  window.addEventListener('pageshow', (event) => { if (event.persisted) kakao?.removeAttribute('aria-busy'); });
 }
 
 const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
