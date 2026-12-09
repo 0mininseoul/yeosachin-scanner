@@ -63,7 +63,7 @@ function LookupShares({ counts, query }: { counts: Record<Outcome, number>; quer
             </div>)}
         </dl>
         <p className="ac-lookup-share-note">
-            {query ? `'${query}' 검색 결과 ${COUNT.format(total)}건 기준. ` : `전체 ${COUNT.format(total)}건 기준. `}
+            {query ? `'${query}' 검색 결과 ${COUNT.format(total)}건 기준(결과 필터와 무관). ` : `전체 ${COUNT.format(total)}건 기준(결과 필터와 무관). `}
             기타: {OTHER_OUTCOMES.map(value => OUTCOMES[value].label).join('·')}
         </p>
     </div>;
