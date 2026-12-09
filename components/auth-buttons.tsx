@@ -63,6 +63,67 @@ export async function performOAuthSignIn({
     }
 }
 
+/**
+ * Sends the browser to the provider's login. Shared by the buttons below and Cherry's direct Kakao link
+ * (/cherry/login/kakao, opened from the Cherry landing's login dialog). False when the login could not start.
+ */
+export async function startOAuthSignIn(provider: OAuthProvider, {
+    redirectTo, checkoutAttemptId, promptKakaoLogin = false, replaceHistory = false,
+}: {
+    redirectTo: string; checkoutAttemptId?: string; promptKakaoLogin?: boolean;
+    /** Leave the current page out of the history, so Back from the provider skips it (a page that only redirects). */
+    replaceHistory?: boolean;
+}): Promise<boolean> {
+    try {
+        const supabase = createClient();
+        const appOrigin = appOriginForRequest(window.location.href);
+        const nextUrl = appRedirectUrlForRequest(window.location.href, redirectTo);
+        const nextPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+        writeOAuthRedirectIntentCookie(
+            nextPath,
+            value => { document.cookie = value; },
+            window.location.protocol === 'https:',
+        );
+        const callbackUrl = new URL('/auth/callback', appOrigin);
+        callbackUrl.searchParams.set(
+            'next',
+            nextPath
+        );
+        addAnonymousPreflightOAuthContinuation(callbackUrl, nextUrl);
+        // Supabase joins its native scopes with spaces. Kakao expects its
+        // consent items to arrive in the provider's comma-separated scope.
+        // A Cherry login also asks for the Kakao Talk channel consent (plusfriends, 필수 in the app since 2026-12-09)
+        // so the consent screen offers the Cherry channel (the app's 대표 채널). The analyzer's logins stay as they were.
+        const queryParams = provider === 'kakao' ? {
+            scope: `${KAKAO_SCOPE}${isCherryPath(nextUrl.pathname) ? ',plusfriends' : ''}`,
+            ...(promptKakaoLogin ? { prompt: 'login' } : {}),
+        } : undefined;
+        const { error } = await performOAuthSignIn({
+            provider,
+            checkoutAttemptId,
+            options: {
+                redirectTo: callbackUrl.toString(),
+                queryParams,
+            },
+            signInWithOAuth: async (input) => {
+                if (!replaceHistory) return supabase.auth.signInWithOAuth(input);
+                const result = await supabase.auth.signInWithOAuth({ ...input, options: { ...input.options, skipBrowserRedirect: true } });
+                if (!result.error && result.data.url) window.location.replace(result.data.url);
+                return result;
+            },
+            storage: availableAnalyticsSessionStorage(),
+        });
+        if (error) {
+            console.error(`${provider} login error:`, error);
+            return false;
+        }
+        return true;
+    } catch (e) {
+        console.error(`${provider} login error:`, e);
+        return false;
+    }
+}
+
 // Kakao OAuth button, shared by the /login 페이지·로그인 모달.
 // 로그인 버튼만 필요하므로 full useAuth(유저 조회/구독) 대신 supabase를 직접 호출한다.
 export function AuthButtons({
@@ -87,51 +148,11 @@ export function AuthButtons({
         if (disabled || signInStarted.current) return;
         signInStarted.current = true;
         setPending(provider);
-        try {
-            const supabase = createClient();
-            const appOrigin = appOriginForRequest(window.location.href);
-            const nextUrl = appRedirectUrlForRequest(window.location.href, redirectTo);
-            const nextPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
-            writeOAuthRedirectIntentCookie(
-                nextPath,
-                value => { document.cookie = value; },
-                window.location.protocol === 'https:',
-            );
-            const callbackUrl = new URL('/auth/callback', appOrigin);
-            callbackUrl.searchParams.set(
-                'next',
-                nextPath
-            );
-            addAnonymousPreflightOAuthContinuation(callbackUrl, nextUrl);
-            // Supabase joins its native scopes with spaces. Kakao expects its
-            // consent items to arrive in the provider's comma-separated scope.
-            // A Cherry login also asks for the Kakao Talk channel consent (plusfriends, 필수 in the app since 2026-12-09)
-            // so the consent screen offers the Cherry channel (the app's 대표 채널). The analyzer's logins stay as they were.
-            const queryParams = provider === 'kakao' ? {
-                scope: `${KAKAO_SCOPE}${isCherryPath(nextUrl.pathname) ? ',plusfriends' : ''}`,
-                ...(promptKakaoLogin ? { prompt: 'login' } : {}),
-            } : undefined;
-            const { error } = await performOAuthSignIn({
-                provider,
-                checkoutAttemptId,
-                options: {
-                    redirectTo: callbackUrl.toString(),
-                    queryParams,
-                },
-                signInWithOAuth: (input) => supabase.auth.signInWithOAuth(input),
-                storage: availableAnalyticsSessionStorage(),
-            });
-            if (error) {
-                console.error(`${provider} login error:`, error);
-                signInStarted.current = false;
-                setPending(null);
-            }
-            // 성공 시 브라우저가 OAuth 제공자로 리다이렉트됨
-        } catch (e) {
-            console.error(`${provider} login error:`, e);
+        if (!await startOAuthSignIn(provider, { redirectTo, checkoutAttemptId, promptKakaoLogin })) {
             signInStarted.current = false;
             setPending(null);
         }
+        // 성공 시 브라우저가 OAuth 제공자로 리다이렉트됨
     };
 
     return (

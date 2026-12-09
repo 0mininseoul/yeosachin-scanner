@@ -9,7 +9,7 @@ import { useAnalysisV2Preflight } from '@/hooks/useAnalysisV2Preflight';
 import ResultPage from '@/app/result/[requestId]/page';
 import { projectDevUiResult } from '@/lib/services/dev-ui/projection';
 import { buildDevUiPlanSnapshot } from '@/lib/services/dev-ui/contracts';
-import { AuthButtons } from '@/components/auth-buttons';
+import { AuthButtons, startOAuthSignIn } from '@/components/auth-buttons';
 import * as authAnalytics from '@/lib/services/analytics-auth';
 import * as analytics from '@/lib/services/analytics';
 import AnalyzePage from '@/app/analyze/page';
@@ -189,6 +189,19 @@ describe('Dev mock checkout and order reading UI', () => {
             scope: 'account_email,profile_nickname,profile_image,name,gender,birthyear,phone_number,plusfriends',
         });
         expect(new URL(input.options.redirectTo).searchParams.get('next')).toBe('/cherry/start?check=abc&step=plan');
+    });
+    it('leaves the Cherry landing\'s direct Kakao page out of the history, so Back from Kakao skips it', async () => {
+        vi.stubEnv('NEXT_PUBLIC_DEPLOYMENT_ROLE', 'production');
+        browser.jsdom.reconfigure({ url: 'https://yeosachin.com/cherry/login/kakao?redirectTo=%2Fcherry%2Fhome' });
+        vi.spyOn(authAnalytics, 'beginPendingAuthEvent').mockReturnValue(false);
+        oauth.signInWithOAuth.mockResolvedValue({ error: null, data: { url: 'https://kauth.kakao.com/oauth/authorize' } });
+
+        await expect(startOAuthSignIn('kakao', { redirectTo: '/cherry/home', replaceHistory: true })).resolves.toBe(true);
+
+        const input = oauth.signInWithOAuth.mock.calls[0][0];
+        expect(input.options.skipBrowserRedirect).toBe(true);
+        expect(input.options.queryParams.scope).toContain(',plusfriends');
+        expect(new URL(input.options.redirectTo).searchParams.get('next')).toBe('/cherry/home');
     });
     it('loads the existing result UI through Dev V2 without auto sharing, feedback, or deletion calls', async () => {
         const snapshot = buildDevUiPlanSnapshot().basic;
