@@ -3,6 +3,7 @@ import { ApifyApiError } from 'apify-client';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
     prepareAnalysisV2ProviderRunsForTerminalFailure,
+    reconcileAnalysisV2ProviderRunUsageNow,
     reconcileAnalysisV2ProviderUsage,
     settleActiveAnalysisV2ProviderRuns,
 } from '../../../lib/services/analysis/v2-provider-lifecycle';
@@ -246,6 +247,45 @@ describe('analysis V2 paid-provider lifecycle', () => {
         expect(providerStore.reconcileUsage).toHaveBeenCalledWith(
             expect.objectContaining({ actualUsageUsd: 0.2, status: 'succeeded' })
         );
+    });
+
+    it('settles one timed-out run now and returns null while it cannot be settled yet', async () => {
+        const timedOut = run(1, { status: 'timed_out', terminalizedAt: '2026-07-14T00:01:00.000Z' });
+        const settled = run(1, {
+            status: 'timed_out',
+            actualUsageUsd: 0,
+            terminalizedAt: '2026-07-14T00:01:00.000Z',
+            usageReconciledAt: '2026-07-14T00:02:00.000Z',
+        });
+        const reconcileUsage = vi.fn()
+            .mockResolvedValueOnce(settled)
+            .mockRejectedValueOnce(new Error('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'));
+        const providerStore = store({ reconcileUsage });
+        const clientForSlot = vi.fn(() => ({
+            run: () => ({
+                get: async () => ({ status: 'TIMED-OUT', usageTotalUsd: 0 }),
+                abort: vi.fn(),
+                waitForFinish: vi.fn(),
+            }),
+        }));
+        const onUsageReconciliationFailure = vi.fn();
+
+        await expect(reconcileAnalysisV2ProviderRunUsageNow(timedOut, {
+            store: providerStore, clientForSlot, onUsageReconciliationFailure,
+        })).resolves.toEqual(settled);
+        expect(reconcileUsage).toHaveBeenCalledWith(expect.objectContaining({
+            status: 'timed_out', actualUsageUsd: 0, runId: timedOut.runId,
+        }));
+        await expect(reconcileAnalysisV2ProviderRunUsageNow(timedOut, {
+            store: providerStore, clientForSlot, onUsageReconciliationFailure,
+        })).resolves.toBeNull();
+        expect(onUsageReconciliationFailure).toHaveBeenCalledExactlyOnceWith({
+            credentialSlot: timedOut.credentialSlot, reason: 'ledger_write_failed',
+        });
+        await expect(reconcileAnalysisV2ProviderRunUsageNow(settled, {
+            store: providerStore, clientForSlot,
+        })).resolves.toBe(settled);
+        expect(clientForSlot).toHaveBeenCalledTimes(2);
     });
 
     it('reports a PII-free source-read failure without reconciling a terminal ledger', async () => {

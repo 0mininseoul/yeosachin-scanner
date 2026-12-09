@@ -762,6 +762,7 @@ function throwRpcError(error: RpcError, operation: string): never {
         error.message === 'ANALYSIS_V2_PROVIDER_RUN_CLEANUP_REQUIRED'
         || error.message === 'ANALYSIS_V2_PROVIDER_RUN_CLEANUP_NOT_READY'
         || error.message === 'ANALYSIS_V2_AUTHORIZED_TEST_POLICY_SLOT_MISMATCH'
+        || error.message === 'ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN'
     ) {
         throw new Error(error.message);
     }

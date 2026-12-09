@@ -313,60 +313,9 @@ export async function reconcileAnalysisV2ProviderUsage(
                 return false;
             }
         }
-        if (!run.runId || !terminalStatusForStored(run.status)) {
-            reportUsageReconciliationFailure(run, 'stored_run_invalid', dependencies);
-            return false;
-        }
-
-        let snapshot: ApifyRunSnapshot | undefined;
-        try {
-            snapshot = await lifecycleClient(
-                run.credentialSlot,
-                dependencies
-            ).run(run.runId).get();
-            if (!snapshot) {
-                reportUsageReconciliationFailure(run, 'provider_run_missing', dependencies);
-                return false;
-            }
-        } catch (error) {
-            reportUsageReconciliationFailure(
-                run,
-                providerReadFailureReason(error),
-                dependencies,
-            );
-            return false;
-        }
-
-        const status = terminalStatus(snapshot.status);
-        if (status !== run.status) {
-            reportUsageReconciliationFailure(run, 'remote_status_mismatch', dependencies);
-            return false;
-        }
-        let usageTotalUsd: number | null;
-        try {
-            usageTotalUsd = terminalUsageTotalUsd(snapshot, run.maxChargeUsd);
-        } catch {
-            reportUsageReconciliationFailure(run, 'remote_usage_invalid', dependencies);
-            return false;
-        }
-        if (usageTotalUsd === null) {
-            reportUsageReconciliationFailure(run, 'remote_usage_missing', dependencies);
-            return false;
-        }
-        let reconciled: StoredAnalysisV2ProviderRun;
-        try {
-            reconciled = await store.reconcileUsage({
-                reservationToken: run.reservationToken,
-                runId: run.runId,
-                logicalProvider: run.logicalProvider,
-                actorId: run.actorId,
-                credentialSlot: run.credentialSlot,
-                maxChargeUsd: run.maxChargeUsd,
-                status,
-                actualUsageUsd: usageTotalUsd,
-            });
-        } catch {
-            reportUsageReconciliationFailure(run, 'ledger_write_failed', dependencies);
+        const reconciled = await recordTerminalUsage(run, store, dependencies);
+        if (typeof reconciled === 'string') {
+            reportUsageReconciliationFailure(run, reconciled, dependencies);
             return false;
         }
         if (!run.revenueCostSettlementRequired) return true;
@@ -400,6 +349,71 @@ export async function reconcileAnalysisV2ProviderUsage(
         failed: outcomes.length - reconciled,
         hasMore: rows.length === ANALYSIS_V2_PROVIDER_LIFECYCLE_MAX_ROWS,
     });
+}
+
+/**
+ * Read one terminal run's usage from Apify and record it through the ledger RPC.
+ * Returns the reconciled row, or the reason it could not be reconciled yet.
+ */
+async function recordTerminalUsage(
+    run: StoredAnalysisV2ProviderRun,
+    store: AnalysisV2ProviderRunStore,
+    dependencies: ProviderLifecycleDependencies,
+): Promise<StoredAnalysisV2ProviderRun | AnalysisV2ProviderReconciliationFailureReason> {
+    if (!run.runId || !terminalStatusForStored(run.status)) return 'stored_run_invalid';
+    let snapshot: ApifyRunSnapshot | undefined;
+    try {
+        snapshot = await lifecycleClient(run.credentialSlot, dependencies).run(run.runId).get();
+    } catch (error) {
+        return providerReadFailureReason(error);
+    }
+    if (!snapshot) return 'provider_run_missing';
+    const status = terminalStatus(snapshot.status);
+    if (status !== run.status) return 'remote_status_mismatch';
+    let usageTotalUsd: number | null;
+    try {
+        usageTotalUsd = terminalUsageTotalUsd(snapshot, run.maxChargeUsd);
+    } catch {
+        return 'remote_usage_invalid';
+    }
+    if (usageTotalUsd === null) return 'remote_usage_missing';
+    try {
+        return await store.reconcileUsage({
+            reservationToken: run.reservationToken,
+            runId: run.runId,
+            logicalProvider: run.logicalProvider,
+            actorId: run.actorId,
+            credentialSlot: run.credentialSlot,
+            maxChargeUsd: run.maxChargeUsd,
+            status,
+            actualUsageUsd: usageTotalUsd,
+        });
+    } catch {
+        return 'ledger_write_failed';
+    }
+}
+
+/**
+ * Reconcile one terminal run now, through the same authenticated Apify read and
+ * ledger RPC as the scheduled sweep. A worker uses it before it decides whether a
+ * failed run was billed. Returns null when the run cannot be settled yet (the RPC
+ * waits 30 seconds after the terminal checkpoint); the sweep keeps retrying it.
+ */
+export async function reconcileAnalysisV2ProviderRunUsageNow(
+    run: StoredAnalysisV2ProviderRun,
+    dependencies: ProviderLifecycleDependencies = {},
+): Promise<StoredAnalysisV2ProviderRun | null> {
+    if (run.usageReconciledAt !== null && run.actualUsageUsd !== null) return run;
+    const reconciled = await recordTerminalUsage(
+        run,
+        dependencies.store ?? analysisV2ProviderRunStore,
+        dependencies,
+    );
+    if (typeof reconciled === 'string') {
+        reportUsageReconciliationFailure(run, reconciled, dependencies);
+        return null;
+    }
+    return reconciled;
 }
 
 function terminalStatusForStored(

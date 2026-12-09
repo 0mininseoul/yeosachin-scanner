@@ -139,6 +139,9 @@ describe('analysis V2 worker error codes', () => {
         ['RESULT_IMAGE_CAPTURE_SOURCE_DRIFT', 'permanent'],
         ['ANALYSIS_V2_PROFILE_GENDER_PLAN_DRIFT', 'permanent'],
         ['ANALYSIS_V2_PROFILE_GENDER_PLAN_PERSISTENCE_ERROR', 'transient'],
+        ['ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME', 'transient'],
+        ['ANALYSIS_V2_PROFILE_REPLACEMENT_RUN_FORBIDDEN', 'permanent'],
+        ['ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED', 'permanent'],
     ])('preserves the worker receipt and retry behavior for %s', (code, disposition) => {
         expect(classifyAnalysisV2JobFailure(new Error(code))).toMatchObject({ code, disposition });
     });

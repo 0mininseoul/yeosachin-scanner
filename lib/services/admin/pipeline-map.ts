@@ -296,7 +296,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Apify',
         numbers: [{ label: '배치 크기', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) }],
-        failure: 'Apify 실행 자리가 부족하면 현재 배치를 대기열에서 다시 시도합니다. 베타 무료 주문과 Plus 같은 비매출 테스트 주문은 Apify 직행 대상이 아니어서 프로필 수집 단계에서 설정 오류로 멈춥니다. 함께 진행되던 관계 수집은 이미 Apify를 썼을 수 있습니다.',
+        failure: 'Apify 실행 자리가 부족하면 현재 배치를 대기열에서 다시 시도합니다. 일반 유료 주문의 후보 배치에서 Apify 실행이 시간 초과·오류로 끝나고 과금이 $0이면 정산을 확인한 뒤 새 실행으로 최대 2번 다시 수집합니다. 과금된 실패, 3번째 실패, 지정 복구·대상 프로필의 실패는 외부 서비스 실패로 멈춥니다. 베타 무료 주문과 Plus 같은 비매출 테스트 주문은 Apify 직행 대상이 아니어서 프로필 수집 단계에서 설정 오류로 멈춥니다. 함께 진행되던 관계 수집은 이미 Apify를 썼을 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/instagram/scraper.ts'],
     },
     profile_ai: {

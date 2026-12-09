@@ -38,6 +38,7 @@ export const ALLOWED_FIELD_NAMES = [
     'result_count',
     'error_name',
     'error_code',
+    'fence_source_code',
     'error_site',
     'schema_issue_code',
     'schema_issue_path',
@@ -592,6 +593,7 @@ function sanitizeField(name: string, value: unknown): SanitizedValue | undefined
         case 'error_name':
             return safeErrorName(value);
         case 'error_code':
+        case 'fence_source_code':
             return safeErrorCode(value);
         case 'error_site':
             return safeString(value, /^(?:lib\/services\/(?:analysis|ai)\/[a-z0-9-]+\.ts|\.next\/server\/chunks\/[0-9]+\.js):[0-9]{1,8}:[0-9]{1,8}$/);

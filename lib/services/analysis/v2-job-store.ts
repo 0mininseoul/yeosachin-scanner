@@ -224,9 +224,13 @@ export class AnalysisV2DispatchScanUnavailableError extends Error {
 }
 
 export class AnalysisV2JobFenceError extends Error {
-    constructor() {
+    /** The fence code that stopped the job, when it came from a stage, for the stale_delivery log. */
+    readonly sourceCode?: string;
+
+    constructor(sourceCode?: string) {
         super('ANALYSIS_V2_JOB_FENCE_MISMATCH');
         this.name = 'AnalysisV2JobFenceError';
+        if (sourceCode) this.sourceCode = sourceCode;
     }
 }
 

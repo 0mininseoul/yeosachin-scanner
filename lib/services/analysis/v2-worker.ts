@@ -956,6 +956,7 @@ const TRANSIENT_FAILURE_CODES = new Set([
     'ANALYSIS_V2_PROFILE_CHECKPOINT_NOT_READY',
     'ANALYSIS_V2_PROFILE_CONSUMER_NOT_READY',
     'ANALYSIS_V2_PROFILE_CONSUMER_RETRYABLE_OUTCOME',
+    'ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME',
     'ANALYSIS_V2_PROGRESS_CONFLICT',
     'ANALYSIS_V2_PROVIDER_RUN_ALREADY_RESERVED',
     'ANALYSIS_V2_PROVIDER_ADMISSION_CAPACITY_PENDING',
@@ -1575,7 +1576,7 @@ export async function processAnalysisV2TaskDelivery(
         }
         const failure = classifyAnalysisV2JobFailure(error);
         if (failure.disposition === 'fence') {
-            throw new AnalysisV2JobFenceError();
+            throw new AnalysisV2JobFenceError(failure.code);
         }
         if (isAiAdmissionFailureCode(failure.code)) {
             const deferred = await store.deferAiCapacity(claim, failure.code);

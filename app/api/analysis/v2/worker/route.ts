@@ -118,6 +118,7 @@ function emitWorkerOutcome(input: {
     disposition: string;
     retryable?: boolean;
     errorCode?: string;
+    fenceSourceCode?: string;
 }): void {
     try {
         operationalLogger.emit({
@@ -135,6 +136,7 @@ function emitWorkerOutcome(input: {
                 disposition: input.disposition,
                 ...(input.retryable !== undefined ? { retryable: input.retryable } : {}),
                 ...(input.errorCode ? { error_code: input.errorCode } : {}),
+                ...(input.fenceSourceCode ? { fence_source_code: input.fenceSourceCode } : {}),
             },
         });
     } catch {
@@ -488,6 +490,7 @@ async function handlePOST(
                 jobKey,
                 disposition: 'stale_delivery',
                 errorCode: 'ANALYSIS_V2_JOB_FENCE_MISMATCH',
+                fenceSourceCode: error.sourceCode,
             });
             return NextResponse.json({ status: 'stale_delivery' });
         }

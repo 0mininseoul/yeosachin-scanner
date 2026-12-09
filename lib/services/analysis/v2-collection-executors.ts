@@ -137,6 +137,7 @@ import {
     type AnalysisV2ProviderRunStore,
     type StoredAnalysisV2ProviderRun,
 } from './v2-provider-run-store';
+import { reconcileAnalysisV2ProviderRunUsageNow } from './v2-provider-lifecycle';
 import {
     analysisV2ProviderRunAdoptionStore,
     bindAdoptedProviderRunOrFallback,
@@ -237,6 +238,8 @@ export interface AnalysisV2CollectionExecutorDependencies {
     /** Created only after the strict request/job lineage is proven in the relationships executor. */
     revenueGenderRoutingAssessorFactory?: RevenueGenderRoutingAssessorFactory;
     revenueGenderRoutingAssessor?: RevenueGenderRoutingAssessor;
+    /** Settles one terminal provider run's usage now (Apify read + ledger RPC). */
+    reconcileProviderRunUsage?: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
     env?: Record<string, string | undefined>;
 }
 
@@ -271,16 +274,19 @@ interface ResolvedDependencies {
     revenueGenderRoutingInputPreparer: RevenueGenderRoutingInputPreparer | undefined;
     revenueGenderRoutingAssessorFactory: RevenueGenderRoutingAssessorFactory | null;
     revenueGenderRoutingAssessor: RevenueGenderRoutingAssessor | null;
+    reconcileProviderRunUsage: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
     env: Record<string, string | undefined>;
 }
 
 function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependencies {
+    const providerRunStore = input.providerRunStore ?? analysisV2ProviderRunStore;
+    const env = input.env ?? process.env;
     return {
         requestContextStore: input.requestContextStore ?? analysisV2CollectionRequestContextStore,
         evidenceStore: input.evidenceStore ?? analysisV2EvidenceStore,
         profileCheckpointStore:
             input.profileCheckpointStore ?? analysisV2ProfileFetchCheckpointStore,
-        providerRunStore: input.providerRunStore ?? analysisV2ProviderRunStore,
+        providerRunStore,
         providerAdmissionStore: input.providerAdmissionStore,
         revenueCostOperationStore:
             input.revenueCostOperationStore ?? analysisV2RevenueCostOperationStore,
@@ -313,7 +319,9 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
         revenueGenderRoutingInputPreparer: input.revenueGenderRoutingInputPreparer,
         revenueGenderRoutingAssessorFactory: input.revenueGenderRoutingAssessorFactory ?? null,
         revenueGenderRoutingAssessor: input.revenueGenderRoutingAssessor ?? null,
-        env: input.env ?? process.env,
+        reconcileProviderRunUsage: input.reconcileProviderRunUsage
+            ?? (run => reconcileAnalysisV2ProviderRunUsageNow(run, { store: providerRunStore, env })),
+        env,
     };
 }
 
@@ -1959,6 +1967,76 @@ async function loadRetainedAbortedProfile(input: {
     }
 }
 
+/** A $0 timed-out or failed profile run may be replaced by a new run this many times per batch. */
+const PROFILE_RUN_REPLACEMENT_LIMIT = 2;
+const REPLACEABLE_PROFILE_RUN_STATUSES: ReadonlySet<StoredAnalysisV2ProviderRun['status']> =
+    new Set(['timed_out', 'failed']);
+const PROFILE_BATCH_JOB_KEY_PATTERN = /^track:profiles:batch:[0-9]+$/;
+
+/**
+ * Generation n (>= 1) of a candidate profile batch. The input hash stays the
+ * generation-0 hash; the reservation RPC derives and checks the same key.
+ */
+function profileRunReplacementOperationKey(baseOperationKey: string, generation: number): string {
+    return createAnalysisV2ProviderOperationKey(
+        'profile-fallback',
+        canonicalProviderInput(['profile-fallback-replacement-v1', baseOperationKey, String(generation)]),
+    );
+}
+
+/**
+ * Ordinary paid Earlybird candidate batches only: order-specific recoveries,
+ * the target profile and revenue tests keep their single exact run.
+ */
+function profileRunReplacementEligible(input: {
+    claim: AnalysisV2CollectionJobClaim;
+    request: AnalysisV2CollectionRequestContext;
+    operation: 'target-profile' | 'profile-fallback';
+    hasScopedFallback: boolean;
+}): boolean {
+    const { claim, request } = input;
+    return input.operation === 'profile-fallback'
+        && PROFILE_BATCH_JOB_KEY_PATTERN.test(claim.jobKey)
+        && !input.hasScopedFallback
+        && !isRevenueCostLedgerRequest(request)
+        && !request.paidCouponProfileReplay
+        && !request.paidVertexIncidentRecovery
+        && retainedAbortedProfileContract(request) === null;
+}
+
+/**
+ * Pick the batch's current run generation. A $0 timed-out or failed run is
+ * replaced by the next generation; a billed one, or one past the limit, stops
+ * the batch. The same database state always yields the same key, so a retry
+ * after a saved checkpoint reads that checkpoint back.
+ */
+async function selectFreshProfileOperationKey(input: {
+    dependencies: ResolvedDependencies;
+    claim: AnalysisV2CollectionJobClaim;
+    baseOperationKey: string;
+}): Promise<string> {
+    const { dependencies, claim, baseOperationKey } = input;
+    let operationKey = baseOperationKey;
+    for (let generation = 1; ; generation += 1) {
+        const run = await dependencies.providerRunStore.load({
+            requestId: claim.requestId,
+            jobKey: claim.jobKey,
+            operationKey,
+        });
+        if (!run || run.actorId !== PROFILE_ACTOR_ID || !REPLACEABLE_PROFILE_RUN_STATUSES.has(run.status)) {
+            return operationKey;
+        }
+        const settled = await dependencies.reconcileProviderRunUsage(run);
+        if (!settled || settled.actualUsageUsd === null) {
+            throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+        }
+        if (settled.actualUsageUsd !== 0 || generation > PROFILE_RUN_REPLACEMENT_LIMIT) {
+            throw new Error('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
+        }
+        operationKey = profileRunReplacementOperationKey(baseOperationKey, generation);
+    }
+}
+
 async function durableFreshApifyProfiles(input: {
     dependencies: ResolvedDependencies;
     claim: AnalysisV2CollectionJobClaim;
@@ -1979,7 +2057,7 @@ async function durableFreshApifyProfiles(input: {
     const identity = profileIdentity(claim);
     const freshOperation = freshProfileOperation({ claim, request, usernames });
     const canonicalInput = freshOperation.canonicalInput;
-    const operationKey = createAnalysisV2ProviderOperationKey(
+    const baseOperationKey = createAnalysisV2ProviderOperationKey(
         freshOperation.operation,
         canonicalInput,
     );
@@ -1995,15 +2073,27 @@ async function durableFreshApifyProfiles(input: {
             throw new Error('PAID_STANDARD_RETAINED_PROFILE_CONTENT_DRIFT');
         }
         const results = await dependencies.loadRetainedAbortedProfile({
-            claim, usernames, collectedCount: retained.collected, operationKey, providerInputHash, env: dependencies.env,
+            claim, usernames, collectedCount: retained.collected, operationKey: baseOperationKey, providerInputHash,
+            env: dependencies.env,
             rearmedProfile: request.paidStandard235008RearmedProfile === 'partial_source'
                 ? 'partial_source' : request.paidStandard235047RearmedProfile,
         });
         return dependencies.profileCheckpointStore.checkpointFreshApify({
             ...identity, requestedUsernames: usernames, results: checkpointAttemptResults(results),
-            operationKey, providerInputHash, freshAdmission: 'paid_earlybird',
+            operationKey: baseOperationKey, providerInputHash, freshAdmission: 'paid_earlybird',
         });
     }
+    // Inspect a retained direct-Apify checkpoint before binding a provider row.
+    // Both strict and paid Earlybird direct-fresh admissions reject any mixed
+    // fallback/repair state before provider work.
+    const hasScopedFallback = request.paidBasicProfileShortfall === true
+        && claim.jobKey === 'track:profiles:batch:2';
+    const replacementEligible = profileRunReplacementEligible({
+        claim, request, operation: freshOperation.operation, hasScopedFallback,
+    });
+    const operationKey = replacementEligible
+        ? await selectFreshProfileOperationKey({ dependencies, claim, baseOperationKey })
+        : baseOperationKey;
     const archive = currentDevStandardArchive();
     const captureSourceProof = archive?.mode === 'capture'
         ? () => archive.capture('source-profile-proof-v1', [request.targetUsername, claim.jobKey, ...usernames], {
@@ -2011,11 +2101,6 @@ async function durableFreshApifyProfiles(input: {
             providerInputHash,
         })
         : undefined;
-    // Inspect a retained direct-Apify checkpoint before binding a provider row.
-    // Both strict and paid Earlybird direct-fresh admissions reject any mixed
-    // fallback/repair state before provider work.
-    const hasScopedFallback = request.paidBasicProfileShortfall === true
-        && claim.jobKey === 'track:profiles:batch:2';
     const resume = !hasScopedFallback && !isRevenueCostLedgerRequest(request)
         && dependencies.profileCheckpointStore.loadFreshApifyRetry
         ? await dependencies.profileCheckpointStore.loadFreshApifyRetry({
@@ -2065,6 +2150,7 @@ async function durableFreshApifyProfiles(input: {
     }
 
     let stored: AnalysisV2ProfileFetchResume | undefined;
+    let providerRunNotSucceeded = false;
     await dependencies.getProfilesBatchV2(usernames, {
         requestId: claim.requestId,
         providerRun: binding.checkpoint,
@@ -2073,6 +2159,20 @@ async function durableFreshApifyProfiles(input: {
         persistAttemptOutcomes: async (snapshot: ProfilesBatchV2AttemptSnapshot) => {
             if (snapshot.attempt !== 'fresh_apify' || snapshot.source !== 'apify') {
                 throw new Error('FRESH_PROVENANCE_PROFILE_ATTEMPT_DRIFT');
+            }
+            // The checkpoint RPC accepts only a succeeded run. When every
+            // profile failed, read the run first so a timed-out or failed run
+            // surfaces as its own outcome instead of a fence mismatch.
+            if (snapshot.results.every(result => result.outcome.status !== 'success')) {
+                const run = await dependencies.providerRunStore.load({
+                    requestId: claim.requestId,
+                    jobKey: claim.jobKey,
+                    operationKey,
+                });
+                if (run && run.status !== 'succeeded') {
+                    providerRunNotSucceeded = true;
+                    return;
+                }
             }
             stored = await dependencies.profileCheckpointStore.checkpointFreshApify({
                 ...identity,
@@ -2087,6 +2187,11 @@ async function durableFreshApifyProfiles(input: {
         },
     });
 
+    if (providerRunNotSucceeded) {
+        throw new Error(replacementEligible
+            ? 'ANALYSIS_V2_PROFILE_PROVIDER_RUN_RETRYABLE_OUTCOME'
+            : 'ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
+    }
     // The write RPC returns the committed, validated checkpoint under the current claim.
     if (!stored || !isDirectApifyProfileResume(stored)) {
         throw new Error('FRESH_PROVENANCE_PROFILE_CHECKPOINT_MISSING');
