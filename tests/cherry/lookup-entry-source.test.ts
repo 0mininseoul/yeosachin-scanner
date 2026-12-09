@@ -188,6 +188,14 @@ describe('POST /api/cherry/target-checks entry source', () => {
         expect(route.kick).toHaveBeenCalledWith({ kind: 'target_check', id: 'check-1' });
     });
 
+    it('reads a browser ID only when it is a well-formed random ID', async () => {
+        const { readCherryBrowserId } = await import('@/lib/services/cherry/browser-id');
+        expect(readCherryBrowserId(' 7F0C2F4E-1B2A-4C3D-8E9F-0A1B2C3D4E5F ')).toBe('7f0c2f4e-1b2a-4c3d-8e9f-0a1b2c3d4e5f');
+        for (const value of [undefined, null, '', 'x', '7f0c2f4e-1b2a-1c3d-8e9f-0a1b2c3d4e5f', '7f0c2f4e-1b2a-4c3d-8e9f-0a1b2c3d4e5f,browser_id.is.null']) {
+            expect(readCherryBrowserId(value)).toBeNull();
+        }
+    });
+
     it('gives a new browser its ID once and records the same ID on each of its lookups', async () => {
         route.request.mockResolvedValue({ id: 'check-1', created: true });
         const first = await lookup();

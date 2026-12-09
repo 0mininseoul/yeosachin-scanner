@@ -40,15 +40,15 @@ export default async function CherryStartPage({ searchParams }: { searchParams: 
             await noteCherryMember(user, attributionCookie);
             // The page this visit came through words the member's texts later (see cherryNoticeArm).
             await noteCherryMemberPage(user.id, cherryStartPageRecord(visit));
-            // Lookups made signed out in this browser, and the one this sign-in came back to, become the member's.
-            await claimVisitorTargetChecks(user.id, {
-                browserId: readCherryBrowserId(jar.get(CHERRY_BROWSER_COOKIE)?.value), checkId: check.success ? check.data : null,
-            });
         }
         [salesOpen, offers] = await Promise.all([
             cherrySalesOpenFor(user?.id ?? null),
             // Without plans the card says registration is closed; the free check still works.
             user ? resolveCherryPlanOffers(user.id).catch(() => null) : Promise.resolve(null),
+            // Lookups made signed out in this browser, and the one this sign-in came back to, become the member's.
+            user ? claimVisitorTargetChecks(user.id, {
+                browserId: readCherryBrowserId(jar.get(CHERRY_BROWSER_COOKIE)?.value), checkId: check.success ? check.data : null,
+            }) : Promise.resolve(),
         ]);
     } catch {
         // Without settings nothing can be sold, so the closed screen is the safe answer.
