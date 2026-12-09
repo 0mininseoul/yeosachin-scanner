@@ -48,6 +48,7 @@ import {
 } from './test-entitlement';
 import {
     APIFY_PROFILE_NO_ITEMS_ERROR,
+    apifyProfileTerminalRunStatus,
     getApifyOrdinaryPreflightProfile,
     getApifyProfile,
     getApifyProfileSummary,
@@ -1819,6 +1820,16 @@ export function classifyPreflightError(error: unknown): ClassifiedPreflightError
     if (message === 'SCRAPING_PROVIDER_START_REJECTED_ERROR' || message === APIFY_PROFILE_NO_ITEMS_ERROR) {
         return {
             category: 'provider',
+            retryable: false,
+            httpStatus: null,
+        };
+    }
+    const terminalRunStatus = apifyProfileTerminalRunStatus(error);
+    if (terminalRunStatus) {
+        // A preflight owns one Apify run: the next attempt would only find it
+        // terminal and block, so block now as the provider failure it is.
+        return {
+            category: terminalRunStatus === 'TIMED-OUT' ? 'timeout' : 'provider',
             retryable: false,
             httpStatus: null,
         };

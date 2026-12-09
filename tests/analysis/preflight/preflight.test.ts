@@ -1267,6 +1267,20 @@ it('classifies a definite provider start rejection as non-retryable', () => {
     });
 });
 
+it.each([
+    ['TIMED-OUT', 'timeout'],
+    ['FAILED', 'provider'],
+    ['ABORTED', 'provider'],
+] as const)('classifies an Apify profile run that ended %s as a non-retryable %s failure', (status, category) => {
+    expect(classifyPreflightError(
+        new Error(`SCRAPING_ERROR: Apify profile actor 실행 실패 (status=${status}).`)
+    )).toEqual({
+        category,
+        retryable: false,
+        httpStatus: null,
+    });
+});
+
 it('classifies an immutable B-lite fence loss as non-retryable persistence', () => {
     expect(classifyPreflightError(
         new Error('PRECHECKOUT_BLITE_PREFLIGHT_FENCE_LOST')
@@ -3283,6 +3297,30 @@ describe('preflight worker domain', () => {
         expect(readProfile).toHaveBeenCalledOnce();
         expect(runs.reserve).not.toHaveBeenCalled();
         expect(store.releaseClaim).not.toHaveBeenCalled();
+        expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
+        expect(recordFailure).toHaveBeenCalledWith({
+            userId, preflightId, stage: 'profile', errorCode: 'PROVIDER_TEMPORARY_FAILURE',
+        });
+    });
+
+    it('records a run that times out while the worker waits as a temporary provider failure', async () => {
+        const claimed = claim({ workerAttemptCount: 4 });
+        const store = workerStore(claimed);
+        const runs = providerRunStore();
+        vi.mocked(runs.load).mockResolvedValue(storedRun('running'));
+        const recordFailure = vi.fn(async () => true);
+        const readProfile = vi.fn(async () => {
+            throw new Error('SCRAPING_ERROR: Apify profile actor 실행 실패 (status=TIMED-OUT).');
+        });
+
+        await expect(processPreflight(preflightId, {
+            store,
+            getFallbackProfile: readProfile,
+            providerRunStore: runs,
+            recordPreflightFailure: recordFailure,
+        })).resolves.toBe('blocked');
+
+        expect(readProfile).toHaveBeenCalledOnce();
         expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
         expect(recordFailure).toHaveBeenCalledWith({
             userId, preflightId, stage: 'profile', errorCode: 'PROVIDER_TEMPORARY_FAILURE',
