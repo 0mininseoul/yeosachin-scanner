@@ -1,4 +1,5 @@
 import type { CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
+import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 
 /** Who the screens talk about, matching the landing the visitor came from. */
 export type CherrySubject = '남친' | '짝남' | '전남친';
@@ -80,4 +81,23 @@ export function cherryTypedHandle(input: string): string | null {
     const fromLink = /instagram\.com\/([^/?#\s]+)/i.exec(typed)?.[1];
     const handle = (fromLink ?? typed).replace(/^@+/, '').trim();
     return handle || null;
+}
+
+/** What the start page says under the ID field when a lookup ends without an account to show. */
+export const CHERRY_RESULT_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
+    not_found: '찾을 수 없는 아이디예요. 철자를 다시 확인해 주세요.',
+    too_small: '맞팔을 확인하기에는 팔로워와 팔로잉이 너무 적어요.',
+    verified: '블루체크가 있는 계정은 너무 월클이어서 등록할 수 없어요.',
+    blocked: '등록할 수 없는 계정이에요.',
+    unavailable: '지금은 계정을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+});
+
+/** The message for a finished lookup's result; any other reads as "could not check". */
+export function cherryResultMessage(result: NonNullable<CherryTargetView['result']>): string {
+    return CHERRY_RESULT_MESSAGES[result] ?? CHERRY_RESULT_MESSAGES.unavailable;
+}
+
+/** Public, private and too-large accounts show their profile card; every other result goes back to the ID field. */
+export function cherryLookupShowsAccount(target: Pick<CherryTargetView, 'result' | 'isPrivate'>): boolean {
+    return target.result === 'ok' || target.isPrivate || target.result === 'too_large';
 }

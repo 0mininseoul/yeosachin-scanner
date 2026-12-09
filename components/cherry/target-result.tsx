@@ -1,10 +1,11 @@
 'use client';
 
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
 import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 import { Chevron, KakaoMark } from './kakao';
 import { CherryFace } from './shell';
+import type { CherrySubject } from './start-flow-state';
 import styles from './target-result.module.css';
 
 const count = new Intl.NumberFormat('ko-KR');
@@ -71,12 +72,21 @@ const WAITLIST = {
 } as const;
 type WaitlistKind = keyof typeof WAITLIST;
 
-/** Private and too-large accounts are not monitored yet: a signed-in member leaves a request to hear when they are. */
-function WaitlistRequest({ target, signedIn, kind }: { target: CherryTargetView; signedIn: boolean; kind: WaitlistKind }) {
+/** Keeps a tap inside the console's copy of the screen from reaching the real button under it. */
+function swallow(event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+}
+
+/**
+ * Private and too-large accounts are not monitored yet: a signed-in member leaves a request to hear when they are.
+ * In `preview` the buttons look the same but send nothing, and the post-login request never fires.
+ */
+function WaitlistRequest({ target, signedIn, kind, preview }: { target: CherryTargetView; signedIn: boolean; kind: WaitlistKind; preview: boolean }) {
     const [state, setState] = useState<RequestState>(signedIn ? 'idle' : 'login');
     const started = useRef(false);
     const send = useCallback(async () => {
-        if (started.current) return;
+        if (preview || started.current) return;
         started.current = true;
         setState('sending');
         let next: RequestState = 'failed';
@@ -93,14 +103,14 @@ function WaitlistRequest({ target, signedIn, kind }: { target: CherryTargetView;
         }
         started.current = next === 'done';
         setState(next);
-    }, [target.id]);
+    }, [preview, target.id]);
 
     // Coming back from the Kakao login this button sent the member to, the request is saved without a second tap.
     useEffect(() => {
-        if (!signedIn || new URLSearchParams(window.location.search).get('step') !== 'private') return;
+        if (preview || !signedIn || new URLSearchParams(window.location.search).get('step') !== 'private') return;
         const timer = setTimeout(() => void send(), 0);
         return () => clearTimeout(timer);
-    }, [send, signedIn]);
+    }, [preview, send, signedIn]);
 
     if (state === 'done') {
         return <div className={styles.requested} role="status">
@@ -109,27 +119,31 @@ function WaitlistRequest({ target, signedIn, kind }: { target: CherryTargetView;
         </div>;
     }
     if (state === 'login') {
-        return <div className={styles.kakao}>
+        return <div className={styles.kakao} onClickCapture={preview ? swallow : undefined}>
             <AuthButtons redirectTo={`/cherry/start?check=${target.id}&step=private`} kakaoLabel="카카오 로그인하고 알림 받기" />
         </div>;
     }
     return <>
-        <button type="button" className={`ch-button ${styles.kakaoButton}`} disabled={state === 'sending'} onClick={() => void send()}>
+        <button type="button" className={`ch-button ${styles.kakaoButton}`} disabled={state === 'sending'} onClick={preview ? undefined : () => void send()}>
             <KakaoMark className={styles.kakaoMark} />카카오 로그인하고 알림 받기
         </button>
         {state === 'failed' ? <p className={`ch-error ${styles.requestError}`} role="alert">신청하지 못했어요. 잠시 뒤 다시 시도해 주세요.</p> : null}
     </>;
 }
 
+/** The start page acts on the buttons; the console's copy (`preview`) renders them and nothing more. */
+type ResultActions =
+    | { preview?: false; onNotify: () => void; onRestart: () => void }
+    | { preview: true; onNotify?: never; onRestart?: never };
+
 /**
  * The free lookup's result for an account that was found: `ok` (public), `private` or `too_large`.
  * Other results (not found, too small, blocked, ...) keep start-flow's own messages and never come here.
  */
-export function CherryTargetResult({ target, subject, signedIn, reservationVerified, onNotify, onRestart }: {
-    target: CherryTargetView; subject: '남친' | '짝남' | '전남친';
+export function CherryTargetResult({ target, subject, signedIn, reservationVerified, preview = false, onNotify, onRestart }: {
+    target: CherryTargetView; subject: CherrySubject;
     signedIn: boolean; reservationVerified: boolean;
-    onNotify: () => void; onRestart: () => void;
-}) {
+} & ResultActions) {
     const again = <button type="button" className={`ch-text-button ${styles.again}`} onClick={onRestart}>이 계정이 아니에요</button>;
     const waitlist: WaitlistKind | null = target.isPrivate ? 'private' : target.result === 'too_large' ? 'too_large' : null;
     if (waitlist) {
@@ -144,7 +158,7 @@ export function CherryTargetResult({ target, subject, signedIn, reservationVerif
             <section className={styles.private}>
                 <h3>{copy.heading}</h3>
                 <p>{copy.body}</p>
-                <WaitlistRequest target={target} signedIn={signedIn} kind={waitlist} />
+                <WaitlistRequest target={target} signedIn={signedIn} kind={waitlist} preview={preview} />
                 {reservationVerified
                     ? <p className={styles.resvDone}>사전예약 혜택이 확인됐어요</p>
                     : <details className={styles.resv}>

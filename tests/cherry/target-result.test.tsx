@@ -4,12 +4,21 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CherryTargetView } from '@/lib/services/cherry/target-checks';
 
+const spies = vi.hoisted(() => ({ signIn: vi.fn(), event: vi.fn(), once: vi.fn() }));
 vi.mock('@/components/auth-buttons', () => ({
     AuthButtons: ({ redirectTo, kakaoLabel }: { redirectTo: string; kakaoLabel: string }) =>
-        <button type="button" data-auth-redirect={redirectTo}>{kakaoLabel}</button>,
+        <button type="button" data-auth-redirect={redirectTo} onClick={spies.signIn}>{kakaoLabel}</button>,
+}));
+vi.mock('@/lib/services/analytics', async original => ({
+    ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: spies.event,
+}));
+vi.mock('@/lib/services/cherry-funnel-analytics', async original => ({
+    ...await original<typeof import('@/lib/services/cherry-funnel-analytics')>(), trackCherryOnce: spies.once,
 }));
 
 import { CherryLoginSheet } from '@/components/cherry/login-sheet';
+import { CherryLookupScreen } from '@/components/cherry/lookup-screen';
+import { CHERRY_RESULT_MESSAGES } from '@/components/cherry/start-flow-state';
 import { CherryTargetResult } from '@/components/cherry/target-result';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +50,7 @@ beforeEach(() => {
     document.body.append(host);
     root = createRoot(host);
     fetchMock.mockReset();
+    for (const spy of Object.values(spies)) spy.mockReset();
     vi.stubGlobal('fetch', fetchMock);
     window.history.replaceState(null, '', `/cherry/start?check=${ID}`);
 });
@@ -59,7 +69,7 @@ async function click(element: Element | undefined) {
     expect(element).toBeDefined();
     await act(async () => (element as HTMLElement).click());
 }
-const result = (target: CherryTargetView, extra: Partial<Parameters<typeof CherryTargetResult>[0]> = {}) => {
+const result = (target: CherryTargetView, extra: Partial<Pick<Parameters<typeof CherryTargetResult>[0], 'subject' | 'signedIn' | 'reservationVerified'>> = {}) => {
     const props = { target, subject: '남친' as const, signedIn: false, reservationVerified: false, onNotify: vi.fn(), onRestart: vi.fn(), ...extra };
     return { props, element: <CherryTargetResult {...props} /> };
 };
@@ -179,6 +189,61 @@ describe('pre-analysis result', () => {
         await show(result(privateView(), { signedIn: true, reservationVerified: true }).element);
         expect(text()).toContain('사전예약 혜택이 확인됐어요');
         expect(text()).not.toContain('혹시 사전예약자이신가요?');
+    });
+});
+
+describe('console copy of the screen (preview)', () => {
+    const nothingSent = () => {
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(spies.event).not.toHaveBeenCalled();
+        expect(spies.once).not.toHaveBeenCalled();
+        expect(spies.signIn).not.toHaveBeenCalled();
+    };
+
+    it('draws a public account like the start page and leaves every button inert', async () => {
+        await show(<CherryTargetResult preview target={view()} subject="짝남" signedIn={false} reservationVerified={false} />);
+        expect(host.querySelector('h1')?.textContent).toBe('짝남 계정을 찾았어요!');
+        expect(text()).toContain(analysis.headline);
+        await click(button('새 맞팔 알림 받기'));
+        await click(button('이 계정이 아니에요'));
+        expect(text()).toContain('짝남 계정을 찾았어요!');
+        nothingSent();
+    });
+
+    it('never saves a waitlist request, not even on a return-from-login address, and never starts a sign-in', async () => {
+        window.history.replaceState(null, '', `/cherry/start?check=${ID}&step=private`);
+        await show(<CherryTargetResult preview target={privateView()} subject="남친" signedIn reservationVerified={false} />);
+        await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
+        await click(button('카카오 로그인하고 알림 받기'));
+        expect(text()).not.toContain('알림 신청을 받았어요');
+
+        act(() => root.unmount());
+        root = createRoot(host);
+        await show(<CherryTargetResult preview target={tooLargeView()} subject="남친" signedIn={false} reservationVerified={false} />);
+        expect(host.querySelector('[data-auth-redirect]')?.textContent).toBe('카카오 로그인하고 알림 받기');
+        await click(host.querySelector('[data-auth-redirect]') ?? undefined);
+        nothingSent();
+    });
+
+    it.each(['not_found', 'too_small', 'verified', 'blocked', 'unavailable'] as const)(
+        'shows a %s lookup as the ID field with the start page\'s red message, and sends nothing', async result => {
+            await show(<CherryLookupScreen target={view({ result, fullName: null, imagePath: null, analysis: null })} subject="전남친" signedIn={false} />);
+            expect(host.querySelector('h1')?.textContent).toBe('전남친 인스타 아이디를 알려주세요');
+            const input = host.querySelector<HTMLInputElement>('#ch-username');
+            expect(input?.value).toBe('maru.onair_');
+            expect(input?.readOnly).toBe(true);
+            expect(host.querySelector('.ch-error')?.textContent).toBe(CHERRY_RESULT_MESSAGES[result]);
+            await click(button('계정 확인하기'));
+            nothingSent();
+        });
+
+    it('puts the account card on the start page\'s frame for a found account', async () => {
+        await show(<CherryLookupScreen target={privateView()} subject="남친" signedIn />);
+        expect(host.querySelector('main.ch-column .ch-bar')).not.toBeNull();
+        expect(host.querySelector('.ch-bar-link')?.textContent).toBe('내 서비스');
+        expect(host.querySelector('h1')?.textContent).toBe('비공개 계정이에요');
+        expect(host.querySelector('#ch-username')).toBeNull();
+        nothingSent();
     });
 });
 

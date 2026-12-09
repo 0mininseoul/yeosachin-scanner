@@ -7,7 +7,7 @@ import type { CherryProfile, CherryProfileResult } from '@/lib/services/cherry/i
 import { CherryOpenAiError } from '@/lib/services/cherry/openai';
 import { analyzeCherryTarget, CHERRY_ANALYSIS_LABELS, targetFacts } from '@/lib/services/cherry/target-analysis';
 import {
-    processTargetCheck, targetView, type CherryTargetCheck, type CherryTargetCheckDeps,
+    processTargetCheck, targetLookupPreview, targetView, type CherryLookupPreviewRow, type CherryTargetCheck, type CherryTargetCheckDeps,
 } from '@/lib/services/cherry/target-checks';
 
 const NOW = Date.parse('2026-12-02T03:00:00Z');
@@ -212,6 +212,57 @@ describe('target lookup view', () => {
         expect(targetView(row({ result_code: 'not_found', followers_count: null }))).toMatchObject({
             isPrivate: false, followersCount: null, imagePath: null, fullName: null, analysis: null,
         });
+    });
+});
+
+describe('console copy of a lookup\'s screen', () => {
+    const analysis = { headline: ANSWER.headline, points: [{ label: '최근 활동', body: 'b' }] };
+    const stored = (overrides: Partial<CherryLookupPreviewRow>): CherryLookupPreviewRow => ({
+        id: '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', username: 'maru.onair_', status: 'done', result_code: 'ok',
+        full_name: '마루', followers_count: 412, following_count: 388, posts_count: 57, profile_pic_url: PICTURE, analysis,
+        user_id: null, created_at: new Date(NOW - 2 * DAY).toISOString(), entry_source: null, entry_detail: null, entry_tags: null,
+        ...overrides,
+    });
+
+    it('draws a lookup long past the visitor\'s 30 minutes, with what the start page was given and nothing about the visitor', () => {
+        const preview = targetLookupPreview(stored({ user_id: '11111111-1111-4111-8111-111111111111' }));
+        expect(Object.keys(preview).sort()).toEqual(['arm', 'mediaRemoved', 'signedIn', 'target']);
+        expect(preview).toMatchObject({ signedIn: true, arm: null, mediaRemoved: false });
+        expect(preview.target).toMatchObject({ status: 'done', result: 'ok', fullName: '마루', followersCount: 412, analysis });
+        expect(preview.target.imagePath).toMatch(/^\/api\/image-proxy\?/);
+        expect(JSON.stringify(preview)).not.toMatch(/ip_hash|email|11111111/);
+    });
+
+    it.each([
+        ['ok', true], ['private', true], ['too_large', true],
+        ['not_found', false], ['too_small', false], ['verified', false], ['blocked', false], ['unavailable', false],
+    ] as const)('shows the profile of a %s lookup only when the visitor saw it', (result, shown) => {
+        const { target } = targetLookupPreview(stored({ result_code: result }));
+        expect(target.result).toBe(result);
+        expect(target.isPrivate).toBe(result === 'private');
+        expect(target.fullName !== null && target.followersCount !== null && target.imagePath !== null).toBe(shown);
+        expect(target.analysis !== null).toBe(result === 'ok');
+    });
+
+    it('reads a lookup that ran out of attempts as "could not check" and one still running as pending', () => {
+        expect(targetLookupPreview(stored({ status: 'failed', result_code: null })).target).toMatchObject({ status: 'done', result: 'unavailable', fullName: null });
+        expect(targetLookupPreview(stored({ status: 'running', result_code: null })).target).toMatchObject({ status: 'pending', result: null });
+    });
+
+    it('says the week-old clean-up took the photo and AI summary, but not for a fresh lookup that simply had none', () => {
+        const cleaned = targetLookupPreview(stored({ created_at: new Date(NOW - 8 * DAY).toISOString(), profile_pic_url: null, analysis: null }));
+        expect(cleaned).toMatchObject({ mediaRemoved: true, target: { imagePath: null, analysis: null, fullName: '마루', followersCount: 412 } });
+        expect(targetLookupPreview(stored({ profile_pic_url: null, analysis: null })).mediaRemoved).toBe(false);
+        expect(targetLookupPreview(stored({ created_at: new Date(NOW - 8 * DAY).toISOString() })).mediaRemoved).toBe(false);
+        const notFound = stored({ result_code: 'not_found', created_at: new Date(NOW - 8 * DAY).toISOString(), profile_pic_url: null, analysis: null });
+        expect(targetLookupPreview(notFound).mediaRemoved).toBe(false);
+    });
+
+    it('takes the wording from the ad arm the visit recorded, else leaves it to the default', () => {
+        expect(targetLookupPreview(stored({ entry_source: 'meta_ad', entry_detail: 'crush:c1_crush_v2', entry_tags: { utm_source: 'meta', v: 'crush' } })).arm).toBe('crush');
+        expect(targetLookupPreview(stored({ entry_source: 'meta_ad', entry_detail: 'ex', entry_tags: null })).arm).toBe('ex');
+        expect(targetLookupPreview(stored({ entry_source: 'meta_ad', entry_detail: 'c1_crush_v2', entry_tags: { utm_source: 'meta' } })).arm).toBeNull();
+        expect(targetLookupPreview(stored({ entry_source: 'threads', entry_detail: 'crush', entry_tags: { v: 'nope' } })).arm).toBeNull();
     });
 });
 

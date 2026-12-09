@@ -94,7 +94,11 @@ function proxiedImage(url: string | null): string | null {
     }
 }
 
-export function targetView(row: CherryTargetCheck): CherryTargetView {
+/** The columns a lookup's screen is drawn from. */
+type CherryTargetViewRow = Pick<CherryTargetCheck,
+    'id' | 'status' | 'result_code' | 'username' | 'full_name' | 'followers_count' | 'following_count' | 'posts_count' | 'profile_pic_url' | 'analysis'>;
+
+export function targetView(row: CherryTargetViewRow): CherryTargetView {
     const done = row.status === 'done' || row.status === 'failed';
     // A private account shows the profile the provider returned, photo included (design §3-4).
     const visible = row.result_code === 'ok' || row.result_code === 'too_large' || row.result_code === 'private';
@@ -105,6 +109,50 @@ export function targetView(row: CherryTargetCheck): CherryTargetView {
         imagePath: visible ? proxiedImage(row.profile_pic_url) : null,
         isPrivate: row.result_code === 'private',
         analysis: row.result_code === 'ok' ? readStoredCherryAnalysis(row.analysis) : null,
+    };
+}
+
+/** cherry_retention_batch clears a lookup's AI summary and photo address once it is this old. */
+const LOOKUP_MEDIA_RETENTION_MS = 7 * 24 * 60 * 60_000;
+const LOOKUP_ARMS = new Set(['bf', 'crush', 'ex']);
+export type CherryLookupArm = 'bf' | 'crush' | 'ex';
+
+/** The console's copy of the screen a lookup ended on. */
+export interface CherryLookupPreview {
+    /** What the start page was given for this lookup. */
+    target: CherryTargetView;
+    /** A member made the lookup, so the start page showed it signed in. */
+    signedIn: boolean;
+    /** The ad arm (`v`) the visit came through, which words the start page; null when the entry did not say. */
+    arm: CherryLookupArm | null;
+    /** The week-old clean-up took the photo and AI summary the visitor saw. */
+    mediaRemoved: boolean;
+}
+
+export type CherryLookupPreviewRow = CherryTargetViewRow & Pick<CherryTargetCheck, 'user_id'> & {
+    created_at: string; entry_source: string | null; entry_detail: string | null; entry_tags: unknown;
+};
+
+/** `v` from the stored tags, else the arm a Meta-ad entry kept as its detail ("crush" or "crush:<utm_content>"). */
+function lookupArm(row: Pick<CherryLookupPreviewRow, 'entry_source' | 'entry_detail' | 'entry_tags'>): CherryLookupArm | null {
+    const tags = row.entry_tags && typeof row.entry_tags === 'object' && !Array.isArray(row.entry_tags)
+        ? row.entry_tags as Record<string, unknown> : null;
+    if (typeof tags?.v === 'string' && LOOKUP_ARMS.has(tags.v)) return tags.v as CherryLookupArm;
+    const detail = row.entry_source === 'meta_ad' ? row.entry_detail?.split(':')[0] : undefined;
+    return detail && LOOKUP_ARMS.has(detail) ? detail as CherryLookupArm : null;
+}
+
+/**
+ * The operator's copy of what the start page showed after a lookup, through the same `targetView`. Unlike the
+ * visitor's route it has no 30-minute expiry or member check, and it carries no IP hash or contact details.
+ */
+export function targetLookupPreview(row: CherryLookupPreviewRow, nowMs = Date.now()): CherryLookupPreview {
+    const target = targetView(row);
+    const profileShown = target.result === 'ok' || target.result === 'private' || target.result === 'too_large';
+    return {
+        target, signedIn: row.user_id !== null, arm: lookupArm(row),
+        mediaRemoved: profileShown && row.profile_pic_url === null && row.analysis === null
+            && Date.parse(row.created_at) <= nowMs - LOOKUP_MEDIA_RETENTION_MS,
     };
 }
 
