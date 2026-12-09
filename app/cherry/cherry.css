@@ -37,6 +37,7 @@
 .ch-brand img { width: 30px; height: 30px; }
 .ch-bar-link { padding: 10px 0; color: var(--muted); font-size: 14px; }
 .ch-bar-link:hover { color: var(--cherry); }
+button.ch-bar-link { border: 0; background: none; font-family: inherit; cursor: pointer; }
 
 .ch-title { margin-top: 28px; font-size: clamp(27px, 7.6vw, 34px); font-weight: 800; line-height: 1.28; letter-spacing: -0.04em; text-wrap: balance; }
 .ch-lead { margin-top: 12px; color: var(--muted); }
@@ -75,6 +76,7 @@
 .ch-facts li { position: relative; padding-left: 18px; color: var(--muted); font-size: 14px; }
 .ch-facts li::before { content: ''; position: absolute; left: 0; top: 0.62em; width: 7px; height: 7px; border-radius: 50%; background: var(--cherry); }
 .ch-error { padding: 14px 16px; border-radius: 14px; background: #fde7e6; color: #8d1029; font-size: 14px; }
+.ch-error-link { justify-self: center; padding: 4px 2px; color: var(--cherry); font-size: 14px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 
 /* The Cherry character; it bounces on a soft shadow while an account is being checked. */
 .ch-mascot { display: inline-grid; justify-items: center; width: 132px; }

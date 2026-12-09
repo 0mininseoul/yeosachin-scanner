@@ -1,14 +1,18 @@
 import Image from 'next/image';
 import Link from 'next/link';
+import { signOutOfCherry } from '@/app/cherry/actions';
 import { CHERRY_PUBLIC_URL } from '@/lib/constants/cherry-public-url';
 import './after-pay.css';
 
-export function CherryBar({ link }: { link?: { href: string; label: string } }) {
+/** The right corner holds one thing: a link (내 서비스) or, on the member's own home, 로그아웃. */
+export function CherryBar({ link, signOut = false }: { link?: { href: string; label: string }; signOut?: boolean }) {
     return <header className="ch-bar">
         <Link href="/cherry" className="ch-brand" prefetch={false}>
             <Image src="/cherry/logo.png" alt="" width={30} height={30} unoptimized />체리
         </Link>
-        {link ? <Link href={link.href} className="ch-bar-link" prefetch={false}>{link.label}</Link> : null}
+        {signOut
+            ? <form action={signOutOfCherry}><button type="submit" className="ch-bar-link">로그아웃</button></form>
+            : link ? <Link href={link.href} className="ch-bar-link" prefetch={false}>{link.label}</Link> : null}
     </header>;
 }
 
