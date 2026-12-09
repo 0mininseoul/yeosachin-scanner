@@ -49,7 +49,7 @@ export function lookupShares(counts: Record<Outcome, number>): { total: number; 
     };
 }
 
-type People = Lookups['people'];
+type People = NonNullable<Lookups['people']>;
 type ShareMode = 'ids' | 'people';
 /** What each person's lookups came to, in the order the operator reads them. */
 const PERSON_GROUPS: readonly { key: CherryLookupPersonGroup; label: string }[] = [
@@ -71,17 +71,18 @@ export function personShares(people: People): { total: number; groups: { key: Ch
 }
 
 function LookupShares({ counts, people, query, mode, onMode }: {
-    counts: Record<Outcome, number>; people: People; query: string; mode: ShareMode; onMode: (mode: ShareMode) => void;
+    counts: Record<Outcome, number>; people: People | null | undefined; query: string; mode: ShareMode; onMode: (mode: ShareMode) => void;
 }) {
-    const byPeople = mode === 'people';
-    const { total, groups } = byPeople ? personShares(people) : lookupShares(counts);
+    // Without a people count (it could not be read), only the lookups' shares show.
+    const byPeople = mode === 'people' && Boolean(people);
+    const { total, groups } = byPeople && people ? personShares(people) : lookupShares(counts);
     const unit = byPeople ? '명' : '건';
     const scope = query ? `'${query}' 검색 결과` : '전체';
     if (lookupShares(counts).total === 0) return null;
     return <div className="ac-lookup-shares" role="group" aria-label={byPeople ? '사람별 조회 결과 비율' : '조회 결과 비율'}>
         <div className="ac-lookup-share-head">
             <b>{byPeople ? '사람별 결과' : '아이디별 결과'}</b>
-            <Segmented label="비율 기준" value={mode} onChange={onMode} options={[{ value: 'ids', label: '아이디' }, { value: 'people', label: '유저' }]} />
+            {people ? <Segmented label="비율 기준" value={mode} onChange={onMode} options={[{ value: 'ids', label: '아이디' }, { value: 'people', label: '유저' }]} /> : null}
         </div>
         <div className="ac-lookup-share-bar" aria-hidden="true">
             {groups.filter(group => group.count > 0).map(group => <span key={group.key} className={`ac-share-${group.key}`} style={{ width: `${group.share * 100}%` }} />)}
@@ -92,7 +93,7 @@ function LookupShares({ counts, people, query, mode, onMode }: {
                 <dd><b className="ac-tabular">{PERCENT.format(group.share)}</b><span className="ac-tabular">{COUNT.format(group.count)}{unit}</span></dd>
             </div>)}
         </dl>
-        {byPeople
+        {byPeople && people
             ? <p className="ac-lookup-share-note">
                 {scope} {COUNT.format(total)}명 기준(결과 필터와 무관). 회원은 계정으로, 비로그인은 같은 브라우저로 묶고, 브라우저 기록이 없는 이전 조회는 같은 IP로 묶었습니다(그중 {COUNT.format(people.byIp)}명).
                 {' '}없는 계정·인증 계정 조회는 빼고 나눴고, 그것만 조회한 {COUNT.format(people.excluded)}명과 콘솔에서 연 조회는 뺐습니다. 기타: 인원 부족·등록 차단·확인 실패·확인 중만 있는 사람

@@ -399,7 +399,8 @@ export interface CherryLookupPersonRow {
 /**
  * ID lookups counted per person. A member is one person by account; a visitor is one person per browser, and a lookup
  * from before browsers were recorded is tied to the others from the same salted IP. A browser or IP that also made
- * a member's lookup belongs to that member. Console lookups (`operator:`) are no visitor and are left out.
+ * a member's lookup belongs to that member (so two members' lookups from before browsers were recorded, on one IP,
+ * would count once; none did when this was written). Console lookups (`operator:`) are no visitor and are left out.
  * Missing and verified accounts say nothing about registering, so they are not counted; a person who typed only those
  * is `excluded`. The rest: any registrable account → 'ok'; otherwise private, too large, or both ('mixed'); and a
  * person with none of the three (too small, blocked, failed or still running) → 'other'.
@@ -491,7 +492,8 @@ export async function loadCherryTargetChecks(input: unknown) {
         list.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + PAGE_SIZE - 1),
         Promise.all([...CHERRY_LOOKUP_RESULTS, 'pending' as const].map(countFor)),
         loadCherrySettings(),
-        lookupPersonRows(handle),
+        // The people count is extra: when it cannot be read, the list and its counts still show.
+        lookupPersonRows(handle).catch(() => null),
     ]);
     assertNoDatabaseError('admin_target_checks', listed.error);
     const records = (listed.data ?? []) as unknown as CherryLookupRecordRow[];
@@ -509,7 +511,7 @@ export async function loadCherryTargetChecks(input: unknown) {
         count: listed.count ?? 0, hasNext: from + PAGE_SIZE < (listed.count ?? 0),
         counts: Object.fromEntries(counts) as Record<typeof CHERRY_LOOKUP_RESULTS[number] | 'pending', number>,
         // The same search counted per person, for the shares' 유저 view.
-        people: lookupPeople(personRows),
+        people: personRows ? lookupPeople(personRows) : null,
         rows: records.map(row => ({
             id: row.id, username: row.username, fullName: row.full_name,
             // A failed lookup ran out of attempts; the visitor saw "확인할 수 없어요".
