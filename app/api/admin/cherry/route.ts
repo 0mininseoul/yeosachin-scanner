@@ -2,6 +2,7 @@ import { privateJson, requireConsoleOperator } from '@/lib/services/admin/operat
 import {
     cherryAdminActionSchema, loadCherryAdminOverview, loadCherryMembers, loadCherrySubscriptionHistory, loadCherryTargetChecks, runCherryAdminAction,
 } from '@/lib/services/cherry/admin';
+import { loadCherrySupportWaitlists } from '@/lib/services/cherry/admin-waitlists';
 import { readCherryMutation } from '@/lib/services/cherry/session';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,7 @@ export async function GET(request: Request) {
     const search = new URL(request.url).searchParams;
     const records = { query: search.get('q') ?? undefined, page: search.get('page') ?? undefined };
     try {
+        if (search.get('view') === 'waitlists') return privateJson(await loadCherrySupportWaitlists());
         if (search.get('view') === 'members') return privateJson(await loadCherryMembers(records));
         if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory(records));
         if (search.get('view') === 'lookups') return privateJson(await loadCherryTargetChecks({ ...records, result: search.get('result') ?? undefined }));

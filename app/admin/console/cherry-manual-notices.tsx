@@ -18,7 +18,8 @@ const HOLDS: Record<NonNullable<CherryManualNotice['hold']>, string> = {
     expired: '36시간이 지난 알림이에요. 자동 발송이었다면 만료됐을 거라 보내지 않아요.',
 };
 
-function dashed(phone: string): string {
+/** Local digits as 010-1234-5678. */
+export function cherryDashedPhone(phone: string): string {
     return phone.replace(/^(\d{3})(\d{3,4})(\d{4})$/, '$1-$2-$3');
 }
 
@@ -48,7 +49,7 @@ export function CherryManualNoticeRows({ notices, busy, act }: {
         <div className="ac-ops-meta">
             <Chip tone={notice.hold ? 'warn' : notice.kind === 'new_mutual' ? 'info' : 'none'}>{CHERRY_NOTICE_KINDS[notice.kind] ?? notice.kind}</Chip>
             <b>{notice.target ? `@${notice.target}` : '-'}</b>
-            <span>{notice.phone ? `${dashed(notice.phone)} · ` : ''}{DATE_TIME.format(new Date(notice.createdAt))}</span>
+            <span>{notice.phone ? `${cherryDashedPhone(notice.phone)} · ` : ''}{DATE_TIME.format(new Date(notice.createdAt))}</span>
         </div>
         <div className="ac-ops-body">
             {notice.notBefore ? <p className="ac-ops-warn">{DATE_TIME.format(new Date(notice.notBefore))} 이후에 보내요(밤에는 보내지 않아요). 그때 새로고침하면 문자 앱 열기가 나와요.</p> : null}
