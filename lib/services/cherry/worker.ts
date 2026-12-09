@@ -2,6 +2,7 @@ import { deliverCherryPaymentDiscordNotifications } from '@/lib/services/earlybi
 import { createServerApifyCreditClientFactory } from '@/lib/services/analysis/apify-account-credit-inventory';
 import { readApifyAccountCredit } from '@/lib/services/analysis/beta-apify-credit-pool';
 import { supabaseAdmin } from '@/lib/supabase/admin';
+import { captureCherryAvatars } from './avatars';
 import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from './billing';
 import { collectCherryProfilesWithFallback, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
@@ -132,6 +133,8 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
     // Last, so notices queued by this minute's checks are in the same Discord line.
     await step('manual_alert', () => alertCherryManualNotices());
+    // Report pictures: copied in small batches, after everything a member is waiting for.
+    await step('avatars', () => captureCherryAvatars(Math.min(deadlineAtMs, Date.now() + 40_000)));
     await step('retention', () => runRetention(Date.now()));
     return summary;
 }

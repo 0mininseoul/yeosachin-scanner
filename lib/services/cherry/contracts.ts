@@ -1,9 +1,12 @@
 import { z } from 'zod';
 
 /** Bump when any consent sentence changes; the version the member saw is stored with the subscription. */
-export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v2';
-/** Versions checkout still takes: a card opened before a deploy keeps the sentences it showed. v1 had the payment-terms line. */
-const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', CHERRY_TERMS_VERSION] as const;
+export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v3';
+/**
+ * Versions checkout still takes: a card opened before a deploy keeps the sentences it showed. v1 had the payment-terms
+ * line; v2 said only "리포트 사진은 30일" before the mutual report's profile pictures were kept until withdrawal.
+ */
+const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', 'cherry-2026-12-v2', CHERRY_TERMS_VERSION] as const;
 export type CherryAcceptedTermsVersion = typeof ACCEPTED_TERMS_VERSIONS[number];
 /** The list price every discount on the card is measured against; sold as regular_* from 2026-12-11 14:00 KST. */
 export const CHERRY_LIST_PRICE_KRW = 10000;
@@ -24,7 +27,7 @@ export const CHERRY_CONSENTS = [
         detail: [
             '수집 항목: 카카오 계정의 휴대폰 번호·이메일, 등록한 인스타그램 아이디, 결제 기록.',
             '등록한 계정의 공개 프로필과 공개된 팔로워·팔로잉 목록, 새 맞팔 계정의 공개 프로필·게시물을 알림과 리포트에 사용해요.',
-            '리포트 사진은 30일, 목록과 리포트는 이용 종료 30일 뒤에 삭제해요. 결제 기록은 관련 법령에 따라 보관해요.',
+            '새 맞팔 리포트 사진은 30일, 목록과 리포트는 이용 종료 30일 뒤에 삭제해요. 맞팔 계정 리포트의 프로필 사진은 탈퇴할 때 삭제해요. 결제 기록은 관련 법령에 따라 보관해요.',
         ],
     },
     { id: 'restriction', label: '이용 전 확인 사항', detail: [CHERRY_RESTRICTION_TEXT] },

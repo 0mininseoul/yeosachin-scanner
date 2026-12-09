@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { cherryAvatarPath } from '@/lib/services/cherry/avatar-path';
 import type { CherryMutualAccount } from '@/lib/services/cherry/mutual-report';
 
 const FIRST_PAGE = 20;
@@ -13,8 +14,23 @@ function InstagramMark() {
     </svg>;
 }
 
+/** The stored profile picture, or the first letter on a colored circle until one is stored (or if it fails to load). */
+function MutualFace({ subscriptionId, account, color }: { subscriptionId: string; account: CherryMutualAccount; color: string }) {
+    const [failed, setFailed] = useState(false);
+    const letter = (account.fullName || account.username).slice(0, 1).toUpperCase();
+    return <span className="ch-avatar" style={{ background: color }} aria-hidden="true">
+        {account.avatar && !failed
+            // Member images need a session cookie, so the image optimizer cannot fetch them.
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={cherryAvatarPath(subscriptionId, account.instagramId, account.avatar)} alt="" loading="lazy" decoding="async" onError={() => setFailed(true)} />
+            : letter}
+    </span>;
+}
+
 /** Public and private tabs over the current mutual list; the button opens the app on phones. */
-export function CherryMutualList({ accounts, publicCount, privateCount }: { accounts: CherryMutualAccount[]; publicCount: number; privateCount: number }) {
+export function CherryMutualList({ subscriptionId, accounts, publicCount, privateCount }: {
+    subscriptionId: string; accounts: CherryMutualAccount[]; publicCount: number; privateCount: number;
+}) {
     const [tab, setTab] = useState<'public' | 'private'>('public');
     const [shown, setShown] = useState(FIRST_PAGE);
     const listed = accounts.filter(account => account.isPrivate === (tab === 'private'));
@@ -27,9 +43,7 @@ export function CherryMutualList({ accounts, publicCount, privateCount }: { acco
         </div>
         {listed.length === 0 ? <p className="ch-mutual-empty">이 탭에 표시할 맞팔 계정이 없어요.</p> : <ul className="ch-mutuals" role="tabpanel">
             {listed.slice(0, shown).map((account, index) => <li key={account.username}>
-                <span className="ch-avatar" style={{ background: FACES[index % FACES.length] }} aria-hidden="true">
-                    {(account.fullName || account.username).slice(0, 1).toUpperCase()}
-                </span>
+                <MutualFace subscriptionId={subscriptionId} account={account} color={FACES[index % FACES.length]} />
                 <span className="ch-who"><b>{account.fullName || `@${account.username}`}</b>{account.fullName ? <small>@{account.username}</small> : null}</span>
                 <a className="ch-ig" href={`https://www.instagram.com/${encodeURIComponent(account.username)}/`} target="_blank" rel="noreferrer noopener"
                     aria-label={`@${account.username} 인스타그램에서 확인하기`}><InstagramMark />확인하기</a>

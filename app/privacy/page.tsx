@@ -32,7 +32,7 @@ export const metadata: Metadata = {
  * ⚠️ 법률 문서: 표현/항목 변경은 사업자(사용자) 확인 후 진행할 것.
  */
 
-const UPDATED = '2026년 12월 5일';
+const UPDATED = '2026년 12월 9일';
 
 function H({ children, id }: { children: React.ReactNode; id?: string }) {
     return <h2 id={id} className="mt-9 text-[15px] font-bold text-fg">{children}</h2>;
@@ -146,7 +146,8 @@ export default function PrivacyPage() {
                         <li>결제 상품·금액·상태·주문 연결 기록: 대금결제 및 분쟁 처리에 적용되는 위 법정 보존기간(그로블 구매자 연락처는 포함하지 않음)</li>
                         <li>분석 대상 인스타그램 공개 데이터 및 중간 처리 데이터: 분석 완료 및 결과 제공 목적 달성 후 지체 없이 파기</li>
                         <li>체리 비공개 계정 연결 정보(인스타그램 비밀번호·로그인 세션): 연결 해제, 체리 이용 기간 종료 또는 회원 탈퇴 시 지체 없이 파기</li>
-                        <li>체리에서 확인한 팔로워·팔로잉 목록과 리포트: 체리 이용 기간 종료 후 30일이 지나면 파기(리포트 사진은 30일)</li>
+                        <li>체리에서 확인한 팔로워·팔로잉 목록과 리포트: 체리 이용 기간 종료 후 30일이 지나면 파기(새 맞팔 리포트 사진은 30일)</li>
+                        <li>체리 맞팔 계정 리포트의 프로필 사진(등록한 계정과 맞팔 계정): 회원 탈퇴 시 파기</li>
                     </ul>
 
                     <H>제4조 (개인정보 처리의 위탁)</H>

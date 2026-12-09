@@ -30,7 +30,7 @@ export default async function CherryReportPage({ params }: { params: Promise<{ r
     const bar = <CherryBar link={{ href: '/cherry/home', label: '내 서비스' }} />;
     // A subscription id opens its one mutual report page; a report id opens that day's new-mutual details.
     const mutual = await loadMutualReport(reportId, user.id);
-    if (mutual) return <div className="ch-report"><main className="ch-column">{bar}<CherryMutualReportView report={mutual} /></main></div>;
+    if (mutual) return <div className="ch-report"><main className="ch-column">{bar}<CherryMutualReportView subscriptionId={reportId} report={mutual} /></main></div>;
     const data = await loadMemberReport(reportId, user.id);
     // Often signed in with another account (the analyzer's): offer the Kakao sign-in right here, not a dead end.
     if (!data) {

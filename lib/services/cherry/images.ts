@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createHmac } from 'node:crypto';
 import sharp from 'sharp';
 import { downloadImageBytes, downloadImageBytesViaTrustedProxy } from '@/lib/services/ai/image-preprocessing';
@@ -20,6 +20,13 @@ export function cherryImageKey(subscriptionId: string, eventId: string, slot: st
     if (secret.length < 16) throw new Error('CHERRY_IMAGE_SECRET_INVALID');
     const digest = (value: string) => createHmac('sha256', secret).update(value).digest('hex').slice(0, 32);
     return `cherry/v1/${digest(`subscription:${subscriptionId}`)}/${digest(`event:${eventId}:${slot}`)}.webp`;
+}
+
+/** One key per account and subscription: a new picture replaces the old one in place. */
+export function cherryAvatarKey(subscriptionId: string, instagramId: string, secret: string): string {
+    if (secret.length < 16) throw new Error('CHERRY_IMAGE_SECRET_INVALID');
+    const digest = (value: string) => createHmac('sha256', secret).update(value).digest('hex').slice(0, 32);
+    return `cherry/v1/${digest(`subscription:${subscriptionId}`)}/${digest(`avatar:${instagramId}`)}.webp`;
 }
 
 function imageSecret(env: Record<string, string | undefined>): string {
@@ -77,6 +84,22 @@ export async function storeCherryImage(
     return { key, webp, jpegBase64 };
 }
 
+/** A profile picture for the mutual report, as a small square. */
+export async function storeCherryAvatar(
+    input: { subscriptionId: string; instagramId: string; url: string }, env: Record<string, string | undefined> = process.env,
+): Promise<string> {
+    const webp = await sharp(await download(input.url), { failOn: 'error', limitInputPixels: MAX_INPUT_PIXELS, pages: 1 })
+        .rotate().flatten({ background: '#ffffff' })
+        .resize({ width: 160, height: 160, fit: 'cover' }).webp({ quality: 80 }).toBuffer();
+    if (webp.byteLength > MAX_BYTES) throw new Error('CHERRY_IMAGE_TOO_LARGE');
+    const key = cherryAvatarKey(input.subscriptionId, input.instagramId, imageSecret(env));
+    const { bucket, client } = bucketClient(env);
+    await client.send(new PutObjectCommand({
+        Bucket: bucket, Key: key, Body: webp, ContentType: 'image/webp', CacheControl: 'private, max-age=86400',
+    }));
+    return key;
+}
+
 export async function readCherryImage(key: string): Promise<Buffer> {
     if (!isCherryImageKey(key)) throw new Error('CHERRY_IMAGE_KEY_INVALID');
     const { bucket, client } = bucketClient();
@@ -89,5 +112,11 @@ export async function deleteCherryImages(keys: readonly string[]): Promise<void>
     const valid = keys.filter(isCherryImageKey);
     if (valid.length === 0) return;
     const { bucket, client } = bucketClient();
-    for (const key of valid) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    // Up to 1,000 keys a request: an account with many report pictures is cleared in a few requests.
+    for (let start = 0; start < valid.length; start += 1000) {
+        const result = await client.send(new DeleteObjectsCommand({
+            Bucket: bucket, Delete: { Objects: valid.slice(start, start + 1000).map(Key => ({ Key })), Quiet: true },
+        }));
+        if (result.Errors?.length) throw new Error('CHERRY_IMAGE_DELETE_FAILED');
+    }
 }

@@ -4,6 +4,7 @@ import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuil
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
+import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
 import { runCherryActor, type CherryRunDeps, type CherryRunRequest } from '@/lib/services/cherry/provider-runs';
 import { DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
@@ -217,6 +218,27 @@ describe('cherry provider rows', () => {
         expect(parseRelationshipRows([listRow('Followers', 3), listRow('Followers', 1), listRow('Followers', 3)], 'target', 'followers').map(row => row.id)).toEqual(['3', '1']);
         expect(() => parseRelationshipRows([listRow('Following', 1)], 'target', 'followers')).toThrow('CHERRY_RELATIONSHIP_MISMATCH');
         expect(() => parseRelationshipRows([{ ...listRow('Followers', 1), id: null }], 'target', 'followers')).toThrow('CHERRY_RELATIONSHIP_SCHEMA');
+    });
+
+    it('keeps Instagram picture links, keyed by the picture file, for the report pictures', async () => {
+        const picture = (file: string) => `https://scontent-ssn1-1.cdninstagram.com/v/t51.2885-19/${file}?oe=6A000000&_nc_ht=x`;
+        const accounts = parseRelationshipRows([
+            { ...listRow('Followers', 1), profile_pic_url: picture('111_n.jpg') }, { ...listRow('Followers', 2), profile_pic_url: 'https://evil.example/a.jpg' },
+            listRow('Followers', 3),
+        ], 'target', 'followers');
+        expect(accounts.map(account => account.pictureUrl ?? null)).toEqual([picture('111_n.jpg'), 'https://evil.example/a.jpg', null]);
+        const [profile] = [...parseProfileRows([profileRow({ profilePicUrl: picture('900_n.jpg') })], ['target']).values()]
+            .map(result => result.status === 'found' ? result.profile : null);
+        expect(cherryAvatarSources(profile!, [accounts])).toEqual([
+            { id: '9001', url: picture('900_n.jpg'), anchor: '900_n.jpg', expires_at: new Date(0x6A000000 * 1000).toISOString() },
+            { id: '1', url: picture('111_n.jpg'), anchor: '111_n.jpg', expires_at: new Date(0x6A000000 * 1000).toISOString() },
+        ]);
+
+        // A check records them only after its lists are applied, and a failure there leaves the check done.
+        const { deps, calls } = setup({ profile: profileRow({ profilePicUrl: picture('900_n.jpg') }), followers: ids(1, 30), following: ids(1, 30), subscription: { status: 'preparing' } });
+        const noteAvatars = vi.fn(async () => { expect(calls.map(call => call.name)).toEqual(['cherry_apply_check']); throw new Error('down'); });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, { ...deps, noteAvatars })).toEqual({ outcome: 'done' });
+        expect(noteAvatars).toHaveBeenCalledWith('sub', [expect.objectContaining({ id: '9001', anchor: '900_n.jpg' })]);
     });
 
     it('never reports a missing row as a missing account', () => {
