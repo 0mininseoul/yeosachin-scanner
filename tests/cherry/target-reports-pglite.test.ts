@@ -298,22 +298,27 @@ describe('cherry target reports', () => {
             .toBe(shown.accounts[0].avatar);
     });
 
-    it('deletes the stored pictures with the account and before an ended subscription is purged', async () => {
+    it('keeps the stored pictures after the subscription ends and forgets them only with the account', async () => {
         const mine = await activate(USER);
         await rpc('cherry_note_avatars($1,$2)', [mine, JSON.stringify([{ id: '1', url: 'https://scontent.cdninstagram.com/v/p1.jpg', anchor: 'p1.jpg' }])]);
+        // A picture handed back untried is not counted as a failure and can be taken again at once.
+        const [first] = await rpc<Record<string, string>[]>('cherry_claim_avatars($1)', [10]);
+        await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...first, key: null, released: true }])]);
         const [row] = await rpc<Record<string, string>[]>('cherry_claim_avatars($1)', [10]);
+        expect(row.instagramId).toBe('1');
         const stored = `cherry/v1/${'b'.repeat(32)}/${'c'.repeat(32)}.webp`;
-        await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: stored }])]);
+        expect(await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: stored }])])).toEqual({ settled: 1, orphans: [] });
         expect(await rpc('cherry_account_image_keys($1)', [USER])).toEqual([stored]);
 
         await db.exec(`update public.cherry_subscriptions set status = 'ended', ended_at = now() - interval '31 days' where id = '${mine}'`);
         await rpc('cherry_retention_batch($1)', [50]);
-        expect((await one<{ purged_at: string | null }>('select purged_at from public.cherry_subscriptions where id = $1', [mine])).purged_at).toBeNull();
-        const expired = await rpc<{ key: string }[]>('cherry_avatar_retention($1)', [50]);
-        expect(expired.map(item => item.key)).toEqual([stored]);
-        expect(await rpc('cherry_drop_avatars($1)', [JSON.stringify(expired)])).toBe(1);
-        await rpc('cherry_retention_batch($1)', [50]);
         expect((await one<{ purged_at: string | null }>('select purged_at from public.cherry_subscriptions where id = $1', [mine])).purged_at).not.toBeNull();
+        expect(await count('public.cherry_avatars where image_key = $1', [stored])).toBe(1);
+
+        expect(await rpc('cherry_forget_account_avatars($1)', [USER])).toBe(1);
+        expect(await count('public.cherry_avatars')).toBe(0);
+        // A copy that finishes after the account went has nothing to attach to: its key comes back for deletion.
+        expect(await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: stored }])])).toEqual({ settled: 0, orphans: [stored] });
     });
 
     it('gives the paused time back on release and keeps a payment made during the hold', async () => {
@@ -394,6 +399,7 @@ describe('cherry target reports', () => {
             await expect(db.query(`select public.cherry_target_suspended(null, 'x')`)).rejects.toThrow('permission denied');
             await expect(db.query('select * from public.cherry_avatars')).rejects.toThrow('permission denied');
             await expect(db.query(`select public.cherry_claim_avatars(1)`)).rejects.toThrow('permission denied');
+            await expect(db.query(`select public.cherry_forget_account_avatars('${USER}')`)).rejects.toThrow('permission denied');
             await expect(db.query(`select public.cherry_submit_target_report('x','x@y.co','self','','ip',5,300)`)).rejects.toThrow('permission denied');
             await db.exec('reset role');
         }

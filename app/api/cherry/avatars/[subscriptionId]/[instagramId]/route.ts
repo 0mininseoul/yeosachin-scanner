@@ -16,7 +16,7 @@ export async function GET(_request: Request, context: { params: Promise<{ subscr
         if (!image?.key) return cherryJson({ code: 'NOT_FOUND' }, 404);
         return new Response(new Uint8Array(await readCherryImage(image.key)), {
             headers: {
-                'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=86400',
+                'Content-Type': 'image/webp', 'Cache-Control': 'private, max-age=3600',
                 'X-Content-Type-Options': 'nosniff', 'X-Robots-Tag': 'noindex, noimageindex',
             },
         });

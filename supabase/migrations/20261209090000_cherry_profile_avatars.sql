@@ -1,9 +1,9 @@
 -- Profile pictures for the mutual report: every mutual account's and the registered account's, copied into the
--- private image bucket (cherry/v1/…) and kept for as long as the subscription is kept. The provider's picture links
--- expire within days, so a check notes the links it read (cherry_note_avatars) and the worker copies each new
--- picture (cherry_claim_avatars → cherry_settle_avatars). A picture is stored again only when it changes.
--- Deletion: account deletion through cherry_account_image_keys, and 30 days after a subscription ends through the
--- worker's avatar retention (cherry_avatar_retention → cherry_drop_avatars) before the subscription is purged.
+-- private image bucket (cherry/v1/…). The provider's picture links expire within days, so a check notes the links it
+-- read (cherry_note_avatars) and the worker copies each new picture (cherry_claim_avatars → cherry_settle_avatars).
+-- A picture is stored again only when it changes.
+-- Retention (owner decision 2026-12-09): kept after the subscription ends, removed only when the member deletes the
+-- account (cherry_account_image_keys → the bucket → cherry_forget_account_avatars).
 set local lock_timeout = '5s';
 set local statement_timeout = '1min';
 
@@ -17,8 +17,11 @@ create table public.cherry_avatars (
     source_expires_at timestamptz,
     image_key text check (image_key is null or image_key ~ '^cherry/v1/[0-9a-f]{32}/[0-9a-f]{32}\.webp$'),
     stored_anchor text,
+    -- Failed copies of the current picture; given up at 3 until a new picture appears.
     attempts smallint not null default 0,
     next_attempt_at timestamptz not null default pg_catalog.now(),
+    -- Set while one worker copies the picture, so a picture is never copied twice at once.
+    lease_until timestamptz,
     updated_at timestamptz not null default pg_catalog.now(),
     primary key (subscription_id, instagram_id)
 );
@@ -66,24 +69,26 @@ begin
 end;
 $$;
 
--- Pictures to copy now, leased for 10 minutes. Ended subscriptions get no new pictures.
+-- Pictures to copy now, leased for 10 minutes. Ended subscriptions get no new pictures; expired links are dropped.
 create function public.cherry_claim_avatars(p_limit integer) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
     v_rows jsonb;
 begin
+    update public.cherry_avatars set source_url = null, lease_until = null, updated_at = pg_catalog.now()
+    where source_url is not null and source_expires_at <= pg_catalog.now()
+        and (lease_until is null or lease_until <= pg_catalog.now());
     with due as (
         select avatar.subscription_id, avatar.instagram_id from public.cherry_avatars as avatar
         join public.cherry_subscriptions as subscription on subscription.id = avatar.subscription_id
         where avatar.source_url is not null and avatar.next_attempt_at <= pg_catalog.now()
-            and (avatar.source_expires_at is null or avatar.source_expires_at > pg_catalog.now())
+            and (avatar.lease_until is null or avatar.lease_until <= pg_catalog.now())
             and subscription.purged_at is null and subscription.status not in ('awaiting_payment', 'ended')
         order by avatar.next_attempt_at
         limit least(greatest(coalesce(p_limit, 0), 0), 500)
         for update of avatar skip locked
     ), claimed as (
-        update public.cherry_avatars as avatar
-        set next_attempt_at = pg_catalog.now() + interval '10 minutes', attempts = avatar.attempts + 1
+        update public.cherry_avatars as avatar set lease_until = pg_catalog.now() + interval '10 minutes'
         from due where avatar.subscription_id = due.subscription_id and avatar.instagram_id = due.instagram_id
         returning avatar.subscription_id, avatar.instagram_id, avatar.source_url, avatar.source_anchor
     )
@@ -94,68 +99,63 @@ begin
 end;
 $$;
 
--- The copies' outcomes: a key when stored, none when the copy failed (retried later, given up after 3 tries).
-create function public.cherry_settle_avatars(p_items jsonb) returns integer
+-- The copies' outcomes: a key when stored, none when the copy failed (retried later, given up after 3 failures),
+-- `released` when the worker ran out of time before trying. Returns the stored keys that no longer have a record
+-- (the account was deleted during the copy), for the worker to delete.
+create function public.cherry_settle_avatars(p_items jsonb) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-    v_count integer;
+    v_result jsonb;
 begin
     if pg_catalog.jsonb_typeof(p_items) is distinct from 'array' then
         raise exception using errcode = '22023', message = 'CHERRY_AVATARS_INVALID';
     end if;
     with item as (
         select (element ->> 'subscriptionId')::uuid as subscription_id, element ->> 'instagramId' as instagram_id,
-            element ->> 'anchor' as anchor, nullif(element ->> 'key', '') as key
+            element ->> 'anchor' as anchor,
+            case when element ->> 'key' ~ '^cherry/v1/[0-9a-f]{32}/[0-9a-f]{32}\.webp$' then element ->> 'key' end as key,
+            coalesce((element ->> 'released')::boolean, false) as released
         from pg_catalog.jsonb_array_elements(p_items) as element
     ), updated as (
         update public.cherry_avatars as avatar set
+            lease_until = null,
             image_key = coalesce(item.key, avatar.image_key),
             stored_anchor = case when item.key is not null then item.anchor else avatar.stored_anchor end,
             source_url = case
                 when item.key is not null and avatar.source_anchor = item.anchor then null
-                when item.key is null and avatar.attempts >= 3 then null
+                when item.key is null and not item.released and avatar.attempts + 1 >= 3 then null
                 else avatar.source_url end,
-            attempts = case when item.key is not null and avatar.source_anchor = item.anchor then 0 else avatar.attempts end,
-            next_attempt_at = case when item.key is null
-                then pg_catalog.now() + interval '15 minutes' * avatar.attempts else pg_catalog.now() end,
+            attempts = case
+                when item.key is not null then 0
+                when item.released then avatar.attempts
+                else avatar.attempts + 1 end,
+            next_attempt_at = case
+                when item.key is null and not item.released then pg_catalog.now() + interval '15 minutes' * (avatar.attempts + 1)
+                else pg_catalog.now() end,
             updated_at = pg_catalog.now()
         from item
         where avatar.subscription_id = item.subscription_id and avatar.instagram_id = item.instagram_id
-            and (item.key is null or item.key ~ '^cherry/v1/[0-9a-f]{32}/[0-9a-f]{32}\.webp$')
-        returning 1
+        returning avatar.subscription_id, avatar.instagram_id
     )
-    select pg_catalog.count(*)::integer into v_count from updated;
-    return v_count;
+    select pg_catalog.jsonb_build_object('settled', (select pg_catalog.count(*) from updated),
+        'orphans', coalesce((select pg_catalog.jsonb_agg(item.key) from item
+            where item.key is not null and not exists (select 1 from updated
+                where updated.subscription_id = item.subscription_id and updated.instagram_id = item.instagram_id)), '[]'::jsonb))
+    into v_result;
+    return v_result;
 end;
 $$;
 
--- Pictures whose subscription is purged, or ended 30 days ago (when cherry_retention_batch purges it).
-create function public.cherry_avatar_retention(p_limit integer) returns jsonb
-language sql stable security definer set search_path = '' as $$
-    select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('subscriptionId', expired.subscription_id,
-        'instagramId', expired.instagram_id, 'key', expired.image_key)), '[]'::jsonb)
-    from (
-        select avatar.subscription_id, avatar.instagram_id, avatar.image_key from public.cherry_avatars as avatar
-        join public.cherry_subscriptions as subscription on subscription.id = avatar.subscription_id
-        where subscription.purged_at is not null
-            or (subscription.status = 'ended' and subscription.ended_at < pg_catalog.now() - interval '30 days')
-        limit least(greatest(coalesce(p_limit, 0), 0), 1000)
-    ) as expired
-$$;
-
--- Forgets pictures whose stored copies are already deleted.
-create function public.cherry_drop_avatars(p_items jsonb) returns integer
+-- Account deletion: forgets the pictures once their stored copies are deleted (see purgeCherryAccount).
+create function public.cherry_forget_account_avatars(p_user uuid) returns integer
 language plpgsql security definer set search_path = '' as $$
 declare
     v_count integer;
 begin
-    if pg_catalog.jsonb_typeof(p_items) is distinct from 'array' then
-        raise exception using errcode = '22023', message = 'CHERRY_AVATARS_INVALID';
-    end if;
     with dropped as (
         delete from public.cherry_avatars as avatar
-        using pg_catalog.jsonb_array_elements(p_items) as element
-        where avatar.subscription_id = (element ->> 'subscriptionId')::uuid and avatar.instagram_id = element ->> 'instagramId'
+        using public.cherry_subscriptions as subscription
+        where subscription.id = avatar.subscription_id and subscription.user_id = p_user
         returning 1
     )
     select pg_catalog.count(*)::integer into v_count from dropped;
@@ -227,68 +227,15 @@ language sql stable security definer set search_path = '' as $$
     ) as keys
 $$;
 
--- Unchanged from 20261208150000 except that a subscription with pictures waits for the avatar retention.
-create or replace function public.cherry_retention_batch(p_limit integer) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-declare
-    v_events jsonb;
-    v_subscription uuid;
-    v_purged integer := 0;
-begin
-    select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id', expired.id, 'images', expired.images)), '[]'::jsonb)
-    into v_events from (
-        select event.id, event.images from public.cherry_mutual_events as event
-        where event.images <> '[]'::jsonb and event.detected_at < pg_catalog.now() - interval '30 days'
-        order by event.detected_at limit p_limit
-    ) as expired;
-    for v_subscription in
-        select subscription.id from public.cherry_subscriptions as subscription
-        where subscription.status = 'ended' and subscription.purged_at is null
-            and subscription.ended_at < pg_catalog.now() - interval '30 days'
-            and not exists (select 1 from public.cherry_mutual_events as event
-                where event.subscription_id = subscription.id and event.images <> '[]'::jsonb)
-            -- Profile pictures go first too (the worker's avatar retention), so no stored key outlives its record.
-            and not exists (select 1 from public.cherry_avatars as avatar where avatar.subscription_id = subscription.id)
-        limit p_limit for update skip locked
-    loop
-        perform public.cherry_purge_subscription(v_subscription);
-        v_purged := v_purged + 1;
-    end loop;
-    for v_subscription in
-        select subscription.id from public.cherry_subscriptions as subscription
-        where subscription.status = 'awaiting_payment' and subscription.updated_at < pg_catalog.now() - interval '7 days'
-            and not exists (select 1 from public.cherry_payments as payment
-                where payment.subscription_id = subscription.id and payment.status in ('processing', 'review'))
-        limit p_limit for update skip locked
-    loop
-        update public.cherry_payments set status = 'canceled', failure_code = 'abandoned', updated_at = pg_catalog.now()
-        where subscription_id = v_subscription and status = 'ready';
-        update public.cherry_subscriptions set status = 'ended', status_reason = 'abandoned', ended_at = pg_catalog.now()
-        where id = v_subscription;
-        perform public.cherry_purge_subscription(v_subscription);
-        v_purged := v_purged + 1;
-    end loop;
-    delete from public.cherry_reservation_claims where not confirmed and locked_until < pg_catalog.now() - interval '7 days';
-    -- Lookups stay (the console's ID log); a week on, only the ID, name and counts are kept.
-    update public.cherry_target_checks set analysis = null, profile_pic_url = null
-    where created_at < pg_catalog.now() - interval '7 days' and (analysis is not null or profile_pic_url is not null);
-    -- The worker gives up on a lookup after 30 minutes; one still open an hour later ended as "확인할 수 없어요".
-    update public.cherry_target_checks set status = 'done', result_code = 'unavailable', completed_at = pg_catalog.now(),
-        lease_token = null, lease_expires_at = null
-    where status in ('queued', 'running') and created_at < pg_catalog.now() - interval '1 hour';
-    return pg_catalog.jsonb_build_object('events', v_events, 'purged', v_purged);
-end;
-$$;
-
 -- Privileges: server-only, like every Cherry object.
 alter table public.cherry_avatars enable row level security;
 revoke all on table public.cherry_avatars from public, anon, authenticated, service_role;
 grant select, insert, update, delete on table public.cherry_avatars to service_role;
 revoke all on function public.cherry_note_avatars(uuid, jsonb), public.cherry_claim_avatars(integer),
-    public.cherry_settle_avatars(jsonb), public.cherry_avatar_retention(integer), public.cherry_drop_avatars(jsonb),
+    public.cherry_settle_avatars(jsonb), public.cherry_forget_account_avatars(uuid),
     public.cherry_member_avatar(uuid, text, uuid)
     from public, anon, authenticated, service_role;
 grant execute on function public.cherry_note_avatars(uuid, jsonb), public.cherry_claim_avatars(integer),
-    public.cherry_settle_avatars(jsonb), public.cherry_avatar_retention(integer), public.cherry_drop_avatars(jsonb),
+    public.cherry_settle_avatars(jsonb), public.cherry_forget_account_avatars(uuid),
     public.cherry_member_avatar(uuid, text, uuid)
     to service_role;

@@ -1,4 +1,4 @@
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { createHmac } from 'node:crypto';
 import sharp from 'sharp';
 import { downloadImageBytes, downloadImageBytesViaTrustedProxy } from '@/lib/services/ai/image-preprocessing';
@@ -112,5 +112,11 @@ export async function deleteCherryImages(keys: readonly string[]): Promise<void>
     const valid = keys.filter(isCherryImageKey);
     if (valid.length === 0) return;
     const { bucket, client } = bucketClient();
-    for (const key of valid) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    // Up to 1,000 keys a request: an account with many report pictures is cleared in a few requests.
+    for (let start = 0; start < valid.length; start += 1000) {
+        const result = await client.send(new DeleteObjectsCommand({
+            Bucket: bucket, Delete: { Objects: valid.slice(start, start + 1000).map(Key => ({ Key })), Quiet: true },
+        }));
+        if (result.Errors?.length) throw new Error('CHERRY_IMAGE_DELETE_FAILED');
+    }
 }

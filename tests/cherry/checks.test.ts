@@ -4,7 +4,7 @@ import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuil
 import type { CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
-import { cherryAvatarSources } from '@/lib/services/cherry/avatars';
+import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
 import { runCherryActor, type CherryRunDeps, type CherryRunRequest } from '@/lib/services/cherry/provider-runs';
 import { DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';

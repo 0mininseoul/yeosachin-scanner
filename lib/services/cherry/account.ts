@@ -16,6 +16,11 @@ export async function purgeCherryAccount(userId: string): Promise<void> {
         throw error;
     }
     await deleteCherryImages(keys);
+    // Report pictures stay after a subscription ends; they go only here (owner decision 2026-12-09).
+    await cherryRpc('cherry_forget_account_avatars', { p_user: userId }).catch((error: unknown) => {
+        // Before migration 20261209090000 there are no pictures to forget.
+        if (!(error instanceof CherryDatabaseError && error.databaseCode === FUNCTION_NOT_FOUND)) throw error;
+    });
     await forgetCherryBillingKey(userId);
     await forgetCherryPrivateRequests(userId);
     await cherryRpc('cherry_purge_account', { p_user: userId });

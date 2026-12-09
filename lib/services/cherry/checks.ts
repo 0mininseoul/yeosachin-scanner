@@ -1,4 +1,4 @@
-import { type CherryAvatarSource, cherryAvatarSources, noteCherryAvatars } from './avatars';
+import { type CherryAvatarSource, cherryAvatarSources, noteCherryAvatars } from './avatar-sources';
 import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
@@ -205,9 +205,11 @@ async function applyDiff(
         },
     } });
     // After the lists are applied, so the database knows the current mutuals. Never fails the applied check.
-    await deps.noteAvatars?.(check.subscription_id, cherryAvatarSources(profile, lists.values())).catch((error: unknown) => {
+    try {
+        await deps.noteAvatars?.(check.subscription_id, cherryAvatarSources(profile, lists.values()));
+    } catch (error) {
         console.warn('[cherry] avatar links not recorded', { code: cherryErrorCode(error) });
-    });
+    }
 }
 
 /** A target that can no longer be served ends with a refund instead of failing, and charging, every day. */
