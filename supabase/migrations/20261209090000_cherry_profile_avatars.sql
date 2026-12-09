@@ -146,20 +146,22 @@ begin
 end;
 $$;
 
--- Account deletion: forgets the pictures once their stored copies are deleted (see purgeCherryAccount).
-create function public.cherry_forget_account_avatars(p_user uuid) returns integer
+-- Account deletion, after cherry_purge_account: forgets the pictures and returns their keys, so a picture stored while
+-- the account was being deleted is removed from the bucket too (see purgeCherryAccount).
+create function public.cherry_forget_account_avatars(p_user uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
-    v_count integer;
+    v_keys jsonb;
 begin
     with dropped as (
         delete from public.cherry_avatars as avatar
         using public.cherry_subscriptions as subscription
         where subscription.id = avatar.subscription_id and subscription.user_id = p_user
-        returning 1
+        returning avatar.image_key
     )
-    select pg_catalog.count(*)::integer into v_count from dropped;
-    return v_count;
+    select coalesce(pg_catalog.jsonb_agg(dropped.image_key) filter (where dropped.image_key is not null), '[]'::jsonb)
+    into v_keys from dropped;
+    return v_keys;
 end;
 $$;
 

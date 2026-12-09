@@ -125,7 +125,7 @@ describe('cherry plan card', () => {
         const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
         expect(url).toBe('/api/cherry/checkout');
         expect(JSON.parse(String(init.body))).toEqual({
-            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v2',
+            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v3',
             consents: { terms: true, privacy: true, restriction: true },
         });
         expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요.');
@@ -149,6 +149,7 @@ describe('cherry plan card', () => {
             targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion,
             consents: { terms: true, privacy: true, restriction: true },
         });
+        expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v3')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v2')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v1')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-11-v0')).success).toBe(false);

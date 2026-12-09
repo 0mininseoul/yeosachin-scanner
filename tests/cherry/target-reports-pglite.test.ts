@@ -315,7 +315,7 @@ describe('cherry target reports', () => {
         expect((await one<{ purged_at: string | null }>('select purged_at from public.cherry_subscriptions where id = $1', [mine])).purged_at).not.toBeNull();
         expect(await count('public.cherry_avatars where image_key = $1', [stored])).toBe(1);
 
-        expect(await rpc('cherry_forget_account_avatars($1)', [USER])).toBe(1);
+        expect(await rpc('cherry_forget_account_avatars($1)', [USER])).toEqual([stored]);
         expect(await count('public.cherry_avatars')).toBe(0);
         // A copy that finishes after the account went has nothing to attach to: its key comes back for deletion.
         expect(await rpc('cherry_settle_avatars($1)', [JSON.stringify([{ ...row, key: stored }])])).toEqual({ settled: 0, orphans: [stored] });
