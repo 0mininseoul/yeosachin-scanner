@@ -1,9 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { CHERRY_LOOKUP_RESULTS, loadCherryTargetChecks } from '@/lib/services/cherry/admin';
+import type { CHERRY_LOOKUP_RESULTS, CherryLookupPersonGroup, loadCherryTargetChecks } from '@/lib/services/cherry/admin';
 import { CherryLookupPreviewDrawer } from './cherry-lookup-preview';
-import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
+import { Card, Chip, EmptyRow, ErrorNotice, Segmented } from './console-ui';
 import type { ChipTone } from './console-data';
 
 type Lookups = Awaited<ReturnType<typeof loadCherryTargetChecks>>;
@@ -49,23 +49,57 @@ export function lookupShares(counts: Record<Outcome, number>): { total: number; 
     };
 }
 
-function LookupShares({ counts, query }: { counts: Record<Outcome, number>; query: string }) {
-    const { total, groups } = lookupShares(counts);
-    if (total === 0) return null;
-    return <div className="ac-lookup-shares" role="group" aria-label="조회 결과 비율">
+type People = Lookups['people'];
+type ShareMode = 'ids' | 'people';
+/** What each person's lookups came to, in the order the operator reads them. */
+const PERSON_GROUPS: readonly { key: CherryLookupPersonGroup; label: string }[] = [
+    { key: 'ok', label: '등록 가능 있었음' },
+    { key: 'private', label: '비공개 때문' },
+    { key: 'too_large', label: '인원 초과 때문' },
+    { key: 'mixed', label: '비공개·인원 초과 둘 다' },
+    { key: 'other', label: '기타' },
+];
+
+/** Each person group's share of the people counted; shares are 0 when there is none. */
+export function personShares(people: People): { total: number; groups: { key: CherryLookupPersonGroup; label: string; count: number; share: number }[] } {
+    return {
+        total: people.total,
+        groups: PERSON_GROUPS.map(group => ({
+            ...group, count: people.counts[group.key], share: people.total > 0 ? people.counts[group.key] / people.total : 0,
+        })),
+    };
+}
+
+function LookupShares({ counts, people, query, mode, onMode }: {
+    counts: Record<Outcome, number>; people: People; query: string; mode: ShareMode; onMode: (mode: ShareMode) => void;
+}) {
+    const byPeople = mode === 'people';
+    const { total, groups } = byPeople ? personShares(people) : lookupShares(counts);
+    const unit = byPeople ? '명' : '건';
+    const scope = query ? `'${query}' 검색 결과` : '전체';
+    if (lookupShares(counts).total === 0) return null;
+    return <div className="ac-lookup-shares" role="group" aria-label={byPeople ? '사람별 조회 결과 비율' : '조회 결과 비율'}>
+        <div className="ac-lookup-share-head">
+            <b>{byPeople ? '사람별 결과' : '아이디별 결과'}</b>
+            <Segmented label="비율 기준" value={mode} onChange={onMode} options={[{ value: 'ids', label: '아이디' }, { value: 'people', label: '유저' }]} />
+        </div>
         <div className="ac-lookup-share-bar" aria-hidden="true">
             {groups.filter(group => group.count > 0).map(group => <span key={group.key} className={`ac-share-${group.key}`} style={{ width: `${group.share * 100}%` }} />)}
         </div>
         <dl className="ac-lookup-share-list">
             {groups.map(group => <div key={group.key} className="ac-lookup-share">
                 <dt><i className={`ac-share-${group.key}`} aria-hidden="true" />{group.label}</dt>
-                <dd><b className="ac-tabular">{PERCENT.format(group.share)}</b><span className="ac-tabular">{COUNT.format(group.count)}건</span></dd>
+                <dd><b className="ac-tabular">{PERCENT.format(group.share)}</b><span className="ac-tabular">{COUNT.format(group.count)}{unit}</span></dd>
             </div>)}
         </dl>
-        <p className="ac-lookup-share-note">
-            {query ? `'${query}' 검색 결과 ${COUNT.format(total)}건 기준(결과 필터와 무관). ` : `전체 ${COUNT.format(total)}건 기준(결과 필터와 무관). `}
-            기타: {OTHER_OUTCOMES.map(value => OUTCOMES[value].label).join('·')}
-        </p>
+        {byPeople
+            ? <p className="ac-lookup-share-note">
+                {scope} {COUNT.format(total)}명 기준(결과 필터와 무관). 회원은 계정으로, 비로그인은 같은 브라우저로 묶고, 브라우저 기록이 없는 이전 조회는 같은 IP로 묶었습니다(그중 {COUNT.format(people.byIp)}명).
+                {' '}없는 계정·인증 계정 조회는 빼고 나눴고, 그것만 조회한 {COUNT.format(people.excluded)}명과 콘솔에서 연 조회는 뺐습니다. 기타: 인원 부족·등록 차단·확인 실패·확인 중만 있는 사람
+            </p>
+            : <p className="ac-lookup-share-note">
+                {scope} {COUNT.format(total)}건 기준(결과 필터와 무관). 기타: {OTHER_OUTCOMES.map(value => OUTCOMES[value].label).join('·')}
+            </p>}
     </div>;
 }
 
@@ -89,6 +123,7 @@ export function CherryLookupsView() {
     const [state, setState] = useState<{ key: string; data: Lookups | null } | null>(null);
     const [version, setVersion] = useState(0);
     const [screen, setScreen] = useState<{ id: string; username: string } | null>(null);
+    const [shareMode, setShareMode] = useState<ShareMode>('ids');
     const key = `${filter.query}|${filter.result}|${filter.page}|${version}`;
 
     useEffect(() => {
@@ -110,7 +145,7 @@ export function CherryLookupsView() {
 
     return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다. '결과 화면'은 그 조회 뒤 방문자가 시작 화면에서 본 모습을 저장된 기록으로 다시 그립니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
-        {data ? <LookupShares counts={data.counts} query={filter.query} /> : null}
+        {data ? <LookupShares counts={data.counts} people={data.people} query={filter.query} mode={shareMode} onMode={setShareMode} /> : null}
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query || filter.result ? '조건에 맞는 조회' : '전체 조회'} ${COUNT.format(data.count)}건` : ''}</span>
             <label className="ac-field ac-field--inline">결과

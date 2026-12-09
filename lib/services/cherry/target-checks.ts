@@ -81,6 +81,16 @@ export async function recordTargetCheckEntry(
     }
 }
 
+/** The browser a new lookup came from, for the console's count per person; a failure never touches the lookup. */
+export async function recordTargetCheckBrowser(id: string, browserId: string): Promise<void> {
+    try {
+        const { error } = await supabaseAdmin.from('cherry_target_checks').update({ browser_id: browserId }).eq('id', id).is('browser_id', null);
+        if (error) console.warn('[cherry] lookup browser not recorded', error.code ?? 'unknown');
+    } catch {
+        console.warn('[cherry] lookup browser not recorded');
+    }
+}
+
 /** The row ID is an unguessable capability; a row already tied to a member is shown only to that member. */
 export async function loadTargetCheck(id: string, userId: string | null): Promise<CherryTargetCheck | null> {
     const { data, error } = await supabaseAdmin.from('cherry_target_checks').select('*').eq('id', id).maybeSingle();

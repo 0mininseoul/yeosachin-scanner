@@ -133,14 +133,16 @@ describe('cherry lookup entry source', () => {
 });
 
 const route = vi.hoisted(() => ({
-    request: vi.fn(), record: vi.fn(), kick: vi.fn(), open: vi.fn(), user: vi.fn(),
+    request: vi.fn(), record: vi.fn(), browser: vi.fn(), kick: vi.fn(), open: vi.fn(), user: vi.fn(),
 }));
 /** Work the route hands to after(), run only once the answer is out. */
 const deferred = vi.hoisted(() => [] as Array<() => unknown>);
 async function runDeferred() {
     for (const task of deferred.splice(0)) await task();
 }
-vi.mock('@/lib/services/cherry/target-checks', () => ({ requestTargetCheck: route.request, recordTargetCheckEntry: route.record }));
+vi.mock('@/lib/services/cherry/target-checks', () => ({
+    requestTargetCheck: route.request, recordTargetCheckEntry: route.record, recordTargetCheckBrowser: route.browser,
+}));
 vi.mock('@/lib/services/cherry/worker-kick', () => ({ kickCherryWorker: route.kick }));
 vi.mock('@/lib/services/cherry/checkout', () => ({ cherrySalesOpenFor: route.open }));
 vi.mock('@/lib/services/cherry/ip-hash', () => ({ cherryIpHash: () => 'ip-hash' }));
@@ -168,6 +170,7 @@ describe('POST /api/cherry/target-checks entry source', () => {
         route.open.mockResolvedValue(true);
         route.user.mockResolvedValue(null);
         route.record.mockResolvedValue(undefined);
+        route.browser.mockResolvedValue(undefined);
     });
 
     it('records where a new lookup came from', async () => {
@@ -183,6 +186,29 @@ describe('POST /api/cherry/target-checks entry source', () => {
             tags: { utm_source: 'meta', utm_medium: 'paid_social', utm_campaign: 'cherry_ab_1124', utm_content: 'c1_crush_v2', v: 'crush' },
         });
         expect(route.kick).toHaveBeenCalledWith({ kind: 'target_check', id: 'check-1' });
+    });
+
+    it('gives a new browser its ID once and records the same ID on each of its lookups', async () => {
+        route.request.mockResolvedValue({ id: 'check-1', created: true });
+        const first = await lookup();
+        const cookie = first.headers.get('set-cookie') ?? '';
+        expect(cookie).toMatch(/^cherry_bid=[0-9a-f-]{36}; Max-Age=31536000; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
+        const id = cookie.split(';')[0].split('=')[1];
+        await runDeferred();
+        expect(route.browser).toHaveBeenCalledWith('check-1', id);
+
+        route.request.mockResolvedValue({ id: 'check-2', created: true });
+        const again = await lookup({ cookie: `cherry_entry=-; cherry_bid=${id.toUpperCase()}` });
+        expect(again.headers.get('set-cookie')).toBeNull();
+        await runDeferred();
+        expect(route.browser).toHaveBeenLastCalledWith('check-2', id);
+
+        // A reused lookup keeps the browser it was first recorded with.
+        route.request.mockResolvedValue({ id: 'check-2', created: false });
+        route.browser.mockClear();
+        await lookup({ cookie: `cherry_bid=${id}` });
+        await runDeferred();
+        expect(route.browser).not.toHaveBeenCalled();
     });
 
     it('keeps the first entry of a reused lookup', async () => {

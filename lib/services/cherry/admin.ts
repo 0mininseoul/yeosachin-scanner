@@ -388,6 +388,82 @@ export function lookupRelationships(
     return { total: row.followers_count + row.following_count, limit: row.relationship_limit ?? currentLimit };
 }
 
+/** What a person's lookups came to, from the outcomes that say something about registering (see lookupPeople). */
+export const CHERRY_LOOKUP_PERSON_GROUPS = ['ok', 'private', 'too_large', 'mixed', 'other'] as const;
+export type CherryLookupPersonGroup = typeof CHERRY_LOOKUP_PERSON_GROUPS[number];
+
+export interface CherryLookupPersonRow {
+    user_id: string | null; browser_id: string | null; ip_hash: string | null; status: string; result_code: string | null;
+}
+
+/**
+ * ID lookups counted per person. A member is one person by account; a visitor is one person per browser, and a lookup
+ * from before browsers were recorded is tied to the others from the same salted IP. A browser or IP that also made
+ * a member's lookup belongs to that member. Console lookups (`operator:`) are no visitor and are left out.
+ * Missing and verified accounts say nothing about registering, so they are not counted; a person who typed only those
+ * is `excluded`. The rest: any registrable account → 'ok'; otherwise private, too large, or both ('mixed'); and a
+ * person with none of the three (too small, blocked, failed or still running) → 'other'.
+ */
+export function lookupPeople(rows: readonly CherryLookupPersonRow[]): {
+    /** byIp: counted people with a visitor lookup known only by its IP. */
+    counts: Record<CherryLookupPersonGroup, number>; total: number; excluded: number; byIp: number;
+} {
+    const parent = new Map<string, string>();
+    const find = (key: string): string => {
+        let root = key;
+        while (parent.get(root) !== root) root = parent.get(root) ?? root;
+        parent.set(key, root);
+        return root;
+    };
+    const join = (keys: string[]) => {
+        for (const key of keys) if (!parent.has(key)) parent.set(key, key);
+        for (const key of keys.slice(1)) parent.set(find(key), find(keys[0]));
+    };
+    const visitors = rows.filter(row => !row.ip_hash?.startsWith('operator:'));
+    const keysOf = visitors.map((row, index) => {
+        const keys = [
+            ...(row.user_id ? [`u:${row.user_id}`] : []),
+            ...(row.browser_id ? [`b:${row.browser_id}`] : row.ip_hash ? [`i:${row.ip_hash}`] : []),
+        ];
+        return keys.length > 0 ? keys : [`r:${index}`];
+    });
+    keysOf.forEach(join);
+    const people = new Map<string, { outcomes: Set<string>; byIp: boolean }>();
+    visitors.forEach((row, index) => {
+        const root = find(keysOf[index][0]);
+        const person = people.get(root) ?? { outcomes: new Set<string>(), byIp: false };
+        person.outcomes.add(row.status === 'failed' ? 'unavailable' : row.status === 'queued' || row.status === 'running' ? 'pending' : row.result_code ?? 'pending');
+        // A visitor lookup from before browsers were recorded is known only by its IP.
+        if (!row.user_id && !row.browser_id && row.ip_hash) person.byIp = true;
+        people.set(root, person);
+    });
+    const counts = Object.fromEntries(CHERRY_LOOKUP_PERSON_GROUPS.map(group => [group, 0])) as Record<CherryLookupPersonGroup, number>;
+    let excluded = 0;
+    let byIp = 0;
+    for (const { outcomes, byIp: ip } of people.values()) {
+        if (![...outcomes].some(outcome => outcome !== 'not_found' && outcome !== 'verified')) { excluded += 1; continue; }
+        const group: CherryLookupPersonGroup = outcomes.has('ok') ? 'ok'
+            : outcomes.has('private') && outcomes.has('too_large') ? 'mixed'
+                : outcomes.has('private') ? 'private' : outcomes.has('too_large') ? 'too_large' : 'other';
+        counts[group] += 1;
+        if (ip) byIp += 1;
+    }
+    return { counts, total: CHERRY_LOOKUP_PERSON_GROUPS.reduce((sum, group) => sum + counts[group], 0), excluded, byIp };
+}
+
+/** Every lookup's person keys and outcome for the same search, read in pages past the API's 1,000-row cap. */
+async function lookupPersonRows(handle: string): Promise<CherryLookupPersonRow[]> {
+    const all: CherryLookupPersonRow[] = [];
+    for (let from = 0; ; from += 1000) {
+        let list = supabaseAdmin.from('cherry_target_checks').select('user_id, browser_id, ip_hash, status, result_code');
+        if (handle) list = list.ilike('username', `%${handle}%`);
+        const { data, error } = await list.order('created_at').order('id').range(from, from + 999);
+        assertNoDatabaseError('admin_target_check_people', error);
+        all.push(...((data ?? []) as CherryLookupPersonRow[]));
+        if ((data ?? []).length < 1000) return all;
+    }
+}
+
 /**
  * Every account ID typed into the landing or start page, newest first, with the public counts its lookup found.
  * A repeat of the same ID by the same visitor within 30 minutes reuses the earlier lookup, so it shows once.
@@ -411,10 +487,11 @@ export async function loadCherryTargetChecks(input: unknown) {
         assertNoDatabaseError('admin_target_check_counts', error);
         return [outcome, count ?? 0] as const;
     };
-    const [listed, counts, settings] = await Promise.all([
+    const [listed, counts, settings, personRows] = await Promise.all([
         list.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + PAGE_SIZE - 1),
         Promise.all([...CHERRY_LOOKUP_RESULTS, 'pending' as const].map(countFor)),
         loadCherrySettings(),
+        lookupPersonRows(handle),
     ]);
     assertNoDatabaseError('admin_target_checks', listed.error);
     const records = (listed.data ?? []) as unknown as CherryLookupRecordRow[];
@@ -431,6 +508,8 @@ export async function loadCherryTargetChecks(input: unknown) {
     return {
         count: listed.count ?? 0, hasNext: from + PAGE_SIZE < (listed.count ?? 0),
         counts: Object.fromEntries(counts) as Record<typeof CHERRY_LOOKUP_RESULTS[number] | 'pending', number>,
+        // The same search counted per person, for the shares' 유저 view.
+        people: lookupPeople(personRows),
         rows: records.map(row => ({
             id: row.id, username: row.username, fullName: row.full_name,
             // A failed lookup ran out of attempts; the visitor saw "확인할 수 없어요".
