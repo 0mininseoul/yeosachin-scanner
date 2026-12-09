@@ -86,6 +86,7 @@ function memberDetails(row: Members['rows'][number]) {
 /** Signed up through Cherry, or an analyzer member who has paid for an analysis (refunded included) or never has. */
 function joinedVia(row: Members['rows'][number]): string {
     if (row.signedUpViaCherry) return '체리로 가입';
+    if (row.analyzerPaid === null) return '판독기 회원';
     return row.analyzerPaid ? '판독기 유료회원' : '판독기 무료회원';
 }
 
