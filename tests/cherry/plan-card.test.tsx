@@ -86,7 +86,10 @@ describe('cherry plan card', () => {
         expect(text()).not.toContain('스토킹');
         expect(text()).toContain('추천');
         expect(text()).not.toContain('매일 아침');
-        expect(button('체리 시작하기').disabled).toBe(true);
+        // Alimtalk from the start (owner, 2026-12-10): no December texts notice.
+        expect(text()).toContain('새 맞팔이 생기면 카카오 알림톡으로 바로 알림');
+        expect(text()).not.toContain('문자');
+        expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('true');
     });
 
     it('switches to the one-month plan without a daily figure', () => {
@@ -120,7 +123,7 @@ describe('cherry plan card', () => {
         fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'sales_closed' }) });
         render(EARLYBIRD);
         act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
-        expect(button('체리 시작하기').disabled).toBe(false);
+        expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('false');
         await act(async () => button('체리 시작하기').click());
         const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
         expect(url).toBe('/api/cherry/checkout');
@@ -139,8 +142,17 @@ describe('cherry plan card', () => {
         act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
         await act(async () => button('체리 시작하기').click());
         const properties = { concept: 'crush', cherry_term: '6m', amount_krw: 39000 };
-        expect(analytics.track).toHaveBeenNthCalledWith(1, 'cherry_checkout_started', properties);
-        expect(analytics.track).toHaveBeenNthCalledWith(2, 'cherry_checkout_redirected', { ...properties, payment_provider: 'toss' });
+        const funnel = analytics.track.mock.calls.filter(([name]) => String(name).startsWith('cherry_checkout_'));
+        expect(funnel).toEqual([
+            ['cherry_checkout_started', { ...properties, resumed: false }],
+            ['cherry_checkout_redirected', { ...properties, payment_provider: 'toss' }],
+        ]);
+        expect(analytics.track).toHaveBeenCalledWith('cherry_plan_consent_changed', {
+            concept: 'crush', signed_in: true, consent: 'all', checked: true, consents_ready: true,
+        });
+        expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', {
+            concept: 'crush', signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: true,
+        });
         expect(analytics.flush.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(openTossBilling).mock.invocationCallOrder[0]);
     });
 
@@ -175,5 +187,82 @@ describe('cherry plan card', () => {
         fetchMock.mockResolvedValueOnce({ status: 200, json: async () => ({ outcome: 'claimed' }) });
         await act(async () => button('혜택가 받기').click());
         expect(changed).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers a tap before the consents with what is missing, and starts nothing', async () => {
+        analytics.track.mockReset();
+        render(EARLYBIRD);
+        await act(async () => button('체리 시작하기').click());
+        expect(text()).toContain('필수 항목에 모두 동의해 주세요.');
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', {
+            signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: false,
+        });
+    });
+
+    describe('signed out', () => {
+        beforeEach(() => window.sessionStorage.clear());
+
+        function renderVisitor(offers: CherryPlanOffers, onSignIn = vi.fn()) {
+            act(() => root.render(<CherryPlanCard offers={offers} initialTerm="6m" target={TARGET} email={null}
+                onOffersChanged={vi.fn()} signedIn={false} onSignIn={onSignIn} />));
+            return onSignIn;
+        }
+
+        it('shows the whole card and asks for Kakao login only at 체리 시작하기, keeping the start for after it', async () => {
+            const onSignIn = renderVisitor(EARLYBIRD);
+            expect(priceBlock()).toContain('6,500');
+            act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+            await act(async () => button('체리 시작하기').click());
+            expect(onSignIn).toHaveBeenCalledWith('pay', '6m');
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(JSON.parse(window.sessionStorage.getItem('cherry_pending_pay')!)).toMatchObject({
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4',
+            });
+        });
+
+        it('sends the reservation link to login, since linking a reservation needs a member', () => {
+            const onSignIn = renderVisitor(EARLYBIRD);
+            act(() => button('예약한 번호로 혜택가 받기').click());
+            expect(onSignIn).toHaveBeenCalledWith('reservation', '6m');
+            expect(container.querySelector('#chp-resv-phone')).toBeNull();
+        });
+
+        it('goes on with the waiting start after login, on the same plan and consents', async () => {
+            fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'sales_closed' }) });
+            window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
+                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+            }));
+            analytics.track.mockReset();
+            await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+            expect(url).toBe('/api/cherry/checkout');
+            expect(JSON.parse(String(init.body))).toMatchObject({
+                offerCode: 'earlybird_monthly', expectedAmountKrw: 7900, consents: { terms: true, privacy: true, restriction: true },
+            });
+            expect(analytics.track).toHaveBeenCalledWith('cherry_pay_resumed', { cherry_term: '1m', resume_outcome: 'continued' });
+            expect(analytics.track).toHaveBeenCalledWith('cherry_checkout_started', { cherry_term: '1m', amount_krw: 7900, resumed: true });
+            expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
+        });
+
+        it('shows a reservation price found at login instead of charging it unseen', async () => {
+            window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+            }));
+            await act(async () => root.render(<CherryPlanCard offers={RESERVATION} initialTerm="1m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(text()).toContain('사전예약 혜택가가 적용됐어요');
+            expect(priceBlock()).toContain('4,500');
+            expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('false');
+        });
+
+        it('ignores a waiting start for another lookup or an old one', async () => {
+            window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4', at: Date.now() - 31 * 60_000,
+            }));
+            await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
+            expect(fetchMock).not.toHaveBeenCalled();
+            expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('true');
+        });
     });
 });

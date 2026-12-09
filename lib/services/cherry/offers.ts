@@ -11,7 +11,8 @@ export {
 interface PlanOfferRow { code: string; price_krw: number; billing_months: number; audience: string }
 
 /** The member's card: one plan per term, reservation prices for a reservation holder. Null when nothing can be sold. */
-export async function resolveCherryPlanOffers(userId: string): Promise<CherryPlanOffers | null> {
+/** `userId` null: a signed-out visitor, who sees the plans sold to everyone. */
+export async function resolveCherryPlanOffers(userId: string | null): Promise<CherryPlanOffers | null> {
     const rows = await cherryRpc<PlanOfferRow[] | null>('cherry_resolve_plan_offers', { p_user: userId });
     const options: Partial<Record<CherryPlanTerm, CherryPlanOption>> = {};
     for (const row of rows ?? []) {

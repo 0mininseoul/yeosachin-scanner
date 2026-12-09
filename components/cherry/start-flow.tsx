@@ -71,8 +71,9 @@ function CheckingProfile({ username }: { username: string | null }) {
 }
 
 /**
- * The free check and the way into a subscription (design §3): ID → profile check → result →
- * (Kakao login sheet) → subscription card. Kakao login comes back here with `step=plan`.
+ * The free check and the way into a subscription (design §3): ID → profile check → result → subscription card.
+ * Since 2026-12-10 a visitor sees the card signed out; Kakao login comes at 체리 시작하기 and returns here with
+ * `step=plan`, where the card picks the waiting start back up.
  */
 export function CherryStartFlow({
     signedIn, salesOpen, offers, email, initialCheckId, initialUsername, initialStep, initialTerm, paymentFailed, subject,
@@ -86,9 +87,11 @@ export function CherryStartFlow({
     const [checkId, setCheckId] = useState(initialCheckId);
     const [checking, setChecking] = useState<string | null>(initialUsername ? cherryTypedHandle(initialUsername) : null);
     const [target, setTarget] = useState<CherryTargetView | null>(null);
-    // Kakao login and a failed Groble payment both come back to this account's card.
-    const [planOpen, setPlanOpen] = useState(signedIn && (initialStep === 'plan' || paymentFailed));
+    // Kakao login and a failed payment both come back to this account's card.
+    const [planOpen, setPlanOpen] = useState(initialStep === 'plan' || paymentFailed);
     const [sheetOpen, setSheetOpen] = useState(false);
+    // The term the card had when it asked for login, so the card comes back on it.
+    const [sheetTerm, setSheetTerm] = useState<CherryPlanTerm>(initialTerm);
     const [error, setError] = useState<string | null>(paymentFailed ? '결제가 완료되지 않았어요. 다시 시도하거나 다른 카드를 사용해 주세요.' : null);
     const [busy, setBusy] = useState(Boolean(salesOpen && !initialCheckId && initialUsername?.trim()));
     const autoStarted = useRef(false);
@@ -206,15 +209,14 @@ export function CherryStartFlow({
     }, [findAccount, initialCheckId, initialUsername, salesOpen]);
 
     // The card renders only while sales are open; the closed screen replaces it.
-    const planShown = Boolean(salesOpen && planOpen && signedIn && target?.result === 'ok' && offers);
+    const planShown = Boolean(salesOpen && planOpen && target?.result === 'ok' && offers);
     useEffect(() => {
-        if (planShown && target) trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept });
-    }, [concept, planShown, target]);
+        if (planShown && target) trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept, signed_in: signedIn });
+    }, [concept, planShown, signedIn, target]);
 
     function notify() {
         if (!target) return;
         trackEvent(CHERRY_EVENTS.NOTIFY_CLICKED, { concept, signed_in: signedIn });
-        if (!signedIn) return setSheetOpen(true);
         setPlanOpen(true);
         window.history.replaceState(null, '', cherryStartPath(target.id, 'plan', currentQuery()));
         window.scrollTo(0, 0);
@@ -233,7 +235,7 @@ export function CherryStartFlow({
 
     // Private and too-large accounts show their profile with a request to hear when they can be monitored.
     if (target && cherryLookupShowsAccount(target)) {
-        if (planOpen && signedIn && target.result === 'ok') {
+        if (planOpen && target.result === 'ok') {
             const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
             if (!offers) {
                 return <>
@@ -243,22 +245,27 @@ export function CherryStartFlow({
                     {again}
                 </>;
             }
+            // Login comes back to this card on the term it was showing.
+            const from = typeof window === 'undefined' ? new URLSearchParams() : currentQuery();
+            from.set('plan', sheetTerm);
             // A failed payment's notice belongs to that attempt; it goes once the card is used again.
             return <div onClickCapture={() => setError(null)}>
                 {error ? <p className="ch-error" role="alert">{error}</p> : null}
-                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email} concept={concept}
+                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email} concept={concept} signedIn={signedIn}
                     target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
-                    onOffersChanged={() => router.refresh()} />
+                    onOffersChanged={() => router.refresh()}
+                    onSignIn={(reason, term) => {
+                        trackEvent(CHERRY_EVENTS.LOGIN_SHEET_OPENED, { concept, reason });
+                        setSheetTerm(term);
+                        setSheetOpen(true);
+                    }} />
                 {again}
+                <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
+                    redirectTo={cherryStartPath(target.id, 'plan', from)} onClose={() => setSheetOpen(false)} />
             </div>;
         }
-        const returnTo = typeof window === 'undefined' ? cherryStartPath(target.id, 'plan') : cherryStartPath(target.id, 'plan', currentQuery());
-        return <>
-            <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
-                reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />
-            <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
-                redirectTo={returnTo} onClose={() => setSheetOpen(false)} />
-        </>;
+        return <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
+            reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />;
     }
 
     const problem = target?.result ? cherryResultMessage(target.result) : null;
