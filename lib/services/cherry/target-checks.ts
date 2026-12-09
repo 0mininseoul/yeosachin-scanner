@@ -9,6 +9,11 @@ import { isCherryTargetBlocked, loadCherrySettings, type CherrySettings } from '
 import { analyzeCherryTarget, readStoredCherryAnalysis, type CherryTargetAnalysis } from './target-analysis';
 
 const LEASE_SECONDS = 150;
+/**
+ * A one-profile read finishes in 41 seconds or less 99 times in 100; a run still going at 60 is stuck, so it ends
+ * then and the read moves to 'secondary' inside the same 120-second call instead of after Apify's usual 300.
+ */
+const LOOKUP_RUN_TIMEOUT_SECONDS = 60;
 const MAX_ATTEMPTS = 4;
 /** A list this short says too little to be useful and is usually a new or empty account. */
 const MIN_RELATIONSHIPS = 2;
@@ -205,6 +210,7 @@ const defaultDeps: CherryTargetCheckDeps = {
         const { profiles } = await collectCherryProfilesWithFallback({
             ownerKey: `target:${check.id}`, operation: 'profile', subscriptionId: null,
             usernames: [check.username], deadlineAtMs, reuseSeconds: 3600,
+            timeoutSecs: LOOKUP_RUN_TIMEOUT_SECONDS, waitUntilDeadline: true,
         });
         return profiles.get(check.username);
     },

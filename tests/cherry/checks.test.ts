@@ -258,21 +258,29 @@ describe('cherry paid runs', () => {
         actorId: 'actor', input: {}, items: 100, maxChargeUsd: 0.1, estimatedUsdPerItem: 0.0007, timeoutSecs: 900,
         deadlineAtMs: Date.now() + 300_000, reuseSeconds: 3600,
     };
-    function runner(reservation: Record<string, unknown>, options: { status?: string; start?: () => Promise<{ id: string }>; pages?: unknown[][] } = {}) {
+    function runner(reservation: Record<string, unknown>, options: {
+        status?: string; statuses?: string[]; start?: () => Promise<{ id: string }>; pages?: unknown[][];
+        listItems?: () => Promise<unknown>;
+    } = {}) {
         const updates: Record<string, unknown>[] = [];
         const start = vi.fn(options.start ?? (async () => ({ id: 'run1234567' })));
         const rows = options.pages ?? [[{ a: 1 }, { a: 2 }]];
+        const statuses = [...(options.statuses ?? [])];
+        const waitForFinish = vi.fn(async () => ({
+            id: 'run1234567', status: statuses.shift() ?? options.status ?? 'SUCCEEDED', defaultDatasetId: 'ds',
+        }));
+        const listItems = vi.fn(options.listItems ?? (async () => ({ items: rows[0], total: rows[0].length, offset: 0, count: rows[0].length })));
         const deps: CherryRunDeps = {
             reserve: async () => ({ id: 'ledger', slot: 'secondary', maxChargeUsd: 0.1, attempt: 1, ...reservation }) as never,
             update: async (_id, patch) => { updates.push(patch); },
             sleep: async () => undefined,
             client: () => ({
                 actor: () => ({ start }),
-                run: () => ({ waitForFinish: async () => ({ id: 'run1234567', status: options.status ?? 'SUCCEEDED', defaultDatasetId: 'ds' }) }),
-                dataset: () => ({ listItems: async () => ({ items: rows[0], total: rows[0].length, offset: 0, count: rows[0].length }) }),
+                run: () => ({ waitForFinish }),
+                dataset: () => ({ listItems }),
             }) as never,
         };
-        return { deps, updates, start };
+        return { deps, updates, start, waitForFinish, listItems };
     }
 
     it('records the run before waiting and its result after', async () => {
@@ -301,6 +309,44 @@ describe('cherry paid runs', () => {
         const unknown = runner({ outcome: 'reserved' }, { start: async () => { throw new Error('socket hang up'); } });
         await expect(runCherryActor(request, unknown.deps)).rejects.toBeInstanceOf(CherryDeferError);
         expect(unknown.updates.map(update => update.status)).toEqual(['ambiguous']);
+    });
+
+    it('waits on a lookup\'s own run until it ends, and only a lookup does', async () => {
+        const lookup = { ...request, timeoutSecs: 60, deadlineAtMs: Date.now() + 120_000, waitUntilDeadline: true };
+        const stuck = runner({ outcome: 'reserved' }, { statuses: ['RUNNING', 'TIMING-OUT', 'TIMED-OUT'] });
+        await expect(runCherryActor(lookup, stuck.deps)).rejects.toMatchObject({ code: 'provider_run_failed' });
+        expect(stuck.start).toHaveBeenCalledTimes(1);
+        expect(stuck.waitForFinish).toHaveBeenCalledTimes(3);
+        expect(stuck.updates.map(update => update.status)).toEqual(['started', 'failed']);
+        const late = runner({ outcome: 'reserved' }, { statuses: ['RUNNING'] });
+        await expect(runCherryActor({ ...lookup, deadlineAtMs: Date.now() + 40_000 }, late.deps)).resolves.toMatchObject({ rows: [{ a: 1 }, { a: 2 }] });
+        const list = runner({ outcome: 'reserved' }, { statuses: ['RUNNING'] });
+        await expect(runCherryActor(request, list.deps)).rejects.toMatchObject({ code: 'provider_pending' });
+        expect(list.waitForFinish).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks again for a dataset page that does not answer, and leaves a run it cannot read to the next try', async () => {
+        vi.useFakeTimers();
+        try {
+            const deadlineAtMs = Date.now() + 120_000;
+            let calls = 0;
+            const page = { items: [{ a: 1 }], total: 1, offset: 0, count: 1 };
+            const hung = runner({ outcome: 'reserved' }, { listItems: () => (calls++ === 0 ? new Promise(() => undefined) : Promise.resolve(page)) });
+            const read = runCherryActor({ ...request, deadlineAtMs }, hung.deps);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expect(read).resolves.toMatchObject({ rows: [{ a: 1 }] });
+            expect(hung.listItems).toHaveBeenCalledTimes(2);
+
+            const silent = runner({ outcome: 'reserved' }, { listItems: () => new Promise(() => undefined) });
+            const never = runCherryActor({ ...request, deadlineAtMs: Date.now() + 50_000 }, silent.deps);
+            const settled = expect(never).rejects.toMatchObject({ code: 'dataset_unsettled' });
+            await vi.advanceTimersByTimeAsync(50_000);
+            await settled;
+            // Still recorded as started, so the next try resumes the finished run instead of buying it again.
+            expect(silent.updates.map(update => update.status)).toEqual(['started']);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not start without budget or capacity', async () => {
@@ -364,5 +410,22 @@ describe('Apify account for profile reads', () => {
         expect(await attempt('provider_rejected', 500)).toEqual({ outcome: 'provider_rejected', runs: ['quaternary'] });
         expect(await attempt('provider_pending')).toEqual({ outcome: 'provider_pending', runs: ['quaternary'] });
         expect(warn).toHaveBeenCalledWith('[cherry] profile read on secondary', expect.objectContaining({ reason: 'provider_rejected', status: 402 }));
+    });
+
+    it('passes a lookup\'s short run limit to both accounts', async () => {
+        const seen: Partial<CherryRunRequest>[] = [];
+        const run = async (request: CherryRunRequest) => {
+            seen.push({ slot: request.slot, timeoutSecs: request.timeoutSecs, waitUntilDeadline: request.waitUntilDeadline });
+            if (request.slot !== 'secondary') throw new CherryDeferError('provider_run_failed', { delaySeconds: 300 });
+            return { ledgerId: 'l2', attempt: 2, rows: [] };
+        };
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        await collectCherryProfilesWithFallback({
+            ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000,
+            timeoutSecs: 60, waitUntilDeadline: true,
+        }, { run, profileSlot: async () => 'quaternary' });
+        expect(seen).toEqual([
+            { slot: 'quaternary', timeoutSecs: 60, waitUntilDeadline: true }, { slot: 'secondary', timeoutSecs: 60, waitUntilDeadline: true },
+        ]);
     });
 });

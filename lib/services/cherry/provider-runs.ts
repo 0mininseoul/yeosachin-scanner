@@ -2,6 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
     getApifyClient,
     startOrResumeApifyActor,
+    withinInvocationDeadline,
     type ApifyClientLike,
 } from '@/lib/services/instagram/providers/apify-relationship';
 import type { ApifyCredentialSlot, ProviderCallContext } from '@/lib/services/instagram/providers/types';
@@ -26,6 +27,11 @@ export interface CherryRunRequest {
     deadlineAtMs: number;
     /** A finished run younger than this is read again instead of being bought again. */
     reuseSeconds: number;
+    /**
+     * Keep waiting for a running actor until the deadline instead of handing it to the next try: for a lookup someone
+     * is watching, whose short run timeout then ends a stuck run in this call.
+     */
+    waitUntilDeadline?: boolean;
 }
 
 interface Reservation {
@@ -73,13 +79,23 @@ const defaultDeps: CherryRunDeps = {
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
 
-async function readDataset(client: ApifyClientLike, datasetId: string, limit: number, deps: CherryRunDeps): Promise<unknown[]> {
+/** One dataset page that does not answer is asked again; the Apify client alone would wait 360 seconds for it. */
+const DATASET_PAGE_TIMEOUT_MS = 30_000;
+
+async function readDataset(
+    client: ApifyClientLike, datasetId: string, limit: number, deadlineAtMs: number, deps: CherryRunDeps,
+): Promise<unknown[]> {
     const rows: unknown[] = [];
     let retries = 0;
     for (;;) {
+        // The run is finished and stays recorded as started, so the next try reads it again without buying it again.
+        if (Date.now() >= deadlineAtMs) throw new CherryDeferError('dataset_unsettled', { delaySeconds: 30 });
         let page;
         try {
-            page = await client.dataset(datasetId).listItems({ offset: rows.length, limit: Math.min(1000, limit - rows.length + 1) });
+            page = await withinInvocationDeadline(
+                client.dataset(datasetId).listItems({ offset: rows.length, limit: Math.min(1000, limit - rows.length + 1) }),
+                Math.min(Date.now() + DATASET_PAGE_TIMEOUT_MS, deadlineAtMs),
+            );
         } catch {
             page = null;
         }
@@ -108,13 +124,17 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
 
     const client = deps.client(reservation.slot);
     let rejectedStatus: number | undefined;
+    let startedRunId: string | undefined;
     const context = {
         resumeRunId: reservation.outcome === 'resume' ? reservation.runId : undefined,
         logicalProvider: 'apify', actorId: request.actorId,
         credentialSlot: reservation.slot, maxChargeUsd: Number(reservation.maxChargeUsd),
         invocationDeadlineAtMs: request.deadlineAtMs,
         recordUsage: () => undefined,
-        onRunStarted: (runId: string) => deps.update(reservation.id, { status: 'started', run_id: runId }),
+        onRunStarted: (runId: string) => {
+            startedRunId = runId;
+            return deps.update(reservation.id, { status: 'started', run_id: runId });
+        },
         onRunStartRejected: ({ statusCode }: { statusCode: number }) => {
             rejectedStatus = statusCode;
             return deps.update(reservation.id, {
@@ -127,24 +147,39 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
     } as unknown as ProviderCallContext;
 
     let run;
-    try {
-        run = await startOrResumeApifyActor(client, request.actorId, request.input, {
-            logicalProvider: 'apify', credentialSlot: reservation.slot,
-            ...(request.actorBuild ? { actorBuild: request.actorBuild } : {}),
-            timeoutSecs: request.timeoutSecs, maxItems: request.items,
-            maxTotalChargeUsd: Number(reservation.maxChargeUsd),
-            executionMaxTotalChargeUsd: Math.max(request.executionMaxChargeUsd ?? 0, Number(reservation.maxChargeUsd)),
-            invocationWaitLimitSecs: Math.min(240, waitSecs),
-        }, context);
-    } catch (error) {
-        const message = error instanceof Error ? error.message : '';
-        if (message.startsWith('SCRAPING_RUN_PENDING_ERROR') || message.startsWith('SCRAPING_INVOCATION_DEADLINE_ERROR')) {
-            throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
+    let resumeRunId = context.resumeRunId;
+    let waitLimitSecs = waitSecs;
+    for (let waits = 1; ; waits += 1) {
+        try {
+            run = await startOrResumeApifyActor(client, request.actorId, request.input, {
+                logicalProvider: 'apify', credentialSlot: reservation.slot,
+                ...(request.actorBuild ? { actorBuild: request.actorBuild } : {}),
+                timeoutSecs: request.timeoutSecs, maxItems: request.items,
+                maxTotalChargeUsd: Number(reservation.maxChargeUsd),
+                executionMaxTotalChargeUsd: Math.max(request.executionMaxChargeUsd ?? 0, Number(reservation.maxChargeUsd)),
+                invocationWaitLimitSecs: Math.min(240, waitLimitSecs),
+            }, { ...context, resumeRunId });
+            break;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (message.startsWith('SCRAPING_RUN_PENDING_ERROR') || message.startsWith('SCRAPING_INVOCATION_DEADLINE_ERROR')) {
+                // The wait ends with the run's own timeout, a moment before Apify reports the run timed out, so a
+                // lookup waits on the same run while this call has time left.
+                waitLimitSecs = Math.floor((request.deadlineAtMs - Date.now()) / 1000) - 20;
+                const runId = startedRunId ?? resumeRunId;
+                if (request.waitUntilDeadline && waitLimitSecs >= 5 && runId && waits < 4) {
+                    resumeRunId = runId;
+                    // A status read that failed at once is not asked again in a tight loop.
+                    await deps.sleep(1000);
+                    continue;
+                }
+                throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
+            }
+            if (message.startsWith('SCRAPING_PROVIDER_START_REJECTED_ERROR')) {
+                throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: rejectedStatus });
+            }
+            throw new CherryDeferError('provider_start_failed', { delaySeconds: 300 });
         }
-        if (message.startsWith('SCRAPING_PROVIDER_START_REJECTED_ERROR')) {
-            throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: rejectedStatus });
-        }
-        throw new CherryDeferError('provider_start_failed', { delaySeconds: 300 });
     }
     const resumable = run.status === 'READY' || run.status === 'RUNNING' || run.status === 'TIMING-OUT' || run.status === 'ABORTING';
     if (resumable) throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
@@ -154,7 +189,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
         });
         throw new CherryDeferError('provider_run_failed', { delaySeconds: 300 });
     }
-    const rows = await readDataset(client, run.defaultDatasetId, request.items, deps);
+    const rows = await readDataset(client, run.defaultDatasetId, request.items, request.deadlineAtMs, deps);
     // Reading a finished run again must not make it look newly finished.
     if (reservation.status !== 'succeeded') await deps.update(reservation.id, {
         status: 'succeeded', items_returned: rows.length, finished_at: new Date().toISOString(),
