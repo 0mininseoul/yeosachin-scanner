@@ -15,8 +15,11 @@ export interface SolapiMessage {
     to: string;
     subject: string;
     text: string;
-    /** Present for Alimtalk; the same text is delivered as LMS when Kakao cannot deliver. */
-    kakao?: { templateId: string; variables: Record<string, string> };
+    /**
+     * Present for Alimtalk. When Kakao cannot deliver it after Solapi accepted it, Solapi sends `fallbackText`
+     * instead, as the same SMS or LMS a text message with it would be (`messages[].replacements`).
+     */
+    kakao?: { templateId: string; variables: Record<string, string>; fallbackText: string };
 }
 
 /** The provider answered and refused; nothing was sent. */
@@ -70,18 +73,27 @@ export function localKoreanNumber(phone: string): string {
     return phone.replace(/^\+82/, '0').replace(/\D/g, '');
 }
 
+function textMessage(to: string, from: string, text: string, subject: string) {
+    return { to, from, text, ...(solapiTextBytes(text) <= SMS_MAX_BYTES ? { type: 'SMS' } : { type: 'LMS', subject }) };
+}
+
 export async function sendSolapi(
     config: SolapiConfig, message: SolapiMessage, request: typeof fetch = fetch,
 ): Promise<{ groupId: string }> {
-    const body = { messages: [{
-        to: localKoreanNumber(message.to), from: config.sender, text: message.text,
-        ...(message.kakao && config.channelId
-            ? { type: 'ATA', subject: message.subject, kakaoOptions: {
-                pfId: config.channelId, templateId: message.kakao.templateId, disableSms: false,
-                variables: Object.fromEntries(Object.entries(message.kakao.variables).map(([key, value]) => [`#{${key}}`, value])),
-            } }
-            : solapiTextBytes(message.text) <= SMS_MAX_BYTES ? { type: 'SMS' } : { type: 'LMS', subject: message.subject }),
-    }], allowDuplicates: false };
+    const to = localKoreanNumber(message.to);
+    const kakao = config.channelId ? message.kakao : undefined;
+    const body = { messages: [kakao
+        ? {
+            to, from: config.sender, text: message.text, type: 'ATA', subject: message.subject,
+            kakaoOptions: {
+                pfId: config.channelId, templateId: kakao.templateId, disableSms: false,
+                variables: Object.fromEntries(Object.entries(kakao.variables).map(([key, value]) => [`#{${key}}`, value])),
+            },
+            // Solapi's own substitute is the template text with the button written out; ours is the usual text.
+            replacements: [textMessage(to, config.sender, kakao.fallbackText, message.subject)],
+        }
+        : textMessage(to, config.sender, message.kakao?.fallbackText ?? message.text, message.subject),
+    ], allowDuplicates: false };
     let response: Response;
     let data: Record<string, unknown>;
     try {

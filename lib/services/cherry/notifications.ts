@@ -25,10 +25,71 @@ export interface CherryNotificationRow {
 }
 
 /**
- * `text` is the notice without its link. Text messages and e-mail carry both in one message (see
- * cherryNoticeText); Alimtalk will put the link on a button.
+ * The Alimtalk templates as registered in Solapi, character for character: Kakao delivers a notice only when its text
+ * is its template with the variables filled in, so every notice is written from here. Each template has one web-link
+ * button (CHERRY_ALIMTALK_BUTTONS) to CHERRY_ALIMTALK_BUTTON_URL. docs/operations/cherry-alimtalk-templates.ko.md lists
+ * the same texts for registration, and a test keeps the two equal.
  */
-export interface CherryMessage { subject: string; text: string; link: string | null; variables: Record<string, string> }
+export const CHERRY_ALIMTALK_TEMPLATE_TEXT = {
+    welcome: '[체리] 체리 구독이 시작됐어요. #{target}의 새 맞팔이 생기면 바로 알려드려요.',
+    baseline_ready: '[체리] #{target}님의 맞팔 계정 리포트 (#{date})\n\n현재 맞팔 #{count}명을 저장했어요.\n공개 #{public}명 · 비공개 #{private}명\n내일부터 매일 새 맞팔을 확인해요.',
+    new_mutual: '[체리] 등록하신 #{target} 계정에서 새 맞팔 #{count}명을 확인했어요.\n\n#{accounts}',
+    baseline_delayed: '[체리] 기다리게 해서 죄송해요. #{target} 계정의 첫 목록을 아직 저장하지 못했어요. 계속 준비하거나 전액 환불을 받을 수 있어요.',
+    target_unavailable: '[체리] #{target} 계정이 #{reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.\n남은 기간 요금 #{refund}원을 환불해 드려요.',
+    target_unavailable_norefund: '[체리] #{target} 계정이 #{reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.',
+    refund_done: '[체리] #{refund}원 환불을 마쳤어요. 카드사에 따라 3~4영업일이 걸릴 수 있어요.',
+    renewal_due: '[체리] 이용권이 #{date}에 끝나요. 이어서 이용하려면 연장해 주세요.',
+    subscription_lapsed: '[체리] 이용권이 끝나 #{target} 계정 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.',
+    payment_failed: '[체리] 정기 결제가 승인되지 않았어요. 결제 수단을 확인해 주세요.',
+    price_change: '[체리] 혜택 기간이 끝나 #{date} 이후 결제부터 월 #{price}원이 적용돼요. 원하지 않으면 그 전에 해지할 수 있어요.',
+    // Registered ahead of their sender: for members waiting on a private account or a higher limit.
+    private_ready: '[체리] 알림 신청하신 #{target} 계정 소식이에요. 이제 비공개 계정도 새 맞팔 알림을 받을 수 있어요.',
+    limit_raised: '[체리] 알림 신청하신 #{target} 계정 소식이에요. 이제 팔로워·팔로잉 합계 #{limit}명까지 등록할 수 있어요.',
+} as const;
+
+/** The keys of CHERRY_ALIMTALK_TEMPLATES (`{"key":"templateId"}`). */
+export type CherryAlimtalkTemplate = keyof typeof CHERRY_ALIMTALK_TEMPLATE_TEXT;
+
+type TemplateVariable<Text extends string> = Text extends `${string}#{${infer Name}}${infer Rest}` ? Name | TemplateVariable<Rest> : never;
+type CherryAlimtalkValues<Key extends CherryAlimtalkTemplate> = Record<TemplateVariable<(typeof CHERRY_ALIMTALK_TEMPLATE_TEXT)[Key]>, string>;
+
+export const CHERRY_ALIMTALK_BUTTONS: Readonly<Record<CherryAlimtalkTemplate, string>> = {
+    welcome: '내 서비스 보기', baseline_ready: '리포트 보기', new_mutual: '새 맞팔 보기', baseline_delayed: '계속·환불 선택하기',
+    target_unavailable: '내 서비스 보기', target_unavailable_norefund: '내 서비스 보기', refund_done: '내 서비스 보기',
+    renewal_due: '내 서비스 보기', subscription_lapsed: '내 서비스 보기', payment_failed: '내 서비스 보기',
+    price_change: '내 서비스 보기', private_ready: '등록하러 가기', limit_raised: '등록하러 가기',
+};
+
+/** Every button's mobile and PC address. Kakao refuses a variable that is the whole address, so only the path varies. */
+export const CHERRY_ALIMTALK_BUTTON_URL = `${CANONICAL_APP_ORIGIN}/#{path}`;
+
+/** A template's variable names in order, each once. */
+export function cherryAlimtalkVariableNames(template: CherryAlimtalkTemplate): string[] {
+    return [...new Set(Array.from(CHERRY_ALIMTALK_TEMPLATE_TEXT[template].matchAll(/#\{(\w+)\}/g), match => match[1]))];
+}
+
+/** The template with its variables filled in, the way Kakao fills them. */
+export function fillCherryAlimtalk(template: string, values: Readonly<Record<string, string>>): string {
+    return template.replace(/#\{(\w+)\}/g, (_, name: string) => values[name] ?? '');
+}
+
+/** The link after `https://yeosachin.com/`, for the button. Null for any other link: that notice goes only as a text. */
+export function cherryAlimtalkPath(link: string | null): string | null {
+    const prefix = `${CANONICAL_APP_ORIGIN}/`;
+    if (!link?.startsWith(prefix)) return null;
+    const path = link.slice(prefix.length);
+    return path && !/^[/\\]|\s/.test(path) ? path : null;
+}
+
+/**
+ * `text` is the notice without its link. Text messages and e-mail carry both in one message (see cherryNoticeText).
+ * `alimtalk` is set only when `text` is exactly its template filled with `variables`: the template's own variables
+ * plus `path`, the link after the origin for the button. Without it the notice goes as a text message.
+ */
+export interface CherryMessage {
+    subject: string; text: string; link: string | null;
+    alimtalk: { template: CherryAlimtalkTemplate; variables: Record<string, string> } | null;
+}
 
 /**
  * One message with the link on its own line. Carriers mark every API text "[Web발신]", so a separate link text
@@ -57,7 +118,24 @@ function date(value: unknown): string {
     return typeof value === 'string' ? koreanDate.format(new Date(value)) : '';
 }
 
-/** Variable names are what the Alimtalk templates must use. */
+/**
+ * A notice written from its template. It may go as Alimtalk only when every value is filled in, the link is on our
+ * site, and the caller has not ruled the shape out.
+ */
+function templated<Key extends CherryAlimtalkTemplate>(
+    subject: string, template: Key, values: CherryAlimtalkValues<Key>, link: string, shapeMatches = true,
+): CherryMessage {
+    const filled: Readonly<Record<string, string>> = values;
+    const names = cherryAlimtalkVariableNames(template);
+    const path = cherryAlimtalkPath(link);
+    const eligible = shapeMatches && path !== null && names.every(name => filled[name]?.trim());
+    return {
+        subject, text: fillCherryAlimtalk(CHERRY_ALIMTALK_TEMPLATE_TEXT[template], filled), link,
+        alimtalk: eligible ? { template, variables: { ...Object.fromEntries(names.map(name => [name, filled[name]])), path } } : null,
+    };
+}
+
+/** Writes each notice from CHERRY_ALIMTALK_TEMPLATE_TEXT; numbers and dates read the same in the text and the variables. */
 export function buildCherryMessage(
     kind: CherryNotificationKind, target: string, payload: Record<string, unknown>,
     context: {
@@ -74,63 +152,52 @@ export function buildCherryMessage(
     switch (kind) {
         case 'new_mutual': {
             // One fixed shape for every report, so a single Alimtalk template matches it. Uncertain accounts are
-            // marked on the report page instead.
+            // marked on the report page instead. With no account to list the text has no list, so it goes as a text.
             const count = Number(payload.count ?? context.accounts.length);
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);
-            const list = rest > 0 ? [...listed, `외 ${rest}명`].join('\n') : listed.join('\n');
+            const list = rest > 0 ? [...listed, `외 ${won.format(rest)}명`].join('\n') : listed.join('\n');
             const link = cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.reportId}`, arm);
-            return {
-                subject: '체리 새 맞팔 알림',
-                text: `[체리] 등록하신 ${id} 계정에서 새 맞팔 ${count}명을 확인했어요.\n\n${list}`,
-                link, variables: { target: id, count: String(count), accounts: list, link },
-            };
+            return templated('체리 새 맞팔 알림', 'new_mutual', { target: id, count: won.format(count), accounts: list }, link, listed.length > 0);
         }
         case 'baseline_ready': {
             const counts = context.counts;
             const total = counts ? counts.public + counts.private : Number(payload.mutuals ?? 0);
             const day = context.checkedAt ? cherryDottedDate(context.checkedAt) : '';
             const link = context.subscriptionId ? cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.subscriptionId}`, arm) : home;
+            if (counts && day) {
+                return templated('체리 맞팔 계정 리포트', 'baseline_ready', {
+                    target: id, date: day, count: won.format(total), public: won.format(counts.public), private: won.format(counts.private),
+                }, link);
+            }
+            // Without the date or the public and private split the text is not the template's shape: a text message.
             const split = counts ? `\n공개 ${won.format(counts.public)}명 · 비공개 ${won.format(counts.private)}명` : '';
-            return { subject: '체리 맞팔 계정 리포트',
-                text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.`,
-                link, variables: { target: id, date: day, count: String(total), public: String(counts?.public ?? ''),
-                    private: String(counts?.private ?? ''), link } };
+            return { subject: '체리 맞팔 계정 리포트', link, alimtalk: null,
+                text: `[체리] ${id}님의 맞팔 계정 리포트${day ? ` (${day})` : ''}\n\n현재 맞팔 ${won.format(total)}명을 저장했어요.${split}\n내일부터 매일 새 맞팔을 확인해요.` };
         }
         case 'baseline_delayed':
-            return { subject: '체리 준비 지연 안내',
-                text: `[체리] 기다리게 해서 죄송해요. ${id} 계정의 첫 목록을 아직 저장하지 못했어요. 계속 준비하거나 전액 환불을 받을 수 있어요.`,
-                link: home, variables: { target: id, link: home } };
+            return templated('체리 준비 지연 안내', 'baseline_delayed', { target: id }, home);
         case 'welcome':
-            return { subject: '체리 구독 시작',
-                text: `[체리] 체리 구독이 시작됐어요. ${id}의 새 맞팔이 생기면 이 번호로 알려드려요.`,
-                link: home, variables: { target: id, link: home } };
+            return templated('체리 구독 시작', 'welcome', { target: id }, home);
         case 'target_unavailable': {
             const refund = Number(payload.refundKrw ?? 0);
             const reason = UNAVAILABLE_REASONS[String(payload.code)] ?? UNAVAILABLE_REASONS.not_found;
-            return { subject: '체리 이용 중지 안내',
-                text: `[체리] ${id} 계정이 ${reason} 이용을 중지했어요. 다음 결제는 청구되지 않아요.${refund > 0 ? `\n남은 기간 요금 ${won.format(refund)}원을 환불해 드려요.` : ''}`,
-                link: home, variables: { target: id, reason, refund: won.format(refund), link: home } };
+            return refund > 0
+                ? templated('체리 이용 중지 안내', 'target_unavailable', { target: id, reason, refund: won.format(refund) }, home)
+                : templated('체리 이용 중지 안내', 'target_unavailable_norefund', { target: id, reason }, home);
         }
         case 'renewal_due':
-            return { subject: '체리 이용권 만료 예정',
-                text: `[체리] 이용권이 ${date(payload.periodEnd)}에 끝나요. 이어서 이용하려면 연장해 주세요.`,
-                link: home, variables: { date: date(payload.periodEnd), link: home } };
+            return templated('체리 이용권 만료 예정', 'renewal_due', { date: date(payload.periodEnd) }, home);
         case 'subscription_lapsed':
-            return { subject: '체리 이용권 만료',
-                text: `[체리] 이용권이 끝나 ${id} 계정 확인을 멈췄어요. 4일 안에 연장하면 기존 목록에서 이어서 확인해요.`,
-                link: home, variables: { target: id, link: home } };
+            return templated('체리 이용권 만료', 'subscription_lapsed', { target: id }, home);
         case 'payment_failed':
-            return { subject: '체리 결제 실패',
-                text: '[체리] 정기 결제가 승인되지 않았어요. 결제 수단을 확인해 주세요.', link: home, variables: { link: home } };
+            return templated('체리 결제 실패', 'payment_failed', {}, home);
         case 'price_change':
-            return { subject: '체리 요금 안내',
-                text: `[체리] 혜택 기간이 끝나 ${date(payload.periodEnd)} 이후 결제부터 월 ${won.format(Number(payload.priceKrw ?? 0))}원이 적용돼요. 원하지 않으면 그 전에 해지할 수 있어요.`,
-                link: home, variables: { date: date(payload.periodEnd), price: won.format(Number(payload.priceKrw ?? 0)), link: home } };
+            return templated('체리 요금 안내', 'price_change', {
+                date: date(payload.periodEnd), price: won.format(Number(payload.priceKrw ?? 0)),
+            }, home);
         case 'refund_done':
-            return { subject: '체리 환불 완료',
-                text: `[체리] ${won.format(Number(payload.refundKrw ?? 0))}원 환불을 마쳤어요. 카드사에 따라 3~4영업일이 걸릴 수 있어요.`,
-                link: home, variables: { refund: won.format(Number(payload.refundKrw ?? 0)), link: home } };
+            return templated('체리 환불 완료', 'refund_done', { refund: won.format(Number(payload.refundKrw ?? 0)) }, home);
     }
 }
 
@@ -148,19 +215,23 @@ export type CherryDelivery =
 
 /** Moves to the next channel only after a clear refusal; an unknown outcome stops for an operator. */
 export async function deliverCherryMessage(
-    input: { id: string; kind: CherryNotificationKind; phone: string | null; email: string | null; message: CherryMessage },
+    input: { id: string; phone: string | null; email: string | null; message: CherryMessage },
     deps: CherryDeliveryDeps,
 ): Promise<CherryDelivery> {
     let code = 'no_channel';
     if (deps.solapi && input.phone) {
-        const templateId = deps.solapi.channelId ? deps.solapi.templates[input.kind] : undefined;
+        const { alimtalk } = input.message;
+        const templateId = alimtalk && deps.solapi.channelId ? deps.solapi.templates[alimtalk.template] : undefined;
+        const smsText = cherryNoticeText(input.message);
         for (const channel of templateId ? ['alimtalk', 'sms'] as const : ['sms'] as const) {
             try {
                 const result = await deps.sendSolapi(deps.solapi, {
                     to: input.phone, subject: input.message.subject,
-                    // An Alimtalk text must match its template; the link goes on the template's button.
-                    text: channel === 'alimtalk' ? input.message.text : cherryNoticeText(input.message),
-                    ...(channel === 'alimtalk' && templateId ? { kakao: { templateId, variables: input.message.variables } } : {}),
+                    // An Alimtalk text must match its template; the link goes on the template's button. When Kakao
+                    // fails after accepting it, Solapi sends the text the sms channel would have sent.
+                    ...(channel === 'alimtalk' && alimtalk && templateId
+                        ? { text: input.message.text, kakao: { templateId, variables: alimtalk.variables, fallbackText: smsText } }
+                        : { text: smsText }),
                 });
                 return { status: 'sent', channel, messageId: result.groupId };
             } catch (error) {
@@ -309,7 +380,7 @@ export async function deliverClaimedCherryNotification(
     }
     const { subscription, message } = composed;
     const result = await deliverCherryMessage({
-        id: row.id, kind: row.kind, phone: subscription.recipient_phone, email: subscription.recipient_email, message,
+        id: row.id, phone: subscription.recipient_phone, email: subscription.recipient_email, message,
     }, deps);
     await store.settle(row, result.status === 'sent'
         ? { status: 'sent', channel: result.channel, provider_message_id: result.messageId, sent_at: new Date().toISOString(), error_code: null }
