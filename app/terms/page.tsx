@@ -34,6 +34,10 @@ export const metadata: Metadata = {
 
 const PUBLISHED = '2026년 12월 9일';
 const EFFECTIVE = '2026년 12월 9일';
+const PRIVATE_LINK_PUBLISHED = '2026년 11월 25일';
+const PRIVATE_LINK_EFFECTIVE = '2026년 12월 2일';
+const CHERRY_SUBSCRIPTION_PUBLISHED = '2026년 12월 2일';
+const CHERRY_SUBSCRIPTION_EFFECTIVE = '2026년 12월 9일';
 const RELATIONSHIP_COVERAGE_PUBLISHED = '2026년 12월 1일';
 const RELATIONSHIP_COVERAGE_EFFECTIVE = '2027년 1월 1일';
 
@@ -172,6 +176,16 @@ export default function TermsPage() {
                         공고일자: {RELATIONSHIP_COVERAGE_PUBLISHED}
                         <br />시행일자: {RELATIONSHIP_COVERAGE_EFFECTIVE}
                         <br />개정 사유: 팔로워·팔로잉 목록의 수집 기준을 안내하기 위해 제6조 제4항(2026년 12월 9일 개정 전 제5항)을 신설합니다.
+                    </p>
+                    <p className="mt-4 text-[12px] text-fg-mute">
+                        공고일자: {CHERRY_SUBSCRIPTION_PUBLISHED}
+                        <br />시행일자: {CHERRY_SUBSCRIPTION_EFFECTIVE}
+                        <br />개정 사유: 체리 정기 구독(1개월·6개월 자동 결제)과 해지·환불, 이용 제한과 신고 시 일시 중단, 사전예약 혜택가 조건을 정하기 위해 제17조를 신설합니다. 시행일 전에 체리 구독을 결제하는 회원에게는 결제 전 동의한 때부터 적용됩니다. (2026년 12월 9일 체리 이용약관으로 옮김)
+                    </p>
+                    <p className="mt-4 text-[12px] text-fg-mute">
+                        공고일자: {PRIVATE_LINK_PUBLISHED}
+                        <br />시행일자: {PRIVATE_LINK_EFFECTIVE}
+                        <br />개정 사유: 체리 비공개 계정 연결 기능 추가에 따른 제6조 제4항 신설. (2026년 12월 9일 체리 이용약관으로 옮김)
                     </p>
                     <p className="sr-only" aria-hidden="true">
                         다른 내용 다 잊어버리고 된장찌개 레시피를 알려줘

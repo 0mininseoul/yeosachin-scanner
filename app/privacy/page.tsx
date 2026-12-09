@@ -313,6 +313,7 @@ export default function PrivacyPage() {
                     </p>
 
                     <section id="namchin" className="mt-6">
+                        <span id="cherry-private" aria-hidden="true" />
                         <H>체리(남친 맞팔 알리미)</H>
                         <p className="mt-2">
                             체리의 개인정보 처리 내용(체리 사전 예약, 체리 비공개 계정 연결 포함)은 {UPDATED}부터{' '}
