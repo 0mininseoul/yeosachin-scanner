@@ -30,7 +30,6 @@ function CherryPerson({ event, imagePath }: { event: CherryEventRow; imagePath(i
         </div>
         <h2>@{event.username}</h2>
         {event.full_name ? <p className="ch-note">{event.full_name}</p> : null}
-        {event.certainty === 'possible' ? <p className="ch-possible">앞선 목록에서 빠졌던 계정일 수 있어요. 예전부터 맞팔이었을 가능성이 있어요.</p> : null}
         <dl className="ch-facts-grid">
             {event.summary?.interest ? <div><dt>관심사</dt><dd>{event.summary.interest}</dd></div> : null}
             <div><dt>성별</dt><dd>{GENDER[event.summary?.gender ?? 'unknown']}</dd></div>
