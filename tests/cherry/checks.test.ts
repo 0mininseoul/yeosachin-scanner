@@ -318,8 +318,10 @@ describe('cherry paid runs', () => {
         expect(stuck.start).toHaveBeenCalledTimes(1);
         expect(stuck.waitForFinish).toHaveBeenCalledTimes(3);
         expect(stuck.updates.map(update => update.status)).toEqual(['started', 'failed']);
-        const late = runner({ outcome: 'reserved' }, { statuses: ['RUNNING'] });
-        await expect(runCherryActor({ ...lookup, deadlineAtMs: Date.now() + 40_000 }, late.deps)).resolves.toMatchObject({ rows: [{ a: 1 }, { a: 2 }] });
+        const endless = runner({ outcome: 'reserved' }, { status: 'RUNNING' });
+        await expect(runCherryActor(lookup, endless.deps)).rejects.toMatchObject({ code: 'provider_pending' });
+        expect(endless.waitForFinish).toHaveBeenCalledTimes(4);
+        expect(endless.start).toHaveBeenCalledTimes(1);
         const list = runner({ outcome: 'reserved' }, { statuses: ['RUNNING'] });
         await expect(runCherryActor(request, list.deps)).rejects.toMatchObject({ code: 'provider_pending' });
         expect(list.waitForFinish).toHaveBeenCalledTimes(1);
@@ -339,7 +341,7 @@ describe('cherry paid runs', () => {
 
             const silent = runner({ outcome: 'reserved' }, { listItems: () => new Promise(() => undefined) });
             const never = runCherryActor({ ...request, deadlineAtMs: Date.now() + 50_000 }, silent.deps);
-            const settled = expect(never).rejects.toMatchObject({ code: 'dataset_unsettled' });
+            const settled = expect(never).rejects.toMatchObject({ code: 'dataset_unsettled', options: { countAttempt: false } });
             await vi.advanceTimersByTimeAsync(50_000);
             await settled;
             // Still recorded as started, so the next try resumes the finished run instead of buying it again.

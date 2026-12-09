@@ -89,7 +89,7 @@ async function readDataset(
     let retries = 0;
     for (;;) {
         // The run is finished and stays recorded as started, so the next try reads it again without buying it again.
-        if (Date.now() >= deadlineAtMs) throw new CherryDeferError('dataset_unsettled', { delaySeconds: 30 });
+        if (Date.now() >= deadlineAtMs) throw new CherryDeferError('dataset_unsettled', { delaySeconds: 30, countAttempt: false });
         let page;
         try {
             page = await withinInvocationDeadline(

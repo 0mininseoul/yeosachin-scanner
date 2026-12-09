@@ -11,7 +11,7 @@ import { analyzeCherryTarget, readStoredCherryAnalysis, type CherryTargetAnalysi
 const LEASE_SECONDS = 150;
 /**
  * A one-profile read finishes in 41 seconds or less 99 times in 100; a run still going at 60 is stuck, so it ends
- * then and the read moves to 'secondary' inside the same 120-second call instead of after Apify's usual 300.
+ * then and the read usually moves to 'secondary' inside the same 120-second call instead of after Apify's usual 300.
  */
 const LOOKUP_RUN_TIMEOUT_SECONDS = 60;
 const MAX_ATTEMPTS = 4;
