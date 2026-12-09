@@ -148,8 +148,10 @@ section[id] { scroll-margin-top: 24px; }
 .header-login.is-member:hover { color: #fff; background: #a3122c; transform: translateY(-1px); box-shadow: 0 14px 24px -12px #c01836; }
 .header-login.is-member:active { transform: scale(0.97); }
 
-/* Login dialog, opened by 로그인: a centred card, a bottom sheet on phones. */
+/* Login dialog, opened by 로그인: a centred card, a bottom sheet on phones. Browsers without <dialog> keep it hidden
+   (the 로그인 link then goes to the login screen). */
 html.is-locked { overflow: hidden; }
+.login-dialog:not([open]) { display: none; }
 .login-dialog {
   width: min(420px, calc(100vw - 28px));
   max-width: none;

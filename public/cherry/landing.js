@@ -31,11 +31,26 @@ if (headerLogin && loginDialog && typeof loginDialog.showModal === 'function') {
     // The dialog itself takes focus, so a tap does not light up the close button's focus ring. Tab reaches the controls.
     loginDialog.focus();
   });
-  loginDialog.addEventListener('close', () => document.documentElement.classList.remove('is-locked'));
-  // A click on the dimmed backdrop lands on the dialog itself; the card fills the dialog.
-  loginDialog.addEventListener('click', (event) => { if (event.target === loginDialog) loginDialog.close(); });
+  loginDialog.addEventListener('close', () => {
+    document.documentElement.classList.remove('is-locked');
+    kakao?.removeAttribute('aria-busy');
+  });
+  // A press and release both on the dimmed backdrop close it (they land on the dialog itself; the card fills the
+  // dialog). A drag that starts in the card, such as selecting text, does not.
+  let pressedBackdrop = false;
+  loginDialog.addEventListener('pointerdown', (event) => { pressedBackdrop = event.target === loginDialog; });
+  loginDialog.addEventListener('click', (event) => {
+    if (pressedBackdrop && event.target === loginDialog) loginDialog.close();
+    pressedBackdrop = false;
+  });
   loginDialog.querySelector('[data-login-close]')?.addEventListener('click', () => loginDialog.close());
-  kakao?.addEventListener('click', () => kakao.setAttribute('aria-busy', 'true'));
+  kakao?.addEventListener('click', (event) => {
+    // Opening it in a new tab leaves this one as it was.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    kakao.setAttribute('aria-busy', 'true');
+    // Should the browser not leave (a cancelled load), the button works again.
+    window.setTimeout(() => kakao.removeAttribute('aria-busy'), 5000);
+  });
   // Back from Kakao may bring this page back from the browser's cache: the button works again.
   window.addEventListener('pageshow', (event) => { if (event.persisted) kakao?.removeAttribute('aria-busy'); });
 }
