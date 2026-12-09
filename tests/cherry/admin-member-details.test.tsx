@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
-import { CherryLookupsView } from '../../app/admin/console/cherry-lookups-view';
+import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
 import { lookupRelationships } from '@/lib/services/cherry/admin';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
@@ -238,4 +238,13 @@ it('shows both waitlists under the service tools with the registrable badge and 
 it('labels a sent waitlist notice with its KST day', () => {
     expect(cherryWaitlistNotice(null)).toBe('대기');
     expect(cherryWaitlistNotice('2026-12-08T16:30:00Z')).toBe('알림 보냄 12/09');
+});
+
+it('splits ID lookups into the five named outcomes and 기타 for the rest', () => {
+    const { total, groups } = lookupShares({ ok: 6, private: 5, not_found: 3, too_large: 2, too_small: 1, verified: 1, blocked: 1, unavailable: 0, pending: 1 });
+    expect(total).toBe(20);
+    expect(groups.map(group => [group.label, group.count, group.share])).toEqual([
+        ['등록 가능', 6, 0.3], ['비공개 계정', 5, 0.25], ['인원 초과', 2, 0.1], ['없는 계정', 3, 0.15], ['인증 계정', 1, 0.05], ['기타', 3, 0.15],
+    ]);
+    expect(lookupShares({ ok: 0, private: 0, not_found: 0, too_large: 0, too_small: 0, verified: 0, blocked: 0, unavailable: 0, pending: 0 }).groups.every(group => group.share === 0)).toBe(true);
 });

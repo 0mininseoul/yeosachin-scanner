@@ -497,6 +497,25 @@ td.ac-empty { text-align: center; }
 
 /* Cherry ID lookup log: the total of an account over the registration limit stands out under '인원 초과'. */
 .ac-sub.ac-lookup-over { color: #9e2318; font-weight: 600; }
+/* ID 조회: outcome shares above the list. */
+.ac-lookup-shares { display: grid; gap: 12px; padding: 14px 18px 16px; border-bottom: 1px solid var(--ac-line-soft); }
+.ac-lookup-share-bar { display: flex; height: 10px; overflow: hidden; border-radius: 99px; background: #e8ebef; }
+.ac-lookup-share-bar span { min-width: 2px; }
+.ac-lookup-share-bar span + span { box-shadow: inset 1px 0 0 #fff; }
+.ac-lookup-share-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(128px, 1fr)); gap: 8px; margin: 0; }
+.ac-lookup-share { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--ac-line-soft); border-radius: 10px; }
+.ac-lookup-share dt { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--ac-text-2); }
+.ac-lookup-share dt i { width: 8px; height: 8px; border-radius: 50%; }
+.ac-lookup-share dd { display: flex; align-items: baseline; gap: 6px; margin: 0; }
+.ac-lookup-share dd b { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.ac-lookup-share dd span { font-size: 12px; color: var(--ac-muted); }
+.ac-lookup-share-note { margin: 0; font-size: 12px; color: var(--ac-muted); }
+.ac-share-ok { background: #2e9e5b; }
+.ac-share-private { background: #7a4fd6; }
+.ac-share-too_large { background: #e39a1f; }
+.ac-share-not_found { background: #98a1ad; }
+.ac-share-verified { background: #3d72d9; }
+.ac-share-other { background: #d3d8de; }
 
 /* Cherry ID lookup log: the typed handle opens the public profile without looking like a stray browser link. */
 .ac-lookup-handle { color: inherit; text-decoration: none; }
