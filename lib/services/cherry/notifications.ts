@@ -428,20 +428,26 @@ const RECEIPT_GIVE_UP_MS = 2 * 3_600_000;
 /** One lookup can take two requests of SOLAPI_LOOKUP_TIMEOUT_MS; none starts without room for both. */
 const RECEIPT_WORST_CASE_MS = 12_000;
 
+export interface CherryReceiptRow { id: string; provider_message_id: string; sent_at: string }
+
 export interface CherryReceiptStore {
     /** Alimtalk sent at least a minute ago whose outcome is not known yet, oldest first. */
-    unchecked(nowMs: number, limit: number): Promise<{ id: string; provider_message_id: string; sent_at: string }[]>;
-    delivered(id: string, at: string): Promise<void>;
+    unchecked(nowMs: number, limit: number): Promise<CherryReceiptRow[]>;
+    delivered(row: CherryReceiptRow, at: string): Promise<void>;
     /** Back to the operator as a text: Kakao did not deliver it. */
-    undelivered(id: string, code: string, at: string): Promise<void>;
+    undelivered(row: CherryReceiptRow, code: string, at: string): Promise<void>;
     /** To '보내지 못한 알림': still pending or unreadable after two hours, so it may or may not have arrived. */
-    unsettled(id: string, code: string, at: string): Promise<void>;
+    unsettled(row: CherryReceiptRow, code: string, at: string): Promise<void>;
 }
 
-/** Each write is only for the sent Alimtalk the check read, so a row the operator handled meanwhile is left alone. */
-async function updateUnchecked(id: string, patch: Record<string, unknown>, label: string): Promise<void> {
+/**
+ * Each write is only for the very send the check read (same Solapi group), so a row the operator handled, or one
+ * sent again meanwhile, is left alone.
+ */
+async function updateUnchecked(row: CherryReceiptRow, patch: Record<string, unknown>, label: string): Promise<void> {
     const { error } = await supabaseAdmin.from('cherry_notifications').update(patch)
-        .eq('id', id).eq('status', 'sent').eq('channel', 'alimtalk').is('delivery_checked_at', null);
+        .eq('id', row.id).eq('status', 'sent').eq('channel', 'alimtalk').is('delivery_checked_at', null)
+        .eq('provider_message_id', row.provider_message_id);
     assertNoDatabaseError(label, error);
 }
 
@@ -449,16 +455,16 @@ export const cherryReceiptStore: CherryReceiptStore = {
     unchecked: async (nowMs, limit) => {
         const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, provider_message_id, sent_at')
             .eq('status', 'sent').eq('channel', 'alimtalk').is('delivery_checked_at', null)
+            .not('provider_message_id', 'is', null)
             .lte('sent_at', new Date(nowMs - RECEIPT_MIN_AGE_MS).toISOString())
             .order('sent_at').limit(limit);
         assertNoDatabaseError('alimtalk_receipts', error);
-        return ((data ?? []) as { id: string; provider_message_id: string | null; sent_at: string }[])
-            .filter((row): row is { id: string; provider_message_id: string; sent_at: string } => Boolean(row.provider_message_id));
+        return (data ?? []) as CherryReceiptRow[];
     },
-    delivered: (id, at) => updateUnchecked(id, { delivery_checked_at: at }, 'alimtalk_delivered'),
-    undelivered: (id, code, at) => updateUnchecked(id,
+    delivered: (row, at) => updateUnchecked(row, { delivery_checked_at: at }, 'alimtalk_delivered'),
+    undelivered: (row, code, at) => updateUnchecked(row,
         { status: 'manual', error_code: `kakao_${code}`.slice(0, 60), delivery_checked_at: at }, 'alimtalk_undelivered'),
-    unsettled: (id, code, at) => updateUnchecked(id,
+    unsettled: (row, code, at) => updateUnchecked(row,
         { status: 'unconfirmed', error_code: code.slice(0, 60), delivery_checked_at: at }, 'alimtalk_unsettled'),
 };
 
@@ -480,13 +486,13 @@ export async function checkCherryAlimtalkReceipts(
         const result = await deps.fetchDelivery(deps.solapi, row.provider_message_id);
         const at = new Date().toISOString();
         if (result?.state === 'delivered') {
-            await store.delivered(row.id, at);
+            await store.delivered(row, at);
             counts.delivered += 1;
         } else if (result?.state === 'failed') {
-            await store.undelivered(row.id, result.code, at);
+            await store.undelivered(row, result.code, at);
             counts.undelivered += 1;
         } else if (nowMs - Date.parse(row.sent_at) > RECEIPT_GIVE_UP_MS) {
-            await store.unsettled(row.id, result ? `kakao_pending_${result.code}` : 'kakao_unknown', at);
+            await store.unsettled(row, result ? `kakao_pending_${result.code}` : 'kakao_unknown', at);
             counts.unsettled += 1;
         }
     }

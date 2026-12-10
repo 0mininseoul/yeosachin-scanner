@@ -252,11 +252,11 @@ describe('cherry notices', () => {
         expect(await checkCherryAlimtalkReceipts(20, Number.POSITIVE_INFINITY, deps({ fetchDelivery: fetchDelivery as never }), receipts, NOW))
             .toEqual({ delivered: 1, undelivered: 1, unsettled: 2 });
         expect(receipts.unchecked).toHaveBeenCalledWith(NOW, 20);
-        expect(receipts.delivered).toHaveBeenCalledWith('na', expect.any(String));
-        expect(receipts.undelivered).toHaveBeenCalledWith('nb', '3107', expect.any(String));
+        expect(receipts.delivered).toHaveBeenCalledWith(expect.objectContaining({ id: 'na', provider_message_id: 'a' }), expect.any(String));
+        expect(receipts.undelivered).toHaveBeenCalledWith(expect.objectContaining({ id: 'nb' }), '3107', expect.any(String));
         // Pending or unreadable for two hours (2000 may be Solapi holding it for balance): to an operator, never dropped.
-        expect(receipts.unsettled).toHaveBeenCalledWith('ne', 'kakao_pending_2000', expect.any(String));
-        expect(receipts.unsettled).toHaveBeenCalledWith('nf', 'kakao_unknown', expect.any(String));
+        expect(receipts.unsettled).toHaveBeenCalledWith(expect.objectContaining({ id: 'ne' }), 'kakao_pending_2000', expect.any(String));
+        expect(receipts.unsettled).toHaveBeenCalledWith(expect.objectContaining({ id: 'nf' }), 'kakao_unknown', expect.any(String));
         expect(receipts.unsettled).toHaveBeenCalledTimes(2);
         // No room left in the tick: no lookup starts.
         const late = vi.fn();
