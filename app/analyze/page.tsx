@@ -18,6 +18,7 @@ import {
     EARLYBIRD_DISCLOSURE_VERSION,
     isPaidEarlybirdPlanId,
     type EarlybirdCheckoutDisclosureVersion,
+    type PaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
 import {
     buildEarlybirdPlanPresentation,
@@ -28,6 +29,7 @@ import {
     isEarlybirdPlanSelectable,
     isCurrentEarlybirdCheckoutStatusCta,
     isSafeEarlybirdCheckoutContinuationUrl,
+    parsePendingEarlybirdCheckoutPlan,
     recoverOrRefreshStaleEarlybirdPricing,
     resolveEarlybirdPricingBoundary,
 } from '@/lib/services/earlybird/ui-state';
@@ -62,7 +64,12 @@ import { InstagramLookupLink } from '@/components/instagram-lookup-link';
 import { LoginModal } from '@/components/login-modal';
 import { PreflightPendingStatus, PreflightStatusRetryNotice } from '@/components/preflight-pending-status';
 import { PrecheckoutImmersive } from '@/components/precheckout-immersive';
-import { AnalysisPlanCards, AnalysisPlanSection } from '@/components/analysis-plan-selection';
+import {
+    AnalysisPlanCards,
+    AnalysisPlanSection,
+    PendingCheckoutNotice,
+    pendingCheckoutActionLabel,
+} from '@/components/analysis-plan-selection';
 import { EarlybirdPlanCountdown, useEarlybirdPromotionActive } from '@/components/earlybird-plan-countdown';
 import {
     AnalysisExclusionPanel,
@@ -102,6 +109,10 @@ export default function AnalyzePage() {
     const [purchaseSubmitting, setPurchaseSubmitting] = useState(false);
     const [waitlistComplete, setWaitlistComplete] = useState(false);
     const [checkoutStatusCta, setCheckoutStatusCta] = useState<CheckoutStatusCta | null>(null);
+    const [pendingCheckout, setPendingCheckout] = useState<{
+        preflightId: string;
+        planId: PaidEarlybirdPlanId;
+    } | null>(null);
     const [loginPromptOpen, setLoginPromptOpen] = useState(false);
     const [checkoutAttempt, setCheckoutAttempt] = useState<{
         id: string; preflightId: string; planId: PlanId;
@@ -172,10 +183,15 @@ export default function AnalyzePage() {
     // Query-plan selection is a hydration-safe rendering fallback, not a state
     // transition. It therefore cannot race the preflight resume effect.
     const selectedPlanWithQueryFallback = selectedPlan ?? querySelectedPlan;
+    // A preflight holds one order: while its checkout is open, only that plan can be paid.
+    const pendingCheckoutPlan = readyPreflight
+        && pendingCheckout?.preflightId === readyPreflight.preflightId
+        ? pendingCheckout.planId
+        : null;
     // 모든 플랜을 선택(비교)할 수 있게 하되, 아무것도 안 고르면 적격 플랜을 기본 선택.
     // 부적격 플랜을 골라도 선택 상태는 유지하고, 구매 버튼만 비활성화한다.
     const effectiveSelectedPlan = readyPreflight
-        ? (selectedPlanWithQueryFallback ?? readyPreflight.requiredPlan)
+        ? (pendingCheckoutPlan ?? selectedPlanWithQueryFallback ?? readyPreflight.requiredPlan)
         : selectedPlanWithQueryFallback;
     const effectiveSelectedCard = readyPreflight && effectiveSelectedPlan
         ? readyPreflight.plans.find(plan => plan.planId === effectiveSelectedPlan) ?? null
@@ -199,6 +215,40 @@ export default function AnalyzePage() {
     // CTA. A late 409 must not leave this message behind after the user has
     // selected another plan or started a new preflight.
     const visibleError = activeCheckoutStatusCta?.message ?? error;
+    const loadPendingCheckout = useCallback(async (
+        preflightId: string,
+    ): Promise<PaidEarlybirdPlanId | null> => {
+        try {
+            const response = await fetch(
+                `/api/earlybird/checkout?preflightId=${encodeURIComponent(preflightId)}`,
+                { cache: 'no-store' },
+            );
+            if (!response.ok) return null;
+            const planId = parsePendingEarlybirdCheckoutPlan(
+                await response.json().catch(() => null),
+            );
+            setPendingCheckout(current => planId
+                ? { preflightId, planId }
+                : current?.preflightId === preflightId ? null : current);
+            return planId;
+        } catch {
+            return null;
+        }
+    }, []);
+    const readyPreflightId = readyPreflight?.preflightId;
+    const signedInUserId = user?.id;
+    useEffect(() => {
+        if (devPresentation || !signedInUserId || !readyPreflightId) return;
+        void loadPendingCheckout(readyPreflightId);
+        // Coming back from Groble with the back button can restore this page from
+        // the back/forward cache without rerunning effects; the checkout opened
+        // there must still lock the plans.
+        const reloadOnRestore = (event: PageTransitionEvent) => {
+            if (event.persisted) void loadPendingCheckout(readyPreflightId);
+        };
+        window.addEventListener('pageshow', reloadOnRestore);
+        return () => window.removeEventListener('pageshow', reloadOnRestore);
+    }, [devPresentation, loadPendingCheckout, readyPreflightId, signedInUserId]);
     useEffect(() => {
         if (
             !stalePricingPreflightId
@@ -588,6 +638,13 @@ export default function AnalyzePage() {
                     setError('결제 후 안내가 바뀌었어요. 아래 내용을 확인한 뒤 결제 버튼을 다시 눌러주세요.');
                     return;
                 }
+                if (response.status === 409 && payload && typeof payload === 'object'
+                    && 'code' in payload && payload.code === 'EARLYBIRD_ORDER_CONFLICT') {
+                    // Another plan's checkout is already open on this preflight:
+                    // lock the screen to it instead of a dead-end error.
+                    const pendingPlanId = await loadPendingCheckout(readyPreflight.preflightId);
+                    if (pendingPlanId && pendingPlanId !== effectiveSelectedPlan) return;
+                }
                 const lineageStatusAction = earlybirdCheckoutLineageStatusAction(
                     response.status,
                     payload,
@@ -684,6 +741,7 @@ export default function AnalyzePage() {
         analyticsEligible,
         effectiveSelectedCard,
         effectiveSelectedPlan,
+        loadPendingCheckout,
         readyPreflight,
         refreshPreflight,
         reset,
@@ -714,6 +772,7 @@ export default function AnalyzePage() {
         setPurchaseSubmitting(false);
         setWaitlistComplete(false);
         setCheckoutStatusCta(null);
+        setPendingCheckout(null);
         setBliteResultShown(false);
         initializedRef.current = true;
         router.replace('/analyze');
@@ -902,8 +961,13 @@ export default function AnalyzePage() {
                                         requiredPlan={readyPreflight.requiredPlan}
                                         selectedPlan={effectiveSelectedPlan}
                                         onPlanSelection={handlePlanSelection}
+                                        lockedPlan={pendingCheckoutPlan ?? undefined}
                                         showEarlybirdDeadline={showEarlybirdPromotion}
                                     />
+
+                                    {pendingCheckoutPlan && (
+                                        <PendingCheckoutNotice planId={pendingCheckoutPlan} />
+                                    )}
 
                                     {readyPreflight
                                         && effectiveSelectedCard
@@ -969,9 +1033,11 @@ export default function AnalyzePage() {
                                                             ? (noPlanSelectable
                                                                 ? '얼리버드 물량이 모두 소진되었어요'
                                                                 : '이용 가능한 플랜을 선택해주세요')
-                                                            : buildEarlybirdPlanPresentation(
-                                                                effectiveSelectedPlan
-                                                            ).actionLabel}
+                                                            : pendingCheckoutPlan
+                                                                ? pendingCheckoutActionLabel(pendingCheckoutPlan)
+                                                                : buildEarlybirdPlanPresentation(
+                                                                    effectiveSelectedPlan
+                                                                ).actionLabel}
                                         </PrimaryButton>
                                     </div>
                                 </AnalysisPlanSection>

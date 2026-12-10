@@ -58,6 +58,22 @@ interface AnalysisPlanCardsProps {
     showEarlybirdDeadline?: boolean;
 }
 
+export function pendingCheckoutActionLabel(planId: PlanId): string {
+    return `${PLAN_NAMES[planId]} 결제 이어서 하기`;
+}
+
+/** Shown while the preflight already has an open checkout for `planId`. */
+export function PendingCheckoutNotice({ planId }: { planId: PlanId }) {
+    return (
+        <div
+            className="mt-4 border border-amber/45 bg-amber/10 px-3 py-2.5 text-[13px] leading-relaxed text-amber"
+            role="status"
+        >
+            이미 {PLAN_NAMES[planId]} 결제창이 열려 있어요. 이 계정은 {PLAN_NAMES[planId]} 플랜으로만 이어서 결제할 수 있어요.
+        </div>
+    );
+}
+
 export function AnalysisPlanCards({
     plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan, showEarlybirdDeadline = false,
 }: AnalysisPlanCardsProps) {

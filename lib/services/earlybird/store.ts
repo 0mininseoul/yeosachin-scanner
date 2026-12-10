@@ -321,6 +321,34 @@ export const earlybirdStore = {
             : null;
     },
 
+    /**
+     * The plan of the owner's unpaid order on this preflight, while its
+     * checkout can still be continued. A preflight holds one order, so any
+     * other plan would fail with EARLYBIRD_ORDER_CONFLICT; the plan screen
+     * offers only this one.
+     */
+    async findPayablePendingCheckoutPlan(
+        userId: string,
+        preflightId: string,
+    ): Promise<PaidEarlybirdPlanId | null> {
+        const result = await supabaseAdmin
+            .from('earlybird_orders')
+            .select(CHECKOUT_RECOVERY_SELECT)
+            .eq('preflight_id', preflightId)
+            .eq('user_id', userId)
+            .maybeSingle();
+        if (result.error) {
+            throw new EarlybirdPersistenceError('EARLYBIRD_PERSISTENCE_FAILED');
+        }
+        if (!result.data) return null;
+        const record = checkoutRecoveryRecord(result.data, userId, preflightId);
+        if (record.status !== 'payment_pending' || record.paymentId !== null) {
+            return null;
+        }
+        if (await isDurablySuperseded(record)) return null;
+        return record.planId;
+    },
+
     async findCheckoutForRedirect(
         userId: string,
         orderId: string,

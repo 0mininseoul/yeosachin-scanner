@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     bindCredentialSlot: vi.fn(),
     deliverPayment: vi.fn(),
     deliverPaymentAnalytics: vi.fn(),
+    notifyPaymentIssue: vi.fn(),
     rpc: vi.fn(),
     orderDisclosure: vi.fn(),
     emit: vi.fn(),
@@ -48,6 +49,11 @@ vi.mock('@/lib/services/earlybird/payment-analytics', () => ({
 }));
 vi.mock('@/lib/services/earlybird/payment-discord', () => ({
     deliverEarlybirdPaymentDiscordNotifications: mocks.deliverPayment,
+}));
+vi.mock('server-only', () => ({}));
+vi.mock('@/lib/services/earlybird/payment-issue-discord', async importOriginal => ({
+    ...await importOriginal<typeof import('@/lib/services/earlybird/payment-issue-discord')>(),
+    notifyEarlybirdPaymentIssue: mocks.notifyPaymentIssue,
 }));
 vi.mock('@/lib/services/earlybird/fulfillment-store', () => ({
     earlybirdFulfillmentStore: { admit: mocks.admitFulfillment },
@@ -179,6 +185,7 @@ describe('signed Groble webhook route', () => {
         });
         mocks.deliverPayment.mockResolvedValue(0);
         mocks.deliverPaymentAnalytics.mockResolvedValue(1);
+        mocks.notifyPaymentIssue.mockResolvedValue(true);
         process.env.GROBLE_BASIC_PRODUCT_ID = 'basic_product-01';
         process.env.GROBLE_STANDARD_PRODUCT_ID = 'standard_product-01';
         process.env.GROBLE_BASIC_PAYMENT_ADDRESS = 'basic-checkout-a1';
@@ -620,7 +627,14 @@ describe('signed Groble webhook route', () => {
         const unmatchedResponse = await POST(request(JSON.stringify(payload())));
         expect(unmatchedResponse.status).toBe(200);
         expect(mocks.admitFulfillment).not.toHaveBeenCalled();
-        expect(mocks.after).not.toHaveBeenCalled();
+        // The only after-response work is the operator issue alert.
+        expect(mocks.after).toHaveBeenCalledTimes(1);
+        const [issueAlert] = mocks.after.mock.calls[0] as [() => Promise<unknown>];
+        await issueAlert();
+        expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+        expect(mocks.deliverPayment).not.toHaveBeenCalled();
+        expect(mocks.advanceAdmittedFulfillment).not.toHaveBeenCalled();
+        mocks.after.mockClear();
 
         mocks.rpc.mockResolvedValueOnce({
             data: [{
@@ -1292,6 +1306,225 @@ describe('signed Groble webhook route', () => {
         }))));
         expect(response.status).toBe(200);
         await expect(response.json()).resolves.toEqual({ received: true, disposition });
+    });
+
+    describe('payment issue alert', () => {
+        function finalizeAs(disposition: string, status: string | null, orderId: string | null = ORDER_ID) {
+            mocks.rpc.mockResolvedValue({
+                data: [{ disposition, order_id: orderId, status, plan_sequence: null }],
+                error: null,
+            });
+        }
+
+        async function drainAll(): Promise<void> {
+            for (const [drain] of mocks.after.mock.calls as [() => Promise<unknown>][]) {
+                await drain();
+            }
+        }
+
+        function cancelBody(): string {
+            const completed = payload();
+            return JSON.stringify({
+                ...completed,
+                type: 'payment.cancel_requested',
+                data: {
+                    object: {
+                        ...completed.data.object,
+                        cancelRequest: {
+                            requestedBy: 'BUYER',
+                            requestedAt: '2026-07-18T09:00:00+09:00',
+                        },
+                    },
+                },
+            });
+        }
+
+        it('alerts once after the response for a mismatched payment, without buyer data', async () => {
+            finalizeAs('mismatch', 'payment_failed');
+            const original = payload().data.object;
+            const response = await POST(request(JSON.stringify(payload({
+                pricing: { ...original.pricing, finalAmount: 10_900 },
+            }))));
+
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toEqual({ received: true, disposition: 'mismatch' });
+            expect(mocks.notifyPaymentIssue).not.toHaveBeenCalled();
+            expect(mocks.after).toHaveBeenCalledTimes(1);
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.completed',
+                disposition: 'mismatch',
+                orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
+                productPlanId: 'basic',
+                amountKrw: 10_900,
+                occurredAt: '2026-07-17T21:00:00+09:00',
+            });
+            expect(JSON.stringify(mocks.notifyPaymentIssue.mock.calls)).not.toMatch(
+                /buyer@example|01000000000|민감한 이름|merchant_0001|evt_test_|delivery_0001/
+            );
+            expect(mocks.deliverPayment).not.toHaveBeenCalled();
+            expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+        });
+
+        it('does not alert again when Groble retries the event or resends the payment', async () => {
+            finalizeAs('mismatch', 'payment_failed');
+            expect((await POST(request(JSON.stringify(payload())))).status).toBe(200);
+            finalizeAs('duplicate_event', 'payment_failed');
+            expect((await POST(request(JSON.stringify(payload())))).status).toBe(200);
+            finalizeAs('duplicate_payment', 'payment_failed');
+            expect((await POST(request(JSON.stringify(payload()), {
+                idempotencyKey: 'delivery_0002',
+            }))).status).toBe(200);
+
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith(
+                expect.objectContaining({ disposition: 'mismatch' }),
+            );
+        });
+
+        it.each([
+            ['unmatched', null, null],
+            ['ambiguous_buyer', null, null],
+            ['ambiguous_buyer', 'payment_failed', ORDER_ID],
+            ['late_cancelled_payment', 'refund_pending', ORDER_ID],
+            ['cancel_before_payment', 'refund_pending', ORDER_ID],
+            ['overflow_refund_required', 'overflow_refund_required', ORDER_ID],
+        ])('alerts for the %s payment disposition (status %s, order %s)', async (disposition, status, orderId) => {
+            finalizeAs(disposition, status, orderId);
+            expect((await POST(request(JSON.stringify(payload())))).status).toBe(200);
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith(expect.objectContaining({
+                eventType: 'payment.completed',
+                disposition,
+                orderId,
+                orderStatus: status,
+            }));
+        });
+
+        it('alerts when a seller reference points at an order whose earlier payment failed', async () => {
+            // 2026-12-11: a list-price retry referenced an order already payment_failed by a
+            // mismatched first payment, so the RPC kept the order and answered ambiguous_buyer.
+            mocks.orderDisclosure.mockResolvedValue({
+                data: { disclosure_version: 'earlybird-auto-start-v2', payment_id: 'payment_first' },
+                error: null,
+            });
+            finalizeAs('ambiguous_buyer', 'payment_failed');
+            const original = payload().data.object;
+            const response = await POST(request(JSON.stringify(payload({
+                sellerReference: SELLER_REFERENCE,
+                pricing: { ...original.pricing, finalAmount: 3_900 },
+            }))));
+
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toEqual({ received: true, disposition: 'ambiguous_buyer' });
+            expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.completed',
+                disposition: 'ambiguous_buyer',
+                orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
+                productPlanId: 'basic',
+                amountKrw: 3_900,
+                occurredAt: '2026-07-17T21:00:00+09:00',
+            });
+        });
+
+        it('alerts when a refund cannot be applied to its order, and only then', async () => {
+            finalizeAs('refund_mismatch', 'payment_failed');
+            expect((await POST(request(JSON.stringify(refundedPayload())))).status).toBe(200);
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.refunded',
+                disposition: 'refund_mismatch',
+                orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
+                productPlanId: 'basic',
+                amountKrw: 14_900,
+                occurredAt: '2026-07-18T09:00:00+09:00',
+            });
+
+            for (const [disposition, status] of [
+                ['refund_duplicate_event', 'payment_failed'],
+                ['refunded', 'refunded'],
+                ['partial_refund_recorded', 'paid'],
+            ] as const) {
+                mocks.notifyPaymentIssue.mockClear();
+                mocks.after.mockClear();
+                finalizeAs(disposition, status);
+                expect((await POST(request(JSON.stringify(refundedPayload()), {
+                    idempotencyKey: `delivery_${disposition}`,
+                }))).status).toBe(200);
+                await drainAll();
+                expect(mocks.notifyPaymentIssue).not.toHaveBeenCalled();
+            }
+        });
+
+        it('alerts once for a refund of a payment no order holds', async () => {
+            // The refund of the ambiguous_buyer payment above: no order carries its payment_id.
+            finalizeAs('refund_unmatched', null, null);
+            const original = refundedPayload().data.object;
+            const body = JSON.stringify(refundedPayload({
+                pricing: { ...original.pricing, finalAmount: 3_900 },
+                refund: { ...original.refund, amount: 3_900 },
+            }));
+            const response = await POST(request(body));
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toEqual({ received: true, disposition: 'refund_unmatched' });
+
+            finalizeAs('refund_duplicate_event', null, null);
+            expect((await POST(request(body))).status).toBe(200);
+
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.refunded',
+                disposition: 'refund_unmatched',
+                orderId: null,
+                orderStatus: null,
+                productPlanId: 'basic',
+                amountKrw: 3_900,
+                occurredAt: '2026-07-18T09:00:00+09:00',
+            });
+            expect(JSON.stringify(mocks.notifyPaymentIssue.mock.calls)).not.toMatch(
+                /buyer@example|01000000000|민감한 이름|merchant_0001|evt_refund_|delivery_0001/
+            );
+        });
+
+        it('does not alert for an accepted payment or a cancellation outcome', async () => {
+            finalizeAs('accepted', 'paid');
+            expect((await POST(request(JSON.stringify(payload())))).status).toBe(200);
+            finalizeAs('cancel_mismatch', 'payment_failed');
+            expect((await POST(request(cancelBody(), { idempotencyKey: 'delivery_0002' }))).status).toBe(200);
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).not.toHaveBeenCalled();
+        });
+
+        it('keeps the 200 response when the alert fails or after() is unavailable', async () => {
+            finalizeAs('mismatch', 'payment_failed');
+            mocks.notifyPaymentIssue.mockRejectedValueOnce(new Error('Discord unavailable'));
+            const response = await POST(request(JSON.stringify(payload())));
+            expect(response.status).toBe(200);
+            const [drain] = mocks.after.mock.calls[0] as [() => Promise<unknown>];
+            await expect(drain()).resolves.toBeUndefined();
+
+            mocks.after.mockImplementationOnce(() => {
+                throw new Error('outside a request scope');
+            });
+            mocks.notifyPaymentIssue.mockRejectedValueOnce(new Error('Discord unavailable'));
+            const fallback = await POST(request(JSON.stringify(payload()), {
+                idempotencyKey: 'delivery_0002',
+            }));
+            expect(fallback.status).toBe(200);
+            await expect(fallback.json()).resolves.toEqual({ received: true, disposition: 'mismatch' });
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(2);
+        });
     });
 
     it('returns retryable 500 for a persistence failure without leaking its detail', async () => {

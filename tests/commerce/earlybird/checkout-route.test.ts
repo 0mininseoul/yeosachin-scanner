@@ -707,6 +707,54 @@ describe('earlybird checkout and waitlist routes', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it('reports only the owner\'s still-payable pending plan so the plan screen can lock to it', async () => {
+        const pendingPlan = async (url = `https://example.com/api/earlybird/checkout?preflightId=${PREFLIGHT_ID}`) => {
+            const response = await checkoutRoute.GET(new Request(url, { method: 'GET' }));
+            return { status: response.status, body: await response.json() };
+        };
+
+        const { ownerFilter } = installRecoveryOrder(recoveryOrderRow());
+        await expect(pendingPlan()).resolves.toEqual({ status: 200, body: { pendingPlanId: 'basic' } });
+        expect(ownerFilter).toHaveBeenCalledWith('preflight_id', PREFLIGHT_ID);
+        expect(ownerFilter).toHaveBeenCalledWith('user_id', USER_ID);
+
+        installRecoveryOrder(recoveryOrderRow({ plan_id: 'standard' }));
+        await expect(pendingPlan()).resolves.toEqual({ status: 200, body: { pendingPlanId: 'standard' } });
+
+        for (const row of [
+            null,
+            recoveryOrderRow({ status: 'paid', payment_id: 'payment-1' }),
+            recoveryOrderRow({ status: 'cancelled' }),
+            recoveryOrderRow({
+                checkout_blocked_at: new Date().toISOString(),
+                checkout_blocked_reason: 'SUPERSEDED_LINEAGE',
+            }),
+        ]) {
+            installRecoveryOrder(row);
+            await expect(pendingPlan()).resolves.toEqual({ status: 200, body: { pendingPlanId: null } });
+        }
+
+        await expect(pendingPlan('https://example.com/api/earlybird/checkout?preflightId=not-a-uuid'))
+            .resolves.toMatchObject({ status: 400 });
+        authenticate(null);
+        await expect(pendingPlan()).resolves.toMatchObject({ status: 401 });
+
+        authenticate();
+        mocks.requireActiveAccountClassification.mockRejectedValueOnce(
+            new AccountPrincipalAdmissionError(),
+        );
+        installRecoveryOrder(recoveryOrderRow());
+        await expect(pendingPlan()).resolves.toEqual({
+            status: 403,
+            body: {
+                code: 'ACCOUNT_ADMISSION_DENIED',
+                error: '이 계정은 현재 사용할 수 없습니다.',
+            },
+        });
+        expect(mocks.requireActiveAccountClassification).toHaveBeenLastCalledWith(USER_ID);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
     it('requires a current verified Kakao phone and exact immutable phone match before recovery', async () => {
         const staleVerification = new Date(Date.now() - 25 * 60 * 60 * 1_000).toISOString();
         for (const [currentPhone, expected] of [

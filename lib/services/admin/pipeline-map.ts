@@ -177,6 +177,7 @@ const PAYMENT: Record<string, NodeSpec> = {
         does: [
             '주문을 결제 대기로 만들고 Groble 결제창으로 보냅니다.',
             '플랜 화면에서 발급한 결제 의도를 로그인 콜백에서 검증한 뒤 결제창으로 바로 이동합니다.',
+            '사전 점검 하나에는 주문 하나만 둡니다. 결제 대기 주문이 있으면 플랜 화면은 그 플랜만 이어서 결제하게 합니다.',
             '결제 기기 정보를 주문에 남깁니다.',
         ],
         services: 'Groble',
@@ -196,8 +197,8 @@ const PAYMENT: Record<string, NodeSpec> = {
         ],
         services: 'Groble · Discord · Amplitude',
         numbers: [{ label: 'API', value: 'POST /api/webhooks/groble' }],
-        failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다.',
-        code: ['app/api/webhooks/groble/route.ts'],
+        failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다. 금액·상품 불일치처럼 결제를 승인하지 못하거나 환불을 주문에 반영하지 못하면 [위여] 이슈 알림 스레드로 운영자에게 한 번 알립니다.',
+        code: ['app/api/webhooks/groble/route.ts', 'lib/services/earlybird/payment-issue-discord.ts'],
     },
     admission: {
         col: 0, row: 0, kind: 'infra', title: '실행 승인', subtitle: '크레딧 예약 · Cloud Tasks',
