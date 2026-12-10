@@ -327,7 +327,8 @@ async function runAttempt<T>(
             ?? options?.invocationDeadlineAtMs,
         startCancellationSignal: options?.providerRun?.startCancellationSignal
             ?? options?.startCancellationSignal,
-        ...(options?.onIncompleteFollowerRows ? { includeRelationshipUserIds: true } : {}),
+        ...(options?.onIncompleteFollowerRows || options?.onIncompleteFollowingRows
+            ? { includeRelationshipUserIds: true } : {}),
         ...(options?.providerRun?.allowAdoptedRelationshipTruncation === true ? {
             allowAdoptedRelationshipTruncation: true,
             adoptedRelationshipSourceDeclaredCount:
@@ -705,14 +706,19 @@ export async function getFollowing(
     return route(
         'following',
         selectedProvider('following', c.following, options),
-        (p, context) => {
-            const pending = p.getFollowing?.(username, providerLimit, context);
-            return pending?.then((result) => options?.expectedResultCount === undefined
-                ? result
-                : validateRelationshipCompleteness(
+        (p, context) => p.getFollowing?.(username, providerLimit, context)?.then(result => {
+            if (options?.expectedResultCount === undefined) return result;
+            try {
+                return validateRelationshipCompleteness(
                     result, options.expectedResultCount, options.relationshipCoveragePolicy
-                ));
-        },
+                );
+            } catch (error) {
+                if (error instanceof RelationshipCoverageIncompleteError) {
+                    options.onIncompleteFollowingRows?.(result);
+                }
+                throw error;
+            }
+        }),
         options
     );
 }

@@ -331,6 +331,7 @@ const WORKER_CODE_CATEGORIES: Readonly<Record<PlacedCategory, readonly string[]>
         'INTERACTION_COVERAGE_ERROR',
         'PARTNER_CONTACT_SHEET_ERROR',
         'SCRAPING_INCOMPLETE_ERROR',
+        'SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH',
     ],
     target_unavailable: [
         'ANALYSIS_V2_TARGET_PROFILE_UNAVAILABLE',

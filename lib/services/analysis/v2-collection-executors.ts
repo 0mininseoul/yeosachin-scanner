@@ -81,6 +81,7 @@ import { PAID_RETAINED_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from 
 import {
     RelationshipCoverageIncompleteError,
     uniqueRelationshipRows,
+    assertRelationshipReplacementMembership,
     validateRelationshipCompleteness,
 } from '@/lib/services/instagram/completeness';
 import {
@@ -788,6 +789,7 @@ export function createAnalysisV2RelationshipsExecutor(
             const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
             const acceptedFollowingShortfall = side === 'following' && request.paidBasic1843FollowingShortfall === true;
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
+            const earlierLists: (readonly InstagramFollower[])[] = [];
             const executeApify = async (
                 providerInput: string,
                 actorId = APIFY_RELATIONSHIP_ACTOR_ID,
@@ -845,17 +847,20 @@ export function createAnalysisV2RelationshipsExecutor(
                     onBeforeRunStart: () => { throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE'); },
                 } : binding.checkpoint;
                 let rows: InstagramFollower[];
+                const captureEarlierList = (partial: readonly InstagramFollower[]) => {
+                    if (capturePrimaryFollowers) primaryFollowerRows = partial;
+                    if (ordinaryProduction && partial.length > 0) earlierLists.push(partial);
+                };
                 try {
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
                         ...(supplement || acceptedFollowingShortfall || retainedRelationship && side === 'followers'
                             ? {} : { expectedResultCount: declaredCount, ...coverageOptions }),
-                        ...(capturePrimaryFollowers
-                            ? { onIncompleteFollowerRows: (partial: readonly InstagramFollower[]) => {
-                                primaryFollowerRows = partial;
-                            } }
-                            : {}),
+                        ...(side === 'followers' && (capturePrimaryFollowers || ordinaryProduction)
+                            ? { onIncompleteFollowerRows: captureEarlierList } : {}),
+                        ...(side === 'following' && ordinaryProduction
+                            ? { onIncompleteFollowingRows: captureEarlierList } : {}),
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
@@ -890,6 +895,15 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
                 return { provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined };
+            };
+            const verifyReplacement = <T extends { rows: readonly InstagramFollower[] }>(
+                replacement: T,
+                sameActor = false,
+            ): T => {
+                if (ordinaryProduction && (!sameActor || earlierLists.length > 0)) {
+                    assertRelationshipReplacementMembership(replacement.rows, earlierLists);
+                }
+                return replacement;
             };
             const executeCoregentFollowing = () => executeApify(
                 canonicalProviderInput(['relationship-coregent-following-v1', apifyCanonicalInput]),
@@ -1126,11 +1140,11 @@ export function createAnalysisV2RelationshipsExecutor(
                         !(error instanceof RelationshipCoverageIncompleteError)
                         || request.paidCouponProfileReplay || request.paidCouponScoreRecovery
                     )) {
-                        return executeApify(replacementInput);
+                        return verifyReplacement(await executeApify(replacementInput), true);
                     }
                     const replacementActor = existingReplacement?.actorId ?? APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID;
                     try {
-                        return await executeApify(
+                        return verifyReplacement(await executeApify(
                             replacementInput,
                             replacementActor,
                             existingReplacement?.maxChargeUsd ?? checkedMaximumCharge(
@@ -1138,7 +1152,7 @@ export function createAnalysisV2RelationshipsExecutor(
                                 2.4,
                                 'official Apify relationship fallback'
                             )
-                        );
+                        ), replacementActor === APIFY_RELATIONSHIP_ACTOR_ID);
                     } catch (replacementError) {
                         if (followingCoregentEnabled && request.paidVertexIncidentRecovery
                             && request.orderScopedCredentialSlot === 'secondary'
@@ -1172,12 +1186,12 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        if (side === 'following') return executeCoregentFollowing();
+                        if (side === 'following') return verifyReplacement(await executeCoregentFollowing());
                         // The database admits an ordinary Coregent follower call up to this cap.
                         if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
                             throw replacementError;
                         }
-                        return executeCoregentFollowers();
+                        return verifyReplacement(await executeCoregentFollowers());
                     }
                 }
             };

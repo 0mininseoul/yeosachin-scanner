@@ -61,3 +61,34 @@ export function validateRelationshipCompleteness<T extends InstagramFollower>(
     }
     return uniqueResult;
 }
+
+/** A complete replacement must corroborate every usable earlier list for the same side. */
+export function assertRelationshipReplacementMembership(
+    replacement: readonly InstagramFollower[],
+    witnesses: readonly (readonly InstagramFollower[])[],
+): void {
+    const membership = (rows: readonly InstagramFollower[]) => new Map(
+        rows.map(row => [row.username.trim().toLowerCase(), row.providerUserId]),
+    );
+    const replacementMembers = membership(replacement);
+    if (witnesses.length === 0) {
+        throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: no earlier list to corroborate.');
+    }
+    for (const witness of witnesses) {
+        const earlierMembers = membership(witness);
+        let overlap = 0;
+        for (const [username, providerId] of earlierMembers) {
+            if (!replacementMembers.has(username)) continue;
+            const replacementId = replacementMembers.get(username);
+            if (providerId && replacementId && providerId !== replacementId) {
+                throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: Instagram account IDs disagree.');
+            }
+            overlap++;
+        }
+        // Use the smaller membership so a partial list can corroborate a complete list.
+        const comparable = Math.min(earlierMembers.size, replacementMembers.size);
+        if (comparable === 0 || overlap * 10 < comparable * 9) {
+            throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: fewer than 90% of comparable accounts agree.');
+        }
+    }
+}
