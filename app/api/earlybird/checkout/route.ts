@@ -18,7 +18,7 @@ import {
     loadCurrentEarlybirdCheckoutPhone,
     recoverEarlybirdCheckout,
 } from '@/lib/services/earlybird/checkout';
-import { EarlybirdPersistenceError } from '@/lib/services/earlybird/store';
+import { EarlybirdPersistenceError, earlybirdStore } from '@/lib/services/earlybird/store';
 import {
     AccountPrincipalAdmissionError,
     requireActiveAccountClassification,
@@ -463,6 +463,42 @@ async function handlePUT(request: Request): Promise<NextResponse> {
             '결제창을 다시 불러오지 못했습니다.'
         );
     }
+}
+
+/** Which plan this owner already has an open checkout for on the preflight. */
+async function handleGET(request: Request): Promise<NextResponse> {
+    const url = new URL(request.url);
+    const preflightId = url.searchParams.get('preflightId');
+    if (!preflightId || !UUID_PATTERN.test(preflightId)) {
+        return errorResponse(400, 'INVALID_REQUEST', '요청 형식이 올바르지 않습니다.');
+    }
+
+    const supabase = await createClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) {
+        return errorResponse(401, 'UNAUTHORIZED', '로그인이 필요합니다.');
+    }
+
+    try {
+        const pendingPlanId = await earlybirdStore.findPayablePendingCheckoutPlan(
+            user.id,
+            preflightId,
+        );
+        const response = NextResponse.json({ pendingPlanId });
+        response.headers.set('Cache-Control', 'no-store');
+        return response;
+    } catch {
+        return errorResponse(503, 'EARLYBIRD_UNAVAILABLE', '결제 상태를 확인하지 못했습니다.');
+    }
+}
+
+export async function GET(request: Request): Promise<NextResponse> {
+    if (shouldHandleDevUiRequest(request)) return withDevUiSession(request, async () => new NextResponse(null, { status: 403 }));
+    return observeRoute(
+        request,
+        '/api/earlybird/checkout',
+        () => handleGET(request),
+    );
 }
 
 export async function POST(request: Request): Promise<NextResponse> {

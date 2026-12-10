@@ -137,6 +137,25 @@ export function pendingEarlybirdCheckoutStatusPath(
     return action?.kind === 'active_pending' ? action.path : null;
 }
 
+/**
+ * Reads GET /api/earlybird/checkout. A preflight holds one order, so while its
+ * checkout is open the plan screen offers only that plan; anything unexpected
+ * means no lock.
+ */
+export function parsePendingEarlybirdCheckoutPlan(
+    payload: unknown
+): PaidEarlybirdPlanId | null {
+    if (!payload || typeof payload !== 'object' || !('pendingPlanId' in payload)) {
+        return null;
+    }
+    const { pendingPlanId } = payload;
+    return pendingPlanId === 'basic'
+        || pendingPlanId === 'standard'
+        || pendingPlanId === 'plus'
+        ? pendingPlanId
+        : null;
+}
+
 interface PlanCardAvailability {
     planId: PlanId;
     selectionState: 'required' | 'available_upgrade' | 'unavailable';
