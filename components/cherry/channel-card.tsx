@@ -14,7 +14,7 @@ export function CherryChannelCard({ placement }: { placement: 'after_pay' | 'hom
             <img src="/cherry/logo.png" width={48} height={48} alt="" />
             <div>
                 <h2>{"카카오톡 채널 '체리'를 추가해 주세요"}</h2>
-                <p>{"새 맞팔 알림은 카카오톡 '체리' 채널에서 알림톡으로 와요. 채널을 추가해 두면 알림을 놓치지 않고 바로 찾을 수 있어요."}</p>
+                <p>{"새 맞팔 알림은 카카오톡 '체리' 채널에서 알림톡으로 와요. 채널을 추가해 두면 카카오톡에서 체리 알림을 바로 찾을 수 있어요."}</p>
             </div>
         </div>
         <a className="ch-channel-add" href={CHERRY_KAKAO_CHANNEL_ADD_URL} target="_blank" rel="noopener"
