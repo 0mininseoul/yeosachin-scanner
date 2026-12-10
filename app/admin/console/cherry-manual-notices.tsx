@@ -12,6 +12,15 @@ export const CHERRY_NOTICE_KINDS: Record<string, string> = {
     renewal_due: '만료 예정', subscription_lapsed: '만료', payment_failed: '결제 실패', price_change: '요금 안내',
     refund_done: '환불 완료', welcome: '구독 시작',
 };
+/** Why the worker left a notice as a text (CherryManualNotice.reason). */
+function manualReason(reason: string): string {
+    if (reason === 'text_only') return '알림톡 양식에 맞지 않아요(보여 줄 계정, 날짜 같은 값이 비어 있어요). 문자로 보내 주세요.';
+    if (reason === 'alimtalk_unset') return '워커에 알림톡 설정이 없어 문자로 보내야 해요.';
+    if (reason === 'kakao_3104') return '카카오톡을 쓰지 않는 번호라 알림톡이 가지 않았어요. 문자로 보내 주세요.';
+    if (reason === 'kakao_3107') return '알림톡을 차단했거나 최근 카카오톡을 쓰지 않아 알림톡이 가지 않았어요. 문자로 보내 주세요.';
+    return `알림톡이 가지 않았어요(${reason.replace(/^kakao_/, '')}). 문자로 보내 주세요.`;
+}
+
 const HOLDS: Record<NonNullable<CherryManualNotice['hold']>, string> = {
     target_reported: '신고로 멈춘 계정이라 보내면 안 돼요.', recipient_removed: '받을 연락처가 없어요.',
     no_phone: '휴대폰 번호가 없어 문자로 보낼 수 없어요.', unreadable: '내용을 읽지 못했어요. 새로고침해 보세요.',
@@ -54,6 +63,7 @@ export function CherryManualNoticeRows({ notices, busy, act }: {
         <div className="ac-ops-body">
             {notice.notBefore ? <p className="ac-ops-warn">{DATE_TIME.format(new Date(notice.notBefore))} 이후에 보내요(밤에는 보내지 않아요). 그때 새로고침하면 문자 앱 열기가 나와요.</p> : null}
             {notice.hold ? <p className="ac-ops-warn">{HOLDS[notice.hold]}</p> : null}
+            {notice.reason ? <p className="ac-ops-warn">{manualReason(notice.reason)}</p> : null}
             {notice.text ? <pre className="ac-ops-text">{notice.text}</pre> : null}
         </div>
         <div className="ac-ops-acts">

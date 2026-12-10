@@ -6,7 +6,7 @@ import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-numbe
 import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
-import { loadCherryManualNotices } from './manual-notices';
+import { cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
 import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
 import { readSolapiConfig } from './solapi';
 import { targetLookupPreview, type CherryLookupPreview, type CherryLookupPreviewRow } from './target-checks';
@@ -110,7 +110,7 @@ export async function loadCherryAdminOverview() {
     ]);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
-        channels: { alimtalk: Boolean(readSolapiConfig()?.channelId), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
+        channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
         subscriptions: subscriptions.map((row): Record<string, unknown> & { member_name: string | null } => {
@@ -121,7 +121,7 @@ export async function loadCherryAdminOverview() {
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
             || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),
         // Only while nothing sends them on its own; once the switch is on, the worker takes these.
-        manualNotices: settings.notifications_enabled ? [] : await loadCherryManualNotices(),
+        manualNotices: await loadCherryManualNotices(cherryManualStatuses(settings.notifications_enabled)),
         // The time the lists were read: the page judges staleness and windows against it, not its own clock.
         loadedAt: new Date().toISOString(),
     };
@@ -232,9 +232,10 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
         }
         case 'resend':
             return updateOne('cherry_notifications', action.notificationId, ['failed', 'unconfirmed', 'canceled'], { status: 'queued', send_after: now, error_code: null });
-        // Only a notice still waiting: one the worker already took is its to finish. 'manual' marks the hand-sent text.
+        // Only a notice still waiting, or one the worker left as a text: one it is sending is its to finish.
+        // provider_message_id 'manual' marks the hand-sent text.
         case 'manual_sent':
-            return updateOne('cherry_notifications', action.notificationId, ['queued'], {
+            return updateOne('cherry_notifications', action.notificationId, ['queued', 'manual'], {
                 status: 'sent', channel: 'sms', provider_message_id: 'manual', sent_at: now, error_code: null,
             });
         case 'manual_skip': {
@@ -245,7 +246,7 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             if (!data) return 'not_allowed';
             const held = CHERRY_REPORT_BLOCKED_KINDS.includes(data.kind as CherryNotificationKind)
                 && await isCherrySubscriptionSuspended(String(data.subscription_id));
-            return updateOne('cherry_notifications', action.notificationId, ['queued'],
+            return updateOne('cherry_notifications', action.notificationId, ['queued', 'manual'],
                 held ? { status: 'blocked', error_code: 'target_reported' } : { status: 'canceled', error_code: 'operator_skipped' });
         }
         case 'block': {
