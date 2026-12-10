@@ -11,7 +11,7 @@ export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v4';
  */
 const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', 'cherry-2026-12-v2', 'cherry-2026-12-v3', CHERRY_TERMS_VERSION] as const;
 export type CherryAcceptedTermsVersion = typeof ACCEPTED_TERMS_VERSIONS[number];
-/** The list price every discount on the card is measured against; sold as regular_* from 2026-12-11 14:00 KST. */
+/** The list price every discount on the card is measured against (regular_*; the earlybird prices have no end since 2026-12-11). */
 export const CHERRY_LIST_PRICE_KRW = 10000;
 
 /** Shown under the restriction checkbox as it is (design 7-1). */

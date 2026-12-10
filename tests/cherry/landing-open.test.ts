@@ -3,16 +3,18 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderCherryLanding, type CherryVariant } from '@/lib/services/cherry/landing-variant';
 import {
-    CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT, EXTENDED_COPY, OPEN_COPY, cherryLandingCacheControl, cherryLandingPhase,
-    landingCopyFor, shareImagesFor, type CherryLandingPhase,
+    SHARE_TAG_COPY, SOURCE_DEADLINE, cherryDeadlineLabel, cherryLandingCacheControl, cherryRegistrationDeadline, landingCopyFor,
+    shareImagesFor,
 } from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync('public/cherry/landing.html', 'utf8');
 const DEADLINE = '12월 11일 오후 2시 신규 등록 마감';
 const DISCOUNT = /얼리버드|할인|35%|21%|7,900|39,000/;
+/** The deadline public/cherry/landing.html is written for. */
+const FIRST_DEADLINE = Date.parse('2026-12-11T14:00:00+09:00');
 
-function servedPage(phase: CherryLandingPhase, variant: CherryVariant | null) {
-    return shareImagesFor(renderCherryLanding(landingCopyFor(landing, phase), { variant, pixelId: null }), phase);
+function servedPage(now: number, variant: CherryVariant | null) {
+    return shareImagesFor(renderCherryLanding(landingCopyFor(landing, now), { variant, pixelId: null }));
 }
 
 describe('landing copy for the 12/1 open', () => {
@@ -68,7 +70,7 @@ describe('landing copy for the 12/1 open', () => {
 
     it('counts down to the registration deadline in the hero and the floating bar', () => {
         const ends = [...landing.matchAll(/data-deadline-at="([^"]+)"/g)].map(([, at]) => Date.parse(at));
-        expect(ends).toEqual([CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EARLYBIRD_ENDS_AT]);
+        expect(ends).toEqual([FIRST_DEADLINE, FIRST_DEADLINE]);
         expect(landing.match(/<!-- deadline-countdown -->/g)).toHaveLength(2);
         expect(landing).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>');
     });
@@ -86,18 +88,21 @@ describe('landing copy for the 12/1 open', () => {
     });
 });
 
-describe('landing phases (12/11 14:00 and 12/31 23:59 KST)', () => {
-    it('switches at 12/11 14:00 and again after 12/31 23:59 KST', () => {
-        expect(CHERRY_EARLYBIRD_ENDS_AT).toBe(Date.parse('2026-12-11T05:00:00Z'));
-        expect(CHERRY_EXTENDED_DEADLINE_AT).toBe(Date.parse('2026-12-31T15:00:00Z'));
-        expect(cherryLandingPhase(CHERRY_EARLYBIRD_ENDS_AT - 1)).toBe('deadline');
-        expect(cherryLandingPhase(CHERRY_EARLYBIRD_ENDS_AT)).toBe('extended');
-        expect(cherryLandingPhase(CHERRY_EXTENDED_DEADLINE_AT - 1)).toBe('extended');
-        expect(cherryLandingPhase(CHERRY_EXTENDED_DEADLINE_AT)).toBe('open');
+describe('rolling registration deadline (every day at 14:00 KST)', () => {
+    it('moves to the next day once 14:00 KST passes', () => {
+        const kst = (iso: string) => Date.parse(`${iso}+09:00`);
+        expect(cherryRegistrationDeadline(kst('2026-12-11T00:00:00'))).toBe(FIRST_DEADLINE);
+        expect(cherryRegistrationDeadline(FIRST_DEADLINE - 1)).toBe(FIRST_DEADLINE);
+        expect(cherryRegistrationDeadline(FIRST_DEADLINE)).toBe(kst('2026-12-12T14:00:00'));
+        expect(cherryRegistrationDeadline(kst('2026-12-10T23:59:59'))).toBe(FIRST_DEADLINE);
+        expect(cherryRegistrationDeadline(kst('2026-12-31T15:00:00'))).toBe(kst('2027-01-01T14:00:00'));
+        expect(cherryDeadlineLabel(FIRST_DEADLINE)).toBe(SOURCE_DEADLINE);
+        expect(cherryDeadlineLabel(kst('2027-01-01T14:00:00'))).toBe('1월 1일 오후 2시');
     });
 
-    it.each([CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT])('keeps the CDN from holding a page past its switch (%s)', (at) => {
-        expect(cherryLandingCacheControl(at - 2 * 86_400_000)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+    it('keeps the CDN from holding a page past the deadline it names', () => {
+        const at = Date.parse('2026-12-12T14:00:00+09:00');
+        expect(cherryLandingCacheControl(at - 20 * 3_600_000)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
         expect(cherryLandingCacheControl(at - 3_900_000)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
         expect(cherryLandingCacheControl(at - 3_899_999)).toBe('public, s-maxage=300');
         expect(cherryLandingCacheControl(at - 1_800_000)).toBe('public, s-maxage=300');
@@ -107,44 +112,37 @@ describe('landing phases (12/11 14:00 and 12/31 23:59 KST)', () => {
         expect(cherryLandingCacheControl(at)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
     });
 
-    it('finds every line each phase replaces', () => {
-        for (const [from] of [...EXTENDED_COPY, ...OPEN_COPY]) expect(landing, from).toContain(from);
+    it('finds every share tag it rewrites, and the date it moves', () => {
+        for (const [from] of SHARE_TAG_COPY) expect(landing, from).toContain(from);
+        expect(landing.match(new RegExp(SOURCE_DEADLINE, 'g'))?.length).toBeGreaterThanOrEqual(8);
     });
 
-    it.each([null, 'crush', 'ex'] as const)('extends registration to 12/31 without any discount copy (%s)', (variant) => {
-        const html = servedPage('extended', variant);
-        for (const left of ['12월 11일', 'og-closing', '2026-12-11T14:00:00+09:00']) expect(html, left).not.toContain(left);
-        expect(html).not.toMatch(DISCOUNT);
+    it.each([null, 'crush', 'ex'] as const)('names the next day after 12/11 14:00, and no date in share tags (%s)', (variant) => {
+        const html = servedPage(FIRST_DEADLINE + 5_000, variant);
+        for (const left of ['12월 11일', 'og-closing', '2026-12-11T14:00:00+09:00', '특별 연장']) expect(html, left).not.toContain(left);
+        const head = html.slice(0, html.indexOf('</head>'));
+        expect(head).not.toContain('오후 2시');
         const target = variant === 'crush' ? '짝남' : variant === 'ex' ? '전남친' : '남친';
-        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 31일까지 신규 등록 특별 연장"`);
-        expect(html.match(/<span data-nosnippet>12월 31일까지 신규 등록 특별 연장<\/span>/g)).toHaveLength(2);
-        expect(html.match(/data-deadline-at="2027-01-01T00:00:00\+09:00"/g)).toHaveLength(2);
-        expect(html).toContain('<p class="countdown-caption"><span>특별 연장 마감까지</span><span>12월 31일 밤 11시 59분</span></p>');
-        expect(html).toContain('<p class="dock-label"><span class="dock-when">12월 31일까지</span> <span class="dock-deal">신규 등록 특별 연장</span></p>');
-        expect(html).toContain(`${target}이 누구랑 맞팔하든 모르고 지나가요.`);
-        const card = `https://yeosachin.com/cherry/og-extended${variant ? `-${variant}` : ''}.jpg`;
-        expect(html.match(new RegExp(card.replace(/[.\/]/g, '\\$&'), 'g'))).toHaveLength(2);
-        expect(html).toContain('<summary>요금은 얼마인가요?</summary><p>1개월 구독은 월 10,000원, 6개월 구독은 60,000원이에요.');
-    });
-
-    it.each([null, 'crush', 'ex'] as const)('names no deadline and no discount from 2027 (%s)', (variant) => {
-        const html = servedPage('open', variant);
-        for (const left of ['12월 11일', '12월 31일', '마감', '연장', 'offer-label', 'deadline-countdown', 'data-deadline-at', 'led-line', 'og-closing', 'og-extended']) {
-            expect(html, left).not.toContain(left);
-        }
-        expect(html).not.toMatch(DISCOUNT);
+        expect(head).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 신규 등록이 곧 마감돼요"`);
+        expect(head).toContain('property="og:image:alt" content="');
+        expect(head).toContain('체리 캐릭터와 새 맞팔이 생기면 바로 알려드려요"');
+        expect(html.match(/data-deadline-at="2026-12-12T14:00:00\+09:00"/g)).toHaveLength(2);
+        expect(html).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 12일 오후 2시</span></p>');
+        expect(html).toContain('<p class="dock-label"><span class="dock-when">12월 12일 오후 2시</span> <span class="dock-deal">신규 등록이 곧 마감돼요</span></p>');
+        expect(html).toContain('<span data-nosnippet>12월 12일 오후 2시 신규 등록 마감</span>');
+        // The earlybird prices stay (owner, 2026-12-11), so the FAQ keeps them with the new date.
+        expect(html).toContain('<summary>얼리버드 할인은 언제까지인가요?</summary><p>12월 12일 오후 2시까지 결제하면 1개월 구독은 월 7,900원');
         const card = `https://yeosachin.com/cherry/og${variant ? `-${variant}` : ''}-regular.jpg`;
         expect(html.match(new RegExp(card.replace(/[.\/]/g, '\\$&'), 'g'))).toHaveLength(2);
-        const target = variant === 'crush' ? '짝남이' : variant === 'ex' ? '전남친이' : '남친이';
-        expect(html).toContain(`<p class="dock-label"><span class="dock-when">${target} 맞팔하자마자</span> <span class="dock-deal">누군지 알려드려요</span></p>`);
-        expect(html).toContain(`<p class="waitlist-lede">${target} 맞팔하자마자 누군지 카톡으로 알려드려요.</p>`);
-        expect(html).toContain('<h2 id="missed-title">체리는 언제 닫힐지 몰라요<br><em>지금 등록해야 알 수 있어요</em></h2>');
-        expect(html).toContain('<summary>요금은 얼마인가요?</summary><p>1개월 구독은 월 10,000원, 6개월 구독은 60,000원이에요.');
     });
 
-    it('ships a share card for every phase and arm', () => {
-        for (const name of ['og-closing', 'og-extended', 'og-regular'].flatMap(base => ['', '-crush', '-ex'].map(arm =>
-            base === 'og-regular' ? `og${arm}-regular` : `${base}${arm}`))) {
+    it('keeps the source page for the source deadline, apart from the share tags', () => {
+        const html = servedPage(FIRST_DEADLINE - 60_000, null);
+        expect(html.slice(html.indexOf('</head>'))).toBe(landing.slice(landing.indexOf('</head>')));
+    });
+
+    it('ships the dateless share card for every arm', () => {
+        for (const name of ['', '-crush', '-ex'].map(arm => `og${arm}-regular`)) {
             expect(readFileSync(`public/cherry/${name}.jpg`).length, name).toBeGreaterThan(10_000);
         }
     });
@@ -330,7 +328,7 @@ describe('landing ID field', () => {
     it('shows the time left to the registration deadline on both boards, down to the millisecond', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
-            vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000 - 5);
+            vi.setSystemTime(FIRST_DEADLINE - (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000 - 5);
             await openPage('');
             const boards = [...document.querySelectorAll<HTMLElement>('[data-deadline-at]')];
             expect(boards).toHaveLength(2);
@@ -340,7 +338,7 @@ describe('landing ID field', () => {
             }
             expect(document.querySelector('[role="timer"]')?.getAttribute('aria-label')).toBe('신규 등록 마감까지 1일 2시간 3분 4초');
 
-            vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT);
+            vi.setSystemTime(FIRST_DEADLINE);
             await openPage('');
             for (const board of document.querySelectorAll<HTMLElement>('[data-deadline-at]')) expect(board.hidden).toBe(true);
         } finally {
