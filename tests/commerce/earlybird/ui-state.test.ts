@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { AnalysisPlanCards } from '@/components/analysis-plan-selection';
+import {
+    AnalysisPlanCards,
+    PendingCheckoutNotice,
+    pendingCheckoutActionLabel,
+} from '@/components/analysis-plan-selection';
 import {
     applyEarlybirdPricingRefreshBoundary,
     buildEarlybirdPlanPresentation,
@@ -14,6 +18,7 @@ import {
     isCurrentEarlybirdCheckoutStatusCta,
     isSafeEarlybirdCheckoutContinuationUrl,
     parseEarlybirdPlanParam,
+    parsePendingEarlybirdCheckoutPlan,
     pendingEarlybirdCheckoutStatusPath,
     resolveAvailableEarlybirdPlan,
     resolveEarlybirdPricingBoundary,
@@ -296,6 +301,31 @@ describe('earlybird analyze UI state', () => {
         expect(renderPlans('basic')).not.toContain('하나가 400명 초과');
         expect(renderPlans('standard')).toContain('팔로워·팔로잉 중 하나가 400명 초과이고 둘 다 800명 이하');
         expect(renderPlans('standard')).toContain('팔로워·팔로잉 중 하나가 800명 초과이고 둘 다 1,200명 이하');
+    });
+
+    it('locks the plan screen to the open checkout plan instead of a dead-end order conflict', () => {
+        expect(parsePendingEarlybirdCheckoutPlan({ pendingPlanId: 'basic' })).toBe('basic');
+        expect(parsePendingEarlybirdCheckoutPlan({ pendingPlanId: 'standard' })).toBe('standard');
+        for (const payload of [null, {}, { pendingPlanId: null }, { pendingPlanId: 'premium' }, 'basic']) {
+            expect(parsePendingEarlybirdCheckoutPlan(payload)).toBeNull();
+        }
+
+        const { plans } = readyPreflight('pricing-fixture', 3900, 6900, 10900);
+        const markup = renderToStaticMarkup(createElement(AnalysisPlanCards, {
+            plans, requiredPlan: 'basic', selectedPlan: 'basic', lockedPlan: 'basic',
+        }));
+        const radio = (planId: string) => markup.match(new RegExp(`<input[^>]*value="${planId}"[^>]*>`))?.[0];
+        expect(radio('basic')).toBeDefined();
+        expect(radio('basic')).not.toContain('disabled');
+        expect(radio('standard')).toContain('disabled=""');
+        expect(renderToStaticMarkup(createElement(PendingCheckoutNotice, { planId: 'basic' })))
+            .toContain('이미 Basic 결제창이 열려 있어요. 이 계정은 Basic 플랜으로만 이어서 결제할 수 있어요.');
+        expect(pendingCheckoutActionLabel('basic')).toBe('Basic 결제 이어서 하기');
+
+        const page = readFileSync('app/analyze/page.tsx', 'utf8');
+        expect(page).toContain('lockedPlan={pendingCheckoutPlan ?? undefined}');
+        expect(page).toContain("payload.code === 'EARLYBIRD_ORDER_CONFLICT'");
+        expect(page).toContain('(pendingCheckoutPlan ?? selectedPlanWithQueryFallback ?? readyPreflight.requiredPlan)');
     });
 
     it('shows the promotion deadline on each displayed offer and retains sold-out messaging', () => {
