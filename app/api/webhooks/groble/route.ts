@@ -8,6 +8,11 @@ import { deliverCherryPaymentAnalytics } from '@/lib/services/cherry/payment-ana
 import { isJsonRequest } from '@/lib/services/earlybird/contracts';
 import { deliverCherryPaymentDiscordNotifications, deliverEarlybirdPaymentDiscordNotifications } from '@/lib/services/earlybird/payment-discord';
 import {
+    isPaymentIssueDisposition,
+    notifyEarlybirdPaymentIssue,
+    type PaymentIssueNotice,
+} from '@/lib/services/earlybird/payment-issue-discord';
+import {
     advanceAdmittedEarlybirdFulfillment,
     earlybirdFulfillmentStore,
     supabaseEarlybirdFulfillmentOperator,
@@ -180,6 +185,17 @@ function webhookFields(
     };
 }
 
+// Operator ping for money the webhook could not settle. It runs after the response
+// and swallows every failure, so it never changes the webhook outcome.
+function schedulePaymentIssueAlert(notice: PaymentIssueNotice): void {
+    const send = () => notifyEarlybirdPaymentIssue(notice).then(() => undefined, () => undefined);
+    try {
+        after(send);
+    } catch {
+        void send();
+    }
+}
+
 async function handlePOST(
     request: Request,
     context: OperationalRequestContext,
@@ -344,6 +360,8 @@ async function handlePOST(
     let state: WebhookLogState = { webhookEventType };
     let canonicalPaymentEvent: PaymentEventInput | null = null;
     let autoAdmissionEligible = false;
+    // Groble's paid_at or refunded_at, for the operator issue alert.
+    let issueEventAt: string | null = null;
     if (envelope.type === 'payment.completed') {
         let payment;
         try {
@@ -376,6 +394,7 @@ async function handlePOST(
             planId: planForProduct(payment.productId, config),
             amountKrw: payment.amountKrw,
         };
+        issueEventAt = payment.paidAt;
         let autoAdmissionConfig: EarlybirdAutoAdmissionConfig;
         try {
             autoAdmissionConfig = readEarlybirdAutoAdmissionConfig();
@@ -580,6 +599,7 @@ async function handlePOST(
             planId: planForProduct(refund.productId, config),
             amountKrw: refund.amountKrw,
         };
+        issueEventAt = refund.refundedAt;
         canonicalPaymentEvent = {
             eventId: refund.eventId,
             idempotencyKey,
@@ -713,6 +733,23 @@ async function handlePOST(
             disposition: finalization.disposition,
         },
     });
+
+    // Only the first delivery of an event can reach here with an issue disposition:
+    // the finalize RPCs answer a retried event with duplicate_event or
+    // refund_duplicate_event, so a Groble retry never alerts twice.
+    const issueEventType = envelope.type;
+    if (issueEventAt !== null && state.amountKrw !== undefined
+        && isPaymentIssueDisposition(issueEventType, finalization.disposition)) {
+        schedulePaymentIssueAlert({
+            eventType: issueEventType,
+            disposition: finalization.disposition,
+            orderId,
+            orderStatus: finalization.status,
+            productPlanId: state.planId ?? null,
+            amountKrw: state.amountKrw,
+            occurredAt: issueEventAt,
+        });
+    }
 
     if (finalization.disposition === 'accepted' || admittedIdentity !== null) {
         const recordApprovedPayment = envelope.type === 'payment.completed' && orderId !== null
