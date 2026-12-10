@@ -2,12 +2,15 @@
 -- for a text-only notice, Kakao refused it, or Kakao later reported it undelivered) becomes 'manual': the worker never
 -- claims it again, and the operator texts it by hand from the console, as with every notice while 알림 발송 is off.
 
-alter table public.cherry_notifications drop constraint cherry_notifications_status_check;
-alter table public.cherry_notifications add constraint cherry_notifications_status_check check (status in
-    ('queued', 'sending', 'sent', 'failed', 'unconfirmed', 'canceled', 'blocked', 'manual'));
+set local lock_timeout = '5s';
 
--- When the worker last asked Solapi whether an Alimtalk it handed over reached the member.
-alter table public.cherry_notifications add column delivery_checked_at timestamptz;
+-- delivery_checked_at: when the worker settled whether an Alimtalk it handed over reached the member (delivered,
+-- handed back as 'manual', or 'unconfirmed' after two hours). A re-sent notice clears it, so it is asked about again.
+alter table public.cherry_notifications
+    drop constraint cherry_notifications_status_check,
+    add constraint cherry_notifications_status_check check (status in
+        ('queued', 'sending', 'sent', 'failed', 'unconfirmed', 'canceled', 'blocked', 'manual')),
+    add column delivery_checked_at timestamptz;
 
 create index cherry_notifications_alimtalk_unchecked_idx on public.cherry_notifications (sent_at)
     where status = 'sent' and channel = 'alimtalk' and delivery_checked_at is null;

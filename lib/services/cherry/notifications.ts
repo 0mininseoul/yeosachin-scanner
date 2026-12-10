@@ -86,7 +86,7 @@ export function cherryAlimtalkPath(link: string | null): string | null {
 /**
  * `text` is the notice without its link. Text messages and e-mail carry both in one message (see cherryNoticeText).
  * `alimtalk` is set only when `text` is exactly its template filled with `variables`: the template's own variables
- * plus `path`, the link after the origin for the button. Without it the notice goes as a text message.
+ * plus `path`, the link after the origin for the button. Without it the notice is left to the operator as a text.
  */
 export interface CherryMessage {
     subject: string; text: string; link: string | null;
@@ -155,7 +155,7 @@ export function buildCherryMessage(
         case 'new_mutual': {
             // One fixed shape for every report, so a single Alimtalk template matches it. Accounts judged 'possible'
             // are listed like the rest: no member screen or notice says an account may have been a mutual before
-            // (owner, 2026-12-10). With no account to list the text has no list, so it goes as a text.
+            // (owner, 2026-12-10). With no account to list the text has no list, so it is left to the operator as a text.
             const count = Number(payload.count ?? context.accounts.length);
             const listed = context.accounts.slice(0, 3).map(account => `@${account}`);
             const rest = Math.max(0, count - listed.length);
@@ -393,7 +393,8 @@ export async function deliverClaimedCherryNotification(
         id: row.id, phone: subscription.recipient_phone, email: subscription.recipient_email, message,
     }, deps);
     await store.settle(row, result.status === 'sent'
-        ? { status: 'sent', channel: result.channel, provider_message_id: result.messageId, sent_at: new Date().toISOString(), error_code: null }
+        // A notice sent again (after a release or a resend) is asked about again.
+        ? { status: 'sent', channel: result.channel, provider_message_id: result.messageId, sent_at: new Date().toISOString(), error_code: null, delivery_checked_at: null }
         : result.status === 'unconfirmed'
             ? { status: 'unconfirmed', channel: result.channel, error_code: result.code }
             : result.status === 'manual'
@@ -421,52 +422,61 @@ export async function processCherryNotifications(
     return limit;
 }
 
-/** Alimtalk handed to Solapi in this window is asked about; an answer still pending after it is left alone. */
+/** Asked about from a minute after the send. Still not settled two hours later, it goes to an operator. */
 const RECEIPT_MIN_AGE_MS = 60_000;
-const RECEIPT_MAX_AGE_MS = 24 * 3_600_000;
+const RECEIPT_GIVE_UP_MS = 2 * 3_600_000;
+/** One lookup can take two requests of SOLAPI_LOOKUP_TIMEOUT_MS; none starts without room for both. */
+const RECEIPT_WORST_CASE_MS = 12_000;
 
 export interface CherryReceiptStore {
-    /** Alimtalk sent in the window whose outcome is not known yet, oldest first. */
-    unchecked(nowMs: number, limit: number): Promise<{ id: string; provider_message_id: string }[]>;
+    /** Alimtalk sent at least a minute ago whose outcome is not known yet, oldest first. */
+    unchecked(nowMs: number, limit: number): Promise<{ id: string; provider_message_id: string; sent_at: string }[]>;
     delivered(id: string, at: string): Promise<void>;
-    /** Back to the operator: Kakao did not deliver it. Only while it is still the sent notice this check read. */
+    /** Back to the operator as a text: Kakao did not deliver it. */
     undelivered(id: string, code: string, at: string): Promise<void>;
+    /** To '보내지 못한 알림': still pending or unreadable after two hours, so it may or may not have arrived. */
+    unsettled(id: string, code: string, at: string): Promise<void>;
+}
+
+/** Each write is only for the sent Alimtalk the check read, so a row the operator handled meanwhile is left alone. */
+async function updateUnchecked(id: string, patch: Record<string, unknown>, label: string): Promise<void> {
+    const { error } = await supabaseAdmin.from('cherry_notifications').update(patch)
+        .eq('id', id).eq('status', 'sent').eq('channel', 'alimtalk').is('delivery_checked_at', null);
+    assertNoDatabaseError(label, error);
 }
 
 export const cherryReceiptStore: CherryReceiptStore = {
     unchecked: async (nowMs, limit) => {
-        const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, provider_message_id')
+        const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, provider_message_id, sent_at')
             .eq('status', 'sent').eq('channel', 'alimtalk').is('delivery_checked_at', null)
-            .gte('sent_at', new Date(nowMs - RECEIPT_MAX_AGE_MS).toISOString())
             .lte('sent_at', new Date(nowMs - RECEIPT_MIN_AGE_MS).toISOString())
             .order('sent_at').limit(limit);
         assertNoDatabaseError('alimtalk_receipts', error);
-        return ((data ?? []) as { id: string; provider_message_id: string | null }[])
-            .filter((row): row is { id: string; provider_message_id: string } => Boolean(row.provider_message_id));
+        return ((data ?? []) as { id: string; provider_message_id: string | null; sent_at: string }[])
+            .filter((row): row is { id: string; provider_message_id: string; sent_at: string } => Boolean(row.provider_message_id));
     },
-    delivered: async (id, at) => {
-        const { error } = await supabaseAdmin.from('cherry_notifications').update({ delivery_checked_at: at })
-            .eq('id', id).eq('status', 'sent');
-        assertNoDatabaseError('alimtalk_delivered', error);
-    },
-    undelivered: async (id, code, at) => {
-        const { error } = await supabaseAdmin.from('cherry_notifications')
-            .update({ status: 'manual', error_code: `kakao_${code}`.slice(0, 60), delivery_checked_at: at })
-            .eq('id', id).eq('status', 'sent');
-        assertNoDatabaseError('alimtalk_undelivered', error);
-    },
+    delivered: (id, at) => updateUnchecked(id, { delivery_checked_at: at }, 'alimtalk_delivered'),
+    undelivered: (id, code, at) => updateUnchecked(id,
+        { status: 'manual', error_code: `kakao_${code}`.slice(0, 60), delivery_checked_at: at }, 'alimtalk_undelivered'),
+    unsettled: (id, code, at) => updateUnchecked(id,
+        { status: 'unconfirmed', error_code: code.slice(0, 60), delivery_checked_at: at }, 'alimtalk_unsettled'),
 };
 
 /**
  * With 대체발송 off, a Kakao failure after Solapi accepted the Alimtalk (not a KakaoTalk user, blocked it) would
- * otherwise vanish: each one found here goes back to the operator's console as a text to send by hand.
+ * otherwise vanish: each one found here goes back to the operator's console as a text to send by hand. One still on
+ * the way two hours later (2000 is also Solapi holding it for balance), or one Solapi cannot tell about, goes to
+ * '보내지 못한 알림' for the operator to check, never silently dropped. A refused lookup (credentials) throws, so the
+ * tick shows the step failing.
  */
 export async function checkCherryAlimtalkReceipts(
-    limit: number, deps = cherryDeliveryDeps(), store: CherryReceiptStore = cherryReceiptStore, nowMs = Date.now(),
-): Promise<{ delivered: number; undelivered: number }> {
-    const counts = { delivered: 0, undelivered: 0 };
+    limit: number, deadlineAtMs = Number.POSITIVE_INFINITY, deps = cherryDeliveryDeps(),
+    store: CherryReceiptStore = cherryReceiptStore, nowMs = Date.now(),
+): Promise<{ delivered: number; undelivered: number; unsettled: number }> {
+    const counts = { delivered: 0, undelivered: 0, unsettled: 0 };
     if (!deps.solapi || !deps.fetchDelivery) return counts;
     for (const row of await store.unchecked(nowMs, limit)) {
+        if (Date.now() + RECEIPT_WORST_CASE_MS > deadlineAtMs) break;
         const result = await deps.fetchDelivery(deps.solapi, row.provider_message_id);
         const at = new Date().toISOString();
         if (result?.state === 'delivered') {
@@ -475,8 +485,10 @@ export async function checkCherryAlimtalkReceipts(
         } else if (result?.state === 'failed') {
             await store.undelivered(row.id, result.code, at);
             counts.undelivered += 1;
+        } else if (nowMs - Date.parse(row.sent_at) > RECEIPT_GIVE_UP_MS) {
+            await store.unsettled(row.id, result ? `kakao_pending_${result.code}` : 'kakao_unknown', at);
+            counts.unsettled += 1;
         }
     }
     return counts;
 }
-

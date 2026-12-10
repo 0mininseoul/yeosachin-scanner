@@ -14,7 +14,7 @@ export const CHERRY_NOTICE_KINDS: Record<string, string> = {
 };
 /** Why the worker left a notice as a text (CherryManualNotice.reason). */
 function manualReason(reason: string): string {
-    if (reason === 'text_only') return '보여 줄 계정이 없어 알림톡 양식에 맞지 않아요. 문자로 보내 주세요.';
+    if (reason === 'text_only') return '알림톡 양식에 맞지 않아요(보여 줄 계정, 날짜 같은 값이 비어 있어요). 문자로 보내 주세요.';
     if (reason === 'alimtalk_unset') return '워커에 알림톡 설정이 없어 문자로 보내야 해요.';
     if (reason === 'kakao_3104') return '카카오톡을 쓰지 않는 번호라 알림톡이 가지 않았어요. 문자로 보내 주세요.';
     if (reason === 'kakao_3107') return '알림톡을 차단했거나 최근 카카오톡을 쓰지 않아 알림톡이 가지 않았어요. 문자로 보내 주세요.';

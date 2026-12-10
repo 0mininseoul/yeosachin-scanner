@@ -104,8 +104,10 @@ function switchQuestion(key: typeof SWITCHES[number]['key'], object: string, ove
     if (key === 'monitoring_enabled' && on && (live > 0 || settings.sales_enabled)) {
         return `${live > 0 ? `이용 중인 구독 ${live}건의` : '결제한 회원의'} 첫 목록과 매일 확인이 멈춰요.${settings.sales_enabled ? ' 판매는 켜져 있어요.' : ''} 그래도 감시를 끌까요?`;
     }
-    if (key === 'notifications_enabled' && !on && overview.manualNotices.length > 0) {
-        return `켜면 보낼 문자 ${overview.manualNotices.length}건을 워커가 알림톡으로 보내요(알림톡으로 못 보내는 건 여기 남아요). 손으로 이미 보낸 문자는 먼저 '보냄'을 눌러야 두 번 가지 않아요. 알림 발송을 켤까요?`;
+    if (key === 'notifications_enabled' && !on && overview.manualNotices.some(notice => notice.reason === null)) {
+        // Only queued notices go to the worker; the ones it already left as texts (with a reason) stay here.
+        const queued = overview.manualNotices.filter(notice => notice.reason === null).length;
+        return `켜면 보낼 문자 중 ${queued}건을 워커가 알림톡으로 보내요(알림톡으로 못 보내는 건 여기 남아요). 손으로 이미 보낸 문자는 먼저 '보냄'을 눌러야 두 번 가지 않아요. 알림 발송을 켤까요?`;
     }
     return `${object} ${on ? '끌까요' : '켤까요'}?`;
 }

@@ -51,7 +51,7 @@ export function readSolapiConfig(env: Record<string, string | undefined> = proce
             templates = Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== ''));
         }
     } catch {
-        // A malformed template map disables Alimtalk and leaves text messages working.
+        // A malformed template map disables Alimtalk: every notice is then left to the operator as a text.
     }
     return { apiKey, apiSecret, sender, channelId: env.CHERRY_KAKAO_CHANNEL_ID?.trim() || null, templates };
 }
@@ -120,7 +120,9 @@ export async function sendSolapi(
     return { groupId: String(group.groupId ?? group._id ?? '').slice(0, 120) };
 }
 
-export type SolapiDelivery = { state: 'delivered' } | { state: 'pending' } | { state: 'failed'; code: string };
+export type SolapiDelivery = { state: 'delivered' } | { state: 'pending'; code: string } | { state: 'failed'; code: string };
+
+const LOOKUP_TIMEOUT_MS = 5_000;
 
 /**
  * What became of a message Solapi accepted, from its status code: 4000 reached the phone; 2000 (accepted, or held for
@@ -130,13 +132,15 @@ export type SolapiDelivery = { state: 'delivered' } | { state: 'pending' } | { s
 export function solapiDeliveryState(message: { statusCode?: unknown; status?: unknown }): SolapiDelivery {
     const code = message.statusCode === null || message.statusCode === undefined ? '' : String(message.statusCode);
     if (code === '4000') return { state: 'delivered' };
-    if (code === '' || code === '2000' || code === '3000') return { state: 'pending' };
+    if (code === '' || code === '2000' || code === '3000') return { state: 'pending', code: code || 'none' };
     return { state: 'failed', code: code.slice(0, 20) };
 }
 
 /**
- * The outcome of the one message a notice's send created, or null when Solapi could not say. Messages sent through
- * send-many/fast sit in a fast group; the plain group path is tried when that one does not know the id.
+ * The outcome of the one message a notice's send created, or null when Solapi could not say (timeout, 5xx, an
+ * unreadable or empty answer). Refused credentials throw, so a broken lookup shows instead of looking pending.
+ * Messages sent through send-many/fast sit in a fast group; the plain group path is tried when that one does not
+ * know the id.
  */
 export async function fetchSolapiDelivery(
     config: Pick<SolapiConfig, 'apiKey' | 'apiSecret'>, groupId: string, request: typeof fetch = fetch,
@@ -144,18 +148,23 @@ export async function fetchSolapiDelivery(
     if (!/^[A-Za-z0-9]+$/.test(groupId)) return null;
     for (const path of [`${GROUP_MESSAGES}/fast/${groupId}/messages`, `${GROUP_MESSAGES}/${groupId}/messages`]) {
         let response: Response;
-        let data: Record<string, unknown>;
         try {
             response = await request(path, {
-                method: 'GET', signal: AbortSignal.timeout(TIMEOUT_MS),
+                method: 'GET', signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
                 headers: { Authorization: solapiAuthorization(config, new Date().toISOString(), randomBytes(16).toString('hex')) },
             });
-            data = await response.json() as Record<string, unknown>;
         } catch {
             return null;
         }
         if (response.status === 404) continue;
+        if (response.status === 401 || response.status === 403) throw new SolapiRejectedError(`lookup_${response.status}`);
         if (!response.ok) return null;
+        let data: Record<string, unknown>;
+        try {
+            data = await response.json() as Record<string, unknown>;
+        } catch {
+            return null;
+        }
         const list = data.messageList;
         const messages = list && typeof list === 'object' ? Object.values(list as Record<string, unknown>) : [];
         const message = messages[0] as { statusCode?: unknown; status?: unknown } | undefined;

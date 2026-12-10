@@ -217,7 +217,7 @@ describe('cherry notices', () => {
 
     it('reads what became of a sent Alimtalk, and gives an undelivered one back to the operator', async () => {
         expect(solapiDeliveryState({ statusCode: '4000' })).toEqual({ state: 'delivered' });
-        for (const code of ['2000', '3000', null, undefined]) expect(solapiDeliveryState({ statusCode: code })).toEqual({ state: 'pending' });
+        for (const code of ['2000', '3000', null, undefined]) expect(solapiDeliveryState({ statusCode: code })).toMatchObject({ state: 'pending' });
         expect(solapiDeliveryState({ statusCode: '3104' })).toEqual({ state: 'failed', code: '3104' });
         expect(solapiDeliveryState({ statusCode: '2230' })).toEqual({ state: 'failed', code: '2230' });
         // A fast group is read from its own path; the plain group path is the fallback.
@@ -229,20 +229,42 @@ describe('cherry notices', () => {
             'https://api.solapi.com/messages/v4/groups/fast/G4V1/messages', 'https://api.solapi.com/messages/v4/groups/G4V1/messages']);
         expect(await fetchSolapiDelivery(solapi, 'G/../x', request as never)).toBeNull();
         expect(await fetchSolapiDelivery(solapi, 'G4V2', json(500, {}) as never)).toBeNull();
+        expect(await fetchSolapiDelivery(solapi, 'G4V2', vi.fn(async () => new Response('<html>', { status: 200 })) as never)).toBeNull();
+        // Refused credentials are not "pending": the step fails where it can be seen.
+        await expect(fetchSolapiDelivery(solapi, 'G4V2', vi.fn(async () => new Response('denied', { status: 401 })) as never))
+            .rejects.toBeInstanceOf(SolapiRejectedError);
 
-        const states = { a: { state: 'delivered' }, b: { state: 'failed', code: '3107' }, c: { state: 'pending' }, d: null } as const;
+        const states = {
+            a: { state: 'delivered' }, b: { state: 'failed', code: '3107' }, c: { state: 'pending', code: '2000' }, d: null,
+            e: { state: 'pending', code: '2000' }, f: null,
+        } as const;
+        const NOW = Date.parse('2026-12-11T03:00:00Z');
+        const recent = new Date(NOW - 10 * 60_000).toISOString();
+        const old = new Date(NOW - 3 * 3_600_000).toISOString();
         const receipts: CherryReceiptStore = {
-            unchecked: vi.fn(async () => [{ id: 'na', provider_message_id: 'a' }, { id: 'nb', provider_message_id: 'b' },
-                { id: 'nc', provider_message_id: 'c' }, { id: 'nd', provider_message_id: 'd' }]),
-            delivered: vi.fn(async () => undefined), undelivered: vi.fn(async () => undefined),
+            unchecked: vi.fn(async () => [
+                { id: 'na', provider_message_id: 'a', sent_at: recent }, { id: 'nb', provider_message_id: 'b', sent_at: recent },
+                { id: 'nc', provider_message_id: 'c', sent_at: recent }, { id: 'nd', provider_message_id: 'd', sent_at: recent },
+                { id: 'ne', provider_message_id: 'e', sent_at: old }, { id: 'nf', provider_message_id: 'f', sent_at: old }]),
+            delivered: vi.fn(async () => undefined), undelivered: vi.fn(async () => undefined), unsettled: vi.fn(async () => undefined),
         };
         const fetchDelivery = vi.fn(async (_config: unknown, group: string) => states[group as keyof typeof states]);
-        expect(await checkCherryAlimtalkReceipts(20, deps({ fetchDelivery: fetchDelivery as never }), receipts, 5_000))
-            .toEqual({ delivered: 1, undelivered: 1 });
-        expect(receipts.unchecked).toHaveBeenCalledWith(5_000, 20);
+        expect(await checkCherryAlimtalkReceipts(20, Number.POSITIVE_INFINITY, deps({ fetchDelivery: fetchDelivery as never }), receipts, NOW))
+            .toEqual({ delivered: 1, undelivered: 1, unsettled: 2 });
+        expect(receipts.unchecked).toHaveBeenCalledWith(NOW, 20);
         expect(receipts.delivered).toHaveBeenCalledWith('na', expect.any(String));
         expect(receipts.undelivered).toHaveBeenCalledWith('nb', '3107', expect.any(String));
-        expect(await checkCherryAlimtalkReceipts(20, deps({ solapi: null, fetchDelivery: fetchDelivery as never }), receipts)).toEqual({ delivered: 0, undelivered: 0 });
+        // Pending or unreadable for two hours (2000 may be Solapi holding it for balance): to an operator, never dropped.
+        expect(receipts.unsettled).toHaveBeenCalledWith('ne', 'kakao_pending_2000', expect.any(String));
+        expect(receipts.unsettled).toHaveBeenCalledWith('nf', 'kakao_unknown', expect.any(String));
+        expect(receipts.unsettled).toHaveBeenCalledTimes(2);
+        // No room left in the tick: no lookup starts.
+        const late = vi.fn();
+        expect(await checkCherryAlimtalkReceipts(20, Date.now(), deps({ fetchDelivery: late as never }), receipts, NOW))
+            .toEqual({ delivered: 0, undelivered: 0, unsettled: 0 });
+        expect(late).not.toHaveBeenCalled();
+        expect(await checkCherryAlimtalkReceipts(20, Number.POSITIVE_INFINITY, deps({ solapi: null, fetchDelivery: fetchDelivery as never }), receipts))
+            .toEqual({ delivered: 0, undelivered: 0, unsettled: 0 });
     });
 
     it('sends up to 90 bytes as a short text without a subject', async () => {

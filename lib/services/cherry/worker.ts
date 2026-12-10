@@ -132,7 +132,7 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('reports', () => runReports(deadlineAtMs));
     await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
     // Alimtalk Kakao could not deliver goes back to the console as a text, before the Discord line below.
-    await step('alimtalk_receipts', () => checkCherryAlimtalkReceipts(20));
+    await step('alimtalk_receipts', () => checkCherryAlimtalkReceipts(20, deadlineAtMs));
     // Last, so notices queued by this minute's checks are in the same Discord line.
     await step('manual_alert', () => alertCherryManualNotices());
     // Report pictures: copied in small batches, after everything a member is waiting for.
