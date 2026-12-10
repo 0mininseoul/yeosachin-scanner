@@ -93,7 +93,8 @@ export const checkoutRequestSchema = z.object({
 export const reservationClaimRequestSchema = z.object({ phone: z.string().trim().min(9).max(20) }).strict();
 export const renewRequestSchema = z.object({ expectedAmountKrw: z.number().int().positive() }).strict();
 export const targetRequestSchema = z.object({ username: z.string().min(1).max(120) }).strict();
-export const memberActionSchema = z.object({ action: z.enum(['cancel', 'resume', 'cancel_preparing']) }).strict();
+// A member no longer ends a late first list for a refund (owner, 2026-12-10): the operator handles it by hand.
+export const memberActionSchema = z.object({ action: z.enum(['cancel', 'resume']) }).strict();
 
 export type CherryCheckoutOutcome = 'ready' | 'sales_closed' | 'account_unavailable' | 'phone_required' | 'already_subscribed'
     | 'target_check_required' | 'target_blocked' | 'capacity_wait' | 'payment_unavailable' | 'payment_in_progress' | 'not_renewable'

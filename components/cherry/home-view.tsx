@@ -39,10 +39,10 @@ function PaymentNotice({ pay }: { pay: string | null }) {
     return null;
 }
 
+/** A late first list is the operator's to fix by hand (owner, 2026-12-10): no refund button here, they are told on Discord. */
 function LatePreparing() {
     return <div className="ch-notice">
-        <strong>첫 목록 저장이 늦어지고 있어요</strong>기다리게 해서 죄송해요. 계속 기다리거나 전액을 환불받을 수 있어요.
-        <CherryActionButton action="cancel_preparing" label="전액 환불 받기" />
+        <strong>첫 목록 저장이 늦어지고 있어요</strong>기다리게 해서 죄송해요.
     </div>;
 }
 
