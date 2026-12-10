@@ -58,10 +58,11 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
             <div className="ac-meta">{overview ? `오늘 +${formatCount(overview.signups.today)} · 최근 7일 +${formatCount(overview.signups.last7Days)}` : '불러오는 중'}</div>
         </Card>
         <Card className="ac-kpi ac-kpi--main">
-            <div className="ac-kpi-l">방문자 대비 결제전환율<span className="ac-kpi-tag">{since ? `${since.label} 이후` : '집계 기간'}</span></div>
+            <div className="ac-kpi-l">{overview?.conversion.base === 'plan_viewers' || (!overview && cherry) ? '결제전환율' : '방문자 대비 결제전환율'}<span className="ac-kpi-tag">{since ? `${since.label} 이후` : '집계 기간'}</span></div>
             <div className="ac-kpi-v">{overview ? (overview.conversion.ratePercent === null ? '미상' : overview.conversion.ratePercent.toFixed(2)) : '…'}{overview?.conversion.ratePercent != null ? <small>%</small> : null}</div>
             <div className="ac-meta" title={since?.withinDay ? 'Amplitude는 하루 단위로만 중복을 없애서, 시작일은 시간대별 방문자를 더했습니다. 순방문자가 실제보다 조금 많게 잡힐 수 있습니다.' : undefined}>
-                {overview ? `결제자 ${formatCount(overview.conversion.payers)}명 / 순방문자 ${formatCount(overview.conversion.visitors)}명${since?.withinDay ? ' (시작일은 시간대별 합산)' : ''}` : '불러오는 중'}
+                {overview ? `결제자 ${formatCount(overview.conversion.payers)}명 / ${overview.conversion.base === 'plan_viewers'
+                    ? `플랜 화면 조회자 ${formatCount(overview.conversion.planViewers)}명` : `순방문자 ${formatCount(overview.conversion.visitors)}명`}${since?.withinDay ? ' (시작일은 시간대별 합산)' : ''}` : '불러오는 중'}
             </div>
         </Card>
     </div>;

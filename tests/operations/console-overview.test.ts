@@ -78,8 +78,13 @@ describe('amplitude dashboard parsing', () => {
         });
         expect(metrics.visitorsSinceConversion).toBe(7);
         expect(metrics.weekly?.at(-1)).toEqual({ start: '2026-11-30', visitors: 7 });
+        // Cherry also counts plan-card viewers from their own event, the base of its conversion rate.
+        const planQueries = urls.filter(url => JSON.parse(url.searchParams.get('e')!).event_type === 'cherry_plan_viewed');
+        expect(planQueries.length).toBe(product === 'cherry' ? 1 : 0);
+        expect(metrics.planViewersSinceConversion).toBe(product === 'cherry' ? 7 : null);
         for (const url of urls) {
             expect(url.pathname).toBe('/api/2/events/segmentation');
+            if (planQueries.includes(url)) continue;
             expect(JSON.parse(url.searchParams.get('e')!).filters).toEqual([{
                 subprop_type: 'event', subprop_key: 'event_type_value', subprop_op: 'is', subprop_value: PRODUCT_VISITOR_EVENTS[product],
             }]);
@@ -139,11 +144,13 @@ describe('console overview assembly', () => {
                 daily: [{ start: '2026-11-19', visitors: 296 }],
                 weekly: [{ start: '2026-11-16', visitors: 1904 }],
                 visitorsSinceConversion: 296,
+                planViewersSinceConversion: 40,
             },
             now: new Date('2026-11-19T05:00:00Z'),
             conversionSince: new Date('2026-11-18T15:00:00Z'),
         });
-        expect(overview.conversion).toEqual({ payers: 4, visitors: 296, ratePercent: 1.35 });
+        // The analyzer keeps dividing by visitors even when plan viewers are known.
+        expect(overview.conversion).toEqual({ payers: 4, visitors: 296, planViewers: 40, base: 'visitors', ratePercent: 1.35 });
         expect(overview.today.start).toBe('2026-11-19');
         expect(overview.today.visitors).toBe(296);
         expect(overview.daily[0]!.visitors).toBeNull();

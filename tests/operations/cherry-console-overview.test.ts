@@ -15,17 +15,17 @@ const hourly = (day: string, values: number[]) => ({
 });
 
 describe('Cherry conversion window', () => {
-    it('starts at 12/8 21:00 KST for Cherry and keeps the analyzer window', () => {
-        expect(conversionSince({}, 'cherry').toISOString()).toBe('2026-12-08T12:00:00.000Z');
-        expect(new Date(CHERRY_CONVERSION_SINCE).toISOString()).toBe('2026-12-08T12:00:00.000Z');
+    it('starts at 12/9 03:00 KST (the first plan-card view) for Cherry and keeps the analyzer window', () => {
+        expect(conversionSince({}, 'cherry').toISOString()).toBe('2026-12-08T18:00:00.000Z');
+        expect(new Date(CHERRY_CONVERSION_SINCE).toISOString()).toBe('2026-12-08T18:00:00.000Z');
         expect(conversionSince({}).toISOString()).toBe(new Date(DEFAULT_CONVERSION_SINCE).toISOString());
         expect(conversionSince({}, 'analyzer').toISOString()).toBe(new Date(DEFAULT_CONVERSION_SINCE).toISOString());
         // Each product reads only its own override, and a broken one falls back.
         expect(conversionSince({ CHERRY_CONSOLE_CONVERSION_SINCE: '2026-12-09T00:00:00+09:00' }, 'cherry').toISOString())
             .toBe('2026-12-08T15:00:00.000Z');
         expect(conversionSince({ ADMIN_CONSOLE_CONVERSION_SINCE: '2026-12-09T00:00:00+09:00' }, 'cherry').toISOString())
-            .toBe('2026-12-08T12:00:00.000Z');
-        expect(conversionSince({ CHERRY_CONSOLE_CONVERSION_SINCE: 'nope' }, 'cherry').toISOString()).toBe('2026-12-08T12:00:00.000Z');
+            .toBe('2026-12-08T18:00:00.000Z');
+        expect(conversionSince({ CHERRY_CONSOLE_CONVERSION_SINCE: 'nope' }, 'cherry').toISOString()).toBe('2026-12-08T18:00:00.000Z');
     });
 
     it('labels the window with its start hour only when it starts within a day', () => {
@@ -60,6 +60,10 @@ describe('Cherry conversion window', () => {
         });
         expect(metrics.visitorsSinceConversion).toBe(70);
         expect(queries.find(query => query.i === '-3600000')).toMatchObject({ start: '20261208', end: '20261208' });
+        // Plan-card viewers are counted the same way, from their own event.
+        expect(queries.filter(query => JSON.parse(query.e!).event_type === 'cherry_plan_viewed').map(query => query.i))
+            .toEqual(['-3600000', '1']);
+        expect(metrics.planViewersSinceConversion).toBe(70);
     });
 
     it('takes only the start day when the window started today', async () => {
@@ -85,7 +89,7 @@ describe('Cherry overview loading', () => {
     const days = Array.from({ length: 14 }, (_, index) => new Date(Date.UTC(2026, 10, 26 + index)).toISOString().slice(0, 10));
     const weeks = Array.from({ length: 8 }, (_, index) => new Date(Date.UTC(2026, 9, 19 + index * 7)).toISOString().slice(0, 10));
 
-    it('asks for payers since 12/8 21:00 and attaches the Cherry revenue trend', async () => {
+    it('asks for payers since 12/9 03:00 and attaches the Cherry revenue trend', async () => {
         const calls: [string, Record<string, unknown>][] = [];
         const overview = await loadConsoleOverview({
             product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {},
@@ -105,13 +109,31 @@ describe('Cherry overview loading', () => {
             },
         });
         expect(calls.map(([name]) => name).sort()).toEqual(['load_admin_cherry_overview', 'load_admin_cherry_revenue_trend']);
-        expect(calls.find(([name]) => name === 'load_admin_cherry_overview')![1]).toMatchObject({ p_conversion_since: '2026-12-08T12:00:00.000Z' });
-        expect(overview.conversionSince).toBe('2026-12-08T12:00:00.000Z');
+        expect(calls.find(([name]) => name === 'load_admin_cherry_overview')![1]).toMatchObject({ p_conversion_since: '2026-12-08T18:00:00.000Z' });
+        expect(overview.conversionSince).toBe('2026-12-08T18:00:00.000Z');
         expect(overview.conversion.payers).toBe(2);
+        expect(overview.conversion.base).toBe('plan_viewers');
         expect(overview.revenue).toEqual({ since: '2026-12-01', totalKrw: 15800 });
         expect(overview.daily.at(-1)!.revenueKrw).toBe(7900);
         expect(overview.daily[0]!.revenueKrw).toBeNull();
         expect(overview.weekly.at(-1)!.revenueKrw).toBe(15800);
+    });
+});
+
+describe('Cherry conversion rate', () => {
+    it('divides payers by plan-card viewers, not visitors', async () => {
+        const { assembleConsoleOverview } = await import('@/lib/services/admin/console-overview');
+        const day = (start: string) => ({ start, payers: 0, basicPayers: 0, standardPayers: 0, knownCostUsd: 0, conservativeCostUsd: 0,
+            preflightCostUsd: 0, analysisCostUsd: 0, aiCostUsd: 0, unsettledCalls: 0 });
+        const rpc = { signups: { total: 0, today: 0, last7Days: 0 }, payersSinceConversion: 3,
+            daily: [day('2026-12-10')], weekly: [day('2026-12-07')] };
+        const visitors = { activeNow: 1, daily: null, weekly: null, visitorsSinceConversion: 600, planViewersSinceConversion: 60 };
+        const at = { now: new Date('2026-12-10T14:00:00Z'), conversionSince: new Date(CHERRY_CONVERSION_SINCE) };
+        const cherry = assembleConsoleOverview({ rpc, visitors, ...at, product: 'cherry' });
+        expect(cherry.conversion).toEqual({ payers: 3, visitors: 600, planViewers: 60, base: 'plan_viewers', ratePercent: 5 });
+        // Unknown plan viewers never fall back to visitors.
+        expect(assembleConsoleOverview({ rpc, visitors: { ...visitors, planViewersSinceConversion: null }, ...at, product: 'cherry' })
+            .conversion.ratePercent).toBeNull();
     });
 });
 
