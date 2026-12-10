@@ -12,14 +12,16 @@ vi.mock('@/lib/services/admin/operator-route', async (importOriginal) => ({
 import { CRUSH_REPLACEMENTS, EX_REPLACEMENTS, parseCherryVariant, renderCherryLanding } from '@/lib/services/cherry/landing-variant';
 
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
-import { CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT } from '@/lib/services/cherry/landing-earlybird';
 
 const landing = readFileSync(path.join(process.cwd(), 'public/cherry/landing.html'), 'utf8');
 
-// The launch copy checked here is the deadline page: pin the clock before its 12/11 14:00 KST switch.
+/** The deadline public/cherry/landing.html is written for; the deadline then moves to each next day's 14:00 KST. */
+const FIRST_DEADLINE = Date.parse('2026-12-11T14:00:00+09:00');
+
+// The launch copy checked here names the source deadline: pin the clock on its morning.
 beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 2 * 86_400_000);
+    vi.setSystemTime(FIRST_DEADLINE - 2 * 3_600_000);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -34,27 +36,21 @@ describe('cherry landing routes after the first deadline', () => {
         ['app', 'https://yeosachin.com/cherry?v=crush&utm_source=meta', '짝남', '-crush'],
         ['public', 'https://cherry.yeosachin.com/cherry-public-landing', '남친', ''],
         ['ex', 'https://cherry.yeosachin.com/cherry-public-landing/ex', '전남친', '-ex'],
-    ] as const)('%s %s serves the extended-registration page, then the plain one', async (route, url, target, arm) => {
-        vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT + 5_000);
+    ] as const)('%s %s names the next 14:00 deadline, with dateless share tags', async (route, url, target, arm) => {
+        vi.setSystemTime(FIRST_DEADLINE + 5_000);
         const { GET } = await routes[route]();
         const response = await GET(new NextRequest(url));
         const html = await response.text();
-        expect(html).not.toMatch(/얼리버드|할인|12월 11일|35%|7,900|39,000|og-closing/);
-        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 31일까지 신규 등록 특별 연장"`);
-        expect(html).toContain(`https://yeosachin.com/cherry/og-extended${arm}.jpg`);
-        expect(html).not.toMatch(/\/og(-crush|-ex)?\.jpg/);
-
-        vi.setSystemTime(CHERRY_EXTENDED_DEADLINE_AT + 5_000);
-        const later = await (await GET(new NextRequest(url))).text();
-        expect(later).not.toMatch(/얼리버드|할인|마감|연장|offer-label|og-extended/);
-        expect(later).toContain(`property="og:title" content="${target} 맞팔 알리미 체리"`);
-        expect(later).toContain(`https://yeosachin.com/cherry/og${arm}-regular.jpg`);
+        expect(html).not.toMatch(/12월 11일|og-closing|특별 연장/);
+        expect(html).toContain('12월 12일 오후 2시');
+        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 신규 등록이 곧 마감돼요"`);
+        expect(html).toContain(`https://yeosachin.com/cherry/og${arm}-regular.jpg`);
         // The cherry host preview here is not indexable and never cached; the app route is.
         if (route === 'app') expect(response.headers.get('Cache-Control')).toBe('public, s-maxage=300, stale-while-revalidate=3600');
     });
 
-    it('caches the deadline page only up to the switch', async () => {
-        vi.setSystemTime(CHERRY_EARLYBIRD_ENDS_AT - 90_000);
+    it('caches the deadline page only up to the deadline', async () => {
+        vi.setSystemTime(FIRST_DEADLINE - 90_000);
         const { GET } = await routes.app();
         const response = await GET(new NextRequest('https://yeosachin.com/cherry'));
         expect(await response.text()).toContain('12월 11일 오후 2시 신규 등록 마감');
@@ -139,7 +135,7 @@ describe('cherry landing variant', () => {
             const target = query === '?v=crush' ? '짝남' : '남친';
             expect(html).toContain(`<title>체리 · ${target} 맞팔 알리미</title>`);
             expect(html).toContain(`${target}이 맞팔하자마자 누군지 카톡으로 알려드려요.`);
-            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 12월 11일 오후 2시 신규 등록 마감"`);
+            expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 신규 등록이 곧 마감돼요"`);
             expect(html.match(/<details>/g)).toHaveLength(5);
             expect(html).not.toContain('<details open>');
         },

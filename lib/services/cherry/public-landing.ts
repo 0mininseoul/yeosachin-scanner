@@ -4,7 +4,7 @@ import type { NextRequest } from 'next/server';
 import { parseCherryVariant, renderCherryLanding } from '@/lib/services/cherry/landing-variant';
 import { CHERRY_PUBLIC_URL } from '@/lib/constants/cherry-public-url';
 import { CHERRY_LEGACY_URL, isCherryDomainLive } from './public-domain';
-import { cherryLandingCacheControl, cherryLandingPhase, landingCopyFor, shareImagesFor } from './landing-earlybird';
+import { cherryLandingCacheControl, landingCopyFor, shareImagesFor } from './landing-earlybird';
 import { parseReservationSource } from '@/public/cherry/reservation-source.mjs';
 
 // Read once per instance: Meta ad clicks carry a unique fbclid, so most of them miss the CDN cache.
@@ -19,15 +19,14 @@ export async function serveCherryLanding(request: NextRequest, onCherryHost: boo
     // On /ex only ?v=ex marks the Meta ad arm; any other value still shows the 전남친 page as organic.
     const variant = page && requested !== page ? null : requested;
     const source = parseReservationSource(params.get('utm_source'));
-    // One clock for the copy and the cache header, so a page is never cached past the switch it was rendered for.
+    // One clock for the copy and the cache header, so a page is never cached past the deadline it names.
     const now = Date.now();
-    const phase = cherryLandingPhase(now);
-    let html = renderCherryLanding(landingCopyFor(await landing, phase), {
+    let html = renderCherryLanding(landingCopyFor(await landing, now), {
         variant: source ? null : variant,
         concept: page ?? variant ?? parseCherryVariant(params.get('concept')),
         pixelId: process.env.CHERRY_META_PIXEL_ID?.trim() || null,
     });
-    html = shareImagesFor(html, phase);
+    html = shareImagesFor(html);
     if (onCherryHost && page === 'ex') {
         html = html
             .replace(/<title>[^<]*<\/title>/, '<title>체리 · 인스타 전남친 맞팔 알리미</title>')

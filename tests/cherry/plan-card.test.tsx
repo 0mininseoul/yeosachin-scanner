@@ -313,7 +313,9 @@ describe('cherry start button deadline', () => {
         render(EARLYBIRD);
         const start = button('체리 시작하기');
         expect(start.querySelector('.chp-start-label')?.textContent).toBe('체리 시작하기');
-        expect(start.querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 1일 02:00:00.000');
+        expect(start.querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 02:00:00.000');
+        // The bar over the card says the same (owner, 2026-12-11), to the second.
+        expect(container.querySelector('.chp-timer')?.textContent).toBe('신규 등록 마감까지02:00:00');
         // The changing digits stay out of the button's spoken name.
         expect(start.querySelector('.chp-start-timer')?.getAttribute('aria-hidden')).toBe('true');
     });
@@ -323,7 +325,7 @@ describe('cherry start button deadline', () => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce') }));
         try {
             render(EARLYBIRD);
-            expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 1일 02:00:00');
+            expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 02:00:00');
         } finally {
             vi.unstubAllGlobals();
             vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -331,14 +333,15 @@ describe('cherry start button deadline', () => {
         }
     });
 
-    it('names the extension after 12/11 14:00 and drops the line after 12/31', () => {
-        at('2026-12-20T00:00:00+09:00');
-        render(REGULAR);
-        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('특별 연장 마감까지 12일 00:00:00.000');
+    it('moves on to the next day once 14:00 KST passes, with no end', () => {
+        at('2026-12-11T15:00:00+09:00');
+        render(EARLYBIRD);
+        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 23:00:00.000');
+        expect(container.querySelector('.chp-timer')?.textContent).toBe('신규 등록 마감까지23:00:00');
         act(() => root.unmount());
         root = createRoot(container);
-        vi.setSystemTime(Date.parse('2027-01-02T00:00:00+09:00'));
+        vi.setSystemTime(Date.parse('2027-01-02T13:00:00+09:00'));
         render(REGULAR);
-        expect(button('체리 시작하기').querySelector('.chp-start-timer')).toBeNull();
+        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 01:00:00.000');
     });
 });

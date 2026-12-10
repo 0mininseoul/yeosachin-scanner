@@ -53,7 +53,7 @@ function CheckingProfile({ username }: { username: string | null }) {
         <CherryMascot moving />
         {username ? <span className={styles.chip}>@{username}</span> : null}
         <h1 className="ch-title">프로필을 확인하고 있어요</h1>
-        <p className="ch-lead">보통 30초 안에 끝나요.<br />이 계정에는 아무 알림도 가지 않아요.</p>
+        <p className="ch-lead">보통 30초 안에 끝나요.<br />화면을 나갔다 와도 돼요. 확인은 계속 하고 있을게요.<br />이 계정에는 아무 알림도 가지 않아요.</p>
         <div className={styles.bar} role="progressbar" aria-label="프로필 확인 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
             <span style={{ width: `${progress}%` }} />
         </div>

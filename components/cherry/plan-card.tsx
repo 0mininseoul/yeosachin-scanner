@@ -8,7 +8,7 @@ import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
 import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
-import { CHERRY_EARLYBIRD_ENDS_AT, CHERRY_EXTENDED_DEADLINE_AT, cherryLandingPhase } from '@/lib/services/cherry/landing-earlybird';
+import { cherryRegistrationDeadline } from '@/lib/services/cherry/landing-earlybird';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
@@ -54,7 +54,6 @@ function withTerm(term: CherryPlanTerm): URLSearchParams {
     query.set('plan', term);
     return query;
 }
-const PRICE_SWITCH_GRACE_MS = 5_000;
 
 /** "1일 02:13:45", or "02:13:45" on the last day. */
 function countdownText(ms: number): string {
@@ -64,42 +63,32 @@ function countdownText(ms: number): string {
     return days > 0 ? `${days}일 ${clock}` : clock;
 }
 
+/** The label both countdowns carry (owner, 2026-12-11): the same words as the landing's boards. */
+const DEADLINE_LABEL = '신규 등록 마감까지';
+
 /**
- * The bar over the early-bird card: counts down to the end of the early-bird prices (CHERRY_EARLYBIRD_ENDS_AT,
- * 12/11 14:00 KST, the same instant as cherry_offers earlybird_* ends_at), then asks the server for the new prices.
- * The clock starts after mount, so the server's markup and the first render agree.
+ * The bar over the early-bird card, pinned edge to edge at the top while the card scrolls: counts down to the
+ * registration deadline (every day at 14:00 KST, cherryRegistrationDeadline), and moves on to the next day's when
+ * it passes. The prices do not change with it. The clock starts after mount, so the server's markup and the first
+ * render agree.
  */
-function EarlybirdCountdown({ onEnded }: { onEnded: () => void }) {
+function RegistrationCountdown() {
     const [now, setNow] = useState<number | null>(null);
-    const ended = useRef(onEnded);
-    useEffect(() => { ended.current = onEnded; }, [onEnded]);
     useEffect(() => {
-        let done = false;
-        const tick = () => {
-            const current = Date.now();
-            setNow(current);
-            // A few seconds late, so a phone clock running ahead of the server's still gets the new prices.
-            if (!done && current >= CHERRY_EARLYBIRD_ENDS_AT + PRICE_SWITCH_GRACE_MS) {
-                done = true;
-                ended.current();
-            }
-        };
+        const tick = () => setNow(Date.now());
         tick();
         const timer = window.setInterval(tick, 1000);
         return () => window.clearInterval(timer);
     }, []);
-    if (now !== null && now >= CHERRY_EARLYBIRD_ENDS_AT) return null;
-    return <div className="chp-timer" role="timer" aria-live="off" aria-label="얼리버드 할인 종료까지 남은 시간">
-        <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />얼리버드 할인 종료까지</span>
-        <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(CHERRY_EARLYBIRD_ENDS_AT - now)}</b>
+    return <div className="chp-timer" role="timer" aria-live="off" aria-label={`${DEADLINE_LABEL} 남은 시간`}>
+        <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />{DEADLINE_LABEL}</span>
+        <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(cherryRegistrationDeadline(now) - now)}</b>
     </div>;
 }
 
-/** The registration deadline the landing counts down to now, or null once none is named (landing-earlybird.ts). */
-function registrationDeadline(now: number): { label: string; endsAt: number } | null {
-    const phase = cherryLandingPhase(now);
-    if (phase === 'deadline') return { label: '신규 등록 마감까지', endsAt: CHERRY_EARLYBIRD_ENDS_AT };
-    return phase === 'extended' ? { label: '특별 연장 마감까지', endsAt: CHERRY_EXTENDED_DEADLINE_AT } : null;
+/** The registration deadline the landing counts down to now (landing-earlybird.ts). */
+function registrationDeadline(now: number): { label: string; endsAt: number } {
+    return { label: DEADLINE_LABEL, endsAt: cherryRegistrationDeadline(now) };
 }
 
 /** "1일 02:13:45.678", or "02:13:45.678" on the last day; without the milliseconds when motion is reduced. */
@@ -118,8 +107,8 @@ const CLOCK_FRAME_MS = 33;
  * name, "체리 시작하기".
  */
 function CtaCountdown() {
-    // undefined: not started yet; null: no deadline named any more.
-    const [deadline, setDeadline] = useState<{ label: string; first: string } | null | undefined>(undefined);
+    // Undefined until the clock starts.
+    const [deadline, setDeadline] = useState<{ label: string; first: string } | undefined>(undefined);
     const line = useRef<HTMLSpanElement>(null);
     const clock = useRef<HTMLElement>(null);
     useEffect(() => {
@@ -129,22 +118,21 @@ function CtaCountdown() {
         let visible = true;
         const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         const show = (at: number, next: ReturnType<typeof registrationDeadline>) =>
-            setDeadline(next ? { label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at), calm) } : null);
+            setDeadline({ label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at), calm) });
         let current = registrationDeadline(Date.now());
         show(Date.now(), current);
         const schedule = () => {
-            if (!current || !visible) return;
+            if (!visible) return;
             if (calm) timer = setTimeout(tick, ((current.endsAt - Date.now()) % 1000) + 5);
             else frame = requestAnimationFrame(tick);
         };
         function tick() {
             const now = Date.now();
-            if (current && now >= current.endsAt) {
-                // 12/11 14:00 moves on to the extension; after 12/31 the line goes.
+            if (now >= current.endsAt) {
+                // 14:00 KST moves on to the next day's.
                 current = registrationDeadline(now);
                 show(now, current);
             }
-            if (!current) return;
             if (calm || now - drawn >= CLOCK_FRAME_MS) {
                 drawn = now;
                 if (clock.current) clock.current.textContent = deadlineClock(current.endsAt - now, calm);
@@ -168,9 +156,8 @@ function CtaCountdown() {
             clearTimeout(timer);
         };
     }, []);
-    if (deadline === null) return null;
     return <span ref={line} className="chp-start-timer" aria-hidden="true" style={deadline ? undefined : { visibility: 'hidden' }}>
-        <i className="chp-timer-dot" />{deadline?.label ?? '신규 등록 마감까지'} <b ref={clock}>{deadline?.first ?? '00:00:00.000'}</b>
+        <i className="chp-timer-dot" />{deadline?.label ?? DEADLINE_LABEL} <b ref={clock}>{deadline?.first ?? '00:00:00.000'}</b>
     </span>;
 }
 
@@ -378,8 +365,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     }
 
     return <section className="chp" aria-label="구독 요금제">
-        {offers.audience === 'earlybird' && offers.options['1m'].code === 'earlybird_monthly'
-            ? <EarlybirdCountdown onEnded={onOffersChanged} /> : null}
+        {offers.audience === 'earlybird' && offers.options['1m'].code === 'earlybird_monthly' ? <RegistrationCountdown /> : null}
         <span className="chp-chip"><CherryFace src={target.imagePath} name={target.username} />@{target.username}</span>
         <h1 className="ch-title chp-title">{reservation ? <>사전예약 전용 혜택가로<br />지금 시작할 수 있어요</> : '새 맞팔 알림을 시작할게요'}</h1>
         <div className={`chp-plan ${term === '6m' ? 'chp-plan--premium' : 'chp-plan--light'}`}>
