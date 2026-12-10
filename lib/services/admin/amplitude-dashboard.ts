@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { PRODUCT_VISITOR_EVENTS, type OverviewProduct } from '../analytics-product-visits';
+import { CHERRY_EVENTS, PRODUCT_VISITOR_EVENTS, type OverviewProduct } from '../analytics-product-visits';
 
 /**
  * Server-side reader for Amplitude's Dashboard REST API (visitor counts only).
@@ -20,10 +20,12 @@ export type AmplitudeVisitorMetrics = Readonly<{
     daily: readonly VisitorSeriesPoint[] | null;
     weekly: readonly VisitorSeriesPoint[] | null;
     visitorsSinceConversion: number | null;
+    /** Cherry only: who saw the plan card since the conversion start, the base of its conversion rate. */
+    planViewersSinceConversion: number | null;
 }>;
 
 export const EMPTY_VISITOR_METRICS: AmplitudeVisitorMetrics = Object.freeze({
-    activeNow: null, daily: null, weekly: null, visitorsSinceConversion: null,
+    activeNow: null, daily: null, weekly: null, visitorsSinceConversion: null, planViewersSinceConversion: null,
 });
 
 export function amplitudeCredentials(
@@ -158,23 +160,24 @@ export async function loadAmplitudeVisitorMetrics(input: {
         filters: [{ subprop_type: 'event', subprop_key: 'event_type_value', subprop_op: 'is',
             subprop_value: PRODUCT_VISITOR_EVENTS[product] }],
     });
-    const query = (start: string, finish: string, interval = '1') => getJson(credentials,
-        '/api/2/events/segmentation', { e: event, m: 'uniques', i: interval, start, end: finish }, input.fetchImpl ?? fetch);
+    const planEvent = JSON.stringify({ event_type: CHERRY_EVENTS.PLAN_VIEWED });
+    const query = (start: string, finish: string, interval = '1', e = event) => getJson(credentials,
+        '/api/2/events/segmentation', { e, m: 'uniques', i: interval, start, end: finish }, input.fetchImpl ?? fetch);
 
     /**
      * A window that starts at KST midnight is one deduped range. One that starts within a day (Cherry: 12/8 21:00)
      * takes that first day hour by hour from its start hour, plus the following whole days deduped: an upper bound,
      * since a visitor counted in more than one of those parts counts more than once.
      */
-    async function loadVisitorsSince(dailyBody?: unknown): Promise<number | null> {
+    async function loadVisitorsSince(dailyBody?: unknown, e = event): Promise<number | null> {
         const startHour = kstHour(input.conversionSince);
         if (startHour === 0) {
-            return parseSegmentationTotal(conversionStart === daysAgo(13) && dailyBody !== undefined ? dailyBody : await query(conversionStart, end));
+            return parseSegmentationTotal(conversionStart === daysAgo(13) && dailyBody !== undefined ? dailyBody : await query(conversionStart, end, '1', e));
         }
-        const firstDay = sumHourlyFrom(await query(conversionStart, conversionStart, '-3600000'), startHour);
+        const firstDay = sumHourlyFrom(await query(conversionStart, conversionStart, '-3600000', e), startHour);
         const nextDay = amplitudeDate(new Date(input.conversionSince.getTime() + dayMs));
         if (firstDay === null || nextDay > end) return firstDay;
-        const rest = parseSegmentationTotal(await query(nextDay, end));
+        const rest = parseSegmentationTotal(await query(nextDay, end, '1', e));
         return rest === null ? null : firstDay + rest;
     }
 
@@ -185,6 +188,8 @@ export async function loadAmplitudeVisitorMetrics(input: {
             query(realtimeDate, end, '-300000'), query(daysAgo(13), end),
         ]);
         const visitorsSinceConversion = await loadVisitorsSince(daily);
+        // Cherry's conversion is payers over plan-card viewers: only about half of looked-up IDs can be registered.
+        const planViewersSinceConversion = product === 'cherry' ? await loadVisitorsSince(undefined, planEvent) : null;
         for (const [key, entry] of closedWeekCache) {
             if (entry.expiresAt <= Date.now()) closedWeekCache.delete(key);
         }
@@ -215,6 +220,7 @@ export async function loadAmplitudeVisitorMetrics(input: {
             daily: parseSegmentationSeries(daily),
             weekly: weekly.length ? weekly : null,
             visitorsSinceConversion,
+            planViewersSinceConversion,
         };
         return Object.values(value).every(metric => metric === null) ? EMPTY_VISITOR_METRICS : value;
     }
@@ -223,7 +229,8 @@ export async function loadAmplitudeVisitorMetrics(input: {
     if (!input.fetchImpl) cache.set(product, { key: cacheKey, expiresAt: Date.now() + CACHE_TTL_MS, value });
     const metrics = await value;
     if (!input.fetchImpl && cache.get(product)?.value === value
-        && (metrics.activeNow === null || !metrics.daily || metrics.weekly?.length !== 8 || metrics.visitorsSinceConversion === null)) {
+        && (metrics.activeNow === null || !metrics.daily || metrics.weekly?.length !== 8 || metrics.visitorsSinceConversion === null
+            || (product === 'cherry' && metrics.planViewersSinceConversion === null))) {
         cache.delete(product);
     }
     return metrics;

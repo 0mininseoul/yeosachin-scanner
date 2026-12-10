@@ -11,8 +11,11 @@ import {
 
 /** Start of the visitor → payer conversion window (11/19 00:00 KST). */
 export const DEFAULT_CONVERSION_SINCE = '2026-11-19T00:00:00+09:00';
-/** Cherry counts from the sales reopening with the deadline landing (owner decision: 12/8 21:00 KST). */
-export const CHERRY_CONVERSION_SINCE = '2026-12-08T21:00:00+09:00';
+/**
+ * Cherry's rate is payers over plan-card viewers (owner, 2026-12-10), so it counts from the first hour with a plan-card
+ * view (cherry_plan_viewed, 12/9 03:00 KST). It used to count visitors from the sales reopening at 12/8 21:00.
+ */
+export const CHERRY_CONVERSION_SINCE = '2026-12-09T03:00:00+09:00';
 
 export function conversionSince(env: Record<string, string | undefined> = process.env, product?: OverviewProduct): Date {
     const cherry = product === 'cherry';
@@ -89,7 +92,8 @@ export type ConsoleOverview = Readonly<{
     analysisWait: AdminAnalysisWait | null;
     customerQueue: PaidAnalysisQueueEstimate | null;
     signups: OverviewRpcPayload['signups'];
-    conversion: Readonly<{ payers: number; visitors: number | null; ratePercent: number | null }>;
+    /** The analyzer divides by visitors; Cherry by plan-card viewers (`planViewers`). */
+    conversion: Readonly<{ payers: number; visitors: number | null; planViewers: number | null; base: 'visitors' | 'plan_viewers'; ratePercent: number | null }>;
     revenue: Pick<RevenueTrend, 'since' | 'totalKrw'> | null;
     today: ConsoleOverviewBucket;
     daily: readonly ConsoleOverviewBucket[];
@@ -122,10 +126,14 @@ export function assembleConsoleOverview(input: {
     customerQueue?: PaidAnalysisQueueEstimate | null;
     now: Date;
     conversionSince: Date;
+    product?: OverviewProduct;
 }): ConsoleOverview {
     const daily = attachTrendMetrics(input.rpc.daily, input.visitors.daily, input.preflight?.daily, input.revenue?.daily);
     const weekly = attachTrendMetrics(input.rpc.weekly, input.visitors.weekly, input.preflight?.weekly, input.revenue?.weekly);
     const visitors = input.visitors.visitorsSinceConversion;
+    const planViewers = input.visitors.planViewersSinceConversion;
+    const base = input.product === 'cherry' ? 'plan_viewers' : 'visitors';
+    const denominator = base === 'plan_viewers' ? planViewers : visitors;
     const payers = input.rpc.payersSinceConversion;
     return {
         generatedAt: input.now.toISOString(),
@@ -138,7 +146,9 @@ export function assembleConsoleOverview(input: {
         conversion: {
             payers,
             visitors,
-            ratePercent: visitors && visitors > 0 ? Math.round((payers / visitors) * 10_000) / 100 : null,
+            planViewers,
+            base,
+            ratePercent: denominator && denominator > 0 ? Math.round((payers / denominator) * 10_000) / 100 : null,
         },
         today: daily[daily.length - 1]!,
         daily,
@@ -200,5 +210,5 @@ export async function loadConsoleOverview(input: {
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
-    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, customerQueue, revenue, now, conversionSince: since });
+    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, customerQueue, revenue, now, conversionSince: since, product: input.product });
 }

@@ -320,9 +320,10 @@ describe('operator console page authentication boundary', () => {
         const html = renderToStaticMarkup(await AnalysisAuditPage({
             searchParams: Promise.resolve({ workspace: 'namchin', view: 'overview' }),
         }));
-        for (const label of ['현재 접속 중인 유저', '누적 가입자', '방문자 대비 결제전환율', '추이', '주간']) {
+        for (const label of ['현재 접속 중인 유저', '누적 가입자', '결제전환율', '추이', '주간']) {
             expect(html).toContain(label);
         }
+        expect(html).not.toContain('방문자 대비 결제전환율');
         expect(html).not.toContain('Apify 계정 풀');
     });
 
