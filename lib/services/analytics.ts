@@ -54,6 +54,7 @@ type PropertyName =
     | 'order_id'
     | 'parent_state'
     | 'payment_provider'
+    | 'placement'
     | 'plan_id'
     | 'preflight_id'
     | 'provider'
@@ -236,6 +237,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     order_id: uuidValidator,
     parent_state: enumValidator(['pending', 'processing', 'ready', 'expired', 'unknown']),
     payment_provider: enumValidator(['groble', 'toss']),
+    placement: enumValidator(['after_pay', 'home']),
     plan_id: enumValidator(['basic', 'standard', 'plus']),
     preflight_id: uuidValidator,
     provider: enumValidator(['google', 'kakao']),
@@ -302,6 +304,7 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.LOGIN_SHEET_OPENED]: ['concept', 'reason'],
     [CHERRY_EVENTS.PAY_RESUMED]: ['concept', 'cherry_term', 'resume_outcome'],
     [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'attribution_source', 'cherry_term', 'payment_provider', 'renewal'],
+    [CHERRY_EVENTS.CHANNEL_ADD_CLICKED]: ['placement'],
     [EVENTS.LANDING_VIEWED]: ['source', 'medium', 'campaign', 'content', 'term'],
     [EVENTS.TARGET_SUBMITTED]: ['stage', 'source'],
     [EVENTS.AUTH_STARTED]: ['provider'],

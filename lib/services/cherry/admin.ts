@@ -73,12 +73,24 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
     return [...rows.values()].sort((a, b) => b.netKrw - a.netKrw);
 }
 
+/**
+ * The member's name for the live-subscription table: `users.name` holds the Kakao account name (real name) when the
+ * member agreed to share it, else the profile nickname (auth callback). Operators only; never sent to member APIs.
+ */
+export function cherryMemberName(user: unknown): string | null {
+    const account = (Array.isArray(user) ? user[0] : user) as { name?: unknown; nickname?: unknown } | null | undefined;
+    for (const value of [account?.name, account?.nickname]) {
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return null;
+}
+
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
-        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at')
+        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at, users(name, nickname)')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
@@ -100,7 +112,11 @@ export async function loadCherryAdminOverview() {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
-        offers, subscriptions, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
+        offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
+        subscriptions: subscriptions.map((row): Record<string, unknown> & { member_name: string | null } => {
+            const { users, ...rest } = row;
+            return { ...rest, member_name: cherryMemberName(users) };
+        }),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
             || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),

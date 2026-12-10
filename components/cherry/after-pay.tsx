@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { cherryCheckTime } from '@/lib/services/cherry/kst-dates';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
+import { CherryChannelCard } from './channel-card';
 import { koreanDayTime } from './format';
 
 const won = new Intl.NumberFormat('ko-KR');
@@ -146,6 +147,8 @@ export function CherryAfterPay({ progress, late }: { progress: CherryProgressInp
             <h1 className="ch-title">구독이 시작됐어요</h1>
             <p className="ch-lead">@{progress.subscription.target_username}의 새 맞팔을<br />매일 확인해서 알려드릴게요.</p>
         </section>
+        {/* The channel the Alimtalk comes from, first, while the member is still here. */}
+        <CherryChannelCard placement="after_pay" />
         {late}
         <CherryProgressSteps {...progress} note="화면은 나가셔도 괜찮아요." />
         <CherryAlertPreview />
