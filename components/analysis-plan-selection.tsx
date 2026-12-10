@@ -2,10 +2,9 @@ import type { ReactNode } from 'react';
 import { Eyebrow } from '@/components/case-ui';
 import type { PlanQuoteV1 } from '@/lib/contracts/analysis-v2';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
-import { EARLYBIRD_PROMOTION_DEADLINE_LABEL } from '@/lib/domain/earlybird/catalog';
+import { useEarlybirdPromotionDeadline } from '@/hooks/useEarlybirdPromotionDeadline';
+import { formatEarlybirdPromotionDeadline } from '@/lib/domain/earlybird/catalog';
 import { buildEarlybirdPlanPresentation, isEarlybirdPlanSelectable, isEarlybirdPlanSoldOut } from '@/lib/services/earlybird/ui-state';
-
-const EARLYBIRD_PROMOTION_LABEL = `얼리버드 선착순 할인 (~${EARLYBIRD_PROMOTION_DEADLINE_LABEL})`;
 
 const PLAN_NAMES: Readonly<Record<PlanId, string>> = {
     basic: 'Basic',
@@ -78,6 +77,10 @@ export function PendingCheckoutNotice({ planId }: { planId: PlanId }) {
 export function AnalysisPlanCards({
     plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan, showEarlybirdDeadline = false,
 }: AnalysisPlanCardsProps) {
+    const earlybirdDeadlineMs = useEarlybirdPromotionDeadline();
+    const earlybirdPromotionLabel = earlybirdDeadlineMs === null
+        ? null
+        : `얼리버드 선착순 할인 (~${formatEarlybirdPromotionDeadline(earlybirdDeadlineMs)})`;
     return (
         <fieldset className="mt-5 space-y-3">
             <legend className="sr-only">판독 플랜</legend>
@@ -166,20 +169,20 @@ export function AnalysisPlanCards({
                             <p className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-[11px] font-extrabold text-blood">
                                 <span aria-hidden>🔥</span>
                                 {showTimedOffer
-                                    ? EARLYBIRD_PROMOTION_LABEL
+                                    ? earlybirdPromotionLabel
                                     : '선착순 마감 임박'} · {plan.remainingSlots.toLocaleString('ko-KR')}건 남음
                             </p>
                         ) : available && presentation.referencePriceLabel ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-bold text-amber">
                                 {showTimedOffer
-                                    ? EARLYBIRD_PROMOTION_LABEL
+                                    ? earlybirdPromotionLabel
                                     : '얼리버드 선착순 한정'}
                             </p>
                         ) : !available ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-medium text-fg-mute">
                                 {showTimedOffer && (
                                     <span className="mb-1 block font-bold text-amber">
-                                        {EARLYBIRD_PROMOTION_LABEL}
+                                        {earlybirdPromotionLabel}
                                     </span>
                                 )}
                                 {plan.unavailableReason === 'below_required_plan' || outsidePlusRange

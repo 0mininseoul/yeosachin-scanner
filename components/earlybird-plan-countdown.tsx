@@ -1,43 +1,21 @@
 'use client';
 
 import { Clock3 } from 'lucide-react';
-import { useEffect, useState, useSyncExternalStore } from 'react';
-import { EARLYBIRD_PROMOTION_ENDS_AT_MS } from '@/lib/domain/earlybird/catalog';
+import { useEffect, useState } from 'react';
+import { useEarlybirdPromotionDeadline } from '@/hooks/useEarlybirdPromotionDeadline';
+import { earlybirdPromotionDeadlineMs } from '@/lib/domain/earlybird/catalog';
 
 const SECOND_MS = 1_000;
 const TIMER_REFRESH_MS = 50;
-const MAX_TIMEOUT_MS = 2_147_483_647;
 
-function isEarlybirdPromotionActive() {
-    return Date.now() < EARLYBIRD_PROMOTION_ENDS_AT_MS;
-}
-
-function subscribeToEarlybirdDeadline(onChange: () => void) {
-    let timeout: number | undefined;
-    function schedule() {
-        window.clearTimeout(timeout);
-        onChange();
-        const remaining = EARLYBIRD_PROMOTION_ENDS_AT_MS - Date.now();
-        if (remaining > 0) {
-            timeout = window.setTimeout(schedule, Math.min(remaining, MAX_TIMEOUT_MS));
-        }
-    }
-    schedule();
-    document.addEventListener('visibilitychange', schedule);
-    window.addEventListener('pageshow', schedule);
-    return () => {
-        window.clearTimeout(timeout);
-        document.removeEventListener('visibilitychange', schedule);
-        window.removeEventListener('pageshow', schedule);
-    };
-}
-
+/** The deadline rolls over every three days, so the promotion never ends; false only while server rendering. */
 export function useEarlybirdPromotionActive() {
-    return useSyncExternalStore(subscribeToEarlybirdDeadline, isEarlybirdPromotionActive, () => false);
+    return useEarlybirdPromotionDeadline() !== null;
 }
 
 function remainingMilliseconds() {
-    return Math.max(0, EARLYBIRD_PROMOTION_ENDS_AT_MS - Date.now());
+    const now = Date.now();
+    return earlybirdPromotionDeadlineMs(now) - now;
 }
 
 export function EarlybirdPlanCountdown() {
