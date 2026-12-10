@@ -7,7 +7,7 @@ import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from
 import { collectCherryProfilesWithFallback, processCherryCheck } from './checks';
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
-import { alertCherryManualNotices } from './manual-notices';
+import { alertCherryBaselineDelays, alertCherryManualNotices } from './manual-notices';
 import { checkCherryAlimtalkReceipts, processCherryNotifications } from './notifications';
 import { claimCherryReports, processCherryReport } from './reports';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
@@ -135,6 +135,8 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('alimtalk_receipts', () => checkCherryAlimtalkReceipts(20, deadlineAtMs));
     // Last, so notices queued by this minute's checks are in the same Discord line.
     await step('manual_alert', () => alertCherryManualNotices());
+    // A first list still saving an hour after payment is the operator's to fix by hand.
+    await step('delay_alert', () => alertCherryBaselineDelays());
     // Report pictures: copied in small batches, after everything a member is waiting for.
     await step('avatars', () => captureCherryAvatars(Math.min(deadlineAtMs, Date.now() + 40_000)));
     await step('retention', () => runRetention(Date.now()));

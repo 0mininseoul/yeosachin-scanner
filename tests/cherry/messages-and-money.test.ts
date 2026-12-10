@@ -4,7 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
-import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/services/cherry/manual-notices';
+import {
+    alertCherryBaselineDelays, alertCherryManualNotices, CHERRY_BASELINE_DELAY_MS, type CherryDelayAlertStore, type CherryManualAlertStore,
+} from '@/lib/services/cherry/manual-notices';
 import { cherryLinkMetadata, cherryNoticeArm } from '@/lib/services/cherry/link-preview';
 import {
     buildCherryMessage, CHERRY_ALIMTALK_BUTTON_URL, CHERRY_ALIMTALK_BUTTONS, CHERRY_ALIMTALK_TEMPLATE_TEXT, cherryAlimtalkPath,
@@ -296,6 +298,39 @@ describe('cherry notices', () => {
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(502, {}) as never)).rejects.toBeInstanceOf(SolapiUnknownError);
         expect(localKoreanNumber('+821012345678')).toBe('01012345678');
         expect(readSolapiConfig({ CHERRY_SOLAPI_API_KEY: 'a', CHERRY_SOLAPI_API_SECRET: 'b' })).toBeNull();
+    });
+});
+
+describe('cherry late first list', () => {
+    const store = (late: string[], told: string[] = []): CherryDelayAlertStore => ({
+        late: vi.fn(async () => late), alerted: vi.fn(async () => told), record: vi.fn(async () => undefined),
+    });
+
+    it('tells the operator once for each subscription still preparing an hour after payment, with counts only', async () => {
+        expect(CHERRY_BASELINE_DELAY_MS).toBe(3_600_000);
+        const first = store(['s1', 's2'], ['s1']);
+        const post = vi.fn(async () => true);
+        expect(await alertCherryBaselineDelays(first, post, 5_000)).toBe(1);
+        expect(first.late).toHaveBeenCalledWith(5_000);
+        const line = (post.mock.calls[0] as unknown as [string])[0];
+        expect(line).toContain('1건 생겼어요 (지금 늦어지는 구독 모두 2건)');
+        expect(line).toContain('/admin0min?workspace=namchin&view=service');
+        expect(line).not.toMatch(/010|@|s1|s2/);
+        expect(first.record).toHaveBeenCalledWith(['s2']);
+        // Already told about all of them, or none late: nothing is posted.
+        const quiet = vi.fn();
+        expect(await alertCherryBaselineDelays(store(['s1'], ['s1']), quiet)).toBe(0);
+        expect(await alertCherryBaselineDelays(store([]), quiet)).toBe(0);
+        expect(quiet).not.toHaveBeenCalled();
+    });
+
+    it('records nothing when Discord is not set up, and fails the step when Discord refuses', async () => {
+        const unset = store(['s1']);
+        expect(await alertCherryBaselineDelays(unset, vi.fn(async () => null))).toBe(0);
+        expect(unset.record).not.toHaveBeenCalled();
+        const refused = store(['s1']);
+        await expect(alertCherryBaselineDelays(refused, vi.fn(async () => false))).rejects.toThrow('CHERRY_DELAY_ALERT_FAILED');
+        expect(refused.record).not.toHaveBeenCalled();
     });
 });
 

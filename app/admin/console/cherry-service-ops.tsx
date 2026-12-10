@@ -327,7 +327,8 @@ function Inbox({ overview, reports, busy, act }: {
 // ---------- 이용 중인 구독 ----------
 
 function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; busy: boolean; act: Act }) {
-    const rows = overview.subscriptions;
+    // A late first list is on the operator (the Discord alert points here), so it comes first.
+    const rows = [...overview.subscriptions].sort((a, b) => Number(b.baseline_late) - Number(a.baseline_late));
     return <section className="ac-card" aria-labelledby="ac-ops-subs-title">
         <div className="ac-card-h"><div>
             <h2 id="ac-ops-subs-title">이용 중인 구독<span className="ac-ops-count is-plain">{rows.length}</span></h2>
@@ -336,7 +337,8 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
         <div className="ac-table-box"><table className="ac-table ac-ops-subs" aria-label="이용 중인 구독">
             <thead><tr>{['회원', '계정', '상태', '요금', '마지막 확인', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
             <tbody>{rows.length === 0 ? <EmptyRow colSpan={8}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
-                const status = SUBSCRIPTION_STATUS[String(row.status)] ?? { label: text(row.status), tone: 'none' as const };
+                const status = row.baseline_late ? { label: '첫 목록 지연', tone: 'block' as const }
+                    : SUBSCRIPTION_STATUS[String(row.status)] ?? { label: text(row.status), tone: 'none' as const };
                 return <tr key={String(row.id)}>
                     <td><b>{row.member_name ?? '-'}</b></td>
                     <td><b>@{text(row.target_username)}</b><span className="ac-sub">{count(row.followers_count)} / {count(row.following_count)} · {text(row.recipient_email)}</span></td>

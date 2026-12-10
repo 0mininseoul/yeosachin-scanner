@@ -125,6 +125,67 @@ export const cherryManualAlertStore: CherryManualAlertStore = {
 };
 
 /**
+ * A paid subscription still saving its first list this long after payment goes to the operator, who fixes it by hand
+ * (owner, 2026-12-10). The member is not told: no '첫 목록 지연' Alimtalk and no refund button.
+ */
+export const CHERRY_BASELINE_DELAY_MS = 3_600_000;
+const DELAY_ALERT_ACTION = 'baseline_delay_alert';
+
+export interface CherryDelayAlertStore {
+    /** Subscriptions still preparing their first list past the delay. */
+    late(nowMs: number): Promise<string[]>;
+    /** Which of these the operator was already told about. */
+    alerted(ids: readonly string[]): Promise<string[]>;
+    record(ids: readonly string[]): Promise<void>;
+}
+
+export const cherryDelayAlertStore: CherryDelayAlertStore = {
+    late: async nowMs => {
+        const { data, error } = await supabaseAdmin.from('cherry_subscriptions').select('id').eq('status', 'preparing')
+            .lte('first_paid_at', new Date(nowMs - CHERRY_BASELINE_DELAY_MS).toISOString()).order('first_paid_at').limit(100);
+        assertNoDatabaseError('delay_alert_late', error);
+        return (data ?? []).map(row => String(row.id));
+    },
+    alerted: async ids => {
+        if (ids.length === 0) return [];
+        const { data, error } = await supabaseAdmin.from('cherry_audit_log').select('subject')
+            .eq('action', DELAY_ALERT_ACTION).in('subject', [...ids]);
+        assertNoDatabaseError('delay_alert_told', error);
+        return (data ?? []).map(row => String(row.subject));
+    },
+    // One audit row per subscription: it is announced once, however long it stays late.
+    record: async ids => {
+        for (const id of ids) await recordCherryAudit(null, DELAY_ALERT_ACTION, id, {});
+    },
+};
+
+/** Counts only: the Discord line never carries a handle, a name or a phone number. */
+export function cherryDelayAlertText(fresh: number, late: number): string {
+    return [
+        `⏳ 체리 첫 목록 수집이 결제 후 1시간 넘게 끝나지 않은 구독이 ${fresh}건 생겼어요 (지금 늦어지는 구독 모두 ${late}건)`,
+        '회원에게는 알림이 가지 않아요. 운영 콘솔 > 서비스 운영 > 이용 중인 구독에서 \'첫 목록 지연\'을 확인하고 직접 처리해 주세요.',
+        `${CANONICAL_APP_ORIGIN}${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`,
+    ].join('\n');
+}
+
+/** Tells the operator once for each late subscription. Nothing happens when Discord is not set up. */
+export async function alertCherryBaselineDelays(
+    store: CherryDelayAlertStore = cherryDelayAlertStore, post: typeof postCherryDiscordMessage = postCherryDiscordMessage,
+    nowMs = Date.now(),
+): Promise<number> {
+    const late = await store.late(nowMs);
+    if (late.length === 0) return 0;
+    const told = new Set(await store.alerted(late));
+    const fresh = late.filter(id => !told.has(id));
+    if (fresh.length === 0) return 0;
+    const posted = await post(cherryDelayAlertText(fresh.length, late.length));
+    if (posted === null) return 0;
+    if (!posted) throw new Error('CHERRY_DELAY_ALERT_FAILED');
+    await store.record(fresh);
+    return fresh.length;
+}
+
+/**
  * Tells the operator on Discord when texts can be sent by hand, once for each notice, at the time it may go out (a
  * notice queued at night is announced in the morning). A notice that comes back to the queue, such as one released
  * after a report, is announced again. While the worker sends, only the notices it left as texts count. Nothing

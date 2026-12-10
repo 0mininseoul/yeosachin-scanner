@@ -6,7 +6,7 @@ import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-numbe
 import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
-import { cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
+import { CHERRY_BASELINE_DELAY_MS, cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
 import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
 import { readSolapiConfig } from './solapi';
 import { targetLookupPreview, type CherryLookupPreview, type CherryLookupPreviewRow } from './target-checks';
@@ -90,7 +90,7 @@ export async function loadCherryAdminOverview() {
     const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
-        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, created_at, users(name, nickname)')
+        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
@@ -113,9 +113,12 @@ export async function loadCherryAdminOverview() {
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
-        subscriptions: subscriptions.map((row): Record<string, unknown> & { member_name: string | null } => {
+        subscriptions: subscriptions.map((row): Record<string, unknown> & { member_name: string | null; baseline_late: boolean } => {
             const { users, ...rest } = row;
-            return { ...rest, member_name: cherryMemberName(users) };
+            // The same hour the Discord alert uses: the operator fixes a late first list by hand.
+            const paidAt = typeof row.first_paid_at === 'string' ? Date.parse(row.first_paid_at) : NaN;
+            const baselineLate = row.status === 'preparing' && Date.now() - paidAt > CHERRY_BASELINE_DELAY_MS;
+            return { ...rest, member_name: cherryMemberName(users), baseline_late: baselineLate };
         }),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'

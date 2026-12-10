@@ -9,11 +9,10 @@ async function post(url: string, body: unknown): Promise<{ status: number; data:
     return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, unknown> };
 }
 
-type Action = 'cancel' | 'resume' | 'cancel_preparing';
+type Action = 'cancel' | 'resume';
 const CONFIRM: Record<Action, string | null> = {
     cancel: '해지하면 다음 결제가 없고, 남은 기간까지 이용할 수 있어요. 해지할까요?',
     resume: null,
-    cancel_preparing: '준비를 멈추고 결제한 금액 전액을 환불받을까요?',
 };
 
 export function CherryActionButton({ action, label, quiet = true }: { action: Action; label: string; quiet?: boolean }) {
