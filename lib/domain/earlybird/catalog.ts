@@ -1,8 +1,27 @@
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 
 export const EARLYBIRD_PRICING_VERSION = 'earlybird-2026-11-v6' as const;
-export const EARLYBIRD_PROMOTION_ENDS_AT_MS = Date.parse('2026-12-10T23:59:00+09:00');
-export const EARLYBIRD_PROMOTION_DEADLINE_LABEL = '12월 10일 23:59';
+// The earlybird price stays on (owner, 2026-12-11): the plan screen's deadline
+// rolls over every three days from the first one, 12월 10일 23:59 KST, so every
+// visitor sees the same next deadline (12월 13일, 16일, ... 23:59).
+const EARLYBIRD_PROMOTION_FIRST_DEADLINE_MS = Date.parse('2026-12-10T23:59:00+09:00');
+export const EARLYBIRD_PROMOTION_CYCLE_MS = 3 * 24 * 60 * 60 * 1_000;
+const KST_OFFSET_MS = 9 * 60 * 60 * 1_000;
+
+/** The next deadline strictly after `nowMs`; at a deadline the next cycle starts. */
+export function earlybirdPromotionDeadlineMs(nowMs: number): number {
+    if (nowMs < EARLYBIRD_PROMOTION_FIRST_DEADLINE_MS) return EARLYBIRD_PROMOTION_FIRST_DEADLINE_MS;
+    const cyclesPassed = Math.floor((nowMs - EARLYBIRD_PROMOTION_FIRST_DEADLINE_MS) / EARLYBIRD_PROMOTION_CYCLE_MS);
+    return EARLYBIRD_PROMOTION_FIRST_DEADLINE_MS + (cyclesPassed + 1) * EARLYBIRD_PROMOTION_CYCLE_MS;
+}
+
+/** A deadline in Seoul time, e.g. '12월 13일 23:59'. */
+export function formatEarlybirdPromotionDeadline(deadlineMs: number): string {
+    const seoul = new Date(deadlineMs + KST_OFFSET_MS);
+    const hours = String(seoul.getUTCHours()).padStart(2, '0');
+    const minutes = String(seoul.getUTCMinutes()).padStart(2, '0');
+    return `${seoul.getUTCMonth() + 1}월 ${seoul.getUTCDate()}일 ${hours}:${minutes}`;
+}
 export const EARLYBIRD_DISCLOSURE_VERSION = 'earlybird-manual-email-v3' as const;
 export const EARLYBIRD_DISCLOSURE_TEXT =
     '결제 확인 후 1일 이내에 결제할 때 입력한 이메일로 판독 결과를 보내드려요.' as const;

@@ -2,6 +2,12 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+
+// The card reads the rolling deadline from the visitor's clock; pin it to the cycle ending 12월 13일 23:59.
+vi.mock('@/hooks/useEarlybirdPromotionDeadline', () => ({
+    useEarlybirdPromotionDeadline: () => Date.parse('2026-12-13T23:59:00+09:00'),
+}));
+
 import { AnalysisPlanCards } from '@/components/analysis-plan-selection';
 import {
     applyEarlybirdPricingRefreshBoundary,
@@ -304,7 +310,7 @@ describe('earlybird analyze UI state', () => {
             renderToStaticMarkup(createElement(AnalysisPlanCards, {
                 plans: currentPlans, requiredPlan: 'basic', selectedPlan: 'basic', showEarlybirdDeadline,
             }));
-        const label = '얼리버드 선착순 할인 (~12월 10일 23:59)';
+        const label = '얼리버드 선착순 할인 (~12월 13일 23:59)';
         expect(render(plans, true).split(label)).toHaveLength(4);
         expect(render(plans, false)).not.toContain(label);
 
