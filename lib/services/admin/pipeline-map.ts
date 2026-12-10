@@ -196,8 +196,8 @@ const PAYMENT: Record<string, NodeSpec> = {
         ],
         services: 'Groble · Discord · Amplitude',
         numbers: [{ label: 'API', value: 'POST /api/webhooks/groble' }],
-        failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다.',
-        code: ['app/api/webhooks/groble/route.ts'],
+        failure: '이메일 주소를 저장할 수 없으면 자동 주문의 결제 이벤트를 재시도합니다. 같은 이벤트는 한 번만 반영합니다. 금액·상품 불일치처럼 결제를 승인하지 못하거나 환불을 주문에 반영하지 못하면 [위여] 이슈 알림 스레드로 운영자에게 한 번 알립니다.',
+        code: ['app/api/webhooks/groble/route.ts', 'lib/services/earlybird/payment-issue-discord.ts'],
     },
     admission: {
         col: 0, row: 0, kind: 'infra', title: '실행 승인', subtitle: '크레딧 예약 · Cloud Tasks',

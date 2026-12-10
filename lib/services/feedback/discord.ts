@@ -2,14 +2,12 @@ import 'server-only';
 
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { formatKst } from '@/lib/services/identity/kakao-signup-discord';
+import { issueAlertDiscordConfig, postIssueAlertDiscord } from '@/lib/services/operations/issue-alert-discord';
 
 // Operator ping for a new result-screen feedback ("결과가 정확하지 않나요?").
 // It names who wrote it and which reading, never the feedback text itself:
 // the body stays in result_feedback and is read from the admin console.
-
-const DISCORD_TIMEOUT_MS = 10_000;
-// '[위여] 이슈 알림' thread, shared with the paid-analysis alerts.
-const DEFAULT_THREAD_ID = '1579140348037435492';
+// It posts to the '[위여] 이슈 알림' thread through the shared issue-alert bot.
 
 const PLAN_NAMES: Readonly<Record<string, string>> = {
     basic: 'Basic',
@@ -23,11 +21,6 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
     naver: '네이버',
 };
 
-interface DiscordConfig {
-    botToken: string;
-    threadId: string;
-}
-
 export interface ResultFeedbackNotice {
     userId: string;
     requestId: string;
@@ -40,14 +33,6 @@ export interface ResultFeedbackUserInfo {
     nickname: string | null;
     email: string | null;
     provider: string | null;
-}
-
-function configuredDiscord(env: NodeJS.ProcessEnv): DiscordConfig | null {
-    if (env.RESULT_FEEDBACK_DISCORD_ENABLED !== 'true') return null;
-    const botToken = env.RESULT_FEEDBACK_DISCORD_BOT_TOKEN?.trim();
-    const threadId = env.RESULT_FEEDBACK_DISCORD_THREAD_ID?.trim() || DEFAULT_THREAD_ID;
-    if (!botToken || !/^\d{5,25}$/.test(threadId)) return null;
-    return { botToken, threadId };
 }
 
 function text(value: unknown, max = 64): string | null {
@@ -124,32 +109,15 @@ export async function notifyResultFeedbackDiscord(
     notice: ResultFeedbackNotice,
     options: { env?: NodeJS.ProcessEnv; fetcher?: typeof fetch } = {},
 ): Promise<boolean> {
-    const config = configuredDiscord(options.env ?? process.env);
+    const config = issueAlertDiscordConfig(options.env ?? process.env);
     if (!config) return false;
 
     const user = await loadUser(notice.userId);
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS);
-    try {
-        const response = await (options.fetcher ?? fetch)(
-            `https://discord.com/api/v10/channels/${encodeURIComponent(config.threadId)}/messages`,
-            {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bot ${config.botToken}`,
-                    'content-type': 'application/json',
-                },
-                body: JSON.stringify(buildResultFeedbackDiscordPayload(notice, user)),
-                signal: controller.signal,
-            },
-        );
-        if (response.ok) return true;
-        operationalFailure(response.status === 429 ? 'RATE_LIMITED' : `DISCORD_${response.status}`);
-        return false;
-    } catch {
-        operationalFailure('DISCORD_TIMEOUT_OR_NETWORK');
-        return false;
-    } finally {
-        clearTimeout(timeout);
-    }
+    const result = await postIssueAlertDiscord(
+        config,
+        buildResultFeedbackDiscordPayload(notice, user),
+        options.fetcher,
+    );
+    if (!result.sent) operationalFailure(result.code);
+    return result.sent;
 }
