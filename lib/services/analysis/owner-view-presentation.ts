@@ -135,6 +135,19 @@ export function boundedOwnerResultPage<T>(items: readonly T[]): T[] {
     return items.slice(0, OWNER_RESULT_PAGE_SIZE);
 }
 
+export type OwnerRecentMutualLimit = 3 | 5;
+
+export function ownerRecentMutualLimit(
+    publicFemaleCount: number,
+    hasMultiplePublicPages: boolean,
+): OwnerRecentMutualLimit {
+    return publicFemaleCount <= 5 && !hasMultiplePublicPages ? 3 : 5;
+}
+
+export function ownerRecentMutualBadgeLabel(limit: OwnerRecentMutualLimit): string {
+    return `가장 최근 맞팔한 여성 TOP${limit}`;
+}
+
 /* ---- result summary counts ---- */
 
 export interface ResultSummaryCounts {

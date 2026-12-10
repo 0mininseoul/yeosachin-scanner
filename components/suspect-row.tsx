@@ -10,7 +10,11 @@ import {
   RiskTag,
   ThreatBar,
 } from "@/components/case-ui";
-import { ownerScorePercent } from "@/lib/services/analysis/owner-view-presentation";
+import {
+  ownerRecentMutualBadgeLabel,
+  ownerScorePercent,
+  type OwnerRecentMutualLimit,
+} from "@/lib/services/analysis/owner-view-presentation";
 
 type Grade = "high_risk" | "caution" | "normal";
 
@@ -67,6 +71,7 @@ export function SuspectRow({
   rank,
   avatar,
   externalProfileLinks,
+  recentMutualLimit = 5,
   onPreview,
   maskHandle = false,
   targetInstagramId,
@@ -75,6 +80,7 @@ export function SuspectRow({
   rank: number;
   avatar: ReactNode;
   externalProfileLinks: boolean;
+  recentMutualLimit?: OwnerRecentMutualLimit;
   /** Local detail view used when an external profile URL is unavailable. */
   onPreview?: () => void;
   /**
@@ -145,7 +151,9 @@ export function SuspectRow({
         </div>
       </div>
 
-      {account.recentMutualRank && <RecentMutualBadge>가장 최근 맞팔한 여자 TOP5</RecentMutualBadge>}
+      {account.recentMutualRank && account.recentMutualRank <= recentMutualLimit && (
+        <RecentMutualBadge>{ownerRecentMutualBadgeLabel(recentMutualLimit)}</RecentMutualBadge>
+      )}
 
       {account.oneLineOverview && !account.riskAnalysis.includes(account.oneLineOverview) && (
         <p className="text-[12.5px] leading-[1.7] text-fg-dim">

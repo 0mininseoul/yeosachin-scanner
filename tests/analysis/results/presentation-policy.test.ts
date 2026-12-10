@@ -6,6 +6,20 @@ import { type AnalysisV2DagState } from "../../../lib/services/analysis/v2-dag-p
 import { type ProgressEventV1 } from "@/lib/contracts/analysis-v2";
 import { mergeProgressEvents, preferredProgressNarration, shouldApplyProgressRevision } from "../../../lib/services/analysis/v2-progress-client-state";
 import { isAnalysisDeletable } from "../../../lib/services/analysis/deletion";
+import { ownerRecentMutualLimit } from "@/lib/services/analysis/owner-view-presentation";
+
+describe('recent mutual badges', () => {
+    it.each([[0, 3], [2, 3], [5, 3], [6, 5]])(
+        'uses the public female total %i to select TOP%i',
+        (publicFemaleCount, expected) => {
+            expect(ownerRecentMutualLimit(publicFemaleCount, false)).toBe(expected);
+        },
+    );
+
+    it('keeps TOP5 when a short later page is part of a paginated report', () => {
+        expect(ownerRecentMutualLimit(2, true)).toBe(5);
+    });
+});
 
 describe("result-page-header", () => {
     describe('resultPageHeader', () => {
