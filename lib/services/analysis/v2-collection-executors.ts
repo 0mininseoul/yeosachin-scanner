@@ -788,6 +788,8 @@ export function createAnalysisV2RelationshipsExecutor(
                 ? followingCoregentEnabled : followerSupplementEnabled;
             const paidFollowerPair = side === 'followers' && request.paidBasicFollowerPair === true;
             const acceptedFollowingShortfall = side === 'following' && request.paidBasic1843FollowingShortfall === true;
+            const correction1719 = request.paidBasic1719RelationshipCorrection === true;
+            const correctedFollowerShortfall = correction1719 && side === 'followers';
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const earlierLists: (readonly InstagramFollower[])[] = [];
             const executeApify = async (
@@ -855,7 +857,8 @@ export function createAnalysisV2RelationshipsExecutor(
                     rows = await getter(request.targetUsername, declaredCount, {
                         provider: useCoderX ? 'coderx' : 'apify',
                         fallback: false,
-                        ...(supplement || acceptedFollowingShortfall || retainedRelationship && side === 'followers'
+                        ...(supplement || acceptedFollowingShortfall || correctedFollowerShortfall
+                            || retainedRelationship && side === 'followers'
                             ? {} : { expectedResultCount: declaredCount, ...coverageOptions }),
                         ...(side === 'followers' && (capturePrimaryFollowers || ordinaryProduction)
                             ? { onIncompleteFollowerRows: captureEarlierList } : {}),
@@ -1210,6 +1213,19 @@ export function createAnalysisV2RelationshipsExecutor(
                 }
                 completed = { ...official,
                     rows: validateRelationshipCompleteness(official.rows, declaredCount, coveragePolicy) };
+            } else if (correction1719) {
+                const saved = await executeApify(apifyCanonicalInput, APIFY_RELATIONSHIP_ACTOR_ID,
+                    relationshipMaximumCharge(declaredCount, dependencies.env), false, true);
+                const rows = uniqueRelationshipRows(saved.rows);
+                const expectedMembers = side === 'followers'
+                    ? '2d3112e89f9347f28775a714e06d23400339726a2beea44521b21b722f4fc1b2'
+                    : '181dfcc7b54d83b6e4d7f8b4d808de6a224aaafe2892faae247579e99c43bbde';
+                if (!isReconciledSucceededRun('status' in saved.run ? saved.run : null)
+                    || rows.length !== (side === 'followers' ? 112 : 145)
+                    || sha256(rows.map(row => row.username.trim().toLowerCase()).sort().join('\n')) !== expectedMembers) {
+                    throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
+                }
+                completed = { ...saved, rows };
             } else if (retainedBasic1850Followers) {
                 if (side !== 'followers') {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
@@ -1374,6 +1390,7 @@ export function createAnalysisV2RelationshipsExecutor(
                     ? { paidBasic0251RetainedPair: true as const } : {}),
                 ...(!coveragePolicy && retainedBasic1850Followers ? { paidBasic1850FollowerWaiver: true as const } : {}),
                 ...(acceptedFollowingShortfall ? { paidBasic1843FollowingShortfall: true as const } : {}),
+                ...(correctedFollowerShortfall ? { paidBasic1719FollowerShortfall: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,
