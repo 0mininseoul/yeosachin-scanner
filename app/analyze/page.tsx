@@ -240,6 +240,14 @@ export default function AnalyzePage() {
     useEffect(() => {
         if (devPresentation || !signedInUserId || !readyPreflightId) return;
         void loadPendingCheckout(readyPreflightId);
+        // Coming back from Groble with the back button can restore this page from
+        // the back/forward cache without rerunning effects; the checkout opened
+        // there must still lock the plans.
+        const reloadOnRestore = (event: PageTransitionEvent) => {
+            if (event.persisted) void loadPendingCheckout(readyPreflightId);
+        };
+        window.addEventListener('pageshow', reloadOnRestore);
+        return () => window.removeEventListener('pageshow', reloadOnRestore);
     }, [devPresentation, loadPendingCheckout, readyPreflightId, signedInUserId]);
     useEffect(() => {
         if (

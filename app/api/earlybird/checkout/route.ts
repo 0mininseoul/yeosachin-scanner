@@ -478,6 +478,14 @@ async function handleGET(request: Request): Promise<NextResponse> {
     if (authError || !user) {
         return errorResponse(401, 'UNAUTHORIZED', '로그인이 필요합니다.');
     }
+    try {
+        await requireActiveAccountClassification(user.id);
+    } catch (error) {
+        if (error instanceof AccountPrincipalAdmissionError) {
+            return errorResponse(403, error.code, '이 계정은 현재 사용할 수 없습니다.');
+        }
+        return errorResponse(503, 'EARLYBIRD_UNAVAILABLE', '결제 상태를 확인하지 못했습니다.');
+    }
 
     try {
         const pendingPlanId = await earlybirdStore.findPayablePendingCheckoutPlan(

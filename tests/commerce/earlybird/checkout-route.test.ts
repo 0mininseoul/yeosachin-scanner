@@ -738,6 +738,20 @@ describe('earlybird checkout and waitlist routes', () => {
             .resolves.toMatchObject({ status: 400 });
         authenticate(null);
         await expect(pendingPlan()).resolves.toMatchObject({ status: 401 });
+
+        authenticate();
+        mocks.requireActiveAccountClassification.mockRejectedValueOnce(
+            new AccountPrincipalAdmissionError(),
+        );
+        installRecoveryOrder(recoveryOrderRow());
+        await expect(pendingPlan()).resolves.toEqual({
+            status: 403,
+            body: {
+                code: 'ACCOUNT_ADMISSION_DENIED',
+                error: '이 계정은 현재 사용할 수 없습니다.',
+            },
+        });
+        expect(mocks.requireActiveAccountClassification).toHaveBeenLastCalledWith(USER_ID);
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
