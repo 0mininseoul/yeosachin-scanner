@@ -1356,6 +1356,7 @@ describe('signed Groble webhook route', () => {
                 eventType: 'payment.completed',
                 disposition: 'mismatch',
                 orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
                 productPlanId: 'basic',
                 amountKrw: 10_900,
                 occurredAt: '2026-07-17T21:00:00+09:00',
@@ -1387,10 +1388,11 @@ describe('signed Groble webhook route', () => {
         it.each([
             ['unmatched', null, null],
             ['ambiguous_buyer', null, null],
+            ['ambiguous_buyer', 'payment_failed', ORDER_ID],
             ['late_cancelled_payment', 'refund_pending', ORDER_ID],
             ['cancel_before_payment', 'refund_pending', ORDER_ID],
             ['overflow_refund_required', 'overflow_refund_required', ORDER_ID],
-        ])('alerts for the %s payment disposition', async (disposition, status, orderId) => {
+        ])('alerts for the %s payment disposition (status %s, order %s)', async (disposition, status, orderId) => {
             finalizeAs(disposition, status, orderId);
             expect((await POST(request(JSON.stringify(payload())))).status).toBe(200);
             await drainAll();
@@ -1399,7 +1401,38 @@ describe('signed Groble webhook route', () => {
                 eventType: 'payment.completed',
                 disposition,
                 orderId,
+                orderStatus: status,
             }));
+        });
+
+        it('alerts when a seller reference points at an order whose earlier payment failed', async () => {
+            // 2026-12-11: a list-price retry referenced an order already payment_failed by a
+            // mismatched first payment, so the RPC kept the order and answered ambiguous_buyer.
+            mocks.orderDisclosure.mockResolvedValue({
+                data: { disclosure_version: 'earlybird-auto-start-v2', payment_id: 'payment_first' },
+                error: null,
+            });
+            finalizeAs('ambiguous_buyer', 'payment_failed');
+            const original = payload().data.object;
+            const response = await POST(request(JSON.stringify(payload({
+                sellerReference: SELLER_REFERENCE,
+                pricing: { ...original.pricing, finalAmount: 3_900 },
+            }))));
+
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toEqual({ received: true, disposition: 'ambiguous_buyer' });
+            expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.completed',
+                disposition: 'ambiguous_buyer',
+                orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
+                productPlanId: 'basic',
+                amountKrw: 3_900,
+                occurredAt: '2026-07-17T21:00:00+09:00',
+            });
         });
 
         it('alerts when a refund cannot be applied to its order, and only then', async () => {
@@ -1411,6 +1444,7 @@ describe('signed Groble webhook route', () => {
                 eventType: 'payment.refunded',
                 disposition: 'refund_mismatch',
                 orderId: ORDER_ID,
+                orderStatus: 'payment_failed',
                 productPlanId: 'basic',
                 amountKrw: 14_900,
                 occurredAt: '2026-07-18T09:00:00+09:00',
@@ -1419,7 +1453,6 @@ describe('signed Groble webhook route', () => {
             for (const [disposition, status] of [
                 ['refund_duplicate_event', 'payment_failed'],
                 ['refunded', 'refunded'],
-                ['refund_unmatched', null],
                 ['partial_refund_recorded', 'paid'],
             ] as const) {
                 mocks.notifyPaymentIssue.mockClear();
@@ -1431,6 +1464,37 @@ describe('signed Groble webhook route', () => {
                 await drainAll();
                 expect(mocks.notifyPaymentIssue).not.toHaveBeenCalled();
             }
+        });
+
+        it('alerts once for a refund of a payment no order holds', async () => {
+            // The refund of the ambiguous_buyer payment above: no order carries its payment_id.
+            finalizeAs('refund_unmatched', null, null);
+            const original = refundedPayload().data.object;
+            const body = JSON.stringify(refundedPayload({
+                pricing: { ...original.pricing, finalAmount: 3_900 },
+                refund: { ...original.refund, amount: 3_900 },
+            }));
+            const response = await POST(request(body));
+            expect(response.status).toBe(200);
+            await expect(response.json()).resolves.toEqual({ received: true, disposition: 'refund_unmatched' });
+
+            finalizeAs('refund_duplicate_event', null, null);
+            expect((await POST(request(body))).status).toBe(200);
+
+            await drainAll();
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledTimes(1);
+            expect(mocks.notifyPaymentIssue).toHaveBeenCalledWith({
+                eventType: 'payment.refunded',
+                disposition: 'refund_unmatched',
+                orderId: null,
+                orderStatus: null,
+                productPlanId: 'basic',
+                amountKrw: 3_900,
+                occurredAt: '2026-07-18T09:00:00+09:00',
+            });
+            expect(JSON.stringify(mocks.notifyPaymentIssue.mock.calls)).not.toMatch(
+                /buyer@example|01000000000|민감한 이름|merchant_0001|evt_refund_|delivery_0001/
+            );
         });
 
         it('does not alert for an accepted payment or a cancellation outcome', async () => {

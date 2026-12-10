@@ -744,6 +744,7 @@ async function handlePOST(
             eventType: issueEventType,
             disposition: finalization.disposition,
             orderId,
+            orderStatus: finalization.status,
             productPlanId: state.planId ?? null,
             amountKrw: state.amountKrw,
             occurredAt: issueEventAt,

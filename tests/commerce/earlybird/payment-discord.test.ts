@@ -285,6 +285,7 @@ const ISSUE = {
     eventType: 'payment.completed' as const,
     disposition: 'mismatch',
     orderId: '223e4567-e89b-42d3-a456-426614174000',
+    orderStatus: 'payment_failed',
     productPlanId: 'basic',
     amountKrw: 10_900,
     occurredAt: '2026-12-10T15:49:00.000Z',
@@ -327,19 +328,23 @@ describe('earlybird payment issue Discord alert', () => {
             expect(isPaymentIssueDisposition('payment.completed', disposition)).toBe(true);
         }
         expect(isPaymentIssueDisposition('payment.refunded', 'refund_mismatch')).toBe(true);
-        for (const disposition of ['refunded', 'refund_duplicate_event', 'refund_unmatched', 'partial_refund_recorded']) {
+        expect(isPaymentIssueDisposition('payment.refunded', 'refund_unmatched')).toBe(true);
+        for (const disposition of ['refunded', 'refund_duplicate_event', 'partial_refund_recorded']) {
             expect(isPaymentIssueDisposition('payment.refunded', disposition)).toBe(false);
         }
         expect(isPaymentIssueDisposition('payment.cancel_requested', 'cancel_mismatch')).toBe(false);
     });
 
-    it('shows the order prefix, plan, both amounts, disposition and KST time only', () => {
-        expect(buildPaymentIssueDiscordPayload(ISSUE, { plan_id: 'basic', expected_amount_krw: 3_900 })).toEqual({
+    it('shows the order prefix and status, plan, both amounts, disposition and KST time only', () => {
+        expect(buildPaymentIssueDiscordPayload(ISSUE, {
+            plan_id: 'basic', expected_amount_krw: 3_900, status: 'payment_failed',
+        })).toEqual({
             embeds: [{
                 title: '🚨 결제를 승인하지 못했어요',
                 color: 0xED4245,
                 fields: [
                     { name: '🧾 주문', value: '`223e4567`', inline: true },
+                    { name: '📌 주문 상태', value: '`payment_failed` 결제 실패', inline: true },
                     { name: '📦 플랜', value: 'Basic', inline: true },
                     { name: '🏷️ 처리 결과', value: '`mismatch` 금액·상품 불일치', inline: true },
                     { name: '💰 예상 금액', value: '₩3,900', inline: true },
@@ -357,6 +362,7 @@ describe('earlybird payment issue Discord alert', () => {
             ...ISSUE, disposition: 'unmatched', orderId: null, productPlanId: 'standard',
         }, null))).toMatchObject({
             '🧾 주문': '없음',
+            '📌 주문 상태': '-',
             '📦 플랜': 'Standard',
             '🏷️ 처리 결과': '`unmatched` 맞는 주문 없음',
             '💰 예상 금액': '-',
@@ -364,7 +370,7 @@ describe('earlybird payment issue Discord alert', () => {
 
         const refund = buildPaymentIssueDiscordPayload({
             ...ISSUE, eventType: 'payment.refunded', disposition: 'refund_mismatch', productPlanId: null,
-        }, { plan_id: 'plus', expected_amount_krw: 10_900 });
+        }, { plan_id: 'plus', expected_amount_krw: 10_900, status: 'payment_failed' });
         expect(refund.embeds[0].title).toBe('🚨 환불을 주문에 반영하지 못했어요');
         expect(fieldValues(refund)).toMatchObject({
             '📦 플랜': 'Plus',
@@ -373,19 +379,47 @@ describe('earlybird payment issue Discord alert', () => {
         });
     });
 
-    it('posts to the issue thread with only the order plan and expected amount read from the order', async () => {
-        const { select, eq } = orderLookup({ data: { plan_id: 'basic', expected_amount_krw: 3_900 }, error: null });
+    it('describes a refund for a payment no order holds with amount, product, time and disposition', () => {
+        const refund = buildPaymentIssueDiscordPayload({
+            eventType: 'payment.refunded',
+            disposition: 'refund_unmatched',
+            orderId: null,
+            orderStatus: null,
+            productPlanId: 'basic',
+            amountKrw: 3_900,
+            occurredAt: '2026-12-10T17:30:00.000Z',
+        }, null);
+        expect(refund.embeds[0].title).toBe('🚨 환불을 주문에 반영하지 못했어요');
+        expect(fieldValues(refund)).toEqual({
+            '🧾 주문': '없음',
+            '📌 주문 상태': '-',
+            '📦 플랜': 'Basic',
+            '🏷️ 처리 결과': '`refund_unmatched` 환불 결제와 맞는 주문 없음',
+            '💰 예상 금액': '-',
+            '💳 실제 결제 금액': '₩3,900',
+            '📅 환불 시각': '2026-12-11 02:30 (KST)',
+        });
+    });
+
+    it('posts to the issue thread with only the order plan, expected amount and status read from the order', async () => {
+        const { select, eq } = orderLookup({
+            data: { plan_id: 'basic', expected_amount_krw: 3_900, status: 'payment_failed' },
+            error: null,
+        });
         const fetcher = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
 
         await expect(notifyEarlybirdPaymentIssue(ISSUE, { env: ISSUE_ENV, fetcher })).resolves.toBe(true);
 
         expect(mocks.from).toHaveBeenCalledWith('earlybird_orders');
-        expect(select).toHaveBeenCalledWith('plan_id, expected_amount_krw');
+        expect(select).toHaveBeenCalledWith('plan_id, expected_amount_krw, status');
         expect(eq).toHaveBeenCalledWith('id', ISSUE.orderId);
         const [url, init] = fetcher.mock.calls[0];
         expect(url).toBe('https://discord.com/api/v10/channels/1579140348037435492/messages');
         expect(init.headers).toEqual({ Authorization: 'Bot issue-bot-token', 'content-type': 'application/json' });
-        expect(fieldValues(JSON.parse(init.body))['💰 예상 금액']).toBe('₩3,900');
+        expect(fieldValues(JSON.parse(init.body))).toMatchObject({
+            '💰 예상 금액': '₩3,900',
+            '📌 주문 상태': '`payment_failed` 결제 실패',
+        });
         expect(init.body).not.toContain(ISSUE.orderId);
     });
 
@@ -397,7 +431,11 @@ describe('earlybird payment issue Discord alert', () => {
 
         orderLookup({ data: null, error: { message: 'lookup detail' } });
         await expect(notifyEarlybirdPaymentIssue(ISSUE, { env: ISSUE_ENV, fetcher })).resolves.toBe(true);
-        expect(fieldValues(JSON.parse(fetcher.mock.calls[0][1].body))['💰 예상 금액']).toBe('-');
+        // Without the order row, the status falls back to what the finalize RPC returned.
+        expect(fieldValues(JSON.parse(fetcher.mock.calls[0][1].body))).toMatchObject({
+            '💰 예상 금액': '-',
+            '📌 주문 상태': '`payment_failed` 결제 실패',
+        });
 
         orderLookup({ data: null, error: null });
         fetcher.mockResolvedValueOnce(new Response('{"message":"secret detail"}', { status: 500 }));
