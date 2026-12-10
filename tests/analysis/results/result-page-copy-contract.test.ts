@@ -116,8 +116,14 @@ describe('result page pagination copy contract', () => {
         // The public tab lists female-classified accounts only. Counting every
         // public mutual overstated it roughly threefold, so the number has to
         // come from the same female slice the distribution bar shows.
-        expect(resultPage).toContain('gr ? gr.female.count : femaleAccounts.length');
+        expect(resultPage).toContain('const publicFemaleCount = gr?.female.count ?? femaleAccounts.length;');
+        expect(resultPage).toContain('count: publicFemaleCount.toLocaleString()');
         expect(resultPage).not.toContain('summary.v2.publicMutuals.toLocaleString()');
+    });
+
+    it('uses the same recent mutual limit in the cards and the explanatory copy', () => {
+        expect(resultPage).toContain('recentMutualLimit={recentMutualLimit}');
+        expect(resultPage).toContain('ownerRecentMutualBadgeLabel(recentMutualLimit)');
     });
 
     it('keeps profile images behind the exact local/proxy boundary', () => {
@@ -128,9 +134,11 @@ describe('result page pagination copy contract', () => {
         expect(resultImageBoundary).toContain("? url\n        : undefined");
     });
 
-    it('keeps V2 owner results out of the legacy share action', () => {
-        expect(resultPage).toContain("data.pipelineVersion === 'v1'");
-        expect(resultPage).not.toContain("data.pipelineVersion === 'v2' && <div className=\"mt-9\">");
+    it('shares the landing page without exposing the owner report link', () => {
+        expect(resultPage).toContain("shareUrl={resultLandingShareUrl('clipboard')}");
+        expect(resultPage).toContain("url: resultLandingShareUrl('web_share')");
+        expect(resultPage).toContain("resultLandingShareUrl('kakao')");
+        expect(resultPage).not.toContain('shareToken');
     });
 
     it('states the analysis scope once and drops profile vanity metrics', () => {

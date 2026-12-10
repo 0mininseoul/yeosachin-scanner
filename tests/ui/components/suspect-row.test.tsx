@@ -64,9 +64,24 @@ describe('SuspectRow shared-view overview masking', () => {
         );
 
         expect(markup).toContain('채은님은 일본 여행의 추억을 공유하며 9ad8fa.01의 게시물에 좋아요를 눌렀습니다.');
-        expect(markup).toContain('가장 최근 맞팔한 여자 TOP5');
+        expect(markup).toContain('가장 최근 맞팔한 여성 TOP5');
         expect(markup).not.toContain(`가장 최근 맞팔한 여자 ${recentMutualRank}번째`);
         expect(markup).not.toContain('filter:blur(5px)');
+    });
+
+    it.each([1, 2, 3, 4, 5] as const)('limits TOP3 badges by recent mutual rank %i', (recentMutualRank) => {
+        const markup = renderToStaticMarkup(
+            <SuspectRow
+                account={{ ...account, recentMutualRank }}
+                rank={1}
+                avatar={<span />}
+                externalProfileLinks={false}
+                recentMutualLimit={3}
+            />
+        );
+
+        expect(markup.includes('가장 최근 맞팔한 여성 TOP3')).toBe(recentMutualRank <= 3);
+        expect(markup).not.toContain('TOP5');
     });
 
     it('keeps the candidate and bio visible when the profile name is blank', () => {

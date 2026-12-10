@@ -32,6 +32,8 @@ import {
     genderBreakdownTotal,
     OWNER_GENDER_LABELS,
     OWNER_RESULT_PAGE_SIZE,
+    ownerRecentMutualBadgeLabel,
+    ownerRecentMutualLimit,
     resolveResultPageCursor,
     resultPaginationModel,
     resultSummaryCounts,
@@ -499,6 +501,11 @@ export default function ResultPage({ params }: PageProps) {
 
     const { summary, femaleAccounts, privateAccounts } = data;
     const gr = summary.genderRatio;
+    const publicFemaleCount = gr?.female.count ?? femaleAccounts.length;
+    const recentMutualLimit = ownerRecentMutualLimit(
+        publicFemaleCount,
+        pageNavigation.public.cursors.length > 1 || pageNavigation.public.frontierNextCursor !== null,
+    );
     const genderDistributionHeader = gr
         ? `${summary.v2 ? '판독한 공개 맞팔 계정' : '맞팔 공개 계정'} ${genderBreakdownTotal(gr).toLocaleString()}명`
         : null;
@@ -663,7 +670,7 @@ export default function ResultPage({ params }: PageProps) {
                             // by roughly 3x. This number now matches the female slice of
                             // the distribution bar above.
                             label: '공개 계정(여성)',
-                            count: (gr ? gr.female.count : femaleAccounts.length).toLocaleString(),
+                            count: publicFemaleCount.toLocaleString(),
                         },
                         {
                             key: 'private',
@@ -700,6 +707,7 @@ export default function ResultPage({ params }: PageProps) {
                                 <div data-amp-block key={account.instagramId}>
                                     <SuspectRow
                                         account={account}
+                                        recentMutualLimit={recentMutualLimit}
                                         rank={
                                             pageNavigation.public.pageIndex
                                             * OWNER_RESULT_PAGE_SIZE
@@ -811,7 +819,7 @@ export default function ResultPage({ params }: PageProps) {
                 )}
 
                 <div className="mt-5 space-y-2 text-center text-[11px] text-fg-mute">
-                    <p>가장 최근 맞팔한 여자 TOP5는 공개 여성 맞팔 계정 중 최근 팔로잉한 5개를 표시해요.</p>
+                    <p>{ownerRecentMutualBadgeLabel(recentMutualLimit)}는 공개 여성 맞팔 계정 중 최근 팔로잉한 계정을 최대 {recentMutualLimit}개 표시해요.</p>
                     <p>AI 판독 결과는 100% 정확하지 않으며, 참고용으로만 사용해 주세요.</p>
                 </div>
 
