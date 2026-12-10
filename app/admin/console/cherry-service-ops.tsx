@@ -327,7 +327,8 @@ function Inbox({ overview, reports, busy, act }: {
 // ---------- 이용 중인 구독 ----------
 
 function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; busy: boolean; act: Act }) {
-    const rows = overview.subscriptions;
+    // A late first list is on the operator (the Discord alert points here), so it comes first.
+    const rows = [...overview.subscriptions].sort((a, b) => Number(b.baseline_late) - Number(a.baseline_late));
     return <section className="ac-card" aria-labelledby="ac-ops-subs-title">
         <div className="ac-card-h"><div>
             <h2 id="ac-ops-subs-title">이용 중인 구독<span className="ac-ops-count is-plain">{rows.length}</span></h2>
