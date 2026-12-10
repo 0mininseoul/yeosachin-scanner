@@ -249,7 +249,7 @@ afterEach(() => {
     vi.clearAllMocks();
 });
 
-it.each(['first', 'second', 'timeout'])(
+it.each(['first', 'second', 'timeout', 'no mutuals'])(
     'publishes one Dev Standard request from a fresh database (%s)',
     async (scenario) => {
         configure();
@@ -287,7 +287,7 @@ it.each(['first', 'second', 'timeout'])(
                 ...localDatabaseClient(db, runtime.user?.id ?? null),
                 auth: { getUser: async () => ({ data: { user: runtime.user }, error: null }) },
             }));
-            const apify = new SyntheticApify();
+            const apify = new SyntheticApify(scenario === 'no mutuals');
             runtime.apify.mockReturnValue(apify);
             runtime.objects.mockReturnValue(createFixtureObjects());
             runtime.r2.mockImplementation(createFixtureR2());
@@ -390,6 +390,13 @@ it.each(['first', 'second', 'timeout'])(
             while (runtime.queue.length) {
                 if (++steps > 24) throw new Error('Unexpected repeated task delivery');
                 const delivery = parseAnalysisV2TaskPayload(runtime.queue.shift());
+                if (delivery.jobKey === 'track:profiles:batch:0') {
+                    const snapshot = await db.query(
+                        'SELECT public.load_analysis_v2_result_stage_snapshot($1) AS stage',
+                        [delivery.requestId],
+                    );
+                    expect(snapshot.rows).toEqual([{ stage: null }]);
+                }
                 const outcome = await withDevLiveProviderApproval(approval, () =>
                     processAnalysisV2TaskDelivery(delivery, worker),
                 );
@@ -424,6 +431,22 @@ it.each(['first', 'second', 'timeout'])(
                 expect(await totals()).toEqual(before);
             }
             expect(continued).toBe(scenario === 'timeout' ? 1 : 0);
+            if (scenario === 'no mutuals') {
+                expect(producerHashes).toEqual([]);
+                expect(runtime.model.mock.calls.length - modelCallsBefore).toBe(0);
+                const page = await resultPage();
+                expect(page.status).toBe(200);
+                expect(await page.json()).toMatchObject({ femaleAccounts: [], privateAccounts: [] });
+                expect((await db.query(
+                    `SELECT detected_mutuals,
+                        (SELECT count(*)::int FROM analysis_v2_result_image_manifests
+                         WHERE request_id = $1 AND sealed_at IS NOT NULL) AS sealed
+                     FROM analysis_v2_result_summaries WHERE request_id = $1`,
+                    [result.requestId],
+                )).rows).toEqual([{ detected_mutuals: 0, sealed: 1 }]);
+                expect(sqlErrors).toEqual([]);
+                return;
+            }
             expect(producerHashes.length).toBeGreaterThanOrEqual(1 + continued);
             expect(producerHashes[0]).toMatch(/^[a-f0-9]{64}$/);
             expect(new Set(producerHashes).size).toBe(1);

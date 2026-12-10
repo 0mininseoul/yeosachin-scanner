@@ -38,6 +38,7 @@ const laterMigrationVersions = [
     '20261203131000',
     '20261207000000',
     '20261207050000',
+    '20261210102403',
 ];
 
 // Exact, checked edits for a fixture database. The Dev baseline is a reparsed dump, so

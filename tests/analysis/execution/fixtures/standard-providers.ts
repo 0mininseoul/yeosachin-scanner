@@ -45,22 +45,28 @@ type ActorInput = {
 export class SyntheticApify {
     readonly starts: string[] = [];
     private readonly datasets = new Map<string, unknown[]>();
+
+    constructor(private readonly noMutuals = false) {}
+
     private rows(actor: string, input: ActorInput) {
         if (actor === 'apify/instagram-profile-scraper' && input.usernames)
             return input.usernames.map(profileItem);
-        if (input.Account)
+        if (input.Account) {
+            const username = this.noMutuals && input.dataToScrape === 'Followings'
+                ? 'different_following' : candidate;
             return [
                 {
                     username_scrape: target,
                     type: input.dataToScrape,
                     id: '2',
-                    username: candidate,
-                    full_name: candidate,
+                    username,
+                    full_name: username,
                     is_private: false,
                     is_verified: false,
-                    profile_pic_url: picture(candidate),
+                    profile_pic_url: picture(username),
                 },
             ];
+        }
         if (input.posts)
             return input.posts.map((url) => {
                 const username = url.includes(postCode(target)) ? candidate : target;
