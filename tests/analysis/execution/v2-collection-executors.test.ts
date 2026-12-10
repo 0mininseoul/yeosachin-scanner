@@ -1492,7 +1492,7 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it('opens the one fixed replacement for an explicitly authorized incomplete adopted Dataset', async () => {
-        const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];
+        const rows = ['alice', 'bob'].map(username => ({ username, isPrivate: false, isVerified: false }));
         const providers = providerStore();
         let adoptionCalls = 0;
         const adoption: AnalysisV2ProviderRunAdoptionStore = {
@@ -1521,7 +1521,8 @@ describe('analysis V2 concrete collection executors', () => {
             options?: ScrapeRequestOptions,
         ): Promise<InstagramFollower[]> => {
             if (options?.providerRun?.resumeRunId === 'AdoptedIncompleteRun123') {
-                throw new Error('SCRAPING_INCOMPLETE_ERROR: adopted Dataset is partial.');
+                options.onIncompleteFollowerRows?.(rows.slice(0, 1));
+                throw new RelationshipCoverageIncompleteError(1, 2);
             }
             return rows;
         });
@@ -1537,7 +1538,7 @@ describe('analysis V2 concrete collection executors', () => {
         }));
         const executor = createAnalysisV2RelationshipsExecutor({
             requestContextStore: contextStore(requestContext({
-                followersDeclaredCount: 1,
+                followersDeclaredCount: 2,
                 followingDeclaredCount: 0,
                 orderScopedCredentialSlot: 'tertiary',
             })),
@@ -1682,6 +1683,7 @@ describe('analysis V2 concrete collection executors', () => {
     it.each([
         'primary-complete', 'official-complete', 'both-incomplete',
         'official-unsettled', 'official-schema-error', 'order-scoped', 'other-slot',
+        'unrelated-official', 'unrelated-coregent',
     ] as const)('fences the paid Coregent fallback for %s', async (scenario) => {
         const providers = providerStore();
         const load = providers.load.getMockImplementation()!;
@@ -1712,6 +1714,10 @@ describe('analysis V2 concrete collection executors', () => {
             getFollowing: async (_username, _count, options) => {
                 expect(options?.expectedResultCount).toBe(100);
                 const actor = options?.providerRun?.actorId;
+                if ((actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'unrelated-official')
+                    || (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID && scenario === 'unrelated-coregent')) {
+                    return rows.map(row => ({ ...row, username: `unrelated_${row.username}` }));
+                }
                 if (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID
                     || (actor === APIFY_RELATIONSHIP_ACTOR_ID && scenario === 'primary-complete')
                     || (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-complete')) {
@@ -1720,6 +1726,7 @@ describe('analysis V2 concrete collection executors', () => {
                 if (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-schema-error') {
                     throw schemaError;
                 }
+                options?.onIncompleteFollowingRows?.(rows.slice(0, 98));
                 throw incomplete;
             },
             evidenceStore: {
@@ -1728,7 +1735,9 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
             env: { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
         });
-        const expected = scenario === 'official-unsettled'
+        const unrelated = scenario === 'unrelated-official' || scenario === 'unrelated-coregent';
+        const expected = unrelated ? 'SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH'
+            : scenario === 'official-unsettled'
             ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
             : scenario === 'official-schema-error' ? schemaError.message
                 : scenario === 'other-slot' ? incomplete.message : 'stop after checkpoint';
@@ -1737,14 +1746,15 @@ describe('analysis V2 concrete collection executors', () => {
         await expect(executor(context)).rejects.toThrow(expected);
         const actors = [APIFY_RELATIONSHIP_ACTOR_ID];
         if (scenario !== 'primary-complete') actors.push(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID);
-        const coregent = scenario === 'both-incomplete' || scenario === 'order-scoped';
+        const coregent = scenario === 'both-incomplete' || scenario === 'order-scoped' || scenario === 'unrelated-coregent';
         if (coregent) actors.push(APIFY_COREGENT_FOLLOWING_ACTOR_ID);
         const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
         expect(bindings.map(binding => binding.actorId)).toEqual([...actors, ...actors]);
         expect(new Set(bindings.map(binding => binding.operationKey)).size).toBe(actors.length);
         expect(new Set(bindings.map(binding => binding.credentialSlot)))
             .toEqual(new Set([scenario === 'other-slot' ? 'primary' : 'secondary']));
-        if (coregent) {
+        if (unrelated) expect(checkpointRelationshipSide).not.toHaveBeenCalledWith(expect.objectContaining({ side: 'following' }));
+        if (coregent && !unrelated) {
             expect(checkpointRelationshipSide).toHaveBeenCalledWith(expect.objectContaining({
                 side: 'following',
                 declaredCount: 100,
@@ -3262,6 +3272,7 @@ describe('analysis V2 concrete collection executors', () => {
         { scenario: 'both-incomplete', coveragePolicy: undefined },
         { scenario: 'both-incomplete', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
         { scenario: 'both-incomplete', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY, orderScoped: true },
+        { scenario: 'unrelated-coregent', coveragePolicy: RELATIONSHIP_COVERAGE_POLICY },
     ] as const)('falls back from a short paid follower list to official, then Coregent ($scenario)', async ({
         scenario, coveragePolicy, ...variant
     }) => {
@@ -3286,6 +3297,9 @@ describe('analysis V2 concrete collection executors', () => {
                 expect(options?.relationshipCoveragePolicy).toBe(coveragePolicy);
                 const actor = options?.providerRun?.actorId;
                 expect(actor).not.toBe(APIFY_FOLLOWER_SUPPLEMENT_ACTOR_ID);
+                if (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID && scenario === 'unrelated-coregent') {
+                    return rows.map(row => ({ ...row, username: `unrelated_${row.username}` }));
+                }
                 if (actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID
                     || (actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-complete')) {
                     return rows;
@@ -3299,14 +3313,20 @@ describe('analysis V2 concrete collection executors', () => {
             } as unknown as AnalysisV2EvidenceStore,
             env: { ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true' },
         });
-        await expect(executor(stageContext('relationships', state()))).rejects.toThrow('stop after checkpoint');
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
+            scenario === 'unrelated-coregent' ? 'SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH' : 'stop after checkpoint',
+        );
         const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
         expect(bindings.map(input => input.actorId)).toEqual([
             APIFY_RELATIONSHIP_ACTOR_ID,
             APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
-            ...(scenario === 'both-incomplete' ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []),
+            ...(scenario !== 'official-complete' ? [APIFY_COREGENT_FOLLOWING_ACTOR_ID] : []),
         ]);
         const followerCheckpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers');
+        if (scenario === 'unrelated-coregent') {
+            expect(followerCheckpoint).toBeUndefined();
+            return;
+        }
         expect(followerCheckpoint?.[0].rows).toHaveLength(100);
         expect(followerCheckpoint?.[0].source.providerOperationKey).toBe(bindings.at(-1)?.operationKey);
         expect(followerCheckpoint?.[0].source.primaryProviderRun).toBeUndefined();

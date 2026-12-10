@@ -166,6 +166,8 @@ export interface ScrapeRequestOptions {
     relationshipCoveragePolicy?: RelationshipCoveragePolicy;
     /** Internal paid-follower evidence handoff before the shared coverage check. */
     onIncompleteFollowerRows?(rows: readonly InstagramFollower[]): void;
+    /** Validated rows from an incomplete following run for a same-list comparison. */
+    onIncompleteFollowingRows?(rows: readonly InstagramFollower[]): void;
     requestId?: string;
     /** Absolute deadline for ordinary (non-durable) provider I/O. */
     invocationDeadlineAtMs?: number;
