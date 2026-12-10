@@ -77,6 +77,8 @@ export const CHERRY_EVENTS = Object.freeze({
     PAY_RESUMED: 'cherry_pay_resumed',
     /** The member sees the screen a payment returns to with the subscription started. */
     SUBSCRIPTION_COMPLETED_VIEWED: 'cherry_subscription_completed_viewed',
+    /** A tap on '카카오톡 채널 추가' after paying (2026-12-10): on the payment-return screen or the home onboarding. */
+    CHANNEL_ADD_CLICKED: 'cherry_channel_add_clicked',
 } as const);
 
 /**

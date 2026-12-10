@@ -83,6 +83,17 @@
 .ch-mutual-link:hover strong { color: var(--cherry); }
 .ch-mutual-link strong { display: block; font-weight: 800; transition: color 150ms ease; }
 
+/* Kakao channel add: the channel the Alimtalk comes from */
+.ch-channel { margin-top: 6px; margin-bottom: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 22px; background: #fff; }
+.ch-celebrate + .ch-channel { margin-top: 14px; margin-bottom: 0; }
+.ch-channel-head { display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: start; }
+.ch-channel-head img { width: 48px; height: 48px; border-radius: 50%; }
+.ch-channel h2 { font-size: 16px; font-weight: 800; letter-spacing: -0.03em; }
+.ch-channel p { margin-top: 4px; color: var(--muted); font-size: 13.5px; line-height: 1.5; }
+.ch-channel-add { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 52px; margin-top: 14px; border-radius: 999px; background: #fee500; color: #191600; font-size: 15.5px; font-weight: 800; letter-spacing: -0.02em; text-decoration: none; transition: transform 150ms ease, filter 150ms ease; }
+.ch-channel-add:active { transform: scale(0.98); filter: brightness(0.96); }
+.ch-channel-add img { width: 20px; height: 20px; }
+
 /* Alimtalk preview: the new-mutual notice as KakaoTalk shows it */
 .k-chat { display: grid; gap: 10px; padding: 14px 12px 18px; background: #b2c7da; border-color: #a5bacd; }
 .k-date { justify-self: center; padding: 3px 10px; border-radius: 999px; background: #0000001a; color: #fff; font-size: 11.5px; }

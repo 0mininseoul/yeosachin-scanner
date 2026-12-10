@@ -12,16 +12,19 @@ describe('Replay allowlist', () => {
     it('serves the cherry landing without legacy namchin URLs', () => {
         const html = readFileSync('public/cherry/landing.html', 'utf8');
         expect(html).not.toMatch(/(?:href|src|action)=["'][^"']*\/namchin(?:\/|["'])/);
-        expect(html).toContain('action="/api/cherry/reservations"');
+        // Since the 12/1 open the landing's one form is the ID check that opens the start page.
+        expect(html).toContain('action="/cherry/start"');
     });
-    it('masks contact details mirrored into the cherry invitation', () => {
+    it('masks every field a visitor types into on the cherry landing', () => {
         const html = readFileSync('public/cherry/landing.html', 'utf8');
         const document = new JSDOM(html).window.document;
         const mask = maskFn('text', { defaultMaskLevel: 'light', maskSelector: ['[data-amp-mask]'] });
-        for (const selector of ['[data-pass-email]', '[data-pass-phone]']) {
-            const element = document.querySelector<HTMLElement>(selector);
-            expect(element).not.toBeNull();
-            expect(mask('private@example.com', element)).not.toContain('private');
+        const fields = [...document.querySelectorAll<HTMLElement>('input, textarea')];
+        // The Instagram ID the visitor checks is the one field; it must never show in a replay.
+        expect(document.querySelector('#check-id')).not.toBeNull();
+        expect(fields.length).toBeGreaterThan(0);
+        for (const field of fields) {
+            expect(mask('private.handle', field), field.id || field.outerHTML.slice(0, 60)).not.toContain('private');
         }
     });
     it('allows result/share content but rejects arbitrary and credential paths', () => {

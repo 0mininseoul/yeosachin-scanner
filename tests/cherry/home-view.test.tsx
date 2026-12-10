@@ -67,9 +67,15 @@ describe('cherry screen after payment', () => {
             refund={null} pay="checking" nowMs={NOW} renewalPriceKrw={7900} suspended={false}
             progress={{ paid: { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' }, firstCheckAt: null }} />);
         const header = html.indexOf('구독이 시작됐어요');
+        const channel = html.indexOf('카카오톡 채널 &#x27;체리&#x27;를 추가해 주세요');
         const steps = html.indexOf('지금 이렇게 준비하고 있어요');
         expect(header).toBeGreaterThan(-1);
-        expect(steps).toBeGreaterThan(header);
+        // The channel the Alimtalk comes from, right under the header (owner, 2026-12-10).
+        expect(channel).toBeGreaterThan(header);
+        expect(steps).toBeGreaterThan(channel);
+        expect(html).toContain('href="https://pf.kakao.com/_aBIeX/friend" target="_blank" rel="noopener"');
+        expect(html).toContain('카카오톡 채널 추가');
+        expect(html).not.toContain('필수');
         // Alimtalk from the start (owner, 2026-12-10): no texts, no number to save.
         expect(html).toContain('④ 새 맞팔이 생기면 카카오 알림톡');
         expect(html).toContain('이런 알림톡이 와요');
@@ -151,5 +157,20 @@ describe('cherry never tells a member an account may have been a mutual before (
         for (const file of readdirSync('components/cherry').filter(name => /\.tsx?$/.test(name))) {
             expect(readFileSync(`components/cherry/${file}`, 'utf8'), file).not.toMatch(OLD_MUTUAL);
         }
+    });
+});
+
+describe('cherry Kakao channel card', () => {
+    it('counts a tap on the channel button with where it was shown', async () => {
+        const { CherryChannelCard } = await import('@/components/cherry/channel-card');
+        const host = document.createElement('div');
+        const root = createRoot(host);
+        await act(async () => root.render(<CherryChannelCard placement="home" />));
+        tracked.event.mockClear();
+        const link = host.querySelector<HTMLAnchorElement>('a.ch-channel-add')!;
+        link.addEventListener('click', event => event.preventDefault());
+        await act(async () => link.click());
+        expect(tracked.event).toHaveBeenCalledWith(CHERRY_EVENTS.CHANNEL_ADD_CLICKED, { placement: 'home' });
+        act(() => root.unmount());
     });
 });

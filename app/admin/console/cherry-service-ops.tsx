@@ -332,10 +332,11 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
             <p>끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</p>
         </div></div>
         <div className="ac-table-box"><table className="ac-table ac-ops-subs" aria-label="이용 중인 구독">
-            <thead><tr>{['계정', '상태', '요금', '마지막 확인', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
-            <tbody>{rows.length === 0 ? <EmptyRow colSpan={7}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
+            <thead><tr>{['회원', '계정', '상태', '요금', '마지막 확인', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+            <tbody>{rows.length === 0 ? <EmptyRow colSpan={8}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
                 const status = SUBSCRIPTION_STATUS[String(row.status)] ?? { label: text(row.status), tone: 'none' as const };
                 return <tr key={String(row.id)}>
+                    <td><b>{row.member_name ?? '-'}</b></td>
                     <td><b>@{text(row.target_username)}</b><span className="ac-sub">{count(row.followers_count)} / {count(row.following_count)} · {text(row.recipient_email)}</span></td>
                     <td><Chip tone={status.tone}>{status.label}</Chip>
                         {row.cancel_at_period_end ? <span className="ac-ops-dim"> 해지 예약</span> : null}
