@@ -31,17 +31,18 @@ DECLARE
     retired jsonb;
     prior_seq bigint;
 BEGIN
-    SELECT o.result_request_id, m.payload->'retiredCompletionEvent'
-    INTO corrected_request, retired
+    SELECT o.result_request_id INTO corrected_request
     FROM public.earlybird_orders o
-    JOIN public.maintenance_jobs m
-      ON (m.kind,m.state,m.target_key_hash)=('rearm','succeeded',
-        encode(sha256(convert_to('paid-basic-1719-correction:v1'||chr(10)||o.result_request_id::text,'UTF8')),'hex'))
     WHERE o.paid_at='2026-12-10 17:19:36.244575+09'
-      AND encode(sha256(convert_to(o.id::text,'UTF8')),'hex')='3d4754957bdb1da2bfeba7379a0d57a80330e9f728281ae258428f23efdfcc1a'
-      AND public.paid_basic_1719_correction_active(o.result_request_id)
-      AND m.payload ? 'retiredCompletionEvent';
+      AND encode(sha256(convert_to(o.id::text,'UTF8')),'hex')='3d4754957bdb1da2bfeba7379a0d57a80330e9f728281ae258428f23efdfcc1a';
     IF NOT FOUND THEN RETURN; END IF;
+
+    SELECT m.payload->'retiredCompletionEvent' INTO STRICT retired
+    FROM public.maintenance_jobs m
+    WHERE (m.kind,m.state,m.target_key_hash)=('rearm','succeeded',
+        encode(sha256(convert_to('paid-basic-1719-correction:v1'||chr(10)||corrected_request::text,'UTF8')),'hex'))
+      AND public.paid_basic_1719_correction_active(corrected_request)
+      AND m.payload ? 'retiredCompletionEvent';
 
     prior_seq := (retired->>'seq')::bigint;
     IF (prior_seq,retired->>'event_code',retired->>'event_state') IS DISTINCT FROM
