@@ -194,6 +194,7 @@ const PAYMENT: Record<string, NodeSpec> = {
             '자동 결과 안내 주문은 서명된 결제와 암호화한 이메일 주소를 함께 저장합니다.',
             '그로블이 승인한 0원 쿠폰 주문도 같은 기준으로 판독을 접수합니다.',
             '승인된 외부 고객 주문은 Amplitude에 기록합니다. 취소·환불 처리와 Discord 알림도 여기서 시작합니다.',
+            '승인하지 못한 결제도 전액 환불되면 환불 완료로 닫습니다. 승인된 적 없이 환불된 주문에 같은 구매자가 같은 Groble 주문으로 다시 결제하면 그 주문을 다시 열어 정상 결제로 받습니다.',
         ],
         services: 'Groble · Discord · Amplitude',
         numbers: [{ label: 'API', value: 'POST /api/webhooks/groble' }],

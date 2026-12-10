@@ -51,6 +51,12 @@ const refundedMigration = migration(
 const refundBeforeCompletionMigration = migration(
     '20260803203000_reconcile_refund_before_groble_completion.sql'
 );
+const refundClosesFailedPaymentMigration = migration(
+    '20261211020000_refund_closes_failed_groble_payment.sql'
+);
+const reopenRefundedOrderMigration = migration(
+    '20261211020100_reopen_refunded_earlybird_order_on_repayment.sql'
+);
 
 const bootstrap = `
 CREATE ROLE anon NOLOGIN;
@@ -235,6 +241,17 @@ async function createRefundBeforeCompletionDatabase(): Promise<PGlite> {
     await db.exec(pricingV3Migration);
     await db.exec(refundedMigration);
     await db.exec(refundBeforeCompletionMigration);
+    return db;
+}
+
+async function createRefundReorderDatabase(): Promise<PGlite> {
+    const db = await createRefundBeforeCompletionDatabase();
+    // Columns and tables the 2026-12 functions read that later migrations add.
+    await db.exec(`
+        ALTER TABLE public.earlybird_orders ADD COLUMN checkout_blocked_at TIMESTAMP WITH TIME ZONE;
+        CREATE TABLE public.earlybird_fulfillments (order_id UUID PRIMARY KEY);
+        CREATE TABLE public.account_paid_evidence (order_id UUID PRIMARY KEY);
+    `);
     return db;
 }
 
@@ -787,6 +804,167 @@ describe('Groble refund-before-completion reconciliation', () => {
             { paymentId, amount: 990 }
         )).resolves.toMatchObject({
             disposition: 'refunded', order_id: order.order_id, status: 'refunded',
+        });
+    }, 30_000);
+});
+
+describe('Groble refund then re-order on the same order', () => {
+    const autoStart = { version: AUTO_START_DISCLOSURE_VERSION, text: AUTO_START_DISCLOSURE_TEXT };
+
+    async function orderRow(db: PGlite, orderId: string) {
+        return (await db.query<{ status: string; payment_id: string | null; actual_amount_krw: number | null }>(
+            'SELECT status, payment_id, actual_amount_krw FROM public.earlybird_orders WHERE id = $1',
+            [orderId]
+        )).rows[0];
+    }
+
+    async function eventDisposition(db: PGlite, eventId: string) {
+        return (await db.query<{ disposition: string; order_id: string | null }>(
+            'SELECT disposition, order_id FROM public.earlybird_webhook_events WHERE event_id = $1',
+            [eventId]
+        )).rows[0];
+    }
+
+    it('closes an already refunded failed payment and accepts a re-payment on its seller reference', async () => {
+        const db = await createRefundReorderDatabase();
+        const preflight = await seedPreflight(db, 940, 'basic', V3);
+        const order = await checkout(db, preflight, 'basic', V3, undefined, autoStart);
+        const reference = await issueSellerReference(db, order.order_id);
+
+        // Before the fix: list-price payment fails, its full refund stays refund_mismatch.
+        await expect(finalizeByReference(db, preflight, 'basic', 940, reference, {
+            paymentId: 'list_price_940', amount: 10_900,
+        })).resolves.toMatchObject({ disposition: 'mismatch', status: 'payment_failed' });
+        await expect(refundBeforeCompletion(db, 'list_price_940', 940, 10_900)).resolves.toMatchObject({
+            disposition: 'refund_mismatch', order_id: order.order_id,
+        });
+
+        await db.exec(refundClosesFailedPaymentMigration);
+        expect(await orderRow(db, order.order_id)).toEqual({
+            status: 'refunded', payment_id: 'list_price_940', actual_amount_krw: 10_900,
+        });
+        expect(await eventDisposition(db, 'refund_before_event_940')).toEqual({
+            disposition: 'refunded', order_id: order.order_id,
+        });
+
+        await db.exec(reopenRefundedOrderMigration);
+        await expect(finalizeByReference(db, preflight, 'basic', 941, reference, {
+            paymentId: 'repayment_940', amount: 990,
+        })).resolves.toMatchObject({
+            disposition: 'accepted', order_id: order.order_id, status: 'paid',
+        });
+        expect(await orderRow(db, order.order_id)).toEqual({
+            status: 'paid', payment_id: 'repayment_940', actual_amount_krw: 990,
+        });
+        // The refunded payment keeps its own history on the order.
+        expect(await eventDisposition(db, 'reference_event_940')).toEqual({
+            disposition: 'mismatch', order_id: order.order_id,
+        });
+        expect(await eventDisposition(db, 'refund_before_event_940')).toEqual({
+            disposition: 'refunded', order_id: order.order_id,
+        });
+        // A replay of the refunded payment is still a duplicate, not a new sale.
+        await expect(finalizeByReference(db, preflight, 'basic', 940, reference, {
+            paymentId: 'list_price_940', amount: 10_900,
+        })).resolves.toMatchObject({ disposition: 'duplicate_event' });
+        expect(await orderRow(db, order.order_id)).toEqual({
+            status: 'paid', payment_id: 'repayment_940', actual_amount_krw: 990,
+        });
+    }, 30_000);
+
+    it('keeps the same preflight closed and lets a new preflight order the target again', async () => {
+        const db = await createRefundReorderDatabase();
+        await db.exec(refundClosesFailedPaymentMigration);
+        await db.exec(reopenRefundedOrderMigration);
+        const preflight = await seedPreflight(db, 942, 'basic', V3);
+        const order = await checkout(db, preflight, 'basic', V3, undefined, autoStart);
+        const reference = await issueSellerReference(db, order.order_id);
+
+        await finalizeByReference(db, preflight, 'basic', 942, reference, {
+            paymentId: 'list_price_942', amount: 10_900,
+        });
+        await expect(refundBeforeCompletion(db, 'list_price_942', 942, 10_900)).resolves.toMatchObject({
+            disposition: 'refunded', order_id: order.order_id, status: 'refunded',
+        });
+
+        await expect(checkout(db, preflight, 'basic', V3, undefined, autoStart))
+            .rejects.toThrow('EARLYBIRD_ORDER_CONFLICT');
+        const newer = await seedNewerPreflightForUser(db, preflight, 943, 'basic', V3);
+        const reorder = await checkout(db, newer, 'basic', V3, undefined, autoStart);
+        expect(reorder).toMatchObject({ created: true });
+        expect(reorder.order_id).not.toBe(order.order_id);
+        await expect(finalizeByReference(db, newer, 'basic', 943, await issueSellerReference(db, reorder.order_id), {
+            paymentId: 'reorder_943', amount: 990,
+        })).resolves.toMatchObject({
+            disposition: 'accepted', order_id: reorder.order_id, status: 'paid',
+        });
+        expect((await orderRow(db, order.order_id)).status).toBe('refunded');
+    }, 30_000);
+
+    it('never lets an old refunded payment close the reopened order', async () => {
+        const db = await createRefundReorderDatabase();
+        await db.exec(refundClosesFailedPaymentMigration);
+        await db.exec(reopenRefundedOrderMigration);
+        const preflight = await seedPreflight(db, 944, 'basic', V3);
+        const order = await checkout(db, preflight, 'basic', V3, undefined, autoStart);
+        const reference = await issueSellerReference(db, order.order_id);
+        await finalizeByReference(db, preflight, 'basic', 944, reference, {
+            paymentId: 'list_price_944', amount: 10_900,
+        });
+        await refundBeforeCompletion(db, 'list_price_944', 944, 10_900);
+
+        // A different buyer phone on the same reference stays in manual review.
+        await expect(finalizeByReference(db, preflight, 'basic', 945, reference, {
+            paymentId: 'other_buyer_944', amount: 990,
+            phone: '+821099990000', rawPhone: '010-9999-0000', email: 'other-944@example.com',
+        })).resolves.toMatchObject({ disposition: 'ambiguous_buyer', order_id: order.order_id });
+        expect((await orderRow(db, order.order_id)).status).toBe('refunded');
+
+        // The buyer pays the list price again: reopened, then fails again with the new payment.
+        await expect(finalizeByReference(db, preflight, 'basic', 946, reference, {
+            paymentId: 'list_price_again_944', amount: 10_900,
+        })).resolves.toMatchObject({ disposition: 'mismatch', status: 'payment_failed' });
+        // A replay of the refunded first payment must not close the unrefunded second one.
+        await expect(finalizeByReference(db, preflight, 'basic', 944, reference, {
+            paymentId: 'list_price_944', amount: 10_900,
+        })).resolves.toMatchObject({ disposition: 'duplicate_event' });
+        expect(await orderRow(db, order.order_id)).toEqual({
+            status: 'payment_failed', payment_id: 'list_price_again_944', actual_amount_krw: 10_900,
+        });
+    }, 30_000);
+
+    it('keeps an order closed once it had an accepted payment or a fulfillment', async () => {
+        const db = await createRefundReorderDatabase();
+        await db.exec(refundClosesFailedPaymentMigration);
+        await db.exec(reopenRefundedOrderMigration);
+
+        // Refund recorded before its completion: accepted once, then refunded.
+        const accepted = await seedPreflight(db, 947, 'basic', V3);
+        const acceptedOrder = await checkout(db, accepted, 'basic', V3, undefined, autoStart);
+        const acceptedReference = await issueSellerReference(db, acceptedOrder.order_id);
+        await refundBeforeCompletion(db, 'refund_first_947', 947, 990);
+        await expect(finalizeByReference(db, accepted, 'basic', 947, acceptedReference, {
+            paymentId: 'refund_first_947', amount: 990,
+        })).resolves.toMatchObject({ disposition: 'refunded', status: 'refunded' });
+        await expect(finalizeByReference(db, accepted, 'basic', 948, acceptedReference, {
+            paymentId: 'repayment_947', amount: 990,
+        })).resolves.toMatchObject({ disposition: 'ambiguous_buyer', order_id: acceptedOrder.order_id });
+        expect((await orderRow(db, acceptedOrder.order_id)).status).toBe('refunded');
+
+        // Failed and refunded, but a fulfillment already exists.
+        const fulfilled = await seedPreflight(db, 949, 'basic', V3);
+        const fulfilledOrder = await checkout(db, fulfilled, 'basic', V3, undefined, autoStart);
+        const fulfilledReference = await issueSellerReference(db, fulfilledOrder.order_id);
+        await finalizeByReference(db, fulfilled, 'basic', 949, fulfilledReference, {
+            paymentId: 'list_price_949', amount: 10_900,
+        });
+        await refundBeforeCompletion(db, 'list_price_949', 949, 10_900);
+        await db.query('INSERT INTO public.earlybird_fulfillments (order_id) VALUES ($1)', [fulfilledOrder.order_id]);
+        await expect(finalizeByReference(db, fulfilled, 'basic', 950, fulfilledReference, {
+            paymentId: 'repayment_949', amount: 990,
+        })).resolves.toMatchObject({ disposition: 'ambiguous_buyer', order_id: fulfilledOrder.order_id });
+        expect(await orderRow(db, fulfilledOrder.order_id)).toEqual({
+            status: 'refunded', payment_id: 'list_price_949', actual_amount_krw: 10_900,
         });
     }, 30_000);
 });
