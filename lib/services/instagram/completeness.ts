@@ -85,10 +85,10 @@ export function assertRelationshipReplacementMembership(
             }
             overlap++;
         }
-        // Use the smaller membership so a partial list can corroborate a complete list.
-        const comparable = Math.min(earlierMembers.size, replacementMembers.size);
+        // The overlap must cover both lists. A tiny earlier list cannot vouch for a full replacement.
+        const comparable = Math.max(earlierMembers.size, replacementMembers.size);
         if (comparable === 0 || overlap * 10 < comparable * 9) {
-            throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: fewer than 90% of comparable accounts agree.');
+            throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: overlap covers fewer than 90% of one of the lists.');
         }
     }
 }

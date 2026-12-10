@@ -249,6 +249,29 @@ describe('analysis V2 public contracts', () => {
         }
     });
 
+    it('accepts the verified 17:19 Basic correction only at the original relationship counts', () => {
+        const summary = {
+            targetInstagramId: 'target', targetProfileImage: null, planId: 'basic',
+            followers: {
+                declared: 123, collected: 112, coverageRatio: 112 / 123, meetsCoverageGate: false,
+                exactCountMatch: false, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                coverageWaiver: 'approved_follower_shortfall',
+            },
+            following: {
+                declared: 145, collected: 145, coverageRatio: 1, meetsCoverageGate: true,
+                exactCountMatch: true, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            },
+            detectedMutuals: 81, publicMutuals: 39, privateMutuals: 42, screenedMutuals: 39,
+            genderStats: { male: 20, female: 12, unknown: 7 }, notScreenedMutuals: 0,
+            exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.6',
+        };
+        expect(analysisResultSummaryV1Schema.safeParse(summary).success).toBe(true);
+        expect(analysisResultSummaryV1Schema.safeParse({ ...summary, planId: 'standard' }).success).toBe(false);
+        expect(analysisResultSummaryV1Schema.safeParse({
+            ...summary, followers: { ...summary.followers, coverageWaiver: undefined },
+        }).success).toBe(false);
+    });
+
     it('rejects a materially wrong coverage ratio even when the other coverage fields match', () => {
         expect(analysisResultSummaryV1Schema.safeParse({
             targetInstagramId: 'target',
