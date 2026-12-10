@@ -8,7 +8,7 @@ import { collectCherryProfilesWithFallback, processCherryCheck } from './checks'
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
 import { alertCherryManualNotices } from './manual-notices';
-import { processCherryNotifications } from './notifications';
+import { checkCherryAlimtalkReceipts, processCherryNotifications } from './notifications';
 import { claimCherryReports, processCherryReport } from './reports';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { claimCherryChecks, loadCherrySettings } from './store';
@@ -125,12 +125,14 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('billing', () => processDueBilling(5));
     await step('payment_discord', () => deliverCherryPaymentDiscordNotifications({ limit: 10 }));
     await step('refunds', () => processCherryRefunds(5));
-    // The first text from the notice number tells the member what it is. With no Alimtalk template for it, it goes as a text.
+    // The welcome notice tells the member what the notices are (Alimtalk 체리_구독시작).
     await step('welcome', () => cherryRpc<number>('cherry_queue_welcome', { p_limit: 20 }));
     await step('notifications', () => processCherryNotifications(20, deadlineAtMs));
     await step('checks', () => runChecks(deadlineAtMs));
     await step('reports', () => runReports(deadlineAtMs));
     await step('notifications_after', () => processCherryNotifications(20, deadlineAtMs));
+    // Alimtalk Kakao could not deliver goes back to the console as a text, before the Discord line below.
+    await step('alimtalk_receipts', () => checkCherryAlimtalkReceipts(20));
     // Last, so notices queued by this minute's checks are in the same Discord line.
     await step('manual_alert', () => alertCherryManualNotices());
     // Report pictures: copied in small batches, after everything a member is waiting for.

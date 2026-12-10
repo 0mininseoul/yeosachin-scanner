@@ -8,11 +8,13 @@ import { alertCherryManualNotices, type CherryManualAlertStore } from '@/lib/ser
 import { cherryLinkMetadata, cherryNoticeArm } from '@/lib/services/cherry/link-preview';
 import {
     buildCherryMessage, CHERRY_ALIMTALK_BUTTON_URL, CHERRY_ALIMTALK_BUTTONS, CHERRY_ALIMTALK_TEMPLATE_TEXT, cherryAlimtalkPath,
-    cherryAlimtalkVariableNames, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
-    type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage,
+    cherryAlimtalkVariableNames, cherryNoticeText, checkCherryAlimtalkReceipts, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
+    type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage, type CherryReceiptStore,
 } from '@/lib/services/cherry/notifications';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
-import { localKoreanNumber, readSolapiConfig, sendSolapi, SolapiRejectedError, SolapiUnknownError } from '@/lib/services/cherry/solapi';
+import {
+    fetchSolapiDelivery, localKoreanNumber, readSolapiConfig, sendSolapi, solapiDeliveryState, SolapiRejectedError, SolapiUnknownError,
+} from '@/lib/services/cherry/solapi';
 import { cancelTossPayment, chargeTossBillingKey, findTossPayment, TossRejectedError, TossUnknownError } from '@/lib/services/cherry/toss';
 
 const solapi = { apiKey: 'key', apiSecret: 'secret', sender: '0212345678', channelId: 'pf', templates: { new_mutual: 'tpl' } };
@@ -149,7 +151,7 @@ describe('cherry notices', () => {
         }
     });
 
-    it('sends the template the message names, with the text message as its substitute', async () => {
+    it('sends the template the message names with no substitute text, and leaves a text off its template to the operator', async () => {
         const send = vi.fn<CherryDeliveryDeps['sendSolapi']>(async () => ({ groupId: 'G' }));
         const config = { ...solapi, templates: { target_unavailable: 'tpl-refund', target_unavailable_norefund: 'tpl-none', baseline_ready: 'tpl-report' } };
         const stop = buildCherryMessage('target_unavailable', 'maru', { code: 'private', refundKrw: 0 }, { reportId: null, accounts: [] });
@@ -157,13 +159,12 @@ describe('cherry notices', () => {
             .toEqual({ status: 'sent', channel: 'alimtalk', messageId: 'G' });
         expect(send.mock.calls[0][1]).toEqual({ to: input.phone, subject: stop.subject, text: stop.text, kakao: {
             templateId: 'tpl-none', variables: { target: '@maru', reason: '비공개로 전환되어', path: 'cherry/home' },
-            fallbackText: `${stop.text}\n\nhttps://yeosachin.com/cherry/home`,
         } });
-        // A text off its template's shape skips Alimtalk even when the template is set up.
+        // A text off its template's shape is never sent as a text by the worker (owner, 2026-12-10): the operator texts it.
         const noDate = buildCherryMessage('baseline_ready', 'maru', {}, { reportId: null, accounts: [], subscriptionId: 's1', counts: { public: 1, private: 0 } });
         expect(await deliverCherryMessage({ ...input, message: noDate }, deps({ solapi: config, sendSolapi: send })))
-            .toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
-        expect(send.mock.calls[1][1]).toEqual({ to: input.phone, subject: noDate.subject, text: `${noDate.text}\n\n${noDate.link}` });
+            .toEqual({ status: 'manual', code: 'text_only' });
+        expect(send).toHaveBeenCalledTimes(1);
     });
 
     it('lists the same templates, buttons, variables and keys in the registration doc', () => {
@@ -189,25 +190,59 @@ describe('cherry notices', () => {
         expect(Object.keys(env)).toEqual(Object.keys(CHERRY_ALIMTALK_TEMPLATE_TEXT));
     });
 
-    it('uses the next channel only after a clear refusal', async () => {
-        const refused = vi.fn().mockRejectedValueOnce(new SolapiRejectedError('3059')).mockResolvedValueOnce({ groupId: 'G2' });
-        expect(await deliverCherryMessage(input, deps({ sendSolapi: refused }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G2' });
+    it('hands a refused Alimtalk to the operator, never as a text or e-mail, and stops on an unknown outcome', async () => {
+        const refused = deps({ sendSolapi: vi.fn().mockRejectedValueOnce(new SolapiRejectedError('3059')) });
+        expect(await deliverCherryMessage(input, refused)).toEqual({ status: 'manual', code: 'kakao_3059' });
+        expect(refused.sendSolapi).toHaveBeenCalledTimes(1);
+        expect(refused.sendEmail).not.toHaveBeenCalled();
         const unknown = deps({ sendSolapi: vi.fn().mockRejectedValue(new SolapiUnknownError()) });
         expect(await deliverCherryMessage(input, unknown)).toMatchObject({ status: 'unconfirmed', channel: 'alimtalk' });
         expect(unknown.sendEmail).not.toHaveBeenCalled();
-        const email = deps({ sendSolapi: vi.fn().mockRejectedValue(new SolapiRejectedError('x')) });
-        expect(await deliverCherryMessage(input, email)).toMatchObject({ status: 'sent', channel: 'email' });
-        expect(await deliverCherryMessage(input, deps({ solapi: null, email: null }))).toEqual({ status: 'failed', code: 'no_channel' });
+        // No Alimtalk set up on the worker: the operator texts it.
+        const unset = deps({ solapi: { ...solapi, templates: {} } });
+        expect(await deliverCherryMessage(input, unset)).toEqual({ status: 'manual', code: 'alimtalk_unset' });
+        expect(unset.sendSolapi).not.toHaveBeenCalled();
+        expect(await deliverCherryMessage(input, deps({ solapi: null }))).toEqual({ status: 'manual', code: 'alimtalk_unset' });
+        // Email only for a member without a phone.
+        expect(await deliverCherryMessage({ ...input, phone: null }, deps({}))).toMatchObject({ status: 'sent', channel: 'email' });
+        expect(await deliverCherryMessage({ ...input, phone: null }, deps({ email: null }))).toEqual({ status: 'failed', code: 'no_channel' });
     });
 
-    it('puts the link in the same text message and e-mail', async () => {
-        const sms = vi.fn(async () => ({ groupId: 'G' }));
-        const textOnly = { ...solapi, templates: {} };
-        expect(await deliverCherryMessage(input, deps({ solapi: textOnly, sendSolapi: sms }))).toEqual({ status: 'sent', channel: 'sms', messageId: 'G' });
-        expect(sms.mock.calls.map(call => (call as unknown as [unknown, { text: string }])[1].text)).toEqual([`${message.text}\n\n${message.link}`]);
+    it('puts the link in the operator\'s text and the e-mail', async () => {
+        expect(cherryNoticeText(message)).toBe(`${message.text}\n\n${message.link}`);
         const sendEmail = vi.fn(async () => 'email-id');
-        await deliverCherryMessage(input, deps({ solapi: null, sendEmail }));
+        await deliverCherryMessage({ ...input, phone: null }, deps({ solapi: null, sendEmail }));
         expect((sendEmail.mock.calls[0] as unknown as [unknown, { text: string }])[1].text).toBe(`${message.text}\n\n${message.link}`);
+    });
+
+    it('reads what became of a sent Alimtalk, and gives an undelivered one back to the operator', async () => {
+        expect(solapiDeliveryState({ statusCode: '4000' })).toEqual({ state: 'delivered' });
+        for (const code of ['2000', '3000', null, undefined]) expect(solapiDeliveryState({ statusCode: code })).toEqual({ state: 'pending' });
+        expect(solapiDeliveryState({ statusCode: '3104' })).toEqual({ state: 'failed', code: '3104' });
+        expect(solapiDeliveryState({ statusCode: '2230' })).toEqual({ state: 'failed', code: '2230' });
+        // A fast group is read from its own path; the plain group path is the fallback.
+        const request = vi.fn()
+            .mockResolvedValueOnce(new Response('{}', { status: 404 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ messageList: { M4V1: { statusCode: '3104', status: 'COMPLETE' } } }), { status: 200 }));
+        expect(await fetchSolapiDelivery(solapi, 'G4V1', request as never)).toEqual({ state: 'failed', code: '3104' });
+        expect(request.mock.calls.map(call => (call as unknown as [string])[0])).toEqual([
+            'https://api.solapi.com/messages/v4/groups/fast/G4V1/messages', 'https://api.solapi.com/messages/v4/groups/G4V1/messages']);
+        expect(await fetchSolapiDelivery(solapi, 'G/../x', request as never)).toBeNull();
+        expect(await fetchSolapiDelivery(solapi, 'G4V2', json(500, {}) as never)).toBeNull();
+
+        const states = { a: { state: 'delivered' }, b: { state: 'failed', code: '3107' }, c: { state: 'pending' }, d: null } as const;
+        const receipts: CherryReceiptStore = {
+            unchecked: vi.fn(async () => [{ id: 'na', provider_message_id: 'a' }, { id: 'nb', provider_message_id: 'b' },
+                { id: 'nc', provider_message_id: 'c' }, { id: 'nd', provider_message_id: 'd' }]),
+            delivered: vi.fn(async () => undefined), undelivered: vi.fn(async () => undefined),
+        };
+        const fetchDelivery = vi.fn(async (_config: unknown, group: string) => states[group as keyof typeof states]);
+        expect(await checkCherryAlimtalkReceipts(20, deps({ fetchDelivery: fetchDelivery as never }), receipts, 5_000))
+            .toEqual({ delivered: 1, undelivered: 1 });
+        expect(receipts.unchecked).toHaveBeenCalledWith(5_000, 20);
+        expect(receipts.delivered).toHaveBeenCalledWith('na', expect.any(String));
+        expect(receipts.undelivered).toHaveBeenCalledWith('nb', '3107', expect.any(String));
+        expect(await checkCherryAlimtalkReceipts(20, deps({ solapi: null, fetchDelivery: fetchDelivery as never }), receipts)).toEqual({ delivered: 0, undelivered: 0 });
     });
 
     it('sends up to 90 bytes as a short text without a subject', async () => {
@@ -221,25 +256,16 @@ describe('cherry notices', () => {
         expect(bodies[1]).toMatchObject({ type: 'LMS', subject: 's' });
     });
 
-    it('sends Alimtalk with a text fallback, and reads refusals from the answer', async () => {
+    it('sends Alimtalk with no text substitute (대체발송 off), and reads refusals from the answer', async () => {
         const request = json(200, { groupInfo: { groupId: 'G1', count: { total: 1, registeredFailed: 0 } }, failedMessageList: [] });
-        const fallbackText = `${'가'.repeat(46)}\n\nhttps://yeosachin.com/cherry/home`;
-        const kakao = { templateId: 'tpl', variables: { target: '@x', path: 'cherry/home' }, fallbackText };
+        const kakao = { templateId: 'tpl', variables: { target: '@x', path: 'cherry/home' } };
         await expect(sendSolapi(solapi, { to: '+821012345678', subject: 's', text: 't', kakao }, request as never))
             .resolves.toEqual({ groupId: 'G1' });
         const [url, init] = request.mock.calls[0] as unknown as [string, RequestInit];
         const body = JSON.parse(String(init.body)).messages[0];
         expect(url).toBe('https://api.solapi.com/messages/v4/send-many/fast');
         expect(body).toEqual({ to: '01012345678', from: '0212345678', text: 't', type: 'ATA', subject: 's',
-            kakaoOptions: { pfId: 'pf', templateId: 'tpl', disableSms: false, variables: { '#{target}': '@x', '#{path}': 'cherry/home' } },
-            // When Kakao fails after accepting it, Solapi sends this instead of the template text.
-            replacements: [{ to: '01012345678', from: '0212345678', text: fallbackText, type: 'LMS', subject: 's' }] });
-        await sendSolapi(solapi, { to: '01012345678', subject: 's', text: 't', kakao: { ...kakao, fallbackText: 'short' } }, request as never);
-        await sendSolapi({ ...solapi, channelId: null }, { to: '01012345678', subject: 's', text: 't', kakao }, request as never);
-        const [short, noChannel] = request.mock.calls.slice(1)
-            .map(call => JSON.parse(String((call as unknown as [string, RequestInit])[1].body)).messages[0]);
-        expect(short.replacements).toEqual([{ to: '01012345678', from: '0212345678', text: 'short', type: 'SMS' }]);
-        expect(noChannel).toEqual({ to: '01012345678', from: '0212345678', text: fallbackText, type: 'LMS', subject: 's' });
+            kakaoOptions: { pfId: 'pf', templateId: 'tpl', disableSms: true, variables: { '#{target}': '@x', '#{path}': 'cherry/home' } } });
         expect((init.headers as Record<string, string>).Authorization).toMatch(/^HMAC-SHA256 apiKey=key, date=.+, salt=.+, signature=[0-9a-f]{64}$/);
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(400, { errorCode: 'ValidationError' }) as never)).rejects.toBeInstanceOf(SolapiRejectedError);
         await expect(sendSolapi(solapi, { to: '1', subject: 's', text: 't' }, json(200, {
@@ -262,7 +288,7 @@ describe('cherry texts sent by hand', () => {
         const alerts = store({ lastAlerted: async () => ['n0'] });
         const post = vi.fn(async () => true);
         expect(await alertCherryManualNotices(alerts, post, 1_000)).toBe(2);
-        expect(alerts.due).toHaveBeenCalledWith(1_000);
+        expect(alerts.due).toHaveBeenCalledWith(1_000, ['queued', 'manual']);
         const line = (post.mock.calls[0] as unknown as [string])[0];
         expect(line).toContain('2건 생겼어요 (새 맞팔 1 · 구독 시작 1)');
         expect(line).toContain('모두 2건');
@@ -287,10 +313,11 @@ describe('cherry texts sent by hand', () => {
         expect((post.mock.calls[0] as unknown as [string])[0]).toContain('1건 생겼어요 (새 맞팔 1)');
     });
 
-    it('stays quiet while texts go out on their own, and retries when Discord refuses', async () => {
-        const automatic = store({ notificationsEnabled: async () => true });
-        expect(await alertCherryManualNotices(automatic, vi.fn())).toBe('auto');
-        expect(automatic.due).not.toHaveBeenCalled();
+    it('counts only the texts the worker left while it sends Alimtalk, and retries when Discord refuses', async () => {
+        const automatic = store({ notificationsEnabled: async () => true, due: vi.fn(async () => [due[0]]) });
+        const post = vi.fn(async () => true);
+        expect(await alertCherryManualNotices(automatic, post, 1_000)).toBe(1);
+        expect(automatic.due).toHaveBeenCalledWith(1_000, ['manual']);
         const off = store();
         expect(await alertCherryManualNotices(off, vi.fn(async () => null))).toBe(0);
         expect(off.recordAlert).not.toHaveBeenCalled();

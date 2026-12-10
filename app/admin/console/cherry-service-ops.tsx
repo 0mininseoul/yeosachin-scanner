@@ -71,7 +71,7 @@ const SWITCHES = [
 ] as const;
 
 function switchCopy(key: typeof SWITCHES[number]['key'], settings: Settings, channels: CherryOverview['channels']): { role: ReactNode; other: ReactNode } {
-    const lines = `알림톡 ${channels.alimtalk ? '가능' : '없음'} · 문자 ${channels.sms ? '가능' : '없음'} · 이메일 ${channels.email ? '가능' : '없음'}`;
+    const lines = `알림톡 ${channels.alimtalk ? '가능' : '없음'} · 문자는 직접 · 이메일 ${channels.email ? '가능' : '없음'}`;
     if (key === 'sales_enabled') {
         return {
             role: '새 결제와 랜딩 아이디 조회를 받아요.',
@@ -88,8 +88,8 @@ function switchCopy(key: typeof SWITCHES[number]['key'], settings: Settings, cha
         };
     }
     return {
-        role: '새 맞팔, 구독 시작, 첫 리포트, 환불·만료 안내까지 회원 알림을 워커가 보내요.',
-        other: settings.notifications_enabled ? <>워커가 보내고 있어요. {lines}</>
+        role: '새 맞팔, 구독 시작, 첫 리포트, 환불·만료 안내까지 회원 알림을 워커가 카카오 알림톡으로 보내요. 문자는 보내지 않아요.',
+        other: settings.notifications_enabled ? <>워커가 알림톡으로 보내고 있어요. 알림톡으로 못 보낸 알림만 아래 <b>보낼 문자</b>에 떠요. {lines}</>
             : <>지금은 아래 <b>보낼 문자</b>를 체리 번호({CHERRY_NOTICE_NUMBER}) 폰에서 직접 보내요. {lines}</>,
     };
 }
@@ -105,7 +105,7 @@ function switchQuestion(key: typeof SWITCHES[number]['key'], object: string, ove
         return `${live > 0 ? `이용 중인 구독 ${live}건의` : '결제한 회원의'} 첫 목록과 매일 확인이 멈춰요.${settings.sales_enabled ? ' 판매는 켜져 있어요.' : ''} 그래도 감시를 끌까요?`;
     }
     if (key === 'notifications_enabled' && !on && overview.manualNotices.length > 0) {
-        return `켜면 보낼 문자 ${overview.manualNotices.length}건을 워커가 보내요. 손으로 이미 보낸 문자는 먼저 '보냄'을 눌러야 두 번 가지 않아요. 알림 발송을 켤까요?`;
+        return `켜면 보낼 문자 ${overview.manualNotices.length}건을 워커가 알림톡으로 보내요(알림톡으로 못 보내는 건 여기 남아요). 손으로 이미 보낸 문자는 먼저 '보냄'을 눌러야 두 번 가지 않아요. 알림 발송을 켤까요?`;
     }
     return `${object} ${on ? '끌까요' : '켤까요'}?`;
 }

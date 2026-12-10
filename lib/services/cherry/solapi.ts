@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 
 const ENDPOINT = 'https://api.solapi.com/messages/v4/send-many/fast';
+const GROUP_MESSAGES = 'https://api.solapi.com/messages/v4/groups';
 const TIMEOUT_MS = 15_000;
 
 export interface SolapiConfig {
@@ -16,10 +17,10 @@ export interface SolapiMessage {
     subject: string;
     text: string;
     /**
-     * Present for Alimtalk. When Kakao cannot deliver it after Solapi accepted it, Solapi sends `fallbackText`
-     * instead, as the same SMS or LMS a text message with it would be (`messages[].replacements`).
+     * Present for Alimtalk. Nothing replaces it when Kakao cannot deliver it (owner, 2026-12-10: no 대체발송): the
+     * worker asks Solapi afterwards and hands an undelivered notice to the operator, who texts it by hand.
      */
-    kakao?: { templateId: string; variables: Record<string, string>; fallbackText: string };
+    kakao?: { templateId: string; variables: Record<string, string> };
 }
 
 /** The provider answered and refused; nothing was sent. */
@@ -86,13 +87,11 @@ export async function sendSolapi(
         ? {
             to, from: config.sender, text: message.text, type: 'ATA', subject: message.subject,
             kakaoOptions: {
-                pfId: config.channelId, templateId: kakao.templateId, disableSms: false,
+                pfId: config.channelId, templateId: kakao.templateId, disableSms: true,
                 variables: Object.fromEntries(Object.entries(kakao.variables).map(([key, value]) => [`#{${key}}`, value])),
             },
-            // Solapi's own substitute is the template text with the button written out; ours is the usual text.
-            replacements: [textMessage(to, config.sender, kakao.fallbackText, message.subject)],
         }
-        : textMessage(to, config.sender, message.kakao?.fallbackText ?? message.text, message.subject),
+        : textMessage(to, config.sender, message.text, message.subject),
     ], allowDuplicates: false };
     let response: Response;
     let data: Record<string, unknown>;
@@ -120,3 +119,48 @@ export async function sendSolapi(
     }
     return { groupId: String(group.groupId ?? group._id ?? '').slice(0, 120) };
 }
+
+export type SolapiDelivery = { state: 'delivered' } | { state: 'pending' } | { state: 'failed'; code: string };
+
+/**
+ * What became of a message Solapi accepted, from its status code: 4000 reached the phone; 2000 (accepted, or held for
+ * balance) and 3000 (with the carrier or Kakao) are still on the way; anything else ended without reaching it, such
+ * as 3104 (not a KakaoTalk user) or 3107 (blocked Alimtalk).
+ */
+export function solapiDeliveryState(message: { statusCode?: unknown; status?: unknown }): SolapiDelivery {
+    const code = message.statusCode === null || message.statusCode === undefined ? '' : String(message.statusCode);
+    if (code === '4000') return { state: 'delivered' };
+    if (code === '' || code === '2000' || code === '3000') return { state: 'pending' };
+    return { state: 'failed', code: code.slice(0, 20) };
+}
+
+/**
+ * The outcome of the one message a notice's send created, or null when Solapi could not say. Messages sent through
+ * send-many/fast sit in a fast group; the plain group path is tried when that one does not know the id.
+ */
+export async function fetchSolapiDelivery(
+    config: Pick<SolapiConfig, 'apiKey' | 'apiSecret'>, groupId: string, request: typeof fetch = fetch,
+): Promise<SolapiDelivery | null> {
+    if (!/^[A-Za-z0-9]+$/.test(groupId)) return null;
+    for (const path of [`${GROUP_MESSAGES}/fast/${groupId}/messages`, `${GROUP_MESSAGES}/${groupId}/messages`]) {
+        let response: Response;
+        let data: Record<string, unknown>;
+        try {
+            response = await request(path, {
+                method: 'GET', signal: AbortSignal.timeout(TIMEOUT_MS),
+                headers: { Authorization: solapiAuthorization(config, new Date().toISOString(), randomBytes(16).toString('hex')) },
+            });
+            data = await response.json() as Record<string, unknown>;
+        } catch {
+            return null;
+        }
+        if (response.status === 404) continue;
+        if (!response.ok) return null;
+        const list = data.messageList;
+        const messages = list && typeof list === 'object' ? Object.values(list as Record<string, unknown>) : [];
+        const message = messages[0] as { statusCode?: unknown; status?: unknown } | undefined;
+        return message ? solapiDeliveryState(message) : null;
+    }
+    return null;
+}
+

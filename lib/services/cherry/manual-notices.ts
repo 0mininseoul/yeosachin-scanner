@@ -11,8 +11,9 @@ import { localKoreanNumber } from './solapi';
 import { loadCherrySettings, recordCherryAudit } from './store';
 
 /**
- * While "알림 발송" is off, nothing claims a queued notice: the operator sends it by hand from the notice phone
- * (CHERRY_NOTICE_NUMBER) and marks it sent in the console. These are the texts waiting for that.
+ * Texts the operator sends by hand from the notice phone (CHERRY_NOTICE_NUMBER) and marks sent in the console:
+ * every queued notice while "알림 발송" is off, and at any time the 'manual' ones, which the worker could not send
+ * as Alimtalk (owner, 2026-12-10: the worker never sends a text).
  */
 export interface CherryManualNotice {
     id: string;
@@ -24,6 +25,8 @@ export interface CherryManualNotice {
     /** Local digits for the sms: link, e.g. 01012345678. */
     phone: string | null;
     text: string | null;
+    /** Why the worker left it to the operator: 'text_only', 'alimtalk_unset' or 'kakao_<Solapi code>'. */
+    reason: string | null;
     /**
      * Why it must not go out as it is: the account was reported, the member left, the data could not be read, or it
      * waited past the 36 hours after which the worker would have let it expire.
@@ -37,20 +40,25 @@ const EXPIRE_MS = 36 * 3_600_000;
 
 interface QueuedRow {
     id: string; subscription_id: string; kind: CherryNotificationKind; report_id: string | null;
-    payload: Record<string, unknown>; created_at: string; send_after: string;
+    payload: Record<string, unknown>; created_at: string; send_after: string; status: string; error_code: string | null;
+}
+
+/** The statuses the operator sends by hand: queued ones only while the worker is not sending. */
+export function cherryManualStatuses(notificationsEnabled: boolean): readonly string[] {
+    return notificationsEnabled ? ['manual'] : ['queued', 'manual'];
 }
 
 export async function loadCherryManualNotices(
-    store: CherryNotificationStore = cherryNotificationStore, nowMs = Date.now(),
+    statuses: readonly string[], store: CherryNotificationStore = cherryNotificationStore, nowMs = Date.now(),
 ): Promise<CherryManualNotice[]> {
     const { data, error } = await supabaseAdmin.from('cherry_notifications')
-        .select('id, subscription_id, kind, report_id, payload, created_at, send_after')
-        .eq('status', 'queued').order('created_at').limit(MANUAL_LIST_LIMIT);
+        .select('id, subscription_id, kind, report_id, payload, created_at, send_after, status, error_code')
+        .in('status', [...statuses]).order('created_at').limit(MANUAL_LIST_LIMIT);
     assertNoDatabaseError('manual_notices', error);
     return Promise.all(((data ?? []) as QueuedRow[]).map(async row => {
         const base = {
             id: row.id, kind: row.kind, createdAt: row.created_at, notBefore: Date.parse(row.send_after) > nowMs ? row.send_after : null,
-            target: null, phone: null, text: null,
+            target: null, phone: null, text: null, reason: row.status === 'manual' ? row.error_code : null,
         };
         if (Date.parse(row.send_after) < nowMs - EXPIRE_MS) return { ...base, hold: 'expired' } as const;
         try {
@@ -89,8 +97,8 @@ export interface CherryManualAlertStore {
     notificationsEnabled(): Promise<boolean>;
     /** Ids the last alert covered; empty before the first alert. */
     lastAlerted(): Promise<string[]>;
-    /** Queued notices that may go out now: past their night wait and not yet past the 36-hour expiry. */
-    due(nowMs: number): Promise<{ id: string; kind: CherryNotificationKind }[]>;
+    /** Notices in these statuses that may go out now: past their night wait and not yet past the 36-hour expiry. */
+    due(nowMs: number, statuses: readonly string[]): Promise<{ id: string; kind: CherryNotificationKind }[]>;
     recordAlert(ids: string[], fresh: number): Promise<void>;
 }
 
@@ -105,8 +113,8 @@ export const cherryManualAlertStore: CherryManualAlertStore = {
         const ids = (data?.[0]?.detail as { ids?: unknown } | undefined)?.ids;
         return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : [];
     },
-    due: async nowMs => {
-        const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, kind').eq('status', 'queued')
+    due: async (nowMs, statuses) => {
+        const { data, error } = await supabaseAdmin.from('cherry_notifications').select('id, kind').in('status', [...statuses])
             .lte('send_after', new Date(nowMs).toISOString()).gte('send_after', new Date(nowMs - EXPIRE_MS).toISOString())
             .order('send_after').order('id').limit(200);
         assertNoDatabaseError('manual_alert_due', error);
@@ -119,14 +127,14 @@ export const cherryManualAlertStore: CherryManualAlertStore = {
 /**
  * Tells the operator on Discord when texts can be sent by hand, once for each notice, at the time it may go out (a
  * notice queued at night is announced in the morning). A notice that comes back to the queue, such as one released
- * after a report, is announced again. Nothing happens while notices go out on their own or when Discord is not set up.
+ * after a report, is announced again. While the worker sends, only the notices it left as texts count. Nothing
+ * happens when Discord is not set up.
  */
 export async function alertCherryManualNotices(
     store: CherryManualAlertStore = cherryManualAlertStore, post: typeof postCherryDiscordMessage = postCherryDiscordMessage,
     nowMs = Date.now(),
-): Promise<number | 'auto'> {
-    if (await store.notificationsEnabled()) return 'auto';
-    const due = await store.due(nowMs);
+): Promise<number> {
+    const due = await store.due(nowMs, cherryManualStatuses(await store.notificationsEnabled()));
     const alerted = await store.lastAlerted();
     const fresh = due.filter(notice => !alerted.includes(notice.id));
     if (fresh.length === 0) {
