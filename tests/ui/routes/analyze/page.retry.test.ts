@@ -263,7 +263,9 @@ describe('analyze page preflight transitions', () => {
             await act(async () => root.render(createElement(AnalyzePage)));
 
             expect(pageMocks.router.replace).not.toHaveBeenCalled();
-            expect(checkoutRequest).not.toHaveBeenCalled();
+            // Only the read-only lookup of an already-open checkout may run; no order is created.
+            expect(checkoutRequest.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`))
+                .toEqual([`GET /api/earlybird/checkout?preflightId=${preflightId}`]);
             expect(container.textContent).not.toContain('결제창으로 이동하고 있어요');
 
         },
