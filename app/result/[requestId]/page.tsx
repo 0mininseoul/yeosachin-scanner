@@ -191,7 +191,7 @@ export default function ResultPage({ params }: PageProps) {
     const searchParams = useSearchParams();
     const devLive = devPresentation && searchParams.get('devAnalysis') === 'live';
     const requestedPipeline = devPresentation ? 'v2' : searchParams.get('pipeline');
-    const demoReport = searchParams.get('demoReport') === '424';
+    const demoReport = searchParams.get('demoReport');
 
     useEffect(() => {
         const abortController = new AbortController();
@@ -202,7 +202,7 @@ export default function ResultPage({ params }: PageProps) {
                 let isV2Request = requestedPipeline === 'v2';
                 const query = new URLSearchParams({ pageSize: String(OWNER_RESULT_PAGE_SIZE) });
                 if (devLive) query.set('devAnalysis', 'live');
-                if (demoReport) query.set('demoReport', '424');
+                if (demoReport) query.set('demoReport', demoReport);
                 let response = await fetch(
                     requestedPipeline === 'v2'
                         ? `/api/analysis/v2/result/${requestId}?${query}`
@@ -323,7 +323,7 @@ export default function ResultPage({ params }: PageProps) {
             const cursorName = kind === 'public' ? 'femaleCursor' : 'privateCursor';
             const query = new URLSearchParams({ pageSize: String(OWNER_RESULT_PAGE_SIZE) });
             if (devLive) query.set('devAnalysis', 'live');
-            if (demoReport) query.set('demoReport', '424');
+            if (demoReport) query.set('demoReport', demoReport);
             if (cursor) query.set(cursorName, cursor);
             const response = await fetch(
                 `/api/analysis/v2/result/${requestId}?${query.toString()}`,

@@ -141,8 +141,9 @@ async function handleGET(
             }
             const fixture = await loadDemoFixtureForVersion(demo.fixture_version);
             if (!fixture) return demoJson({ error: 'Demo fixture is unavailable.' }, 503);
-            const report = demo.fixture_version === DEMO_FIXTURE_VERSION && url.searchParams.get('demoReport') === '424'
-                ? demoReport424Fixture(fixture.fixture)
+            const variant = url.searchParams.get('demoReport');
+            const report = demo.fixture_version === DEMO_FIXTURE_VERSION && (variant === '424' || variant === '424-b')
+                ? demoReport424Fixture(fixture.fixture, variant)
                 : fixture.fixture;
             return demoJson(analysisResultPageV1Schema.parse(demoResultPageFromFixture(report, {
                 requestId: demo.id,
