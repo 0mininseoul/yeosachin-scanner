@@ -6,7 +6,8 @@ import { loadPaidAnalysisFailureCauses } from '@/lib/services/analysis/failure-c
 import { readOpenRouterKeyStatus } from '@/lib/services/ai/openrouter-key-status';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
-// Operator alerts for paid orders that stopped in manual review or are still running
+// Operator alerts for paid orders that stopped in manual review (including those whose
+// target turned private or vanished and now wait for a Groble refund) or are still running
 // 30 minutes after payment, for daily AI spend nearing its safety ceiling and for the
 // OpenRouter key running low or expiring. The paid worker's five-minute recovery sweep
 // delivers them. Messages carry only an order reference, plan, times, state, error codes, the
@@ -68,6 +69,13 @@ const FULFILLMENT_STATES: Readonly<Record<string, string>> = {
     completed: '완료',
 };
 
+// A private or missing target moved the paid order to refund_pending. Groble has no
+// seller refund API, so the operator refunds it by hand.
+const REFUND_TITLES: Readonly<Record<string, string>> = {
+    TARGET_PRIVATE: '💸 대상 계정이 비공개로 바뀌어 환불이 필요해요',
+    TARGET_NOT_FOUND: '💸 대상 계정을 찾을 수 없어 환불이 필요해요',
+};
+
 function elapsedMinutes(from: string, now: Date): string {
     const minutes = Math.max(0, Math.floor((now.getTime() - new Date(from).getTime()) / 60_000));
     return minutes >= 120 ? `${Math.floor(minutes / 60)}시간 ${minutes % 60}분` : `${minutes}분`;
@@ -83,10 +91,15 @@ function safeCode(value: string | null): string {
 
 export function buildPaidAnalysisAlertPayload(item: PaidAnalysisAlertItem, now = new Date()) {
     const stopped = item.kind === 'manual_review';
+    const refundTitle = stopped && item.last_error_code ? REFUND_TITLES[item.last_error_code] : undefined;
     const fields = [
         { name: '주문', value: `\`${item.order_ref.replace(/[^0-9a-f]/g, '').slice(0, 8)}\``, inline: true },
         { name: '상품', value: PLAN_NAMES[item.plan_id] ?? '기타', inline: true },
-        { name: '현재 상태', value: FULFILLMENT_STATES[item.fulfillment_status] ?? '기타', inline: true },
+        {
+            name: '현재 상태',
+            value: refundTitle ? '환불 대기' : FULFILLMENT_STATES[item.fulfillment_status] ?? '기타',
+            inline: true,
+        },
         { name: '결제 시각', value: formatKst(new Date(item.paid_at)), inline: false },
         { name: '결제 후 경과', value: elapsedMinutes(item.paid_at, now), inline: true },
     ];
@@ -107,15 +120,22 @@ export function buildPaidAnalysisAlertPayload(item: PaidAnalysisAlertItem, now =
             fields.push({ name: '실패 단계', value: `\`${item.failed_job_key}\``, inline: true });
         }
     }
+    if (refundTitle) {
+        fields.push({
+            name: '할 일',
+            value: '인스타그램에서 비공개인지 확인 → 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
+            inline: false,
+        });
+    }
     if (!stopped && item.capacity_queued_at && !item.capacity_first_started_at) {
         fields.push({ name: '동시 실행 대기', value: elapsedMinutes(item.capacity_queued_at, now), inline: true });
     }
     return {
         embeds: [{
-            title: stopped
+            title: refundTitle ?? (stopped
                 ? `🚨 ${urgent ? '[긴급·다른 주문도 영향 가능] ' : ''}유료 분석이 멈춰 수동 검토로 넘어갔어요`
-                : '⏳ 유료 분석이 결제 후 30분 넘게 끝나지 않았어요',
-            color: stopped ? 0xED4245 : 0xFEE75C,
+                : '⏳ 유료 분석이 결제 후 30분 넘게 끝나지 않았어요'),
+            color: refundTitle ? 0x5865F2 : stopped ? 0xED4245 : 0xFEE75C,
             fields,
         }],
         allowed_mentions: { parse: [] },

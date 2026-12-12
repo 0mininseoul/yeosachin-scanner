@@ -130,6 +130,34 @@ describe('paid analysis alerts', () => {
         ]);
     });
 
+    it('asks the operator to refund a paid order whose target turned private', () => {
+        const now = new Date('2026-12-13T06:08:00+09:00');
+        const payload = buildPaidAnalysisAlertPayload(item({
+            paid_at: '2026-12-13T06:06:23+09:00',
+            last_error_code: 'TARGET_PRIVATE',
+        }), now);
+        expect(payload.embeds[0].title).toBe('💸 대상 계정이 비공개로 바뀌어 환불이 필요해요');
+        expect(payload.embeds[0].color).toBe(0x5865F2);
+        expect(payload.embeds[0].fields).toEqual([
+            { name: '주문', value: '`6233cc12`', inline: true },
+            { name: '상품', value: 'Basic', inline: true },
+            { name: '현재 상태', value: '환불 대기', inline: true },
+            { name: '결제 시각', value: '2026-12-13 06:06 (KST)', inline: false },
+            { name: '결제 후 경과', value: '1분', inline: true },
+            { name: '오류 코드', value: 'TARGET_PRIVATE', inline: true },
+            { name: '분류', value: '분석 대상 접근 불가', inline: true },
+            {
+                name: '할 일',
+                value: '인스타그램에서 비공개인지 확인 → 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
+                inline: false,
+            },
+        ]);
+        expect(JSON.stringify(payload)).not.toMatch(/instagram\.com|https?:/);
+
+        const missing = buildPaidAnalysisAlertPayload(item({ last_error_code: 'TARGET_NOT_FOUND' }), now);
+        expect(missing.embeds[0].title).toBe('💸 대상 계정을 찾을 수 없어 환불이 필요해요');
+    });
+
     it('adds the root cause, its category and the failed job to a stopped order only', async () => {
         const stoppedId = '7d0f4c1e-1111-4a2b-8c3d-000000000001';
         const slowId = '7d0f4c1e-1111-4a2b-8c3d-000000000002';
