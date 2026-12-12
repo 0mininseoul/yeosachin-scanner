@@ -295,7 +295,8 @@ export async function stageKakaoSignupDiscordProfile(
         const { error } = profile.lastSignInAt
             ? await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v3', {
                 ...args,
-                p_last_sign_in_at: profile.lastSignInAt,
+                // GoTrue can return nanoseconds. Its database driver stores microseconds.
+                p_last_sign_in_at: profile.lastSignInAt.replace(/(\.\d{6})\d+(?=(?:Z|[+-]\d{2}:\d{2})$)/, '$1'),
             })
             : await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v2', args);
         if (error) {
