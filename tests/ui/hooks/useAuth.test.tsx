@@ -64,13 +64,18 @@ describe('useAuth session lock', () => {
         });
         await auth.initialize();
         createClient.mockReturnValue({ auth });
+        const initialProfileStarted = deferred<void>();
         const profileStarted = deferred<void>();
         const pendingProfile = deferred<Response>();
-        const profileFetch = vi.fn(async () => Response.json({ user: { id: account.id } }));
+        const profileFetch = vi.fn(async () => {
+            initialProfileStarted.resolve();
+            return Response.json({ user: { id: account.id } });
+        });
         vi.stubGlobal('fetch', profileFetch);
 
         await act(async () => root.render(<Harness />));
-        await act(async () => vi.waitFor(() => expect(state.loading).toBe(false)));
+        await act(async () => { await initialProfileStarted.promise; });
+        expect(state.loading).toBe(false);
         profileFetch.mockImplementation(async () => {
             profileStarted.resolve();
             return pendingProfile.promise;

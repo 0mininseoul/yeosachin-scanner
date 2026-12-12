@@ -12,6 +12,7 @@ export interface KakaoSignupProfile {
     birthyear: unknown;
     gender: unknown;
     signedUpAt: Date;
+    lastSignInAt?: string;
     attributionLabel?: string | null;
     attributionOrigin?: string | null;
     cherrySignup?: boolean;
@@ -281,7 +282,7 @@ export async function stageKakaoSignupDiscordProfile(
 ): Promise<void> {
     const payload = kakaoSignupProfileForOutbox(profile);
     try {
-        const { error } = await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v2', {
+        const args = {
             p_user_id: userId,
             p_masked_name: payload.masked_name,
             p_birthyear: payload.birthyear,
@@ -290,7 +291,13 @@ export async function stageKakaoSignupDiscordProfile(
             p_attribution_label: payload.attribution_label,
             p_attribution_origin: payload.attribution_origin,
             p_cherry_signup: profile.cherrySignup ?? false,
-        });
+        };
+        const { error } = profile.lastSignInAt
+            ? await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v3', {
+                ...args,
+                p_last_sign_in_at: profile.lastSignInAt,
+            })
+            : await supabaseAdmin.rpc('set_kakao_signup_discord_outbox_profile_v2', args);
         if (error) {
             operationalFailure('OUTBOX_PROFILE_STAGE_FAILED');
             return;

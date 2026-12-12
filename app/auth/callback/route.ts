@@ -58,12 +58,14 @@ async function stageUnavailableKakaoSignupProfile(
     userId: string,
     signedUpAt: Date,
     attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
+    lastSignInAt: string | undefined,
 ): Promise<void> {
     await stageKakaoSignupDiscordProfile(userId, {
         name: null,
         birthyear: null,
         gender: null,
         signedUpAt,
+        lastSignInAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
         cherrySignup: attribution.cherrySignup,
     });
@@ -95,6 +97,7 @@ async function syncKakaoProfile(
     kakaoIdentityIds: readonly string[],
     signedUpAt: Date,
     attribution: { label: string | null; origin: string | null; cherrySignup: boolean },
+    lastSignInAt: string | undefined,
 ): Promise<'PROVIDER_ERROR' | 'INTERNAL_ERROR' | 'ACCOUNT_RETIRED' | null> {
     const res = await fetch('https://kapi.kakao.com/v2/user/me', {
         headers: { Authorization: `Bearer ${providerToken}` },
@@ -102,7 +105,7 @@ async function syncKakaoProfile(
     });
     if (!res.ok) {
         console.error('Kakao /v2/user/me failed:', res.status);
-        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
+        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution, lastSignInAt);
         return 'PROVIDER_ERROR';
     }
     const data = asRecord(await res.json());
@@ -110,7 +113,7 @@ async function syncKakaoProfile(
         ? String(data.id)
         : data.id;
     if (typeof subject !== 'string' || !kakaoIdentityIds.includes(subject)) {
-        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
+        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution, lastSignInAt);
         return 'PROVIDER_ERROR';
     }
     const account = asRecord(data.kakao_account);
@@ -157,7 +160,7 @@ async function syncKakaoProfile(
             && error.code === 'ACCOUNT_RETIRED') {
             return 'ACCOUNT_RETIRED';
         }
-        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution);
+        await stageUnavailableKakaoSignupProfile(userId, signedUpAt, attribution, lastSignInAt);
         return 'INTERNAL_ERROR';
     }
     await stageKakaoSignupDiscordProfile(userId, {
@@ -165,6 +168,7 @@ async function syncKakaoProfile(
         birthyear: account.birthyear,
         gender: account.gender,
         signedUpAt,
+        lastSignInAt,
         attributionLabel: attribution.label, attributionOrigin: attribution.origin,
         cherrySignup: attribution.cherrySignup,
     });
@@ -501,6 +505,7 @@ async function handleGET(
             .filter(identity => identity.provider === 'kakao')
             .map(identity => identity.id);
         const signedUpAt = new Date(authedUser.created_at ?? Date.now());
+        const lastSignInAt = authedUser.last_sign_in_at;
         // Some supported test/runtime cookie adapters expose only the Supabase
         // getAll/setAll surface; absence simply means no attribution label.
         const getAttributionCookie = (cookieStore as { get?: (name: string) => { value?: string } | undefined }).get;
@@ -532,7 +537,7 @@ async function handleGET(
             | 'ACCOUNT_RETIRED'
             | null;
         if (!session?.provider_token || kakaoIdentityIds.length === 0) {
-            await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution);
+            await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution, lastSignInAt);
             errorCode = 'PROVIDER_ERROR';
         } else {
             try {
@@ -543,10 +548,11 @@ async function handleGET(
                     kakaoIdentityIds,
                     signedUpAt,
                     attribution,
+                    lastSignInAt,
                 );
             } catch {
                 console.error('Kakao profile sync failed');
-                await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution);
+                await stageUnavailableKakaoSignupProfile(authedUser.id, signedUpAt, attribution, lastSignInAt);
                 errorCode = 'INTERNAL_ERROR';
             }
         }

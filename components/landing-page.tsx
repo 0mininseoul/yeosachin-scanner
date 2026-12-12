@@ -248,21 +248,18 @@ export default function LandingPage({
             <InstagramLookupLink />
             {heroError && <p className="mt-1 px-1 text-[12px] text-blood">{heroError}</p>}
             <div className="mt-3">
-            <PrimaryButton onClick={handleStart} size="lg" disabled={starting}>
-              {starting ? (
-                <>
+              <PrimaryButton onClick={handleStart} size="lg" disabled={starting}>
+                {starting && (
                   <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />
-                  판독 요청 중…
-                </>
-              ) : (
-                <>
-                  지금 바로 확인하기
+                )}
+                {/* Keep the label element mounted when a browser translator replaces its text. */}
+                <span>{starting ? '판독 요청 중…' : '지금 바로 확인하기'}</span>
+                {!starting && (
                   <span aria-hidden className="transition-transform group-hover:translate-x-0.5">
                     →
                   </span>
-                </>
-              )}
-            </PrimaryButton>
+                )}
+              </PrimaryButton>
             </div>
             <p className="mt-2.5 text-center text-[12px] text-fg-mute">
               판독 결과는 상대방에게 절대 통보되지 않습니다.

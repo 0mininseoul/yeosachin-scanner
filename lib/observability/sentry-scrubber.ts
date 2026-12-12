@@ -20,6 +20,9 @@ const DISCORD_API_URL = /https?:\/\/(?:canary\.)?discord(?:app)?\.com\/api\/v\d+
 const SENTRY_SERVICE_HOOK_URL = /https?:\/\/[^\s"']+\/api\/webhooks\/sentry\/[^\s/?#"']+(?:\?[^\s"']*)?/giu;
 const INSTAGRAM_URL = /https?:\/\/[^\s"']*(?:instagram\.com|cdninstagram\.com|fbcdn\.net)[^\s"']*/giu;
 
+const BUILD_CHUNK = /^app:\/\/\/_next\/static\/chunks\/[a-z0-9][a-z0-9_-]{0,79}-[a-f0-9]{12,32}\.js$/i;
+const BUILD_DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
 function isExternalWebKitBridgeError(event: ErrorEvent): boolean {
     return event.exception?.values?.some(exception =>
         exception.value?.includes('window.webkit.messageHandlers')
@@ -90,6 +93,35 @@ export function scrubSentryEvent(event: ErrorEvent): ErrorEvent | null {
     return sanitized;
 }
 
+// Keep only the SDK's source-map image fields for hashed Next.js build chunks
+// referenced by this exception. Never restore arbitrary URLs, UUIDs or metadata.
+function restoreBrowserSourceMaps(event: ErrorEvent, sanitized: ErrorEvent): void {
+    delete sanitized.debug_meta;
+    const frames = event.exception?.values?.flatMap(value => value.stacktrace?.frames ?? []) ?? [];
+    const buildPaths = new Set(frames.flatMap(frame => [frame.filename, frame.abs_path]));
+    const images = (event.debug_meta?.images ?? []).flatMap(image =>
+        image.type === 'sourcemap'
+        && BUILD_CHUNK.test(image.code_file)
+        && BUILD_DEBUG_ID.test(image.debug_id)
+        && buildPaths.has(image.code_file)
+            ? [{ type: image.type, code_file: image.code_file, debug_id: image.debug_id }]
+            : []
+    );
+    if (images.length === 0) return;
+    sanitized.debug_meta = { images };
+
+    const mappedPaths = new Set(images.map(image => image.code_file));
+    event.exception?.values?.forEach((value, exceptionIndex) => {
+        const sanitizedFrames = sanitized.exception?.values?.[exceptionIndex]?.stacktrace?.frames;
+        value.stacktrace?.frames?.forEach((frame, index) => {
+            const sanitizedFrame = sanitizedFrames?.[index];
+            if (!sanitizedFrame) return;
+            if (frame.filename && mappedPaths.has(frame.filename)) sanitizedFrame.filename = frame.filename;
+            if (frame.abs_path && mappedPaths.has(frame.abs_path)) sanitizedFrame.abs_path = frame.abs_path;
+        });
+    });
+}
+
 export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
     const exceptions = event.exception?.values;
     const exception = exceptions?.length === 1 ? exceptions[0] : undefined;
@@ -108,7 +140,9 @@ export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
         && !frames?.length) {
         return null;
     }
-    return scrubSentryEvent(event);
+    const sanitized = scrubSentryEvent(event);
+    if (sanitized) restoreBrowserSourceMaps(event, sanitized);
+    return sanitized;
 }
 
 export function scrubSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {

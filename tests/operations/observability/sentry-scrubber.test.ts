@@ -72,6 +72,33 @@ describe('Sentry privacy scrubber', () => {
         })).not.toBeNull();
     });
 
+    it('preserves matched build source-map references only in browser stack metadata', () => {
+        const chunk = 'app:///_next/static/chunks/7716-5470c3e23653748e.js';
+        const debugId = '123e4567-e89b-42d3-a456-426614174000';
+        const otherChunk = 'app:///_next/static/chunks/2444-1111c3e236537488.js';
+        const urlWithSecret = `${chunk}?token=secret-that-must-not-leak`;
+        const image = { type: 'sourcemap' as const, code_file: chunk, debug_id: debugId };
+        const event = {
+            type: undefined,
+            message: debugId,
+            debug_meta: { images: [
+                image,
+                { ...image, code_file: otherChunk },
+                { ...image, code_file: urlWithSecret },
+            ] },
+            exception: { values: [
+                { stacktrace: { frames: [{ filename: chunk }, { filename: urlWithSecret }] } },
+            ] },
+        };
+
+        const result = scrubBrowserSentryEvent(event);
+        expect(result?.debug_meta).toEqual({ images: [image] });
+        expect(result?.exception?.values?.[0].stacktrace?.frames?.[0].filename).toBe(chunk);
+        expect(result?.message).not.toContain(debugId);
+        expect(JSON.stringify(result)).not.toContain('secret-that-must-not-leak');
+        expect(JSON.stringify(scrubSentryEvent(event))).not.toContain(debugId);
+    });
+
     it('removes request/user PII and recursively redacts secrets from events and breadcrumbs', () => {
         const webhook = 'https://discord.com/api/webhooks/123/very-secret';
         const discordChannelUrl = 'https://discord.com/api/v10/channels/1525023310675710092/messages';

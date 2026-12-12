@@ -42,6 +42,10 @@ const naverAttribution = readFileSync(new URL(
     '../../../supabase/migrations/20261205031500_add_naver_signup_and_preflight_attribution.sql',
     import.meta.url,
 ), 'utf8');
+const lateSignupRecovery = readFileSync(new URL(
+    '../../../supabase/migrations/20261213040000_recover_late_first_kakao_signup_notification.sql',
+    import.meta.url,
+), 'utf8');
 const KAKAO_ID = '123e4567-e89b-42d3-a456-426614174000';
 let db: PGlite;
 
@@ -58,6 +62,8 @@ beforeAll(async () => {
         CREATE TABLE auth.users (
             id uuid PRIMARY KEY,
             raw_app_meta_data jsonb NOT NULL DEFAULT '{}'::jsonb,
+            last_sign_in_at timestamptz,
+            deleted_at timestamptz,
             created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp()
         );
     `);
@@ -74,6 +80,7 @@ beforeAll(async () => {
         CREATE TABLE public.users (
             id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
             name text,
+            created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
             signup_attribution_label TEXT CONSTRAINT users_signup_attribution_label_check CHECK (signup_attribution_label IS NULL)
         );
         CREATE TABLE public.analysis_preflights (
@@ -92,6 +99,7 @@ beforeAll(async () => {
         );
     `);
     await db.exec(naverAttribution);
+    await db.exec(lateSignupRecovery);
 }, 30_000);
 
 afterAll(async () => db.close());
@@ -225,6 +233,82 @@ describe('Kakao signup Discord durable outbox', () => {
             failure_code: 'DISCORD_CLAIM_LEASE_EXPIRED_AMBIGUOUS',
         });
     }, 30_000);
+
+    it('stages a late first sign-in after source recovery and claims the confirmed destination once', async () => {
+        const userId = 'b23e4567-e89b-42d3-a456-426614174000';
+        await db.query(`
+            INSERT INTO auth.users (id, raw_app_meta_data, created_at)
+            VALUES ($1, '{"provider":"kakao"}', clock_timestamp() - interval '8 minutes')
+        `, [userId]);
+        await db.query(`
+            UPDATE public.kakao_signup_discord_outbox
+            SET created_at = signed_up_at
+            WHERE user_id = $1
+        `, [userId]);
+        await db.query('SELECT public.recover_unstaged_kakao_signup_discord_outbox()');
+        const { rows: [{ sign_in_at: signInAt }] } = await db.query<{ sign_in_at: string }>(
+            'UPDATE auth.users SET last_sign_in_at = clock_timestamp() WHERE id = $1 RETURNING last_sign_in_at::text AS sign_in_at',
+            [userId],
+        );
+        await db.query('INSERT INTO public.users (id) VALUES ($1)', [userId]);
+
+        await db.exec('SET ROLE service_role');
+        try {
+            const stage = `SELECT public.set_kakao_signup_discord_outbox_profile_v3(
+                $1, NULL, NULL, NULL, clock_timestamp() - interval '8 minutes', $2, NULL, $3, $4
+            ) AS staged`;
+            const earlierSignIn = new Date(Date.parse(signInAt) - 1_000).toISOString();
+            expect((await db.query(stage, [userId, '직접 방문', false, earlierSignIn])).rows)
+                .toEqual([{ staged: false }]);
+            expect((await db.query(stage, [userId, 'UTM: 네이버', true, signInAt])).rows)
+                .toEqual([{ staged: true }]);
+            expect((await db.query(stage, [userId, '직접 방문', false, signInAt])).rows).toEqual([{ staged: false }]);
+            expect((await db.query('SELECT id FROM public.claim_kakao_signup_discord_outbox($1, 1)', [userId])).rows)
+                .toEqual([]);
+            const claim = 'SELECT cherry_signup, attribution_label, attempts FROM public.claim_kakao_signup_discord_outbox_v2($1, 1)';
+            expect((await db.query(claim, [userId])).rows)
+                .toEqual([{ cherry_signup: true, attribution_label: 'UTM: 네이버', attempts: 1 }]);
+            expect((await db.query(claim, [userId])).rows).toEqual([]);
+        } finally {
+            await db.exec('RESET ROLE');
+        }
+    });
+
+    it.each(['no profile', 'existing profile', 'attempted delivery', 'unknown destination'] as const)(
+        'preserves an exhausted source recovery when there is %s',
+        async scenario => {
+            const userId = (await db.query<{ id: string }>('SELECT gen_random_uuid() AS id')).rows[0].id;
+            const { rows: [{ sign_in_at: signInAt }] } = await db.query<{ sign_in_at: string }>(`
+                INSERT INTO auth.users (id, raw_app_meta_data, created_at, last_sign_in_at)
+                VALUES ($1, '{"provider":"kakao"}', clock_timestamp() - interval '8 minutes', clock_timestamp())
+                RETURNING last_sign_in_at::text AS sign_in_at
+            `, [userId]);
+            if (scenario !== 'no profile') {
+                await db.query(`
+                    INSERT INTO public.users (id, created_at)
+                    VALUES ($1, clock_timestamp() - CASE WHEN $2 THEN interval '1 minute' ELSE interval '0' END)
+                `, [userId, scenario === 'existing profile']);
+            }
+            await db.query(`
+                UPDATE public.kakao_signup_discord_outbox
+                SET status = 'failed', failure_code = 'SIGNUP_SOURCE_UNAVAILABLE',
+                    profile_staged_at = clock_timestamp(), attempts = $2
+                WHERE user_id = $1
+            `, [userId, scenario === 'attempted delivery' ? 1 : 0]);
+
+            await db.exec('SET ROLE service_role');
+            try {
+                const result = await db.query(`SELECT public.set_kakao_signup_discord_outbox_profile_v3(
+                    $1, NULL, NULL, NULL, clock_timestamp() - interval '8 minutes', NULL, NULL, $2, $3
+                ) AS staged`, [userId, scenario === 'unknown destination' ? null : true, signInAt]);
+                expect(result.rows).toEqual([{ staged: false }]);
+                expect((await db.query('SELECT id FROM public.claim_kakao_signup_discord_outbox_v2($1, 1)', [userId])).rows)
+                    .toEqual([]);
+            } finally {
+                await db.exec('RESET ROLE');
+            }
+        },
+    );
 
     it('expires an unclassified signup without sending it to either thread', async () => {
         const userId = '423e4567-e89b-42d3-a456-426614174000';
