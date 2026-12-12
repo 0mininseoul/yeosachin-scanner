@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     scrubSentryEvent,
+    scrubBrowserSentryEvent,
     scrubSentryBreadcrumb,
     scrubSentrySpan,
     scrubSentryTransaction,
@@ -25,6 +26,50 @@ describe('Sentry privacy scrubber', () => {
         });
 
         expect(result).toBeNull();
+    });
+
+    it('drops the Android bridge exception only with the injected performance logger frame', () => {
+        const event = {
+            type: undefined,
+            exception: {
+                values: [{
+                    type: 'Error',
+                    value: 'Error invoking postMessage: Java object is gone',
+                    stacktrace: {
+                        frames: [{ filename: 'app://navigation_performance_logger_android', function: 'sendDataToNative' }],
+                    },
+                }],
+            },
+        };
+
+        expect(scrubBrowserSentryEvent(event)).toBeNull();
+        expect(scrubSentryEvent(event)).not.toBeNull();
+        event.exception.values[0].stacktrace.frames[0].filename = 'app:///_next/static/chunks/app.js';
+        expect(scrubBrowserSentryEvent(event)).not.toBeNull();
+    });
+
+    it('drops the stackless browser teardown rejection while preserving other aborts and handled errors', () => {
+        const exception = {
+            type: 'AbortError',
+            value: 'Promise was rejected because the browsing context is going away',
+            mechanism: { type: 'auto.browser.global_handlers.onunhandledrejection', handled: false },
+        };
+        const event = { type: undefined, exception: { values: [exception] } };
+
+        expect(scrubBrowserSentryEvent(event)).toBeNull();
+        expect(scrubSentryEvent(event)).not.toBeNull();
+        expect(scrubBrowserSentryEvent({
+            ...event,
+            exception: { values: [{ ...exception, value: 'The operation was aborted.' }] },
+        })).not.toBeNull();
+        expect(scrubBrowserSentryEvent({
+            ...event,
+            exception: { values: [{ ...exception, mechanism: { type: 'generic', handled: true } }] },
+        })).not.toBeNull();
+        expect(scrubBrowserSentryEvent({
+            ...event,
+            exception: { values: [{ ...exception, stacktrace: { frames: [{ filename: 'app:///app.js' }] } }] },
+        })).not.toBeNull();
     });
 
     it('removes request/user PII and recursively redacts secrets from events and breadcrumbs', () => {

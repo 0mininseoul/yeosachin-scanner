@@ -21,6 +21,15 @@ describe('Sentry configuration', () => {
         expect(options.beforeBreadcrumb).toBeTypeOf('function');
     });
 
+    it.each(['production', 'preview'] as const)('uses the public Vercel environment in a %s browser bundle', environment => {
+        vi.stubEnv('VERCEL_ENV', undefined);
+        vi.stubEnv('NEXT_PUBLIC_VERCEL_ENV', environment);
+        const options = { dsn: 'https://public@example.ingest/1', traceRate: undefined, enabled: 'true' as const };
+
+        expect(sentryOptions({ ...options, browser: true }).environment).toBe(environment);
+        expect(sentryOptions(options).environment).toBe('development');
+    });
+
     it('requires explicit enablement even for a production DSN', () => {
         vi.stubEnv('VERCEL_ENV', 'production');
         expect(sentryOptions({ dsn: 'https://public@example.ingest/1', traceRate: undefined, enabled: 'false' }).enabled).toBe(false);
