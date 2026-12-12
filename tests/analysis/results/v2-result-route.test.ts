@@ -372,6 +372,21 @@ describe('analysis V2 owner result route', () => {
         expect(examplePage.femaleNextCursor).toBe(originalPage.femaleNextCursor);
         expect(examplePage.privateNextCursor).toBe(originalPage.privateNextCursor);
 
+        const secondExample = await GET(new Request(`${endpoint}&demoReport=424-b`), context());
+        expect(secondExample.status).toBe(200);
+        const firstCandidate = examplePage.femaleAccounts[0];
+        const rename = (text: string) => text.replaceAll('박건우', '정민재').replaceAll('윤서아', '서유나');
+        await expect(secondExample.json()).resolves.toEqual({
+            ...examplePage,
+            summary: { ...examplePage.summary, targetFullName: '정민재' },
+            femaleAccounts: [{
+                ...firstCandidate,
+                fullName: '서유나',
+                oneLineOverview: rename(firstCandidate.oneLineOverview),
+                highRiskNarrative: firstCandidate.highRiskNarrative.map(rename),
+            }],
+        });
+
         const pageTwo = `${endpoint}&femaleCursor=${examplePage.femaleNextCursor}`;
         const originalNext = await GET(new Request(pageTwo), context());
         const exampleNext = await GET(new Request(`${pageTwo}&demoReport=424`), context());

@@ -1111,8 +1111,10 @@ export function createDemoFixture(
 }
 
 /** Screenshot variant of the operator demo. Keep its original candidate roster and rankings. */
-export function demoReport424Fixture(fixture: DemoFixture): DemoFixture {
-    const targetFullName = '박건우';
+export function demoReport424Fixture(fixture: DemoFixture, variant: '424' | '424-b'): DemoFixture {
+    const [targetFullName, firstCandidateName] = variant === '424-b'
+        ? ['정민재', '서유나']
+        : ['박건우', '윤서아'];
     const targetInstagramId = 'geonwoo.park_27';
     const genderStats = { male: 120, female: 104, unknown: 12 };
     const publicMutuals = genderStats.male + genderStats.female + genderStats.unknown;
@@ -1136,7 +1138,7 @@ export function demoReport424Fixture(fixture: DemoFixture): DemoFixture {
             genderStats,
         },
         publicAccounts: fixture.publicAccounts.map((account, index, accounts) => {
-            const alternateName = account.featuredRank === 1 ? '윤서아' : null;
+            const alternateName = account.featuredRank === 1 ? firstCandidateName : null;
             const updateNames = (text: string) => {
                 const withTargetName = updateTargetName(text);
                 return alternateName && account.fullName
