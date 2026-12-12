@@ -674,6 +674,7 @@ describe('OAuth callback redirects', () => {
     });
 
     it('records a bounded Kakao profile-sync failure without the provider token', async () => {
+        const lastSignInAt = '2026-12-03T00:02:30.863369789Z';
         const userId = '123e4567-e89b-42d3-a456-426614174000';
         mocks.exchangeCodeForSession.mockResolvedValue({
             data: {
@@ -681,6 +682,7 @@ describe('OAuth callback redirects', () => {
                 user: {
                     id: userId,
                     email: 'private@example.com',
+                    last_sign_in_at: lastSignInAt,
                     app_metadata: { provider: 'kakao' },
                     identities: [{ id: '11223344', provider: 'kakao' }],
                 },
@@ -694,6 +696,10 @@ describe('OAuth callback redirects', () => {
         ));
 
         expect(response.status).toBe(307);
+        expect(mocks.accountRpc).toHaveBeenCalledWith(
+            'set_kakao_signup_discord_outbox_profile_v3',
+            expect.objectContaining({ p_last_sign_in_at: '2026-12-03T00:02:30.863369Z', p_cherry_signup: false }),
+        );
         expect(mocks.emit).toHaveBeenCalledWith({
             event: 'auth.profile_sync_failed',
             severity: 'warn',
