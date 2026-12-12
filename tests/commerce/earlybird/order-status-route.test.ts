@@ -522,6 +522,53 @@ describe('earlybird owner order status route', () => {
         expect(mocks.from).not.toHaveBeenCalled();
     });
 
+    it('explains a refund for a target that turned private', async () => {
+        installQueries(orderRow({ status: 'refund_pending', payment_id: 'payment-1' }));
+        mocks.rpc.mockImplementation(async (name: string) => (
+            name === 'load_earlybird_target_refund_reason_v1'
+                ? { data: 'TARGET_PRIVATE', error: null }
+                : { data: null, error: null }
+        ));
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        await expect(response.json()).resolves.toMatchObject({
+            order: { systemStatus: 'refund_pending', displayStatus: '환불 처리 중', targetUnavailable: 'private' },
+        });
+        expect(mocks.rpc).toHaveBeenCalledWith('load_earlybird_target_refund_reason_v1', { p_order_id: ORDER_ID });
+    });
+
+    it('explains a refunded order whose target could not be found', async () => {
+        installQueries(orderRow({ status: 'refunded', payment_id: 'payment-1' }));
+        mocks.rpc.mockImplementation(async (name: string) => (
+            name === 'load_earlybird_target_refund_reason_v1'
+                ? { data: 'TARGET_NOT_FOUND', error: null }
+                : { data: null, error: null }
+        ));
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        await expect(response.json()).resolves.toMatchObject({
+            order: { systemStatus: 'refunded', targetUnavailable: 'not_found' },
+        });
+    });
+
+    it('keeps the generic refund card when the reason cannot be read', async () => {
+        installQueries(orderRow({ status: 'refund_pending', payment_id: 'payment-1' }));
+        mocks.rpc.mockImplementation(async (name: string) => (
+            name === 'load_earlybird_target_refund_reason_v1'
+                ? { data: null, error: { code: 'PGRST202', message: 'missing function' } }
+                : { data: null, error: null }
+        ));
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        const body = await response.json();
+        expect(response.status).toBe(200);
+        expect(body.order.displayStatus).toBe('환불 처리 중');
+        expect(body.order).not.toHaveProperty('targetUnavailable');
+    });
+
+    it('does not read a refund reason for an order still being analysed', async () => {
+        installQueries(orderRow({ status: 'paid' }));
+        await GET(new Request('https://example.com/api/earlybird/orders/latest'));
+        expect(mocks.rpc).not.toHaveBeenCalledWith('load_earlybird_target_refund_reason_v1', expect.anything());
+    });
+
     it('shows a result link only after a completed result is rechecked for the same owner', async () => {
         installQueries(orderRow({
             status: 'completed',

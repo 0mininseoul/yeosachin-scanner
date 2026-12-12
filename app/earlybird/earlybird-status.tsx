@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, CircleCheck, Mail } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { BrandMark, CaseCard, Eyebrow, PrimaryButton } from '@/components/case-ui';
+import { BrandMark, CaseCard, Eyebrow, PrimaryButton, primaryCls } from '@/components/case-ui';
 import { PaidAnalysisFailure } from '@/components/paid-analysis-failure';
 import { useAuth } from '@/hooks/useAuth';
 import type { EarlybirdOrderStatusDto } from '@/lib/services/earlybird/order-status';
@@ -254,6 +254,30 @@ export function EarlybirdStatus({
             }
         );
     };
+
+    if (currentOrder.targetUnavailable
+        && (currentOrder.systemStatus === 'refund_pending' || currentOrder.systemStatus === 'refunded')) {
+        return (
+            <div role="status">
+                <CaseCard className="mt-8 p-7 text-center" bracket="var(--color-amber)">
+                    <Eyebrow className="justify-center">분석 불가</Eyebrow>
+                    <h1 className="mt-3 text-[22px] font-extrabold tracking-tight text-fg">
+                        {currentOrder.targetUnavailable === 'private'
+                            ? '입력해주신 계정이 비공개 계정으로 전환돼서 분석이 불가능합니다'
+                            : '입력해주신 계정을 찾을 수 없어 분석이 불가능합니다'}
+                    </h1>
+                    <p className="mt-3 text-[13px] leading-relaxed text-fg-dim">
+                        {currentOrder.systemStatus === 'refunded'
+                            ? '결제 금액은 전액 환불됐어요.'
+                            : '결제 금액은 전액 환불해 드려요. 환불이 끝나면 이 화면에 환불 완료로 표시돼요.'}
+                    </p>
+                    <Link href="/" prefetch={false} className={`${primaryCls} mt-6 w-full`}>
+                        다른 계정 확인하기
+                    </Link>
+                </CaseCard>
+            </div>
+        );
+    }
 
     if (currentOrder.analysisFailure) {
         return <PaidAnalysisFailure className="mt-8" />;
