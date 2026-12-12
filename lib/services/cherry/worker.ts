@@ -5,6 +5,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { captureCherryAvatars } from './avatars';
 import { processCherryRefunds, processDueBilling, reconcileCherryPayments } from './billing';
 import { collectCherryProfilesWithFallback, processCherryCheck } from './checks';
+import { processNicepay, reconcileNicepay, expireNicepayKeys } from './nicepay-billing';
 import { cherryErrorCode } from './errors';
 import { deleteCherryImages } from './images';
 import { alertCherryBaselineDelays, alertCherryManualNotices } from './manual-notices';
@@ -123,6 +124,9 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     await step('report_accounts', () => resolveReportAccounts(Math.min(deadlineAtMs, Date.now() + 120_000)));
     await step('payments', () => reconcileCherryPayments(10));
     await step('billing', () => processDueBilling(5));
+    await step('nicepay_billing', () => processNicepay(deadlineAtMs));
+    await step('nicepay_reconcile', () => reconcileNicepay(deadlineAtMs));
+    await step('nicepay_expire', () => expireNicepayKeys(deadlineAtMs));
     await step('payment_discord', () => deliverCherryPaymentDiscordNotifications({ limit: 10 }));
     await step('refunds', () => processCherryRefunds(5));
     // The welcome notice tells the member what the notices are (Alimtalk 체리_구독시작).

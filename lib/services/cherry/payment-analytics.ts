@@ -17,7 +17,7 @@ const paymentSchema = z.object({
     id: z.string().uuid(),
     user_id: z.string().uuid(),
     cycle: z.number().int().positive(),
-    provider: z.enum(['groble', 'toss']),
+    provider: z.enum(['groble', 'toss', 'nicepay']),
     offer_code: z.string().max(64),
     amount_krw: z.number().int().positive(),
     paid_at: z.string().refine(value => Number.isFinite(Date.parse(value))),

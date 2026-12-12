@@ -9,6 +9,7 @@ export interface CherryPlanOption {
     code: CherryPlanCode;
     term: CherryPlanTerm;
     priceKrw: number;
+    kakaoPay?: import('./contracts').NicepayTerms;
     monthlyKrw: number;
     discountPct: number;
     perDayKrw: number;

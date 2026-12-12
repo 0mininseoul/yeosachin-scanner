@@ -78,3 +78,22 @@ export function CherryPaymentWatch() {
     }, [router]);
     return <div className="ch-spinner" role="status" aria-label="결제 확인 중" />;
 }
+
+export function NicepayConfirmation({ end, base, cap }: { end: string; base: number; cap: number }) {
+    const router = useRouter();
+    const [busy, setBusy] = useState(false);
+    const [failed, setFailed] = useState(false);
+    async function confirm() {
+        setBusy(true);
+        try {
+            const { data } = await post('/api/cherry/nicepay/confirm', { end, base, cap });
+            if (data.done) return router.refresh();
+        } catch { /* show retry guidance below */ }
+        setFailed(true);
+        setBusy(false);
+    }
+    return <>
+        <button type="button" className="ch-button" disabled={busy} onClick={confirm}>정가 전환과 카카오페이 자동결제에 동의</button>
+        {failed ? <p className="ch-error" role="alert">동의가 저장되지 않았어요. 새로고침 후 다시 확인해 주세요.</p> : null}
+    </>;
+}

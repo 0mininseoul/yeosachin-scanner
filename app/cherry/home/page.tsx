@@ -47,15 +47,25 @@ async function loadProgress(subscription: CherrySubscription, nowMs: number) {
 }
 
 
+async function nicepaySchedule(subscription: CherrySubscription) {
+    if (subscription.payment_provider !== 'nicepay' || subscription.status !== 'active') return null;
+    const { data, error } = await supabaseAdmin.from('cherry_nicepay_agreements')
+        .select('base_krw,unit_krw,cap_krw,included,confirmed_for,cherry_payments!inner(granted)')
+        .eq('subscription_id', subscription.id).eq('cherry_payments.granted', true).maybeSingle();
+    assertNoDatabaseError('nicepay_schedule', error);
+    return data;
+}
+
 async function loadHome(userId: string) {
     const nowMs = Date.now();
     const subscription = await loadMemberSubscription(userId);
-    const [overview, refund, renewalPriceKrw, suspended, progress] = subscription ? await Promise.all([
+    const [overview, refund, renewalPriceKrw, suspended, progress, schedule] = subscription ? await Promise.all([
         loadMemberOverview(subscription), loadRefund(subscription.id), cherryRpc<number>('cherry_renewal_price', { p_subscription: subscription.id }),
         isCherrySubscriptionSuspended(subscription.id),
         ['preparing', 'active'].includes(subscription.status) ? loadProgress(subscription, nowMs) : null,
-    ]) : [null, null, 0, false, null];
-    return { subscription, overview, refund, renewalPriceKrw, nowMs, suspended, progress };
+        nicepaySchedule(subscription),
+    ]) : [null, null, 0, false, null, null];
+    return { subscription, overview, refund, renewalPriceKrw, nowMs, suspended, progress, schedule };
 }
 
 export default async function CherryHomePage({ searchParams }: { searchParams: Promise<{ pay?: string | string[] }> }) {

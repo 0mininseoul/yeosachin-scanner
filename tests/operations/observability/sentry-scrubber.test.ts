@@ -8,6 +8,15 @@ import {
 } from '../../../lib/observability/sentry-scrubber';
 
 describe('Sentry privacy scrubber', () => {
+    it('removes NICEPAY billing identifiers from HTTP paths and metadata', () => {
+        const result = scrubSentryBreadcrumb({
+            message: 'POST https://api.nicepay.co.kr/v1/subscribe/sample-private-id/payments',
+            data: { path: '/v1/subscribe/sample-private-id/expire', bid: 'sample-private-id' },
+        });
+        expect(JSON.stringify(result)).not.toContain('sample-private-id');
+        expect(result.message).toContain('/v1/subscribe/[Filtered]/payments');
+    });
+
     it('drops the known external WebKit bridge error from an app URL', () => {
         const result = scrubSentryEvent({
             type: undefined,
