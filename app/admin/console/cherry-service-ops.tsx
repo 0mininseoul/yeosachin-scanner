@@ -237,7 +237,7 @@ function Inbox({ overview, reports, busy, act }: {
         },
         {
             key: 'refunds', category: 'money', title: '환불', count: refunds.length,
-            help: '그로블은 판매자 환불 API가 없어 그로블 대시보드에서 환불하고 정기결제도 해지해요. 토스가 거절한 환불은 토스 대시보드에서 직접 환불해요. 마치면 완료로 표시해요.',
+            help: '그로블은 판매자 환불 API가 없어 그로블 대시보드에서 환불하고 정기결제도 해지해요. 카카오페이는 나이스페이 관리자에서 환불해요. 토스가 거절한 환불은 토스 대시보드에서 직접 환불해요. 마치면 완료로 표시해요.',
             rows: refunds.map(refund => {
                 const payment = refund.cherry_payments as { provider?: string; amount_krw?: number } | null;
                 const subscription = refund.cherry_subscriptions as { target_username?: string; groble_cycle_months?: number | null } | null;

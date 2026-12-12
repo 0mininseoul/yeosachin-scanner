@@ -60,6 +60,29 @@ const button = (label: string) => {
 const priceBlock = () => container.querySelector('.chp-price-block')?.textContent ?? '';
 
 describe('cherry plan card', () => {
+    it('opens only the signed-in monthly KakaoPay quote and registers at zero before charging', async () => {
+        const kakaoPay = { baseKrw: 10000, firstKrw: 5900, unitKrw: 20, included: 10, capKrw: 12000 };
+        const requestPay = vi.fn();
+        vi.stubGlobal('AUTHNICE', { requestPay });
+        fetchMock.mockResolvedValue({ status: 200, json: async () => ({
+            outcome: 'ready', provider: 'nicepay', clientId: 'test', registration: 'registration', mallUserId: 'buyer', amountKrw: 5900,
+        }) });
+        render({ ...REGULAR, options: { ...REGULAR.options, '1m': { ...REGULAR.options['1m'], kakaoPay } } });
+        expect(text()).not.toContain('카카오페이');
+        act(() => button('1개월').click());
+        expect(text()).toContain('최대 12,000원');
+        act(() => button('카카오페이 정기결제').click());
+        expect(fetchMock).not.toHaveBeenCalled();
+        act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+        await act(async () => button('카카오페이 정기결제').click());
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ kakaoPay, expectedAmountKrw: 10000 });
+        expect(requestPay).toHaveBeenCalledWith(expect.objectContaining({
+            orderId: 'registration', method: 'kakaopay', amount: 0, isBill: 'Y', mallUserId: 'buyer',
+        }));
+        vi.unstubAllGlobals();
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    });
+
     it('shows the list-price plans without a discount', () => {
         render(REGULAR);
         expect(text()).not.toContain('할인');

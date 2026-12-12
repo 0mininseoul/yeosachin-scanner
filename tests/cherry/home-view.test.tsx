@@ -31,6 +31,19 @@ const overview = { mutuals: 3, reports: [{ id: 'r', date: '2026-12-10', newCount
 const render = (subscription: CherrySubscription) => renderToStaticMarkup(<CherryHomeView subscription={subscription} overview={overview}
     refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} />);
 
+describe('KakaoPay confirmation', () => {
+    it('gives a dated choice to accept or decline the increase and keeps card management separate', () => {
+        const subscription: CherrySubscription = { ...base, payment_provider: 'nicepay', groble_cycle_months: null };
+        const html = renderToStaticMarkup(<CherryHomeView subscription={subscription} overview={overview}
+            refund={null} pay={null} nowMs={NOW} renewalPriceKrw={10000} suspended={false} progress={null}
+            schedule={{ base_krw: 10000, unit_krw: 20, included: 10, cap_krw: 11000, confirmed_for: null }} />);
+        for (const label of ['정가 전환과 카카오페이 자동결제에 동의', '이번 달까지만 이용', '7,900원', '10,000원', '최대 11,000원',
+            '2026년 12월 25일 오전 12:00']) expect(html).toContain(label);
+        expect(html).not.toContain('결제 카드 바꾸기');
+        expect(render({ ...subscription, status: 'past_due' })).not.toContain('카드 바꾸고');
+    });
+});
+
 describe('cherry home for a Groble recurring plan', () => {
     it('shows the next charge and where to cancel instead of renewing or cancelling here', () => {
         const html = render(base);

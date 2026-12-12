@@ -19,7 +19,7 @@ export interface CherryPayment {
     subscription_id: string;
     user_id: string;
     cycle: number;
-    provider: 'groble' | 'toss';
+    provider: 'groble' | 'toss' | 'nicepay';
     order_ref: string;
     amount_krw: number;
     status: string;

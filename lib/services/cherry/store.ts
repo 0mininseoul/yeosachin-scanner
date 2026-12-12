@@ -39,7 +39,7 @@ export interface CherrySubscription {
     offer_code: string;
     price_krw: number;
     price_lock_until: string | null;
-    payment_provider: 'groble' | 'toss' | 'grant';
+    payment_provider: 'groble' | 'toss' | 'nicepay' | 'grant';
     variant: 'bf' | 'crush' | 'ex' | null;
     source: string | null;
     attribution: 'visit' | 'reservation' | null;

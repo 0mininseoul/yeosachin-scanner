@@ -77,8 +77,15 @@ export const privateConnectionConsentSchema = z.object({
     consents: z.object({ instagram_privacy: z.literal(true), instagram_risk: z.literal(true) }).strict(),
 }).strict();
 
+export const nicepayTermsSchema = z.object({
+    baseKrw: z.number().int().positive(), firstKrw: z.number().int().positive(), included: z.number().int().nonnegative(),
+    unitKrw: z.number().int().nonnegative(), capKrw: z.number().int().positive(),
+}).strict();
+export type NicepayTerms = z.infer<typeof nicepayTermsSchema>;
+
 export const checkoutRequestSchema = z.object({
     targetCheckId: z.string().uuid(),
+    kakaoPay: nicepayTermsSchema.optional(),
     /**
      * The plan picked on the card; the server checks the member may buy it. The start page from before the
      * card sends none and means the one-month plan it showed (until the page is connected to the card).

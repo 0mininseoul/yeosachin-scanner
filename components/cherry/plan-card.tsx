@@ -13,6 +13,7 @@ import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/pla
 import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
 import { cherryStartPath } from './start-flow-state';
+import { openNicepay } from './nicepay-window';
 import { openTossBilling } from './toss-billing';
 import './plan-card.css';
 
@@ -293,6 +294,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         if (!sameTerms) return setNotice('이용약관이 바뀌었어요. 내용을 확인하고 다시 동의해 주세요.');
         const all = new Set<CherryConsentId>(ALL_CHERRY_CONSENTS);
         setAccepted(all);
+        if (option.kakaoPay) return setNotice('금액을 확인하고 결제 수단을 선택해 주세요.');
         if (outcome === 'continued') {
             void pay({ term: pending.term, accepted: all, resumed: true });
             return;
@@ -305,7 +307,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     }, []);
 
     /** Every tap on 체리 시작하기. Before the consents it says what is missing; signed out it saves the start and logs in. */
-    function start() {
+    const kakao = signedIn && term === '1m' ? plan.kakaoPay : undefined;
+    function start(useKakao = false) {
         trackEvent(CHERRY_EVENTS.PAY_CLICKED, {
             ...seen, cherry_term: term, amount_krw: plan.priceKrw, consents_ready: ready,
         });
@@ -320,24 +323,36 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             });
             return onSignIn?.('pay', term);
         }
-        void pay();
+        void pay({ term, accepted, useKakao });
     }
 
-    async function pay(chosen: { term: CherryPlanTerm; accepted: Set<CherryConsentId>; resumed?: boolean } = { term, accepted }) {
+    async function pay(chosen: { term: CherryPlanTerm; accepted: Set<CherryConsentId>; resumed?: boolean; useKakao?: boolean }) {
         const choice = offers.options[chosen.term];
         if (submitted.current || !CHERRY_CONSENTS.every(item => chosen.accepted.has(item.id))) return;
         submitted.current = true;
         setBusy(true);
         setError(null);
         setNotice(null);
-        const tracked = { concept, cherry_term: chosen.term, amount_krw: choice.priceKrw };
+        const quote = chosen.useKakao ? choice.kakaoPay : undefined;
+        const tracked = { concept, cherry_term: chosen.term, amount_krw: quote?.firstKrw ?? choice.priceKrw };
         trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, { ...tracked, resumed: chosen.resumed === true });
         try {
             const { status, data } = await postJson('/api/cherry/checkout', {
                 targetCheckId: target.id, offerCode: choice.code, expectedAmountKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION,
+                ...(quote ? { kakaoPay: quote } : {}),
                 consents: Object.fromEntries(CHERRY_CONSENTS.map(item => [item.id, chosen.accepted.has(item.id)])),
             });
             if (status === 401) return window.location.reload();
+            if (data.outcome === 'ready' && quote) {
+                if (data.provider !== 'nicepay' || data.amountKrw !== quote.firstKrw) throw new Error('NICEPAY_QUOTE_CHANGED');
+                trackEvent(CHERRY_EVENTS.CHECKOUT_REDIRECTED, { ...tracked, payment_provider: 'nicepay' });
+                await flushAnalytics();
+                return await openNicepay(data, () => {
+                    submitted.current = false;
+                    setBusy(false);
+                    setError('카카오페이 등록을 완료하지 못했어요. 다시 시도해 주세요.');
+                });
+            }
             if (data.outcome === 'ready' && data.provider === 'groble' && typeof data.redirectUrl === 'string') {
                 // Leaving for Groble drops unsent events, so give them a moment (bounded) first.
                 trackEvent(CHERRY_EVENTS.CHECKOUT_REDIRECTED, { ...tracked, payment_provider: 'groble' });
@@ -351,7 +366,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             }
             setRelogin(data.outcome === 'phone_required');
             // Logging in again for the phone number keeps this start, so it goes on once they are back.
-            if (data.outcome === 'phone_required') savePendingPay({
+            if (!quote && data.outcome === 'phone_required') savePendingPay({
                 checkId: target.id, term: chosen.term, code: choice.code, priceKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION, at: Date.now(),
             });
             setError(OUTCOME_MESSAGES[String(data.outcome)] ?? OUTCOME_MESSAGES.payment_unavailable);
@@ -425,9 +440,19 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             {relogin
                 ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', withTerm(term))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
                 // Before the consents the button looks off but still answers a tap, so the visitor learns what is missing.
-                : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={start}>
-                    {busy ? '결제창을 여는 중' : <><span className="chp-start-label">체리 시작하기</span><CtaCountdown /></>}
+                : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={() => start()}>
+                    {busy ? '결제창을 여는 중' : <><span className="chp-start-label">{kakao ? '기존 결제수단으로 시작하기' : '체리 시작하기'}</span><CtaCountdown /></>}
                 </button>}
+            {kakao && !relogin ? <div className="chp-kakao">
+                <p className="ch-note">카카오페이 등록 후 오늘 {won.format(kakao.firstKrw)}원 결제해요.
+                    {' '}첫 목록 준비일 기준 매월 기본료 {won.format(kakao.baseKrw)}원
+                    {kakao.unitKrw ? `에 지난 이용 기간의 일일 확인에서 수집한 항목 ${won.format(kakao.included)}건 초과분을 건당 ${won.format(kakao.unitKrw)}원씩 더해 최대 ${won.format(kakao.capKrw)}원까지` : '을'} 자동 결제해요.
+                    {kakao.firstKrw < kakao.baseKrw ? ' 첫 달 할인 종료 전 내 서비스에서 정가 전환에 동의해야 갱신돼요.' : null}
+                    {' '}내 서비스에서 해지하면 남은 기간까지 이용하고 다음 결제는 없어요.</p>
+                <button type="button" className="ch-button" disabled={busy} aria-disabled={!ready} onClick={() => start(true)}>
+                    카카오페이 정기결제 동의하고 {won.format(kakao.firstKrw)}원 결제
+                </button>
+            </div> : null}
             {reservation ? null : <ReservationByNumber onClaimed={onOffersChanged} onOpen={() => {
                 trackEvent(CHERRY_EVENTS.PLAN_RESERVATION_OPENED, seen);
                 // Linking a reservation needs a member: a visitor logs in, and a reserver's price comes with it.
