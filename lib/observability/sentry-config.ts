@@ -1,4 +1,5 @@
 import {
+    scrubBrowserSentryEvent,
     scrubSentryBreadcrumb,
     scrubSentryEvent,
     scrubSentrySpan,
@@ -11,9 +12,9 @@ function sampleRate(value: string | undefined, fallback: number): number {
     return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : fallback;
 }
 
-export function sentryEnvironment(): 'development' | 'preview' | 'production' {
-    if (process.env.VERCEL_ENV === 'production') return 'production';
-    if (process.env.VERCEL_ENV === 'preview') return 'preview';
+export function sentryEnvironment(browser = false): 'development' | 'preview' | 'production' {
+    const environment = browser ? process.env.NEXT_PUBLIC_VERCEL_ENV : process.env.VERCEL_ENV;
+    if (environment === 'production' || environment === 'preview') return environment;
     return 'development';
 }
 
@@ -21,8 +22,9 @@ export function sentryOptions(options: {
     dsn: string | undefined;
     traceRate: string | undefined;
     enabled: string | undefined;
+    browser?: true;
 }) {
-    const environment = sentryEnvironment();
+    const environment = sentryEnvironment(options.browser);
     return {
         dsn: options.dsn,
         enabled: !isDevUiTelemetryDisabled() && Boolean(options.dsn) && options.enabled === 'true',
@@ -32,7 +34,7 @@ export function sentryOptions(options: {
             options.traceRate,
             environment === 'production' ? 0.05 : environment === 'preview' ? 0.1 : 0,
         ),
-        beforeSend: scrubSentryEvent,
+        beforeSend: options.browser ? scrubBrowserSentryEvent : scrubSentryEvent,
         beforeSendTransaction: scrubSentryTransaction,
         beforeSendSpan: scrubSentrySpan,
         beforeBreadcrumb: scrubSentryBreadcrumb,

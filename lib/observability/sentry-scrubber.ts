@@ -90,6 +90,27 @@ export function scrubSentryEvent(event: ErrorEvent): ErrorEvent | null {
     return sanitized;
 }
 
+export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
+    const exceptions = event.exception?.values;
+    const exception = exceptions?.length === 1 ? exceptions[0] : undefined;
+    const frames = exception?.stacktrace?.frames;
+    // This frame belongs to the in-app browser's native telemetry bridge.
+    if (exception?.value === 'Error invoking postMessage: Java object is gone'
+        && frames?.some(frame => frame.filename === 'app://navigation_performance_logger_android'
+            && frame.function === 'sendDataToNative')) {
+        return null;
+    }
+    // WebKit rejects pending Web Lock promises when their browsing context is destroyed.
+    if (exception?.type === 'AbortError'
+        && exception.value === 'Promise was rejected because the browsing context is going away'
+        && exception.mechanism?.type === 'auto.browser.global_handlers.onunhandledrejection'
+        && exception.mechanism.handled === false
+        && !frames?.length) {
+        return null;
+    }
+    return scrubSentryEvent(event);
+}
+
 export function scrubSentryBreadcrumb(breadcrumb: Breadcrumb): Breadcrumb {
     return {
         ...breadcrumb,
