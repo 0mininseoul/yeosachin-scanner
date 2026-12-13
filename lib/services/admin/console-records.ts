@@ -3,6 +3,7 @@ import { isSignupAttributionLabel } from '@/lib/services/identity/kakao-signup-a
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
+import { adminPreflightDistributionSchema, type AdminPreflightDistribution } from '@/lib/contracts/admin-preflight-distribution';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
 } from '@/lib/contracts/admin-user-order-history';
@@ -118,6 +119,26 @@ export async function loadAdminLeadInputs(
         })),
         nextCursor: rows.length > query.pageSize && last ? encodeLeadCursor(last.cursorCreatedAt, last.cursorId) : null,
     };
+}
+
+export type AdminPreflightDistributionQuery = Readonly<{
+    mappingStatus?: z.infer<typeof leadMappingStatusSchema>;
+    from?: string;
+    to?: string;
+}>;
+
+/** Preflight outcomes for the operator chart; follows the table's period and user filter only. */
+export async function loadAdminPreflightDistribution(
+    client: RpcClient,
+    query: AdminPreflightDistributionQuery,
+): Promise<AdminPreflightDistribution> {
+    const { data, error } = await client.rpc('load_admin_preflight_outcome_distribution', {
+        p_mapping_status: query.mappingStatus ?? null,
+        p_from: query.from ?? null,
+        p_to: query.to ?? null,
+    });
+    if (error) throw new Error('ADMIN_PREFLIGHT_DISTRIBUTION_UNAVAILABLE');
+    return adminPreflightDistributionSchema.parse(data);
 }
 
 const orderCustomerRowSchema = z.object({
