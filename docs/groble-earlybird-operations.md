@@ -274,8 +274,9 @@ Groble은 판매자 환불 API를 제공하지 않으므로 운영자가 Groble 
 12-12까지 이 경우 `HTTP 404 Not found`를 돌려줬다. 이제 두 응답 모두 댓글 없는 게시물로 본다.
 
 이 단계의 `SCRAPING_ERROR`로 멈춘 유료 주문은 수정이 배포된 뒤
-`resume_failed_paid_analysis_v1`로 한 번 재개할 수 있다. 재개 전에 멈춘 작업의 Cloud Tasks
-task가 모두 NOT_FOUND인지 확인한다. 재개하면 대상 수집은 이미 성공한 Apify 실행을 다시 읽어
+`resume_failed_paid_analysis_v1`로 한 번 재개할 수 있다. 함수는 그 작업의 Apify 실행이 모두
+`succeeded`일 때만(저장된 데이터셋 해석이 실패한 경우) 재개하고, 실행 자체가 실패·중단된 주문은
+`blocked`를 돌려준다. 재개 전에 멈춘 작업의 Cloud Tasks task가 모두 NOT_FOUND인지 확인한다. 재개하면 대상 수집은 이미 성공한 Apify 실행을 다시 읽어
 새 과금이 없다. 실패 정리로 중단된 후보 프로필 배치는 재개 기록이 있을 때만 새 실행으로 다시
 수집한다(배치당 최대 2회, 약 $0.06). 다른 작업의 `SCRAPING_ERROR`는 이 함수로 재개하지 않는다.
 

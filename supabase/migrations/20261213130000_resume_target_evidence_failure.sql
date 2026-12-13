@@ -7,7 +7,8 @@
 -- candidate profile runs still in flight (billed $0.058 each).
 --
 -- 1. resume_failed_paid_analysis_v1 resumed only gender-coverage and AI 403 failures. It now also
---    resumes SCRAPING_ERROR when the failed job is track:target-evidence:collect, and then no
+--    resumes SCRAPING_ERROR when the failed job is track:target-evidence:collect and every Apify
+--    run of that job succeeded (the parse of a saved dataset failed), and then no
 --    longer requires the target-evidence manifest, which that failed job never saved. Every
 --    other gate is unchanged. The resume record's error-code CHECK accepts SCRAPING_ERROR too.
 -- 2. analysis_v2_reserve_provider_run_internal allowed a replacement profile run only after
@@ -129,8 +130,15 @@ BEGIN
     IF NOT FOUND
        OR (failure.error_code = coverage_error AND failed_job.job_key <> primary_job)
        OR (failure.error_code = forbidden_error AND failed_job.job_key !~ '^track:profile-ai:batch:[0-9]{1,3}$')
-       -- A scraping failure is resumable only on the target-evidence job, whose Apify runs are re-read.
-       OR (failure.error_code = target_scraping_error AND failed_job.job_key <> 'track:target-evidence:collect')
+       -- A scraping failure is resumable only on the target-evidence job, and only when every Apify
+       -- run of that job succeeded: the rerun re-reads them, so a failed or aborted run would fail again.
+       OR (failure.error_code = target_scraping_error AND (
+           failed_job.job_key <> 'track:target-evidence:collect'
+           OR NOT EXISTS (SELECT FROM public.analysis_v2_provider_runs r
+               WHERE (r.request_id, r.job_key, r.status) = (request_row.id, 'track:target-evidence:collect', 'succeeded'))
+           OR EXISTS (SELECT FROM public.analysis_v2_provider_runs r
+               WHERE (r.request_id, r.job_key) = (request_row.id, 'track:target-evidence:collect')
+                 AND r.status <> 'succeeded')))
     THEN RETURN 'blocked'; END IF;
     SELECT c.* INTO cleanup FROM public.analysis_v2_provider_cleanup_intents c
     WHERE c.request_id = request_row.id FOR UPDATE NOWAIT;
