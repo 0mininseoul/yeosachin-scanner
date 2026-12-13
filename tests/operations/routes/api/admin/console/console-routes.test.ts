@@ -313,6 +313,19 @@ describe('operator console routes', () => {
         }));
     });
 
+    it('passes only a scheme-and-host referrer origin through to the Preflight table', async () => {
+        mocks.rpc.mockResolvedValue({ data: { rows: [
+            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://l.threads.com/' },
+            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://l.threads.com/path?q=1', cursorId: '823e4567-e89b-42d3-a456-426614174005' },
+            { ...leadRow, cursorId: '823e4567-e89b-42d3-a456-426614174006' },
+        ] }, error: null });
+        const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?pageSize=3'));
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.rows.map((row: { attributionOrigin: string | null }) => row.attributionOrigin))
+            .toEqual(['https://l.threads.com/', null, null]);
+    });
+
     it('rejects unknown lead query keys and tampered cursors', async () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?context=target'))).status).toBe(400);
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?preflightStatus=done'))).status).toBe(400);

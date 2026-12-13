@@ -114,6 +114,39 @@ describe('landing lead journey identity boundaries', () => {
         expect(JSON.stringify(calls)).not.toContain(original.token);
     });
 
+    it.each([
+        { label: '외부 참조: 기타', origin: 'https://l.threads.com/', threeArg: 'ok', sent: ['https://l.threads.com/'] },
+        { label: '외부 참조: 기타', origin: 'https://l.threads.com/', threeArg: 'missing', sent: ['https://l.threads.com/', undefined] },
+        { label: '외부 참조: 구글', origin: 'https://www.google.com/', threeArg: 'ok', sent: [undefined] },
+        { label: '외부 참조: 기타', origin: undefined, threeArg: 'ok', sent: [undefined] },
+    ])('keeps the label and stores the origin only for an unresolved referrer ($label, $threeArg)', async ({ label, origin, threeArg, sent }) => {
+        const capture = createCaptureToken('device-123', secret);
+        const attribution: Array<Record<string, unknown>> = [];
+        const rpc = async (name: string, params: Record<string, unknown>) => {
+            if (name === 'create_or_replay_landing_lead_capture') {
+                return { data: [{ journey_id: params.p_journey_id, created: true }], error: null };
+            }
+            if (name === 'set_landing_lead_journey_attribution') {
+                attribution.push(params);
+                if ('p_origin' in params && threeArg === 'missing') {
+                    return { data: null, error: { code: 'PGRST202', message: 'function not found' } };
+                }
+            }
+            return { data: true, error: null };
+        };
+        await captureAndBindLandingLeadJourney({ rpc }, {
+            preflightId: '223e4567-e89b-42d3-a456-426614174000',
+            targetInstagramId: 'target.user',
+            landingCaptureToken: capture.token,
+            anonymousDeviceId: 'device-123',
+            secret,
+            attributionLabel: label,
+            attributionOrigin: origin,
+        });
+        expect(attribution.map(params => params.p_origin)).toEqual(sent);
+        expect(attribution.every(params => params.p_label === label)).toBe(true);
+    });
+
     it('reuses a deterministic repair capture for an idempotent preflight retry', () => {
         const first = createCaptureToken('device-123', secret, 'preflight-repair-seed');
         const second = createCaptureToken('different-device', secret, 'preflight-repair-seed');
