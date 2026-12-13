@@ -497,7 +497,7 @@ describe('PrecheckoutImmersive', () => {
         expect(analyticsMocks.trackPrecheckoutEvent).toHaveBeenCalledWith(
             'precheckout_blite_profile_result_viewed', PREFLIGHT_ID, { after_graph_ms: 0, empty_feed: true },
         );
-        clickButton(container, '누군지 확인하기');
+        clickButton(container, '상세 분석 보기');
         expect(onGoToPlans).toHaveBeenCalledOnce();
     });
 

@@ -30,6 +30,7 @@ type PropertyName =
     | 'attribution_source'
     | 'campaign'
     | 'checked'
+    | 'cherry_gift'
     | 'cherry_term'
     | 'concept'
     | 'consent'
@@ -40,6 +41,7 @@ type PropertyName =
     | 'duration_ms'
     | 'after_graph_ms'
     | 'duration_range'
+    | 'earlybird_gift'
     | 'empty_feed'
     | 'estimate_version'
     | 'error_code'
@@ -201,6 +203,8 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     attribution_source: normalizeAttributionSource,
     campaign: enumValidator(['launch_2026', RESULT_SHARE_CAMPAIGN]),
     checked: (value) => typeof value === 'boolean' ? value : undefined,
+    // The 15-minute gift coupon at that moment (components/cherry/gift-coupon.ts).
+    cherry_gift: enumValidator(['none', 'active', 'expired']),
     cherry_term: enumValidator(['1m', '6m']),
     // The Cherry page the visitor saw (bf/crush/ex), ad or not; `variant` stays the Meta ad arm alone.
     concept: enumValidator(['bf', 'crush', 'ex']),
@@ -210,6 +214,8 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
     duration_ms: integerValidator(0, 86_400_000),
+    // The 판독기's 20-minute gift coupon at that moment (components/earlybird-gift.tsx).
+    earlybird_gift: enumValidator(['none', 'active', 'expired']),
     after_graph_ms: integerValidator(0, 86_400_000),
     duration_range: enumValidator(['4_6', '5_8', '8_12', '10_15', '60_90_seconds']),
     empty_feed: (value) => typeof value === 'boolean' ? value : undefined,
@@ -292,15 +298,17 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.LOOKUP_STARTED]: ['concept', 'trigger'],
     [CHERRY_EVENTS.LOOKUP_COMPLETED]: ['concept', 'lookup_result'],
     [CHERRY_EVENTS.NOTIFY_CLICKED]: ['concept', 'signed_in'],
-    [CHERRY_EVENTS.PLAN_VIEWED]: ['concept', 'signed_in'],
-    [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw', 'resumed'],
+    [CHERRY_EVENTS.GIFT_SHOWN]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.GIFT_CLAIMED]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.PLAN_VIEWED]: ['concept', 'signed_in', 'cherry_gift'],
+    [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw', 'resumed', 'cherry_gift'],
     [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],
     [CHERRY_EVENTS.PLAN_TERM_SELECTED]: ['concept', 'signed_in', 'cherry_term'],
     [CHERRY_EVENTS.PLAN_CONSENT_CHANGED]: ['concept', 'signed_in', 'consent', 'checked', 'consents_ready'],
     [CHERRY_EVENTS.PLAN_CONSENT_OPENED]: ['concept', 'signed_in', 'consent'],
     [CHERRY_EVENTS.PLAN_PAY_SEEN]: ['concept', 'signed_in'],
     [CHERRY_EVENTS.PLAN_RESERVATION_OPENED]: ['concept', 'signed_in'],
-    [CHERRY_EVENTS.PAY_CLICKED]: ['concept', 'signed_in', 'cherry_term', 'amount_krw', 'consents_ready'],
+    [CHERRY_EVENTS.PAY_CLICKED]: ['concept', 'signed_in', 'cherry_term', 'amount_krw', 'consents_ready', 'cherry_gift'],
     [CHERRY_EVENTS.LOGIN_SHEET_OPENED]: ['concept', 'reason'],
     [CHERRY_EVENTS.PAY_RESUMED]: ['concept', 'cherry_term', 'resume_outcome'],
     [CHERRY_EVENTS.SUBSCRIPTION_COMPLETED_VIEWED]: ['variant', 'attribution_source', 'cherry_term', 'payment_provider', 'renewal'],
@@ -321,9 +329,11 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [EVENTS.PREFLIGHT_BLOCKED]: ['duration_ms', 'error_code', 'stage', 'preflight_id'],
     [EVENTS.PREFLIGHT_FAILED]: ['duration_ms', 'error_code', 'stage', 'preflight_id'],
     [EVENTS.EXCLUSION_DECIDED]: ['preflight_id', 'decision'],
-    [EVENTS.PLAN_VIEWED]: ['plan_id', 'required_plan_id', 'amount_krw', 'preflight_id', 'source'],
-    [EVENTS.PLAN_SELECTED]: ['plan_id', 'required_plan_id', 'amount_krw', 'preflight_id', 'source'],
-    [EVENTS.CHECKOUT_STARTED]: ['plan_id', 'amount_krw', 'preflight_id', 'source'],
+    [EVENTS.GIFT_SHOWN]: ['preflight_id'],
+    [EVENTS.GIFT_CLAIMED]: ['preflight_id'],
+    [EVENTS.PLAN_VIEWED]: ['plan_id', 'required_plan_id', 'amount_krw', 'preflight_id', 'source', 'earlybird_gift'],
+    [EVENTS.PLAN_SELECTED]: ['plan_id', 'required_plan_id', 'amount_krw', 'preflight_id', 'source', 'earlybird_gift'],
+    [EVENTS.CHECKOUT_STARTED]: ['plan_id', 'amount_krw', 'preflight_id', 'source', 'earlybird_gift'],
     [EVENTS.CHECKOUT_REDIRECTED]: ['plan_id', 'amount_krw', 'preflight_id', 'source'],
     [EVENTS.PAYMENT_CONFIRMED_VIEWED]: ['order_id', 'plan_id', 'amount_krw', 'status'],
     [EVENTS.EARLYBIRD_STATUS_VIEWED]: ['order_id', 'plan_id', 'amount_krw', 'status'],

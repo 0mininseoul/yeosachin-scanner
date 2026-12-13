@@ -388,7 +388,7 @@ function BliteEmptyFeedResultScreen({
             </ol>
 
             <PrimaryButton size="lg" onClick={onContinue} disabled={!onContinue} className="mt-6">
-                누군지 확인하기
+                상세 분석 보기
             </PrimaryButton>
         </section>
     );

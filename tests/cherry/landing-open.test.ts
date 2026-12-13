@@ -32,7 +32,7 @@ describe('landing copy for the 12/1 open', () => {
             'placeholder="남친 인스타그램 아이디"',
             '<button class="button button--dark check-submit" type="submit">지금 바로 확인하기</button>',
             '<a class="check-example" href="#example">알림 예시 보기</a>',
-            '<a class="button button--dark" href="#check" data-check-cta>지금 분석하기</a>',
+            '<a class="button wl-cta" href="#check" data-check-cta>지금 분석하기<svg',
             '<h2 id="waitlist-title">지금 등록해야<br>새 맞팔 알림을<br>받을 수 있어요.</h2>',
             '<p class="waitlist-lede">12월 11일 오후 2시가 지나면 당분간 신규 등록을 받지 않아요.</p>',
             '<h2 id="missed-title">12월 11일 오후 2시,<br>신규 등록이 닫혀요<br><em>지금 등록해야 알 수 있어요</em></h2>',
@@ -68,9 +68,10 @@ describe('landing copy for the 12/1 open', () => {
         expect(landing.match(faq)?.[0]).toContain('팔로워와 팔로잉 합계가 2,000명 이하인 계정 1개를 등록할 수 있어요.');
     });
 
-    it('counts down to the registration deadline in the hero and the floating bar', () => {
+    it('counts down to the registration deadline in the hero, the closing section and the floating bar', () => {
         const ends = [...landing.matchAll(/data-deadline-at="([^"]+)"/g)].map(([, at]) => Date.parse(at));
-        expect(ends).toEqual([FIRST_DEADLINE, FIRST_DEADLINE]);
+        // The closing section's board (owner pick A, 2026-12-13) stands in for the bar, which hides there.
+        expect(ends).toEqual([FIRST_DEADLINE, FIRST_DEADLINE, FIRST_DEADLINE]);
         expect(landing.match(/<!-- deadline-countdown -->/g)).toHaveLength(2);
         expect(landing).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>');
     });
@@ -126,7 +127,7 @@ describe('rolling registration deadline (every day at 14:00 KST)', () => {
         expect(head).toContain(`property="og:title" content="${target} 맞팔 알리미 체리 · 신규 등록이 곧 마감돼요"`);
         expect(head).toContain('property="og:image:alt" content="');
         expect(head).toContain('체리 캐릭터와 새 맞팔이 생기면 바로 알려드려요"');
-        expect(html.match(/data-deadline-at="2026-12-12T14:00:00\+09:00"/g)).toHaveLength(2);
+        expect(html.match(/data-deadline-at="2026-12-12T14:00:00\+09:00"/g)).toHaveLength(3);
         expect(html).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 12일 오후 2시</span></p>');
         expect(html).toContain('<p class="dock-label"><span class="dock-when">12월 12일 오후 2시</span> <span class="dock-deal">신규 등록이 곧 마감돼요</span></p>');
         expect(html).toContain('<span data-nosnippet>12월 12일 오후 2시 신규 등록 마감</span>');
@@ -325,13 +326,13 @@ describe('landing ID field', () => {
         }
     });
 
-    it('shows the time left to the registration deadline on both boards, down to the millisecond', async () => {
+    it('shows the time left to the registration deadline on every board, down to the millisecond', async () => {
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
             vi.setSystemTime(FIRST_DEADLINE - (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000 - 5);
             await openPage('');
             const boards = [...document.querySelectorAll<HTMLElement>('[data-deadline-at]')];
-            expect(boards).toHaveLength(2);
+            expect(boards).toHaveLength(3);
             for (const board of boards) {
                 expect(board.hidden).toBe(false);
                 expect([...board.querySelectorAll('.led strong')].map((digit) => digit.textContent)).toEqual(['01', '02', '03', '04', '005']);

@@ -1,0 +1,186 @@
+/* The 판독기 gift coupon: the gift box between the B-lite result and the plans, and the plan screen's top bar while
+   the coupon runs (design/yeosachin-gift-coupon). Case-file look: ink, blood, sharp corners, the reticle. */
+
+/* --- the top bar: sticks under the 57px TopBar --- */
+.egb { position: sticky; top: 57px; z-index: 40; display: flex; align-items: center; justify-content: space-between; gap: 10px; overflow: hidden;
+  min-height: 48px; padding: 10px 16px 12px; border-bottom: 1px solid #6b1c22;
+  background: linear-gradient(100deg, #4a1418 0%, #2d1214 55%, #1d0f10 100%); }
+.egb::before { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(0deg, #ffffff07 0 1px, transparent 1px 4px); pointer-events: none; }
+.egb-label { position: relative; display: inline-flex; align-items: center; gap: 7px; min-width: 0; color: var(--color-fg); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.egb-label svg { color: #ff777b; }
+.egb-label b { display: inline-grid; place-items: center; height: 21px; padding: 0 6px; background: var(--color-blood); color: #fff; font-size: 11.5px; font-weight: 900; letter-spacing: -0.01em; }
+.egb-clock { position: relative; flex: none; color: #ff777b; font-size: 21px; font-weight: 900; line-height: 1; text-shadow: 0 0 18px #e4132a66; }
+.egb-clock small { font-size: 0.72em; opacity: 0.9; }
+.egb-drain { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: #ffffff14; }
+.egb-drain::after { content: ''; position: absolute; inset: 0; transform-origin: 0 50%; transform: scaleX(var(--left, 1)); background: linear-gradient(90deg, #7d1420, #ff3444); box-shadow: 0 0 8px #ff3444; }
+.egb.is-last .egb-clock { animation: egb-last 1s ease-in-out infinite alternate; }
+@keyframes egb-last { to { color: #fff; text-shadow: 0 0 22px #ff3444; } }
+@media (min-width: 380px) {
+  .egb-label { font-size: 13px; }
+  .egb-label b { font-size: 12px; }
+  .egb-clock { font-size: 24px; }
+}
+
+/* --- the gift box --- */
+.egm { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; padding: 16px; }
+.egm-scrim { position: absolute; inset: 0; background: radial-gradient(70% 55% at 50% 42%, #2a0b0ee6 0%, #050404e6 70%); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); animation: egm-fade-in 320ms ease both; }
+.egm-card { position: relative; width: min(100%, 372px); overflow: hidden; border: 1px solid var(--color-line-2); text-align: center; outline: none;
+  background: radial-gradient(120% 70% at 50% 22%, #3a0e14 0%, #17120f 48%, #0c0a0b 100%);
+  box-shadow: 0 40px 80px -30px #000, 0 0 60px -20px #e4132a55;
+  animation: egm-card-in 520ms cubic-bezier(0.2, 0.9, 0.25, 1.1) 120ms both; }
+.egm-card::before { content: ''; position: absolute; inset: 0; z-index: 0; background: repeating-linear-gradient(0deg, #ffffff06 0 1px, transparent 1px 4px); pointer-events: none; }
+.egm-corner { position: absolute; z-index: 5; width: 14px; height: 14px; border: 0 solid var(--color-blood); }
+.egm-corner--tl { left: -1px; top: -1px; border-width: 2px 0 0 2px; }
+.egm-corner--tr { right: -1px; top: -1px; border-width: 2px 2px 0 0; }
+.egm-corner--bl { left: -1px; bottom: -1px; border-width: 0 0 2px 2px; }
+.egm-corner--br { right: -1px; bottom: -1px; border-width: 0 2px 2px 0; }
+@keyframes egm-fade-in { from { opacity: 0; } }
+@keyframes egm-card-in { from { opacity: 0; transform: translateY(26px) scale(0.92); } }
+
+.egm-stage { position: relative; z-index: 1; height: 292px; cursor: pointer; }
+
+/* The sights behind the box: they lock on as it opens. */
+.egm-sights { position: absolute; left: 50%; top: 170px; width: 264px; height: 264px; margin: -132px 0 0 -132px; opacity: 0.35; transform: scale(1.25); transition: opacity 500ms ease, transform 700ms cubic-bezier(0.2, 0.9, 0.25, 1); }
+.egm-sights i { position: absolute; inset: 0; border: 1px solid #e4132a40; border-radius: 50%; }
+.egm-sights i:nth-child(2) { inset: 38px; border-style: dashed; border-color: #e4132a66; }
+.egm-sights i:nth-child(3) { inset: 82px; border-color: #e4132a4d; }
+.egm-sights b { position: absolute; inset: 0;
+  background: linear-gradient(#e4132a55, #e4132a55) 50% 0 / 1px 34px no-repeat, linear-gradient(#e4132a55, #e4132a55) 50% 100% / 1px 34px no-repeat,
+    linear-gradient(#e4132a55, #e4132a55) 0 50% / 34px 1px no-repeat, linear-gradient(#e4132a55, #e4132a55) 100% 50% / 34px 1px no-repeat; }
+.egm.is-open .egm-sights { opacity: 1; transform: scale(1); }
+.egm.is-open .egm-sights i:nth-child(2) { animation: egm-spin 18s linear infinite; }
+@keyframes egm-spin { to { rotate: 360deg; } }
+.egm-glow { position: absolute; left: 50%; top: 186px; width: 250px; height: 170px; margin-left: -125px; background: radial-gradient(closest-side, #e4132a66, transparent); filter: blur(6px); opacity: 0.4; }
+.egm.is-open .egm-glow { animation: egm-flare 900ms ease-out forwards; }
+@keyframes egm-flare { 0% { opacity: 0.4; transform: scale(0.6); } 20% { opacity: 1; transform: scale(1.25); } 100% { opacity: 0.85; transform: scale(1); } }
+
+/* The box: a black body, a lid with the blood ribbon and a sharp knot. */
+.egm-box { position: absolute; left: 50%; bottom: 26px; width: 150px; height: 136px; margin-left: -75px; transform-origin: 50% 100%; opacity: 0; }
+.egm.is-dropping .egm-box, .egm.is-shaking .egm-box, .egm.is-open .egm-box { opacity: 1; }
+.egm.is-dropping .egm-box { animation: egm-drop 820ms cubic-bezier(0.3, 0, 0.3, 1) both; }
+@keyframes egm-drop {
+  0% { transform: translateY(-300px) rotate(-8deg); opacity: 0; }
+  12% { opacity: 1; }
+  58% { transform: translateY(0) rotate(0); }
+  70% { transform: translateY(0) scale(1.1, 0.86); }
+  84% { transform: translateY(-14px) scale(0.96, 1.05); }
+  100% { transform: translateY(0) scale(1); }
+}
+.egm.is-shaking .egm-box { animation: egm-shake 640ms ease-in-out both; }
+@keyframes egm-shake {
+  0%, 100% { transform: rotate(0); }
+  12% { transform: rotate(-7deg) translateY(-3px); }
+  26% { transform: rotate(6deg); }
+  40% { transform: rotate(-5deg) translateY(-2px); }
+  54% { transform: rotate(4deg); }
+  68% { transform: rotate(-2deg); }
+  82% { transform: scale(1.06, 0.92); }
+}
+.egm-body { position: absolute; left: 8px; bottom: 0; z-index: 2; width: 134px; height: 100px;
+  background: linear-gradient(180deg, #241b1a 0%, #0f0b0b 100%);
+  box-shadow: inset 0 1px 0 #ffffff1c, inset 0 -18px 30px #00000080, 0 22px 34px -14px #000; }
+.egm-body::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 20px; margin-left: -10px; background: linear-gradient(90deg, #a30d1f, #ff3444 50%, #a30d1f); box-shadow: 0 0 14px #e4132a88; }
+.egm-mark { position: absolute; left: 10px; bottom: 9px; color: var(--color-fg); opacity: 0.5; }
+.egm-lid { position: absolute; left: 0; top: 10px; z-index: 3; width: 150px; height: 30px; transform-origin: 30% 100%;
+  background: linear-gradient(180deg, #2f2423, #141010); box-shadow: inset 0 1px 0 #ffffff26, 0 10px 16px -8px #000; }
+.egm-lid::before { content: ''; position: absolute; left: 50%; top: 0; bottom: 0; width: 22px; margin-left: -11px; background: linear-gradient(90deg, #a30d1f, #ff3444 50%, #a30d1f); }
+.egm-knot { position: absolute; left: 50%; top: -11px; width: 22px; height: 22px; margin-left: -11px; transform: rotate(45deg); background: linear-gradient(135deg, #ff4a58, #a30d1f); box-shadow: 0 0 12px #e4132a99; }
+.egm.is-open .egm-lid { animation: egm-lid-off 760ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards; }
+@keyframes egm-lid-off {
+  0% { transform: none; }
+  22% { transform: translateY(-24px) rotate(4deg); }
+  100% { transform: translate(110px, -150px) rotate(38deg); opacity: 0; }
+}
+.egm-floor { position: absolute; left: 50%; bottom: 16px; width: 170px; height: 16px; margin-left: -85px; border-radius: 50%; background: radial-gradient(closest-side, #000c, transparent); opacity: 0; }
+.egm.is-dropping .egm-floor { animation: egm-floor-in 820ms cubic-bezier(0.3, 0, 0.3, 1) both; }
+.egm.is-shaking .egm-floor, .egm.is-open .egm-floor { opacity: 1; }
+@keyframes egm-floor-in { 0% { opacity: 0; transform: scale(0.3); } 58% { opacity: 1; transform: scale(1); } }
+
+/* Sparks while the box shakes */
+.egm-spark { position: absolute; width: 15px; height: 15px; opacity: 0; color: #ffb0b4; filter: drop-shadow(0 0 6px #ff3444); pointer-events: none; }
+.egm-spark svg { width: 100%; height: 100%; fill: currentColor; }
+.egm.is-shaking .egm-spark, .egm.is-open .egm-spark { animation: egm-spark 900ms ease-in-out infinite; }
+.egm-spark:nth-of-type(1) { left: 62px; top: 168px; animation-delay: 0ms !important; }
+.egm-spark:nth-of-type(2) { right: 58px; top: 150px; width: 11px; height: 11px; animation-delay: 220ms !important; }
+.egm-spark:nth-of-type(3) { right: 84px; top: 236px; width: 12px; height: 12px; animation-delay: 430ms !important; }
+.egm-spark:nth-of-type(4) { left: 90px; top: 246px; width: 9px; height: 9px; animation-delay: 610ms !important; }
+@keyframes egm-spark { 0%, 100% { opacity: 0; transform: scale(0.3) rotate(0); } 50% { opacity: 1; transform: scale(1) rotate(45deg); } }
+
+/* The coupon that rises out of the box: a paper stub with its notches */
+.egm-ticket { position: absolute; left: 50%; top: 20px; z-index: 4; width: 186px; margin-left: -93px; padding: 14px 15px 12px; color: #1c1213; opacity: 0;
+  background: linear-gradient(165deg, #f6f1e7, #e6dccb);
+  box-shadow: 0 26px 40px -16px #000, 0 0 36px #e4132a40;
+  -webkit-mask: radial-gradient(circle 9px at 0 66%, #0000 98%, #000) left / 51% 100% no-repeat, radial-gradient(circle 9px at 100% 66%, #0000 98%, #000) right / 51% 100% no-repeat;
+  mask: radial-gradient(circle 9px at 0 66%, #0000 98%, #000) left / 51% 100% no-repeat, radial-gradient(circle 9px at 100% 66%, #0000 98%, #000) right / 51% 100% no-repeat; }
+.egm-ticket::before { content: ''; position: absolute; inset: 5px; border: 1px solid #c8102633; pointer-events: none; }
+.egm.is-open .egm-ticket { animation: egm-rise 900ms cubic-bezier(0.2, 1.25, 0.35, 1) 180ms both, egm-float 3.2s ease-in-out 1.2s infinite; }
+@keyframes egm-rise { 0% { opacity: 0; transform: translateY(130px) scale(0.35) rotate(0); } 30% { opacity: 1; } 100% { opacity: 1; transform: translateY(0) scale(1) rotate(-4deg); } }
+@keyframes egm-float { 0%, 100% { opacity: 1; transform: translateY(0) rotate(-4deg); } 50% { opacity: 1; transform: translateY(-6px) rotate(-2.5deg); } }
+.egm-ticket strong { display: flex; align-items: flex-start; justify-content: center; gap: 2px; color: var(--color-blood); font-size: 62px; font-weight: 900; line-height: 0.9; letter-spacing: -0.03em; }
+.egm-ticket strong small { margin-top: 6px; font-size: 26px; font-weight: 900; }
+.egm-ticket strong small.egm-max { margin: 9px 4px 0 0; font-size: 17px; letter-spacing: -0.02em; }
+.egm-ticket strong span { min-width: 1.15em; text-align: right; font-variant-numeric: tabular-nums; }
+.egm-ticket-cut { display: block; margin: 8px -2px 7px; border-top: 2px dashed #c8102640; }
+.egm-ticket-bottom { display: block; font-size: 12.5px; font-weight: 800; letter-spacing: -0.01em; }
+.egm-ticket::after { content: ''; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, #ffffffc0 48%, transparent 60%); transform: translateX(-120%); pointer-events: none; }
+.egm.is-open .egm-ticket::after { animation: egm-shine 1.1s ease-in-out 1s; }
+@keyframes egm-shine { to { transform: translateX(120%); } }
+
+/* Words and the button arrive once the box is open */
+.egm-copy { position: relative; z-index: 2; padding: 0 22px 24px; }
+.egm-copy > * { opacity: 0; transform: translateY(12px); }
+.egm.is-open .egm-copy > * { animation: egm-copy-in 460ms cubic-bezier(0.2, 0.75, 0.2, 1) both; }
+.egm.is-open .egm-copy > :nth-child(1) { animation-delay: 620ms; }
+.egm.is-open .egm-copy > :nth-child(2) { animation-delay: 700ms; }
+.egm.is-open .egm-copy > :nth-child(3) { animation-delay: 800ms; }
+.egm.is-open .egm-copy > :nth-child(4) { animation-delay: 900ms; }
+@keyframes egm-copy-in { to { opacity: 1; transform: none; } }
+.egm-eyebrow .eyebrow { color: #ff9aa0; }
+.egm-copy h2 { margin-top: 12px; color: var(--color-fg); font-size: 25px; font-weight: 900; line-height: 1.32; letter-spacing: -0.035em; word-break: keep-all; }
+.egm-copy h2 em { font-style: normal; color: var(--color-blood-2); text-shadow: 0 0 22px #e4132a80; }
+.egm-timer { display: inline-flex; align-items: center; gap: 8px; margin-top: 16px; padding: 8px 14px; border: 1px solid #e4132a66; background: #e4132a14; color: #ffb0b4; font-size: 13px; font-weight: 800; }
+.egm-timer i { width: 7px; height: 7px; background: var(--color-blood-2); box-shadow: 0 0 0 3px #ff344433; animation: blink 1s steps(2, start) infinite; }
+.egm-timer b { color: #fff; font-size: 20px; font-weight: 900; line-height: 1; }
+.egm-cta { margin-top: 20px; }
+
+@media (max-height: 720px) {
+  .egm-stage { height: 246px; }
+  .egm-box { transform: scale(0.86); }
+  .egm-sights { top: 140px; }
+  .egm-glow { top: 156px; }
+  .egm-ticket { top: 8px; }
+  .egm-copy h2 { font-size: 22px; }
+  .egm-cta { margin-top: 14px; }
+}
+
+/* Shards over the whole screen, from the mouth of the box. */
+.egm-shards { position: fixed; inset: 0; z-index: 70; pointer-events: none; overflow: hidden; }
+.egm-shards i { position: absolute; left: var(--x); top: var(--y); width: var(--w); height: var(--h); background: var(--c); opacity: 0;
+  animation: egm-shard 1500ms cubic-bezier(0.15, 0.7, 0.3, 1) var(--d) forwards; }
+@keyframes egm-shard {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0) scale(0.4); }
+  55% { opacity: 1; transform: translate(var(--tx), var(--ty)) rotate(var(--rot)) scale(1); }
+  100% { opacity: 0; transform: translate(calc(var(--tx) * 1.15), calc(var(--ty) + 160px)) rotate(calc(var(--rot) * 2)) scale(0.9); }
+}
+
+/* Closing: the coupon's clock flies up into the plan screen's top bar. */
+.egm.is-leaving { pointer-events: none; }
+.egm.is-leaving .egm-scrim { animation: egm-fade-out 420ms ease 120ms forwards; }
+.egm.is-leaving .egm-card { animation: egm-card-out 380ms cubic-bezier(0.5, 0, 0.75, 0) forwards; }
+@keyframes egm-fade-out { to { opacity: 0; } }
+@keyframes egm-card-out { to { opacity: 0; transform: translateY(18px) scale(0.92); } }
+.egm-fly { position: fixed; z-index: 80; display: flex; align-items: center; justify-content: center; gap: 8px; overflow: hidden; white-space: nowrap; border: 1px solid #e4132a66; color: #fff; font-size: 13px; font-weight: 800; pointer-events: none; }
+.egm-fly[hidden] { display: none; }
+.egm-fly b { color: #ff777b; font-size: 20px; font-weight: 900; }
+
+/* A tap on the box, or reduced motion, shows it opened at once. */
+.egm.is-final .egm-box, .egm.is-final .egm-floor { opacity: 1; animation: none !important; }
+.egm.is-final .egm-lid { animation: none !important; opacity: 0; }
+.egm.is-final .egm-ticket { animation: egm-float 3.2s ease-in-out infinite !important; opacity: 1; }
+.egm.is-final .egm-glow { animation: none !important; opacity: 0.85; }
+.egm.is-final .egm-copy > * { animation: none !important; opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .egm-scrim, .egm-card, .egm-ticket, .egm-timer i, .egm-spark, .egm-sights i, .egb.is-last .egb-clock { animation: none !important; }
+  .egm-sights { transition: none; }
+  .egm-shards { display: none; }
+}

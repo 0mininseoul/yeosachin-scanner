@@ -860,9 +860,26 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .check-submit { width: 100%; min-height: 58px; font-size: 16.5px; font-weight: 800; }
 .check-example { justify-self: start; padding: 4px 2px; color: var(--muted); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
 
-.open-cta { display: grid; align-content: center; }
-.open-cta .button { width: 100%; min-height: 60px; font-size: 16.5px; font-weight: 800; background: #fff4f1; color: var(--ink); box-shadow: 0 14px 30px -16px #000; }
-.open-cta .button:hover { background: #ffe2de; }
+/* The deadline board on the right of the closing section (design/cherry-gift-discount/02-landing-cta.html, pick A). */
+.waitlist--board { grid-template-columns: minmax(0, 1fr) minmax(0, 0.86fr); }
+.wl-board {
+  position: relative; display: grid; gap: 14px; padding: clamp(18px, 2vw, 26px); border-radius: calc(var(--radius) - 8px);
+  background: linear-gradient(180deg, #ffffff0d, #ffffff05); box-shadow: inset 0 0 0 1px #ffffff17, 0 30px 60px -40px #000;
+}
+.wl-board .countdown { width: 100%; margin: 0; }
+.wl-board .countdown-face { background: radial-gradient(120% 150% at 0% 0%, #8f1a34, transparent 62%), #3b0a17; }
+.wl-mascot { position: absolute; top: -46px; right: clamp(18px, 3vw, 40px); width: 82px; height: 82px; filter: drop-shadow(0 14px 14px #0008); animation: wl-peek 3.4s ease-in-out infinite; }
+@keyframes wl-peek { 0%, 100% { transform: translateY(0) rotate(-4deg); } 50% { transform: translateY(-7px) rotate(3deg); } }
+.wl-perks { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.wl-perks li { display: grid; align-content: start; gap: 7px; padding: 12px 12px 13px; border-radius: 14px; background: #ffffff0a; box-shadow: inset 0 0 0 1px #ffffff12; color: #f3dcdf; font-size: 13px; font-weight: 700; line-height: 1.4; letter-spacing: -0.03em; word-break: keep-all; }
+.wl-perks .icon { width: 20px; height: 20px; color: #ff9dab; stroke-width: 2; }
+.wl-cta { width: 100%; min-height: 60px; font-size: 16.5px; font-weight: 800; background: #fff4f1; color: var(--ink); box-shadow: 0 14px 30px -16px #000; }
+.wl-cta:hover { background: #ffe2de; }
+.wl-cta .icon { width: 19px; height: 19px; stroke-width: 2.2; transition: transform 200ms var(--ease-out); }
+.wl-cta:hover .icon { transform: translateX(3px); }
+.wl-fine { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0; color: #c9a6ab; font-size: 12.5px; text-align: center; word-break: keep-all; }
+.wl-fine .icon { width: 15px; height: 15px; color: #9fc28d; stroke-width: 2; }
+@media (prefers-reduced-motion: reduce) { .wl-mascot { animation: none; } }
 
 .footer-report { justify-self: end; align-self: end; color: #e0d6cc; font-size: 10px; letter-spacing: -0.01em; }
 .footer-report:hover { color: var(--muted); }
@@ -872,7 +889,10 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
   .check-field { min-height: 54px; padding-inline: 15px; border-radius: 16px; }
   .check-field input { font-size: 16px; }
   .check-submit { min-height: 54px; }
-  .open-cta { margin-top: 20px; }
+  .waitlist--board { gap: 0; }
+  .wl-board { margin-top: 48px; }
+  .wl-mascot { top: -40px; width: 66px; height: 66px; }
+  .wl-perks li { padding: 10px 9px 11px; font-size: 12px; }
   .footer-report { grid-column: 1 / -1; margin-top: -20px; }
 }
 
