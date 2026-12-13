@@ -348,6 +348,35 @@ describe('earlybird analyze UI state', () => {
             ? { ...plan, remainingSlots: 0 } : plan);
         expect(render(soldOut, true).split(label)).toHaveLength(3);
         expect(render(soldOut, true)).toContain('얼리버드 물량이 모두 소진되었어요.');
+        // No count of what is left on any card (owner, 2026-12-13).
+        expect(render(plans, true)).not.toContain('건 남음');
+        expect(render(plans, false)).not.toContain('건 남음');
+    });
+
+    it('says the gift coupon is applied while it runs, and shows list prices once it is over', () => {
+        const { plans } = readyPreflight('pricing-fixture', 3900, 6900, 10900);
+        const render = (gift: 'none' | 'active' | 'expired') => renderToStaticMarkup(createElement(AnalysisPlanCards, {
+            plans, requiredPlan: 'basic', selectedPlan: 'basic', showEarlybirdDeadline: true, gift,
+        }));
+        const label = '얼리버드 선착순 할인 (~12월 13일 23:59)';
+
+        const active = render('active');
+        expect(active.split('선물 쿠폰 적용 중')).toHaveLength(3);
+        expect(active).toContain('3,900원');
+        expect(active).toContain('64% OFF');
+        expect(active).not.toContain(label);
+
+        const expired = render('expired');
+        expect(expired).toContain('10,900원');
+        expect(expired).toContain('20,900원');
+        expect(expired).not.toContain('3,900원');
+        expect(expired).not.toContain('OFF');
+        expect(expired).not.toContain('선물 쿠폰');
+        expect(expired).not.toContain(label);
+        expect(expired).toContain('이 계정 규모에서는 이용 가능한 플랜이 아니에요.');
+
+        expect(render('none')).toContain(label);
+        expect(render('none')).not.toContain('선물 쿠폰');
     });
 
     it('orders the plan card ternary so the sold-out copy branch precedes the not-yet-open branch', () => {

@@ -34,7 +34,7 @@ const analysis = {
 function view(overrides: Partial<CherryTargetView> = {}): CherryTargetView {
     return {
         id: ID, status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루', followersCount: 412, followingCount: 388,
-        postsCount: 57, imagePath: '/api/image-proxy?t=x', isPrivate: false, analysis, ...overrides,
+        postsCount: 57, imagePath: '/api/image-proxy?t=x', isPrivate: false, analysis, askGender: false, ...overrides,
     };
 }
 const privateView = (overrides: Partial<CherryTargetView> = {}) =>

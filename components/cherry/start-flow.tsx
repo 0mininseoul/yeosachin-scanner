@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { CHERRY_EVENTS, trackEvent } from '@/lib/services/analytics';
 import { cherryConceptFor, trackCherryOnce } from '@/lib/services/cherry-funnel-analytics';
 import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
@@ -11,6 +11,8 @@ import { cherryAttribution, cherryAttributionCookie } from '@/public/cherry/attr
 import { cherryEntryCookieFor, cherryEntryFromVisit, readCherryEntryCookie } from '@/public/cherry/entry-source.mjs';
 import { CherryLoginSheet } from './login-sheet';
 import { CherryLookupForm } from './lookup-form';
+import { cherryGiftPercent, cherryGiftState, readCherryGiftStart, startCherryGift, CHERRY_GIFT_WINDOW_MS } from './gift-coupon';
+import { CherryGiftModal } from './gift-modal';
 import { clearPendingPay } from './pending-pay';
 import { CherryPlanCard } from './plan-card';
 import { CherryMascot } from './shell';
@@ -19,7 +21,7 @@ import {
     type CherryStartStep, type CherrySubject,
 } from './start-flow-state';
 import styles from './start-flow.module.css';
-import { CherryTargetResult } from './target-result';
+import { CherryGenderConfirm, CherryTargetResult } from './target-result';
 
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
@@ -97,6 +99,11 @@ export function CherryStartFlow({
     const [busy, setBusy] = useState(Boolean(salesOpen && !initialCheckId && initialUsername?.trim()));
     const autoStarted = useRef(false);
     const concept = cherryConceptFor(subject);
+    // The gift box, open from the first 새 맞팔 알림 받기 of this browser until its clock lands on the card.
+    const [giftEndsAt, setGiftEndsAt] = useState<number | null>(null);
+    const giftPercent = cherryGiftPercent(offers);
+    // The lookup whose "남친이 맞나요?" the visitor answered yes on this page; its result shows from then on.
+    const [genderConfirmedId, setGenderConfirmedId] = useState<string | null>(null);
 
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
@@ -212,68 +219,116 @@ export function CherryStartFlow({
     // The card renders only while sales are open; the closed screen replaces it.
     const planShown = Boolean(salesOpen && planOpen && target?.result === 'ok' && offers);
     useEffect(() => {
-        if (planShown && target) trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept, signed_in: signedIn });
-    }, [concept, planShown, signedIn, target]);
+        if (!planShown || !target) return;
+        const started = readCherryGiftStart();
+        const gift = cherryGiftState(started === null ? null : started + CHERRY_GIFT_WINDOW_MS, giftPercent, Date.now());
+        trackCherryOnce(CHERRY_EVENTS.PLAN_VIEWED, target.id, { concept, signed_in: signedIn, cherry_gift: gift });
+    }, [concept, giftPercent, planShown, signedIn, target]);
+
+    const openPlan = useCallback((id: string) => {
+        setPlanOpen(true);
+        window.history.replaceState(null, '', cherryStartPath(id, 'plan', currentQuery()));
+        window.scrollTo(0, 0);
+    }, []);
 
     function notify() {
         if (!target) return;
         trackEvent(CHERRY_EVENTS.NOTIFY_CLICKED, { concept, signed_in: signedIn });
-        setPlanOpen(true);
-        window.history.replaceState(null, '', cherryStartPath(target.id, 'plan', currentQuery()));
-        window.scrollTo(0, 0);
-    }
-
-    if (!salesOpen) {
-        return <>
-            <h1 className="ch-title">지금은 신규 등록을 받지 않고 있어요</h1>
-            <p className="ch-lead">등록이 열리면 이 화면에서 바로 시작할 수 있어요.</p>
-            <div className="ch-form"><Link className="ch-button" href="/cherry" prefetch={false}>체리 소개 보기</Link></div>
-        </>;
-    }
-
-    // From the tap (or the landing's hand-off) until the lookup is done.
-    if ((checkId && !target) || (!checkId && busy && checking)) return <CheckingProfile username={checking} />;
-
-    // Private and too-large accounts show their profile with a request to hear when they can be monitored.
-    if (target && cherryLookupShowsAccount(target)) {
-        if (planOpen && target.result === 'ok') {
-            const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
-            if (!offers) {
-                return <>
-                    <h1 className="ch-title">요금 정보를 불러오지 못했어요</h1>
-                    <p className="ch-lead">잠시 뒤 다시 시도해 주세요.</p>
-                    <div className="ch-form"><button type="button" className="ch-button" onClick={() => router.refresh()}>다시 시도하기</button></div>
-                    {again}
-                </>;
+        // The first time in this browser the gift box comes first; after that the card shows its clock as it stands.
+        if (giftPercent !== null && target.result === 'ok') {
+            const { endsAt, fresh } = startCherryGift();
+            if (fresh) {
+                trackEvent(CHERRY_EVENTS.GIFT_SHOWN, { concept, signed_in: signedIn });
+                return setGiftEndsAt(endsAt);
             }
-            // Login comes back to this card on the term it was showing.
-            const from = typeof window === 'undefined' ? new URLSearchParams() : currentQuery();
-            from.set('plan', sheetTerm);
-            // A failed payment's notice belongs to that attempt; it goes once the card is used again.
-            return <div onClickCapture={() => setError(null)}>
-                {error ? <p className="ch-error" role="alert">{error}</p> : null}
-                <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email} concept={concept} signedIn={signedIn}
-                    target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
-                    onOffersChanged={() => router.refresh()}
-                    onSignIn={(reason, term) => {
-                        trackEvent(CHERRY_EVENTS.LOGIN_SHEET_OPENED, { concept, reason });
-                        setSheetTerm(term);
-                        setSheetOpen(true);
-                    }} />
-                {again}
-                <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
-                    redirectTo={cherryStartPath(target.id, 'plan', from)} onClose={() => {
-                        // Closing the login drops the start it was asked for; tapping again saves a new one.
-                        clearPendingPay();
-                        setSheetOpen(false);
-                    }} />
-            </div>;
         }
-        return <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
-            reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />;
+        openPlan(target.id);
     }
 
-    const problem = target?.result ? cherryResultMessage(target.result) : null;
-    return <CherryLookupForm subject={subject} username={username} message={error || problem} notFound={!error && target?.result === 'not_found'} busy={busy}
-        onUsernameChange={setUsername} onSubmit={() => { if (!busy) void findAccount(username, 'start'); }} />;
+    const giftId = target?.id ?? null;
+    const claimGift = useCallback(() => {
+        trackEvent(CHERRY_EVENTS.GIFT_CLAIMED, { concept, signed_in: signedIn });
+        if (giftId) openPlan(giftId);
+    }, [concept, giftId, openPlan, signedIn]);
+    const closeGift = useCallback(() => setGiftEndsAt(null), []);
+    const giftModal = giftEndsAt !== null && giftPercent !== null && offers
+        ? <CherryGiftModal percent={giftPercent} endsAt={giftEndsAt} onClaim={claimGift} onClosed={closeGift} />
+        : null;
+
+    const asksGender = Boolean(target?.askGender && !planOpen && genderConfirmedId !== target.id);
+    const askedId = asksGender ? target?.id ?? null : null;
+    useEffect(() => {
+        if (askedId) trackCherryOnce(CHERRY_EVENTS.GENDER_CONFIRM_SHOWN, askedId, { concept });
+    }, [askedId, concept]);
+    const answerGender = (id: string, answer: 'confirmed' | 'rejected') => {
+        trackEvent(CHERRY_EVENTS.GENDER_CONFIRM_ANSWERED, { concept, gender_answer: answer });
+        // Kept for the console only; the screen moves on whether or not it is saved.
+        void fetch(`/api/cherry/target-checks/${id}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genderAnswer: answer }), keepalive: true,
+        }).catch(() => undefined);
+        if (answer === 'confirmed') setGenderConfirmedId(id);
+        else restart();
+    };
+
+    // The gift box sits beside every screen in one place, so it lives on while the result gives way to the card.
+    const screen = (): ReactNode => {
+        if (!salesOpen) {
+            return <>
+                <h1 className="ch-title">지금은 신규 등록을 받지 않고 있어요</h1>
+                <p className="ch-lead">등록이 열리면 이 화면에서 바로 시작할 수 있어요.</p>
+                <div className="ch-form"><Link className="ch-button" href="/cherry" prefetch={false}>체리 소개 보기</Link></div>
+            </>;
+        }
+
+        // From the tap (or the landing's hand-off) until the lookup is done.
+        if ((checkId && !target) || (!checkId && busy && checking)) return <CheckingProfile username={checking} />;
+
+        // Private and too-large accounts show their profile with a request to hear when they can be monitored.
+        if (target && cherryLookupShowsAccount(target)) {
+            if (planOpen && target.result === 'ok') {
+                const again = <button type="button" className="ch-text-button" onClick={() => restart()}>다른 계정 확인하기</button>;
+                if (!offers) {
+                    return <>
+                        <h1 className="ch-title">요금 정보를 불러오지 못했어요</h1>
+                        <p className="ch-lead">잠시 뒤 다시 시도해 주세요.</p>
+                        <div className="ch-form"><button type="button" className="ch-button" onClick={() => router.refresh()}>다시 시도하기</button></div>
+                        {again}
+                    </>;
+                }
+                // Login comes back to this card on the term it was showing.
+                const from = typeof window === 'undefined' ? new URLSearchParams() : currentQuery();
+                from.set('plan', sheetTerm);
+                // A failed payment's notice belongs to that attempt; it goes once the card is used again.
+                return <div onClickCapture={() => setError(null)}>
+                    {error ? <p className="ch-error" role="alert">{error}</p> : null}
+                    <CherryPlanCard offers={offers} initialTerm={initialTerm} email={email} concept={concept} signedIn={signedIn}
+                        target={{ id: target.id, username: target.username, imagePath: target.imagePath }}
+                        onOffersChanged={() => router.refresh()}
+                        onSignIn={(reason, term) => {
+                            trackEvent(CHERRY_EVENTS.LOGIN_SHEET_OPENED, { concept, reason });
+                            setSheetTerm(term);
+                            setSheetOpen(true);
+                        }} />
+                    <p className="chp-again">{again}</p>
+                    <CherryLoginSheet open={sheetOpen} target={{ username: target.username, imagePath: target.imagePath }}
+                        redirectTo={cherryStartPath(target.id, 'plan', from)} onClose={() => {
+                            // Closing the login drops the start it was asked for; tapping again saves a new one.
+                            clearPendingPay();
+                            setSheetOpen(false);
+                        }} />
+                </div>;
+            }
+            if (asksGender) {
+                return <CherryGenderConfirm target={target} subject={subject}
+                    onConfirm={() => answerGender(target.id, 'confirmed')} onReject={() => answerGender(target.id, 'rejected')} />;
+            }
+            return <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
+                reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />;
+        }
+
+        const problem = target?.result ? cherryResultMessage(target.result) : null;
+        return <CherryLookupForm subject={subject} username={username} message={error || problem} notFound={!error && target?.result === 'not_found'} busy={busy}
+            onUsernameChange={setUsername} onSubmit={() => { if (!busy) void findAccount(username, 'start'); }} />;
+    };
+    return <>{screen()}{giftModal}</>;
 }

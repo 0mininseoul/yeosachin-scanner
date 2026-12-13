@@ -39,6 +39,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
+    window.localStorage.clear();
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -76,6 +77,12 @@ describe('cherry plan card', () => {
         act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
         await act(async () => button('카카오페이 정기결제').click());
         expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({ kakaoPay, expectedAmountKrw: 10000 });
+        expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', expect.objectContaining({
+            amount_krw: kakaoPay.firstKrw, consents_ready: true, cherry_gift: 'none',
+        }));
+        expect(analytics.track).toHaveBeenCalledWith('cherry_checkout_started', expect.objectContaining({
+            amount_krw: kakaoPay.firstKrw, cherry_gift: 'none',
+        }));
         expect(requestPay).toHaveBeenCalledWith(expect.objectContaining({
             orderId: 'registration', method: 'kakaopay', amount: 0, isBill: 'Y', mallUserId: 'buyer',
         }));
@@ -87,24 +94,28 @@ describe('cherry plan card', () => {
         render(REGULAR);
         expect(text()).not.toContain('할인');
         expect(container.querySelector('del')).toBeNull();
-        expect(priceBlock()).toContain('월 10,000원');
+        expect(priceBlock()).toBe('하루 333원6개월₩60,000');
         act(() => button('1개월').click());
         expect(text()).not.toContain('할인');
-        expect(priceBlock()).toContain('월 10,000원');
+        expect(priceBlock()).toBe('하루 333원월₩10,000');
     });
 
-    it('shows the six-month early-bird plan per month, leaving the charge to the Groble checkout', () => {
+    it('shows the six-month early-bird plan as one day’s price over the six months’ total', () => {
         render(EARLYBIRD);
         expect(text()).toContain('새 맞팔 알림을 시작할게요');
-        expect(priceBlock()).toContain('월 10,000원');
-        expect(priceBlock()).toContain('35% 할인');
-        expect(priceBlock()).toContain('6,500');
-        expect(priceBlock()).toContain('하루 약 214원');
-        expect(priceBlock()).not.toContain('39,000');
+        // 30 days a month, whole won (owner, 2026-12-13): 60,000 / 180 and 39,000 / 180.
+        expect(priceBlock()).toBe('하루 333원35% 할인하루 216원6개월₩60,000→₩39,000');
         expect(text()).not.toContain('자동 결제');
         expect(text()).toContain('[필수] 이용약관 동의');
         expect(text()).toContain('[필수] 이용 전 확인 사항');
-        expect(text()).toContain('이용 중 거부 사실을 알게 되면 모니터링을 중단해야 해요.');
+        // Folded like the other two (owner, 2026-12-13): the restriction opens on its own 보기.
+        expect(text()).not.toContain('이용 중 거부 사실을 알게 되면 모니터링을 중단해야 해요.');
+        const restriction = container.querySelector<HTMLButtonElement>('[aria-controls="chp-restriction-detail"]')!;
+        act(() => restriction.click());
+        expect(restriction.getAttribute('aria-expanded')).toBe('true');
+        expect(container.querySelector('#chp-restriction-detail')?.textContent).toBe(
+            '만약 등록 대상자가 이 서비스로 자신의 계정을 모니터링하는 것을 거부한 사실을 알고 있다면 등록할 수 없어요. 이용 중 거부 사실을 알게 되면 모니터링을 중단해야 해요.');
+        expect(analytics.track).toHaveBeenCalledWith('cherry_plan_consent_opened', expect.objectContaining({ consent: 'restriction' }));
         expect(text()).not.toContain('결제 조건');
         expect(text()).not.toContain('스토킹');
         expect(text()).toContain('추천');
@@ -115,12 +126,10 @@ describe('cherry plan card', () => {
         expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('true');
     });
 
-    it('switches to the one-month plan without a daily figure', () => {
+    it('switches to the one-month plan, one day’s price over the month’s', () => {
         render(EARLYBIRD);
         act(() => button('1개월').click());
-        expect(priceBlock()).toContain('7,900');
-        expect(priceBlock()).toContain('21% 할인');
-        expect(priceBlock()).not.toContain('하루 약');
+        expect(priceBlock()).toBe('하루 333원21% 할인하루 263원월₩10,000→₩7,900');
         expect(text()).not.toContain('자동 결제');
         expect(button('체리 시작하기')).toBeTruthy();
     });
@@ -129,14 +138,13 @@ describe('cherry plan card', () => {
         render(RESERVATION);
         expect(text()).toContain('사전예약 전용 혜택가로');
         expect(text()).toContain('지금 시작할 수 있어요');
-        expect(priceBlock()).toContain('55% 할인');
-        expect(priceBlock()).toContain('하루 약 148원');
+        expect(priceBlock()).toBe('하루 333원55% 할인하루 150원6개월₩60,000→₩27,000');
         expect(text()).not.toContain('자동 결제');
         expect(text()).not.toContain('2027년 11월 30일까지 시작 가능');
         expect(text()).toContain('앞으로 추가될 기능을 누구보다 먼저 이용');
         expect(text()).not.toContain('예약한 번호로 혜택가 받기');
         act(() => button('1개월').click());
-        expect(priceBlock()).toContain('51% 할인');
+        expect(priceBlock()).toBe('하루 333원51% 할인하루 163원월₩10,000→₩4,900');
         // The tabs already say the term; the card carries no extra plan-name or VAT line.
         expect(text()).not.toContain('사전예약 회원가');
         expect(text()).not.toContain('부가세 포함');
@@ -167,14 +175,14 @@ describe('cherry plan card', () => {
         const properties = { concept: 'crush', cherry_term: '6m', amount_krw: 39000 };
         const funnel = analytics.track.mock.calls.filter(([name]) => String(name).startsWith('cherry_checkout_'));
         expect(funnel).toEqual([
-            ['cherry_checkout_started', { ...properties, resumed: false }],
+            ['cherry_checkout_started', { ...properties, resumed: false, cherry_gift: 'none' }],
             ['cherry_checkout_redirected', { ...properties, payment_provider: 'toss' }],
         ]);
         expect(analytics.track).toHaveBeenCalledWith('cherry_plan_consent_changed', {
             concept: 'crush', signed_in: true, consent: 'all', checked: true, consents_ready: true,
         });
         expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', {
-            concept: 'crush', signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: true,
+            concept: 'crush', signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: true, cherry_gift: 'none',
         });
         expect(analytics.flush.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(openTossBilling).mock.invocationCallOrder[0]);
     });
@@ -219,7 +227,7 @@ describe('cherry plan card', () => {
         expect(text()).toContain('필수 항목에 모두 동의해 주세요.');
         expect(fetchMock).not.toHaveBeenCalled();
         expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', {
-            signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: false,
+            signed_in: true, cherry_term: '6m', amount_krw: 39000, consents_ready: false, cherry_gift: 'none',
         });
     });
 
@@ -234,7 +242,7 @@ describe('cherry plan card', () => {
 
         it('shows the whole card and asks for Kakao login only at 체리 시작하기, keeping the start for after it', async () => {
             const onSignIn = renderVisitor(EARLYBIRD);
-            expect(priceBlock()).toContain('6,500');
+            expect(priceBlock()).toContain('₩39,000');
             act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
             await act(async () => button('체리 시작하기').click());
             expect(onSignIn).toHaveBeenCalledWith('pay', '6m');
@@ -264,7 +272,7 @@ describe('cherry plan card', () => {
                 offerCode: 'earlybird_monthly', expectedAmountKrw: 7900, consents: { terms: true, privacy: true, restriction: true },
             });
             expect(analytics.track).toHaveBeenCalledWith('cherry_pay_resumed', { cherry_term: '1m', resume_outcome: 'continued' });
-            expect(analytics.track).toHaveBeenCalledWith('cherry_checkout_started', { cherry_term: '1m', amount_krw: 7900, resumed: true });
+            expect(analytics.track).toHaveBeenCalledWith('cherry_checkout_started', { cherry_term: '1m', amount_krw: 7900, resumed: true, cherry_gift: 'none' });
             expect(window.sessionStorage.getItem('cherry_pending_pay')).toBeNull();
         });
 
@@ -275,7 +283,7 @@ describe('cherry plan card', () => {
             await act(async () => root.render(<CherryPlanCard offers={RESERVATION} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             expect(fetchMock).not.toHaveBeenCalled();
             expect(text()).toContain('사전예약 혜택가가 적용됐어요');
-            expect(priceBlock()).toContain('4,500');
+            expect(priceBlock()).toContain('₩27,000');
             expect(button('체리 시작하기').getAttribute('aria-disabled')).toBe('false');
         });
 
@@ -326,21 +334,18 @@ describe('cherry plan card', () => {
     });
 });
 
-describe('cherry start button deadline', () => {
+describe('cherry plan bar clock', () => {
     afterEach(() => vi.useRealTimers());
 
     const at = (iso: string) => vi.useFakeTimers({ now: Date.parse(iso), toFake: ['Date'] });
+    const bar = () => container.querySelector('.chp-timer')?.textContent;
 
-    it('counts down to the registration deadline under the label, to the millisecond', () => {
+    it('counts down to the registration deadline on the bar, to the millisecond, with a plain button', () => {
         at('2026-12-10T12:00:00+09:00');
         render(EARLYBIRD);
-        const start = button('체리 시작하기');
-        expect(start.querySelector('.chp-start-label')?.textContent).toBe('체리 시작하기');
-        expect(start.querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 02:00:00.000');
-        // The bar over the card says the same (owner, 2026-12-11), to the second.
-        expect(container.querySelector('.chp-timer')?.textContent).toBe('신규 등록 마감까지02:00:00');
-        // The changing digits stay out of the button's spoken name.
-        expect(start.querySelector('.chp-start-timer')?.getAttribute('aria-hidden')).toBe('true');
+        expect(bar()).toBe('신규 등록 마감까지02:00:00.000');
+        // The button carries no clock of its own (owner, 2026-12-13).
+        expect(button('체리 시작하기').textContent).toBe('체리 시작하기');
     });
 
     it('leaves the milliseconds out when the visitor asks for less motion', () => {
@@ -348,7 +353,7 @@ describe('cherry start button deadline', () => {
         vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('reduce') }));
         try {
             render(EARLYBIRD);
-            expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 02:00:00');
+            expect(bar()).toBe('신규 등록 마감까지02:00:00');
         } finally {
             vi.unstubAllGlobals();
             vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -359,12 +364,70 @@ describe('cherry start button deadline', () => {
     it('moves on to the next day once 14:00 KST passes, with no end', () => {
         at('2026-12-11T15:00:00+09:00');
         render(EARLYBIRD);
-        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 23:00:00.000');
-        expect(container.querySelector('.chp-timer')?.textContent).toBe('신규 등록 마감까지23:00:00');
+        expect(bar()).toBe('신규 등록 마감까지23:00:00.000');
         act(() => root.unmount());
         root = createRoot(container);
         vi.setSystemTime(Date.parse('2027-01-02T13:00:00+09:00'));
-        render(REGULAR);
-        expect(button('체리 시작하기').querySelector('.chp-start-timer')?.textContent).toBe('신규 등록 마감까지 01:00:00.000');
+        render(EARLYBIRD);
+        expect(bar()).toBe('신규 등록 마감까지01:00:00.000');
+    });
+});
+
+describe('cherry gift coupon on the card', () => {
+    afterEach(() => vi.useRealTimers());
+
+    /** This browser got the coupon `secondsAgo` seconds before 12:00 KST on 12-13. */
+    function couponAt(secondsAgo: number, fake: ('Date' | 'setTimeout' | 'clearTimeout' | 'setInterval' | 'clearInterval')[] = ['Date']) {
+        const now = Date.parse('2026-12-13T12:00:00+09:00');
+        vi.useFakeTimers({ now, toFake: fake });
+        window.localStorage.setItem('cherry-gift-coupon', JSON.stringify({ startedAt: now - secondsAgo * 1000 }));
+    }
+
+    it('counts the coupon down on the bar while it runs, at the early-bird price', () => {
+        couponAt(30);
+        render(EARLYBIRD, vi.fn(), '1m');
+        expect(container.querySelector('.chp-timer')?.textContent).toBe('최대 35%할인 혜택 종료까지14:30.000');
+        expect(container.querySelector('[data-gift-bar]')?.getAttribute('aria-label')).toBe('최대 35% 할인 혜택 종료까지 남은 시간');
+        expect(button('체리 시작하기').textContent).toBe('체리 시작하기');
+        expect(priceBlock()).toBe('하루 333원21% 할인쿠폰 적용하루 263원월₩10,000→₩7,900');
+        expect(text()).toContain('6개월 35% 할인');
+    });
+
+    it('shows the list price once the coupon is over, while the checkout still asks for the plan’s price', async () => {
+        couponAt(16 * 60);
+        analytics.track.mockReset();
+        fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'ready', provider: 'toss', clientKey: 'ck', customerKey: 'cu' }) });
+        render(EARLYBIRD, vi.fn(), '1m');
+        expect(priceBlock()).toBe('하루 333원월₩10,000');
+        expect(text()).not.toContain('35% 할인');
+        // The bar goes back to the registration deadline.
+        expect(container.querySelector('.chp-timer')?.textContent).toBe('신규 등록 마감까지02:00:00.000');
+        act(() => button('6개월').click());
+        expect(priceBlock()).toBe('하루 333원6개월₩60,000');
+        act(() => (container.querySelector('#chp-all') as HTMLInputElement).click());
+        await act(async () => button('체리 시작하기').click());
+        expect(JSON.parse(String(fetchMock.mock.calls[0][1].body))).toMatchObject({ offerCode: 'earlybird_6m', expectedAmountKrw: 39000 });
+        expect(analytics.track).toHaveBeenCalledWith('cherry_pay_clicked', expect.objectContaining({ amount_krw: 39000, cherry_gift: 'expired' }));
+    });
+
+    it('raises the price on screen when the fifteen minutes run out', () => {
+        couponAt(15 * 60 - 10, ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval']);
+        render(EARLYBIRD, vi.fn(), '1m');
+        expect(priceBlock()).toContain('하루 263원');
+        act(() => vi.advanceTimersByTime(11_000));
+        expect(priceBlock()).toBe('하루 333원월₩10,000');
+        expect(container.querySelector('[data-gift-bar]')).toBeNull();
+    });
+
+    it('has no coupon for a reservation price or the list price', () => {
+        couponAt(30);
+        render(RESERVATION, vi.fn(), '1m');
+        expect(container.querySelector('[data-gift-bar]')).toBeNull();
+        expect(priceBlock()).toContain('₩4,900');
+        act(() => root.unmount());
+        root = createRoot(container);
+        render(REGULAR, vi.fn(), '1m');
+        expect(container.querySelector('[data-gift-bar]')).toBeNull();
+        expect(priceBlock()).toBe('하루 333원월₩10,000');
     });
 });

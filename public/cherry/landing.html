@@ -46,7 +46,7 @@
     <link rel="icon" href="/cherry/logo.png" type="image/png">
     <link rel="preload" href="/cherry/assets/Paperlogy-8ExtraBold.woff2" as="font" type="font/woff2" crossorigin>
     <script src="/cherry/intro.js"></script>
-    <link rel="stylesheet" href="/cherry/landing.css?v=5">
+    <link rel="stylesheet" href="/cherry/landing.css?v=6">
     <script type="module" src="/cherry/landing.js?v=10"></script>
     <script defer src="/cherry/analytics.js?v=4"></script>
   </head>
@@ -280,15 +280,35 @@
         </div>
       </section>
 
-      <section data-nosnippet class="waitlist shell" id="waitlist" aria-labelledby="waitlist-title">
+      <section data-nosnippet class="waitlist waitlist--board shell" id="waitlist" aria-labelledby="waitlist-title">
         <div class="waitlist-copy">
           <p class="offer-label offer-label--private"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M9.5 2.5h5"/></svg><span data-nosnippet>12월 11일 오후 2시 신규 등록 마감</span></p>
           <h2 id="waitlist-title">지금 등록해야<br>새 맞팔 알림을<br>받을 수 있어요.</h2>
           <p class="waitlist-lede">12월 11일 오후 2시가 지나면 당분간 신규 등록을 받지 않아요.</p>
         </div>
 
-        <div class="open-cta">
-          <a class="button button--dark" href="#check" data-check-cta>지금 분석하기</a>
+        <!-- The deadline board (owner pick A, 2026-12-13): the dock hides while this section is on screen, so the clock lives here. -->
+        <div class="wl-board">
+          <img class="wl-mascot" src="/cherry/assets/cherry-character.webp" width="82" height="82" loading="lazy" decoding="async" alt="">
+          <div class="countdown" data-deadline-at="2026-12-11T14:00:00+09:00">
+            <div class="countdown-face" role="timer" aria-live="off" aria-label="신규 등록 마감까지 남은 시간">
+              <p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>
+              <p class="led-line" aria-hidden="true">
+                <span class="led"><span class="led-ghost">88</span><strong>00</strong></span><span class="led-unit">일</span>
+                <span class="led"><span class="led-ghost">88</span><strong>00</strong></span><span class="led-unit">시간</span>
+                <span class="led"><span class="led-ghost">88</span><strong>00</strong></span><span class="led-unit">분</span>
+                <span class="led"><span class="led-ghost">88</span><strong>00</strong></span><span class="led-unit">초</span>
+                <span class="led led--ms"><span class="led-ghost">888</span><strong>000</strong></span>
+              </p>
+            </div>
+          </div>
+          <ul class="wl-perks">
+            <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>매일 맞팔 목록 확인</li>
+            <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4c-4.7 0-8.5 3-8.5 6.6 0 2.4 1.6 4.4 4 5.6l-.8 3 3.4-2.2c.6.1 1.2.1 1.9.1 4.7 0 8.5-3 8.5-6.6S16.7 4 12 4Z"/></svg>새 맞팔은 카톡으로 바로</li>
+            <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3.5" width="14" height="17" rx="2.5"/><path d="M8.5 8.5h7M8.5 12h7M8.5 15.5h4"/></svg>계정 상세 리포트</li>
+          </ul>
+          <a class="button wl-cta" href="#check" data-check-cta>지금 분석하기<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a>
+          <p class="wl-fine"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5.5c0 4.2 2.9 7.9 7 9.5 4.1-1.6 7-5.3 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.5 10"/></svg>상대에게 아무 알림도 가지 않아요</p>
         </div>
       </section>
 

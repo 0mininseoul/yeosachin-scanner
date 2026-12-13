@@ -70,8 +70,10 @@ describe('/analyze precheckout plan gate', () => {
          * The result CTA is the path that matters most: `onGoToPlans` is what the sheet's
          * `상세 분석 보기` button calls, and it is a direct move to the legacy plan layout.
          */
+        // The gift box (owner, 2026-12-13) sits between the CTA and the plans, so the move itself
+        // is `openPlans`, which both the CTA and the box's button call.
         const goToPlans = page.slice(
-            page.indexOf('const handleGoToPlans = useCallback(() => {'),
+            page.indexOf('const openPlans = useCallback(() => {'),
         );
         const goToPlansBody = goToPlans.slice(0, goToPlans.indexOf('}, ['));
         expect(goToPlansBody).toContain("setPrecheckoutSurface({ preflightId, surface: 'legacy' });");

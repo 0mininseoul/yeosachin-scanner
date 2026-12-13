@@ -82,6 +82,59 @@ describe('earlybird cancelled order status', () => {
     });
 });
 
+describe('earlybird unavailable target refund', () => {
+    function refundOrder(overrides: Partial<EarlybirdOrderStatusDto> = {}): EarlybirdOrderStatusDto {
+        return {
+            ...cancelledOrder(),
+            actualAmountKrw: 3900,
+            acceptedAt: '2026-12-12T21:06:23.000Z',
+            systemStatus: 'refund_pending',
+            displayStatus: '환불 처리 중',
+            targetUnavailable: 'private',
+            ...overrides,
+        };
+    }
+
+    it('tells the buyer the target turned private and the payment is being refunded', () => {
+        const markup = renderToStaticMarkup(createElement(EarlybirdStatus, { order: refundOrder() }));
+
+        expect(markup).toContain('입력해주신 계정이 비공개 계정으로 전환돼서 분석이 불가능합니다');
+        expect(markup).toContain('결제 금액은 전액 환불해 드려요. 환불이 끝나면 이 화면에 환불 완료로 표시돼요.');
+        expect(markup).toContain('다른 계정 확인하기');
+        expect(markup).toContain('href="/"');
+        expect(markup).not.toContain('이메일 알림 받기');
+        expect(markup).not.toContain('TARGET_PRIVATE');
+    });
+
+    it('says the refund is done once refunded', () => {
+        const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
+            order: refundOrder({ systemStatus: 'refunded', displayStatus: '환불 완료' }),
+        }));
+
+        expect(markup).toContain('입력해주신 계정이 비공개 계정으로 전환돼서 분석이 불가능합니다');
+        expect(markup).toContain('결제 금액은 전액 환불됐어요.');
+        expect(markup).not.toContain('환불해 드려요');
+    });
+
+    it('explains a missing target', () => {
+        const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {
+            order: refundOrder({ targetUnavailable: 'not_found' }),
+        }));
+
+        expect(markup).toContain('입력해주신 계정을 찾을 수 없어 분석이 불가능합니다');
+        expect(markup).not.toContain('비공개 계정으로 전환');
+    });
+
+    it('keeps the generic refund status card without a reason', () => {
+        const order = refundOrder();
+        delete order.targetUnavailable;
+        const markup = renderToStaticMarkup(createElement(EarlybirdStatus, { order }));
+
+        expect(markup).toContain('환불 처리 중');
+        expect(markup).not.toContain('분석이 불가능합니다');
+    });
+});
+
 describe('earlybird support fallback', () => {
     it('stops on a generic status card without exposing fulfillment internals', () => {
         const markup = renderToStaticMarkup(createElement(EarlybirdStatus, {

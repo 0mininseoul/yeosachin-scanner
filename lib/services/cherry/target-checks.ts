@@ -6,7 +6,9 @@ import { CherryDeferError } from './errors';
 import type { CherryProfile, CherryProfileResult } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { isCherryTargetBlocked, loadCherrySettings, type CherrySettings } from './store';
-import { analyzeCherryTarget, readStoredCherryAnalysis, type CherryTargetAnalysis } from './target-analysis';
+import {
+    analyzeCherryTarget, CHERRY_GENDER_ASK_BELOW, readStoredCherryAnalysis, type CherryTargetAnalysis, type CherryTargetAnalysisResult,
+} from './target-analysis';
 
 const LEASE_SECONDS = 150;
 /**
@@ -35,7 +37,13 @@ export interface CherryTargetCheck {
     user_id: string | null;
     expires_at: string;
     analysis: CherryTargetAnalysis | null;
+    /** How likely the AI found the owner is a man (0-100); null without a summary or before this was recorded. */
+    male_probability: number | null;
+    /** The visitor's answer to "남친이 맞나요?": 'confirmed' went on to the result, 'rejected' went back to the form. */
+    gender_answer: CherryGenderAnswer | null;
 }
+
+export type CherryGenderAnswer = 'confirmed' | 'rejected';
 
 /** Everything a browser may be told about an account lookup. */
 export interface CherryTargetView {
@@ -52,6 +60,11 @@ export interface CherryTargetView {
     isPrivate: boolean;
     /** AI account summary for a public account; null when it was off, failed or not applicable. */
     analysis: CherryTargetAnalysis | null;
+    /**
+     * The AI found the owner more likely not a man, so the start page asks "남친이 맞나요?" before the result. Only a
+     * registrable public account is asked, and not again once the visitor said yes.
+     */
+    askGender: boolean;
 }
 
 const IP_DAILY_LIMIT = 15;
@@ -89,6 +102,20 @@ export async function recordTargetCheckBrowser(id: string, browserId: string): P
     } catch {
         console.warn('[cherry] lookup browser not recorded');
     }
+}
+
+/**
+ * The visitor's answer to "남친이 맞나요?" on a lookup they may see, kept for the console. Only a lookup that asked
+ * takes one; a later answer replaces an earlier one (a "no" and then the same ID again within the 30 minutes).
+ */
+export async function recordTargetGenderAnswer(id: string, userId: string | null, answer: CherryGenderAnswer): Promise<'recorded' | 'not_found'> {
+    const row = await loadTargetCheck(id, userId);
+    if (!row || row.status !== 'done' || row.result_code !== 'ok' || typeof row.male_probability !== 'number'
+        || row.male_probability >= CHERRY_GENDER_ASK_BELOW) return 'not_found';
+    const { error } = await supabaseAdmin.from('cherry_target_checks')
+        .update({ gender_answer: answer, gender_answered_at: new Date().toISOString() }).eq('id', id);
+    assertNoDatabaseError('target_check_gender_answer', error);
+    return 'recorded';
 }
 
 type ClaimDb = Pick<typeof supabaseAdmin, 'from'>;
@@ -137,7 +164,14 @@ function proxiedImage(url: string | null): string | null {
 
 /** The columns a lookup's screen is drawn from. */
 type CherryTargetViewRow = Pick<CherryTargetCheck,
-    'id' | 'status' | 'result_code' | 'username' | 'full_name' | 'followers_count' | 'following_count' | 'posts_count' | 'profile_pic_url' | 'analysis'>;
+    'id' | 'status' | 'result_code' | 'username' | 'full_name' | 'followers_count' | 'following_count' | 'posts_count' | 'profile_pic_url' | 'analysis'>
+    & Partial<Pick<CherryTargetCheck, 'male_probability' | 'gender_answer'>>;
+
+/** Whether a finished lookup asks the visitor to confirm the account is a man's before its result. */
+export function lookupAsksGender(row: Pick<CherryTargetViewRow, 'status' | 'result_code' | 'male_probability' | 'gender_answer'>): boolean {
+    return row.status === 'done' && row.result_code === 'ok' && typeof row.male_probability === 'number'
+        && row.male_probability < CHERRY_GENDER_ASK_BELOW && row.gender_answer !== 'confirmed';
+}
 
 export function targetView(row: CherryTargetViewRow): CherryTargetView {
     const done = row.status === 'done' || row.status === 'failed';
@@ -150,6 +184,7 @@ export function targetView(row: CherryTargetViewRow): CherryTargetView {
         imagePath: visible ? proxiedImage(row.profile_pic_url) : null,
         isPrivate: row.result_code === 'private',
         analysis: row.result_code === 'ok' ? readStoredCherryAnalysis(row.analysis) : null,
+        askGender: lookupAsksGender(row),
     };
 }
 
@@ -236,7 +271,7 @@ export interface CherryTargetCheckDeps {
     loadSettings(): Promise<Pick<CherrySettings, 'max_relationships' | 'ai_enabled'>>;
     isBlocked(instagramId: string, username: string): Promise<boolean>;
     /** Must settle by `deadlineAtMs`, the same deadline the collection had. */
-    analyze(profile: CherryProfile, deadlineAtMs: number): Promise<CherryTargetAnalysis | null>;
+    analyze(profile: CherryProfile, deadlineAtMs: number): Promise<CherryTargetAnalysisResult | null>;
 }
 
 const defaultDeps: CherryTargetCheckDeps = {
@@ -262,12 +297,15 @@ export async function processTargetCheck(
     const check = await deps.claim(id);
     if (!check) return 'skipped';
     const complete = (
-        result_code: CherryTargetResult, found?: { profile: CherryProfile; relationshipLimit: number }, analysis: CherryTargetAnalysis | null = null,
+        result_code: CherryTargetResult, found?: { profile: CherryProfile; relationshipLimit: number }, result: CherryTargetAnalysisResult | null = null,
     ) => deps.finish(check, {
         status: 'done', result_code, completed_at: new Date().toISOString(),
         ...(found ? {
             instagram_id: found.profile.id, full_name: found.profile.fullName, followers_count: found.profile.followersCount,
-            following_count: found.profile.followingCount, posts_count: found.profile.postsCount, profile_pic_url: found.profile.profilePicUrl, analysis,
+            following_count: found.profile.followingCount, posts_count: found.profile.postsCount, profile_pic_url: found.profile.profilePicUrl,
+            analysis: result ? { headline: result.headline, points: result.points } : null,
+            // Beside the summary, so the console keeps it after the summary's 7-day clean-up.
+            male_probability: result?.maleProbability ?? null,
             // The limit the counts were judged against, so the console can show the total against it after the setting moves.
             relationship_limit: found.relationshipLimit,
         } : {}),

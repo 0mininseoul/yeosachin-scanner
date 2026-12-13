@@ -35,6 +35,9 @@ export const EVENTS = {
     PREFLIGHT_BLOCKED: 'preflight_blocked',
     PREFLIGHT_FAILED: 'preflight_failed',
     EXCLUSION_DECIDED: 'exclusion_decided',
+    // The 판독기 gift coupon (components/earlybird-gift.tsx): the box at the first plan screen, and its button.
+    GIFT_SHOWN: 'earlybird_gift_shown',
+    GIFT_CLAIMED: 'earlybird_gift_claimed',
     PLAN_VIEWED: 'plan_viewed',
     PLAN_SELECTED: 'plan_selected',
     CHECKOUT_STARTED: 'checkout_started',
@@ -61,6 +64,12 @@ export const CHERRY_EVENTS = Object.freeze({
     LOOKUP_STARTED: 'cherry_lookup_started',
     LOOKUP_COMPLETED: 'cherry_lookup_completed',
     NOTIFY_CLICKED: 'cherry_notify_clicked',
+    // The gift box (2026-12-13): shown at the first notify tap of a browser, claimed with its button.
+    GIFT_SHOWN: 'cherry_gift_shown',
+    GIFT_CLAIMED: 'cherry_gift_claimed',
+    // "남친이 맞나요?" before the result of an account the AI found more likely not a man's (2026-12-13).
+    GENDER_CONFIRM_SHOWN: 'cherry_gender_confirm_shown',
+    GENDER_CONFIRM_ANSWERED: 'cherry_gender_confirm_answered',
     PLAN_VIEWED: 'cherry_plan_viewed',
     CHECKOUT_STARTED: 'cherry_checkout_started',
     CHECKOUT_REDIRECTED: 'cherry_checkout_redirected',

@@ -132,6 +132,8 @@ describe('Amplitude analytics adapter', () => {
             PREFLIGHT_BLOCKED: 'preflight_blocked',
             PREFLIGHT_FAILED: 'preflight_failed',
             EXCLUSION_DECIDED: 'exclusion_decided',
+            GIFT_SHOWN: 'earlybird_gift_shown',
+            GIFT_CLAIMED: 'earlybird_gift_claimed',
             PLAN_VIEWED: 'plan_viewed',
             PLAN_SELECTED: 'plan_selected',
             CHECKOUT_STARTED: 'checkout_started',

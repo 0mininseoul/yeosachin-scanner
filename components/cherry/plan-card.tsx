@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { AuthButtons } from '@/components/auth-buttons';
 import { CHERRY_EVENTS, flushAnalytics, trackEvent } from '@/lib/services/analytics';
 import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
@@ -9,7 +9,10 @@ import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
 import { cherryRegistrationDeadline } from '@/lib/services/cherry/landing-earlybird';
-import type { CherryPlanOffers, CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
+import { planTermMonths, type CherryPlanOffers, type CherryPlanOption, type CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
+import {
+    CHERRY_GIFT_WINDOW_MS, cherryGiftPercent, giftClock, useCherryGiftEndsAt, type CherryGiftState,
+} from './gift-coupon';
 import { ALL_CHERRY_CONSENTS, clearPendingPay, savePendingPay, takePendingPay } from './pending-pay';
 import { CherryFace } from './shell';
 import { cherryStartPath } from './start-flow-state';
@@ -64,102 +67,125 @@ function countdownText(ms: number): string {
     return days > 0 ? `${days}일 ${clock}` : clock;
 }
 
-/** The label both countdowns carry (owner, 2026-12-11): the same words as the landing's boards. */
+/** The bar's label (owner, 2026-12-11): the same words as the landing's boards. */
 const DEADLINE_LABEL = '신규 등록 마감까지';
-
-/**
- * The bar over the early-bird card, pinned edge to edge at the top while the card scrolls: counts down to the
- * registration deadline (every day at 14:00 KST, cherryRegistrationDeadline), and moves on to the next day's when
- * it passes. The prices do not change with it. The clock starts after mount, so the server's markup and the first
- * render agree.
- */
-function RegistrationCountdown() {
-    const [now, setNow] = useState<number | null>(null);
-    useEffect(() => {
-        const tick = () => setNow(Date.now());
-        tick();
-        const timer = window.setInterval(tick, 1000);
-        return () => window.clearInterval(timer);
-    }, []);
-    return <div className="chp-timer" role="timer" aria-live="off" aria-label={`${DEADLINE_LABEL} 남은 시간`}>
-        <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />{DEADLINE_LABEL}</span>
-        <b className="chp-timer-clock">{now === null ? '--:--:--' : countdownText(cherryRegistrationDeadline(now) - now)}</b>
-    </div>;
-}
-
-/** The registration deadline the landing counts down to now (landing-earlybird.ts). */
-function registrationDeadline(now: number): { label: string; endsAt: number } {
-    return { label: DEADLINE_LABEL, endsAt: cherryRegistrationDeadline(now) };
-}
-
-/** "1일 02:13:45.678", or "02:13:45.678" on the last day; without the milliseconds when motion is reduced. */
-function deadlineClock(ms: number, calm = false): string {
-    return calm ? countdownText(ms) : `${countdownText(ms)}.${String(Math.floor(ms % 1000)).padStart(3, '0')}`;
-}
 
 /** About 30 updates a second: the milliseconds still run, at half the work of every frame. */
 const CLOCK_FRAME_MS = 33;
 
+/** ".384": the milliseconds after a bar clock's seconds (owner, 2026-12-13). */
+const millis = (ms: number) => `.${String(Math.floor(ms % 1000)).padStart(3, '0')}`;
+
 /**
- * The second line of 체리 시작하기 (owner pick A, 2026-12-10): the same deadline as the landing, down to the
- * millisecond. The digits are written straight into the DOM, so the card itself does not re-render, and only
- * while the button is on screen. With reduced motion they move once a second, without milliseconds. Until the
- * clock starts the line holds its place (hidden), so the label does not jump. Screen readers keep the button's
- * name, "체리 시작하기".
+ * Runs a bar's clock down to the millisecond: `whole` ("02:13:45", "14:52") and `fraction` (".384") are written
+ * straight into the DOM about 30 times a second, so the card does not re-render for them. Without `endsAt` it counts
+ * to the registration deadline, which moves on to the next day's when it passes. With reduced motion it moves once a
+ * second, without the milliseconds. It starts after mount, so the server's markup and the first render agree.
  */
-function CtaCountdown() {
-    // Undefined until the clock starts.
-    const [deadline, setDeadline] = useState<{ label: string; first: string } | undefined>(undefined);
-    const line = useRef<HTMLSpanElement>(null);
-    const clock = useRef<HTMLElement>(null);
+function useBarClock(endsAt: number | null, format: (ms: number) => string) {
+    const whole = useRef<HTMLSpanElement>(null);
+    const fraction = useRef<HTMLSpanElement>(null);
     useEffect(() => {
+        const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
         let frame = 0;
         let timer: ReturnType<typeof setTimeout> | undefined;
         let drawn = 0;
-        let visible = true;
-        const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-        const show = (at: number, next: ReturnType<typeof registrationDeadline>) =>
-            setDeadline({ label: next.label, first: deadlineClock(Math.max(0, next.endsAt - at), calm) });
-        let current = registrationDeadline(Date.now());
-        show(Date.now(), current);
-        const schedule = () => {
-            if (!visible) return;
-            if (calm) timer = setTimeout(tick, ((current.endsAt - Date.now()) % 1000) + 5);
-            else frame = requestAnimationFrame(tick);
-        };
         function tick() {
             const now = Date.now();
-            if (now >= current.endsAt) {
-                // 14:00 KST moves on to the next day's.
-                current = registrationDeadline(now);
-                show(now, current);
-            }
+            const left = Math.max(0, (endsAt ?? cherryRegistrationDeadline(now)) - now);
             if (calm || now - drawn >= CLOCK_FRAME_MS) {
                 drawn = now;
-                if (clock.current) clock.current.textContent = deadlineClock(current.endsAt - now, calm);
+                if (whole.current) whole.current.textContent = format(left);
+                if (fraction.current) fraction.current.textContent = calm ? '' : millis(left);
             }
-            schedule();
+            // A coupon at zero stays there until the card takes its bar away.
+            if (endsAt !== null && left === 0) return;
+            if (calm) timer = setTimeout(tick, (left % 1000) + 5);
+            else frame = requestAnimationFrame(tick);
         }
-        // Off screen (scrolled away, or under the login sheet) the clock rests.
-        const watcher = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
-            const next = entries.some(entry => entry.isIntersecting);
-            if (next === visible) return;
-            visible = next;
-            cancelAnimationFrame(frame);
-            clearTimeout(timer);
-            if (visible) tick();
-        });
-        if (watcher && line.current) watcher.observe(line.current);
         tick();
         return () => {
-            watcher?.disconnect();
             cancelAnimationFrame(frame);
             clearTimeout(timer);
         };
+    }, [endsAt, format]);
+    return { whole, fraction };
+}
+
+/**
+ * The bar over the early-bird card, pinned edge to edge at the top while the card scrolls: counts down to the
+ * registration deadline (every day at 14:00 KST, cherryRegistrationDeadline), down to the millisecond. The prices
+ * do not change with it.
+ */
+function RegistrationCountdown() {
+    const { whole, fraction } = useBarClock(null, countdownText);
+    return <div className="chp-timer" role="timer" aria-live="off" aria-label={`${DEADLINE_LABEL} 남은 시간`}>
+        <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />{DEADLINE_LABEL}</span>
+        <b className="chp-timer-clock"><span ref={whole}>--:--:--</span><span ref={fraction} className="chp-timer-ms" /></b>
+    </div>;
+}
+
+const GiftIcon = () => <svg viewBox="0 0 24 24" aria-hidden="true">
+    <rect x="3.5" y="9" width="17" height="11.5" rx="2" /><path d="M2.5 9h19" /><path d="M12 7v13.5" />
+    <path d="M12 7c-1.6-3.6-6-3.9-5.6-1.2C6.7 7.2 9.5 7 12 7Zm0 0c1.6-3.6 6-3.9 5.6-1.2C17.3 7.2 14.5 7 12 7Z" />
+</svg>;
+
+/**
+ * The bar while the gift coupon runs (gift-coupon.ts), in place of the registration deadline: "최대 35%" and the
+ * time left down to the millisecond, with the fifteen minutes draining out of its bottom edge. The gift modal flies
+ * its clock here (`data-gift-bar`). The last minute glows hotter.
+ */
+function GiftCountdown({ endsAt, percent }: { endsAt: number; percent: number }) {
+    const { whole, fraction } = useBarClock(endsAt, giftClock);
+    // The drain and the last minute move four times a second; the digits run on their own.
+    const [now, setNow] = useState<number | null>(null);
+    useEffect(() => {
+        const tick = () => setNow(Date.now());
+        tick();
+        const timer = window.setInterval(tick, 250);
+        return () => window.clearInterval(timer);
     }, []);
-    return <span ref={line} className="chp-start-timer" aria-hidden="true" style={deadline ? undefined : { visibility: 'hidden' }}>
-        <i className="chp-timer-dot" />{deadline?.label ?? DEADLINE_LABEL} <b ref={clock}>{deadline?.first ?? '00:00:00.000'}</b>
-    </span>;
+    const left = now === null ? CHERRY_GIFT_WINDOW_MS : Math.max(0, endsAt - now);
+    const label = `최대 ${percent}% 할인 혜택 종료까지`;
+    return <div className={`chp-timer chp-timer--gift${left <= 60_000 ? ' is-last' : ''}`} role="timer" aria-live="off"
+        aria-label={`${label} 남은 시간`} data-gift-bar>
+        <span className="chp-timer-label"><GiftIcon /><b>최대 {percent}%</b>할인 혜택 종료까지</span>
+        <b className="chp-timer-clock"><span ref={whole}>--:--</span><span ref={fraction} className="chp-timer-ms" /></b>
+        <i className="chp-timer-drain" aria-hidden="true" style={{ '--left': (left / CHERRY_GIFT_WINDOW_MS).toFixed(4) } as CSSProperties} />
+    </div>;
+}
+
+/** The coupon on this card: running, or over once its fifteen minutes pass (checked before the card paints). */
+function useGiftState(endsAt: number | null, percent: number | null): CherryGiftState {
+    const [over, setOver] = useState(false);
+    useLayoutEffect(() => {
+        if (endsAt === null) return;
+        const check = () => setOver(Date.now() >= endsAt);
+        check();
+        const timer = window.setTimeout(check, Math.max(0, endsAt - Date.now()) + 50);
+        return () => window.clearTimeout(timer);
+    }, [endsAt]);
+    if (endsAt === null || percent === null) return 'none';
+    return over ? 'expired' : 'active';
+}
+
+/**
+ * What the card shows for a term (owner, 2026-12-13): the price of one day, 30 days a month and whole won, over
+ * the term's total ("월 ₩10,000 → ₩7,900", "6개월 ₩60,000 → ₩39,000"). Once the coupon is over the card shows the
+ * list price; the checkout still charges the plan's.
+ */
+const DAYS_PER_MONTH = 30;
+type CardPrice = { totalKrw: number; listTotalKrw: number; dailyKrw: number; listDailyKrw: number; discountPct: number };
+
+function cardPrice(option: CherryPlanOption, listed: boolean): CardPrice {
+    const months = planTermMonths(option.term);
+    const days = DAYS_PER_MONTH * months;
+    const listTotalKrw = CHERRY_LIST_PRICE_KRW * months;
+    const totalKrw = listed ? listTotalKrw : option.priceKrw;
+    return {
+        totalKrw, listTotalKrw, dailyKrw: Math.floor(totalKrw / days), listDailyKrw: Math.floor(listTotalKrw / days),
+        discountPct: listed ? 0 : option.discountPct,
+    };
 }
 
 /** "Did you pre-reserve?" under the early-bird card: links the reservation by its number, no SMS code. */
@@ -187,7 +213,8 @@ function ReservationByNumber({ onClaimed, onOpen }: { onClaimed: () => void; onO
     }
 
     if (!open) {
-        return <p className="chp-resv">사전예약하셨나요?{' '}
+        // One quiet row under the start button: the whole row takes the tap (the link stretches over it).
+        return <p className="chp-resv"><span>사전예약하셨나요?</span>
             <button type="button" className="chp-resv-link" onClick={() => { if (onOpen()) setOpen(true); }}>예약한 번호로 혜택가 받기</button>
         </p>;
     }
@@ -237,6 +264,12 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     const plan = offers.options[term];
     const ready = CHERRY_CONSENTS.every(item => accepted.has(item.id));
     const seen = { concept, signed_in: signedIn };
+    // The gift coupon (gift-coupon.ts): the screen's prices and clocks only; the checkout keeps the plan's price.
+    const giftPercent = cherryGiftPercent(offers);
+    const giftEndsAt = useCherryGiftEndsAt();
+    const gift = useGiftState(giftEndsAt, giftPercent);
+    const listed = gift === 'expired';
+    const price = cardPrice(plan, listed);
 
     function toggle(id: CherryConsentId, checked: boolean) {
         const next = new Set(accepted);
@@ -310,7 +343,8 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     const kakao = signedIn && term === '1m' ? plan.kakaoPay : undefined;
     function start(useKakao = false) {
         trackEvent(CHERRY_EVENTS.PAY_CLICKED, {
-            ...seen, cherry_term: term, amount_krw: plan.priceKrw, consents_ready: ready,
+            ...seen, cherry_term: term, amount_krw: useKakao && kakao ? kakao.firstKrw : plan.priceKrw,
+            consents_ready: ready, cherry_gift: gift,
         });
         if (busy) return;
         if (!ready) {
@@ -335,7 +369,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
         setNotice(null);
         const quote = chosen.useKakao ? choice.kakaoPay : undefined;
         const tracked = { concept, cherry_term: chosen.term, amount_krw: quote?.firstKrw ?? choice.priceKrw };
-        trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, { ...tracked, resumed: chosen.resumed === true });
+        trackEvent(CHERRY_EVENTS.CHECKOUT_STARTED, { ...tracked, resumed: chosen.resumed === true, cherry_gift: gift });
         try {
             const { status, data } = await postJson('/api/cherry/checkout', {
                 targetCheckId: target.id, offerCode: choice.code, expectedAmountKrw: choice.priceKrw, termsVersion: CHERRY_TERMS_VERSION,
@@ -380,7 +414,9 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
     }
 
     return <section className="chp" aria-label="구독 요금제">
-        {offers.audience === 'earlybird' && offers.options['1m'].code === 'earlybird_monthly' ? <RegistrationCountdown /> : null}
+        {gift === 'active' && giftEndsAt !== null && giftPercent !== null
+            ? <GiftCountdown endsAt={giftEndsAt} percent={giftPercent} />
+            : offers.audience === 'earlybird' && offers.options['1m'].code === 'earlybird_monthly' ? <RegistrationCountdown /> : null}
         <span className="chp-chip"><CherryFace src={target.imagePath} name={target.username} />@{target.username}</span>
         <h1 className="ch-title chp-title">{reservation ? <>사전예약 전용 혜택가로<br />지금 시작할 수 있어요</> : '새 맞팔 알림을 시작할게요'}</h1>
         <div className={`chp-plan ${term === '6m' ? 'chp-plan--premium' : 'chp-plan--light'}`}>
@@ -388,16 +424,19 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
             <div className="chp-seg" role="group" aria-label="구독 기간">
                 <button type="button" className={term === '1m' ? 'is-on' : undefined} aria-pressed={term === '1m'} onClick={() => pickTerm('1m')}>1개월</button>
                 <button type="button" className={term === '6m' ? 'is-on' : undefined} aria-pressed={term === '6m'} onClick={() => pickTerm('6m')}>
-                    6개월{offers.options['6m'].discountPct > 0 ? <> <em>{offers.options['6m'].discountPct}% 할인</em></> : null}
+                    6개월{cardPrice(offers.options['6m'], listed).discountPct > 0 ? <> <em>{offers.options['6m'].discountPct}% 할인</em></> : null}
                 </button>
             </div>
             <div className="chp-price-block">
-                {/* At the list price (regular_*, from 12-11) there is nothing to strike through. */}
-                {plan.discountPct > 0 ? <p className="chp-list"><del>월 {won.format(CHERRY_LIST_PRICE_KRW)}원</del><span className="chp-pct">{plan.discountPct}% 할인</span></p> : null}
+                {/* At the list price (regular_*, or the coupon run out) there is nothing to strike through. */}
+                {price.discountPct > 0 ? <p className="chp-list"><del>하루 {won.format(price.listDailyKrw)}원</del><span className="chp-pct">{price.discountPct}% 할인</span>
+                    {gift === 'active' ? <span className="chp-gift-tag"><GiftIcon />쿠폰 적용</span> : null}</p> : null}
                 <div className="chp-price-row">
-                    <strong><small>월 </small>{won.format(plan.monthlyKrw)}<small>원</small></strong>
-                    {term === '6m' ? <span className="chp-per-day">하루 약 <b>{won.format(plan.perDayKrw)}원</b></span> : null}
+                    <strong><small>하루 </small>{won.format(price.dailyKrw)}<small className="chp-won">원</small></strong>
                 </div>
+                <p className="chp-total"><span>{term === '6m' ? '6개월' : '월'}</span>
+                    {price.discountPct > 0 ? <><del>₩{won.format(price.listTotalKrw)}</del><i aria-hidden="true">→</i></> : null}
+                    <b>₩{won.format(price.totalKrw)}</b></p>
             </div>
             <ul className="chp-incl">
                 {INCLUDED.map(item => <li key={item}>{item}</li>)}
@@ -418,18 +457,18 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 <input id={`chp-${item.id}`} type="checkbox" checked={accepted.has(item.id)} onChange={event => toggle(item.id, event.target.checked)} />
                 <label htmlFor={`chp-${item.id}`} className="chp-text">
                     <span className="chp-req">[필수]</span> {item.label}
-                    {item.id === 'restriction' ? <span className="chp-limit">{item.detail[0]}</span> : null}
                 </label>
-                {item.id === 'restriction' ? null : <button type="button" className="chp-view" aria-expanded={open === item.id}
+                {/* The restriction folds too (owner, 2026-12-13): the text opens on a tap, like the other two. */}
+                <button type="button" className="chp-view" aria-expanded={open === item.id}
                     aria-controls={`chp-${item.id}-detail`} onClick={() => {
                         if (open !== item.id) trackEvent(CHERRY_EVENTS.PLAN_CONSENT_OPENED, { ...seen, consent: item.id });
                         setOpen(open === item.id ? null : item.id);
-                    }}>보기</button>}
-                {item.id !== 'restriction' && open === item.id ? <div className="chp-detail" id={`chp-${item.id}-detail`}>
+                    }}>보기</button>
+                {open === item.id ? <div className="chp-detail" id={`chp-${item.id}-detail`}>
                     {item.detail.map(line => <p key={line}>{line}</p>)}
                     {item.id === 'terms'
                         ? <p><Link href="/cherry/terms" target="_blank">이용약관</Link> · <Link href="/cherry/refund" target="_blank">환불 안내</Link></p>
-                        : <p><Link href="/cherry/privacy" target="_blank">개인정보처리방침</Link></p>}
+                        : item.id === 'privacy' ? <p><Link href="/cherry/privacy" target="_blank">개인정보처리방침</Link></p> : null}
                 </div> : null}
             </div>)}
         </div>
@@ -441,7 +480,7 @@ export function CherryPlanCard({ offers, initialTerm, target, email, onOffersCha
                 ? <div className="ch-kakao"><AuthButtons redirectTo={cherryStartPath(target.id, 'plan', withTerm(term))} promptKakaoLogin kakaoLabel="카카오로 다시 로그인하기" /></div>
                 // Before the consents the button looks off but still answers a tap, so the visitor learns what is missing.
                 : <button type="button" className="ch-button chp-start" disabled={busy} aria-disabled={!ready} onClick={() => start()}>
-                    {busy ? '결제창을 여는 중' : <><span className="chp-start-label">{kakao ? '기존 결제수단으로 시작하기' : '체리 시작하기'}</span><CtaCountdown /></>}
+                    {busy ? '결제창을 여는 중' : kakao ? '기존 결제수단으로 시작하기' : '체리 시작하기'}
                 </button>}
             {kakao && !relogin ? <div className="chp-kakao">
                 <p className="ch-note">카카오페이 등록 후 오늘 {won.format(kakao.firstKrw)}원 결제해요.

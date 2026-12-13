@@ -24,6 +24,11 @@ vi.mock('@/components/cherry/target-result', () => ({
         seen.result = props;
         return <p>result</p>;
     },
+    CherryGenderConfirm: (props: { subject: string; onConfirm: () => void; onReject: () => void }) => <div>
+        <p>{props.subject}이 맞나요?</p>
+        <button type="button" onClick={props.onConfirm}>yes</button>
+        <button type="button" onClick={props.onReject}>no</button>
+    </div>,
 }));
 vi.mock('@/components/cherry/login-sheet', () => ({
     CherryLoginSheet: (props: { open: boolean; redirectTo: string; onClose: () => void }) => {
@@ -51,6 +56,12 @@ const option = (code: CherryPlanOption['code'], priceKrw: number): CherryPlanOpt
 const OFFERS: CherryPlanOffers = {
     audience: 'earlybird', options: { '1m': option('earlybird_monthly', 7900), '6m': option('earlybird_6m', 39000) },
 };
+const RESERVATION: CherryPlanOffers = {
+    audience: 'reservation', options: { '1m': option('reservation', 4900), '6m': option('reservation_6m', 27000) },
+};
+/** This browser got the gift coupon `minutesAgo` minutes ago (gift-coupon.ts). */
+const giveCoupon = (minutesAgo: number) =>
+    window.localStorage.setItem('cherry-gift-coupon', JSON.stringify({ startedAt: Date.now() - minutesAgo * 60_000 }));
 const VIEW = {
     id: CHECK, status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루', followersCount: 412,
     followingCount: 388, postsCount: 52, imagePath: null, isPrivate: false, analysis: null,
@@ -74,6 +85,9 @@ beforeEach(() => {
     seen.result = null;
     seen.sheet = null;
     seen.card = null;
+    // The gift box has its own tests below; elsewhere this browser already used its coupon.
+    window.localStorage.clear();
+    giveCoupon(20);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -95,6 +109,46 @@ async function render(overrides: Partial<Props> = {}) {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 const text = () => container.textContent ?? '';
+
+describe('"남친이 맞나요?" before the result', () => {
+    const ASKING = { ...VIEW, askGender: true };
+    const answers = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+        .map(([url, init]) => [url, JSON.parse(String((init as RequestInit).body))]);
+    const click = (label: string) => act(() => [...container.querySelectorAll('button')].find(item => item.textContent === label)!.click());
+
+    it('asks in the wording of the page, and a yes opens the result', async () => {
+        fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json({ recorded: true }) : json(ASKING));
+        await render({ subject: '짝남' });
+        expect(text()).toContain('짝남이 맞나요?');
+        expect(seen.result).toBeNull();
+        expect(tracked.once).toHaveBeenCalledWith('cherry_gender_confirm_shown', CHECK, { concept: 'crush' });
+        click('yes');
+        expect(text()).toBe('result');
+        expect(answers()).toEqual([[`/api/cherry/target-checks/${CHECK}`, { genderAnswer: 'confirmed' }]]);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gender_confirm_answered', { concept: 'crush', gender_answer: 'confirmed' });
+    });
+
+    it('sends a no back to the ID input and records it', async () => {
+        fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json({ recorded: true }) : json(ASKING));
+        await render();
+        click('no');
+        expect(container.querySelector('input[name="username"]')).not.toBeNull();
+        expect(seen.result).toBeNull();
+        expect(answers()).toEqual([[`/api/cherry/target-checks/${CHECK}`, { genderAnswer: 'rejected' }]]);
+    });
+
+    it('does not ask on the way back to the card, nor of an account the AI did not doubt', async () => {
+        fetchMock.mockResolvedValue(json(ASKING));
+        await render({ signedIn: true, initialStep: 'plan' });
+        expect(text()).toContain('plan card');
+        act(() => root.unmount());
+        root = createRoot(container);
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render();
+        expect(text()).toBe('result');
+        expect(tracked.once).not.toHaveBeenCalledWith('cherry_gender_confirm_shown', expect.anything(), expect.anything());
+    });
+});
 
 describe('cherry start flow', () => {
     it('sends an expired check back to the ID input, even on the way to the card', async () => {
@@ -222,7 +276,7 @@ describe('cherry start funnel events', () => {
         expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'crush', lookup_result: 'ok' });
         act(() => seen.result!.onNotify());
         expect(tracked.event).toHaveBeenCalledWith('cherry_notify_clicked', { concept: 'crush', signed_in: true });
-        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush', signed_in: true });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush', signed_in: true, cherry_gift: 'expired' });
     });
 
     it('counts a lookup that could not start as a finished one with its reason', async () => {
@@ -243,6 +297,58 @@ describe('cherry start funnel events', () => {
         fetchMock.mockResolvedValue(json({ error: 'not_found' }, 404));
         await render();
         expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'bf', lookup_result: 'expired' });
+    });
+});
+
+describe('cherry gift box', () => {
+    beforeEach(() => window.localStorage.clear());
+    const claim = () => [...container.querySelectorAll('button')].find(item => item.textContent === '할인 쿠폰 받기')!;
+
+    it('opens the box at the first notify tap of this browser, then the card once its coupon is taken', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true });
+        act(() => seen.result!.onNotify());
+        expect(text()).not.toContain('plan card');
+        expect(container.querySelector('[role="dialog"]')?.textContent).toContain('최대 35% 할인 쿠폰이도착했어요');
+        // Just the one figure (owner, 2026-12-13): no per-plan rates, no ticket header.
+        expect(container.querySelector('[role="dialog"]')?.textContent).toContain('체리 얼리버드 구독 특별 혜택');
+        expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain('1개월');
+        expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain('단 한 번');
+        expect(container.querySelector('.chg-timer')?.textContent).toMatch(/^혜택 종료까지 1[45]:\d\d\.\d{3}$/);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gift_shown', { concept: 'bf', signed_in: true });
+        const started = JSON.parse(window.localStorage.getItem('cherry-gift-coupon')!).startedAt as number;
+        expect(Date.now() - started).toBeLessThan(5_000);
+
+        const dialog = container.querySelector('[role="dialog"]');
+        act(() => claim().click());
+        expect(text()).toContain('plan card');
+        // The same box stays over the card to fly its clock up (a new one would start the show again).
+        expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+        expect(window.location.search).toBe(`?check=${CHECK}&step=plan`);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gift_claimed', { concept: 'bf', signed_in: true });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'bf', signed_in: true, cherry_gift: 'active' });
+        // With no bar to fly to, the box closes on the next frames.
+        await vi.waitFor(() => expect(container.querySelector('[role="dialog"]')).toBeNull());
+    });
+
+    it('gives the coupon once per browser: another lookup goes straight to the card on the same clock', async () => {
+        giveCoupon(3);
+        const given = window.localStorage.getItem('cherry-gift-coupon');
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true });
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(container.querySelector('[role="dialog"]')).toBeNull();
+        expect(tracked.event).not.toHaveBeenCalledWith('cherry_gift_shown', expect.anything());
+        expect(window.localStorage.getItem('cherry-gift-coupon')).toBe(given);
+    });
+
+    it('has no coupon for a reservation price', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, offers: RESERVATION });
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(window.localStorage.getItem('cherry-gift-coupon')).toBeNull();
     });
 });
 
