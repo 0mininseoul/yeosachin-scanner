@@ -24,6 +24,11 @@ vi.mock('@/components/cherry/target-result', () => ({
         seen.result = props;
         return <p>result</p>;
     },
+    CherryGenderConfirm: (props: { subject: string; onConfirm: () => void; onReject: () => void }) => <div>
+        <p>{props.subject}이 맞나요?</p>
+        <button type="button" onClick={props.onConfirm}>yes</button>
+        <button type="button" onClick={props.onReject}>no</button>
+    </div>,
 }));
 vi.mock('@/components/cherry/login-sheet', () => ({
     CherryLoginSheet: (props: { open: boolean; redirectTo: string; onClose: () => void }) => {
@@ -104,6 +109,46 @@ async function render(overrides: Partial<Props> = {}) {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 }
 const text = () => container.textContent ?? '';
+
+describe('"남친이 맞나요?" before the result', () => {
+    const ASKING = { ...VIEW, askGender: true };
+    const answers = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'POST')
+        .map(([url, init]) => [url, JSON.parse(String((init as RequestInit).body))]);
+    const click = (label: string) => act(() => [...container.querySelectorAll('button')].find(item => item.textContent === label)!.click());
+
+    it('asks in the wording of the page, and a yes opens the result', async () => {
+        fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json({ recorded: true }) : json(ASKING));
+        await render({ subject: '짝남' });
+        expect(text()).toContain('짝남이 맞나요?');
+        expect(seen.result).toBeNull();
+        expect(tracked.once).toHaveBeenCalledWith('cherry_gender_confirm_shown', CHECK, { concept: 'crush' });
+        click('yes');
+        expect(text()).toBe('result');
+        expect(answers()).toEqual([[`/api/cherry/target-checks/${CHECK}`, { genderAnswer: 'confirmed' }]]);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gender_confirm_answered', { concept: 'crush', gender_answer: 'confirmed' });
+    });
+
+    it('sends a no back to the ID input and records it', async () => {
+        fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => init?.method === 'POST' ? json({ recorded: true }) : json(ASKING));
+        await render();
+        click('no');
+        expect(container.querySelector('input[name="username"]')).not.toBeNull();
+        expect(seen.result).toBeNull();
+        expect(answers()).toEqual([[`/api/cherry/target-checks/${CHECK}`, { genderAnswer: 'rejected' }]]);
+    });
+
+    it('does not ask on the way back to the card, nor of an account the AI did not doubt', async () => {
+        fetchMock.mockResolvedValue(json(ASKING));
+        await render({ signedIn: true, initialStep: 'plan' });
+        expect(text()).toContain('plan card');
+        act(() => root.unmount());
+        root = createRoot(container);
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render();
+        expect(text()).toBe('result');
+        expect(tracked.once).not.toHaveBeenCalledWith('cherry_gender_confirm_shown', expect.anything(), expect.anything());
+    });
+});
 
 describe('cherry start flow', () => {
     it('sends an expired check back to the ID input, even on the way to the card', async () => {

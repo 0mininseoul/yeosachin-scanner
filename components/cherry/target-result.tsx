@@ -140,6 +140,27 @@ type ResultActions =
  * The free lookup's result for an account that was found: `ok` (public), `private` or `too_large`.
  * Other results (not found, too small, blocked, ...) keep start-flow's own messages and never come here.
  */
+/**
+ * "남친이 맞나요?" (owner, 2026-12-13): when the AI found a registrable public account more likely not a man's, the
+ * visitor confirms it before the result. Yes opens the result; no goes back to the form to type another ID.
+ */
+export function CherryGenderConfirm({ target, subject, onConfirm, onReject }: {
+    target: CherryTargetView; subject: CherrySubject; onConfirm: () => void; onReject: () => void;
+}) {
+    return <div className={styles.result}>
+        <section className={styles.found}>
+            <span className={`${styles.eyebrow} ${styles.eyebrowAsk}`}>한 번만 확인할게요</span>
+            <h1 className="ch-title">{subject}이 맞나요?</h1>
+            <p className={`ch-lead ${styles.askLead}`}>프로필과 게시물로 보면 남성이 아닐 수도 있어 보여요. 입력한 계정이 {subject} 계정이 맞는지 확인해 주세요.</p>
+        </section>
+        <Profile target={target} />
+        <div className={styles.askActions}>
+            <button type="button" className="ch-button" onClick={onConfirm}>네, {subject}이 맞아요</button>
+            <button type="button" className="ch-button ch-button--quiet" onClick={onReject}>아니에요, 다시 입력할게요</button>
+        </div>
+    </div>;
+}
+
 export function CherryTargetResult({ target, subject, signedIn, reservationVerified, preview = false, onNotify, onRestart }: {
     target: CherryTargetView; subject: CherrySubject;
     signedIn: boolean; reservationVerified: boolean;

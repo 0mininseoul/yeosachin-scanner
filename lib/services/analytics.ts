@@ -43,6 +43,7 @@ type PropertyName =
     | 'duration_range'
     | 'earlybird_gift'
     | 'empty_feed'
+    | 'gender_answer'
     | 'estimate_version'
     | 'error_code'
     | 'followers_bucket'
@@ -219,6 +220,8 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     after_graph_ms: integerValidator(0, 86_400_000),
     duration_range: enumValidator(['4_6', '5_8', '8_12', '10_15', '60_90_seconds']),
     empty_feed: (value) => typeof value === 'boolean' ? value : undefined,
+    // The visitor's answer to Cherry's "남친이 맞나요?" (components/cherry/start-flow.tsx).
+    gender_answer: enumValidator(['confirmed', 'rejected']),
     error_code: registeredErrorCodeValidator,
     estimate_version: enumValidator(['v1', 'demo-v1']),
     followers_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', 'over_1200']),
@@ -300,6 +303,8 @@ const EVENT_SCHEMAS: Record<AnalyticsEvent, readonly PropertyName[]> = {
     [CHERRY_EVENTS.NOTIFY_CLICKED]: ['concept', 'signed_in'],
     [CHERRY_EVENTS.GIFT_SHOWN]: ['concept', 'signed_in'],
     [CHERRY_EVENTS.GIFT_CLAIMED]: ['concept', 'signed_in'],
+    [CHERRY_EVENTS.GENDER_CONFIRM_SHOWN]: ['concept'],
+    [CHERRY_EVENTS.GENDER_CONFIRM_ANSWERED]: ['concept', 'gender_answer'],
     [CHERRY_EVENTS.PLAN_VIEWED]: ['concept', 'signed_in', 'cherry_gift'],
     [CHERRY_EVENTS.CHECKOUT_STARTED]: ['concept', 'cherry_term', 'amount_krw', 'resumed', 'cherry_gift'],
     [CHERRY_EVENTS.CHECKOUT_REDIRECTED]: ['concept', 'cherry_term', 'amount_krw', 'payment_provider'],

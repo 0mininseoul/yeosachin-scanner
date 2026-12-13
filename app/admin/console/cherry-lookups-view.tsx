@@ -35,6 +35,19 @@ const SHARE_GROUPS = [
 const OTHER_OUTCOMES = (Object.keys(OUTCOMES) as Outcome[]).filter(value => !SHARE_GROUPS.some(group => group.key === value));
 const PERCENT = new Intl.NumberFormat('ko-KR', { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
+const GENDER_ANSWERS = { confirmed: '예', rejected: '아니오', none: '답 안 함' } as const;
+
+/** The start page's "남친이 맞나요?" for one lookup: asked or not, the answer, and the AI's rating of a man. */
+function GenderCheck({ check }: { check: Lookups['rows'][number]['genderCheck'] }) {
+    if (!check) return <span className="ac-muted" title="AI 요약이 없거나, 이 기록을 시작하기 전의 조회입니다.">-</span>;
+    const rating = <span className="ac-sub ac-tabular">AI 남성 확률 {check.maleProbability}%</span>;
+    if (!check.asked) return <><span className="ac-muted">질문 없음</span>{rating}</>;
+    return <>
+        <Chip tone={check.answer === 'rejected' ? 'block' : check.answer === 'confirmed' ? 'ok' : 'warn'}>질문함 · {GENDER_ANSWERS[check.answer ?? 'none']}</Chip>
+        {rating}
+    </>;
+}
+
 export type LookupShare = { key: typeof SHARE_GROUPS[number]['key'] | 'other'; label: string; count: number; share: number };
 
 /** Each named outcome's share of every lookup in the counts, then 기타 for the rest; shares are 0 when there is none. */
@@ -144,7 +157,7 @@ export function CherryLookupsView() {
     const data = current?.data;
     const total = data ? Object.values(data.counts).reduce((sum, value) => sum + value, 0) : null;
 
-    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다. '결과 화면'은 그 조회 뒤 방문자가 시작 화면에서 본 모습을 저장된 기록으로 다시 그립니다."
+    return <Card title="ID 조회 기록" description="랜딩·시작 화면에서 입력한 인스타그램 아이디와, 그 계정에서 확인한 공개 팔로워·팔로잉 수입니다. 같은 사람이 30분 안에 같은 아이디를 다시 입력하면 한 번만 남습니다. 판매가 꺼져 있으면 조회 자체를 하지 않아 기록되지 않습니다. 1시간 넘게 끝나지 않은 조회는 확인 실패로 닫히고, 일주일이 지나면 AI 요약과 프로필 사진 주소만 지웁니다. 유입 경로는 그 방문의 UTM 태그(utm_source·utm_medium·utm_campaign·utm_content)·광고 버전(v)·이전 페이지 도메인(ref)·앱 내 브라우저로 판단하고 아래 줄에 그 태그를 함께 보여 주며, 이 기록을 시작하기 전의 조회와 운영자 조회에는 없습니다. '결과 화면'은 그 조회 뒤 방문자가 시작 화면에서 본 모습을 저장된 기록으로 다시 그립니다. '남성 확인'은 등록 가능한 공개 계정의 AI 요약이 남성일 확률을 50% 미만으로 본 조회에서, 결과 전에 '남친(짝남·전남친)이 맞나요?'를 물었는지와 방문자의 답(예·아니오·답 안 함), 그리고 그 확률입니다. 이 기능 전의 조회와 AI 요약이 없는 조회는 '-'입니다."
         actions={<button type="button" className="ac-btn" onClick={() => setVersion(value => value + 1)}>새로고침</button>}>
         {data ? <LookupShares counts={data.counts} people={data.people} query={filter.query} mode={shareMode} onMode={setShareMode} /> : null}
         <div className="ac-tools-bar">
@@ -166,7 +179,7 @@ export function CherryLookupsView() {
         </div>
         {current && !data ? <ErrorNotice message="ID 조회 기록을 불러오지 못했습니다." onRetry={() => setVersion(value => value + 1)} /> : null}
         <div className="ac-table-box"><table className="ac-table" aria-label="ID 조회 기록">
-            <thead><tr>{['입력 일시', '입력한 아이디', '팔로워', '팔로잉', '게시물', '결과', '입력한 사람', '유입 경로', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
+            <thead><tr>{['입력 일시', '입력한 아이디', '팔로워', '팔로잉', '게시물', '결과', '남성 확인', '입력한 사람', '유입 경로', '구독'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
             <tbody>{data?.rows.length ? data.rows.map(row => {
                 const outcome = row.result ? OUTCOMES[row.result as Outcome] : null;
                 return <tr key={row.id}>
@@ -188,6 +201,7 @@ export function CherryLookupsView() {
                         {outcome && row.result !== 'pending' ? <button type="button" className="ac-btn ac-btn--sm ac-lookup-screen-btn"
                             aria-label={`@${row.username} 결과 화면 보기`} onClick={() => setScreen({ id: row.id, username: row.username })}>결과 화면</button> : null}
                     </td>
+                    <td><GenderCheck check={row.genderCheck} /></td>
                     <td>{row.member
                         ? <><b className="ac-strong">{row.member.name || row.member.email}</b><span className="ac-sub">{[row.member.name ? row.member.email : null, row.byOperator ? '운영자가 무료 이용권으로 조회' : null].filter(Boolean).join(' · ') || '회원'}</span></>
                         : <><b className="ac-strong">비로그인</b><span className="ac-sub">{row.visitor ? `방문자 ${row.visitor}` : '방문자 미상'}</span></>}</td>
@@ -197,7 +211,7 @@ export function CherryLookupsView() {
                     </td>
                     <td>{row.subscription ? <Chip tone={row.subscription === 'active' ? 'ok' : row.subscription === 'ended' ? 'none' : 'warn'}>{SUBSCRIPTION[row.subscription] ?? row.subscription}</Chip> : <span className="ac-muted">-</span>}</td>
                 </tr>;
-            }) : <EmptyRow colSpan={9}>{current ? (data ? (filter.query || filter.result ? '조건에 맞는 조회가 없습니다.' : '아직 입력된 아이디가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+            }) : <EmptyRow colSpan={10}>{current ? (data ? (filter.query || filter.result ? '조건에 맞는 조회가 없습니다.' : '아직 입력된 아이디가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
         {data && (filter.page > 1 || data.hasNext) ? <div className="ac-tools-bar" aria-label="페이지">
             <button className="ac-btn" type="button" disabled={filter.page === 1} onClick={() => setFilter({ ...filter, page: filter.page - 1 })}>이전</button>
