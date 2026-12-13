@@ -131,7 +131,7 @@ function ReferrerOriginDialog({ row, onClose }: { row: LeadInputRow; onClose: ()
                 <p className="ac-sub">방문 직전 페이지의 도메인입니다. 경로와 검색어는 저장하지 않습니다.</p>
             </> : <>
                 <p>이 입력에는 원본 경로가 저장되어 있지 않습니다.</p>
-                <p className="ac-sub">원본 도메인 저장을 시작한 2026년 12월 14일 이전의 비로그인 방문은 유입 경로 이름만 남아 있습니다.</p>
+                <p className="ac-sub">원본 도메인은 2026년 12월 14일부터 웹 주소(http·https)로 들어온 방문에만 남습니다. 그 이전 방문, 앱에서 연 링크처럼 웹 주소가 아닌 참조, 가입 기록의 유입 경로가 다른 경우에는 비어 있습니다.</p>
             </>}
             <p className="ac-sub">@{row.targetInstagramId} · {formatDateTime(row.inputAt)} 입력</p>
         </div>
