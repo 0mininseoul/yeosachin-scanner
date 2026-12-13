@@ -102,7 +102,7 @@ export function AnalysisPlanCards({
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
                 const soldOut = isEarlybirdPlanSoldOut(plan);
                 const showTimedOffer = gift === 'none' && showEarlybirdDeadline && presentation.referencePriceLabel && !soldOut;
-                const listPriced = gift === 'expired';
+                const listPriced = gift === 'expired' && Boolean(presentation.referencePriceLabel);
                 const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
                 const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity

@@ -25,8 +25,9 @@ export function earlybirdGiftStateAt(endsAt: number | null, now: number): GiftCo
     return now < endsAt ? 'active' : 'expired';
 }
 
-/** This browser's coupon right now, for an analytics event fired outside render. */
-export function currentEarlybirdGiftState(): GiftCouponState {
+/** This browser's coupon right now, for an analytics event fired outside render; 'none' while the gift UI is off. */
+export function currentEarlybirdGiftState(giftUiOn: boolean): GiftCouponState {
+    if (!giftUiOn) return 'none';
     const startedAt = earlybirdGift.readStart();
     return earlybirdGiftStateAt(startedAt === null ? null : startedAt + EARLYBIRD_GIFT_WINDOW_MS, Date.now());
 }

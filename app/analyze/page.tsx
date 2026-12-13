@@ -106,6 +106,8 @@ export default function AnalyzePage() {
     const earlybirdPromotionActive = useEarlybirdPromotionActive();
     const { endsAt: giftEndsAt, state: giftState } = useEarlybirdGift();
     const [giftOpen, setGiftOpen] = useState(false);
+    // The gift is given and shown only during the early-bird promotion; events outside it report no gift.
+    const giftUiOn = earlybirdPromotionActive && !devPresentation;
     const [fixtureScenario, setFixtureScenario] = useState<DevFixtureScenario>('complete');
     const [instagramId, setInstagramId] = useState('');
     const [girlfriendInstagramId, setGirlfriendInstagramId] = useState('');
@@ -330,13 +332,14 @@ export default function AnalyzePage() {
                 'plan_viewed',
                 readyPreflight,
                 plan.planId,
-                properties => trackEvent(EVENTS.PLAN_VIEWED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
+                properties => trackEvent(EVENTS.PLAN_VIEWED, { ...properties, earlybird_gift: currentEarlybirdGiftState(giftUiOn) })
             );
         }
     }, [
         activePrecheckoutSurface,
         analyticsEligible,
         exclusionDecided,
+        giftUiOn,
         readyPreflight,
     ]);
 
@@ -453,9 +456,9 @@ export default function AnalyzePage() {
             'plan_selected',
             readyPreflight,
             planId,
-            properties => trackEvent(EVENTS.PLAN_SELECTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
+            properties => trackEvent(EVENTS.PLAN_SELECTED, { ...properties, earlybird_gift: currentEarlybirdGiftState(giftUiOn) })
         );
-    }, [analyticsEligible, readyPreflight]);
+    }, [analyticsEligible, giftUiOn, readyPreflight]);
 
     const handlePlanSelection = (planId: PlanId) => {
         setCheckoutStatusCta(null);
@@ -488,14 +491,14 @@ export default function AnalyzePage() {
         if (!preflightId) return;
         // The gift coupon (owner, 2026-12-13): the first plan screen of this browser comes in a
         // gift box, whose button opens the plans. Every later one opens them on the same clock.
-        if (earlybirdPromotionActive && !devPresentation && earlybirdGift.readStart() === null) {
+        if (giftUiOn && earlybirdGift.readStart() === null) {
             earlybirdGift.start();
             setGiftOpen(true);
             if (analyticsEligible) trackEvent(EVENTS.GIFT_SHOWN, { preflight_id: preflightId });
             return;
         }
         openPlans();
-    }, [analyticsEligible, devPresentation, earlybirdPromotionActive, immersivePreflight?.preflightId, openPlans]);
+    }, [analyticsEligible, giftUiOn, immersivePreflight?.preflightId, openPlans]);
     const claimGift = useCallback(() => {
         const preflightId = immersivePreflight?.preflightId;
         if (analyticsEligible && preflightId) trackEvent(EVENTS.GIFT_CLAIMED, { preflight_id: preflightId });
@@ -574,7 +577,7 @@ export default function AnalyzePage() {
                     'checkout_started',
                     readyPreflight,
                     effectiveSelectedPlan,
-                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() }),
+                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState(giftUiOn) }),
                 );
             }
             const loginProperties = {
@@ -637,7 +640,7 @@ export default function AnalyzePage() {
                     'checkout_started',
                     readyPreflight,
                     effectiveSelectedPlan,
-                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
+                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState(giftUiOn) })
                 );
             }
             const response = await fetch(
@@ -770,6 +773,7 @@ export default function AnalyzePage() {
         analyticsEligible,
         effectiveSelectedCard,
         effectiveSelectedPlan,
+        giftUiOn,
         loadPendingCheckout,
         readyPreflight,
         refreshPreflight,
