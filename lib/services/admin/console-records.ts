@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isSignupAttributionLabel } from '@/lib/services/identity/kakao-signup-attribution';
+import { isSignupAttributionLabel, normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
@@ -18,6 +18,8 @@ type RpcClient = {
 const instagramId = z.string().regex(/^[a-z0-9._]{1,30}$/);
 const timestamp = z.string().datetime({ offset: true });
 const attributionLabel = z.string().refine(isSignupAttributionLabel);
+/** Scheme and host of the first-touch referrer, exactly as the visitor cookie keeps it. */
+const attributionOrigin = z.string().max(260).refine(value => normalizeKakaoReferrerOrigin(value) === value);
 export const leadMappingStatusSchema = z.enum([
     'legacy_unlinked', 'anonymous_device', 'authenticated_user', 'unlinked_after_deletion',
 ]);
@@ -27,6 +29,8 @@ const leadInputRowSchema = z.object({
     mappingStatus: leadMappingStatusSchema,
     userName: z.string().max(255).nullable(),
     attributionLabel: attributionLabel.nullable(),
+    // Display-only: an unexpected value shows as "not stored" instead of failing the page.
+    attributionOrigin: attributionOrigin.nullable().optional().catch(null),
     targetInstagramId: instagramId,
     excludedInstagramId: instagramId.nullable(),
     preflightId: z.string().uuid().nullable(),
@@ -103,6 +107,7 @@ export async function loadAdminLeadInputs(
             mappingStatus: row.mappingStatus,
             userName: row.userName,
             attributionLabel: row.attributionLabel,
+            attributionOrigin: row.attributionOrigin ?? null,
             targetInstagramId: row.targetInstagramId,
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,

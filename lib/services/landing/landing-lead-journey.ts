@@ -4,6 +4,7 @@ import {
     timingSafeEqual,
 } from 'node:crypto';
 import { z } from 'zod';
+import { normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
 
 export type LandingLeadMappingStatus =
     | 'legacy_unlinked'
@@ -286,6 +287,8 @@ export async function captureAndBindLandingLeadJourney(
         authUserId?: string | null;
         /** Bounded first-touch label for reporting. */
         attributionLabel?: string | null;
+        /** Referrer origin (scheme and host only) kept next to that label. */
+        attributionOrigin?: string | null;
         secret?: string;
         env?: Record<string, string | undefined>;
     },
@@ -346,11 +349,14 @@ export async function captureAndBindLandingLeadJourney(
     }
     if (input.attributionLabel) {
         // Reporting metadata only: a failure here must never block the
-        // capture/bind acknowledgement. The RPC fills the label only when NULL.
+        // capture/bind acknowledgement. The RPC fills the label (and the origin
+        // with it) only when the label is NULL.
+        const origin = input.attributionOrigin ? normalizeKakaoReferrerOrigin(input.attributionOrigin) : null;
         try {
             await client.rpc('set_landing_lead_journey_attribution', {
                 p_journey_id: captured.journeyId,
                 p_label: input.attributionLabel,
+                ...(origin ? { p_origin: origin } : {}),
             });
         } catch {
             // Intentionally ignored.

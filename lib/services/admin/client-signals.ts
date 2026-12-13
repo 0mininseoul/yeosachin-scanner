@@ -68,3 +68,12 @@ function cookieValue(cookieHeader: string | null | undefined, name: string): str
 export function attributionLabelFromCookieHeader(cookieHeader: string | null | undefined): string | null {
     return readKakaoSignupAttribution(cookieValue(cookieHeader, KAKAO_ATTRIBUTION_COOKIE)).label;
 }
+
+/**
+ * The same first-touch label with the referrer origin the proxy kept next to it: scheme and
+ * host only, never a path or query. The origin is null without a valid label.
+ */
+export function attributionFromCookieHeader(cookieHeader: string | null | undefined): { label: string | null; origin: string | null } {
+    const attribution = readKakaoSignupAttribution(cookieValue(cookieHeader, KAKAO_ATTRIBUTION_COOKIE));
+    return attribution.label ? attribution : { label: null, origin: null };
+}

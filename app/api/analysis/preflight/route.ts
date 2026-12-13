@@ -87,7 +87,7 @@ import {
 import { preflightTargetInputHash } from '@/lib/services/analysis/preflight-identity';
 import { FREE_PREFLIGHT_DAILY_LIMIT, FREE_PREFLIGHT_DAILY_LIMIT_CODE, FreePreflightDailyLimitError } from '@/lib/domain/analysis/free-preflight-limit';
 import { captureAndBindLandingLeadJourney, landingJourneyIdFromCaptureToken } from '@/lib/services/landing/landing-lead-journey';
-import { attributionLabelFromCookieHeader } from '@/lib/services/admin/client-signals';
+import { attributionFromCookieHeader } from '@/lib/services/admin/client-signals';
 import {
     AccountPrincipalAdmissionError,
     requireActiveAccountClassification,
@@ -97,6 +97,12 @@ import {
 const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._:-]{16,128}$/;
 const STABLE_DEVICE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FREE_DAILY_LIMIT_MESSAGE = `오늘 무료 사전 점검 ${FREE_PREFLIGHT_DAILY_LIMIT}건을 모두 사용했어요. 내일 00:00(한국시간)부터 다시 이용할 수 있어요.`;
+
+/** First-touch label and referrer origin for the landing journey; both are reporting metadata. */
+function attributionInput(cookieHeader: string | null): { attributionLabel: string | null; attributionOrigin: string | null } {
+    const attribution = attributionFromCookieHeader(cookieHeader);
+    return { attributionLabel: attribution.label, attributionOrigin: attribution.origin };
+}
 
 function errorResponse(status: number, code: string, message: string): NextResponse {
     return NextResponse.json({
@@ -266,7 +272,7 @@ async function handleAnonymousPOST(
             ipHash: hashAnonymousRateLimitValue(requestClientIp(request), 'ip', env),
             deviceHash: hashAnonymousRateLimitValue(landingDeviceId, 'device', env),
             dailyLimit: anonymousPreflightDailyLimit(env),
-            attributionLabel: attributionLabelFromCookieHeader(request.headers.get('cookie')),
+            ...attributionInput(request.headers.get('cookie')),
             env,
         }, { client: supabaseAdmin, landingClient: supabaseAdmin, env });
         preflightId = created.preflightId;
@@ -633,7 +639,7 @@ async function handlePOST(
                     ? undefined : request.headers.get('x-landing-lead-capture-token')?.trim() || undefined,
                 anonymousDeviceId: landingDeviceId,
                 authUserId: user.id,
-                attributionLabel: attributionLabelFromCookieHeader(request.headers.get('cookie')),
+                ...attributionInput(request.headers.get('cookie')),
                 env: process.env,
             },
         );

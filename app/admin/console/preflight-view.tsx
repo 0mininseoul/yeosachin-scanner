@@ -74,7 +74,72 @@ function ResultCell({ row }: { row: LeadInputRow }) {
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;
 }
 
+/** The one referrer label the proxy cannot name; its stored origin opens in a popup. */
+const UNRESOLVED_REFERRER_LABEL = '외부 참조: 기타';
+
+function originHost(origin: string): string {
+    try { return new URL(origin).hostname; } catch { return origin; }
+}
+
+function AttributionCell({ row, onOpenOrigin }: { row: LeadInputRow; onOpenOrigin: (row: LeadInputRow) => void }) {
+    if (!row.attributionLabel) return <span className="ac-muted">미상</span>;
+    if (row.attributionLabel !== UNRESOLVED_REFERRER_LABEL) return <>{row.attributionLabel}</>;
+    return <button type="button" className="ac-link" aria-haspopup="dialog" onClick={() => onOpenOrigin(row)}>
+        {row.attributionLabel}
+    </button>;
+}
+
+function ReferrerOriginDialog({ row, onClose }: { row: LeadInputRow; onClose: () => void }) {
+    const dialogRef = useRef<HTMLDialogElement>(null);
+    const pressedBackdrop = useRef(false);
+
+    useEffect(() => {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const opener = document.activeElement;
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+        return () => {
+            if (typeof dialog.close === 'function') dialog.close();
+            else dialog.removeAttribute('open');
+            if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+        };
+    }, []);
+
+    const origin = row.attributionOrigin ?? null;
+    return <dialog
+        ref={dialogRef}
+        className="ac-origin-dialog"
+        aria-modal="true"
+        aria-labelledby="preflight-origin-title"
+        onCancel={event => { event.preventDefault(); onClose(); }}
+        onPointerDown={event => { pressedBackdrop.current = event.button === 0 && event.target === event.currentTarget; }}
+        onPointerCancel={() => { pressedBackdrop.current = false; }}
+        onPointerUp={event => {
+            if (pressedBackdrop.current && event.target === event.currentTarget) onClose();
+            pressedBackdrop.current = false;
+        }}
+    >
+        <header>
+            <h2 id="preflight-origin-title">외부 참조: 기타 · 원본 경로</h2>
+            <button type="button" className="ac-btn ac-btn--sm" onClick={onClose} aria-label="원본 경로 닫기">닫기</button>
+        </header>
+        <div className="ac-origin-dialog-body">
+            {origin ? <>
+                <p className="ac-origin-host">{originHost(origin)}</p>
+                <p className="ac-muted">{origin}</p>
+                <p className="ac-sub">방문 직전 페이지의 도메인입니다. 경로와 검색어는 저장하지 않습니다.</p>
+            </> : <>
+                <p>이 입력에는 원본 경로가 저장되어 있지 않습니다.</p>
+                <p className="ac-sub">원본 도메인 저장을 시작한 2026년 12월 14일 이전의 비로그인 방문은 유입 경로 이름만 남아 있습니다.</p>
+            </>}
+            <p className="ac-sub">@{row.targetInstagramId} · {formatDateTime(row.inputAt)} 입력</p>
+        </div>
+    </dialog>;
+}
+
 export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
+    const [originRow, setOriginRow] = useState<LeadInputRow | null>(null);
     const [mapping, setMapping] = useState<MappingFilter>('');
     const [status, setStatus] = useState<StatusFilter>('');
     const [instagramId, setInstagramId] = useState('');
@@ -174,7 +239,7 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
                     return <tr key={`${row.inputAt}:${row.targetInstagramId}`} className={rowClass}>
                         <td className="ac-muted">{formatDateTime(row.inputAt)}</td>
                         <td><b className="ac-strong">{row.userName ?? (row.mappingStatus === 'authenticated_user' ? '이름 미상' : row.mappingStatus === 'anonymous_device' ? '비로그인' : row.mappingStatus === 'unlinked_after_deletion' ? '탈퇴한 사용자' : '미연결')}</b><span className="ac-sub">{MAPPING_LABEL[row.mappingStatus]}</span></td>
-                        <td>{row.attributionLabel ?? <span className="ac-muted">미상</span>}</td>
+                        <td><AttributionCell row={row} onOpenOrigin={setOriginRow} /></td>
                         <td><b className="ac-strong">@{row.targetInstagramId}</b><span className="ac-sub">{row.excludedInstagramId ? `제외 @${row.excludedInstagramId}` : '제외 계정 입력 안 함'}</span></td>
                         <td><Chip tone={state.tone}>{state.label}</Chip>{row.preflightOutcomeAt ? <span className="ac-sub">{formatDateTime(row.preflightOutcomeAt)}</span> : null}</td>
                         <td><ResultCell row={row} /></td>
@@ -183,5 +248,6 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
             </tbody>
         </table>
     </TablePanel>
+    {originRow ? <ReferrerOriginDialog row={originRow} onClose={() => setOriginRow(null)} /> : null}
     </>;
 }

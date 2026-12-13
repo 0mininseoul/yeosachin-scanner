@@ -194,6 +194,46 @@ it.each([
     }
 });
 
+it("opens the stored referrer origin from a Preflight row labelled '외부 참조: 기타'", async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const row = (id: string, attributionLabel: string, attributionOrigin: string | null) => ({
+        inputAt: '2026-12-14T05:00:00.000+00:00', mappingStatus: 'anonymous_device', userName: null,
+        attributionLabel, attributionOrigin, targetInstagramId: `target_${id}`, excludedInstagramId: null,
+        preflightId: null, preflightStatus: null, preflightStage: null, preflightErrorCode: null, preflightOutcomeAt: null,
+        preflightFollowersCount: null, preflightFollowingCount: null, preflightIsPrivate: null,
+        preflightRequiredPlanId: null, preflightScreenAvailable: false,
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => String(input).includes('/summary')
+        ? Response.json({ error: 'unavailable' }, { status: 503 })
+        : Response.json({ rows: [
+            row('a', '외부 참조: 기타', 'https://l.threads.com/'),
+            row('b', '외부 참조: 기타', null),
+            row('c', '외부 참조: 구글', 'https://www.google.com/'),
+        ], nextCursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const openers = () => [...container.querySelectorAll<HTMLButtonElement>('tbody button[aria-haspopup="dialog"]')];
+    try {
+        await act(async () => root.render(<PreflightView refreshVersion={0} />));
+        expect(openers().map(button => button.textContent)).toEqual(['외부 참조: 기타', '외부 참조: 기타']);
+        expect(container.querySelector('tbody')?.textContent).toContain('외부 참조: 구글');
+
+        await act(async () => openers()[0].click());
+        const dialog = container.querySelector('dialog.ac-origin-dialog');
+        expect(dialog?.hasAttribute('open')).toBe(true);
+        expect(dialog?.querySelector('.ac-origin-host')?.textContent).toBe('l.threads.com');
+        expect(dialog?.textContent).toContain('https://l.threads.com/');
+        await act(async () => dialog!.querySelector<HTMLButtonElement>('button[aria-label="원본 경로 닫기"]')!.click());
+        expect(container.querySelector('dialog.ac-origin-dialog')).toBeNull();
+
+        await act(async () => openers()[1].click());
+        expect(container.querySelector('dialog.ac-origin-dialog')?.textContent).toContain('원본 경로가 저장되어 있지 않습니다');
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
 it('applies the withdrawn-account filter to pages and ID search and clears it from the toolbar', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const activeId = '30000000-0000-4000-8000-000000000031';

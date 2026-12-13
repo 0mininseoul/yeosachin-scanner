@@ -114,6 +114,7 @@ export const leadInputsSchema = z.object({
         mappingStatus: z.enum(['legacy_unlinked', 'anonymous_device', 'authenticated_user', 'unlinked_after_deletion']),
         userName: z.string().nullable(),
         attributionLabel,
+        attributionOrigin: z.string().max(260).nullable().optional(),
         targetInstagramId: z.string(),
         excludedInstagramId: z.string().nullable(),
         preflightId: z.string().uuid().nullable(),

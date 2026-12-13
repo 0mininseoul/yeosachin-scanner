@@ -214,6 +214,8 @@ export interface CreateAnonymousPreflightInput {
     dailyLimit: number;
     /** Bounded first-touch acquisition label stored on the landing journey. */
     attributionLabel?: string | null;
+    /** Referrer origin (scheme and host) stored next to that label. */
+    attributionOrigin?: string | null;
     env?: Record<string, string | undefined>;
 }
 
@@ -280,6 +282,7 @@ export async function createAnonymousAnalysisV2Preflight(
                     landingCaptureToken: input.landingCaptureToken ?? input.captureToken,
                     anonymousDeviceId: input.anonymousDeviceId,
                     attributionLabel: input.attributionLabel,
+                    attributionOrigin: input.attributionOrigin,
                     env,
                 },
             );
