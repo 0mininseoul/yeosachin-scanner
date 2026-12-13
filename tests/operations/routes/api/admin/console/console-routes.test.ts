@@ -41,6 +41,7 @@ import { GET as getOrderProgress } from '@/app/api/admin/orders/[orderId]/progre
 import { POST as setOrderHold } from '@/app/api/admin/orders/[orderId]/hold/route';
 import { GET as getOverview } from '../../../../../../app/api/admin/overview/route';
 import { GET as getLeadInputs } from '../../../../../../app/api/admin/lead-inputs/route';
+import { GET as getPreflightDistribution } from '@/app/api/admin/lead-inputs/summary/route';
 import { GET as getOrderCustomers } from '../../../../../../app/api/admin/order-customers/route';
 import { DELETE as deleteRetainedDemographics } from '@/app/api/admin/users/retained-demographics/route';
 import { GET as getOrders } from '../../../../../../app/api/admin/orders/route';
@@ -316,6 +317,41 @@ describe('operator console routes', () => {
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?context=target'))).status).toBe(400);
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?preflightStatus=done'))).status).toBe(400);
         expect((await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?cursor=bogus'))).status).toBe(400);
+        expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
+    it('loads the preflight outcome distribution with the table period and user filter', async () => {
+        const distribution = {
+            checked: [
+                { status: 'completed', code: null, count: 7895, inputs: 8921 },
+                { status: 'failed', code: 'TARGET_PRIVATE', count: 3358, inputs: 3841 },
+            ],
+            excluded: [{ reason: 'notStarted', count: 973, inputs: 1506 }],
+        };
+        mocks.rpc.mockResolvedValue({ data: distribution, error: null });
+        const params = new URLSearchParams({ mappingStatus: 'anonymous_device' });
+        setKstDateRange(params, '2026-12-01', '2026-12-13');
+        const response = await getPreflightDistribution(new Request(`https://example.test/api/admin/lead-inputs/summary?${params}`));
+        expect(response.status).toBe(200);
+        expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(await response.json()).toEqual(distribution);
+        expect(mocks.rpc).toHaveBeenCalledWith('load_admin_preflight_outcome_distribution', {
+            p_mapping_status: 'anonymous_device', p_from: '2026-11-30T15:00:00.000Z', p_to: '2026-12-13T15:00:00.000Z',
+        });
+
+        mocks.rpc.mockResolvedValue({ data: { checked: [{ status: 'completed', code: null, count: -1, inputs: 1 }], excluded: [] }, error: null });
+        expect((await getPreflightDistribution(new Request('https://example.test/api/admin/lead-inputs/summary'))).status).toBe(503);
+        mocks.rpc.mockResolvedValue({ data: null, error: { message: 'down' } });
+        expect((await getPreflightDistribution(new Request('https://example.test/api/admin/lead-inputs/summary'))).status).toBe(503);
+    });
+
+    it('rejects distribution requests from non-operators and with table-only or malformed filters', async () => {
+        mocks.decision.mockReturnValueOnce('forbidden');
+        expect((await getPreflightDistribution(new Request('https://example.test/api/admin/lead-inputs/summary'))).status).toBe(403);
+        for (const query of ['preflightStatus=failed', 'instagramId=a', 'pageSize=25', 'mappingStatus=nope', 'from=yesterday',
+            'from=2026-12-02T00:00:00Z&to=2026-12-01T00:00:00Z', 'mappingStatus=anonymous_device&mappingStatus=authenticated_user']) {
+            expect((await getPreflightDistribution(new Request(`https://example.test/api/admin/lead-inputs/summary?${query}`))).status).toBe(400);
+        }
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
