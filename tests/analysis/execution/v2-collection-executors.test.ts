@@ -4626,6 +4626,33 @@ describe('analysis V2 concrete collection executors', () => {
             expect(harness.profileStore.store.checkpointFreshApify).not.toHaveBeenCalled();
         });
 
+        it('replaces a billed run aborted by a terminated request when an operator resume reruns the batch', async () => {
+            // Order 3489e7b7 (2026-12-13): a sibling failure terminated the request and its
+            // cleanup aborted two running profile batches after they were billed.
+            const harness = replacementHarness();
+            harness.fetcherStatuses.push('aborted', 'succeeded');
+            await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
+            harness.reconcileProviderRunUsage.mockImplementationOnce(async run => ({
+                ...run, actualUsageUsd: 0.058, usageReconciledAt: capturedAt,
+            }));
+
+            await harness.execute();
+            expect(harness.boundKeys()).toEqual([baseKey, generationKeys[1]]);
+            expect(harness.fetcher).toHaveBeenCalledTimes(2);
+            expect(vi.mocked(harness.profileStore.store.checkpointFreshApify).mock.calls.map(([input]) => input))
+                .toEqual([expect.objectContaining({ operationKey: generationKeys[1] })]);
+        });
+
+        it('waits for the aborted run to settle before replacing it', async () => {
+            const harness = replacementHarness();
+            harness.fetcherStatuses.push('aborted');
+            await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
+            harness.reconcileProviderRunUsage.mockResolvedValueOnce(null);
+
+            await expect(harness.execute()).rejects.toThrow('ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY');
+            expect(harness.boundKeys()).toEqual([baseKey]);
+        });
+
         it('fails an ineligible recovery request explicitly instead of fencing on the checkpoint', async () => {
             const harness = replacementHarness({ paidVertexIncidentRecovery: true });
             harness.fetcherStatuses.push('timed_out');

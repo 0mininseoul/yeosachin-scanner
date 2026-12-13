@@ -278,7 +278,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Apify (상호작용 actor)',
         numbers: [{ label: '상호작용 계정 상한', value: people(ANALYSIS_V2_TARGET_INTERACTOR_LIMIT) }],
-        failure: '작업 단위로 재시도합니다. 대상 프로필이 결과 없음이나 형식 오류로 확정되면 주문을 멈추지 않고 대상 상호작용 없이 진행합니다. 일시 오류와 지정 복구 주문은 기존처럼 멈춥니다.',
+        failure: '작업 단위로 재시도합니다. 대상 프로필이 결과 없음이나 형식 오류로 확정되면 주문을 멈추지 않고 대상 상호작용 없이 진행합니다. 댓글 수집기가 댓글 없는 게시물을 no_items(HTTP 404 또는 HTTP 200)로 돌려주면 그 게시물은 댓글 없음으로 처리합니다. 일시 오류와 지정 복구 주문은 기존처럼 멈춥니다. 이 단계의 수집 오류로 멈춘 유료 주문은 운영자가 수정 배포 뒤 한 번 재개할 수 있고, 성공한 Apify 실행은 다시 읽습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/analysis/v2-ai-scoring-runtime-deps.ts'],
     },
     profile_fetch: {
@@ -300,7 +300,7 @@ const WORKER_STAGES: Record<AnalysisV2StageId, NodeSpec> = {
         ],
         services: 'Apify',
         numbers: [{ label: '배치 크기', value: people(ANALYSIS_V2_PROFILE_BATCH_LIMIT) }],
-        failure: 'Apify 실행 자리가 부족하면 현재 배치를 대기열에서 다시 시도합니다. 일반 유료 주문의 후보 배치에서 Apify 실행이 시간 초과·오류로 끝나고 과금이 $0이면 정산을 확인한 뒤 새 실행으로 최대 2번 다시 수집합니다. 과금된 실패, 3번째 실패, 중단된 실행, 지정 복구·대상 프로필의 실패는 외부 서비스 실패로 멈춥니다. 베타 무료 주문과 Plus 같은 비매출 테스트 주문은 Apify 직행 대상이 아니어서 프로필 수집 단계에서 설정 오류로 멈춥니다. 함께 진행되던 관계 수집은 이미 Apify를 썼을 수 있습니다.',
+        failure: 'Apify 실행 자리가 부족하면 현재 배치를 대기열에서 다시 시도합니다. 일반 유료 주문의 후보 배치에서 Apify 실행이 시간 초과·오류로 끝나고 과금이 $0이면 정산을 확인한 뒤 새 실행으로 최대 2번 다시 수집합니다. 과금된 실패, 3번째 실패, 중단된 실행, 지정 복구·대상 프로필의 실패는 외부 서비스 실패로 멈춥니다. 요청 종료 정리로 중단된 실행은 운영자 재개 뒤에만 과금과 관계없이 새 실행으로 다시 수집합니다. 베타 무료 주문과 Plus 같은 비매출 테스트 주문은 Apify 직행 대상이 아니어서 프로필 수집 단계에서 설정 오류로 멈춥니다. 함께 진행되던 관계 수집은 이미 Apify를 썼을 수 있습니다.',
         code: ['lib/services/analysis/v2-collection-executors.ts', 'lib/services/instagram/scraper.ts'],
     },
     profile_ai: {

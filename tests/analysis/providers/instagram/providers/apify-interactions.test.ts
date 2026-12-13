@@ -484,6 +484,47 @@ describe('Apify interaction adapter', () => {
         ]);
     });
 
+    it('treats the HTTP 200 no-items response for a post without comments as an empty post', async () => {
+        // Order 3489e7b7 (2026-12-13): the same Actor build returned this shape
+        // instead of HTTP 404 for three posts whose profile showed 0 comments.
+        const postA = 'https://www.instagram.com/p/PostA/';
+        const postB = 'https://www.instagram.com/p/PostB/';
+        const { client } = mockClient([
+            comment('1', postA),
+            {
+                inputUrl: postB,
+                url: postB,
+                error: 'no_items',
+                errorDescription: 'Empty or private data for provided input',
+                requestErrorMessages: ['HTTP 200 undefined'],
+            },
+        ]);
+
+        await expect(makeApifyInteractionAdapter({
+            client,
+            env: BASE_ENV,
+        }).getPostComments([postA, postB], 15)).resolves.toEqual([
+            expect.objectContaining({ id: '1', postUrl: postA }),
+        ]);
+    });
+
+    it('keeps other no-items request errors terminal', async () => {
+        const post = 'https://www.instagram.com/p/PostA/';
+        for (const messages of [['HTTP 500 Internal Server Error'], ['HTTP 200 undefined', 'HTTP 404 Not found'], []]) {
+            const { client } = mockClient([{
+                inputUrl: post,
+                url: post,
+                error: 'no_items',
+                errorDescription: 'Empty or private data for provided input',
+                requestErrorMessages: messages,
+            }]);
+            await expect(makeApifyInteractionAdapter({
+                client,
+                env: BASE_ENV,
+            }).getPostComments([post], 15)).rejects.toThrow('APIFY_COMMENT_ACTOR_ERROR');
+        }
+    });
+
     it('rejects contradictory comments and no-items evidence for the same post', async () => {
         const post = 'https://www.instagram.com/p/PostA/';
         const { client } = mockClient([
