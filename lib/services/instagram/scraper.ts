@@ -329,6 +329,8 @@ async function runAttempt<T>(
             ?? options?.startCancellationSignal,
         ...(options?.onIncompleteFollowerRows || options?.onIncompleteFollowingRows
             ? { includeRelationshipUserIds: true } : {}),
+        ...(options?.onRelationshipCoverageEvidence
+            ? { onRelationshipCoverageEvidence: options.onRelationshipCoverageEvidence } : {}),
         ...(options?.providerRun?.allowAdoptedRelationshipTruncation === true ? {
             allowAdoptedRelationshipTruncation: true,
             adoptedRelationshipSourceDeclaredCount:

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
     RELATIONSHIP_COVERAGE_POLICY,
+    fullAvailableSetCoverageMet,
     relationshipCoveragePasses,
     type RelationshipCoveragePolicy,
 } from '@/lib/analysis/relationship-coverage-policy';
@@ -112,6 +113,8 @@ export interface AnalysisV2RelationshipSideManifest {
     paidPlus1037FollowerUnion?: true;
     paidBasic1843FollowingShortfall?: true;
     paidBasic1719FollowerShortfall?: true;
+    /** Coregent read the whole list Instagram serves; it misses the policy but holds at least 80%. */
+    providerFullAvailableSet?: true;
 }
 
 export interface AnalysisV2RelationshipDagManifest {
@@ -257,6 +260,8 @@ export interface AnalysisV2RelationshipSideCheckpointInput
     paidPlus1037FollowerUnion?: true;
     paidBasic1843FollowingShortfall?: true;
     paidBasic1719FollowerShortfall?: true;
+    /** Coregent read the whole list Instagram serves; it misses the policy but holds at least 80%. */
+    providerFullAvailableSet?: true;
 }
 
 export interface AnalysisV2TargetEvidenceCheckpointInput
@@ -375,9 +380,20 @@ const relationshipSideManifestBaseSchema = z.object({
     paidPlus1037FollowerUnion: z.literal(true).optional(),
     paidBasic1843FollowingShortfall: z.literal(true).optional(),
     paidBasic1719FollowerShortfall: z.literal(true).optional(),
+    providerFullAvailableSet: z.literal(true).optional(),
 }).strict();
 
 function hasValidRelationshipCoverage(side: AnalysisV2RelationshipSideManifest): boolean {
+    if (side.providerFullAvailableSet) {
+        return side.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+            && !side.paidBasic0251RetainedPair && !side.paidBasic1850FollowerWaiver
+            && !side.paidStandard1053FollowerUnion && !side.paidPlus1037FollowerUnion
+            && !side.paidBasic1843FollowingShortfall && !side.paidBasic1719FollowerShortfall
+            && side.sourceStatus === 'collected' && side.declaredCount > 0
+            && !relationshipCoveragePasses(side.collectedCount, side.declaredCount, side.relationshipCoveragePolicy)
+            && fullAvailableSetCoverageMet(side.collectedCount, side.declaredCount)
+            && side.coverageBps === Math.floor(side.collectedCount * 10_000 / side.declaredCount);
+    }
     if (side.paidBasic1719FollowerShortfall) {
         return side.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
             && !side.paidBasic0251RetainedPair && !side.paidBasic1850FollowerWaiver
@@ -466,7 +482,8 @@ const relationshipStagingSideSchema = relationshipSideManifestBaseSchema.extend(
 }).strict().refine(side => hasValidRelationshipCoverage(side)
     && (!(side.paidBasic0251RetainedPair || side.paidBasic1850FollowerWaiver
         || side.paidStandard1053FollowerUnion || side.paidPlus1037FollowerUnion
-        || side.paidBasic1843FollowingShortfall || side.paidBasic1719FollowerShortfall)
+        || side.paidBasic1843FollowingShortfall || side.paidBasic1719FollowerShortfall
+        || side.providerFullAvailableSet)
         || side.provider === 'apify' && side.providerCredentialSlot === 'secondary'));
 
 const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
@@ -1281,6 +1298,14 @@ export function createAnalysisV2EvidenceStore(
                 || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
+            const fullAvailableSet = input.providerFullAvailableSet === true;
+            if (fullAvailableSet && (retainedShortfall || approvedUnion || acceptedShortfall || correctedShortfall
+                || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY
+                || relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy)
+                || !fullAvailableSetCoverageMet(rows.length, declaredCount)
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                throw new AnalysisV2RelationshipIncompleteError();
+            }
             if (correctedShortfall && (retainedShortfall || approvedUnion || acceptedShortfall
                 || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY || side !== 'followers'
                 || declaredCount !== 123 || rows.length !== 112
@@ -1300,7 +1325,7 @@ export function createAnalysisV2EvidenceStore(
                 declaredCount === 0
                 || rows.length > declaredCount
                 || (!retainedShortfall && !approvedUnion && !acceptedShortfall && !correctedShortfall
-                    && !relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy))
+                    && !fullAvailableSet && !relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy))
             ) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
@@ -1373,6 +1398,7 @@ export function createAnalysisV2EvidenceStore(
                 || result.paidPlus1037FollowerUnion !== input.paidPlus1037FollowerUnion
                 || result.paidBasic1843FollowingShortfall !== input.paidBasic1843FollowingShortfall
                 || result.paidBasic1719FollowerShortfall !== input.paidBasic1719FollowerShortfall
+                || result.providerFullAvailableSet !== input.providerFullAvailableSet
             ) {
                 throw new Error(
                     'ANALYSIS_V2_EVIDENCE_PERSISTENCE_ERROR: relationship checkpoint drift.'

@@ -249,6 +249,34 @@ describe('analysis V2 public contracts', () => {
         }
     });
 
+    it('accepts a provider-attested full list on either side only between 80% and the policy', () => {
+        const side = (declared: number, collected: number, waiver?: string) => ({
+            declared, collected, coverageRatio: collected / declared,
+            meetsCoverageGate: collected >= declared - Math.min(Math.floor(declared / 10), 10),
+            exactCountMatch: collected === declared, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            ...(waiver ? { coverageWaiver: waiver } : {}),
+        });
+        const summary = {
+            targetInstagramId: 'target', targetProfileImage: null, planId: 'basic',
+            followers: side(112, 95, 'provider_full_available_set'),
+            following: side(116, 99, 'provider_full_available_set'),
+            detectedMutuals: 3, publicMutuals: 2, privateMutuals: 1, screenedMutuals: 2,
+            genderStats: { male: 1, female: 1, unknown: 0 }, notScreenedMutuals: 0,
+            exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.5',
+        };
+        expect(analysisResultSummaryV1Schema.safeParse(summary).success).toBe(true);
+        expect(analysisResultSummaryV1Schema.safeParse({ ...summary, following: side(116, 116) }).success).toBe(true);
+        for (const invalid of [
+            { ...summary, followers: side(112, 95) },
+            { ...summary, followers: side(112, 89, 'provider_full_available_set') },
+            { ...summary, followers: side(112, 112, 'provider_full_available_set') },
+            { ...summary, followers: { ...side(112, 95, 'provider_full_available_set'), relationshipCoveragePolicy: undefined } },
+            { ...summary, following: side(116, 99, 'approved_following_shortfall') },
+        ]) {
+            expect(analysisResultSummaryV1Schema.safeParse(invalid).success).toBe(false);
+        }
+    });
+
     it('accepts the verified 17:19 Basic correction only at the original relationship counts', () => {
         const summary = {
             targetInstagramId: 'target', targetProfileImage: null, planId: 'basic',

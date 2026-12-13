@@ -8,6 +8,7 @@ import type {
     ProviderCallContext,
     ProviderCostRunStarted,
     ProviderCostTerminalStatus,
+    RelationshipListCoverageEvidence,
 } from './types';
 import {
     ProviderRunStartConfirmationPending,
@@ -173,6 +174,8 @@ export interface ApifyRelationshipActorDefinition {
         kind: ApifyRelationshipKind,
         actorLimit: number
     ): InstagramFollower[];
+    /** Reads the Actor's own coverage statement from a Dataset parseDataset accepted. */
+    readCoverageEvidence?(items: Array<Record<string, unknown>>): RelationshipListCoverageEvidence | null;
 }
 
 interface ActorWaiter {
@@ -990,6 +993,8 @@ export async function runApifyRelationshipActor(
             );
         }
         const mapped = definition.parseDataset(items, account, kind, parseLimit);
+        const coverageEvidence = definition.readCoverageEvidence?.(items);
+        if (coverageEvidence) context?.onRelationshipCoverageEvidence?.(coverageEvidence);
         if (mapped.length > parseLimit) {
             throw new Error(
                 'SCRAPING_SCHEMA_ERROR: APIFY_RESULT_LIMIT_EXCEEDED Apify actor가 resultsLimit보다 많은 결과를 반환했습니다.'

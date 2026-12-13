@@ -47,6 +47,7 @@ import type {
     ProfileAttemptResult,
     ProviderCallContext,
     ProviderRunCheckpoint,
+    RelationshipListCoverageEvidence,
 } from '@/lib/services/instagram/providers/types';
 import {
     APIFY_COMMENTS_ACTOR_ID,
@@ -97,6 +98,7 @@ import {
 } from '@/lib/services/instagram/scraper';
 import { assertAnalysisV2FreshProvenanceConfiguration } from '@/lib/services/instagram/config';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
+import { fullAvailableSetCoverageMet } from '@/lib/analysis/relationship-coverage-policy';
 import { instagramPostUrl, selectRecentInteractionPosts } from './interaction-posts';
 import {
     ANALYSIS_V2_PROFILE_BATCH_LIMIT,
@@ -588,6 +590,19 @@ async function requireSucceededRun(
     return run as StoredAnalysisV2ProviderRun & { runId: string; status: 'succeeded' };
 }
 
+/**
+ * Coregent's own statement that it read every page Instagram serves for this list. The profile
+ * counter it saw must be the declared count, so a list that grew or shrank since checkout stays out.
+ */
+function providerReadWholeList(
+    evidence: RelationshipListCoverageEvidence,
+    declaredCount: number,
+    returnedRows: number,
+): boolean {
+    return evidence.coverageStatus === 'FULL_AVAILABLE_SET' && evidence.stopReason === 'end'
+        && evidence.listCount === declaredCount && evidence.rowsReturned === returnedRows;
+}
+
 // The operator accepted one Basic order's saved primary following list after its target went private:
 // 193 of 209 accounts, identical in both paid Actors. The checkpoint RPC pins the request, run and member list.
 const PAID_BASIC_1843_FOLLOWING = { declared: 209, collected: 193 } as const;
@@ -792,6 +807,9 @@ export function createAnalysisV2RelationshipsExecutor(
             const correctedFollowerShortfall = correction1719 && side === 'followers';
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const earlierLists: (readonly InstagramFollower[])[] = [];
+            let coregentRows: readonly InstagramFollower[] | undefined;
+            let coregentEvidence: RelationshipListCoverageEvidence | undefined;
+            let providerFullAvailableSet = false;
             const executeApify = async (
                 providerInput: string,
                 actorId = APIFY_RELATIONSHIP_ACTOR_ID,
@@ -851,6 +869,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 let rows: InstagramFollower[];
                 const captureEarlierList = (partial: readonly InstagramFollower[]) => {
                     if (capturePrimaryFollowers) primaryFollowerRows = partial;
+                    if (actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) coregentRows = partial;
                     if (ordinaryProduction && partial.length > 0) earlierLists.push(partial);
                 };
                 try {
@@ -864,6 +883,10 @@ export function createAnalysisV2RelationshipsExecutor(
                             ? { onIncompleteFollowerRows: captureEarlierList } : {}),
                         ...(side === 'following' && ordinaryProduction
                             ? { onIncompleteFollowingRows: captureEarlierList } : {}),
+                        ...(ordinaryProduction && actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                            ? { onRelationshipCoverageEvidence: (evidence: RelationshipListCoverageEvidence) => {
+                                coregentEvidence = evidence;
+                            } } : {}),
                         requestId: claim.requestId,
                         providerRun: {
                             ...checkpoint, startCancellationSignal,
@@ -927,6 +950,52 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
                 return { ...coregent, rows: validateRelationshipCompleteness(coregent.rows, declaredCount, coveragePolicy) };
+            };
+            // Coregent read the whole list Instagram serves, and it still misses the policy: the
+            // counter also counts accounts Instagram never lists. Its list is accepted only when
+            // the earlier Actors corroborate it and it holds at least 80% of the declared count.
+            const acceptProviderFullAvailableSet = async (
+                execute: () => Promise<Awaited<ReturnType<typeof executeApify>>>,
+            ): Promise<Awaited<ReturnType<typeof executeApify>>> => {
+                coregentRows = undefined;
+                coregentEvidence = undefined;
+                try {
+                    return await execute();
+                } catch (error) {
+                    // Both are written by the provider callbacks during execute().
+                    const partial = coregentRows as readonly InstagramFollower[] | undefined;
+                    const evidence = coregentEvidence as RelationshipListCoverageEvidence | undefined;
+                    if (!(error instanceof RelationshipCoverageIncompleteError) || !coveragePolicy
+                        || !partial || !evidence || !providerReadWholeList(evidence, declaredCount, partial.length)) {
+                        throw error;
+                    }
+                    const rows = uniqueRelationshipRows([...partial]);
+                    const witnesses = earlierLists.filter(list => list !== partial);
+                    if (rows.length !== partial.length || !fullAvailableSetCoverageMet(rows.length, declaredCount)
+                        || witnesses.length === 0) {
+                        throw error;
+                    }
+                    try {
+                        assertRelationshipReplacementMembership(rows, witnesses);
+                    } catch {
+                        throw error;
+                    }
+                    const providerInput = canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]);
+                    const operationKey = createAnalysisV2ProviderOperationKey(operation, providerInput);
+                    const run = await requireSucceededRun(dependencies.providerRunStore, {
+                        requestId: claim.requestId, jobKey: claim.jobKey, operationKey,
+                    });
+                    if (run.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID) throw error;
+                    providerFullAvailableSet = true;
+                    return {
+                        provider: 'apify' as const,
+                        inputHash: createAnalysisV2ProviderInputHash(providerInput),
+                        operationKey,
+                        rows,
+                        run,
+                        primaryProviderRun: undefined,
+                    };
+                }
             };
             const readFollowerSupplement = async (
                 replacementInput: string,
@@ -1189,12 +1258,14 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        if (side === 'following') return verifyReplacement(await executeCoregentFollowing());
+                        if (side === 'following') {
+                            return verifyReplacement(await acceptProviderFullAvailableSet(executeCoregentFollowing));
+                        }
                         // The database admits an ordinary Coregent follower call up to this cap.
                         if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
                             throw replacementError;
                         }
-                        return verifyReplacement(await executeCoregentFollowers());
+                        return verifyReplacement(await acceptProviderFullAvailableSet(executeCoregentFollowers));
                     }
                 }
             };
@@ -1391,6 +1462,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 ...(!coveragePolicy && retainedBasic1850Followers ? { paidBasic1850FollowerWaiver: true as const } : {}),
                 ...(acceptedFollowingShortfall ? { paidBasic1843FollowingShortfall: true as const } : {}),
                 ...(correctedFollowerShortfall ? { paidBasic1719FollowerShortfall: true as const } : {}),
+                ...(providerFullAvailableSet ? { providerFullAvailableSet: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,

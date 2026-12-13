@@ -470,6 +470,37 @@ describe('analysis V2 evidence store', () => {
             expect.objectContaining({ p_declared_count: 209, p_claim_token: claimToken }));
     });
 
+    it('accepts a provider-attested full list only between 80% and the policy, confirmed by the database', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(95);
+        const base = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers' as const, declaredCount: 112, rows,
+            relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+        };
+        const permitted = { ...base, providerFullAvailableSet: true as const };
+        await expect(store.checkpointRelationshipSide(base)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        for (const drift of [
+            { ...permitted, rows: relationshipRows(89) },
+            { ...permitted, rows: relationshipRows(102) },
+            { ...permitted, relationshipCoveragePolicy: undefined },
+            { ...permitted, paidBasic1843FollowingShortfall: true as const },
+        ]) {
+            await expect(store.checkpointRelationshipSide(drift)).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        }
+        expect(rpc).not.toHaveBeenCalled();
+        const response = { ...sideResponse('followers', rows, 112), relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY };
+        rpc.mockResolvedValueOnce({ data: response, error: null });
+        await expect(store.checkpointRelationshipSide(permitted)).rejects.toThrow('invalid relationship side checkpoint response');
+        rpc.mockResolvedValueOnce({ data: { ...response, providerFullAvailableSet: true }, error: null });
+        await expect(store.checkpointRelationshipSide(permitted)).resolves.toMatchObject({
+            collectedCount: 95, coverageBps: 8482, providerFullAvailableSet: true,
+        });
+    });
+
     it('commits a supplemented follower side through the two-receipt RPC', async () => {
         const rows = relationshipRows(2);
         const { rpc, client } = rpcClient();

@@ -8,6 +8,7 @@ import { MAX_RECENT_POSTS } from '@/lib/domain/analysis/media-policy';
 import type {
     ProfileAttemptResult,
     ProviderCallContext,
+    RelationshipListCoverageEvidence,
     ScraperProvider,
 } from './types';
 import {
@@ -1088,11 +1089,32 @@ const coregentFollowingRowSchema = coregentFollowingScopeSchema.extend({
 
 const coregentFollowingSummarySchema = coregentFollowingScopeSchema.extend({
     rowType: z.literal('summary'),
+    coverageStatus: z.string().max(64).nullish(),
     coverage: z.object({
         rowsReturned: z.number().int().nonnegative(),
         filteredOut: z.literal(0),
+        listCount: z.number().int().nonnegative().nullish(),
+        stopReason: z.string().max(64).nullish(),
     }),
 });
+
+/**
+ * Coregent's summary row says how far it read the list. FULL_AVAILABLE_SET with stopReason
+ * 'end' means Instagram served no further page, even when the profile counter is higher.
+ */
+export function readApifyCoregentRelationshipCoverage(
+    items: Array<Record<string, unknown>>
+): RelationshipListCoverageEvidence | null {
+    const summaries = items.filter(item => item.rowType === 'summary');
+    const summary = summaries.length === 1 ? coregentFollowingSummarySchema.safeParse(summaries[0]) : null;
+    if (!summary?.success) return null;
+    return {
+        coverageStatus: summary.data.coverageStatus ?? null,
+        stopReason: summary.data.coverage.stopReason ?? null,
+        listCount: summary.data.coverage.listCount ?? null,
+        rowsReturned: summary.data.coverage.rowsReturned,
+    };
+}
 
 export function parseApifyCoregentFollowingDataset(
     items: Array<Record<string, unknown>>,
@@ -1373,6 +1395,7 @@ function coregentRelationshipDefinition(
             proxyConfiguration: { useApifyProxy: false },
         }),
         parseDataset: kind === 'following' ? parseApifyCoregentFollowingDataset : parseApifyCoregentFollowerDataset,
+        readCoverageEvidence: readApifyCoregentRelationshipCoverage,
     };
 }
 

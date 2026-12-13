@@ -1777,6 +1777,89 @@ describe('analysis V2 concrete collection executors', () => {
         }
     });
 
+    it.each((['followers', 'following'] as const).flatMap(side => ([
+        'accepted', 'no-evidence', 'not-end', 'counter-moved', 'below-floor', 'uncorroborated', 'duplicate-rows',
+    ] as const).map(scenario => [side, scenario] as const)))(
+        'accepts a corroborated Coregent full list below the policy only with its end-of-list proof (%s, %s)',
+        async (side, scenario) => {
+            const providers = providerStore();
+            const account = (index: number) => ({ username: `account_${index}`, isPrivate: false, isVerified: false });
+            const earlier = Array.from({ length: 84 }, (_, index) => account(index));
+            const coregentCount = scenario === 'below-floor' ? 79 : 85;
+            const coregentRows = scenario === 'uncorroborated'
+                ? Array.from({ length: coregentCount }, (_, index) => account(index + 500))
+                : Array.from({ length: coregentCount }, (_, index) => account(index));
+            const incomplete = new RelationshipCoverageIncompleteError(84, 100, RELATIONSHIP_COVERAGE_POLICY);
+            const checkpointRelationshipSide = vi.fn(async input => input);
+            const getter = async (_username: string, _count?: number, options?: ScrapeRequestOptions) => {
+                expect(options?.expectedResultCount).toBe(100);
+                const report = side === 'followers' ? options?.onIncompleteFollowerRows : options?.onIncompleteFollowingRows;
+                if (options?.providerRun?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+                    if (scenario !== 'no-evidence') {
+                        options?.onRelationshipCoverageEvidence?.({
+                            coverageStatus: 'FULL_AVAILABLE_SET',
+                            stopReason: scenario === 'not-end' ? 'limit' : 'end',
+                            listCount: scenario === 'counter-moved' ? 101 : 100,
+                            rowsReturned: scenario === 'duplicate-rows' ? coregentCount + 1 : coregentCount,
+                        });
+                    }
+                    report?.(coregentRows);
+                } else {
+                    expect(options?.onRelationshipCoverageEvidence).toBeUndefined();
+                    report?.(earlier);
+                }
+                throw incomplete;
+            };
+            const executor = createAnalysisV2RelationshipsExecutor({
+                requestContextStore: contextStore(requestContext({
+                    followersDeclaredCount: side === 'followers' ? 100 : 0,
+                    followingDeclaredCount: side === 'following' ? 100 : 0,
+                    relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                    orderScopedCredentialSlot: 'secondary',
+                })),
+                providerRunStore: providers.value,
+                getFollowers: getter,
+                getFollowing: getter,
+                evidenceStore: {
+                    checkpointRelationshipSide,
+                    freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+                } as unknown as AnalysisV2EvidenceStore,
+                env: {
+                    ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true',
+                    ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true',
+                },
+            });
+
+            const accepted = scenario === 'accepted';
+            await expect(executor(stageContext('relationships', state())))
+                .rejects.toThrow(accepted ? 'stop after checkpoint' : incomplete.message);
+
+            const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+            expect(bindings.map(binding => binding.actorId)).toEqual([
+                APIFY_RELATIONSHIP_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+            ]);
+            const sideCheckpoint = checkpointRelationshipSide.mock.calls
+                .map(([input]) => input).find(input => input.side === side);
+            if (!accepted) {
+                expect(sideCheckpoint).toBeUndefined();
+                return;
+            }
+            expect(sideCheckpoint).toEqual(expect.objectContaining({
+                side,
+                declaredCount: 100,
+                relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                providerFullAvailableSet: true,
+                source: expect.objectContaining({
+                    status: 'collected',
+                    provider: 'apify',
+                    providerOperationKey: bindings[2]?.operationKey,
+                    inputHash: bindings[2]?.inputHash,
+                }),
+            }));
+            expect(sideCheckpoint?.rows).toHaveLength(85);
+        }
+    );
+
     it.each(['approved', 'unapproved-official', 'untyped-shortfall'] as const)(
         'opens paid following recovery only with two approved, typed shortfalls (%s)', async scenario => {
             const rows = [{ username: 'alice', isPrivate: false, isVerified: false }];

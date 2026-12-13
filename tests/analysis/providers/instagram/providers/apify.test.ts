@@ -35,6 +35,7 @@ import {
     makeApifyProvider,
     parseApifyCoregentFollowerDataset,
     parseApifyCoregentFollowingDataset,
+    readApifyCoregentRelationshipCoverage,
     parseApifyFollowerSupplementDataset,
     parseApifyRelationshipDataset,
     parseBoundApifyTargetPost,
@@ -179,6 +180,22 @@ it('attributes Coregent rows to one following list and one stable account ID per
         row, { ...row, user: { ...row.user, id: '13' } },
         { ...summary, coverage: { rowsReturned: 2, filteredOut: 0 } },
     ], 'target', 'following', 2)).toThrow('identities conflict');
+});
+
+it('reads Coregent\'s own end-of-list statement from its summary row', () => {
+    const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWER' };
+    const summary = {
+        ...scope, rowType: 'summary', coverageStatus: 'FULL_AVAILABLE_SET',
+        coverage: { listCount: 112, rowsReturned: 95, rowsScanned: 95, filteredOut: 0, pages: 3, stopReason: 'end' },
+    };
+    expect(readApifyCoregentRelationshipCoverage([summary])).toEqual({
+        coverageStatus: 'FULL_AVAILABLE_SET', stopReason: 'end', listCount: 112, rowsReturned: 95,
+    });
+    expect(readApifyCoregentRelationshipCoverage([{ ...summary, coverageStatus: undefined,
+        coverage: { rowsReturned: 1, filteredOut: 0 } }]))
+        .toEqual({ coverageStatus: null, stopReason: null, listCount: null, rowsReturned: 1 });
+    expect(readApifyCoregentRelationshipCoverage([summary, summary])).toBeNull();
+    expect(readApifyCoregentRelationshipCoverage([])).toBeNull();
 });
 
 it('validates the Coregent follower side without accepting a mixed list or an unrelated source', () => {
@@ -578,17 +595,25 @@ describe('apifyProvider', () => {
             user: { id: String(i + 2), username: `follower_${i}`, isPrivate: false, isVerified: false },
         }));
         const { client, call } = mockClient([
-            ...rows, { ...scope, rowType: 'summary', coverage: { rowsReturned: 360, filteredOut: 0 } },
+            ...rows, {
+                ...scope, rowType: 'summary', coverageStatus: 'FULL_AVAILABLE_SET',
+                coverage: { listCount: 363, rowsReturned: 360, filteredOut: 0, stopReason: 'end' },
+            },
         ]);
         const provider = makeApifyProvider({ client, env: {} });
+        const onRelationshipCoverageEvidence = vi.fn();
         const context = {
             actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, credentialSlot: 'secondary' as const,
             maxChargeUsd: 0.55375, recordUsage: vi.fn(), onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
+            onRelationshipCoverageEvidence,
         };
         await expect(provider.getFollowers?.('target', 363, { ...context, onRunStarted: undefined }))
             .rejects.toThrow('Coregent followers requires a paid recovery fence');
         expect(call).not.toHaveBeenCalled();
         expect(await provider.getFollowers?.('target', 363, context)).toHaveLength(360);
+        expect(onRelationshipCoverageEvidence).toHaveBeenCalledExactlyOnceWith({
+            coverageStatus: 'FULL_AVAILABLE_SET', stopReason: 'end', listCount: 363, rowsReturned: 360,
+        });
         expect(call).toHaveBeenCalledTimes(1);
         expect(call).toHaveBeenCalledWith(expect.objectContaining({
             profiles: ['target'], relationshipType: 'FOLLOWERS', maxFollowersPerProfile: 363,

@@ -158,6 +158,14 @@ export type ScraperTelemetryHook = (
     event: ScraperTelemetryEvent
 ) => void | Promise<void>;
 
+/** What a relationship Actor reports about its own read: Coregent writes one summary row per list. */
+export interface RelationshipListCoverageEvidence {
+    coverageStatus: string | null;
+    stopReason: string | null;
+    listCount: number | null;
+    rowsReturned: number;
+}
+
 /** Optional trailing arguments accepted by every public scraper operation. */
 export interface ScrapeRequestOptions {
     provider?: ProviderName;
@@ -168,6 +176,8 @@ export interface ScrapeRequestOptions {
     onIncompleteFollowerRows?(rows: readonly InstagramFollower[]): void;
     /** Validated rows from an incomplete following run for a same-list comparison. */
     onIncompleteFollowingRows?(rows: readonly InstagramFollower[]): void;
+    /** The relationship Actor's own statement of how far it read the list. */
+    onRelationshipCoverageEvidence?(evidence: RelationshipListCoverageEvidence): void;
     requestId?: string;
     /** Absolute deadline for ordinary (non-durable) provider I/O. */
     invocationDeadlineAtMs?: number;
@@ -247,6 +257,7 @@ export interface ProviderCallContext
     /** B-lite can project the posts actually returned. Paid profile reads require a complete snapshot. */
     preflightPreview?: true;
     includeRelationshipUserIds?: boolean;
+    onRelationshipCoverageEvidence?(evidence: RelationshipListCoverageEvidence): void;
     requestId?: string;
     resumeRunId?: string;
     logicalProvider?: Extract<ProviderName, 'apify' | 'coderx'>;
