@@ -413,7 +413,7 @@ td.ac-empty { text-align: center; }
 .ac-pdist-bar > span:first-child { border-radius: 4px 0 0 4px; }
 .ac-pdist-bar > span:last-child { border-radius: 0 4px 4px 0; }
 .ac-pdist-bar > span:only-child { border-radius: 4px; }
-.ac-pdist-list { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.ac-pdist-list { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 22px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
 .ac-pdist-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
 .ac-pdist-list i { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 3px; }
 .ac-pdist-list .ac-sub { flex-basis: 100%; padding-left: 16px; }
