@@ -260,8 +260,10 @@ CLI 출력은 `orderId`, bounded `status`, 생성된 경우의 `requestId`, `nex
 (`20261213090000_target_private_refund_pending.sql`). 구매자 상태 화면은 분석 불가와
 전액 환불을 안내하고, 유료 분석 알림 채널에 "환불이 필요해요" 알림이 간다.
 
-Groble은 판매자 환불 API를 제공하지 않으므로 운영자가 인스타그램에서 비공개 여부를
-확인한 뒤 Groble 판매 관리에서 전액 환불한다. 서명된 `payment.refunded`가 주문을
+Groble은 판매자 환불 API를 제공하지 않으므로 운영자가 Groble 판매 관리에서 전액
+환불한다. 구매자 화면에 이미 전액 환불 안내가 나갔으므로 인스타그램에서 공개로 보여도
+환불한다. `refund_pending`을 `paid`로 되돌리는 경로는 없고(보류·provider 복구 RPC 모두
+`paid`를 요구), 다시 분석을 원하는 구매자는 새로 결제한다. 서명된 `payment.refunded`가 주문을
 `refunded`로 닫는다. 3회 조회 실패(`ANALYSIS_V2_FRESH_PROFILE_UNAVAILABLE`)와 0원 쿠폰
 주문은 기존 `TARGET_UNAVAILABLE` 수동 검토와 provider 장애 복구 절차를 그대로 따른다.
 

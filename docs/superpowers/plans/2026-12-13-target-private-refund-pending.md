@@ -60,7 +60,7 @@
 **Interfaces:**
 - Consumes: claim 행의 `last_error_code` = `'TARGET_PRIVATE' | 'TARGET_NOT_FOUND'`(Task 1).
 
-- [ ] **Step 1: 테스트 추가** — `asks the operator to refund a paid order whose target turned private`: `kind:'manual_review'`, `last_error_code:'TARGET_PRIVATE'` → 제목 `💸 대상 계정이 비공개로 바뀌어 환불이 필요해요`, 필드 `할 일` = `인스타그램에서 비공개인지 확인 → 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불`, `현재 상태` = `환불 대기`, 대상 계정·URL 없음, 긴급 태그 없음. `TARGET_NOT_FOUND`는 제목 `💸 대상 계정을 찾을 수 없어 환불이 필요해요`.
+- [ ] **Step 1: 테스트 추가** — `asks the operator to refund a paid order whose target turned private`: `kind:'manual_review'`, `last_error_code:'TARGET_PRIVATE'` → 제목 `💸 대상 계정이 비공개로 바뀌어 환불이 필요해요`, 필드 `할 일` = `구매자 화면에 이미 전액 환불 안내가 나갔어요. 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불`, `현재 상태` = `환불 대기`, 대상 계정·URL 없음, 긴급 태그 없음. `TARGET_NOT_FOUND`는 제목 `💸 대상 계정을 찾을 수 없어 환불이 필요해요`.
 - [ ] **Step 2: 실패 확인** — `npm test -- tests/analysis/execution/paid-analysis-alerts.test.ts` → FAIL.
 - [ ] **Step 3: 구현** — 환불 코드면 위 제목·`할 일` 필드, 색 `0x5865F2`, 상태 `환불 대기`. 나머지 수동 검토·지연 알림은 그대로.
 - [ ] **Step 4: 통과 확인** — 같은 명령 → PASS.

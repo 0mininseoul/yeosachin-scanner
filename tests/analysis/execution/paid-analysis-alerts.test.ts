@@ -148,7 +148,7 @@ describe('paid analysis alerts', () => {
             { name: '분류', value: '분석 대상 접근 불가', inline: true },
             {
                 name: '할 일',
-                value: '인스타그램에서 비공개인지 확인 → 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
+                value: '구매자 화면에 이미 전액 환불 안내가 나갔어요. 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
                 inline: false,
             },
         ]);
@@ -156,6 +156,7 @@ describe('paid analysis alerts', () => {
 
         const missing = buildPaidAnalysisAlertPayload(item({ last_error_code: 'TARGET_NOT_FOUND' }), now);
         expect(missing.embeds[0].title).toBe('💸 대상 계정을 찾을 수 없어 환불이 필요해요');
+        expect(JSON.stringify(missing)).not.toContain('비공개인지');
     });
 
     it('adds the root cause, its category and the failed job to a stopped order only', async () => {

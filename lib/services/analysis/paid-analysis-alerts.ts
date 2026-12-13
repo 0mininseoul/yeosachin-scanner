@@ -123,7 +123,7 @@ export function buildPaidAnalysisAlertPayload(item: PaidAnalysisAlertItem, now =
     if (refundTitle) {
         fields.push({
             name: '할 일',
-            value: '인스타그램에서 비공개인지 확인 → 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
+            value: '구매자 화면에 이미 전액 환불 안내가 나갔어요. 콘솔에서 주문 확인 → 그로블 판매 관리에서 전액 환불',
             inline: false,
         });
     }
