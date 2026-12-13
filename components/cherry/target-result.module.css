@@ -17,6 +17,11 @@
 .stats dd { font-family: var(--digits); font-size: 27px; font-weight: 700; line-height: 1.2; }
 .again { margin-top: 6px; }
 
+/* "남친이 맞나요?" before the result: the same profile card, then a plain yes and a quieter no. */
+.eyebrowAsk { background: var(--hero); color: var(--cherry); }
+.askLead { margin-top: 10px; }
+.askActions { display: grid; gap: 10px; margin-top: 24px; }
+
 .analysis { margin-top: 26px; padding: 22px 20px 8px; border-radius: 26px; background: #fff; border: 1px solid var(--line); box-shadow: 0 24px 40px -34px #54442b; }
 .analysisHead { display: flex; align-items: center; justify-content: space-between; }
 .analysisHead h2 { font-size: 18px; font-weight: 800; letter-spacing: -0.03em; }

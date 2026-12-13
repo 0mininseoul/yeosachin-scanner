@@ -9,6 +9,7 @@ import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './st
 import { CHERRY_BASELINE_DELAY_MS, cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
 import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
 import { readSolapiConfig } from './solapi';
+import { CHERRY_GENDER_ASK_BELOW } from './target-analysis';
 import { targetLookupPreview, type CherryLookupPreview, type CherryLookupPreviewRow } from './target-checks';
 import { isCherrySubscriptionSuspended } from './target-reports';
 import { readTossConfig } from './toss';
@@ -394,7 +395,20 @@ interface CherryLookupRecordRow {
     relationship_limit: number | null;
     attempts: number; created_at: string; completed_at: string | null; user_id: string | null; ip_hash: string | null;
     analysis: { headline?: unknown } | null; entry_source: string | null; entry_detail: string | null; entry_tags: unknown;
+    male_probability: number | null; gender_answer: 'confirmed' | 'rejected' | null;
     users: { email: string; name: string | null } | null;
+}
+
+/**
+ * The lookup's "남친이 맞나요?" for the console: whether the start page asked it (the AI rated the owner under 50% a man
+ * on a registrable account), the visitor's answer ('none' when asked but never answered), and the rating itself.
+ * Null for a lookup with no rating: no AI summary, or finished before the rating was recorded.
+ */
+export function lookupGenderCheck(row: Pick<CherryLookupRecordRow, 'status' | 'result_code' | 'male_probability' | 'gender_answer'>):
+    { asked: boolean; answer: 'confirmed' | 'rejected' | 'none' | null; maleProbability: number } | null {
+    if (typeof row.male_probability !== 'number') return null;
+    const asked = row.status === 'done' && row.result_code === 'ok' && row.male_probability < CHERRY_GENDER_ASK_BELOW;
+    return { asked, answer: asked ? row.gender_answer ?? 'none' : null, maleProbability: row.male_probability };
 }
 
 /**
@@ -498,7 +512,7 @@ export async function loadCherryTargetChecks(input: unknown) {
         if (handle) list = list.ilike('username', `%${handle}%`);
         return list;
     };
-    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, relationship_limit, attempts, created_at, completed_at, user_id, ip_hash, analysis, entry_source, entry_detail, entry_tags, users(email, name)', { count: 'exact' });
+    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, relationship_limit, attempts, created_at, completed_at, user_id, ip_hash, analysis, entry_source, entry_detail, entry_tags, male_probability, gender_answer, users(email, name)', { count: 'exact' });
     if (result === 'pending') list = list.in('status', ['queued', 'running']);
     else if (result) list = list.eq('result_code', result);
     // Counts per outcome for the same search, so the filter shows where lookups end up.
@@ -545,6 +559,7 @@ export async function loadCherryTargetChecks(input: unknown) {
             // Anonymous visitors are grouped by a short slice of the salted IP hash, never the address.
             visitor: row.user_id || !row.ip_hash || row.ip_hash.startsWith('operator:') ? null : row.ip_hash.slice(0, 6),
             aiHeadline: typeof row.analysis?.headline === 'string' ? row.analysis.headline : null,
+            genderCheck: lookupGenderCheck(row),
             // Where the visitor came from; lookups from before it was recorded and console lookups have none ("기록 없음").
             // A detail without a source is an operator backfill that could not name the channel (20261209052000).
             entry: row.entry_source ? cherryEntryLabel(row.entry_source, row.entry_detail) : row.entry_detail || null,

@@ -20,6 +20,7 @@ const ANSWER = {
     recentActivity: '마지막 게시물이 **3일 전**이에요.',
     ratio: '팔로잉이 팔로워의 **94%**예요.',
     notification: '**새로 맞팔한 사람**이 누군지 알려드려요.',
+    maleProbability: 82,
 };
 
 function profile(overrides: Partial<CherryProfile> = {}): CherryProfile {
@@ -72,6 +73,7 @@ describe('pre-analysis with OpenAI', () => {
                 { label: CHERRY_ANALYSIS_LABELS[3], body: ANSWER.ratio },
                 { label: CHERRY_ANALYSIS_LABELS[4], body: ANSWER.notification },
             ],
+            maleProbability: 82,
         });
         const [url, init] = fetchMock.mock.calls[0];
         expect(url).toBe('https://api.openai.com/v1/responses');
@@ -103,16 +105,19 @@ describe('pre-analysis with OpenAI', () => {
             const pending = analyzeCherryTarget({ ...base, posts }, { loadImage });
             await vi.advanceTimersByTimeAsync(5_000);
             expect(await pending).not.toBeNull();
-            expect(loadImage).toHaveBeenCalledTimes(4);
+            // Four post photos and the profile photo, which goes last.
+            expect(loadImage).toHaveBeenCalledTimes(5);
             const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
             const content = body.input[0].content as { type: string; text?: string; image_url?: string; detail?: string }[];
             expect(content.filter(part => part.type === 'input_image')).toEqual([
                 { type: 'input_image', image_url: 'data:image/jpeg;base64,jpeg-a', detail: 'low' },
                 { type: 'input_image', image_url: 'data:image/jpeg;base64,jpeg-e', detail: 'low' },
+                { type: 'input_image', image_url: 'data:image/jpeg;base64,jpeg-u', detail: 'low' },
             ]);
             const facts = JSON.parse(content[0].text!.replace(/^사실: /, ''));
             expect(facts.latestPosts.map((post: { photo: boolean }) => post.photo)).toEqual([true, false, false, false, true]);
             expect(facts.latestPosts[0]).toEqual({ daysAgo: 3, caption: '비밀 캡션', photo: true });
+            expect(facts.profilePhoto).toBe(true);
         } finally {
             vi.useRealTimers();
         }
@@ -189,7 +194,17 @@ describe('target lookup view', () => {
         id: '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b', username: 'maru.onair_', status: 'done', result_code: 'ok',
         instagram_id: '9001', full_name: '마루', followers_count: 412, following_count: 388, posts_count: 57,
         profile_pic_url: PICTURE, attempts: 1, user_id: null, expires_at: new Date(NOW + DAY).toISOString(), analysis: null,
-        ...overrides,
+        male_probability: null, gender_answer: null, ...overrides,
+    });
+
+    it('asks "남친이 맞나요?" only of a registrable account the AI rated under 50% a man, until the visitor says yes', () => {
+        expect(targetView(row({ male_probability: 30 })).askGender).toBe(true);
+        expect(targetView(row({ male_probability: 30, gender_answer: 'rejected' })).askGender).toBe(true);
+        expect(targetView(row({ male_probability: 30, gender_answer: 'confirmed' })).askGender).toBe(false);
+        expect(targetView(row({ male_probability: 50 })).askGender).toBe(false);
+        expect(targetView(row({ male_probability: null })).askGender).toBe(false);
+        expect(targetView(row({ male_probability: 30, result_code: 'too_large' })).askGender).toBe(false);
+        expect(targetView(row({ male_probability: 30, status: 'running' })).askGender).toBe(false);
     });
 
     it('shows a private account with its photo, name and counts but no analysis', () => {
@@ -293,9 +308,18 @@ describe('processing a lookup', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('stores the analysis of a public account', async () => {
+    it('stores the analysis of a public account, with the rating of a man beside it', async () => {
         const { patch } = await run({ status: 'found', profile: profile() });
         expect(patch?.analysis).toMatchObject({ headline: ANSWER.headline });
+        expect(patch?.analysis).not.toHaveProperty('maleProbability');
+        expect(patch?.male_probability).toBe(82);
+    });
+
+    it('rounds and clamps the rating, and stores none when the AI failed', async () => {
+        fetchMock.mockResolvedValue(completed(JSON.stringify({ ...ANSWER, maleProbability: 130.4 })));
+        expect((await run({ status: 'found', profile: profile() })).patch?.male_probability).toBe(100);
+        fetchMock.mockResolvedValue(new Response('busy', { status: 503 }));
+        expect((await run({ status: 'found', profile: profile() })).patch?.male_probability).toBeNull();
     });
 
     it('keeps a private profile without analysing it', async () => {

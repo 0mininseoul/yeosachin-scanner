@@ -21,7 +21,7 @@ import {
     type CherryStartStep, type CherrySubject,
 } from './start-flow-state';
 import styles from './start-flow.module.css';
-import { CherryTargetResult } from './target-result';
+import { CherryGenderConfirm, CherryTargetResult } from './target-result';
 
 const POLL_MS = 1500;
 const POLL_LIMIT_MS = 120_000;
@@ -102,6 +102,8 @@ export function CherryStartFlow({
     // The gift box, open from the first 새 맞팔 알림 받기 of this browser until its clock lands on the card.
     const [giftEndsAt, setGiftEndsAt] = useState<number | null>(null);
     const giftPercent = cherryGiftPercent(offers);
+    // The lookup whose "남친이 맞나요?" the visitor answered yes on this page; its result shows from then on.
+    const [genderConfirmedId, setGenderConfirmedId] = useState<string | null>(null);
 
     // A link into this screen may carry the visit itself (?v= or utm_source=) instead of the landing cookie.
     // The landing's own form (`username`) already recorded the visit, perhaps by source, so it is left alone.
@@ -253,6 +255,21 @@ export function CherryStartFlow({
         ? <CherryGiftModal percent={giftPercent} endsAt={giftEndsAt} onClaim={claimGift} onClosed={closeGift} />
         : null;
 
+    const asksGender = Boolean(target?.askGender && !planOpen && genderConfirmedId !== target.id);
+    const askedId = asksGender ? target?.id ?? null : null;
+    useEffect(() => {
+        if (askedId) trackCherryOnce(CHERRY_EVENTS.GENDER_CONFIRM_SHOWN, askedId, { concept });
+    }, [askedId, concept]);
+    const answerGender = (id: string, answer: 'confirmed' | 'rejected') => {
+        trackEvent(CHERRY_EVENTS.GENDER_CONFIRM_ANSWERED, { concept, gender_answer: answer });
+        // Kept for the console only; the screen moves on whether or not it is saved.
+        void fetch(`/api/cherry/target-checks/${id}`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ genderAnswer: answer }), keepalive: true,
+        }).catch(() => undefined);
+        if (answer === 'confirmed') setGenderConfirmedId(id);
+        else restart();
+    };
+
     // The gift box sits beside every screen in one place, so it lives on while the result gives way to the card.
     const screen = (): ReactNode => {
         if (!salesOpen) {
@@ -300,6 +317,10 @@ export function CherryStartFlow({
                             setSheetOpen(false);
                         }} />
                 </div>;
+            }
+            if (asksGender) {
+                return <CherryGenderConfirm target={target} subject={subject}
+                    onConfirm={() => answerGender(target.id, 'confirmed')} onReject={() => answerGender(target.id, 'rejected')} />;
             }
             return <CherryTargetResult target={target} subject={subject} signedIn={signedIn}
                 reservationVerified={offers?.audience === 'reservation'} onNotify={notify} onRestart={() => restart()} />;

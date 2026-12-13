@@ -67,6 +67,9 @@ export const CHERRY_EVENTS = Object.freeze({
     // The gift box (2026-12-13): shown at the first notify tap of a browser, claimed with its button.
     GIFT_SHOWN: 'cherry_gift_shown',
     GIFT_CLAIMED: 'cherry_gift_claimed',
+    // "남친이 맞나요?" before the result of an account the AI found more likely not a man's (2026-12-13).
+    GENDER_CONFIRM_SHOWN: 'cherry_gender_confirm_shown',
+    GENDER_CONFIRM_ANSWERED: 'cherry_gender_confirm_answered',
     PLAN_VIEWED: 'cherry_plan_viewed',
     CHECKOUT_STARTED: 'cherry_checkout_started',
     CHECKOUT_REDIRECTED: 'cherry_checkout_redirected',
