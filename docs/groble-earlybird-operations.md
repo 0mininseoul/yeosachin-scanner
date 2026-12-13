@@ -267,6 +267,18 @@ Groble은 판매자 환불 API를 제공하지 않으므로 운영자가 Groble 
 `refunded`로 닫는다. 3회 조회 실패(`ANALYSIS_V2_FRESH_PROFILE_UNAVAILABLE`)와 0원 쿠폰
 주문은 기존 `TARGET_UNAVAILABLE` 수동 검토와 provider 장애 복구 절차를 그대로 따른다.
 
+### 결제 후 대상 상호작용 수집 오류 재개 (2026-12-13)
+
+주문 3489e7b7에서 댓글 수집기가 댓글 0개 게시물에 `no_items` + `HTTP 200 undefined` 행을
+돌려줘 `track:target-evidence:collect`가 `SCRAPING_ERROR`로 멈췄다. 같은 빌드(0.0.699)는
+12-12까지 이 경우 `HTTP 404 Not found`를 돌려줬다. 이제 두 응답 모두 댓글 없는 게시물로 본다.
+
+이 단계의 `SCRAPING_ERROR`로 멈춘 유료 주문은 수정이 배포된 뒤
+`resume_failed_paid_analysis_v1`로 한 번 재개할 수 있다. 재개 전에 멈춘 작업의 Cloud Tasks
+task가 모두 NOT_FOUND인지 확인한다. 재개하면 대상 수집은 이미 성공한 Apify 실행을 다시 읽어
+새 과금이 없다. 실패 정리로 중단된 후보 프로필 배치는 재개 기록이 있을 때만 새 실행으로 다시
+수집한다(배치당 최대 2회, 약 $0.06). 다른 작업의 `SCRAPING_ERROR`는 이 함수로 재개하지 않는다.
+
 ### fresh-admission provider 장애 복구
 
 결제와 seller reference는 유효하지만 요청 생성 전에 fresh profile admission이 정확히

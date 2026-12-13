@@ -2030,6 +2030,12 @@ async function loadRetainedAbortedProfile(input: {
 const PROFILE_RUN_REPLACEMENT_LIMIT = 2;
 const REPLACEABLE_PROFILE_RUN_STATUSES: ReadonlySet<StoredAnalysisV2ProviderRun['status']> =
     new Set(['timed_out', 'failed']);
+/**
+ * A run aborted by the cleanup of a terminated request. Only an operator resume
+ * reruns its batch, so on that rerun it is replaced whatever it cost; the
+ * reservation RPC allows the new run only after a recorded paid resume.
+ */
+const RESUMED_ABORTED_PROFILE_RUN_STATUS: StoredAnalysisV2ProviderRun['status'] = 'aborted';
 const PROFILE_RUN_IN_FLIGHT_STATUSES: ReadonlySet<StoredAnalysisV2ProviderRun['status']> =
     new Set(['starting', 'running']);
 const PROFILE_BATCH_JOB_KEY_PATTERN = /^track:profiles:batch:[0-9]+$/;
@@ -2066,9 +2072,9 @@ function profileRunReplacementEligible(input: {
 }
 
 /**
- * Pick the batch's current run generation. A $0 timed-out or failed run is
- * replaced by the next generation; a billed one, or one past the limit, stops
- * the batch. The same database state always yields the same key, so a retry
+ * Pick the batch's current run generation. A $0 timed-out or failed run, or an
+ * aborted one found on a resumed rerun, is replaced by the next generation; a
+ * billed timed-out or failed one, or one past the limit, stops the batch. The same database state always yields the same key, so a retry
  * after a saved checkpoint reads that checkpoint back.
  */
 async function selectFreshProfileOperationKey(input: {
@@ -2084,14 +2090,16 @@ async function selectFreshProfileOperationKey(input: {
             jobKey: claim.jobKey,
             operationKey,
         });
-        if (!run || run.actorId !== PROFILE_ACTOR_ID || !REPLACEABLE_PROFILE_RUN_STATUSES.has(run.status)) {
+        const resumedAbort = run?.status === RESUMED_ABORTED_PROFILE_RUN_STATUS;
+        if (!run || run.actorId !== PROFILE_ACTOR_ID
+            || !(REPLACEABLE_PROFILE_RUN_STATUSES.has(run.status) || resumedAbort)) {
             return operationKey;
         }
         const settled = await dependencies.reconcileProviderRunUsage(run);
         if (!settled || settled.actualUsageUsd === null) {
             throw new AnalysisV2ProviderRunReconciliationNotReadyError();
         }
-        if (settled.actualUsageUsd !== 0 || generation > PROFILE_RUN_REPLACEMENT_LIMIT) {
+        if ((settled.actualUsageUsd !== 0 && !resumedAbort) || generation > PROFILE_RUN_REPLACEMENT_LIMIT) {
             throw new Error('ANALYSIS_V2_COLLECTION_PROVIDER_RUN_NOT_SUCCEEDED');
         }
         operationKey = profileRunReplacementOperationKey(baseOperationKey, generation);

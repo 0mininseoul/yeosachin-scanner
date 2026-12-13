@@ -558,6 +558,17 @@ function projectLiker(
     };
 }
 
+/**
+ * The only request errors a no-items row may carry to count as a post with no
+ * comments. The pinned comment Actor reports such a post with HTTP 404, and
+ * since 2026-12-13 also with HTTP 200 and no status text (order 3489e7b7: three
+ * posts whose profile showed 0 comments). Any other error stays terminal.
+ */
+const COMMENT_NO_ITEMS_REQUEST_ERRORS: ReadonlySet<string> = new Set([
+    'HTTP 404 Not found',
+    'HTTP 200 undefined',
+]);
+
 function projectComment(
     item: Record<string, unknown>,
     index: number,
@@ -616,7 +627,7 @@ function projectComment(
             && actorError.data.error === 'no_items'
             && actorError.data.errorDescription === 'Empty or private data for provided input'
             && actorError.data.requestErrorMessages?.length === 1
-            && actorError.data.requestErrorMessages[0] === 'HTTP 404 Not found'
+            && COMMENT_NO_ITEMS_REQUEST_ERRORS.has(actorError.data.requestErrorMessages[0])
             && inputUrl
             && resultUrl
         ) {
