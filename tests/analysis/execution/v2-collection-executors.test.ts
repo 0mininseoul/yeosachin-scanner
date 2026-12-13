@@ -1779,16 +1779,26 @@ describe('analysis V2 concrete collection executors', () => {
 
     it.each((['followers', 'following'] as const).flatMap(side => ([
         'accepted', 'no-evidence', 'not-end', 'counter-moved', 'below-floor', 'uncorroborated', 'duplicate-rows',
+        'witness-missing', 'unsettled',
     ] as const).map(scenario => [side, scenario] as const)))(
         'accepts a corroborated Coregent full list below the policy only with its end-of-list proof (%s, %s)',
         async (side, scenario) => {
             const providers = providerStore();
+            if (scenario === 'unsettled') {
+                const load = providers.load.getMockImplementation()!;
+                providers.load.mockImplementation(async input => {
+                    const run = await load(input);
+                    return run?.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                        ? { ...run, actualUsageUsd: null, usageReconciledAt: null } : run;
+                });
+            }
             const account = (index: number) => ({ username: `account_${index}`, isPrivate: false, isVerified: false });
             const earlier = Array.from({ length: 84 }, (_, index) => account(index));
             const coregentCount = scenario === 'below-floor' ? 79 : 85;
+            // witness-missing still overlaps the earlier list by 98%, but drops one account it saw.
             const coregentRows = scenario === 'uncorroborated'
                 ? Array.from({ length: coregentCount }, (_, index) => account(index + 500))
-                : Array.from({ length: coregentCount }, (_, index) => account(index));
+                : Array.from({ length: coregentCount }, (_, index) => account(scenario === 'witness-missing' ? index + 1 : index));
             const incomplete = new RelationshipCoverageIncompleteError(84, 100, RELATIONSHIP_COVERAGE_POLICY);
             const checkpointRelationshipSide = vi.fn(async input => input);
             const getter = async (_username: string, _count?: number, options?: ScrapeRequestOptions) => {
@@ -1831,8 +1841,10 @@ describe('analysis V2 concrete collection executors', () => {
             });
 
             const accepted = scenario === 'accepted';
-            await expect(executor(stageContext('relationships', state())))
-                .rejects.toThrow(accepted ? 'stop after checkpoint' : incomplete.message);
+            await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
+                accepted ? 'stop after checkpoint'
+                    : scenario === 'unsettled' ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY' : incomplete.message,
+            );
 
             const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
             expect(bindings.map(binding => binding.actorId)).toEqual([

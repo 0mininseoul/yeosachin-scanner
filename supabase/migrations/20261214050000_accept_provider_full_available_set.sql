@@ -5,7 +5,7 @@
 -- counters include deactivated and restricted accounts that no list returns. The primary and
 -- official Actors returned the same 94 and 98 accounts, and Coregent returned those plus one
 -- more on each side and reported coverageStatus FULL_AVAILABLE_SET with stopReason end. The
--- policy needs 101 and 105, so track:relationships:collect failed with SCRAPING_INCOMPLETE_ERROR
+-- policy needs 102 and 106, so track:relationships:collect failed with SCRAPING_INCOMPLETE_ERROR
 -- after all six relationship runs had succeeded.
 --
 -- The worker now accepts the Coregent list when Coregent itself says it read the whole list
@@ -85,7 +85,7 @@ REVOKE ALL ON FUNCTION public.analysis_v2_provider_full_available_set_side(uuid,
 ALTER TABLE public.analysis_v2_relationship_sides
     ADD COLUMN coverage_waiver text,
     ADD CONSTRAINT analysis_v2_relationship_sides_coverage_waiver_check CHECK (
-        coverage_waiver IS NULL OR (
+        coverage_waiver IS NULL OR COALESCE(
             coverage_waiver = 'provider_full_available_set'
             AND source_status = 'collected'
             AND provider = 'apify'
@@ -94,7 +94,8 @@ ALTER TABLE public.analysis_v2_relationship_sides
             AND collected_count < declared_count
             AND collected_count::integer * 5 >= declared_count::integer * 4
             AND NOT public.analysis_v2_relationship_coverage_met(
-                relationship_coverage_policy, declared_count::integer, collected_count::integer)
+                relationship_coverage_policy, declared_count::integer, collected_count::integer),
+            false
         )
     );
 
@@ -102,21 +103,23 @@ ALTER TABLE public.analysis_v2_result_summaries
     ADD COLUMN followers_coverage_waiver text,
     ADD COLUMN following_coverage_waiver text,
     ADD CONSTRAINT analysis_v2_result_summaries_followers_waiver_check CHECK (
-        followers_coverage_waiver IS NULL OR (
+        followers_coverage_waiver IS NULL OR COALESCE(
             followers_coverage_waiver = 'provider_full_available_set'
             AND relationship_coverage_policy = 'allow_missing_10_v1'
             AND followers_declared > 0
             AND followers_collected < followers_declared
-            AND followers_collected::integer * 5 >= followers_declared::integer * 4
+            AND followers_collected::integer * 5 >= followers_declared::integer * 4,
+            false
         )
     ),
     ADD CONSTRAINT analysis_v2_result_summaries_following_waiver_check CHECK (
-        following_coverage_waiver IS NULL OR (
+        following_coverage_waiver IS NULL OR COALESCE(
             following_coverage_waiver = 'provider_full_available_set'
             AND relationship_coverage_policy = 'allow_missing_10_v1'
             AND following_declared > 0
             AND following_collected < following_declared
-            AND following_collected::integer * 5 >= following_declared::integer * 4
+            AND following_collected::integer * 5 >= following_declared::integer * 4,
+            false
         )
     );
 
@@ -129,13 +132,13 @@ BEGIN
     FOR patch IN SELECT * FROM (VALUES
         ('public.analysis_v2_relationship_sides', 'analysis_v2_relationship_sides_count_check',
          $old$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (declared_count)::integer, (collected_count)::integer) OR $old$,
-         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (declared_count)::integer, (collected_count)::integer) OR ((coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((collected_count)::integer * 5) >= ((declared_count)::integer * 4))) OR $new$),
+         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (declared_count)::integer, (collected_count)::integer) OR COALESCE(((coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((collected_count)::integer * 5) >= ((declared_count)::integer * 4))), false) OR $new$),
         ('public.analysis_v2_result_summaries', 'analysis_v2_result_summary_coverage_check',
          $old$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (followers_declared)::integer, (followers_collected)::integer) OR $old$,
-         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (followers_declared)::integer, (followers_collected)::integer) OR ((followers_coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((followers_collected)::integer * 5) >= ((followers_declared)::integer * 4))) OR $new$),
+         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (followers_declared)::integer, (followers_collected)::integer) OR COALESCE(((followers_coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((followers_collected)::integer * 5) >= ((followers_declared)::integer * 4))), false) OR $new$),
         ('public.analysis_v2_result_summaries', 'analysis_v2_result_summary_coverage_check',
          $old$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (following_declared)::integer, (following_collected)::integer) OR $old$,
-         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (following_declared)::integer, (following_collected)::integer) OR ((following_coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((following_collected)::integer * 5) >= ((following_declared)::integer * 4))) OR $new$)
+         $new$(analysis_v2_relationship_coverage_met(relationship_coverage_policy, (following_declared)::integer, (following_collected)::integer) OR COALESCE(((following_coverage_waiver = 'provider_full_available_set'::text) AND (relationship_coverage_policy = 'allow_missing_10_v1'::text) AND (((following_collected)::integer * 5) >= ((following_declared)::integer * 4))), false) OR $new$)
     ) AS patches(relation, constraint_name, original, replacement) LOOP
         SELECT pg_catalog.pg_get_constraintdef(c.oid) INTO STRICT definition
         FROM pg_catalog.pg_constraint c

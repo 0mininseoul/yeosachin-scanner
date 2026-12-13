@@ -62,6 +62,32 @@ export function validateRelationshipCompleteness<T extends InstagramFollower>(
     return uniqueResult;
 }
 
+/**
+ * A list read to its end must hold every account an earlier list for the same side saw.
+ * Used before a list below the coverage policy is accepted as the whole served list.
+ */
+export function assertRelationshipListContainsWitnesses(
+    list: readonly InstagramFollower[],
+    witnesses: readonly (readonly InstagramFollower[])[],
+): void {
+    if (witnesses.length === 0) {
+        throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: no earlier list to corroborate.');
+    }
+    const members = new Map(list.map(row => [row.username.trim().toLowerCase(), row.providerUserId]));
+    for (const witness of witnesses) {
+        for (const row of witness) {
+            const username = row.username.trim().toLowerCase();
+            if (!members.has(username)) {
+                throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: an earlier list has an account the full list lacks.');
+            }
+            const id = members.get(username);
+            if (row.providerUserId && id && row.providerUserId !== id) {
+                throw new Error('SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: Instagram account IDs disagree.');
+            }
+        }
+    }
+}
+
 /** A complete replacement must corroborate every usable earlier list for the same side. */
 export function assertRelationshipReplacementMembership(
     replacement: readonly InstagramFollower[],

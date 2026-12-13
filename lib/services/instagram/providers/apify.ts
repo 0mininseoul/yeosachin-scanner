@@ -1089,10 +1089,18 @@ const coregentFollowingRowSchema = coregentFollowingScopeSchema.extend({
 
 const coregentFollowingSummarySchema = coregentFollowingScopeSchema.extend({
     rowType: z.literal('summary'),
-    coverageStatus: z.string().max(64).nullish(),
     coverage: z.object({
         rowsReturned: z.number().int().nonnegative(),
         filteredOut: z.literal(0),
+    }),
+});
+
+// Read apart from the Dataset parser so an odd value here never fails an ordinary parse.
+const coregentRelationshipCoverageSchema = z.object({
+    rowType: z.literal('summary'),
+    coverageStatus: z.string().max(64).nullish(),
+    coverage: z.object({
+        rowsReturned: z.number().int().nonnegative(),
         listCount: z.number().int().nonnegative().nullish(),
         stopReason: z.string().max(64).nullish(),
     }),
@@ -1106,7 +1114,7 @@ export function readApifyCoregentRelationshipCoverage(
     items: Array<Record<string, unknown>>
 ): RelationshipListCoverageEvidence | null {
     const summaries = items.filter(item => item.rowType === 'summary');
-    const summary = summaries.length === 1 ? coregentFollowingSummarySchema.safeParse(summaries[0]) : null;
+    const summary = summaries.length === 1 ? coregentRelationshipCoverageSchema.safeParse(summaries[0]) : null;
     if (!summary?.success) return null;
     return {
         coverageStatus: summary.data.coverageStatus ?? null,

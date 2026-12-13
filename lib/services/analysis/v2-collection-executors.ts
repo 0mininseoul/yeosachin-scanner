@@ -82,6 +82,7 @@ import { PAID_RETAINED_PROFILE_RECOVERY_BUILD, REPLACEMENT_PROFILE_ACTOR } from 
 import {
     RelationshipCoverageIncompleteError,
     uniqueRelationshipRows,
+    assertRelationshipListContainsWitnesses,
     assertRelationshipReplacementMembership,
     validateRelationshipCompleteness,
 } from '@/lib/services/instagram/completeness';
@@ -976,7 +977,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         throw error;
                     }
                     try {
-                        assertRelationshipReplacementMembership(rows, witnesses);
+                        assertRelationshipListContainsWitnesses(rows, witnesses);
                     } catch {
                         throw error;
                     }
@@ -986,6 +987,10 @@ export function createAnalysisV2RelationshipsExecutor(
                         requestId: claim.requestId, jobKey: claim.jobKey, operationKey,
                     });
                     if (run.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID) throw error;
+                    // The list is kept only once its charge is settled, as on the Coregent follower path.
+                    if (!('status' in run) || !isReconciledSucceededRun(run)) {
+                        throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+                    }
                     providerFullAvailableSet = true;
                     return {
                         provider: 'apify' as const,
