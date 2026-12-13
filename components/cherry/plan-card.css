@@ -7,10 +7,27 @@
 .chp-timer-label { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 13px; font-weight: 800; line-height: 1.3; white-space: nowrap; }
 .chp-timer-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 3px #ffffff40; animation: chp-timer-pulse 1s ease-in-out infinite alternate; }
 .chp-timer-clock { flex: none; font-size: 18px; font-weight: 900; line-height: 1.25; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; white-space: nowrap; }
+/* The milliseconds (owner, 2026-12-13), a step smaller so the seconds still lead. */
+.chp-timer-ms { font-size: 0.78em; opacity: 0.88; }
 @keyframes chp-timer-pulse { from { opacity: 1; } to { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .chp-timer-dot { animation: none; } }
 /* One slim line, the label and the time left centred together; on the narrowest phones both shrink instead of wrapping. */
 @media (max-width: 359px) { .chp-timer { gap: 8px; padding-inline: 14px; } .chp-timer-label { font-size: 12px; } .chp-timer-clock { font-size: 16px; } }
+
+/* The gift coupon's bar (owner, 2026-12-13): "최대 35%", the minutes left, and the fifteen minutes draining out of its
+   bottom edge. The last minute glows hotter and the clock blinks. */
+.chp-timer--gift { overflow: hidden; justify-content: space-between; padding-block: 10px 11px; background: linear-gradient(120deg, #e0344b 0%, #c01836 48%, #8f1230 100%); }
+.chp-timer--gift .chp-timer-label { gap: 8px; }
+.chp-timer--gift .chp-timer-label svg { width: 18px; height: 18px; flex: none; fill: none; stroke: #fff; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.chp-timer--gift .chp-timer-label b { display: inline-grid; place-items: center; height: 21px; padding: 0 7px; border-radius: 6px; background: #fff; color: var(--cherry); font-size: 12.5px; font-weight: 900; letter-spacing: -0.01em; }
+.chp-timer--gift .chp-timer-clock { font-family: var(--digits); font-size: 25px; font-weight: 700; letter-spacing: 0.02em; line-height: 1; }
+.chp-timer-drain { position: absolute; left: 0; bottom: 0; height: 3px; width: 100%; background: #ffffff2e; }
+.chp-timer-drain::after { content: ''; position: absolute; inset: 0; transform-origin: 0 50%; transform: scaleX(var(--left, 1)); background: linear-gradient(90deg, #ffd9dd, #fff); box-shadow: 0 0 10px #fff; transition: transform 250ms linear; }
+.chp-timer--gift.is-last { background: linear-gradient(120deg, #ff3f5a 0%, #d0123a 50%, #9a0f30 100%); }
+.chp-timer--gift.is-last .chp-timer-clock { animation: chp-timer-blink 1s steps(1) infinite; }
+@keyframes chp-timer-blink { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .chp-timer--gift.is-last .chp-timer-clock { animation: none; } .chp-timer-drain::after { transition: none; } }
+@media (max-width: 359px) { .chp-timer--gift .chp-timer-label { gap: 6px; } .chp-timer--gift .chp-timer-label svg { display: none; } .chp-timer--gift .chp-timer-clock { font-size: 21px; } }
 
 .chp-plan { position: relative; margin-top: 22px; padding: 20px 20px 22px; border-radius: 26px; }
 .chp-plan--light { background: #fff; border: 1.5px solid var(--line); box-shadow: 0 22px 40px -34px #54442b; }
@@ -46,16 +63,25 @@
 .chp-pct { display: inline-flex; align-items: center; height: 24px; padding: 0 8px; border-radius: 7px; color: #fff; font-size: 13.5px; font-weight: 800; letter-spacing: -0.01em; line-height: 1; font-variant-numeric: tabular-nums; }
 .chp-plan--light .chp-pct { background: var(--cherry); }
 .chp-plan--premium .chp-pct { background: #e8384f; }
+.chp-gift-tag { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px 0 7px; border-radius: 7px; font-size: 12.5px; font-weight: 800; line-height: 1; letter-spacing: -0.01em; }
+.chp-gift-tag svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.chp-plan--light .chp-gift-tag { background: #fff1ec; color: #8f1230; box-shadow: inset 0 0 0 1px #f6c9cf; }
+.chp-plan--premium .chp-gift-tag { background: #ff9dab26; color: #ffc2c9; box-shadow: inset 0 0 0 1px #ff9dab40; }
 .chp-price-row { margin-top: 8px; display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px 12px; }
 .chp-price-row strong { font-size: 46px; font-weight: 800; letter-spacing: -0.045em; line-height: 1; white-space: nowrap; }
 .chp-price-row strong small { font-size: 21px; letter-spacing: -0.02em; }
 .chp-plan--premium .chp-price-row strong { color: #fff; }
-.chp-per-day { display: inline-flex; align-items: center; gap: 4px; height: 28px; margin-bottom: 4px; padding: 0 11px; border-radius: 999px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; line-height: 1; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.chp-per-day b { font-weight: 800; }
-.chp-plan--premium .chp-per-day { background: #ffffff14; color: #e9d3cf; }
-.chp-plan--premium .chp-per-day b { color: #fff; }
-.chp-plan--light .chp-per-day { background: #f4ece4; color: var(--muted); }
-.chp-plan--light .chp-per-day b { color: var(--ink); }
+/* One day's price is the big figure (owner, 2026-12-13); the term's total is the line under it. */
+.chp-price-row strong small.chp-won { margin-left: 1px; font-size: 30px; }
+.chp-total { display: flex; align-items: center; gap: 6px; margin-top: 12px; font-size: 14px; font-weight: 700; letter-spacing: -0.01em; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.chp-total i { font-style: normal; font-size: 12px; }
+.chp-total b { font-weight: 800; }
+.chp-plan--light .chp-total { color: var(--muted); }
+.chp-plan--light .chp-total del { color: #a3938a; }
+.chp-plan--light .chp-total b { color: var(--ink); }
+.chp-plan--premium .chp-total { color: #c9b3ad; }
+.chp-plan--premium .chp-total del { color: #a38a83; }
+.chp-plan--premium .chp-total b { color: #fff; }
 
 .chp-incl { margin-top: 18px; padding-top: 16px; display: grid; gap: 10px; font-size: 14.5px; font-weight: 600; list-style: none; }
 .chp-plan--light .chp-incl { border-top: 1px solid var(--line); color: var(--ink); }
@@ -84,23 +110,31 @@
 .chp-text { flex: 1; min-width: 0; font-size: 14.5px; line-height: 1.55; cursor: pointer; }
 .chp-req { color: var(--cherry); font-weight: 800; }
 .chp-view { flex: none; color: var(--muted); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
-.chp-limit { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .chp-detail { flex-basis: 100%; padding-left: 34px; color: var(--muted); font-size: 12.5px; line-height: 1.6; }
 .chp-detail p + p { margin-top: 4px; }
 .chp-detail a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 
 .chp-pay { margin-top: 20px; }
 .chp-pay .ch-error { margin-bottom: 14px; }
-.chp-start { flex-direction: column; gap: 4px; min-height: 58px; padding-block: 8px; font-size: 17px; box-shadow: 0 14px 26px -16px #251b17; }
-.chp-start-label { line-height: 1.2; }
-/* The deadline under the label (pick A): pink words, white digits, the dot of the bar above. */
-.chp-start-timer { display: inline-flex; align-items: center; gap: 6px; color: #ff9dab; font-size: 12.5px; font-weight: 800; line-height: 1.2; white-space: nowrap; }
-.chp-start-timer .chp-timer-dot { width: 6px; height: 6px; background: #ff5a70; box-shadow: none; }
-.chp-start-timer b { color: #fff; font-family: var(--digits); font-size: 15px; font-weight: 700; letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
-/* Before the consents: looks off, still takes the tap that says what is missing. */
-.chp-start[aria-disabled='true'] { opacity: 0.45; box-shadow: none; }
-.chp-resv { margin-top: 14px; text-align: center; color: var(--muted); font-size: 13px; }
-.chp-resv-link { color: var(--ink); font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
+.chp-start { min-height: 58px; font-size: 17px; box-shadow: 0 14px 26px -16px #251b17; }
+/* Before the consents: looks off, still takes the tap that says what is missing. A solid warm grey, not a faded
+   ink slab, so the label stays readable. */
+.chp-start[aria-disabled='true'] { background: #bba99c; color: #fffaf6; box-shadow: none; }
+/* Under the button, one centred column: the reservation row, then the way back. */
+.chp-resv { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 54px;
+  margin-top: 20px; padding: 0 14px 0 18px; border-radius: 16px; background: var(--hero); color: var(--muted); font-size: 13.5px;
+  line-height: 1.35; transition: background-color 160ms ease; }
+.chp-resv:hover { background: #f8e1dc; }
+.chp-resv-link { display: inline-flex; flex: none; align-items: center; gap: 1px; color: var(--cherry); font-size: 14px; font-weight: 800; }
+.chp-resv-link::before { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.chp-resv-link::after { content: ''; width: 16px; height: 16px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 3.5 10.5 8 6 12.5' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
+.chp-again { margin-top: 22px; text-align: center; }
+.chp-again .ch-text-button { display: inline-flex; align-items: center; gap: 5px; padding: 10px 14px; font-size: 13.5px; text-decoration: none; }
+.chp-again .ch-text-button::before { content: ''; width: 15px; height: 15px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M13 8H3.5M7.5 4 3.5 8l4 4' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M13 8H3.5M7.5 4 3.5 8l4 4' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat; }
 .chp-resv-form { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; background: #fff; }
 .chp-resv-form label { display: block; font-size: 13.5px; font-weight: 800; }
 .chp-resv-row { display: flex; gap: 8px; margin: 8px 0 0; }

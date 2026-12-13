@@ -1,3 +1,4 @@
+import { Gift } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Eyebrow } from '@/components/case-ui';
 import type { PlanQuoteV1 } from '@/lib/contracts/analysis-v2';
@@ -5,6 +6,7 @@ import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { useEarlybirdPromotionDeadline } from '@/hooks/useEarlybirdPromotionDeadline';
 import { formatEarlybirdPromotionDeadline } from '@/lib/domain/earlybird/catalog';
 import { buildEarlybirdPlanPresentation, isEarlybirdPlanSelectable, isEarlybirdPlanSoldOut } from '@/lib/services/earlybird/ui-state';
+import type { GiftCouponState } from '@/lib/gift-coupon';
 
 const PLAN_NAMES: Readonly<Record<PlanId, string>> = {
     basic: 'Basic',
@@ -56,6 +58,11 @@ interface AnalysisPlanCardsProps {
     onPlanSelection?: (planId: PlanId) => void;
     lockedPlan?: PlanId;
     showEarlybirdDeadline?: boolean;
+    /**
+     * The gift coupon (components/earlybird-gift.tsx): while it runs the cards say it is applied, and once it is over
+     * they show the list prices. 'none' keeps the early-bird cards.
+     */
+    gift?: GiftCouponState;
 }
 
 export function pendingCheckoutActionLabel(planId: PlanId): string {
@@ -75,7 +82,7 @@ export function PendingCheckoutNotice({ planId }: { planId: PlanId }) {
 }
 
 export function AnalysisPlanCards({
-    plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan, showEarlybirdDeadline = false,
+    plans, requiredPlan, selectedPlan, onPlanSelection, lockedPlan, showEarlybirdDeadline = false, gift = 'none',
 }: AnalysisPlanCardsProps) {
     const earlybirdDeadlineMs = useEarlybirdPromotionDeadline();
     const earlybirdPromotionLabel = earlybirdDeadlineMs === null
@@ -94,7 +101,8 @@ export function AnalysisPlanCards({
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
                 const soldOut = isEarlybirdPlanSoldOut(plan);
-                const showTimedOffer = showEarlybirdDeadline && presentation.referencePriceLabel && !soldOut;
+                const showTimedOffer = gift === 'none' && showEarlybirdDeadline && presentation.referencePriceLabel && !soldOut;
+                const listPriced = gift === 'expired';
                 const isStandardUpgrade = plan.planId === 'standard' && plan.selectionState === 'available_upgrade';
                 const lowerBound = index > 0 && !isStandardUpgrade
                     ? plans[index - 1].relationshipCapacity
@@ -140,7 +148,11 @@ export function AnalysisPlanCards({
                             }`} />
                         </div>
 
-                        {presentation.referencePriceLabel ? (
+                        {listPriced ? (
+                            <p className="num mt-2.5 text-[22px] font-black leading-none tracking-tight text-fg">
+                                {presentation.referencePriceLabel}
+                            </p>
+                        ) : presentation.referencePriceLabel ? (
                             <div className="mt-2.5 flex flex-wrap items-baseline gap-x-2 gap-y-1">
                                 <span className="num text-[18px] text-fg-mute line-through">
                                     {presentation.referencePriceLabel}
@@ -165,12 +177,18 @@ export function AnalysisPlanCards({
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-bold text-fg-mute">
                                 얼리버드 물량이 모두 소진되었어요.
                             </p>
+                        ) : available && listPriced ? null : available && gift === 'active' ? (
+                            <p className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-[11px] font-extrabold text-blood">
+                                <Gift size={13} aria-hidden="true" className="shrink-0" />
+                                선물 쿠폰 적용 중
+                            </p>
                         ) : available && typeof plan.remainingSlots === 'number' ? (
+                            // No count of what is left (owner, 2026-12-13): the line keeps only the offer.
                             <p className="mt-2.5 flex items-center gap-1.5 border-t border-line pt-2.5 text-[11px] font-extrabold text-blood">
                                 <span aria-hidden>🔥</span>
                                 {showTimedOffer
                                     ? earlybirdPromotionLabel
-                                    : '선착순 마감 임박'} · {plan.remainingSlots.toLocaleString('ko-KR')}건 남음
+                                    : '선착순 마감 임박'}
                             </p>
                         ) : available && presentation.referencePriceLabel ? (
                             <p className="mt-2.5 border-t border-line pt-2.5 text-[11px] font-bold text-amber">

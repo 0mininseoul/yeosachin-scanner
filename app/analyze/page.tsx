@@ -72,6 +72,14 @@ import {
 } from '@/components/analysis-plan-selection';
 import { EarlybirdPlanCountdown, useEarlybirdPromotionActive } from '@/components/earlybird-plan-countdown';
 import {
+    currentEarlybirdGiftState,
+    EARLYBIRD_GIFT_PERCENT,
+    EarlybirdGiftBar,
+    earlybirdGift,
+    useEarlybirdGift,
+} from '@/components/earlybird-gift';
+import { EarlybirdGiftModal } from '@/components/earlybird-gift-modal';
+import {
     AnalysisExclusionPanel,
     AnalysisInstagramInput,
     AnalysisPreflightHeading,
@@ -96,6 +104,8 @@ interface CheckoutStatusCta {
 export default function AnalyzePage() {
     const devPresentation = isDevUiPresentation();
     const earlybirdPromotionActive = useEarlybirdPromotionActive();
+    const { endsAt: giftEndsAt, state: giftState } = useEarlybirdGift();
+    const [giftOpen, setGiftOpen] = useState(false);
     const [fixtureScenario, setFixtureScenario] = useState<DevFixtureScenario>('complete');
     const [instagramId, setInstagramId] = useState('');
     const [girlfriendInstagramId, setGirlfriendInstagramId] = useState('');
@@ -320,7 +330,7 @@ export default function AnalyzePage() {
                 'plan_viewed',
                 readyPreflight,
                 plan.planId,
-                properties => trackEvent(EVENTS.PLAN_VIEWED, properties)
+                properties => trackEvent(EVENTS.PLAN_VIEWED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
             );
         }
     }, [
@@ -443,7 +453,7 @@ export default function AnalyzePage() {
             'plan_selected',
             readyPreflight,
             planId,
-            properties => trackEvent(EVENTS.PLAN_SELECTED, properties)
+            properties => trackEvent(EVENTS.PLAN_SELECTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
         );
     }, [analyticsEligible, readyPreflight]);
 
@@ -463,7 +473,7 @@ export default function AnalyzePage() {
         });
         planGateRequestedRef.current = false;
     }, [immersivePreflight?.preflightId]);
-    const handleGoToPlans = useCallback(() => {
+    const openPlans = useCallback(() => {
         const preflightId = immersivePreflight?.preflightId;
         if (!preflightId) return;
         planGateRequestedRef.current = true;
@@ -473,6 +483,25 @@ export default function AnalyzePage() {
         setBliteResultShown(false);
         setPrecheckoutSurface({ preflightId, surface: 'legacy' });
     }, [immersivePreflight?.preflightId]);
+    const handleGoToPlans = useCallback(() => {
+        const preflightId = immersivePreflight?.preflightId;
+        if (!preflightId) return;
+        // The gift coupon (owner, 2026-12-13): the first plan screen of this browser comes in a
+        // gift box, whose button opens the plans. Every later one opens them on the same clock.
+        if (earlybirdPromotionActive && !devPresentation && earlybirdGift.readStart() === null) {
+            earlybirdGift.start();
+            setGiftOpen(true);
+            if (analyticsEligible) trackEvent(EVENTS.GIFT_SHOWN, { preflight_id: preflightId });
+            return;
+        }
+        openPlans();
+    }, [analyticsEligible, devPresentation, earlybirdPromotionActive, immersivePreflight?.preflightId, openPlans]);
+    const claimGift = useCallback(() => {
+        const preflightId = immersivePreflight?.preflightId;
+        if (analyticsEligible && preflightId) trackEvent(EVENTS.GIFT_CLAIMED, { preflight_id: preflightId });
+        openPlans();
+    }, [analyticsEligible, immersivePreflight?.preflightId, openPlans]);
+    const closeGift = useCallback(() => setGiftOpen(false), []);
     const handleRetryPreflight = useCallback(async () => {
         const retryTarget = targetInstagramId;
         if (!retryTarget) return;
@@ -545,7 +574,7 @@ export default function AnalyzePage() {
                     'checkout_started',
                     readyPreflight,
                     effectiveSelectedPlan,
-                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, properties),
+                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() }),
                 );
             }
             const loginProperties = {
@@ -608,7 +637,7 @@ export default function AnalyzePage() {
                     'checkout_started',
                     readyPreflight,
                     effectiveSelectedPlan,
-                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, properties)
+                    properties => trackEvent(EVENTS.CHECKOUT_STARTED, { ...properties, earlybird_gift: currentEarlybirdGiftState() })
                 );
             }
             const response = await fetch(
@@ -842,7 +871,11 @@ export default function AnalyzePage() {
                 ) : undefined}
             />
 
-            {showEarlybirdPromotion && <EarlybirdPlanCountdown />}
+            {/* While the gift coupon runs its bar stands in for the early-bird one; once it is over
+                the plans show list prices, with no early-bird bar to contradict them. */}
+            {showEarlybirdPromotion && (giftState === 'active' && giftEndsAt !== null
+                ? <EarlybirdGiftBar endsAt={giftEndsAt} percent={EARLYBIRD_GIFT_PERCENT} />
+                : giftState === 'none' ? <EarlybirdPlanCountdown /> : null)}
 
             <main className="mx-auto max-w-[500px] px-5 pb-16 pt-7">
                 {devPresentation && <p className="mb-5 border-l-2 border-amber pl-3 text-[13px] text-fg-dim">Dev UI 검증 · 입력한 이름의 합성 프로필을 사용합니다. 모의 결제 후 더미 분석이 진행됩니다.</p>}
@@ -963,6 +996,7 @@ export default function AnalyzePage() {
                                         onPlanSelection={handlePlanSelection}
                                         lockedPlan={pendingCheckoutPlan ?? undefined}
                                         showEarlybirdDeadline={showEarlybirdPromotion}
+                                        gift={showEarlybirdPromotion ? giftState : 'none'}
                                     />
 
                                     {pendingCheckoutPlan && (
@@ -1054,6 +1088,15 @@ export default function AnalyzePage() {
                 checkoutAttemptId={checkoutAttemptId}
             />
 
+            {/* Outside the surfaces, so the box stays mounted while the plans open under it. */}
+            {giftOpen && giftEndsAt !== null && (
+                <EarlybirdGiftModal
+                    percent={EARLYBIRD_GIFT_PERCENT}
+                    endsAt={giftEndsAt}
+                    onClaim={claimGift}
+                    onClosed={closeGift}
+                />
+            )}
         </div>
     );
 }

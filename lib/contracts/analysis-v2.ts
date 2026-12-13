@@ -203,7 +203,7 @@ export const planQuoteV1Schema = z.object({
     unavailableReason: z.enum(['below_required_plan', 'launch_gate']).nullable(),
     pricingVersion: z.string().min(1).max(64),
     price: priceSchema,
-    // 얼리버드 한정수량 실시간 잔여분. 백엔드가 채우면 UI에 'N건 남음'으로 노출된다(옵셔널).
+    // 얼리버드 한정수량 실시간 잔여분(옵셔널). 플랜 카드는 숫자를 보여주지 않는다(2026-12-13); 0이면 소진 표시에만 쓴다.
     remainingSlots: z.number().int().nonnegative().nullable().optional(),
 }).strict();
 

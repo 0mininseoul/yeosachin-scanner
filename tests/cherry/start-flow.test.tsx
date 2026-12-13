@@ -51,6 +51,12 @@ const option = (code: CherryPlanOption['code'], priceKrw: number): CherryPlanOpt
 const OFFERS: CherryPlanOffers = {
     audience: 'earlybird', options: { '1m': option('earlybird_monthly', 7900), '6m': option('earlybird_6m', 39000) },
 };
+const RESERVATION: CherryPlanOffers = {
+    audience: 'reservation', options: { '1m': option('reservation', 4900), '6m': option('reservation_6m', 27000) },
+};
+/** This browser got the gift coupon `minutesAgo` minutes ago (gift-coupon.ts). */
+const giveCoupon = (minutesAgo: number) =>
+    window.localStorage.setItem('cherry-gift-coupon', JSON.stringify({ startedAt: Date.now() - minutesAgo * 60_000 }));
 const VIEW = {
     id: CHECK, status: 'done', result: 'ok', username: 'maru.onair_', fullName: '마루', followersCount: 412,
     followingCount: 388, postsCount: 52, imagePath: null, isPrivate: false, analysis: null,
@@ -74,6 +80,9 @@ beforeEach(() => {
     seen.result = null;
     seen.sheet = null;
     seen.card = null;
+    // The gift box has its own tests below; elsewhere this browser already used its coupon.
+    window.localStorage.clear();
+    giveCoupon(20);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -222,7 +231,7 @@ describe('cherry start funnel events', () => {
         expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'crush', lookup_result: 'ok' });
         act(() => seen.result!.onNotify());
         expect(tracked.event).toHaveBeenCalledWith('cherry_notify_clicked', { concept: 'crush', signed_in: true });
-        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush', signed_in: true });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'crush', signed_in: true, cherry_gift: 'expired' });
     });
 
     it('counts a lookup that could not start as a finished one with its reason', async () => {
@@ -243,6 +252,58 @@ describe('cherry start funnel events', () => {
         fetchMock.mockResolvedValue(json({ error: 'not_found' }, 404));
         await render();
         expect(tracked.once).toHaveBeenCalledWith('cherry_lookup_completed', CHECK, { concept: 'bf', lookup_result: 'expired' });
+    });
+});
+
+describe('cherry gift box', () => {
+    beforeEach(() => window.localStorage.clear());
+    const claim = () => [...container.querySelectorAll('button')].find(item => item.textContent === '할인 쿠폰 받기')!;
+
+    it('opens the box at the first notify tap of this browser, then the card once its coupon is taken', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true });
+        act(() => seen.result!.onNotify());
+        expect(text()).not.toContain('plan card');
+        expect(container.querySelector('[role="dialog"]')?.textContent).toContain('최대 35% 할인 쿠폰이도착했어요');
+        // Just the one figure (owner, 2026-12-13): no per-plan rates, no ticket header.
+        expect(container.querySelector('[role="dialog"]')?.textContent).toContain('체리 얼리버드 구독 특별 혜택');
+        expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain('1개월');
+        expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain('단 한 번');
+        expect(container.querySelector('.chg-timer')?.textContent).toMatch(/^혜택 종료까지 1[45]:\d\d\.\d{3}$/);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gift_shown', { concept: 'bf', signed_in: true });
+        const started = JSON.parse(window.localStorage.getItem('cherry-gift-coupon')!).startedAt as number;
+        expect(Date.now() - started).toBeLessThan(5_000);
+
+        const dialog = container.querySelector('[role="dialog"]');
+        act(() => claim().click());
+        expect(text()).toContain('plan card');
+        // The same box stays over the card to fly its clock up (a new one would start the show again).
+        expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+        expect(window.location.search).toBe(`?check=${CHECK}&step=plan`);
+        expect(tracked.event).toHaveBeenCalledWith('cherry_gift_claimed', { concept: 'bf', signed_in: true });
+        expect(tracked.once).toHaveBeenCalledWith('cherry_plan_viewed', CHECK, { concept: 'bf', signed_in: true, cherry_gift: 'active' });
+        // With no bar to fly to, the box closes on the next frames.
+        await vi.waitFor(() => expect(container.querySelector('[role="dialog"]')).toBeNull());
+    });
+
+    it('gives the coupon once per browser: another lookup goes straight to the card on the same clock', async () => {
+        giveCoupon(3);
+        const given = window.localStorage.getItem('cherry-gift-coupon');
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true });
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(container.querySelector('[role="dialog"]')).toBeNull();
+        expect(tracked.event).not.toHaveBeenCalledWith('cherry_gift_shown', expect.anything());
+        expect(window.localStorage.getItem('cherry-gift-coupon')).toBe(given);
+    });
+
+    it('has no coupon for a reservation price', async () => {
+        fetchMock.mockResolvedValue(json(VIEW));
+        await render({ signedIn: true, offers: RESERVATION });
+        act(() => seen.result!.onNotify());
+        expect(text()).toContain('plan card');
+        expect(window.localStorage.getItem('cherry-gift-coupon')).toBeNull();
     });
 });
 
