@@ -52,6 +52,9 @@ function isOwnerStatusSnapshot(value: unknown): value is EarlybirdOrderStatusDto
                 && ((order.analysisFailure === 'refund_required'
                     && typeof order.actualAmountKrw === 'number' && order.actualAmountKrw > 0)
                     || (order.analysisFailure === 'no_charge' && order.actualAmountKrw === 0))))
+        && (order.targetUnavailable === undefined
+            || ((order.targetUnavailable === 'private' || order.targetUnavailable === 'not_found')
+                && (order.systemStatus === 'refund_pending' || order.systemStatus === 'refunded')))
         && typeof order.requiresSupport === 'boolean'
         && typeof order.deliveryMode === 'string'
         && OWNER_STATUS_DELIVERY_MODES.has(order.deliveryMode)

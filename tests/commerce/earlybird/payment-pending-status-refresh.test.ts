@@ -73,6 +73,44 @@ describe('earlybird payment-pending status refresh', () => {
         refresh.stop();
     });
 
+    it('accepts a refund snapshot that explains an unavailable target and rejects a malformed one', async () => {
+        const order = {
+            orderId: '10000000-0000-4000-8000-000000000001',
+            preflightId: '20000000-0000-4000-8000-000000000001',
+            targetInstagramId: 'refund_fixture',
+            planId: 'basic',
+            planName: 'Basic',
+            actualAmountKrw: 3_900,
+            acceptedAt: '2026-12-13T06:06:23Z',
+            dueAt: null,
+            planSequence: 1,
+            systemStatus: 'refund_pending',
+            displayStatus: '환불 처리 중',
+            requiresSupport: false,
+            targetUnavailable: 'private',
+            deliveryMode: 'automatic',
+            checkoutRecoverable: false,
+            progressUrl: null,
+            resultUrl: null,
+        } as const;
+        for (const [snapshot, accepted] of [
+            [order, true],
+            [{ ...order, targetUnavailable: 'bogus' }, false],
+            [{ ...order, systemStatus: 'paid', displayStatus: '판독 대기' }, false],
+        ] as const) {
+            const onSnapshot = vi.fn();
+            const refresh = createSingleFlightEarlybirdStatusRefresh(
+                'basic',
+                onSnapshot,
+                vi.fn(async () => Response.json({ order: snapshot })),
+            );
+            await refresh.refresh();
+            expect(onSnapshot).toHaveBeenCalledTimes(accepted ? 1 : 0);
+            refresh.stop();
+        }
+        expect(earlybirdStatusRefreshMode(order)).toBeNull();
+    });
+
     it('refreshes a pending payment through the full burst', () => {
         vi.useFakeTimers();
         const refresh = vi.fn();

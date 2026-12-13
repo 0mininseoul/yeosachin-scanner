@@ -218,7 +218,7 @@ const PAYMENT: Record<string, NodeSpec> = {
             { label: '미분류 오류 재시도', value: `${n(ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT)}회` },
             { label: '유료 큐 동시 작업', value: '8개' },
         ],
-        failure: `preflight가 만료됐으면 다시 묶고, 안 되면 운영자 확인으로 넘깁니다. 작업 실패 코드는 실패 분류표로 묶어 재시도 방식·심각도·알림 대상을 정합니다. 알려진 영구 오류는 바로 주문을 멈추고, 분류되지 않은 오류는 작업 시도 ${n(ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT)}회째까지 큐 백오프로 다시 실행한 뒤 멈춥니다. 재실행은 이미 기록된 AI 호출과 예약된 Apify 실행을 그대로 이어받아 중복 과금하지 않습니다. 단계 안에서 작업 소유권을 잃으면(주문이 이미 끝났거나 임대가 만료됨) 주문을 다시 실패 처리하지 않고 그 배송만 멈춥니다.`,
+        failure: `preflight가 만료됐으면 다시 묶고, 안 되면 운영자 확인으로 넘깁니다. 결제 후 재확인에서 대상이 비공개·없는 계정이면 주문을 바로 환불 대기로 바꾸고 구매자에게 분석 불가·전액 환불을 안내하며, 운영자에게 환불 필요 알림을 보냅니다. 환불은 Groble 판매자 화면에서 직접 하고, Groble 환불 웹훅이 환불 완료로 닫습니다. 작업 실패 코드는 실패 분류표로 묶어 재시도 방식·심각도·알림 대상을 정합니다. 알려진 영구 오류는 바로 주문을 멈추고, 분류되지 않은 오류는 작업 시도 ${n(ANALYSIS_V2_UNCLASSIFIED_RETRY_LIMIT)}회째까지 큐 백오프로 다시 실행한 뒤 멈춥니다. 재실행은 이미 기록된 AI 호출과 예약된 Apify 실행을 그대로 이어받아 중복 과금하지 않습니다. 단계 안에서 작업 소유권을 잃으면(주문이 이미 끝났거나 임대가 만료됨) 주문을 다시 실패 처리하지 않고 그 배송만 멈춥니다.`,
         code: ['lib/services/earlybird/fulfillment-store.ts', 'lib/services/analysis/fresh-plan-admission.ts', 'lib/services/analysis/v2-tasks.ts', 'lib/services/analysis/failure-categories.ts'],
     },
 };

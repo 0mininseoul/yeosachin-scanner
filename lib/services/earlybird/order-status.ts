@@ -112,6 +112,27 @@ const capacitySchema = z.object({
     peopleAhead: z.number().int().nonnegative().nullish(),
 });
 
+export type EarlybirdTargetUnavailableReason = 'private' | 'not_found';
+
+const TARGET_REFUND_REASONS: Readonly<Record<string, EarlybirdTargetUnavailableReason>> = {
+    TARGET_PRIVATE: 'private',
+    TARGET_NOT_FOUND: 'not_found',
+};
+
+// Fail-open: a missing function (DB not migrated yet) or a read error keeps the generic
+// refund status card.
+async function loadTargetRefundReason(orderId: string): Promise<EarlybirdTargetUnavailableReason | null> {
+    try {
+        const { data, error } = await supabaseAdmin.rpc('load_earlybird_target_refund_reason_v1', {
+            p_order_id: orderId,
+        });
+        if (error || typeof data !== 'string') return null;
+        return TARGET_REFUND_REASONS[data] ?? null;
+    } catch {
+        return null;
+    }
+}
+
 export interface EarlybirdOrderStatusDto {
     capacityWaitStatus?: 'waiting';
     capacityQueuePosition?: number;
@@ -132,6 +153,8 @@ export interface EarlybirdOrderStatusDto {
     displayStatus: string;
     requiresSupport: boolean;
     analysisFailure?: 'refund_required' | 'no_charge';
+    /** The post-payment target re-read found a private or missing account: refunded in full. */
+    targetUnavailable?: EarlybirdTargetUnavailableReason;
     deliveryMode: EarlybirdDeliveryMode;
     checkoutRecoverable: boolean;
     progressUrl: string | null;
@@ -362,6 +385,9 @@ export async function loadLatestEarlybirdOrder(
         const parsed = capacitySchema.safeParse(data);
         if (!error && parsed.success) capacity = parsed.data;
     }
+    const targetUnavailable = order.status === 'refund_pending' || order.status === 'refunded'
+        ? await loadTargetRefundReason(order.id)
+        : null;
     const waiting = effectiveStatus === 'paid' && capacity?.waiting === true;
     const emailAvailable = waiting && await isPaidResultEmailAvailableForOrder(order.id, userId).catch(() => false);
     const progressUrl = !manualEmailDelivery
@@ -395,6 +421,7 @@ export async function loadLatestEarlybirdOrder(
         displayStatus: DISPLAY_STATUS[effectiveStatus],
         requiresSupport,
         ...(analysisFailure ? { analysisFailure } : {}),
+        ...(targetUnavailable ? { targetUnavailable } : {}),
         deliveryMode,
         checkoutRecoverable,
         progressUrl,

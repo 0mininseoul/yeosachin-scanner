@@ -251,6 +251,22 @@ CLI 출력은 `orderId`, bounded `status`, 생성된 경우의 `requestId`, `nex
 필드뿐이다. `manual_review`는 결제 취소나 환불을 자동 실행한다는 뜻이 아니며, 기존
 환불 운영 절차에서 별도로 확인해야 한다.
 
+### 결제 후 대상 비공개·없는 계정 (2026-12-13)
+
+결제 직후 fresh admission 재조회가 `ANALYSIS_V2_TARGET_PRIVATE` 또는
+`ANALYSIS_V2_TARGET_NOT_FOUND`로 막히면 `mark_earlybird_fulfillment_manual_review`가
+같은 transaction에서 이행을 `manual_review`(`TARGET_PRIVATE`/`TARGET_NOT_FOUND`)로,
+유효한 유료(`0원 초과`) `paid` 주문을 `refund_pending`으로 바꾼다
+(`20261213090000_target_private_refund_pending.sql`). 구매자 상태 화면은 분석 불가와
+전액 환불을 안내하고, 유료 분석 알림 채널에 "환불이 필요해요" 알림이 간다.
+
+Groble은 판매자 환불 API를 제공하지 않으므로 운영자가 Groble 판매 관리에서 전액
+환불한다. 구매자 화면에 이미 전액 환불 안내가 나갔으므로 인스타그램에서 공개로 보여도
+환불한다. `refund_pending`을 `paid`로 되돌리는 경로는 없고(보류·provider 복구 RPC 모두
+`paid`를 요구), 다시 분석을 원하는 구매자는 새로 결제한다. 서명된 `payment.refunded`가 주문을
+`refunded`로 닫는다. 3회 조회 실패(`ANALYSIS_V2_FRESH_PROFILE_UNAVAILABLE`)와 0원 쿠폰
+주문은 기존 `TARGET_UNAVAILABLE` 수동 검토와 provider 장애 복구 절차를 그대로 따른다.
+
 ### fresh-admission provider 장애 복구
 
 결제와 seller reference는 유효하지만 요청 생성 전에 fresh profile admission이 정확히
@@ -282,3 +298,5 @@ transaction 안에서 다시 확인한다. 정확히 일치할 때만 기존 pre
 ## 정책 문구
 
 애플리케이션에 새로운 취소·환불 안내를 추가하지 않는다. Groble 상품 화면에는 심사를 통과한 실제 정책 원문만 유지하고, 변경이 필요하면 승인된 원문을 별도 제공받아 검토 후 반영한다.
+
+예외(2026-12-13 사용자 요청): 결제 후 대상이 비공개로 바뀌었거나 없는 계정이라 분석할 수 없는 주문에 한해, 구매자 상태 화면에 "입력해주신 계정이 비공개 계정으로 전환돼서 분석이 불가능합니다"(없는 계정은 "입력해주신 계정을 찾을 수 없어 분석이 불가능합니다")와 "결제 금액은 전액 환불해 드려요"/"결제 금액은 전액 환불됐어요" 안내를 표시한다.
