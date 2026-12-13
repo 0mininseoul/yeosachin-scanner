@@ -161,8 +161,8 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
                     {summary.segments.map(segment => <li key={segment.key}>
                         <i style={{ background: COLOR[segment.key] }} aria-hidden="true" />
                         <span>{segment.label}</span>
-                        <b className="ac-tabular">{formatCount(segment.count)}</b>
-                        <span className="ac-muted ac-tabular">{share(segment.count, summary.total)}</span>
+                        <b className="ac-pdist-share ac-tabular">{share(segment.count, summary.total)}</b>
+                        <span className="ac-muted ac-tabular">{formatCount(segment.count)}건</span>
                         {segment.detail.length > 0 ? <span className="ac-sub">
                             {segment.detail.map(item => `${item.label} ${formatCount(item.count)}`).join(' · ')}
                         </span> : null}
