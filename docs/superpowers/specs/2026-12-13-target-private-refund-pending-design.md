@@ -80,7 +80,7 @@
 - 앱에 `app/error.tsx`가 없어 이 오류를 `app/global-error.tsx`가 받았다. 유저에게는 버튼 없는 "문제가 발생했습니다. 잠시 후 다시 시도해 주세요." 화면이 떴고, 같은 컴포넌트가 Sentry로 보고했다.
 - 수정(`app/global-error.tsx`만):
   - 스택·digest 없는 네트워크 fetch 실패(`Load failed`·`Failed to fetch`·`NetworkError when attempting to fetch resource.`)면 현재 주소를 한 번 새로고침한다. sessionStorage로 같은 주소 30초에 한 번만 해서 무한 새로고침을 막는다. Next.js가 RSC 요청 자체가 실패했을 때 하는 브라우저 이동 폴백과 같은 처리다.
-  - 이런 오류는 Sentry에 보내지 않는다.
+  - 이런 오류는 Sentry에 보내지 않는다. 단, 같은 주소에서 30초 안에 다시 나면(새로고침으로도 안 나음) 보고한다(2026-12-13 최종 리뷰 반영).
   - 그 밖의 오류는 지금처럼 보고하고, 화면에 "다시 시도" 버튼(새로고침)을 추가한다.
 - 배포 뒤 Sentry 이슈 R의 해결 처리는 사용자 확인 후 한다.
 
