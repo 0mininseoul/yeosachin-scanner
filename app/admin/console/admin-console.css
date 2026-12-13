@@ -417,7 +417,8 @@ td.ac-empty { text-align: center; }
 .ac-pdist-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
 .ac-pdist-list i { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 3px; }
 .ac-pdist-list .ac-sub { flex-basis: 100%; padding-left: 16px; }
-.ac-pdist > .ac-alert, .ac-pdist > .ac-loading { margin: 0; padding: 0; }
+.ac-pdist > .ac-alert { margin: 0; }
+.ac-pdist > .ac-loading { margin: 0; padding: 0; }
 
 @media (min-width: 900px) {
     .ac-app { flex-wrap: nowrap; height: 100dvh; min-height: 0; overflow: hidden; }
@@ -427,6 +428,11 @@ td.ac-empty { text-align: center; }
     .ac-main.is-fixed > .ac-wrap { flex: 1 1 auto; width: 100%; min-height: 0; }
     .ac-main.is-fixed .ac-tpanel { flex: 1 1 auto; min-height: 0; }
     .ac-main.is-fixed .ac-tscroll { flex: 1 1 auto; min-height: 0; max-height: none; }
+}
+/* The distribution card takes fixed height above the Preflight table; on short screens let the page scroll instead of squeezing the table. */
+@media (min-width: 900px) and (max-height: 760px) {
+    .ac-main.is-fixed:has(.ac-pdist) { overflow-y: auto; }
+    .ac-main.is-fixed:has(.ac-pdist) .ac-tpanel { min-height: 420px; }
 }
 
 /* ---------- operator sign-in ---------- */

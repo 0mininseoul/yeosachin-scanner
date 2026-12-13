@@ -138,7 +138,7 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
     return <section className="ac-card ac-pdist" aria-labelledby={titleId} aria-busy={loading}>
         <header className="ac-pdist-h">
             <h2 id={titleId}>사전 점검 결과 분포</h2>
-            {summary && summary.total > 0 ? <span className="ac-tabular">
+            {!invalidRange && !loading && summary && summary.total > 0 ? <span className="ac-tabular">
                 점검 <b>{formatCount(summary.total)}</b>건
                 <span className="ac-muted"> · 중복 제외 전 입력 {formatCount(summary.inputs)}건</span>
             </span> : null}
