@@ -20,9 +20,12 @@ export default function GlobalError({ error }: { error: Error & { digest?: strin
     useEffect(() => {
         if (isTransientNetworkError(error)) {
             // A dropped connection, not a bug: reload once and keep it out of Sentry.
+            // A repeat within the guard window means the reload did not help: report it.
             const path = `${window.location.pathname}${window.location.search}`;
-            if (claimNetworkReload(sessionStorageOrUndefined(), path, Date.now())) reloadCurrentPage();
-            return;
+            if (claimNetworkReload(sessionStorageOrUndefined(), path, Date.now())) {
+                reloadCurrentPage();
+                return;
+            }
         }
         captureExceptionSafely(error);
     }, [error]);

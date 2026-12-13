@@ -53,12 +53,15 @@ describe('global error boundary', () => {
         expect(mocks.capture).not.toHaveBeenCalled();
     });
 
-    it('shows a retry button instead of reloading twice within 30 seconds', () => {
+    it('shows a retry button and reports instead of reloading twice within 30 seconds', () => {
         show(new TypeError('Load failed'));
-        show(new TypeError('Failed to fetch'));
+        const repeated = new TypeError('Failed to fetch');
+        show(repeated);
 
         expect(mocks.reload).toHaveBeenCalledTimes(1);
-        expect(mocks.capture).not.toHaveBeenCalled();
+        // The reload did not help: a persistent failure must still reach Sentry.
+        expect(mocks.capture).toHaveBeenCalledTimes(1);
+        expect(mocks.capture).toHaveBeenCalledWith(repeated);
         const button = retryButton();
         expect(button).toBeDefined();
         act(() => button?.click());
