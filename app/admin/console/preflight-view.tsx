@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
     MAPPING_LABEL,
     PAGE_SIZE,
+    PREFLIGHT_FAILURE_LABEL,
     errorMessage,
     formatCount,
     formatDateTime,
@@ -15,6 +16,7 @@ import {
 import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
 import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
+import { PreflightDistributionCard } from './preflight-distribution';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
 type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
@@ -26,22 +28,6 @@ const STATUS_FILTER_LABEL: Record<Exclude<StatusFilter, ''>, string> = {
     processing: '진행 중',
     not_requested: '연결 기록 없음',
     unknown: '결과 기록 없음',
-};
-
-const FAILURE_LABEL: Record<string, string> = {
-    TARGET_PRIVATE: '비공개 계정',
-    TARGET_NOT_FOUND: '존재하지 않는 계정',
-    TARGET_UNSUPPORTED: '분석할 수 없는 계정',
-    HANDLE_FORMAT_INVALID: '아이디 형식 오류',
-    OVER_PLUS_CAPACITY: '요금제 수용 한도 초과',
-    PLAN_CAPACITY_EXCEEDED: '요금제 수용 한도 초과',
-    EXCLUSION_RULE_VIOLATION: '제외 계정 규칙 위반',
-    PROVIDER_TEMPORARY_FAILURE: '수집 업체 일시 오류',
-    RATE_LIMITED: '요청 한도 초과',
-    UNAUTHORIZED: '인증·계정 접근 제한',
-    INTERNAL_ERROR: '내부 오류',
-    PREFLIGHT_EXPIRED: '완료 전 만료',
-    ANALYSIS_FAILED: '사전 점검 실패',
 };
 
 const STAGE_LABEL: Record<string, string> = {
@@ -66,7 +52,7 @@ function ResultCell({ row }: { row: LeadInputRow }) {
     if (row.preflightStatus === 'failed') {
         const code = row.preflightErrorCode ?? 'ANALYSIS_FAILED';
         return <>
-            <b className="ac-strong">{FAILURE_LABEL[code] ?? code}</b>
+            <b className="ac-strong">{PREFLIGHT_FAILURE_LABEL[code] ?? code}</b>
             <span className="ac-sub">{[row.preflightStage ? STAGE_LABEL[row.preflightStage] ?? row.preflightStage : null, code].filter(Boolean).join(' · ')}</span>
             {screenLink}
         </>;
@@ -146,7 +132,9 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
         ...(mapping ? [{ key: 'mapping', label: MAPPING_LABEL[mapping], onClear: () => setMapping('') }] : []),
     ];
 
-    return <TablePanel
+    return <>
+    <PreflightDistributionCard mappingStatus={mapping} from={from} to={to} refreshVersion={refreshVersion} />
+    <TablePanel
         tools={<TableTools
             summary={<><b>Preflight 입력</b><span className="ac-muted">입력 최신순 · 한국시간</span></>}
             search={{ value: instagramId, onChange: setInstagramId, label: '인스타 아이디 검색', placeholder: '대상 또는 제외 계정 아이디' }}
@@ -194,5 +182,6 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
                 })}
             </tbody>
         </table>
-    </TablePanel>;
+    </TablePanel>
+    </>;
 }

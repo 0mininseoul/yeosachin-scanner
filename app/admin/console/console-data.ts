@@ -133,6 +133,22 @@ export const leadInputsSchema = z.object({
 
 export type LeadInputRow = z.infer<typeof leadInputsSchema>['rows'][number];
 
+export const PREFLIGHT_FAILURE_LABEL: Record<string, string> = {
+    TARGET_PRIVATE: '비공개 계정',
+    TARGET_NOT_FOUND: '존재하지 않는 계정',
+    TARGET_UNSUPPORTED: '분석할 수 없는 계정',
+    HANDLE_FORMAT_INVALID: '아이디 형식 오류',
+    OVER_PLUS_CAPACITY: '요금제 수용 한도 초과',
+    PLAN_CAPACITY_EXCEEDED: '요금제 수용 한도 초과',
+    EXCLUSION_RULE_VIOLATION: '제외 계정 규칙 위반',
+    PROVIDER_TEMPORARY_FAILURE: '수집 업체 일시 오류',
+    RATE_LIMITED: '요청 한도 초과',
+    UNAUTHORIZED: '인증·계정 접근 제한',
+    INTERNAL_ERROR: '내부 오류',
+    PREFLIGHT_EXPIRED: '완료 전 만료',
+    ANALYSIS_FAILED: '사전 점검 실패',
+};
+
 export const orderCustomersSchema = z.object({
     rows: z.array(z.object({
         requestId: z.string().uuid(),

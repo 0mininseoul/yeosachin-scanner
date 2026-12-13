@@ -198,3 +198,51 @@ describe('published relationship count tolerance', () => {
         }).label).toBe('차단');
     });
 });
+
+describe('preflight outcome distribution', () => {
+    it('groups checked outcomes into the chart segments and lists excluded reasons', async () => {
+        const { summarizePreflightDistribution } = await import('../../app/admin/console/preflight-distribution');
+        const summary = summarizePreflightDistribution({
+            checked: [
+                { status: 'failed', code: 'TARGET_PRIVATE', count: 3358, inputs: 3841 },
+                { status: 'completed', code: null, count: 7895, inputs: 8921 },
+                { status: 'failed', code: 'INTERNAL_ERROR', count: 11, inputs: 12 },
+                { status: 'failed', code: 'PLAN_CAPACITY_EXCEEDED', count: 882, inputs: 1012 },
+                { status: 'failed', code: 'NEW_UNSEEN_CODE', count: 2, inputs: 2 },
+                { status: 'failed', code: 'PROVIDER_TEMPORARY_FAILURE', count: 69, inputs: 78 },
+            ],
+            excluded: [
+                { reason: 'requestRejected', count: 345, inputs: 365 },
+                { reason: 'notRequested', count: 6300, inputs: 7232 },
+                { reason: 'notStarted', count: 973, inputs: 1506 },
+                { reason: 'processing', count: 0, inputs: 0 },
+            ],
+        });
+        expect(summary.total).toBe(7895 + 3358 + 882 + 11 + 2 + 69);
+        expect(summary.inputs).toBe(8921 + 3841 + 1012 + 12 + 2 + 78);
+        expect(summary.segments.map(segment => [segment.key, segment.label, segment.count])).toEqual([
+            ['completed', '완료', 7895],
+            ['private', '비공개 계정', 3358],
+            ['capacity', '수용 한도 초과', 882],
+            ['other', '그 외 실패', 82],
+        ]);
+        expect(summary.segments.at(-1)?.detail).toEqual([
+            { label: '수집 업체 일시 오류', count: 69 },
+            { label: '내부 오류', count: 11 },
+            { label: 'NEW_UNSEEN_CODE', count: 2 },
+        ]);
+        expect(summary.excluded).toEqual([
+            { label: '연결 기록 없음', count: 6300 },
+            { label: '요청 단계 차단', count: 345 },
+            { label: '점검 미시작(장애)', count: 973 },
+        ]);
+        expect(summary.excludedTotal).toBe(6300 + 345 + 973);
+    });
+
+    it('reports an empty period without segments', async () => {
+        const { summarizePreflightDistribution } = await import('../../app/admin/console/preflight-distribution');
+        expect(summarizePreflightDistribution({ checked: [], excluded: [] })).toEqual({
+            total: 0, inputs: 0, segments: [], excluded: [], excludedTotal: 0,
+        });
+    });
+});
