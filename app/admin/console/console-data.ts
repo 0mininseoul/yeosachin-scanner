@@ -115,6 +115,7 @@ export const leadInputsSchema = z.object({
         userName: z.string().nullable(),
         attributionLabel,
         attributionOrigin: z.string().max(260).nullable().optional(),
+        visitorKey: z.string().max(8).nullable().optional(),
         targetInstagramId: z.string(),
         excludedInstagramId: z.string().nullable(),
         preflightId: z.string().uuid().nullable(),

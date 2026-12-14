@@ -76,6 +76,19 @@ function ResultCell({ row }: { row: LeadInputRow }) {
 }
 
 
+/** A signed-out row shows a short code for its browser, so inputs from one browser read alike. */
+function UserCell({ row }: { row: LeadInputRow }) {
+    const name = row.userName ?? (row.mappingStatus === 'authenticated_user' ? '이름 미상'
+        : row.mappingStatus === 'anonymous_device' ? '비로그인'
+        : row.mappingStatus === 'unlinked_after_deletion' ? '탈퇴한 사용자' : '미연결');
+    if (row.mappingStatus !== 'anonymous_device') {
+        return <><b className="ac-strong">{name}</b><span className="ac-sub">{MAPPING_LABEL[row.mappingStatus]}</span></>;
+    }
+    return <><b className="ac-strong">{name}</b><span className="ac-sub ac-tabular" title="같은 브라우저에서 입력한 행은 같은 코드입니다. 기기 ID의 해시 앞 8자리이며 IP는 쓰지 않습니다.">
+        {row.visitorKey ? `브라우저 ${row.visitorKey}` : '브라우저 미상'}
+    </span></>;
+}
+
 /** The one referrer label the proxy cannot name opens its stored origin in a popup. */
 function originHost(origin: string): string {
     try { return new URL(origin).hostname; } catch { return origin; }
@@ -238,7 +251,7 @@ export function PreflightView({ refreshVersion }: { refreshVersion: number }) {
                     const rowClass = state.tone === 'block' || state.tone === 'restricted' ? `is-${state.tone}` : undefined;
                     return <tr key={`${row.inputAt}:${row.targetInstagramId}`} className={rowClass}>
                         <td className="ac-muted">{formatDateTime(row.inputAt)}</td>
-                        <td><b className="ac-strong">{row.userName ?? (row.mappingStatus === 'authenticated_user' ? '이름 미상' : row.mappingStatus === 'anonymous_device' ? '비로그인' : row.mappingStatus === 'unlinked_after_deletion' ? '탈퇴한 사용자' : '미연결')}</b><span className="ac-sub">{MAPPING_LABEL[row.mappingStatus]}</span></td>
+                        <td><UserCell row={row} /></td>
                         <td><AttributionCell row={row} onOpenOrigin={setOriginRow} /></td>
                         <td><b className="ac-strong">@{row.targetInstagramId}</b><span className="ac-sub">{row.excludedInstagramId ? `제외 @${row.excludedInstagramId}` : '제외 계정 입력 안 함'}</span></td>
                         <td><Chip tone={state.tone}>{state.label}</Chip>{row.preflightOutcomeAt ? <span className="ac-sub">{formatDateTime(row.preflightOutcomeAt)}</span> : null}</td>

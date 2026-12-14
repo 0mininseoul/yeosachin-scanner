@@ -326,6 +326,20 @@ describe('operator console routes', () => {
             .toEqual(['https://band.us/', null, null]);
     });
 
+    it('passes an 8-character browser code through only on signed-out rows', async () => {
+        const anonymous = (visitorKey: unknown, n: number) => ({
+            ...leadRow, mappingStatus: 'anonymous_device', userName: null, visitorKey, cursorId: `823e4567-e89b-42d3-a456-42661417401${n}`,
+        });
+        mocks.rpc.mockResolvedValue({ data: { rows: [
+            anonymous('0a1b2c3d', 1), anonymous('0a1b2c3d4e5f', 2), anonymous('ZZZZZZZZ', 3), anonymous(null, 4),
+            { ...leadRow, visitorKey: '0a1b2c3d' },
+        ] }, error: null });
+        const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?pageSize=5'));
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.rows.map((row: { visitorKey: string | null }) => row.visitorKey)).toEqual(['0a1b2c3d', null, null, null, null]);
+    });
+
     it("names the source of a row saved as '외부 참조: 기타' when its origin now has a host rule", async () => {
         const saved = (attributionOrigin: string, n: number) => ({
             ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin, cursorId: `823e4567-e89b-42d3-a456-42661417400${n}`,

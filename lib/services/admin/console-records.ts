@@ -31,6 +31,8 @@ const leadInputRowSchema = z.object({
     attributionLabel: attributionLabel.nullable(),
     // Display-only: an unexpected value shows as "not stored" instead of failing the page.
     attributionOrigin: attributionOrigin.nullable().optional().catch(null),
+    // First 8 hex characters of a signed-out row's browser key; display-only like the origin.
+    visitorKey: z.string().regex(/^[0-9a-f]{8}$/).nullable().optional().catch(null),
     targetInstagramId: instagramId,
     excludedInstagramId: instagramId.nullable(),
     preflightId: z.string().uuid().nullable(),
@@ -109,6 +111,8 @@ export async function loadAdminLeadInputs(
             // A row saved before a host rule existed still names its source from the stored origin.
             attributionLabel: refineUnresolvedReferrerLabel(row.attributionLabel, row.attributionOrigin),
             attributionOrigin: row.attributionOrigin ?? null,
+            // Only a signed-out row is known by its browser; the database sends no code for others.
+            visitorKey: row.mappingStatus === 'anonymous_device' ? row.visitorKey ?? null : null,
             targetInstagramId: row.targetInstagramId,
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,
