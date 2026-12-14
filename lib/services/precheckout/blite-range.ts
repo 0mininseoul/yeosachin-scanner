@@ -3,7 +3,7 @@
  *
  * The real candidate count only exists after the paid pipeline collects followers/following,
  * extracts mutual follows, and runs the AI gender step. The teaser must never do (or imply) that
- * work, so this module derives a deliberately broad, non-committal range from `followersCount`
+ * work, so this module derives a small, non-committal range (1~5) from `followersCount`
  * and `followingCount` alone, in plain TypeScript. The model never sees or produces this value,
  * and this module never renders a single "N명" figure — only a `{ min, max }` band.
  */
@@ -18,14 +18,16 @@ export interface PrecheckoutBliteCandidateRangeResult {
     readonly max: number;
 }
 
-/** Fraction of the smaller follow count treated as a plausible "close circle" midpoint. */
-const CIRCLE_RATIO = 0.12;
-/** Spread applied below/above the midpoint; kept inside the ~35–45% band by design. */
-const RANGE_LOW_SPREAD = 0.4;
-const RANGE_HIGH_SPREAD = 0.4;
-const MIN_MIDPOINT_FLOOR = 1;
-/** Sane ceiling so very large accounts still get a bounded, non-alarming range. */
-const ABSOLUTE_MAX_CANDIDATES = 400;
+/**
+ * The band by the smaller follow count, always inside 1~5 (owner, 2026-12-15): members read the figure as the number
+ * of likely 위장여사친, so the old "12% of the circle" band (e.g. 64~152명) looked implausible.
+ */
+const CANDIDATE_BANDS: readonly { below: number; min: number; max: number }[] = [
+    { below: 100, min: 1, max: 2 },
+    { below: 300, min: 1, max: 3 },
+    { below: 700, min: 2, max: 4 },
+    { below: Number.POSITIVE_INFINITY, min: 3, max: 5 },
+];
 
 function assertNonNegativeInteger(value: number, label: string): void {
     if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
@@ -43,23 +45,10 @@ export function computePrecheckoutBliteCandidateRange(
     assertNonNegativeInteger(followersCount, 'followersCount');
     assertNonNegativeInteger(followingCount, 'followingCount');
 
-    // A reciprocal "close circle" cannot exceed the smaller of the two counts; an account that
-    // follows no one can never produce a candidate.
+    // A reciprocal circle cannot exceed the smaller of the two counts; an account that follows no one, or that
+    // no one follows, can never produce a candidate.
     const circleCeiling = Math.min(followersCount, followingCount);
-    const cappedCeiling = Math.min(circleCeiling, ABSOLUTE_MAX_CANDIDATES);
-    const midpoint = circleCeiling === 0
-        ? 0
-        : Math.min(
-            Math.max(Math.round(circleCeiling * CIRCLE_RATIO), MIN_MIDPOINT_FLOOR),
-            cappedCeiling
-        );
-
-    const rawMin = Math.floor(midpoint * (1 - RANGE_LOW_SPREAD));
-    const rawMax = Math.ceil(midpoint * (1 + RANGE_HIGH_SPREAD));
-
-    const min = Math.max(0, Math.min(rawMin, cappedCeiling));
-    const maxFloor = Math.max(min + 1, 1);
-    const max = Math.min(Math.max(rawMax, maxFloor), Math.max(cappedCeiling, maxFloor));
-
+    if (circleCeiling === 0) return Object.freeze({ min: 0, max: 1 });
+    const { min, max } = CANDIDATE_BANDS.find(band => circleCeiling < band.below) as (typeof CANDIDATE_BANDS)[number];
     return Object.freeze({ min, max });
 }
