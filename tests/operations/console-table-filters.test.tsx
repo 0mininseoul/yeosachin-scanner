@@ -206,9 +206,10 @@ it("opens the stored referrer origin from a Preflight row labelled '외부 참�
     const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => String(input).includes('/summary')
         ? Response.json({ error: 'unavailable' }, { status: 503 })
         : Response.json({ rows: [
-            row('a', '외부 참조: 기타', 'https://l.threads.com/'),
+            row('a', '외부 참조: 기타', 'https://band.us/'),
             row('b', '외부 참조: 기타', null),
             row('c', '외부 참조: 구글', 'https://www.google.com/'),
+            row('d', '외부 참조: 쓰레드', null),
         ], nextCursor: null }));
     vi.stubGlobal('fetch', fetch);
     const container = document.createElement('div');
@@ -218,12 +219,13 @@ it("opens the stored referrer origin from a Preflight row labelled '외부 참�
         await act(async () => root.render(<PreflightView refreshVersion={0} />));
         expect(openers().map(button => button.textContent)).toEqual(['외부 참조: 기타', '외부 참조: 기타']);
         expect(container.querySelector('tbody')?.textContent).toContain('외부 참조: 구글');
+        expect(container.querySelector('tbody')?.textContent).toContain('외부 참조: 쓰레드');
 
         await act(async () => openers()[0].click());
         const dialog = container.querySelector('dialog.ac-origin-dialog');
         expect(dialog?.hasAttribute('open')).toBe(true);
-        expect(dialog?.querySelector('.ac-origin-host')?.textContent).toBe('l.threads.com');
-        expect(dialog?.textContent).toContain('https://l.threads.com/');
+        expect(dialog?.querySelector('.ac-origin-host')?.textContent).toBe('band.us');
+        expect(dialog?.textContent).toContain('https://band.us/');
         await act(async () => dialog!.querySelector<HTMLButtonElement>('button[aria-label="원본 경로 닫기"]')!.click());
         expect(container.querySelector('dialog.ac-origin-dialog')).toBeNull();
 

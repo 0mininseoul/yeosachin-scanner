@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyKakaoSignupAttribution, normalizeKakaoReferrerOrigin, readKakaoSignupAttribution, validKakaoSignupAttribution } from '../../../lib/services/identity/kakao-signup-attribution';
+import { classifyKakaoSignupAttribution, normalizeKakaoReferrerOrigin, readKakaoSignupAttribution, refineUnresolvedReferrerLabel, validKakaoSignupAttribution } from '../../../lib/services/identity/kakao-signup-attribution';
 
 describe('Kakao signup attribution', () => {
     it('uses only bounded labels for direct, UTM, and referrer sources', () => {
@@ -30,6 +30,44 @@ it('identifies Naver by tagged source and real referral hosts', () => {
     expect(classifyKakaoSignupAttribution('', 'https://naver.me/link')).toBe('외부 참조: 네이버');
     expect(classifyKakaoSignupAttribution('', 'https://naver.com.example.test')).toBe('외부 참조: 기타');
     expect(readKakaoSignupAttribution('외부 참조: 기타|https://blog.naver.com/').label).toBe('외부 참조: 네이버');
+});
+
+it("names Threads, X and Everytime referrers and treats the service's own hosts as direct", () => {
+    for (const referrer of ['https://www.threads.net/@someone', 'https://l.threads.com/?u=https%3A%2F%2Fyeosachin.com', 'https://threads.com/']) {
+        expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: 쓰레드');
+    }
+    for (const referrer of ['https://t.co/abc', 'https://x.com/home', 'https://mobile.twitter.com/', 'https://twitter.com/']) {
+        expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: X');
+    }
+    for (const referrer of ['https://everytime.kr/', 'https://m.everytime.kr/board']) {
+        expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: 에브리타임');
+    }
+    for (const referrer of ['https://yeosachin.com/analyze', 'https://www.yeosachin.com/', 'https://cherry.yeosachin.com/', 'https://yeosachin.vercel.app/']) {
+        expect(classifyKakaoSignupAttribution('', referrer)).toBe('직접 방문');
+    }
+    // Lookalike hosts stay unresolved.
+    for (const referrer of ['https://notthreads.net/', 'https://t.co.example.test/', 'https://xx.com/', 'https://everytime.kr.example.test/', 'https://evilyeosachin.com/', 'https://yeosachin.com.example.test/']) {
+        expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: 기타');
+    }
+    // A tagged link still wins over the referrer.
+    expect(classifyKakaoSignupAttribution('?utm_source=threads', 'https://cherry.yeosachin.com/')).toBe('UTM: 쓰레드');
+    for (const label of ['외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임']) {
+        expect(validKakaoSignupAttribution(label)).toBe(label);
+    }
+});
+
+it('names an unresolved label from its stored origin, for cookies and records saved before a host rule', () => {
+    expect(readKakaoSignupAttribution('외부 참조: 기타|https://l.threads.com/')).toEqual({ label: '외부 참조: 쓰레드', origin: 'https://l.threads.com/' });
+    expect(readKakaoSignupAttribution('외부 참조: 기타|https://cherry.yeosachin.com/')).toEqual({ label: '직접 방문', origin: 'https://cherry.yeosachin.com/' });
+    expect(readKakaoSignupAttribution('외부 참조: 기타|https://band.us/')).toEqual({ label: '외부 참조: 기타', origin: 'https://band.us/' });
+    expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'https://t.co/')).toBe('외부 참조: X');
+    expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'https://everytime.kr/')).toBe('외부 참조: 에브리타임');
+    expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'https://yeosachin.com/')).toBe('직접 방문');
+    expect(refineUnresolvedReferrerLabel('외부 참조: 기타', null)).toBe('외부 참조: 기타');
+    expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'http://127.0.0.1/')).toBe('외부 참조: 기타');
+    // Only the unresolved label is refined; any other label keeps what it says.
+    expect(refineUnresolvedReferrerLabel('외부 참조: 구글', 'https://l.threads.com/')).toBe('외부 참조: 구글');
+    expect(refineUnresolvedReferrerLabel(null, 'https://l.threads.com/')).toBeNull();
 });
 
 it('names known utm_source values and shows any other utm_source as-is', () => {
