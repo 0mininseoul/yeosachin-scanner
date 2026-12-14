@@ -3339,6 +3339,125 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it.each([
+        { scenario: 'reread-merges', side: 'following' },
+        { scenario: 'second-round', side: 'following' },
+        { scenario: 'still-short', side: 'following' },
+        { scenario: 'larger-coregent', side: 'following' },
+        { scenario: 'unsettled', side: 'following' },
+        { scenario: 'conflicting-ids', side: 'following' },
+        { scenario: 'official-largest', side: 'following' },
+        { scenario: 'union-exceeds', side: 'following' },
+        { scenario: 'reread-merges', side: 'followers' },
+    ] as const)('merges a short paid list with a later Coregent read ($scenario, $side)', async ({ scenario, side }) => {
+        // Instagram returns a different slice of one list on each read (order d4c2de66).
+        const rows = Array.from({ length: 100 }, (_, index) => ({
+            username: `account_${index}`,
+            providerUserId: String(index + 1),
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const providers = providerStore();
+        const load = providers.load.getMockImplementation()!;
+        const coregentKeys = () => providers.bindAdapterCheckpoint.mock.calls
+            .map(([input]) => input)
+            .filter(input => input.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID)
+            .map(input => input.operationKey);
+        if (scenario === 'unsettled') {
+            providers.load.mockImplementation(async input => {
+                const stored = await load(input);
+                return stored && input.operationKey === coregentKeys()[1]
+                    ? { ...stored, actualUsageUsd: null, usageReconciledAt: null } : stored;
+            });
+        }
+        const reconcileProviderRunUsage = vi.fn(async () => null);
+        const waitMs = vi.fn(async (_milliseconds: number, _signal: AbortSignal) => undefined);
+        let coregentReads = 0;
+        type ReadOptions = Parameters<NonNullable<
+            NonNullable<Parameters<typeof createAnalysisV2RelationshipsExecutor>[0]>['getFollowers']>>[2];
+        const read = (expected: number | undefined, options: ReadOptions) => {
+            const actor = options?.providerRun?.actorId;
+            const slice = actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                ? [
+                    scenario === 'larger-coregent' ? rows.slice(8, 100) : rows.slice(0, 82),
+                    scenario === 'second-round' || scenario === 'still-short' ? rows.slice(0, 82)
+                        : scenario === 'conflicting-ids'
+                            ? rows.slice(10, 92).map(row => ({ ...row, providerUserId: String(Number(row.providerUserId) + 500) }))
+                            // The list changed after the profile count was read: five new accounts.
+                            : scenario === 'union-exceeds' ? [...rows.slice(5, 100), ...Array.from({ length: 5 }, (_, index) => ({
+                                username: `new_${index}`, providerUserId: String(201 + index), isPrivate: false, isVerified: false,
+                            }))]
+                                : rows.slice(10, 92),
+                    scenario === 'second-round' ? rows.slice(8, 90) : rows.slice(2, 84),
+                ][coregentReads++]!
+                // The official Actor reports no account IDs, so its list can never be merged.
+                : actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-largest'
+                    ? rows.slice(0, 85).map(({ providerUserId: _id, ...row }) => row)
+                    : rows.slice(0, 80);
+            expect(options?.expectedResultCount).toBe(expected);
+            if (slice.length >= 90) return slice;
+            (side === 'followers' ? options?.onIncompleteFollowerRows : options?.onIncompleteFollowingRows)?.(slice);
+            throw new RelationshipCoverageIncompleteError(slice.length, 100, RELATIONSHIP_COVERAGE_POLICY);
+        };
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                followersDeclaredCount: side === 'followers' ? 100 : 0,
+                followingDeclaredCount: side === 'following' ? 100 : 0,
+                relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            providerRunStore: providers.value,
+            getFollowers: async (_username, count, options) => read(count, options),
+            getFollowing: async (_username, count, options) => read(count, options),
+            reconcileProviderRunUsage,
+            waitMs,
+            evidenceStore: {
+                checkpointRelationshipSide,
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+            env: side === 'followers'
+                ? { ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true' }
+                : { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
+        });
+        const accepted = !['still-short', 'unsettled', 'conflicting-ids'].includes(scenario);
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
+            accepted ? 'stop after checkpoint'
+                : scenario === 'unsettled' ? 'ANALYSIS_V2_PROVIDER_RUN_RECONCILIATION_NOT_READY'
+                    : 'at least 90 relationships are required',
+        );
+        const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        const coregentCalls = {
+            'larger-coregent': 1, 'reread-merges': 2, unsettled: 2, 'official-largest': 2, 'union-exceeds': 2,
+        }[scenario as string] ?? 3;
+        expect(bindings.map(input => input.actorId)).toEqual([
+            APIFY_RELATIONSHIP_ACTOR_ID,
+            APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+            ...Array(coregentCalls).fill(APIFY_COREGENT_FOLLOWING_ACTOR_ID),
+        ]);
+        // Every read is its own identity, so a retry reuses each one instead of buying it again.
+        expect(new Set(coregentKeys()).size).toBe(coregentCalls);
+        if (scenario === 'unsettled') {
+            expect(reconcileProviderRunUsage).toHaveBeenCalledTimes(3);
+            expect(waitMs.mock.calls.map(([milliseconds]) => milliseconds)).toEqual([10_000, 10_000]);
+        } else {
+            expect(reconcileProviderRunUsage).not.toHaveBeenCalled();
+        }
+        const checkpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === side)?.[0];
+        if (!accepted) {
+            expect(checkpoint).toBeUndefined();
+            return;
+        }
+        expect(checkpoint.rows).toHaveLength(
+            { 'larger-coregent': 100, 'second-round': 90, 'union-exceeds': 100 }[scenario as string] ?? 92);
+        expect(checkpoint.source.providerOperationKey).toBe(coregentKeys().at(-1));
+        expect(checkpoint.source.primaryProviderRun).toBeUndefined();
+        expect(checkpoint.source.mergedProviderRun).toEqual({
+            operationKey: scenario === 'larger-coregent' ? bindings[0]!.operationKey : coregentKeys()[0],
+            runId: `run${(scenario === 'larger-coregent' ? bindings[0]!.operationKey : coregentKeys()[0]!).slice(-8)}`,
+        });
+    });
+
+    it.each([
         { mode: 'complete', primaryCount: 99, expectedCount: 99, receiptCount: 1, incidentRecovery: true },
         { mode: 'original request with supplement', primaryCount: 98, expectedCount: 99, receiptCount: 2, incidentRecovery: false },
         { mode: 'window expired', primaryCount: 98, expectedCount: 0, receiptCount: 1, incidentRecovery: true },

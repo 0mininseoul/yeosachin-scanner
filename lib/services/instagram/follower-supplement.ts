@@ -26,6 +26,34 @@ export function mergeFollowerSnapshots(
     expected: number,
     policy?: RelationshipCoveragePolicy
 ): InstagramFollower[] {
+    return mergeSnapshots(primary, supplement, expected, policy, 9, 'follower');
+}
+
+/**
+ * Union of two lists of one side that Instagram served on separate reads. Instagram truncates
+ * each read differently (order d4c2de66: the same Actor returned 99, 28 and then 111 of 116
+ * following), so a later read can add accounts an earlier one missed. Both reads must share at
+ * least 80% of the smaller list, agree on every account ID, and stay within the declared count.
+ * The declared count is read before collection and the list keeps changing, so when the union
+ * exceeds it but the later read alone meets the policy, the later read is kept on its own.
+ */
+export function mergeRelationshipSnapshots(
+    earlier: readonly InstagramFollower[],
+    later: readonly InstagramFollower[],
+    expected: number,
+    policy?: RelationshipCoveragePolicy
+): InstagramFollower[] {
+    return mergeSnapshots(earlier, later, expected, policy, 8, 'relationship');
+}
+
+function mergeSnapshots(
+    primary: readonly InstagramFollower[],
+    supplement: readonly InstagramFollower[],
+    expected: number,
+    policy: RelationshipCoveragePolicy | undefined,
+    minimumOverlapTenths: 8 | 9,
+    label: 'follower' | 'relationship'
+): InstagramFollower[] {
     assertConsistentFollowerIdentities([...primary, ...supplement]);
     const byId = new Map<string, InstagramFollower>();
     const primaryIds = new Set<string>();
@@ -45,8 +73,15 @@ export function mergeFollowerSnapshots(
     }
     const overlap = [...supplementIds].filter(id => primaryIds.has(id)).length;
     const smallerSource = Math.min(primaryIds.size, supplementIds.size);
-    if (!smallerSource || overlap * 10 < smallerSource * 9 || byId.size > expected) {
-        throw new Error('SCRAPING_INCOMPLETE_ERROR: follower snapshots cannot be attributed to the same list.');
+    const attributed = smallerSource > 0 && overlap * 10 >= smallerSource * minimumOverlapTenths;
+    if (attributed && byId.size > expected && label === 'relationship' && supplementIds.size <= expected
+        && relationshipCoveragePasses(supplementIds.size, expected, policy)) {
+        const kept = new Map<string, InstagramFollower>();
+        for (const row of supplement) if (!kept.has(row.providerUserId!)) kept.set(row.providerUserId!, row);
+        return [...kept.values()];
+    }
+    if (!attributed || byId.size > expected) {
+        throw new Error(`SCRAPING_INCOMPLETE_ERROR: ${label} snapshots cannot be attributed to the same list.`);
     }
     if (!relationshipCoveragePasses(byId.size, expected, policy)) {
         throw new RelationshipCoverageIncompleteError(byId.size, expected, policy);

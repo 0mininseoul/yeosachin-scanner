@@ -238,6 +238,8 @@ export type AnalysisV2RelationshipSideSourceInput =
         providerRunId: string;
         providerOperationKey: string;
         primaryProviderRun?: { runId: string; operationKey: string };
+        /** The earlier read merged into this Coregent read's list (see mergeRelationshipSnapshots). */
+        mergedProviderRun?: { runId: string; operationKey: string };
     }
     | {
         status: 'not_applicable';
@@ -307,6 +309,7 @@ export const ANALYSIS_V2_EVIDENCE_DATABASE_NAMES = Object.freeze({
     targetInteractorTable: 'analysis_target_interactors',
     checkpointRelationshipSideRpc: 'checkpoint_analysis_v2_relationship_side',
     checkpointSupplementedFollowersRpc: 'checkpoint_analysis_v2_supplemented_followers',
+    checkpointMergedRelationshipRpc: 'checkpoint_analysis_v2_merged_relationship_side',
     checkpointRelationshipNotApplicableRpc:
         'checkpoint_analysis_v2_relationship_side_not_applicable',
     freezeRelationshipsRpc: 'freeze_analysis_v2_relationships',
@@ -477,6 +480,10 @@ const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
         providerRunId: z.string().regex(PROVIDER_RUN_ID_PATTERN),
         providerOperationKey: z.string().max(128),
         primaryProviderRun: z.object({
+            runId: z.string().regex(PROVIDER_RUN_ID_PATTERN),
+            operationKey: z.string().max(128),
+        }).strict().optional(),
+        mergedProviderRun: z.object({
             runId: z.string().regex(PROVIDER_RUN_ID_PATTERN),
             operationKey: z.string().max(128),
         }).strict().optional(),
@@ -1261,7 +1268,8 @@ export function createAnalysisV2EvidenceStore(
                 || input.paidBasic1850FollowerWaiver && !input.paidBasic0251RetainedPair
                 && declaredCount === 193 && rows.length === 191;
             if (retainedShortfall && (coveragePolicy || !exactShortfall || side !== 'followers'
-                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun
+                || source.mergedProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
             const approvedUnion = input.paidStandard1053FollowerUnion === true || input.paidPlus1037FollowerUnion === true;
@@ -1270,7 +1278,8 @@ export function createAnalysisV2EvidenceStore(
                 : declaredCount === 1080 && rows.length === 1044;
             if (approvedUnion && (retainedShortfall || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY
                 || side !== 'followers' || !matchingUnionCounts
-                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun
+                || source.mergedProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
             const acceptedShortfall = input.paidBasic1843FollowingShortfall === true;
@@ -1278,13 +1287,15 @@ export function createAnalysisV2EvidenceStore(
             if (acceptedShortfall && (retainedShortfall || approvedUnion
                 || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY || side !== 'following'
                 || declaredCount !== 209 || rows.length !== 193
-                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun
+                || source.mergedProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
             if (correctedShortfall && (retainedShortfall || approvedUnion || acceptedShortfall
                 || coveragePolicy !== RELATIONSHIP_COVERAGE_POLICY || side !== 'followers'
                 || declaredCount !== 123 || rows.length !== 112
-                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun)) {
+                || source.status !== 'collected' || source.provider !== 'apify' || source.primaryProviderRun
+                || source.mergedProviderRun)) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
             const inputHash = requiredHash(source.inputHash, 'relationship input');
@@ -1314,6 +1325,14 @@ export function createAnalysisV2EvidenceStore(
             if (primaryProviderRun && (side !== 'followers' || source.status !== 'collected' || source.provider !== 'apify')) {
                 throw new AnalysisV2RelationshipIncompleteError();
             }
+            const mergedProviderRun = source.status === 'collected'
+                ? source.mergedProviderRun
+                : undefined;
+            if (mergedProviderRun && (primaryProviderRun || source.status !== 'collected'
+                || source.provider !== 'apify' || mergedProviderRun.runId === source.providerRunId
+                || mergedProviderRun.operationKey === source.providerOperationKey)) {
+                throw new AnalysisV2RelationshipIncompleteError();
+            }
 
             const { data, error } = source.status === 'not_applicable'
                 ? await client.rpc(
@@ -1330,7 +1349,9 @@ export function createAnalysisV2EvidenceStore(
                 : await client.rpc(
                     primaryProviderRun
                         ? ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointSupplementedFollowersRpc
-                        : ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
+                        : mergedProviderRun
+                            ? ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointMergedRelationshipRpc
+                            : ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointRelationshipSideRpc,
                     {
                         p_request_id: input.requestId.toLowerCase(),
                         p_job_key: input.jobKey,
@@ -1347,6 +1368,10 @@ export function createAnalysisV2EvidenceStore(
                         ...(primaryProviderRun ? {
                             p_primary_run_id: primaryProviderRun.runId,
                             p_primary_operation_key: relationshipOperationKey(side, primaryProviderRun.operationKey),
+                        } : {}),
+                        ...(mergedProviderRun ? {
+                            p_merged_run_id: mergedProviderRun.runId,
+                            p_merged_operation_key: relationshipOperationKey(side, mergedProviderRun.operationKey),
                         } : {}),
                     }
                 );
