@@ -115,8 +115,9 @@ describe('landing lead journey identity boundaries', () => {
     });
 
     it.each([
-        { label: '외부 참조: 기타', origin: 'https://l.threads.com/', threeArg: 'ok', sent: ['https://l.threads.com/'] },
-        { label: '외부 참조: 기타', origin: 'https://l.threads.com/', threeArg: 'missing', sent: ['https://l.threads.com/', undefined] },
+        { label: '외부 참조: 기타', origin: 'https://band.us/', threeArg: 'ok', sent: ['https://band.us/'] },
+        { label: '외부 참조: 기타', origin: 'https://band.us/', threeArg: 'missing', sent: ['https://band.us/', undefined] },
+        { label: '외부 참조: 쓰레드', origin: 'https://l.threads.com/', threeArg: 'ok', sent: [undefined] },
         { label: '외부 참조: 구글', origin: 'https://www.google.com/', threeArg: 'ok', sent: [undefined] },
         { label: '외부 참조: 기타', origin: undefined, threeArg: 'ok', sent: [undefined] },
     ])('keeps the label and stores the origin only for an unresolved referrer ($label, $threeArg)', async ({ label, origin, threeArg, sent }) => {

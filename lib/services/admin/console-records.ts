@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isSignupAttributionLabel, normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
+import { isSignupAttributionLabel, normalizeKakaoReferrerOrigin, refineUnresolvedReferrerLabel } from '@/lib/services/identity/kakao-signup-attribution';
 import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecisionReviewHistorySchema } from '@/lib/contracts/admin-order-timeline';
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
@@ -106,7 +106,8 @@ export async function loadAdminLeadInputs(
             inputAt: row.inputAt,
             mappingStatus: row.mappingStatus,
             userName: row.userName,
-            attributionLabel: row.attributionLabel,
+            // A row saved before a host rule existed still names its source from the stored origin.
+            attributionLabel: refineUnresolvedReferrerLabel(row.attributionLabel, row.attributionOrigin),
             attributionOrigin: row.attributionOrigin ?? null,
             targetInstagramId: row.targetInstagramId,
             excludedInstagramId: row.excludedInstagramId,

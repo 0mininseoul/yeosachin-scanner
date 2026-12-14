@@ -17,6 +17,7 @@ import { Chip, EmptyRow } from './console-ui';
 import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
 import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 import { PreflightDistributionCard } from './preflight-distribution';
+import { UNRESOLVED_REFERRER_LABEL } from '@/lib/services/identity/kakao-signup-attribution';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
 type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
@@ -74,9 +75,8 @@ function ResultCell({ row }: { row: LeadInputRow }) {
     return <span className="ac-muted">사전 점검 연결 기록 없음</span>;
 }
 
-/** The one referrer label the proxy cannot name; its stored origin opens in a popup. */
-const UNRESOLVED_REFERRER_LABEL = '외부 참조: 기타';
 
+/** The one referrer label the proxy cannot name opens its stored origin in a popup. */
 function originHost(origin: string): string {
     try { return new URL(origin).hostname; } catch { return origin; }
 }

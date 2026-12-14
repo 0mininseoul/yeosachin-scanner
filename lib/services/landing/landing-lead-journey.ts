@@ -4,7 +4,7 @@ import {
     timingSafeEqual,
 } from 'node:crypto';
 import { z } from 'zod';
-import { normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
+import { UNRESOLVED_REFERRER_LABEL, normalizeKakaoReferrerOrigin } from '@/lib/services/identity/kakao-signup-attribution';
 
 export type LandingLeadMappingStatus =
     | 'legacy_unlinked'
@@ -32,8 +32,6 @@ export class LandingLeadCursorInvalidError extends Error {
         this.name = 'LandingLeadCursorInvalidError';
     }
 }
-
-const UNRESOLVED_REFERRER_LABEL = '외부 참조: 기타';
 
 export type LandingLeadJourneyRpcClient = {
     rpc(

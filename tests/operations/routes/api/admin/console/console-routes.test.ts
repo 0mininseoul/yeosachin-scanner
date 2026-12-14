@@ -315,15 +315,31 @@ describe('operator console routes', () => {
 
     it('passes only a scheme-and-host referrer origin through to the Preflight table', async () => {
         mocks.rpc.mockResolvedValue({ data: { rows: [
-            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://l.threads.com/' },
-            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://l.threads.com/path?q=1', cursorId: '823e4567-e89b-42d3-a456-426614174005' },
+            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://band.us/' },
+            { ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin: 'https://band.us/path?q=1', cursorId: '823e4567-e89b-42d3-a456-426614174005' },
             { ...leadRow, cursorId: '823e4567-e89b-42d3-a456-426614174006' },
         ] }, error: null });
         const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?pageSize=3'));
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body.rows.map((row: { attributionOrigin: string | null }) => row.attributionOrigin))
-            .toEqual(['https://l.threads.com/', null, null]);
+            .toEqual(['https://band.us/', null, null]);
+    });
+
+    it("names the source of a row saved as '외부 참조: 기타' when its origin now has a host rule", async () => {
+        const saved = (attributionOrigin: string, n: number) => ({
+            ...leadRow, attributionLabel: '외부 참조: 기타', attributionOrigin, cursorId: `823e4567-e89b-42d3-a456-42661417400${n}`,
+        });
+        mocks.rpc.mockResolvedValue({ data: { rows: [
+            saved('https://l.threads.com/', 1), saved('https://t.co/', 2), saved('https://everytime.kr/', 3),
+            saved('https://cherry.yeosachin.com/', 4), saved('https://band.us/', 5),
+        ] }, error: null });
+        const response = await getLeadInputs(new Request('https://example.test/api/admin/lead-inputs?pageSize=5'));
+        expect(response.status).toBe(200);
+        const body = await response.json();
+        expect(body.rows.map((row: { attributionLabel: string | null }) => row.attributionLabel)).toEqual([
+            '외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '내부 참조: 체리', '외부 참조: 기타',
+        ]);
     });
 
     it('rejects unknown lead query keys and tampered cursors', async () => {
