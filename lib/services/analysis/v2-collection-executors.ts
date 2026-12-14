@@ -246,8 +246,8 @@ export interface AnalysisV2CollectionExecutorDependencies {
     revenueGenderRoutingAssessor?: RevenueGenderRoutingAssessor;
     /** Settles one terminal provider run's usage now (Apify read + ledger RPC). */
     reconcileProviderRunUsage?: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
-    /** Waits before a just-finished run can be settled; tests replace it. */
-    waitMs?: (milliseconds: number) => Promise<void>;
+    /** Waits before a just-finished run can be settled; rejects once the signal aborts. Tests replace it. */
+    waitMs?: (milliseconds: number, signal: AbortSignal) => Promise<void>;
     env?: Record<string, string | undefined>;
 }
 
@@ -283,7 +283,7 @@ interface ResolvedDependencies {
     revenueGenderRoutingAssessorFactory: RevenueGenderRoutingAssessorFactory | null;
     revenueGenderRoutingAssessor: RevenueGenderRoutingAssessor | null;
     reconcileProviderRunUsage: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
-    waitMs: (milliseconds: number) => Promise<void>;
+    waitMs: (milliseconds: number, signal: AbortSignal) => Promise<void>;
     env: Record<string, string | undefined>;
 }
 
@@ -354,9 +354,27 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
                 env,
                 onUsageReconciliationFailure: failure => reportDeferredUsageReconciliation(run, failure),
             })),
-        waitMs: input.waitMs ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))),
+        waitMs: input.waitMs ?? abortableWait,
         env,
     };
+}
+
+function abortableWait(milliseconds: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(signal.reason);
+            return;
+        }
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(signal.reason);
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener('abort', onAbort);
+            resolve();
+        }, milliseconds);
+        signal.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 async function awaitSettledBranches<const T extends readonly unknown[]>(
@@ -959,7 +977,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     const terminalAt = Date.parse(current.terminalizedAt ?? '');
                     const wait = attempt > 0 ? RELATIONSHIP_MERGE_SETTLE_RETRY_MS
                         : Number.isFinite(terminalAt) ? terminalAt + RELATIONSHIP_MERGE_SETTLE_DELAY_MS - Date.now() : 0;
-                    if (wait > 0) await dependencies.waitMs(Math.min(wait, RELATIONSHIP_MERGE_SETTLE_DELAY_MS));
+                    if (wait > 0) {
+                        await dependencies.waitMs(Math.min(wait, RELATIONSHIP_MERGE_SETTLE_DELAY_MS), startCancellationSignal);
+                    }
                     current = await dependencies.reconcileProviderRunUsage(current) ?? current;
                 }
                 if (isReconciledSucceededRun(current)) return current;
@@ -972,43 +992,46 @@ export function createAnalysisV2RelationshipsExecutor(
                 return run?.status === 'succeeded' && run.runId !== null && run.logicalProvider === 'apify'
                     && run.credentialSlot === 'secondary' ? run : null;
             };
-            // Merges a Coregent read with the largest earlier list of another run. Returns null
-            // when the two cannot be attributed to one list or their union is still short.
+            // Merges a Coregent read with an earlier list of another run, largest first. Only lists
+            // with an account ID on every row can be merged (the official Actor gives none).
+            // Returns null when no earlier list can be attributed to the same list with it, or
+            // every union is still short.
             const mergeWithEarlierList = async (candidate: {
                 rows: readonly InstagramFollower[];
                 operationKey: string;
                 inputHash: string;
             }) => {
-                let base: (typeof earlierListSources)[number] | undefined;
-                for (const source of earlierListSources) {
-                    if (source.operationKey === candidate.operationKey) continue;
-                    if (!base || source.rows.length > base.rows.length) base = source;
-                }
-                if (!base) return null;
-                let rows: InstagramFollower[];
-                try {
-                    rows = mergeRelationshipSnapshots(base.rows, candidate.rows, declaredCount, coveragePolicy);
-                } catch (error) {
-                    if (isRelationshipIncompleteError(error)) return null;
-                    throw error;
-                }
-                const baseRun = await loadMergeableRun(base.operationKey);
                 const candidateRun = await loadMergeableRun(candidate.operationKey);
-                if (!baseRun?.runId || !candidateRun || baseRun.runId === candidateRun.runId
-                    || candidateRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
-                    return null;
+                if (!candidateRun || candidateRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID) return null;
+                const bases = earlierListSources
+                    .filter(source => source.operationKey !== candidate.operationKey
+                        && source.rows.every(row => row.providerUserId))
+                    .sort((left, right) => right.rows.length - left.rows.length);
+                for (const base of bases) {
+                    let rows: InstagramFollower[];
+                    try {
+                        rows = mergeRelationshipSnapshots(base.rows, candidate.rows, declaredCount, coveragePolicy);
+                    } catch (error) {
+                        if (isRelationshipIncompleteError(error)) continue;
+                        throw error;
+                    }
+                    const baseRun = await loadMergeableRun(base.operationKey);
+                    if (!baseRun?.runId || baseRun.runId === candidateRun.runId) continue;
+                    const settledBase = await settleMergedRun(baseRun);
+                    const settledCandidate = await settleMergedRun(candidateRun);
+                    return {
+                        provider: 'apify' as const,
+                        inputHash: candidate.inputHash,
+                        operationKey: candidate.operationKey,
+                        rows,
+                        run: settledCandidate,
+                        primaryProviderRun: undefined,
+                        mergedProviderRun: {
+                            runId: settledBase.runId, operationKey: base.operationKey,
+                        } as MergedRelationshipRun | undefined,
+                    };
                 }
-                const settledBase = await settleMergedRun(baseRun);
-                const settledCandidate = await settleMergedRun(candidateRun);
-                return {
-                    provider: 'apify' as const,
-                    inputHash: candidate.inputHash,
-                    operationKey: candidate.operationKey,
-                    rows,
-                    run: settledCandidate,
-                    primaryProviderRun: undefined,
-                    mergedProviderRun: { runId: settledBase.runId, operationKey: base.operationKey } as MergedRelationshipRun | undefined,
-                };
+                return null;
             };
             // After the last Actor of the paid chain is still short, read the list again with
             // Coregent and merge each read with the largest earlier list.

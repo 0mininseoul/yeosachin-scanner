@@ -3345,6 +3345,8 @@ describe('analysis V2 concrete collection executors', () => {
         { scenario: 'larger-coregent', side: 'following' },
         { scenario: 'unsettled', side: 'following' },
         { scenario: 'conflicting-ids', side: 'following' },
+        { scenario: 'official-largest', side: 'following' },
+        { scenario: 'union-exceeds', side: 'following' },
         { scenario: 'reread-merges', side: 'followers' },
     ] as const)('merges a short paid list with a later Coregent read ($scenario, $side)', async ({ scenario, side }) => {
         // Instagram returns a different slice of one list on each read (order d4c2de66).
@@ -3368,7 +3370,7 @@ describe('analysis V2 concrete collection executors', () => {
             });
         }
         const reconcileProviderRunUsage = vi.fn(async () => null);
-        const waitMs = vi.fn(async () => undefined);
+        const waitMs = vi.fn(async (_milliseconds: number, _signal: AbortSignal) => undefined);
         let coregentReads = 0;
         type ReadOptions = Parameters<NonNullable<
             NonNullable<Parameters<typeof createAnalysisV2RelationshipsExecutor>[0]>['getFollowers']>>[2];
@@ -3380,10 +3382,17 @@ describe('analysis V2 concrete collection executors', () => {
                     scenario === 'second-round' || scenario === 'still-short' ? rows.slice(0, 82)
                         : scenario === 'conflicting-ids'
                             ? rows.slice(10, 92).map(row => ({ ...row, providerUserId: String(Number(row.providerUserId) + 500) }))
-                            : rows.slice(10, 92),
+                            // The list changed after the profile count was read: five new accounts.
+                            : scenario === 'union-exceeds' ? [...rows.slice(5, 100), ...Array.from({ length: 5 }, (_, index) => ({
+                                username: `new_${index}`, providerUserId: String(201 + index), isPrivate: false, isVerified: false,
+                            }))]
+                                : rows.slice(10, 92),
                     scenario === 'second-round' ? rows.slice(8, 90) : rows.slice(2, 84),
                 ][coregentReads++]!
-                : rows.slice(0, 80);
+                // The official Actor reports no account IDs, so its list can never be merged.
+                : actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID && scenario === 'official-largest'
+                    ? rows.slice(0, 85).map(({ providerUserId: _id, ...row }) => row)
+                    : rows.slice(0, 80);
             expect(options?.expectedResultCount).toBe(expected);
             if (slice.length >= 90) return slice;
             (side === 'followers' ? options?.onIncompleteFollowerRows : options?.onIncompleteFollowingRows)?.(slice);
@@ -3417,7 +3426,9 @@ describe('analysis V2 concrete collection executors', () => {
                     : 'at least 90 relationships are required',
         );
         const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
-        const coregentCalls = { 'larger-coregent': 1, 'reread-merges': 2, unsettled: 2 }[scenario as string] ?? 3;
+        const coregentCalls = {
+            'larger-coregent': 1, 'reread-merges': 2, unsettled: 2, 'official-largest': 2, 'union-exceeds': 2,
+        }[scenario as string] ?? 3;
         expect(bindings.map(input => input.actorId)).toEqual([
             APIFY_RELATIONSHIP_ACTOR_ID,
             APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
@@ -3427,7 +3438,7 @@ describe('analysis V2 concrete collection executors', () => {
         expect(new Set(coregentKeys()).size).toBe(coregentCalls);
         if (scenario === 'unsettled') {
             expect(reconcileProviderRunUsage).toHaveBeenCalledTimes(3);
-            expect(waitMs.mock.calls).toEqual([[10_000], [10_000]]);
+            expect(waitMs.mock.calls.map(([milliseconds]) => milliseconds)).toEqual([10_000, 10_000]);
         } else {
             expect(reconcileProviderRunUsage).not.toHaveBeenCalled();
         }
@@ -3436,7 +3447,8 @@ describe('analysis V2 concrete collection executors', () => {
             expect(checkpoint).toBeUndefined();
             return;
         }
-        expect(checkpoint.rows).toHaveLength({ 'larger-coregent': 100, 'second-round': 90 }[scenario as string] ?? 92);
+        expect(checkpoint.rows).toHaveLength(
+            { 'larger-coregent': 100, 'second-round': 90, 'union-exceeds': 100 }[scenario as string] ?? 92);
         expect(checkpoint.source.providerOperationKey).toBe(coregentKeys().at(-1));
         expect(checkpoint.source.primaryProviderRun).toBeUndefined();
         expect(checkpoint.source.mergedProviderRun).toEqual({

@@ -1,15 +1,16 @@
 -- Merge a short paid relationship list with a later Coregent read (order d4c2de66, 2026-12-14).
 --
 -- Instagram truncates each followers/following read differently. For the target of order
--- d4c2de66 (112 followers, 116 following) the primary, official and Coregent Actors read within a
--- minute of each other and all got the same 94-95 and 98-99 accounts, short of the 102 and 106
--- that allow_missing_10_v1 needs. Later reads by the same Coregent Actor returned 85 and 28, and
--- then 111 following; the union of all reads holds 111 followers and 116 following.
+-- d4c2de66 (112 followers, 116 following) the primary, official and Coregent Actors read within
+-- eleven minutes of each other and all got about the same 94-95 and 98-99 accounts, short of the
+-- 102 and 106 that allow_missing_10_v1 needs. Later Coregent reads returned 85 followers, and 28
+-- and then 111 following; the union of all reads holds 111 followers and 116 following.
 --
 -- When the paid chain is still short, the worker now reads the list with Coregent up to two more
--- times and merges each read with the largest earlier list of the same side: account IDs must
--- agree, the two reads share at least 80% of the smaller one, and the union stays within the
--- declared count and meets the unchanged policy. Both charges are settled before the list is kept.
+-- times and merges each read with an earlier list of the same side, largest first: account IDs
+-- must agree, the two reads share at least 80% of the smaller one, and the union stays within the
+-- declared count and meets the unchanged policy (a later read that meets it alone is kept alone
+-- when the union exceeds the declared count). Both charges are settled before the list is kept.
 --
 -- 1. checkpoint_analysis_v2_merged_relationship_side checks both runs from the ledger: a
 --    production request, this relationships job and claim, a succeeded and settled secondary
@@ -19,8 +20,9 @@
 -- 2. analysis_v2_supplemented_followers_proof_check also admits that pair on the following side.
 -- 3. resume_failed_paid_analysis_v1 also resumes SCRAPING_INCOMPLETE_ERROR when the failed job is
 --    track:relationships:collect, it is the only job to rerun, and every Apify run of that job
---    succeeded. That job never saved its relationship manifest, so it is not required; the rerun
---    may start after up to five attempts (the job has seven).
+--    succeeded and no side was already re-read. That job never saved its relationship manifest,
+--    so it is not required. The rerun may start after up to five attempts and restarts the
+--    job's attempt count at one, as resume_paid_profile_batch_after_unbilled_timeout_v1 does.
 -- Every patched routine is patched in place from its production body; each patch must match once.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -153,7 +155,13 @@ $old$,
                WHERE (r.request_id, r.job_key, r.status) = (request_row.id, 'track:relationships:collect', 'succeeded'))
            OR EXISTS (SELECT FROM public.analysis_v2_provider_runs r
                WHERE (r.request_id, r.job_key) = (request_row.id, 'track:relationships:collect')
-                 AND r.status <> 'succeeded')))
+                 AND r.status <> 'succeeded')
+           -- Re-reads are keyed per round, so a job that already re-read a side would only
+           -- replay the same lists.
+           OR EXISTS (SELECT FROM public.analysis_v2_provider_runs r
+               WHERE (r.request_id, r.job_key, r.actor_id)
+                     = (request_row.id, 'track:relationships:collect', 'coregent/instagram-followers-following-scraper')
+               GROUP BY split_part(r.operation_key, ':', 1) HAVING count(*) > 1)))
     THEN RETURN 'blocked'; END IF;
 $new$),
         ('public.resume_failed_paid_analysis_v1(uuid,text,text,boolean)',
@@ -175,6 +183,13 @@ $old$,
     IF (failed_job.job_key <> 'track:relationships:collect'
            AND NOT EXISTS (SELECT FROM public.analysis_v2_relationship_manifests m
                WHERE (m.request_id, m.job_key) = (request_row.id, 'track:relationships:collect')))
+$new$),
+        ('public.resume_failed_paid_analysis_v1(uuid,text,text,boolean)',
+         $old$        UPDATE public.analysis_pipeline_jobs j SET status = 'pending', last_error_code = NULL, last_error_at = NULL,
+$old$,
+         $new$        UPDATE public.analysis_pipeline_jobs j SET status = 'pending', last_error_code = NULL, last_error_at = NULL,
+            -- The rerun replays the chain and may re-read each side twice; give it fresh attempts.
+            attempt_count = CASE WHEN failure.error_code = relationship_incomplete_error THEN 1 ELSE j.attempt_count END,
 $new$)
     ) AS patches(signature, original, replacement) LOOP
         definition := pg_catalog.pg_get_functiondef(patch.signature::regprocedure);
