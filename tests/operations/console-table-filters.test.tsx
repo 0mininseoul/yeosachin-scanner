@@ -248,7 +248,7 @@ it('shows the Preflight outcome split as one line of shares and folds the counts
     try {
         await act(async () => root.render(<PreflightView refreshVersion={0} />));
         const card = container.querySelector('.ac-pdist')!;
-        expect(card.querySelector('.ac-pdist-total')?.textContent).toBe('아이디 100개');
+        expect(card.querySelector('.ac-pdist-total')?.textContent).toBe('점검 100건');
         expect([...card.querySelectorAll('.ac-pdist-row li')].map(li => li.textContent))
             .toEqual(['완료60.0%', '비공개 계정30.0%', '존재하지 않는 계정8.0%', '그 외 실패2.0%']);
         const toggle = card.querySelector<HTMLButtonElement>('.ac-pdist-toggle')!;

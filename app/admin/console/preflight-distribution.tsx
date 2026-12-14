@@ -93,7 +93,8 @@ function share(count: number, total: number): string {
 
 const COLOR = Object.fromEntries(SEGMENTS.map(segment => [segment.key, segment.color])) as Record<SegmentKey, string>;
 
-type Loaded = { key: string; summary: PreflightDistributionSummary | null; error: string | null };
+// The scope is kept with the numbers, so a refresh never shows the new filter's label over the old split.
+type Loaded = { key: string; scope: string; summary: PreflightDistributionSummary | null; error: string | null };
 
 /** Outcome split of preflights that actually ran, for the Preflight view's period and user filter. */
 export function PreflightDistributionCard({ mappingStatus, from, to, refreshVersion }: {
@@ -113,6 +114,10 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
     setKstDateRange(params, from, to);
     const query = params.toString();
     const requestKey = `${query}#${refreshVersion}#${retry}`;
+    const scope = [
+        from || to ? dateRangeLabel(from, to) : '전체 기간',
+        mappingStatus ? MAPPING_LABEL[mappingStatus] : '전체 유저',
+    ].join(' · ');
 
     useEffect(() => {
         if (invalidRange) return;
@@ -120,22 +125,18 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
         const url = `/api/admin/lead-inputs/summary${query ? `?${query}` : ''}`;
         requestJson(url, adminPreflightDistributionSchema, { signal: controller.signal })
             .then(body => {
-                if (!controller.signal.aborted) setLoaded({ key: requestKey, summary: summarizePreflightDistribution(body), error: null });
+                if (!controller.signal.aborted) setLoaded({ key: requestKey, scope, summary: summarizePreflightDistribution(body), error: null });
             })
             .catch(caught => {
                 if (controller.signal.aborted) return;
                 // Never keep an older split under the new filter's label.
-                setLoaded({ key: requestKey, summary: null, error: errorMessage(caught, '사전 점검 결과 분포를 불러오지 못했습니다.') });
+                setLoaded({ key: requestKey, scope, summary: null, error: errorMessage(caught, '사전 점검 결과 분포를 불러오지 못했습니다.') });
             });
         return () => controller.abort();
-    }, [invalidRange, query, requestKey]);
+    }, [invalidRange, query, requestKey, scope]);
 
     const loading = !invalidRange && loaded?.key !== requestKey;
     const summary = loaded?.summary ?? null;
-    const scope = [
-        from || to ? dateRangeLabel(from, to) : '전체 기간',
-        mappingStatus ? MAPPING_LABEL[mappingStatus] : '전체 유저',
-    ].join(' · ');
 
     const ready = !invalidRange && summary !== null;
     const hasDetail = ready && (summary.total > 0 || summary.excludedTotal > 0);
@@ -146,11 +147,11 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
         <div className="ac-pdist-row">
             <h2 id={titleId} className="ac-pdist-title">사전 점검 결과</h2>
             {invalidRange ? <span className="ac-meta">기간을 확인하면 분포를 다시 계산합니다.</span> : null}
-            {!invalidRange && !summary && loading ? <span className="ac-meta">분포를 불러오는 중…</span> : null}
+            {!invalidRange && !summary && loading ? <span className="ac-meta" role="status">분포를 불러오는 중…</span> : null}
             {ready && summary.total === 0 ? <span className="ac-meta">이 조건에 해당하는 사전 점검 기록이 없습니다.</span> : null}
             {ready && summary.total > 0 ? <>
-                <span className="ac-pdist-total ac-tabular" title="같은 아이디·같은 결과는 1건으로 셉니다.">
-                    아이디 <b>{formatCount(summary.total)}</b>개
+                <span className="ac-pdist-total ac-tabular" title="같은 아이디·같은 결과는 1건으로 셉니다. 결과가 바뀐 아이디는 결과마다 1건입니다.">
+                    점검 <b>{formatCount(summary.total)}</b>건
                 </span>
                 <ul className="ac-pdist-list" aria-label="결과별 비율">
                     {summary.segments.map(segment => <li key={segment.key}>
@@ -195,7 +196,7 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
                 점검하지 않은 입력 {formatCount(summary.excludedTotal)}건 · {summary.excluded.map(item => `${item.label} ${formatCount(item.count)}`).join(' · ')}
             </p> : null}
             <p className="ac-meta ac-tabular">
-                {scope} · 같은 아이디·같은 결과는 1건{summary.total > 0 ? ` · 중복 제외 전 입력 ${formatCount(summary.inputs)}건` : ''}
+                {loaded?.scope} · 같은 아이디·같은 결과는 1건{summary.total > 0 ? ` · 중복 제외 전 입력 ${formatCount(summary.inputs)}건` : ''}
             </p>
         </div> : null}
     </section>;
