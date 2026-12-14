@@ -7,7 +7,10 @@ import { normalizeTargetUsername } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
 import { CHERRY_BASELINE_DELAY_MS, cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
-import { CHERRY_REPORT_BLOCKED_KINDS, readCherryEmailConfig, type CherryNotificationKind } from './notifications';
+import {
+    CHERRY_REPORT_BLOCKED_KINDS, cherryNoticeText, cherryNotificationStore, composeCherryNotice, readCherryEmailConfig,
+    type CherryNotificationKind,
+} from './notifications';
 import { readSolapiConfig } from './solapi';
 import { CHERRY_GENDER_ASK_BELOW } from './target-analysis';
 import { targetLookupPreview, type CherryLookupPreview, type CherryLookupPreviewRow } from './target-checks';
@@ -86,6 +89,34 @@ export function cherryMemberName(user: unknown): string | null {
     return null;
 }
 
+/** A live subscription's newest collection of the last day, for the 서비스 운영 table. */
+export interface CherryLatestCheck { kind: string; status: string; at: string; read: string[]; newCount: number | null; errorCode: string | null }
+/** Its newest notice of the last week. */
+export interface CherryLatestNotice { kind: string; status: string; channel: string | null; at: string; delivered: boolean }
+
+/** Lists come newest first, so the first row for the subscription is its latest. */
+function latestCheck(checks: readonly Record<string, unknown>[], subscriptionId: string): CherryLatestCheck | null {
+    const check = checks.find(row => row.subscription_id === subscriptionId);
+    if (!check) return null;
+    const result = (check.result ?? {}) as { read?: unknown; new?: unknown };
+    return {
+        kind: String(check.kind), status: String(check.status), at: String(check.finished_at ?? check.created_at),
+        read: Array.isArray(result.read) ? result.read.map(String) : [],
+        newCount: typeof result.new === 'number' ? result.new : null, errorCode: (check.error_code as string | null) ?? null,
+    };
+}
+
+function latestNotice(notifications: readonly Record<string, unknown>[], subscriptionId: string): CherryLatestNotice | null {
+    const notice = notifications.find(row => row.subscription_id === subscriptionId);
+    if (!notice) return null;
+    return {
+        kind: String(notice.kind), status: String(notice.status), channel: (notice.channel as string | null) ?? null,
+        at: String(notice.sent_at ?? notice.created_at),
+        // An Alimtalk counts as delivered once the receipt check settled it as sent; hand-sent texts have no receipt.
+        delivered: notice.status === 'sent' && (notice.channel !== 'alimtalk' || Boolean(notice.delivery_checked_at)),
+    };
+}
+
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
@@ -94,8 +125,8 @@ export async function loadCherryAdminOverview() {
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
-        rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
-        rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
+        rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
+        rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, sent_at, delivery_checked_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
         rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial'])
@@ -114,12 +145,17 @@ export async function loadCherryAdminOverview() {
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
-        subscriptions: subscriptions.map((row): Record<string, unknown> & { member_name: string | null; baseline_late: boolean } => {
+        subscriptions: subscriptions.map((row): Record<string, unknown> & {
+            member_name: string | null; baseline_late: boolean; last_check: CherryLatestCheck | null; last_notice: CherryLatestNotice | null;
+        } => {
             const { users, ...rest } = row;
             // The same hour the Discord alert uses: the operator fixes a late first list by hand.
             const paidAt = typeof row.first_paid_at === 'string' ? Date.parse(row.first_paid_at) : NaN;
             const baselineLate = row.status === 'preparing' && Date.now() - paidAt > CHERRY_BASELINE_DELAY_MS;
-            return { ...rest, member_name: cherryMemberName(users), baseline_late: baselineLate };
+            return {
+                ...rest, member_name: cherryMemberName(users), baseline_late: baselineLate,
+                last_check: latestCheck(checks, String(row.id)), last_notice: latestNotice(notifications, String(row.id)),
+            };
         }),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
@@ -238,10 +274,21 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             return updateOne('cherry_notifications', action.notificationId, ['failed', 'unconfirmed', 'canceled'], { status: 'queued', send_after: now, error_code: null });
         // Only a notice still waiting, or one the worker left as a text: one it is sending is its to finish.
         // provider_message_id 'manual' marks the hand-sent text.
-        case 'manual_sent':
+        case 'manual_sent': {
+            // The text the operator copied from the list, kept as sent. Reading it must never stop the notice from
+            // being marked sent, and a notice that can no longer be written keeps whatever text it already had.
+            const text = await (async () => {
+                const { data: notice } = await supabaseAdmin.from('cherry_notifications')
+                    .select('subscription_id, kind, report_id, payload').eq('id', action.notificationId).maybeSingle();
+                if (!notice) return null;
+                const composed = await composeCherryNotice(notice as Parameters<typeof composeCherryNotice>[0], cherryNotificationStore);
+                return composed.outcome === 'ready' ? cherryNoticeText(composed.message) : null;
+            })().catch(() => null);
             return updateOne('cherry_notifications', action.notificationId, ['queued', 'manual'], {
                 status: 'sent', channel: 'sms', provider_message_id: 'manual', sent_at: now, error_code: null,
+                ...(text ? { sent_text: text } : {}),
             });
+        }
         case 'manual_skip': {
             // A notice held by a report is left the way the worker leaves it, so releasing the report brings it back.
             const { data, error } = await supabaseAdmin.from('cherry_notifications').select('subscription_id, kind')
