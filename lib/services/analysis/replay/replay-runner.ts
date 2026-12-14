@@ -225,7 +225,7 @@ export interface AnalysisV2AiReplayReport {
 export interface ReplayAccountAiOutput {
     ordinal: number;
     finalClassification: GenderBaselineClassification;
-    classificationSource: 'triage' | 'feature' | 'gender_resolution' | 'name_only' | 'unknown' | 'unavailable';
+    classificationSource: 'triage' | 'feature' | 'gender_resolution' | 'display_name' | 'name_only' | 'unknown' | 'unavailable';
     featureOverview: string | null;
 }
 

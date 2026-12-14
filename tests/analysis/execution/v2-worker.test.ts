@@ -518,12 +518,18 @@ describe('analysis V2 durable DAG worker', () => {
     });
 
     it.each([
-        ['ai-stage-policy-v2.11', 'ai-scheduler-v1', true],
-        ['ai-stage-policy-v2.12', 'ai-scheduler-v1', false],
-        ['ai-stage-policy-v2.11', undefined, false],
-    ] as const)('passes the pinned subject screen only on v2.11 scheduler-v1 (%s, %s)', async (
-        aiStage, scheduler, accepted,
+        ['ai-stage-policy-v2.11', 'ai-scheduler-v1', true, 'featureSubjectScreen'],
+        ['ai-stage-policy-v2.12', 'ai-scheduler-v1', false, 'featureSubjectScreen'],
+        ['ai-stage-policy-v2.11', undefined, false, 'featureSubjectScreen'],
+        ['ai-stage-policy-v2.11', 'ai-scheduler-v1', true, 'profileTextGenderRule'],
+        ['ai-stage-policy-v2.12', 'ai-scheduler-v1', false, 'profileTextGenderRule'],
+        ['ai-stage-policy-v2.11', undefined, false, 'profileTextGenderRule'],
+    ] as const)('passes a pinned profile marker only on v2.11 scheduler-v1 (%s, %s, accepted %s, %s)', async (
+        aiStage, scheduler, accepted, marker,
     ) => {
+        const pins = marker === 'featureSubjectScreen'
+            ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const }
+            : { profileTextGenderRule: 'korean-name-pet-text-v1' as const };
         const relationshipState: AnalysisV2DagState = {
             ...baseState(), relationships: relationshipManifest(),
         };
@@ -541,7 +547,7 @@ describe('analysis V2 durable DAG worker', () => {
             }],
         };
         const executor = vi.fn(async context => {
-            expect(context.featureSubjectScreen).toBe('nonpersonal-subject-v1');
+            expect(context).toMatchObject(pins);
             throw new Error('PROFILE_AI_EXECUTOR_REACHED');
         });
         const execution = executeAnalysisV2DagJob(claimFor(initial, 'track:profile-ai:batch:0'), {
@@ -556,7 +562,7 @@ describe('analysis V2 durable DAG worker', () => {
                         ...(scheduler ? { scheduler } : {}),
                     },
                     followupOutputHeadroom: false,
-                    featureSubjectScreen: 'nonpersonal-subject-v1' as const,
+                    ...pins,
                 })),
             },
         });

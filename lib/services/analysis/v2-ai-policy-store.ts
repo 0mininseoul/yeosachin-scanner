@@ -68,6 +68,8 @@ export interface AnalysisV2AiPolicyStore {
         featureSubjectScreen?: 'nonpersonal-subject-v1';
         /** Pinned per paid order (only with LOW thinking): v2.11 featureAnalysis sends images after the first at LOW. */
         featureFeedMediaResolution?: 'LOW';
+        /** Pinned per paid order: profile-text gender rules (Korean female given names, pet text signal). */
+        profileTextGenderRule?: 'korean-name-pet-text-v1';
         retainedStandard0956UnavailableResolvers?: readonly string[];
         retainedStandard1053Profiles?: readonly RetainedStandard1053Profile[];
         retainedPlus1037ProfileBatches?: readonly RetainedPlus1037ProfileBatch[];
@@ -89,6 +91,7 @@ const runtimePolicySchema = z.object({
     featureThinkingLevel: z.literal('LOW').optional(),
     featureSubjectScreen: z.literal('nonpersonal-subject-v1').optional(),
     featureFeedMediaResolution: z.literal('LOW').optional(),
+    profileTextGenderRule: z.literal('korean-name-pet-text-v1').optional(),
     retainedPlus1037ProfileBatches: z.array(retainedPlus1037Profiles).length(4)
         .refine(rows => new Set(rows.map(row => row.batch)).size === 4).optional(),
     retainedStandard1053Profiles: z.array(retainedStandard1053Profile).length(14)

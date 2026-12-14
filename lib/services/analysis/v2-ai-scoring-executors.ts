@@ -152,6 +152,11 @@ import {
     screenAnalysisV2OfficialAccount,
     type AnalysisV2OfficialExclusionReason,
 } from './v2-official-account-screening';
+import {
+    hasPetProfileTextSignal,
+    koreanFemaleGivenName,
+    PROFILE_TEXT_GENDER_RULE,
+} from './v2-profile-text-gender-rules';
 import { v29FeatureAdmission } from './v2-v29-feature-admission';
 import { v211FeatureAdmission } from './v2-v211-feature-admission';
 import { resolverAudit, type ResolverAudit } from './v2-resolver-audit';
@@ -276,7 +281,17 @@ function isConfirmedNonpersonal(outcome: AnalysisV2ProfileAiOutcome): boolean {
     return outcome.paidGenderReviewDecision === undefined
         && (outcome.v29FeatureAdmission === 'nonpersonal_or_official'
             || outcome.officialScreeningStatus === 'corroborated_official'
-            || (!!outcome.feature && isNonpersonalFeatureSubject(outcome.feature.features)));
+            || hasNonpersonalSubject(outcome));
+}
+
+/**
+ * A screened business or pet subject with evidence, unless the profile stage dropped the pet
+ * subject because neither the display name nor the bio shows a pet (profileTextGenderRule).
+ * The SQL mirror analysis_v2_outcome_nonpersonal_subject honours the same marker.
+ */
+function hasNonpersonalSubject(outcome: Pick<AnalysisV2ProfileAiOutcome, 'feature' | 'nonpersonalSubjectOverride'>): boolean {
+    return !!outcome.feature && isNonpersonalFeatureSubject(outcome.feature.features)
+        && outcome.nonpersonalSubjectOverride === undefined;
 }
 export function analysisV2ProfilePipelineConcurrency(
     aiStagePolicyVersion: string,
@@ -336,6 +351,7 @@ export interface AnalysisV2ProfileAiOutcome {
         | 'triage'
         | 'feature'
         | 'gender_resolution'
+        | 'display_name'
         | 'unknown'
         | 'unavailable';
     genderResolutionStatus:
@@ -375,6 +391,11 @@ export interface AnalysisV2ProfileAiOutcome {
         | 'corroborated_official'
         | 'uncorroborated_official';
     officialExclusionReason?: AnalysisV2OfficialExclusionReason | null;
+    /**
+     * profileTextGenderRule only: the feature result named a pet subject, but neither the display
+     * name nor the bio shows a pet, so the account is read as a person's.
+     */
+    nonpersonalSubjectOverride?: 'pet_without_profile_text';
 }
 
 function analysisUnavailableOutcome(
@@ -1427,7 +1448,7 @@ function screenedAccountContext(
     outcome: AnalysisV2ProfileAiOutcome,
     exactV28Policy = false,
 ): AccountContext {
-    if (exactV28Policy && outcome.feature && isNonpersonalFeatureSubject(outcome.feature.features)) {
+    if (exactV28Policy && hasNonpersonalSubject(outcome)) {
         return 'official_group_or_brand';
     }
     return screenedModelAccountContext(outcome, exactV28Policy);
@@ -1443,7 +1464,7 @@ function screenedNonpersonalSubject(
     exactV28Policy: boolean,
 ): V2NonpersonalSubject | null {
     const features = outcome.feature?.features;
-    if (!exactV28Policy || !features || !isNonpersonalFeatureSubject(features)) return null;
+    if (!exactV28Policy || !features || !hasNonpersonalSubject(outcome)) return null;
     const modelAccountContext = screenedModelAccountContext(outcome, exactV28Policy);
     if (modelAccountContext === 'official_group_or_brand') return null;
     return { kind: features.subjectKind === 'pet' ? 'pet' : 'business', modelAccountContext };
@@ -2767,6 +2788,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || scopedProfileReplay || retainedBasic)) {
                 throw new Error('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_MISMATCH');
             }
+            // Same fence for the profile-text gender rules: they decide only new paid orders.
+            const profileTextGenderRule = context.profileTextGenderRule === PROFILE_TEXT_GENDER_RULE;
+            if (profileTextGenderRule && (aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
+                || aiFence.schedulerCapability !== 'scheduler-v1' || plusArchiveRecovery || incidentRecovery
+                || scopedProfileReplay || retainedBasic)) {
+                throw new Error('ANALYSIS_V2_PROFILE_TEXT_GENDER_POLICY_MISMATCH');
+            }
             const featureIdentityOptions = {
                 ...(featureThinkingLow ? { featureThinkingLevel: 'LOW' as const } : {}),
                 ...(featureSubjectScreen ? { featureSubjectScreen: 'nonpersonal-subject-v1' as const } : {}),
@@ -3359,7 +3387,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                         }
                         throw error;
                     }
-                    const baselineClassification =
+                    const featureBaseline =
                         features.result.finalGenderDecision === 'verified_female'
                         ? 'verified_female' as const
                         : features.result.finalGenderDecision === 'verified_non_female'
@@ -3391,6 +3419,22 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 ? 'corroborated_official' as const
                                 : 'uncorroborated_official' as const
                         : undefined;
+                    // profileTextGenderRule. A pet subject stands only when the display name or the
+                    // bio shows a pet. A bare Korean female given name settles an account the
+                    // feature stage left unresolved, unless a stage read it as male or it is an
+                    // official, business or pet account.
+                    const screenedSubject = isNonpersonalFeatureSubject(features.result.features);
+                    const petWithoutProfileText = profileTextGenderRule && screenedSubject
+                        && features.result.features.subjectKind === 'pet'
+                        && !hasPetProfileTextSignal({ fullName: profile.fullName, bio: profile.bio });
+                    const femaleByDisplayName = profileTextGenderRule
+                        && featureBaseline === 'unresolved'
+                        && features.result.features.gender !== 'male'
+                        && gender.result.assessment.inferredGender !== 'male'
+                        && modelAccountContext !== 'official_group_or_brand'
+                        && (!screenedSubject || petWithoutProfileText)
+                        && koreanFemaleGivenName(profile.fullName) !== null;
+                    const baselineClassification = femaleByDisplayName ? 'verified_female' as const : featureBaseline;
                     const couldResolveFemale = resolverHandle !== null
                         && (
                             baselineClassification === 'unresolved'
@@ -3441,10 +3485,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                     : null;
                             const reconciliation = applyGenderResolution({
                                 baselineClassification,
-                                baselineSource: baselineClassification === 'verified_female'
-                                    || baselineClassification === 'verified_non_female'
-                                    ? 'feature'
-                                    : 'unknown',
+                                baselineSource: femaleByDisplayName
+                                    ? 'display_name'
+                                    : baselineClassification === 'verified_female'
+                                        || baselineClassification === 'verified_non_female'
+                                        ? 'feature'
+                                        : 'unknown',
                                 triage: gender.result.assessment,
                                 feature: features.result,
                                 resolver: readyResolver?.result ?? null,
@@ -3526,6 +3572,9 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                     : {}),
                                 ...(officialScreening
                                     ? { officialExclusionReason: officialScreening.exclusionReason }
+                                    : {}),
+                                ...(petWithoutProfileText
+                                    ? { nonpersonalSubjectOverride: 'pet_without_profile_text' as const }
                                     : {}),
                             };
                         },
@@ -4155,6 +4204,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 // Preserve the original model response and overlay only the signed classification.
                 const feature = outcome.status === 'verified_female'
                     && (outcome.paidGenderReviewDecision === 'female'
+                        || outcome.classificationSource === 'display_name'
                         || (outcome.classificationSource === 'gender_resolution'
                             && outcome.genderResolutionStatus === 'ready_applied'))
                     ? { ...outcome.feature, finalGenderDecision: 'verified_female' as const }

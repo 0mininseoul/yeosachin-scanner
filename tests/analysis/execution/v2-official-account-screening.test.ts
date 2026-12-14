@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { screenAnalysisV2OfficialAccount } from '../../../lib/services/analysis/v2-official-account-screening';
+import {
+    hasPetProfileTextSignal,
+    koreanFemaleGivenName,
+} from '../../../lib/services/analysis/v2-profile-text-gender-rules';
 
 describe('screenAnalysisV2OfficialAccount', () => {
     it('requires model image/group evidence plus independent bio/name signals', () => {
@@ -122,5 +126,36 @@ describe('screenAnalysisV2OfficialAccount', () => {
             exclusionReason: null,
             profileSignalCount: 0,
         });
+    });
+});
+
+describe('profile-text gender rules', () => {
+    it.each([
+        ['신지아', '지아'], ['예린', '예린'], ['다율', '다율'], ['소율', '소율'], ['최서진', '서진'],
+        ['♡예린♡', '예린'], ['김 지아', '지아'], ['남궁예린', '예린'], ['예린🐰', '예린'],
+    ])('reads %s as the female given name %s', (fullName, given) => {
+        expect(koreanFemaleGivenName(fullName)).toBe(given);
+    });
+
+    it.each([
+        // Unlisted or shared by men, initials, single syllables, empty names.
+        '지우', '박지민', '이수빈', '김민호', 'ㅇㄱㅌ', '변', '', '   ', null,
+        // Any other letter or digit means it is not a bare Korean name.
+        'Jia 지아', '지아22', '지아 카페', '지아님', '울산강남중학교12축구', 'Taejeong FC',
+    ])('does not read %s as a female given name', fullName => {
+        expect(koreanFemaleGivenName(fullName)).toBeNull();
+    });
+
+    it.each([
+        ['몽이네🐶', ''], ['코코', '강아지 일상'], ['서진', 'cat lover'], ['예린', '집사 3년차'],
+        ['댕댕이 산책', null], ['Coco', 'my puppy'],
+    ])('finds a pet in %s / %s', (fullName, bio) => {
+        expect(hasPetProfileTextSignal({ fullName, bio })).toBe(true);
+    });
+
+    it.each([
+        ['최서진', ''], ['서진', 'catherine'], ['카펫 가게', ''], ['최서진', '트럼펫 연주'], [null, null],
+    ])('finds no pet in %s / %s', (fullName, bio) => {
+        expect(hasPetProfileTextSignal({ fullName, bio })).toBe(false);
     });
 });

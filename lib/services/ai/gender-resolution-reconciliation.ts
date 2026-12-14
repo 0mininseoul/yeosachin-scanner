@@ -15,6 +15,7 @@ export type GenderClassificationSource =
     | 'triage'
     | 'feature'
     | 'gender_resolution'
+    | 'display_name'
     | 'unknown'
     | 'unavailable';
 

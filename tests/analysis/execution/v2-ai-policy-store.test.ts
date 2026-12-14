@@ -105,6 +105,24 @@ describe('analysis V2 AI policy store', () => {
         }
     });
 
+    it('loads the pinned profile-text gender rule and rejects any other value', async () => {
+        const data = {
+            snapshot: { pipeline: 'v2', aiStage: 'ai-stage-policy-v2.11', scheduler: 'ai-scheduler-v1' },
+            followupOutputHeadroom: false,
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+            profileTextGenderRule: 'korean-name-pet-text-v1',
+        };
+        const store = createSupabaseAnalysisV2AiPolicyStore({ rpc: vi.fn(async () => ({ data, error: null })) });
+        await expect(store.loadAiRuntimePolicy!(requestId)).resolves.toEqual(data);
+        for (const profileTextGenderRule of ['korean-name-pet-text-v2', 'v1', true]) {
+            const invalid = createSupabaseAnalysisV2AiPolicyStore({
+                rpc: vi.fn(async () => ({ data: { ...data, profileTextGenderRule }, error: null })),
+            });
+            await expect(invalid.loadAiRuntimePolicy!(requestId))
+                .rejects.toThrow('ANALYSIS_V2_AI_STAGE_POLICY_PERSISTENCE_ERROR: invalid policy response.');
+        }
+    });
+
     it('loads the pinned feed media marker and rejects any other value', async () => {
         const data = {
             snapshot: { pipeline: 'v2', aiStage: 'ai-stage-policy-v2.11', scheduler: 'ai-scheduler-v1' },
