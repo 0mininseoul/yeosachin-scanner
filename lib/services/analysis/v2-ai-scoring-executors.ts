@@ -2788,11 +2788,13 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 || scopedProfileReplay || retainedBasic)) {
                 throw new Error('ANALYSIS_V2_FEATURE_FEED_MEDIA_POLICY_MISMATCH');
             }
-            // Same fence for the profile-text gender rules: they decide only new paid orders.
+            // Same fence for the profile-text gender rules: they decide only new paid orders. The
+            // strict revenue cohort (test entitlements) defers its resolver to a later pass, so the
+            // name could settle an account before that read; the DB pin never flags it anyway.
             const profileTextGenderRule = context.profileTextGenderRule === PROFILE_TEXT_GENDER_RULE;
             if (profileTextGenderRule && (aiFence.aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION
                 || aiFence.schedulerCapability !== 'scheduler-v1' || plusArchiveRecovery || incidentRecovery
-                || scopedProfileReplay || retainedBasic)) {
+                || scopedProfileReplay || retainedBasic || hasStrictRevenueRelationshipSelection(context))) {
                 throw new Error('ANALYSIS_V2_PROFILE_TEXT_GENDER_POLICY_MISMATCH');
             }
             const featureIdentityOptions = {
