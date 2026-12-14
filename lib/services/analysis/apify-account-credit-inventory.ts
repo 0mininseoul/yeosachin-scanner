@@ -92,8 +92,20 @@ function rpcScalarData(data: unknown): unknown {
     return data;
 }
 
+/**
+ * An account that ran past its monthly limit (a run already started is allowed to finish) has a negative remainder.
+ * That is "nothing left", not a broken row: one such account must not hide every other account's balance.
+ */
+function withoutNegativeRemainder(data: unknown): unknown {
+    if (!Array.isArray(data)) return data;
+    return data.map(row => {
+        const remaining = (row as { effectiveRemainingUsd?: unknown } | null)?.effectiveRemainingUsd;
+        return typeof remaining === 'number' && remaining < 0 ? { ...row, effectiveRemainingUsd: 0 } : row;
+    });
+}
+
 function parseInventory(data: unknown): readonly ApifyAccountCreditInventoryRow[] {
-    const parsed = apifyAccountCreditInventorySchema.safeParse(rpcData(data));
+    const parsed = apifyAccountCreditInventorySchema.safeParse(withoutNegativeRemainder(rpcData(data)));
     if (!parsed.success) {
         throw new Error(APIFY_ACCOUNT_CREDIT_INVENTORY_PERSISTENCE_ERROR);
     }
