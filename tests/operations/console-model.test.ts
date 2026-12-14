@@ -161,6 +161,37 @@ describe("order-audit-console-model", () => {
             ])).toEqual({ key: 'gender-initial', kind: 'unknown' });
         });
 
+        it('counts as missing only what a step should have produced and did not', async () => {
+            const model = await import('../../lib/services/analysis/operator-console-model');
+            const counts = {
+                followers: { declared: 312, collected: 310 }, following: { declared: 287, collected: 271 },
+                mutuals: { declared: 183, collected: 183, public: 104, private: 79, screened: 104 },
+                gender: { initialResolved: 61, finalResolved: 84, publicNonpersonalConfirmed: 3, publicUnresolved: 17, publicUnavailable: 6 },
+                interactions: { targetLikes: { declared: 71, collected: 71 }, targetComments: { declared: null, collected: null } },
+                risk: { declared: 22, collected: 22 },
+            };
+            const steps = model.deriveEvidenceSteps(counts);
+            const state = Object.fromEntries(steps.map(step => [step.key, [step.state, step.missing]]));
+
+            expect(steps.map(step => step.key)).toEqual([
+                'relationships', 'mutuals', 'gender-initial', 'gender-final', 'target-likes', 'target-comments', 'risk',
+            ]);
+            expect(state.relationships).toEqual(['missing', 18]);
+            // An ambiguous first pass moves on to the final pass: never a miss.
+            expect(state['gender-initial']).toEqual(['ok', 0]);
+            // Only profiles that could not be read count; undecided brand or pet accounts do not.
+            expect(state['gender-final']).toEqual(['missing', 6]);
+            expect(steps[3]!.parts.find(part => part.label === '성별 미확정')?.value).toBe(11);
+            expect(state['target-comments']).toEqual(['unknown', null]);
+            expect(state.risk).toEqual(['ok', 0]);
+
+            const accepted = model.deriveEvidenceSteps(counts, { relationshipGapWithinTolerance: true })[0]!;
+            expect([accepted.state, accepted.accepted, accepted.missing]).toEqual(['ok', true, 18]);
+            // An order assembled before the unavailable count existed is unknown, not complete.
+            const older = model.deriveEvidenceSteps({ ...counts, gender: { initialResolved: 61, finalResolved: 84 } })[3]!;
+            expect([older.state, older.missing]).toEqual(['unknown', null]);
+        });
+
         it('never renders stale or missing credit as a numeric current balance', async () => {
             const model = await import('../../lib/services/analysis/operator-console-model');
 
