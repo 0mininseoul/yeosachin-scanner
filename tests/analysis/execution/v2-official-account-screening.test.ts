@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { screenAnalysisV2OfficialAccount } from '../../../lib/services/analysis/v2-official-account-screening';
+import { createHash } from 'node:crypto';
+import {
+    hasPetProfileTextSignal,
+    koreanFemaleGivenName,
+    PROFILE_TEXT_GENDER_RULE_V1_SOURCE,
+} from '../../../lib/services/analysis/v2-profile-text-gender-rules';
 
 describe('screenAnalysisV2OfficialAccount', () => {
     it('requires model image/group evidence plus independent bio/name signals', () => {
@@ -122,5 +128,59 @@ describe('screenAnalysisV2OfficialAccount', () => {
             exclusionReason: null,
             profileSignalCount: 0,
         });
+    });
+});
+
+describe('profile-text gender rules', () => {
+    it.each([
+        ['신지아', '지아'], ['예린', '예린'], ['다율', '다율'], ['소율', '소율'], ['최서진', '서진'],
+        ['♡예린♡', '예린'], ['김 지아', '지아'], ['남궁예린', '예린'], ['예린🐰', '예린'],
+        ['지아❤️', '지아'], ['☀️지아', '지아'], ['👩‍❤️‍👨 예린', '예린'],
+    ])('reads %s as the female given name %s', (fullName, given) => {
+        expect(koreanFemaleGivenName(fullName)).toBe(given);
+    });
+
+    it.each([
+        // Unlisted or shared by men, initials, single syllables, empty names.
+        '지우', '박지민', '이수빈', '김민호', '김정은', '안희정', '주연', '경희', 'ㅇㄱㅌ', '변', '', '   ', null,
+        // Any other letter or digit means it is not a bare Korean name.
+        'Jia 지아', '지아22', '지아 카페', '지아님', '울산강남중학교12축구', 'Taejeong FC',
+    ])('does not read %s as a female given name', fullName => {
+        expect(koreanFemaleGivenName(fullName)).toBeNull();
+    });
+
+    it('reads only the surname form when asked', () => {
+        expect(koreanFemaleGivenName('최서진', { requireSurname: true })).toBe('서진');
+        expect(koreanFemaleGivenName('서진', { requireSurname: true })).toBeNull();
+        expect(koreanFemaleGivenName('보미', { requireSurname: true })).toBeNull();
+    });
+
+    it.each([
+        ['몽이네🐶', ''], ['코코', '강아지 일상'], ['서진', 'cat lover'], ['예린', '집사 3년차'],
+        ['댕댕이 산책', null], ['Coco', 'my puppy'], ['냥이', ''], ['보리', '반려견 보리'],
+    ])('finds a pet in %s / %s', (fullName, bio) => {
+        expect(hasPetProfileTextSignal({ fullName, bio })).toBe(true);
+    });
+
+    it.each(['coco_dog', 'meong.2', 'nyang_i', 'my.cats'])('finds a pet in the username %s', username => {
+        expect(hasPetProfileTextSignal({ username, fullName: '최서진', bio: '' })).toBe(true);
+    });
+
+    it.each([
+        ['최서진', ''], ['서진', 'catherine'], ['카펫 가게', ''], ['최서진', '트럼펫 연주'], [null, null],
+        // Ordinary words around pet syllables.
+        ['예린', '그냥 일상'], ['지아', '반려자와 함께'], ['서진', '고양이상'], ['예린', '댕기 머리'],
+        ['지아', '포메이션 연습'], ['서진', '코기토'], ['예린🐰', ''],
+    ])('finds no pet in %s / %s', (fullName, bio) => {
+        expect(hasPetProfileTextSignal({ fullName, bio })).toBe(false);
+    });
+
+    it.each(['seojin_choi', 'dogyeong.kim', 'catherine_', 'scatter'])('finds no pet in the username %s', username => {
+        expect(hasPetProfileTextSignal({ username, fullName: '최서진', bio: '' })).toBe(false);
+    });
+
+    it('keeps the v1 lists frozen (stored checkpoints are re-validated with them)', () => {
+        expect(createHash('sha256').update(PROFILE_TEXT_GENDER_RULE_V1_SOURCE).digest('hex'))
+            .toBe('03f6c26a87f84b7cea7dd0b05c3aaf23efbee1a5208352904644b72d11e25448');
     });
 });

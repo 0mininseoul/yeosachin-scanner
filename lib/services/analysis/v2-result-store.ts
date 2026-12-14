@@ -203,7 +203,7 @@ export interface AnalysisV2ProfileClassificationRow {
     featureOperationKey: string | null;
     featureResultHash: string | null;
     baselineClassification?: string;
-    classificationSource?: 'triage' | 'feature' | 'gender_resolution' | 'name_only' | 'unknown' | 'unavailable';
+    classificationSource?: 'triage' | 'feature' | 'gender_resolution' | 'display_name' | 'name_only' | 'unknown' | 'unavailable';
     genderResolutionStatus?: 'disabled' | 'not_eligible' | 'ready_applied'
         | 'ready_not_needed' | 'ready_inconclusive' | 'cutoff'
         | 'capacity_skipped' | 'terminal_unavailable';
@@ -521,7 +521,7 @@ const featureRowSchema = z.object({
         'media_unavailable', 'analysis_unavailable',
     ]).optional(),
     classificationSource: z.enum([
-        'triage', 'feature', 'gender_resolution', 'name_only', 'unknown', 'unavailable',
+        'triage', 'feature', 'gender_resolution', 'display_name', 'name_only', 'unknown', 'unavailable',
     ]).optional(),
     genderResolutionStatus: z.enum([
         'disabled', 'not_eligible', 'ready_applied', 'ready_not_needed',

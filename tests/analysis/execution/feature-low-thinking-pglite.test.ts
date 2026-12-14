@@ -22,6 +22,10 @@ const feedMediaMigration = readFileSync(new URL(
     '../../../supabase/migrations/20261208165000_pin_feature_feed_media_low.sql',
     import.meta.url,
 ), 'utf8');
+const profileTextMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261214190000_pin_profile_text_gender_rule.sql',
+    import.meta.url,
+), 'utf8');
 
 const V211 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.11","scheduler":"ai-scheduler-v1"}';
 const V212 = '{"pipeline":"v2","risk":"risk-policy-v2.6","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
@@ -32,7 +36,7 @@ function uuid(): string {
     return `00000000-0000-4000-8000-${sequence.toString(16).padStart(12, '0')}`;
 }
 
-describe('per-order paid analysis pins (LOW thinking, subject screen, feed media, successor gender pins)', () => {
+describe('per-order paid analysis pins (LOW thinking, subject screen, feed media, profile text, successor gender pins)', () => {
     let db: PGlite;
 
     async function order(paidAgo: string, options: { refunded?: boolean } = {}) {
@@ -62,19 +66,21 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
         paid: { id: string; user: string; preflight: string },
         suffix = '',
         policy = V211,
-    ): Promise<{ id: string; low: boolean; subject: boolean; feed: boolean }> {
+    ): Promise<{ id: string; low: boolean; subject: boolean; feed: boolean; profileText: boolean }> {
         const id = uuid();
         const rows = await db.query<{
             feature_thinking_low: boolean; feature_subject_screen: boolean; feature_feed_media_low: boolean;
+            profile_text_gender_rule: boolean;
         }>(`
             INSERT INTO public.analysis_requests (id, user_id, preflight_id, idempotency_key, pipeline_version,
                 plan_access_mode_snapshot, selected_plan_id_snapshot, policy_versions_snapshot)
             VALUES ($1, $2, $3, $4, 'v2', 'production', 'basic', $5::jsonb)
-            RETURNING feature_thinking_low, feature_subject_screen, feature_feed_media_low
+            RETURNING feature_thinking_low, feature_subject_screen, feature_feed_media_low, profile_text_gender_rule
         `, [id, paid.user, paid.preflight, `earlybird:${paid.id}${suffix}`, policy]);
         const row = rows.rows[0]!;
         return {
             id, low: row.feature_thinking_low, subject: row.feature_subject_screen, feed: row.feature_feed_media_low,
+            profileText: row.profile_text_gender_rule,
         };
     }
 
@@ -101,6 +107,15 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_feed_media_low_starts_at = statement_timestamp() - $1::interval,
                 feature_feed_media_low_ends_at = statement_timestamp() - $2::interval
+            WHERE singleton
+        `, [starts, ends]);
+    }
+
+    async function setProfileTextWindow(starts: string | null, ends: string | null) {
+        await db.query(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET profile_text_gender_rule_starts_at = statement_timestamp() - $1::interval,
+                profile_text_gender_rule_ends_at = statement_timestamp() - $2::interval
             WHERE singleton
         `, [starts, ends]);
     }
@@ -214,6 +229,37 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
                 RETURNS jsonb LANGUAGE sql AS 'SELECT NULL::jsonb';
             CREATE FUNCTION public.paid_purged_apify_reimport_reopened_v1(uuid)
                 RETURNS boolean LANGUAGE sql AS 'SELECT false';
+            CREATE TABLE public.analysis_v2_candidate_feature_rows (
+                request_id uuid, candidate_id text, classification_source text, terminal_classification text,
+                baseline_classification text, feature_operation_key text, gender_resolution_status text
+            );
+            ALTER TABLE public.analysis_v2_candidate_feature_rows
+                ADD CONSTRAINT analysis_v2_candidate_feature_classification_source_check CHECK (
+                    classification_source = ANY (ARRAY['triage', 'feature', 'gender_resolution', 'unknown', 'unavailable'])
+                    OR classification_source = 'manual_review'
+                ) NOT VALID;
+            -- Live body of the nonpersonal helper (20261208000500).
+            CREATE FUNCTION public.analysis_v2_outcome_nonpersonal_subject(p_outcome jsonb)
+                RETURNS text LANGUAGE sql IMMUTABLE SET search_path TO ''
+            AS $function$
+                SELECT p_outcome->'feature'->'features'->>'subjectKind'
+                WHERE p_outcome->'feature'->'features'->>'subjectKind' IN ('business', 'pet')
+                  AND pg_catalog.jsonb_typeof(
+                        p_outcome->'feature'->'features'->'evidenceSelectionIds'->'subjectKind'
+                      ) = 'array'
+                  AND (p_outcome->'feature'->'features'->'evidenceSelectionIds'->'subjectKind'->0) IS NOT NULL;
+            $function$;
+            -- Only the final-reason expression of the live audit bundle, around the patched anchor.
+            CREATE FUNCTION public.assemble_analysis_order_audit_bundle(p_request_id uuid)
+                RETURNS TABLE(reason text, candidate_id text) LANGUAGE sql
+            AS $function$
+                SELECT CASE WHEN false THEN 'gender_rule_v2_triage_male'
+                        ELSE COALESCE(NULL::text,
+                            feature.gender_resolution_status, feature.classification_source) END,
+                    feature.candidate_id
+                FROM public.analysis_v2_candidate_feature_rows AS feature
+                WHERE feature.request_id = p_request_id;
+            $function$;
         `);
         await db.exec(liveFunctions);
         await db.exec(`
@@ -235,6 +281,7 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
         await db.exec(subjectMigration);
         await db.exec(successorGenderMigration);
         await db.exec(feedMediaMigration);
+        await db.exec(profileTextMigration);
     }, 30_000);
 
     afterAll(async () => {
@@ -254,7 +301,7 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
             WHERE tgname = 'pin_original_paid_public_display_name_triage'
         `);
         expect(trigger.rows[0]!.definition)
-            .toContain('public_profile_text_triage, feature_thinking_low, feature_subject_screen, feature_feed_media_low ON');
+            .toContain('feature_thinking_low, feature_subject_screen, feature_feed_media_low, profile_text_gender_rule ON');
         await expect(db.exec(`
             UPDATE public.analysis_v2_display_name_triage_rollout
             SET feature_low_thinking_starts_at = now(), feature_low_thinking_ends_at = now() - interval '1 second'
@@ -519,7 +566,7 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
         // The feed block reads the LOW marker, so it must come after the LOW block.
         expect(pin.definition.indexOf('NEW.feature_feed_media_low := false'))
             .toBeGreaterThan(pin.definition.indexOf(') INTO NEW.feature_thinking_low'));
-        expect(pin.definition.match(/substring\(NEW\.idempotency_key FROM 11 FOR 36\)/g)?.length).toBe(4);
+        expect(pin.definition.match(/substring\(NEW\.idempotency_key FROM 11 FOR 36\)/g)?.length).toBe(5);
     });
 
     it('pins the feed marker on a first request only under LOW thinking and inside its own window', async () => {
@@ -678,5 +725,141 @@ describe('per-order paid analysis pins (LOW thinking, subject screen, feed media
             VALUES ($1, 'track:profile-ai:batch:0', $2, 'featureAnalysis', 'HIGH', $3)
         `, [feed.id, `op-${uuid()}`, FEED])).rejects.toThrow('ANALYSIS_V2_FEATURE_THINKING_POLICY_DRIFT');
         await insertAttempt(feed.id, 'gender-triage-microbatch-v2', 'genderTriage');
+    });
+
+    it('patches the profile-text gender rule once and keeps its window ordered', async () => {
+        const patchPass = profileTextMigration.slice(
+            profileTextMigration.indexOf('CREATE TEMPORARY TABLE profile_text_gender_rule_patches'),
+            profileTextMigration.indexOf('$migration$;') + '$migration$;'.length,
+        );
+        await expect(db.exec(`BEGIN; ${patchPass}`))
+            .rejects.toThrow('ANALYSIS_V2_PROFILE_TEXT_GENDER_RULE_ALREADY_PATCHED');
+        await db.exec('ROLLBACK');
+        await expect(db.exec(`
+            UPDATE public.analysis_v2_display_name_triage_rollout
+            SET profile_text_gender_rule_starts_at = now(),
+                profile_text_gender_rule_ends_at = now() - interval '1 second'
+        `)).rejects.toThrow('analysis_v2_profile_text_gender_rule_window_check');
+        const definitions = await db.query<{ name: string; definition: string }>(`
+            SELECT p.proname AS name, pg_get_functiondef(p.oid) AS definition FROM pg_proc p
+            WHERE p.proname IN ('pin_original_paid_public_display_name_triage',
+                'load_analysis_v2_ai_runtime_policy_v1', 'analysis_v2_outcome_nonpersonal_subject',
+                'assemble_analysis_order_audit_bundle')
+        `);
+        expect(definitions.rows).toHaveLength(4);
+        expect(definitions.rows.find(row => row.name === 'analysis_v2_outcome_nonpersonal_subject')!.definition)
+            .toContain('nonpersonalSubjectOverride');
+        expect(definitions.rows.find(row => row.name === 'assemble_analysis_order_audit_bundle')!.definition)
+            .toContain("classification_source = 'display_name'");
+    });
+
+    it('pins the profile-text gender rule by its own window and copies it to successors', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setWindow(null, null);
+        await setSubjectWindow(null, null);
+        await setFeedWindow(null, null);
+        await setProfileTextWindow(null, null);
+        expect((await request(await order('5 minutes'))).profileText).toBe(false);
+
+        // The rule has its own window: no other marker is needed.
+        await setProfileTextWindow('1 hour', null);
+        const ruled = await request(await order('30 minutes'));
+        expect(ruled).toMatchObject({ low: false, subject: false, feed: false, profileText: true });
+        expect((await request(await order('2 hours'))).profileText).toBe(false);
+        expect((await request(await order('30 minutes'), '', V212)).profileText).toBe(false);
+        expect((await request(await order('30 minutes', { refunded: true }))).profileText).toBe(false);
+        await setProfileTextWindow('-1 hour', null);
+        expect((await request(await order('5 minutes'))).profileText).toBe(false);
+
+        await setProfileTextWindow('1 hour', null);
+        const ruledOrder = await order('30 minutes');
+        const plainOrder = await order('2 hours');
+        expect((await request(ruledOrder)).profileText).toBe(true);
+        expect((await request(plainOrder)).profileText).toBe(false);
+        await setProfileTextWindow('3 hours', '150 minutes');
+        expect((await request(ruledOrder, '.r1')).profileText).toBe(true);
+        expect((await request(plainOrder, '.r1')).profileText).toBe(false);
+        expect((await request(ruledOrder, '.r2', V212)).profileText).toBe(false);
+        expect((await request({ ...ruledOrder, user: uuid() }, '.r3')).profileText).toBe(false);
+
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET profile_text_gender_rule = false WHERE id = $1', [ruled.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        const plain = await request(await order('5 minutes'));
+        await expect(db.query(
+            'UPDATE public.analysis_requests SET profile_text_gender_rule = true WHERE id = $1', [plain.id],
+        )).rejects.toThrow('ANALYSIS_V2_DISPLAY_NAME_TRIAGE_POLICY_IMMUTABLE');
+        await setProfileTextWindow(null, null);
+    });
+
+    it('adds profileTextGenderRule to the runtime policy next to the feature markers', async () => {
+        await setGenderWindows({ triage: null, advisory: null, ruleV2: null, profileText: null });
+        await setWindow('1 hour', null);
+        await setSubjectWindow('1 hour', null);
+        await setFeedWindow(null, null);
+        await setProfileTextWindow('1 hour', null);
+        const all = await request(await order('30 minutes'));
+        await setWindow(null, null);
+        await setSubjectWindow(null, null);
+        const ruleOnly = await request(await order('30 minutes'));
+        expect(await loadPolicy(all.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            featureThinkingLevel: 'LOW',
+            featureSubjectScreen: 'nonpersonal-subject-v1',
+            profileTextGenderRule: 'korean-name-pet-text-v1',
+        });
+        expect(await loadPolicy(ruleOnly.id)).toEqual({
+            snapshot: JSON.parse(V211),
+            followupOutputHeadroom: false,
+            profileTextGenderRule: 'korean-name-pet-text-v1',
+        });
+        await setProfileTextWindow(null, null);
+    });
+
+    it('reads a pet subject without profile text as a person in the nonpersonal helper', async () => {
+        const pet = {
+            feature: { features: { subjectKind: 'pet', evidenceSelectionIds: { subjectKind: ['post:1'] } } },
+        };
+        const subject = async (outcome: unknown) => (await db.query<{ subject: string | null }>(
+            'SELECT public.analysis_v2_outcome_nonpersonal_subject($1::jsonb) AS subject', [JSON.stringify(outcome)],
+        )).rows[0]!.subject;
+        expect(await subject(pet)).toBe('pet');
+        expect(await subject({ ...pet, nonpersonalSubjectOverride: 'pet_without_profile_text' })).toBeNull();
+    });
+
+    it('accepts a display-name woman only as a settled baseline and names it in the audit', async () => {
+        const requestId = uuid();
+        const row = (candidate: string, values: Partial<Record<
+            'classification_source' | 'terminal_classification' | 'baseline_classification'
+            | 'feature_operation_key' | 'gender_resolution_status', string | null>>) => db.query(`
+            INSERT INTO public.analysis_v2_candidate_feature_rows (request_id, candidate_id, classification_source,
+                terminal_classification, baseline_classification, feature_operation_key, gender_resolution_status)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `, [requestId, candidate, values.classification_source ?? 'display_name',
+            values.terminal_classification ?? 'verified_female', values.baseline_classification ?? 'verified_female',
+            values.feature_operation_key === undefined ? 'feature-analysis:key' : values.feature_operation_key,
+            values.gender_resolution_status ?? 'not_eligible']);
+        await row('candidate:named', {});
+        await expect(row('candidate:open', { terminal_classification: 'unresolved', baseline_classification: 'unresolved' }))
+            .rejects.toThrow('analysis_v2_candidate_feature_classification_source_check');
+        await expect(row('candidate:resolved', { baseline_classification: 'unresolved' }))
+            .rejects.toThrow('analysis_v2_candidate_feature_classification_source_check');
+        await expect(row('candidate:keyless', { feature_operation_key: null }))
+            .rejects.toThrow('analysis_v2_candidate_feature_classification_source_check');
+        await expect(row('candidate:other', { classification_source: 'profile_text' }))
+            .rejects.toThrow('analysis_v2_candidate_feature_classification_source_check');
+        await row('candidate:resolver', {
+            classification_source: 'gender_resolution', baseline_classification: 'unresolved',
+            gender_resolution_status: 'ready_applied',
+        });
+        const reasons = await db.query<{ candidate_id: string; reason: string }>(
+            'SELECT candidate_id, reason FROM public.assemble_analysis_order_audit_bundle($1) ORDER BY candidate_id',
+            [requestId],
+        );
+        expect(reasons.rows).toEqual([
+            { candidate_id: 'candidate:named', reason: 'display_name' },
+            { candidate_id: 'candidate:resolver', reason: 'ready_applied' },
+        ]);
     });
 });

@@ -4167,12 +4167,14 @@ describe('V2 AI and scoring executors', () => {
         { subject: 'business', evidence: true, ruleV2: false, blocked: false },
         // Without evidence (or as a person) the account stays unresolved: 10/20 = 50%.
         { subject: 'pet', evidence: false, ruleV2: false, blocked: true },
+        // A pet subject dropped for lack of profile text is a person's account again.
+        { subject: 'pet', evidence: true, ruleV2: false, blocked: true, dropped: true },
         { subject: 'person', evidence: true, ruleV2: false, blocked: true },
         // Rule v2 shares the same verified/nonpersonal rule: 6 of 20 settled leaves 30%.
         { subject: 'pet', evidence: true, ruleV2: true, blocked: false, unknown: 6 },
         { subject: 'person', evidence: true, ruleV2: true, blocked: true, unknown: 6 },
     ])('settles a screened $subject subject only with evidence in the paid gender gate (evidence $evidence, v2 $ruleV2, blocked $blocked)', async ({
-        subject, evidence, ruleV2, blocked, unknown = 9,
+        subject, evidence, ruleV2, blocked, unknown = 9, dropped = false,
     }) => {
         const memoryState = memory();
         const verified = 20 - unknown - 1;
@@ -4193,7 +4195,7 @@ describe('V2 AI and scoring executors', () => {
                 ...features.evidenceSelectionIds,
                 subjectKind: evidence && subject !== 'person' ? [unresolved.feature!.analyzedSelectionIds[0]!] : [],
             };
-            return unresolved;
+            return dropped ? { ...unresolved, nonpersonalSubjectOverride: 'pet_without_profile_text' as const } : unresolved;
         });
         const deps = dependencies(memoryState, {
             isAutomaticPaidOrder: vi.fn(async () => true),
@@ -4554,6 +4556,10 @@ describe('V2 AI and scoring executors', () => {
         shop.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(shop)];
         const person = screenedOutcome('person.daily', 'person', []);
         const petWithoutEvidence = screenedOutcome('pet.unproven', 'pet', []);
+        // profileTextGenderRule dropped this pet subject: no pet in the display name or bio.
+        const petDropped = screenedOutcome('pet.dropped', 'pet', []);
+        petDropped.feature!.features.evidenceSelectionIds.subjectKind = [evidenceId(petDropped)];
+        petDropped.nonpersonalSubjectOverride = 'pet_without_profile_text';
         // A corroborated official account is excluded by its own context, so the audit keeps
         // the official reason and no screened subject.
         const officialShop = screenedOutcome('official.shop', 'business', [], 'official_group_or_brand');
@@ -4563,7 +4569,7 @@ describe('V2 AI and scoring executors', () => {
         officialShop.officialScreeningStatus = 'corroborated_official';
         officialShop.officialExclusionReason = 'model_group_context_plus_profile_signals';
         const memoryState = memory();
-        memoryState.outcomes = [pet, shop, person, petWithoutEvidence, officialShop];
+        memoryState.outcomes = [pet, shop, person, petWithoutEvidence, petDropped, officialShop];
         memoryState.primary = {
             revision: 1,
             resultHash: digest('primary'),
@@ -4603,6 +4609,7 @@ describe('V2 AI and scoring executors', () => {
             },
             { username: 'person.daily', accountContext: 'personal', nonpersonalSubject: undefined },
             { username: 'pet.unproven', accountContext: 'personal', nonpersonalSubject: undefined },
+            { username: 'pet.dropped', accountContext: 'personal', nonpersonalSubject: undefined },
             { username: 'official.shop', accountContext: 'official_group_or_brand', nonpersonalSubject: undefined },
         ]);
         // Unscreened candidates carry no new key, so their checkpoint bytes are unchanged.
@@ -7027,6 +7034,156 @@ describe('v2.11 profile AI redelivery', () => {
         await expect(run(2)).resolves.toMatchObject({ checkpoint: { kind: 'profile_ai_batch' } });
         expect([...durable.keys()].sort()).toEqual(keys);
         expect(runFeatures).toHaveBeenCalledTimes(accounts.length);
+    });
+
+    it('settles bare Korean female names and drops pet subjects without profile text only when pinned', async () => {
+        const accounts = [
+            profile('fixture.jia', { fullName: '신지아', bio: '', postCount: 0 }),
+            profile('fixture.seojin', { fullName: '최서진', bio: '', postCount: 1 }),
+            profile('fixture.minho', { fullName: '김민호', bio: '', postCount: 0 }),
+            profile('fixture.coco', { fullName: '코코', bio: '강아지 일상', postCount: 1 }),
+            profile('fixture.yerin.male', { fullName: '예린', bio: '', postCount: 0 }),
+            profile('fixture.jihyun', { fullName: '박지현', bio: '', postCount: 2 }),
+            profile('fixture.jiyoung', { fullName: '김지영', bio: '', postCount: 2 }),
+            profile('fixture.bomi', { fullName: '보미', bio: '', postCount: 1 }),
+            profile('fixture.nabi_dog', { fullName: '최나리', bio: '', postCount: 1 }),
+        ];
+        const petSubjects = new Set(['최서진', '코코', '보미', '최나리']);
+        // The resolver reads 박지현 as a man with high confidence and 김지영 with low confidence.
+        const resolverMale = new Map([['박지현', 'high'], ['김지영', 'low']] as const);
+        const fullNameOf = (ids: readonly string[]) => accounts.find(account => ids.some(id => (
+            id.includes(account.username) || id.includes(account.username.replaceAll('.', '_'))
+        )))?.fullName ?? '';
+        const runGenderResolution = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderResolution']>>(
+            async input => {
+                const ids = input.media.map(row => row.selectionId);
+                const male = resolverMale.get(fullNameOf(ids) as '박지현' | '김지영');
+                return {
+                    assessment: male
+                        ? { inferredGender: 'male', confidence: male, ownerConsistency: 'same_person',
+                            evidenceSelectionIds: ids.slice(0, 2) }
+                        : { inferredGender: 'unknown', confidence: 'low', ownerConsistency: 'not_visible',
+                            evidenceSelectionIds: [] },
+                    analyzedSelectionIds: ids,
+                };
+            },
+        );
+        const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
+            async input => {
+                const ids = input.media.map(row => row.selectionId);
+                const result = feature(ids, 'unresolved');
+                result.features.gender = input.accountProfile?.fullName === '예린' ? 'male' : 'unknown';
+                result.features.genderConfidence = 'low';
+                result.features.ownerConsistency = 'not_visible';
+                const pet = petSubjects.has(input.accountProfile?.fullName ?? '');
+                result.features.subjectKind = pet ? 'pet' : 'uncertain';
+                result.features.evidenceSelectionIds = {
+                    ...result.features.evidenceSelectionIds, subjectKind: pet ? ids.slice(0, 1) : [],
+                };
+                return result;
+            },
+        );
+        const run = async (profileTextGenderRule: 'korean-name-pet-text-v1' | undefined, schedulerCapability = 'scheduler-v1') => {
+            const memoryState = memory();
+            const durable = new Map<string, unknown>();
+            let pinned: readonly ProfileGenderGroup[] | undefined;
+            const receipts = mediaInputFixture(() => Boolean(pinned));
+            const { archive } = retainedProfileArchive();
+            const deps = dependencies(memoryState, {
+                profileMediaInputs: receipts.store,
+                sourceMediaArchive: archive,
+                normalizeMedia: async () => Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
+                profileBatches: { loadExactBatch: async () => ({
+                    requestedUsernames: accounts.map(account => account.username),
+                    results: accounts.map(account => ({
+                        username: account.username, status: 'success' as const, profile: account,
+                    })),
+                }) },
+            });
+            const runtime = createDurableAnalysisV2AiStageRuntime({
+                pinProfileGenderPlan: async (_fence, groups) => {
+                    pinned ??= [...groups];
+                    return { kind: 'pinned', groups: [...pinned] };
+                },
+                createSchedulerOperationStore: options => ({
+                    async claim({ key }) {
+                        return durable.has(key)
+                            ? { decision: 'ready', value: options.schemas.get(key)!.parse(durable.get(key)) }
+                            : { decision: 'execute', claimToken: CLAIM_TOKEN };
+                    },
+                    async commitReady({ key, value }) { durable.set(key, value); },
+                }),
+                runGenderMicrobatch: async members => members.map(({ accountId, input }) => ({
+                    accountId, source: 'checkpoint' as const,
+                    result: triage(input.media.map(row => row.selectionId), 'unknown'),
+                })),
+                runFeatures,
+                runGenderResolution,
+            });
+            const job = context('profile_ai', {
+                jobKey: 'track:profile-ai:batch:0', batch: 0, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
+                state: state({
+                    planId: 'standard',
+                    relationships: {
+                        ...state().relationships!,
+                        profileBatches: [{ batch: 0, itemCount: accounts.length, inputHash: digest('profile-topology') }],
+                    },
+                    profileFetchBatches: [{
+                        batch: 0, itemCount: accounts.length, producerInputHash: digest('profile-producer'),
+                        revision: 1, resultHash: digest('profile-result'),
+                    }],
+                }),
+            });
+            await createAnalysisV2AiScoringExecutorRegistry({ ...deps, ai: runtime }).profile_ai!({
+                ...job, schedulerCapability: schedulerCapability as 'scheduler-v1',
+                featureSubjectScreen: 'nonpersonal-subject-v1',
+                ...(profileTextGenderRule ? { profileTextGenderRule } : {}),
+                handlerDeadlineAtMs: performance.now() + 300_000,
+            });
+            return Object.fromEntries(memoryState.outcomes.map(outcome => [outcome.profile!.fullName as string, {
+                status: outcome.status as string,
+                classificationSource: outcome.classificationSource as string,
+                mediaBundlePersisted: outcome.mediaBundlePersisted,
+                nonpersonalSubjectOverride: outcome.nonpersonalSubjectOverride as string | undefined,
+                genderResolutionStatus: outcome.genderResolutionStatus as string,
+            }]));
+        };
+
+        await expect(run('korean-name-pet-text-v1', 'legacy')).rejects.toThrow(/POLICY_MISMATCH/);
+        const row = (
+            status: string, classificationSource: string, genderResolutionStatus: string,
+            options: { bundle?: boolean; override?: string } = {},
+        ) => ({
+            status, classificationSource, genderResolutionStatus,
+            mediaBundlePersisted: options.bundle ?? false,
+            nonpersonalSubjectOverride: options.override,
+        });
+        expect(await run('korean-name-pet-text-v1')).toEqual({
+            // A zero-post account named 신지아: only the name says who it is.
+            신지아: row('verified_female', 'display_name', 'not_eligible', { bundle: true }),
+            // Dog photos with a human name and no pet text: a woman's account, not a pet account.
+            // The resolver ran and stayed inconclusive.
+            최서진: row('verified_female', 'display_name', 'ready_inconclusive', {
+                bundle: true, override: 'pet_without_profile_text',
+            }),
+            김민호: row('unresolved', 'unknown', 'not_eligible'),
+            // The bio names a dog, so the pet subject stands.
+            코코: row('unresolved', 'unknown', 'ready_inconclusive'),
+            // The username names a dog, so the pet subject stands even with a woman's name.
+            최나리: row('unresolved', 'unknown', 'ready_inconclusive'),
+            // A dropped pet subject needs the surname form: pets carry given names like 보미.
+            보미: row('unresolved', 'unknown', 'ready_inconclusive', { override: 'pet_without_profile_text' }),
+            // A stage that read the account as male keeps it out whatever the name.
+            예린: row('unresolved', 'unknown', 'not_eligible'),
+            박지현: row('verified_non_female', 'gender_resolution', 'ready_applied'),
+            김지영: row('unresolved', 'unknown', 'ready_inconclusive'),
+        });
+        // Orders without the pin keep the model's reading.
+        const unpinned = await run(undefined);
+        expect(Object.entries(unpinned).filter(([, value]) => value.status !== 'unresolved')
+            .map(([name, value]) => [name, value.status])).toEqual([['박지현', 'verified_non_female']]);
+        expect(Object.values(unpinned).some(value => value.classificationSource === 'display_name'
+            || value.nonpersonalSubjectOverride !== undefined)).toBe(false);
     });
 
     it('pins and runs feed-low feature keys on a LOW paid order with the feed marker', async () => {

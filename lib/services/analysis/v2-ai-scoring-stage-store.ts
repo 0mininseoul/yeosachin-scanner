@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { hasPetProfileTextSignal, koreanFemaleGivenName } from './v2-profile-text-gender-rules';
 import { z } from 'zod';
 import { ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS } from '@/lib/services/ai/image-preprocessing';
 import {
     featureAnalysisResultSchema,
     genderTriageResultSchema,
+    isNonpersonalFeatureSubject,
     partnerSafetyResultSchema,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
@@ -81,6 +83,7 @@ const classificationSourceSchema = z.enum([
     'triage',
     'feature',
     'gender_resolution',
+    'display_name',
     'unknown',
     'unavailable',
 ]);
@@ -224,6 +227,7 @@ const profileOutcomeSchema = z.object({
     ]).optional(),
     officialExclusionReason: z.literal('model_group_context_plus_profile_signals')
         .nullable().optional(),
+    nonpersonalSubjectOverride: z.literal('pet_without_profile_text').optional(),
 }).strict().transform(value => ({
     ...value,
     unavailableReason: value.unavailableReason
@@ -284,6 +288,41 @@ const profileOutcomeSchema = z.object({
             code: 'custom',
             path: ['classificationSource'],
             message: 'Gender resolution source requires an applied ready result.',
+        });
+    }
+    // profileTextGenderRule: the display name settles only a woman every image stage left
+    // unresolved, on a personal account (a dropped pet subject needs the surname form).
+    if (value.classificationSource === 'display_name' && (
+        value.status !== 'verified_female'
+        || value.baselineClassification !== 'verified_female'
+        || value.genderResolutionStatus === 'ready_applied'
+        || value.feature?.finalGenderDecision !== 'unresolved'
+        || value.feature.features.gender === 'male'
+        || value.feature.features.accountContext === 'official_group_or_brand'
+        || value.accountContextOverride === 'official_group_or_brand'
+        || (isNonpersonalFeatureSubject(value.feature.features) && value.nonpersonalSubjectOverride === undefined)
+        || value.triage?.assessment.inferredGender === 'male'
+        || koreanFemaleGivenName(value.profile?.fullName, {
+            requireSurname: value.nonpersonalSubjectOverride !== undefined,
+        }) === null
+    )) {
+        context.addIssue({
+            code: 'custom',
+            path: ['classificationSource'],
+            message: 'Display-name source requires an unresolved feature result settled as female.',
+        });
+    }
+    if (value.nonpersonalSubjectOverride !== undefined && (
+        value.feature?.features.subjectKind !== 'pet'
+        || !isNonpersonalFeatureSubject(value.feature.features)
+        || hasPetProfileTextSignal({
+            username: value.profile?.username, fullName: value.profile?.fullName, bio: value.profile?.bio,
+        })
+    )) {
+        context.addIssue({
+            code: 'custom',
+            path: ['nonpersonalSubjectOverride'],
+            message: 'Only a pet subject can be overridden.',
         });
     }
     const fetchUnavailable = value.status === 'fetch_unavailable';
@@ -1027,7 +1066,7 @@ const PROFILE_CHECKPOINT_DIAGNOSTIC_FIELDS = new Set([
     'outcomes', 'profile', 'status', 'classificationSource', 'genderResolutionStatus', 'feature',
     'features', 'oneLineOverview', 'mediaCoverage', 'mediaSelectionProvenance', 'sourceMediaArchive',
     'aiStagePolicyVersion', 'inputQualityPolicy', 'candidateId', 'triage', 'captions', 'revision',
-    'stageKind', 'resultHash', 'batch', 'itemCount', 'payload',
+    'stageKind', 'resultHash', 'batch', 'itemCount', 'payload', 'nonpersonalSubjectOverride',
 ]);
 
 function logProfileCheckpointValidation(error: unknown, phase: 'outcomes' | 'payload' | 'receipt'): void {

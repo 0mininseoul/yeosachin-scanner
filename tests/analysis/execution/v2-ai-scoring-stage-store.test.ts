@@ -377,6 +377,111 @@ describe('analysis V2 AI/scoring stage store', () => {
         );
     });
 
+    describe('profile-text gender rule markers', () => {
+        function displayNameOutcome(fullName = '신지아', bio = ''): AnalysisV2ProfileAiOutcome {
+            const outcome = v28ProfileOutcome();
+            const features = outcome.feature!.features;
+            return {
+                ...outcome,
+                profile: { ...outcome.profile!, fullName, bio },
+                triage: {
+                    ...outcome.triage!,
+                    assessment: { ...outcome.triage!.assessment, inferredGender: 'unknown', confidence: 'low' },
+                },
+                feature: {
+                    ...outcome.feature!,
+                    features: {
+                        ...features, gender: 'unknown', genderConfidence: 'low', ownerConsistency: 'not_visible',
+                        businessClassification: 'personal', accountContext: 'personal',
+                    },
+                    finalGenderDecision: 'unresolved',
+                },
+                classificationSource: 'display_name',
+                accountContextOverride: 'personal',
+                officialScreeningStatus: 'not_model_official',
+                officialExclusionReason: null,
+            };
+        }
+
+        async function checkpoint(outcome: AnalysisV2ProfileAiOutcome) {
+            const payload = { aiStagePolicyVersion: 'ai-stage-policy-v2.8' as const, outcomes: [outcome] };
+            const store = createSupabaseAnalysisV2AiScoringStageStore(clientWith({
+                data: {
+                    stageKind: 'profile_ai_batch', batch: 0, revision: 1,
+                    resultHash: digest('profile-text-rule'), itemCount: 1, payload,
+                },
+                error: null,
+            }).client);
+            return store.checkpointProfileAiBatch({
+                ...claim('track:profile-ai:batch:0'),
+                batch: 0,
+                aiStagePolicyVersion: 'ai-stage-policy-v2.8',
+                outcomes: [outcome],
+            });
+        }
+
+        it('keeps a display-name woman whose stored name is a listed female given name', async () => {
+            await expect(checkpoint(displayNameOutcome())).resolves.toMatchObject({ itemCount: 1 });
+        });
+
+        it.each([
+            ['an unlisted name', displayNameOutcome('김민호')],
+            ['a feature result that read a man', (() => {
+                const outcome = displayNameOutcome();
+                outcome.feature!.features.gender = 'male';
+                return outcome;
+            })()],
+            ['a feature result that already settled her', (() => {
+                const outcome = displayNameOutcome();
+                outcome.feature!.finalGenderDecision = 'verified_female';
+                return outcome;
+            })()],
+            ['an applied resolver result', {
+                ...displayNameOutcome(),
+                genderResolutionStatus: 'ready_applied' as const,
+                genderResolutionOperationKey: `gender-resolution:${digest('resolver')}`,
+                genderResolutionResultHash: digest('resolver-result'),
+            }],
+            ['a corroborated official account', {
+                ...displayNameOutcome(), accountContextOverride: 'official_group_or_brand' as const,
+            }],
+            ['a screened pet subject that still stands', (() => {
+                const outcome = displayNameOutcome();
+                outcome.feature!.features.subjectKind = 'pet';
+                outcome.feature!.features.evidenceSelectionIds = {
+                    ...outcome.feature!.features.evidenceSelectionIds,
+                    subjectKind: [outcome.feature!.analyzedSelectionIds[0]!],
+                };
+                return outcome;
+            })()],
+        ])('rejects a display-name source with %s', async (_label, outcome) => {
+            await expect(checkpoint(outcome)).rejects.toThrow('Display-name source');
+        });
+
+        function petOverride(bio: string, subjectKind: 'pet' | 'uncertain' = 'pet'): AnalysisV2ProfileAiOutcome {
+            const outcome = displayNameOutcome('최서진', bio);
+            const features = outcome.feature!.features;
+            features.subjectKind = subjectKind;
+            features.evidenceSelectionIds = {
+                ...features.evidenceSelectionIds, subjectKind: [outcome.feature!.analyzedSelectionIds[0]!],
+            };
+            return { ...outcome, nonpersonalSubjectOverride: 'pet_without_profile_text' };
+        }
+
+        it('keeps a dropped pet subject only when the stored username, name and bio show no pet', async () => {
+            await expect(checkpoint(petOverride(''))).resolves.toMatchObject({ itemCount: 1 });
+            await expect(checkpoint(petOverride('강아지 산책 일기'))).rejects.toThrow('Only a pet subject');
+            await expect(checkpoint(petOverride('', 'uncertain'))).rejects.toThrow('Only a pet subject');
+            const dogUsername = petOverride('');
+            dogUsername.profile = { ...dogUsername.profile!, username: 'coco_dog' };
+            await expect(checkpoint(dogUsername)).rejects.toThrow('Only a pet subject');
+            // A dropped pet subject settles as a woman only in the surname form.
+            const bareName = petOverride('');
+            bareName.profile = { ...bareName.profile!, fullName: '서진' };
+            await expect(checkpoint(bareName)).rejects.toThrow('Display-name source');
+        });
+    });
+
     it('rejects v2.8 outcome provenance under a legacy or missing batch policy', async () => {
         const store = createSupabaseAnalysisV2AiScoringStageStore(clientWith().client);
         await expect(store.checkpointProfileAiBatch({

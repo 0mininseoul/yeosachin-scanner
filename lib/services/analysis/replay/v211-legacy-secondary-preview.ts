@@ -25,7 +25,7 @@ export interface V211LegacySecondaryPreview {
 const accountOutputSchema = z.object({
     ordinal: z.number().int().positive(),
     finalClassification: z.enum(['verified_female', 'verified_non_female', 'unresolved', 'unresolved_stage_conflict', 'fetch_unavailable', 'media_unavailable', 'analysis_unavailable']),
-    classificationSource: z.enum(['triage', 'feature', 'gender_resolution', 'unknown', 'unavailable']),
+    classificationSource: z.enum(['triage', 'feature', 'gender_resolution', 'display_name', 'unknown', 'unavailable']),
     featureOverview: z.string().min(1).max(180).nullable(),
 }).strict();
 const femaleRowSchema = z.object({

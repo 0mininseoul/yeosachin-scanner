@@ -213,6 +213,8 @@ export interface AnalysisV2StageExecutorContext<S extends AnalysisV2StageId> {
     featureSubjectScreen?: 'nonpersonal-subject-v1';
     /** Pinned per paid order with LOW thinking: v2.11 featureAnalysis sends images after the first at LOW. */
     featureFeedMediaResolution?: 'LOW';
+    /** Pinned per paid order: Korean female given names settle unresolved women; pet subjects need profile text. */
+    profileTextGenderRule?: 'korean-name-pet-text-v1';
     /** Primary join and finalize read the pinned gender rule only when they gate a paid order. */
     loadPaidGenderRuleV2?: () => Promise<boolean>;
     retainedStandard0956UnavailableResolvers?: readonly string[];
@@ -765,7 +767,7 @@ export async function executeAnalysisV2DagJob(
         }
         // The database pins LOW only on v2.11 scheduler-v1 paid orders.
         if ((runtimePolicy?.featureThinkingLevel || runtimePolicy?.featureSubjectScreen
-            || runtimePolicy?.featureFeedMediaResolution)
+            || runtimePolicy?.featureFeedMediaResolution || runtimePolicy?.profileTextGenderRule)
             && (aiStagePolicyVersion !== AI_STAGE_POLICY_V211_VERSION || schedulerCapability !== 'scheduler-v1')) {
             executionError('ANALYSIS_V2_AI_STAGE_POLICY_MISMATCH', 'permanent');
         }
@@ -789,6 +791,7 @@ export async function executeAnalysisV2DagJob(
             featureThinkingLevel: runtimePolicy?.featureThinkingLevel,
             featureSubjectScreen: runtimePolicy?.featureSubjectScreen,
             featureFeedMediaResolution: runtimePolicy?.featureFeedMediaResolution,
+            profileTextGenderRule: runtimePolicy?.profileTextGenderRule,
             retainedStandard0956UnavailableResolvers: runtimePolicy?.retainedStandard0956UnavailableResolvers,
             retainedStandard1053Profiles: runtimePolicy?.retainedStandard1053Profiles,
             retainedPlus1037ProfileBatches: runtimePolicy?.retainedPlus1037ProfileBatches,
@@ -870,6 +873,7 @@ export async function executeAnalysisV2DagJob(
         ...(aiPolicy?.featureSubjectScreen ? { featureSubjectScreen: aiPolicy.featureSubjectScreen } : {}),
         ...(aiPolicy?.featureFeedMediaResolution
             ? { featureFeedMediaResolution: aiPolicy.featureFeedMediaResolution } : {}),
+        ...(aiPolicy?.profileTextGenderRule ? { profileTextGenderRule: aiPolicy.profileTextGenderRule } : {}),
         ...(!aiPolicy && PAID_GENDER_GATE_STAGES.has(current.stage) ? {
             loadPaidGenderRuleV2: async () => (
                 await aiPolicyStore.loadAiRuntimePolicy?.(claim.requestId)
