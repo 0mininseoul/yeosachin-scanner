@@ -13,7 +13,7 @@ import {
     requestJson,
     type LeadInputRow,
 } from './console-data';
-import { ErrorNotice, Loading } from './console-ui';
+import { ErrorNotice } from './console-ui';
 import { dateRangeLabel, setKstDateRange } from './table-date-range';
 
 type SegmentKey = 'completed' | 'private' | 'notFound' | 'capacity' | 'other';
@@ -103,6 +103,8 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
     refreshVersion: number;
 }) {
     const titleId = useId();
+    const detailId = useId();
+    const [open, setOpen] = useState(false);
     const [retry, setRetry] = useState(0);
     const [loaded, setLoaded] = useState<Loaded | null>(null);
     const invalidRange = Boolean(from && to && from > to);
@@ -135,21 +137,41 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
         mappingStatus ? MAPPING_LABEL[mappingStatus] : '전체 유저',
     ].join(' · ');
 
+    const ready = !invalidRange && summary !== null;
+    const hasDetail = ready && (summary.total > 0 || summary.excludedTotal > 0);
+
+    // One line by default: how many ids were checked and each outcome's share. Counts, the
+    // breakdown of other failures, inputs left out and the scope open on demand.
     return <section className="ac-card ac-pdist" aria-labelledby={titleId} aria-busy={loading}>
-        <header className="ac-pdist-h">
-            <h2 id={titleId}>사전 점검 결과 분포</h2>
-            {!invalidRange && !loading && summary && summary.total > 0 ? <span className="ac-tabular">
-                점검 <b>{formatCount(summary.total)}</b>건
-                <span className="ac-muted"> · 중복 제외 전 입력 {formatCount(summary.inputs)}건</span>
-            </span> : null}
-            <span className="ac-meta">{scope} · 같은 아이디·같은 결과는 1건</span>
-        </header>
-        {invalidRange ? <p className="ac-meta">기간을 확인하면 분포를 다시 계산합니다.</p> : null}
+        <div className="ac-pdist-row">
+            <h2 id={titleId} className="ac-pdist-title">사전 점검 결과</h2>
+            {invalidRange ? <span className="ac-meta">기간을 확인하면 분포를 다시 계산합니다.</span> : null}
+            {!invalidRange && !summary && loading ? <span className="ac-meta">분포를 불러오는 중…</span> : null}
+            {ready && summary.total === 0 ? <span className="ac-meta">이 조건에 해당하는 사전 점검 기록이 없습니다.</span> : null}
+            {ready && summary.total > 0 ? <>
+                <span className="ac-pdist-total ac-tabular" title="같은 아이디·같은 결과는 1건으로 셉니다.">
+                    아이디 <b>{formatCount(summary.total)}</b>개
+                </span>
+                <ul className="ac-pdist-list" aria-label="결과별 비율">
+                    {summary.segments.map(segment => <li key={segment.key}>
+                        <i style={{ background: COLOR[segment.key] }} aria-hidden="true" />
+                        <span>{segment.label}</span>
+                        <b className="ac-pdist-share ac-tabular">{share(segment.count, summary.total)}</b>
+                    </li>)}
+                </ul>
+            </> : null}
+            {hasDetail ? <button
+                type="button"
+                className="ac-link ac-pdist-toggle"
+                aria-expanded={open}
+                aria-controls={detailId}
+                onClick={() => setOpen(value => !value)}
+            >{open ? '세부 접기' : '세부 보기'}</button> : null}
+        </div>
         {!invalidRange && loaded?.error && !loading
             ? <ErrorNotice message={loaded.error} onRetry={() => setRetry(value => value + 1)} /> : null}
-        {!invalidRange && !summary && loading ? <Loading label="분포를 불러오는 중…" /> : null}
-        {!invalidRange && summary ? <div className="ac-pdist-body">
-            {summary.total === 0 ? <p className="ac-meta">이 조건에 해당하는 사전 점검 기록이 없습니다.</p> : <>
+        {hasDetail ? <div id={detailId} className="ac-pdist-body" hidden={!open}>
+            {summary.total > 0 ? <>
                 <div className="ac-pdist-bar" aria-hidden="true">
                     {summary.segments.map(segment => <span
                         key={segment.key}
@@ -157,21 +179,24 @@ export function PreflightDistributionCard({ mappingStatus, from, to, refreshVers
                         title={`${segment.label} ${formatCount(segment.count)}건 (${share(segment.count, summary.total)})`}
                     />)}
                 </div>
-                <ul className="ac-pdist-list">
+                <ul className="ac-pdist-detail">
                     {summary.segments.map(segment => <li key={segment.key}>
                         <i style={{ background: COLOR[segment.key] }} aria-hidden="true" />
                         <span>{segment.label}</span>
-                        <b className="ac-pdist-share ac-tabular">{share(segment.count, summary.total)}</b>
-                        <span className="ac-muted ac-tabular">{formatCount(segment.count)}건</span>
+                        <b className="ac-tabular">{formatCount(segment.count)}건</b>
+                        <span className="ac-muted ac-tabular">{share(segment.count, summary.total)}</span>
                         {segment.detail.length > 0 ? <span className="ac-sub">
                             {segment.detail.map(item => `${item.label} ${formatCount(item.count)}`).join(' · ')}
                         </span> : null}
                     </li>)}
                 </ul>
-            </>}
+            </> : null}
             {summary.excludedTotal > 0 ? <p className="ac-meta ac-tabular">
-                제외 {formatCount(summary.excludedTotal)}건 · {summary.excluded.map(item => `${item.label} ${formatCount(item.count)}`).join(' · ')}
+                점검하지 않은 입력 {formatCount(summary.excludedTotal)}건 · {summary.excluded.map(item => `${item.label} ${formatCount(item.count)}`).join(' · ')}
             </p> : null}
+            <p className="ac-meta ac-tabular">
+                {scope} · 같은 아이디·같은 결과는 1건{summary.total > 0 ? ` · 중복 제외 전 입력 ${formatCount(summary.inputs)}건` : ''}
+            </p>
         </div> : null}
     </section>;
 }
