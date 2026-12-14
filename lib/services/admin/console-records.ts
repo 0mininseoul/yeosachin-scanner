@@ -4,6 +4,7 @@ import { adminExtendedOrderTimelineSchema, adminOrderTimelineSchema, adminPrecis
 import type { AdminOrderSort, AdminOrderStatusFilter } from '@/lib/contracts/admin-order-filters';
 import { adminOrderHoldSchema } from '@/lib/contracts/admin-order-hold';
 import { adminPreflightDistributionSchema, type AdminPreflightDistribution } from '@/lib/contracts/admin-preflight-distribution';
+import { isPreflightBrowserKeyVisible } from '@/lib/contracts/admin-preflight-browser-key';
 import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
 } from '@/lib/contracts/admin-user-order-history';
@@ -111,8 +112,9 @@ export async function loadAdminLeadInputs(
             // A row saved before a host rule existed still names its source from the stored origin.
             attributionLabel: refineUnresolvedReferrerLabel(row.attributionLabel, row.attributionOrigin),
             attributionOrigin: row.attributionOrigin ?? null,
-            // Only a signed-out row is known by its browser; the database sends no code for others.
-            visitorKey: row.mappingStatus === 'anonymous_device' ? row.visitorKey ?? null : null,
+            // Only a recent signed-out row is known by its browser; the database sends no code for others.
+            visitorKey: row.mappingStatus === 'anonymous_device' && isPreflightBrowserKeyVisible(row.inputAt)
+                ? row.visitorKey ?? null : null,
             targetInstagramId: row.targetInstagramId,
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,

@@ -415,24 +415,38 @@ td.ac-empty { text-align: center; }
 .ac-subtabs button:focus-visible { outline: 2px solid var(--ac-accent); outline-offset: -2px; border-radius: 6px; }
 
 /* ---------- preflight outcome distribution ---------- */
-.ac-pdist { flex: none; display: grid; gap: 10px; padding: 14px 18px; }
-.ac-pdist-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.ac-pdist-h h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; }
-.ac-pdist-h .ac-meta { margin-left: auto; }
-.ac-pdist-body { display: grid; gap: 10px; transition: opacity .15s; }
-.ac-pdist[aria-busy="true"] .ac-pdist-body { opacity: .5; }
+/* One summary line above the Preflight table; counts and reasons open under it on demand. */
+.ac-pdist { flex: none; display: grid; gap: 8px; padding: 9px 18px; }
+/* Only the share list wraps, so the title, total and toggle keep one line on narrower screens. */
+.ac-pdist-row { display: flex; align-items: center; gap: 4px 14px; min-height: 26px; }
+.ac-pdist-row > :not(.ac-pdist-list) { flex: none; }
+.ac-pdist-row > .ac-pdist-list { flex: 1 1 auto; min-width: 0; }
+.ac-pdist-title { margin: 0; font-size: 13px; font-weight: 650; line-height: 1.4; color: var(--ac-muted); }
+.ac-pdist-total { font-size: 13px; color: var(--ac-muted); white-space: nowrap; }
+.ac-pdist-total b { font-size: 16px; font-weight: 700; color: var(--ac-text); }
+.ac-pdist-toggle { margin-left: auto; font-size: 12.5px; }
+.ac-pdist-total, .ac-pdist-row > .ac-pdist-list, .ac-pdist-body { transition: opacity .15s; }
+.ac-pdist[aria-busy="true"] :is(.ac-pdist-total, .ac-pdist-row > .ac-pdist-list, .ac-pdist-body) { opacity: .5; }
+.ac-pdist-body { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--ac-line-soft); }
+.ac-pdist-body[hidden] { display: none; }
 .ac-pdist-bar { display: flex; gap: 2px; height: 10px; }
 .ac-pdist-bar > span { min-width: 2px; height: 100%; }
 .ac-pdist-bar > span:first-child { border-radius: 4px 0 0 4px; }
 .ac-pdist-bar > span:last-child { border-radius: 0 4px 4px 0; }
 .ac-pdist-bar > span:only-child { border-radius: 4px; }
-.ac-pdist-list { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 22px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
-.ac-pdist-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
-.ac-pdist-list i { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 3px; }
-.ac-pdist-list .ac-sub { flex-basis: 100%; padding-left: 16px; }
-.ac-pdist-share { font-size: 16px; font-weight: 700; line-height: 1.3; color: var(--ac-text); }
+.ac-pdist-list { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.ac-pdist-list li { display: inline-flex; align-items: baseline; gap: 6px; white-space: nowrap; }
+.ac-pdist-list i, .ac-pdist-detail i { flex: none; align-self: center; width: 10px; height: 10px; border-radius: 3px; }
+.ac-pdist-share { font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--ac-text); }
+.ac-pdist-detail { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 22px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.ac-pdist-detail li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.ac-pdist-detail .ac-sub { flex-basis: 100%; padding-left: 16px; }
+.ac-pdist-body > .ac-meta { margin: 0; }
+@media (max-width: 640px) {
+    .ac-pdist-row { flex-wrap: wrap; }
+    .ac-pdist-row > .ac-pdist-list { flex-basis: 100%; order: 1; }
+}
 .ac-pdist > .ac-alert { margin: 0; }
-.ac-pdist > .ac-loading { margin: 0; padding: 0; }
 
 @media (min-width: 900px) {
     .ac-app { flex-wrap: nowrap; height: 100dvh; min-height: 0; overflow: hidden; }

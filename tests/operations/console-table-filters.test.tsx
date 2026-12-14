@@ -194,10 +194,12 @@ it.each([
     }
 });
 
-it('shows a browser code under each signed-out Preflight row', async () => {
+it('shows a browser code under each recent signed-out Preflight row', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const row = (id: string, mappingStatus: string, userName: string | null, visitorKey: string | null) => ({
-        inputAt: '2026-12-14T05:00:00.000+00:00', mappingStatus, userName,
+    const recent = new Date(Date.now() - 60_000).toISOString();
+    const old = new Date(Date.now() - 8 * 86_400_000).toISOString();
+    const row = (id: string, mappingStatus: string, userName: string | null, visitorKey: string | null, inputAt = recent) => ({
+        inputAt, mappingStatus, userName,
         attributionLabel: null, attributionOrigin: null, visitorKey, targetInstagramId: `target_${id}`, excludedInstagramId: null,
         preflightId: null, preflightStatus: null, preflightStage: null, preflightErrorCode: null, preflightOutcomeAt: null,
         preflightFollowersCount: null, preflightFollowingCount: null, preflightIsPrivate: null,
@@ -210,6 +212,7 @@ it('shows a browser code under each signed-out Preflight row', async () => {
             row('b', 'anonymous_device', null, '0a1b2c3d'),
             row('c', 'anonymous_device', null, null),
             row('d', 'authenticated_user', '김민연', null),
+            row('e', 'anonymous_device', null, null, old),
         ], nextCursor: null }));
     vi.stubGlobal('fetch', fetch);
     const container = document.createElement('div');
@@ -217,7 +220,49 @@ it('shows a browser code under each signed-out Preflight row', async () => {
     try {
         await act(async () => root.render(<PreflightView refreshVersion={0} />));
         const users = [...container.querySelectorAll('tbody tr')].map(tr => tr.children[1]?.textContent);
-        expect(users).toEqual(['비로그인브라우저 0a1b2c3d', '비로그인브라우저 0a1b2c3d', '비로그인브라우저 미상', '김민연로그인 사용자']);
+        expect(users).toEqual([
+            '비로그인브라우저 0a1b2c3d', '비로그인브라우저 0a1b2c3d', '비로그인브라우저 미상', '김민연로그인 사용자',
+            '비로그인브라우저 코드 숨김 (7일 지남)',
+        ]);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('shows the Preflight outcome split as one line of shares and folds the counts away', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => String(input).includes('/summary')
+        ? Response.json({
+            checked: [
+                { status: 'completed', code: null, count: 60, inputs: 70 },
+                { status: 'failed', code: 'TARGET_PRIVATE', count: 30, inputs: 31 },
+                { status: 'failed', code: 'TARGET_NOT_FOUND', count: 8, inputs: 8 },
+                { status: 'failed', code: 'ANALYSIS_FAILED', count: 2, inputs: 2 },
+            ],
+            excluded: [{ reason: 'notRequested', count: 5, inputs: 5 }],
+        })
+        : Response.json({ rows: [], nextCursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<PreflightView refreshVersion={0} />));
+        const card = container.querySelector('.ac-pdist')!;
+        expect(card.querySelector('.ac-pdist-total')?.textContent).toBe('점검 100건');
+        expect([...card.querySelectorAll('.ac-pdist-row li')].map(li => li.textContent))
+            .toEqual(['완료60.0%', '비공개 계정30.0%', '존재하지 않는 계정8.0%', '그 외 실패2.0%']);
+        const toggle = card.querySelector<HTMLButtonElement>('.ac-pdist-toggle')!;
+        const detail = card.querySelector<HTMLElement>('.ac-pdist-body')!;
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(detail.hidden).toBe(true);
+        expect(card.querySelector('.ac-pdist-row')?.textContent).not.toContain('60건');
+
+        await act(async () => toggle.click());
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(detail.hidden).toBe(false);
+        expect(detail.textContent).toContain('완료60건');
+        expect(detail.textContent).toContain('점검하지 않은 입력 5건');
+        expect(detail.textContent).toContain('중복 제외 전 입력 111건');
     } finally {
         await act(async () => root.unmount());
     }

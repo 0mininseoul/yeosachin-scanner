@@ -18,6 +18,7 @@ import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
 import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 import { PreflightDistributionCard } from './preflight-distribution';
 import { UNRESOLVED_REFERRER_LABEL } from '@/lib/services/identity/kakao-signup-attribution';
+import { PREFLIGHT_BROWSER_KEY_DAYS, isPreflightBrowserKeyVisible } from '@/lib/contracts/admin-preflight-browser-key';
 
 type MappingFilter = '' | LeadInputRow['mappingStatus'];
 type StatusFilter = '' | 'completed' | 'failed' | 'restricted' | 'processing' | 'not_requested' | 'unknown';
@@ -76,7 +77,7 @@ function ResultCell({ row }: { row: LeadInputRow }) {
 }
 
 
-/** A signed-out row shows a short code for its browser, so inputs from one browser read alike. */
+/** A recent signed-out row shows a short code for its browser, so inputs from one browser read alike. */
 function UserCell({ row }: { row: LeadInputRow }) {
     const name = row.userName ?? (row.mappingStatus === 'authenticated_user' ? '이름 미상'
         : row.mappingStatus === 'anonymous_device' ? '비로그인'
@@ -84,8 +85,9 @@ function UserCell({ row }: { row: LeadInputRow }) {
     if (row.mappingStatus !== 'anonymous_device') {
         return <><b className="ac-strong">{name}</b><span className="ac-sub">{MAPPING_LABEL[row.mappingStatus]}</span></>;
     }
-    return <><b className="ac-strong">{name}</b><span className="ac-sub ac-tabular" title="같은 브라우저에서 입력한 행은 같은 코드입니다. 기기 ID의 해시 앞 8자리이며 IP는 쓰지 않습니다.">
-        {row.visitorKey ? `브라우저 ${row.visitorKey}` : '브라우저 미상'}
+    const hidden = !row.visitorKey && !isPreflightBrowserKeyVisible(row.inputAt);
+    return <><b className="ac-strong">{name}</b><span className="ac-sub ac-tabular" title={`같은 브라우저에서 입력한 행은 같은 코드입니다. 기기 ID의 해시 앞 8자리이며 IP는 쓰지 않습니다. 입력 후 ${PREFLIGHT_BROWSER_KEY_DAYS}일이 지나면 코드를 보여 주지 않습니다.`}>
+        {row.visitorKey ? `브라우저 ${row.visitorKey}` : hidden ? `브라우저 코드 숨김 (${PREFLIGHT_BROWSER_KEY_DAYS}일 지남)` : '브라우저 미상'}
     </span></>;
 }
 
