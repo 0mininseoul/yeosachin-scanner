@@ -1,8 +1,10 @@
+import { CHERRY_PUBLIC_HOST } from '@/lib/constants/cherry-public-url';
+
 export const KAKAO_ATTRIBUTION_COOKIE = 'kakao_signup_attribution';
 export const SIGNUP_ATTRIBUTION_LABELS = [
     '직접 방문', 'UTM: 카카오', 'UTM: 카카오톡', 'UTM: 구글', 'UTM: 인스타그램', 'UTM: 네이버', 'UTM: X', 'UTM: 쓰레드', 'UTM: 기타',
     '외부 참조: 카카오', '외부 참조: 구글', '외부 참조: 인스타그램', '외부 참조: 네이버',
-    '외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '외부 참조: 기타',
+    '외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '외부 참조: 기타', '내부 참조: 체리',
 ] as const;
 /** The one referrer label that names no source; the console shows its stored origin instead. */
 export const UNRESOLVED_REFERRER_LABEL = '외부 참조: 기타';
@@ -63,8 +65,11 @@ export function classifyKakaoSignupAttribution(search: string, referrer: string)
         if (isNaverHostname(host)) return '외부 참조: 네이버';
         const named = REFERRER_HOST_LABELS.find(([domain]) => hostMatches(host, domain));
         if (named) return named[1];
-        // Moving between the service's own pages (cherry.yeosachin.com -> yeosachin.com, or a
-        // new page after the 30-minute cookie ended) is not a new channel.
+        // The Cherry landing sets no first-touch cookie of its own, so its hand-off to the main
+        // site is the only trace that a visitor came through it.
+        if (host === CHERRY_PUBLIC_HOST) return '내부 참조: 체리';
+        // Any other move between the service's own pages (a new page after the 30-minute cookie
+        // ended) is not a new channel.
         if (isOwnHostname(host)) return '직접 방문';
         return host ? UNRESOLVED_REFERRER_LABEL : '직접 방문';
     } catch { return '직접 방문'; }

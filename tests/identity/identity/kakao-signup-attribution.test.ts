@@ -32,7 +32,7 @@ it('identifies Naver by tagged source and real referral hosts', () => {
     expect(readKakaoSignupAttribution('외부 참조: 기타|https://blog.naver.com/').label).toBe('외부 참조: 네이버');
 });
 
-it("names Threads, X and Everytime referrers and treats the service's own hosts as direct", () => {
+it("names Threads, X, Everytime and Cherry referrers and treats the service's other hosts as direct", () => {
     for (const referrer of ['https://www.threads.net/@someone', 'https://l.threads.com/?u=https%3A%2F%2Fyeosachin.com', 'https://threads.com/']) {
         expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: 쓰레드');
     }
@@ -42,7 +42,9 @@ it("names Threads, X and Everytime referrers and treats the service's own hosts 
     for (const referrer of ['https://everytime.kr/', 'https://m.everytime.kr/board']) {
         expect(classifyKakaoSignupAttribution('', referrer)).toBe('외부 참조: 에브리타임');
     }
-    for (const referrer of ['https://yeosachin.com/analyze', 'https://www.yeosachin.com/', 'https://cherry.yeosachin.com/', 'https://yeosachin.vercel.app/']) {
+    // The Cherry landing sets no cookie of its own; its hand-off is the only trace of it.
+    expect(classifyKakaoSignupAttribution('', 'https://cherry.yeosachin.com/ex')).toBe('내부 참조: 체리');
+    for (const referrer of ['https://yeosachin.com/analyze', 'https://www.yeosachin.com/', 'https://dev.yeosachin.com/', 'https://yeosachin.vercel.app/']) {
         expect(classifyKakaoSignupAttribution('', referrer)).toBe('직접 방문');
     }
     // Lookalike hosts stay unresolved.
@@ -51,14 +53,14 @@ it("names Threads, X and Everytime referrers and treats the service's own hosts 
     }
     // A tagged link still wins over the referrer.
     expect(classifyKakaoSignupAttribution('?utm_source=threads', 'https://cherry.yeosachin.com/')).toBe('UTM: 쓰레드');
-    for (const label of ['외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임']) {
+    for (const label of ['외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '내부 참조: 체리']) {
         expect(validKakaoSignupAttribution(label)).toBe(label);
     }
 });
 
 it('names an unresolved label from its stored origin, for cookies and records saved before a host rule', () => {
     expect(readKakaoSignupAttribution('외부 참조: 기타|https://l.threads.com/')).toEqual({ label: '외부 참조: 쓰레드', origin: 'https://l.threads.com/' });
-    expect(readKakaoSignupAttribution('외부 참조: 기타|https://cherry.yeosachin.com/')).toEqual({ label: '직접 방문', origin: 'https://cherry.yeosachin.com/' });
+    expect(readKakaoSignupAttribution('외부 참조: 기타|https://cherry.yeosachin.com/')).toEqual({ label: '내부 참조: 체리', origin: 'https://cherry.yeosachin.com/' });
     expect(readKakaoSignupAttribution('외부 참조: 기타|https://band.us/')).toEqual({ label: '외부 참조: 기타', origin: 'https://band.us/' });
     expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'https://t.co/')).toBe('외부 참조: X');
     expect(refineUnresolvedReferrerLabel('외부 참조: 기타', 'https://everytime.kr/')).toBe('외부 참조: 에브리타임');

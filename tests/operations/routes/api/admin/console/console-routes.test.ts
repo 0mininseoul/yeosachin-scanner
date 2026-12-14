@@ -338,7 +338,7 @@ describe('operator console routes', () => {
         expect(response.status).toBe(200);
         const body = await response.json();
         expect(body.rows.map((row: { attributionLabel: string | null }) => row.attributionLabel)).toEqual([
-            '외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '직접 방문', '외부 참조: 기타',
+            '외부 참조: 쓰레드', '외부 참조: X', '외부 참조: 에브리타임', '내부 참조: 체리', '외부 참조: 기타',
         ]);
     });
 
