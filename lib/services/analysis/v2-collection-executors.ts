@@ -88,6 +88,7 @@ import {
     assertConsistentFollowerIdentities,
     FOLLOWER_SUPPLEMENT_MAX_START_GAP_MS,
     mergeFollowerSnapshots,
+    mergeRelationshipSnapshots,
 } from '@/lib/services/instagram/follower-supplement';
 import {
     getFollowers,
@@ -245,6 +246,8 @@ export interface AnalysisV2CollectionExecutorDependencies {
     revenueGenderRoutingAssessor?: RevenueGenderRoutingAssessor;
     /** Settles one terminal provider run's usage now (Apify read + ledger RPC). */
     reconcileProviderRunUsage?: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
+    /** Waits before a just-finished run can be settled; tests replace it. */
+    waitMs?: (milliseconds: number) => Promise<void>;
     env?: Record<string, string | undefined>;
 }
 
@@ -280,6 +283,7 @@ interface ResolvedDependencies {
     revenueGenderRoutingAssessorFactory: RevenueGenderRoutingAssessorFactory | null;
     revenueGenderRoutingAssessor: RevenueGenderRoutingAssessor | null;
     reconcileProviderRunUsage: (run: StoredAnalysisV2ProviderRun) => Promise<StoredAnalysisV2ProviderRun | null>;
+    waitMs: (milliseconds: number) => Promise<void>;
     env: Record<string, string | undefined>;
 }
 
@@ -350,6 +354,7 @@ function deps(input: AnalysisV2CollectionExecutorDependencies): ResolvedDependen
                 env,
                 onUsageReconciliationFailure: failure => reportDeferredUsageReconciliation(run, failure),
             })),
+        waitMs: input.waitMs ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))),
         env,
     };
 }
@@ -591,6 +596,14 @@ async function requireSucceededRun(
 // The operator accepted one Basic order's saved primary following list after its target went private:
 // 193 of 209 accounts, identical in both paid Actors. The checkpoint RPC pins the request, run and member list.
 const PAID_BASIC_1843_FOLLOWING = { declared: 209, collected: 193 } as const;
+// Instagram truncates each relationship read differently, so a short paid list gets up to two
+// more Coregent reads, each merged with the largest earlier list (order d4c2de66, 2026-12-14).
+const RELATIONSHIP_RECOLLECTION_ROUNDS = 2;
+type MergedRelationshipRun = { runId: string; operationKey: string };
+// The usage ledger settles a run 30 seconds after its terminal checkpoint.
+const RELATIONSHIP_MERGE_SETTLE_DELAY_MS = 31_000;
+const RELATIONSHIP_MERGE_SETTLE_RETRY_MS = 10_000;
+const RELATIONSHIP_MERGE_SETTLE_ATTEMPTS = 3;
 
 function relationshipRows(rows: readonly InstagramFollower[]): AnalysisV2RelationshipRowInput[] {
     return rows.map(row => ({
@@ -792,6 +805,8 @@ export function createAnalysisV2RelationshipsExecutor(
             const correctedFollowerShortfall = correction1719 && side === 'followers';
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
             const earlierLists: (readonly InstagramFollower[])[] = [];
+            // The same lists with the run that produced each, for a merge of two reads.
+            const earlierListSources: { rows: readonly InstagramFollower[]; operationKey: string }[] = [];
             const executeApify = async (
                 providerInput: string,
                 actorId = APIFY_RELATIONSHIP_ACTOR_ID,
@@ -851,7 +866,10 @@ export function createAnalysisV2RelationshipsExecutor(
                 let rows: InstagramFollower[];
                 const captureEarlierList = (partial: readonly InstagramFollower[]) => {
                     if (capturePrimaryFollowers) primaryFollowerRows = partial;
-                    if (ordinaryProduction && partial.length > 0) earlierLists.push(partial);
+                    if (ordinaryProduction && partial.length > 0) {
+                        earlierLists.push(partial);
+                        earlierListSources.push({ rows: partial, operationKey });
+                    }
                 };
                 try {
                     rows = await getter(request.targetUsername, declaredCount, {
@@ -897,7 +915,10 @@ export function createAnalysisV2RelationshipsExecutor(
                     || run.runId !== retainedRun?.runId)) {
                     throw new Error('ANALYSIS_V2_PROVIDER_RUN_ADOPTION_SOURCE_UNAVAILABLE');
                 }
-                return { provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined };
+                return {
+                    provider: 'apify' as const, inputHash, operationKey, rows, run, primaryProviderRun: undefined,
+                    mergedProviderRun: undefined as MergedRelationshipRun | undefined,
+                };
             };
             const verifyReplacement = <T extends { rows: readonly InstagramFollower[] }>(
                 replacement: T,
@@ -927,6 +948,96 @@ export function createAnalysisV2RelationshipsExecutor(
                     throw new AnalysisV2ProviderRunReconciliationNotReadyError();
                 }
                 return { ...coregent, rows: validateRelationshipCompleteness(coregent.rows, declaredCount, coveragePolicy) };
+            };
+            // A merged list is kept only once both charges are settled. A run that just finished
+            // settles 30 seconds after its terminal checkpoint, so wait for that here rather than
+            // spend a job attempt on it.
+            const settleMergedRun = async (run: StoredAnalysisV2ProviderRun) => {
+                let current = run;
+                for (let attempt = 0; attempt < RELATIONSHIP_MERGE_SETTLE_ATTEMPTS; attempt += 1) {
+                    if (isReconciledSucceededRun(current)) return current;
+                    const terminalAt = Date.parse(current.terminalizedAt ?? '');
+                    const wait = attempt > 0 ? RELATIONSHIP_MERGE_SETTLE_RETRY_MS
+                        : Number.isFinite(terminalAt) ? terminalAt + RELATIONSHIP_MERGE_SETTLE_DELAY_MS - Date.now() : 0;
+                    if (wait > 0) await dependencies.waitMs(Math.min(wait, RELATIONSHIP_MERGE_SETTLE_DELAY_MS));
+                    current = await dependencies.reconcileProviderRunUsage(current) ?? current;
+                }
+                if (isReconciledSucceededRun(current)) return current;
+                throw new AnalysisV2ProviderRunReconciliationNotReadyError();
+            };
+            const loadMergeableRun = async (operationKey: string) => {
+                const run = await dependencies.providerRunStore.load({
+                    requestId: claim.requestId, jobKey: claim.jobKey, operationKey,
+                });
+                return run?.status === 'succeeded' && run.runId !== null && run.logicalProvider === 'apify'
+                    && run.credentialSlot === 'secondary' ? run : null;
+            };
+            // Merges a Coregent read with the largest earlier list of another run. Returns null
+            // when the two cannot be attributed to one list or their union is still short.
+            const mergeWithEarlierList = async (candidate: {
+                rows: readonly InstagramFollower[];
+                operationKey: string;
+                inputHash: string;
+            }) => {
+                let base: (typeof earlierListSources)[number] | undefined;
+                for (const source of earlierListSources) {
+                    if (source.operationKey === candidate.operationKey) continue;
+                    if (!base || source.rows.length > base.rows.length) base = source;
+                }
+                if (!base) return null;
+                let rows: InstagramFollower[];
+                try {
+                    rows = mergeRelationshipSnapshots(base.rows, candidate.rows, declaredCount, coveragePolicy);
+                } catch (error) {
+                    if (isRelationshipIncompleteError(error)) return null;
+                    throw error;
+                }
+                const baseRun = await loadMergeableRun(base.operationKey);
+                const candidateRun = await loadMergeableRun(candidate.operationKey);
+                if (!baseRun?.runId || !candidateRun || baseRun.runId === candidateRun.runId
+                    || candidateRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+                    return null;
+                }
+                const settledBase = await settleMergedRun(baseRun);
+                const settledCandidate = await settleMergedRun(candidateRun);
+                return {
+                    provider: 'apify' as const,
+                    inputHash: candidate.inputHash,
+                    operationKey: candidate.operationKey,
+                    rows,
+                    run: settledCandidate,
+                    primaryProviderRun: undefined,
+                    mergedProviderRun: { runId: settledBase.runId, operationKey: base.operationKey } as MergedRelationshipRun | undefined,
+                };
+            };
+            // After the last Actor of the paid chain is still short, read the list again with
+            // Coregent and merge each read with the largest earlier list.
+            const recollectRelationship = async (shortfall: RelationshipCoverageIncompleteError) => {
+                const chargeCap = Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
+                if (chargeCap > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) throw shortfall;
+                for (let round = 1; round <= RELATIONSHIP_RECOLLECTION_ROUNDS; round += 1) {
+                    const providerInput = canonicalProviderInput([
+                        'relationship-recollect-v1', String(round), apifyCanonicalInput,
+                    ]);
+                    const operationKey = createAnalysisV2ProviderOperationKey(operation, providerInput);
+                    let rows: readonly InstagramFollower[];
+                    try {
+                        rows = (await executeApify(
+                            providerInput, APIFY_COREGENT_FOLLOWING_ACTOR_ID, chargeCap, false, true
+                        )).rows;
+                        earlierListSources.push({ rows, operationKey });
+                    } catch (error) {
+                        if (!(error instanceof RelationshipCoverageIncompleteError)) throw error;
+                        const captured = earlierListSources.find(source => source.operationKey === operationKey);
+                        if (!captured) continue;
+                        rows = captured.rows;
+                    }
+                    const merged = await mergeWithEarlierList({
+                        rows, operationKey, inputHash: createAnalysisV2ProviderInputHash(providerInput),
+                    });
+                    if (merged) return merged;
+                }
+                throw shortfall;
             };
             const readFollowerSupplement = async (
                 replacementInput: string,
@@ -1189,12 +1300,31 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
-                        if (side === 'following') return verifyReplacement(await executeCoregentFollowing());
                         // The database admits an ordinary Coregent follower call up to this cap.
-                        if (coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
+                        if (side === 'followers'
+                            && coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
                             throw replacementError;
                         }
-                        return verifyReplacement(await executeCoregentFollowers());
+                        let coregent: Awaited<ReturnType<typeof executeCoregentFollowing>>;
+                        try {
+                            coregent = side === 'following'
+                                ? await executeCoregentFollowing() : await executeCoregentFollowers();
+                        } catch (coregentError) {
+                            if (!(coregentError instanceof RelationshipCoverageIncompleteError)) throw coregentError;
+                            return recollectRelationship(coregentError);
+                        }
+                        try {
+                            return verifyReplacement(coregent);
+                        } catch (mismatch) {
+                            // A later read that is much larger than the earlier lists fails the
+                            // 90% overlap of the larger list; its union with them may still hold.
+                            if (!(mismatch instanceof Error) || !mismatch.message.startsWith(
+                                'SCRAPING_RELATIONSHIP_REPLACEMENT_MISMATCH: overlap covers fewer than 90%'
+                            )) throw mismatch;
+                            const merged = await mergeWithEarlierList(coregent);
+                            if (!merged) throw mismatch;
+                            return merged;
+                        }
                     }
                 }
             };
@@ -1399,6 +1529,9 @@ export function createAnalysisV2RelationshipsExecutor(
                     providerOperationKey: completed.operationKey,
                     ...('primaryProviderRun' in completed && completed.primaryProviderRun
                         ? { primaryProviderRun: completed.primaryProviderRun }
+                        : {}),
+                    ...('mergedProviderRun' in completed && completed.mergedProviderRun
+                        ? { mergedProviderRun: completed.mergedProviderRun as MergedRelationshipRun }
                         : {}),
                 },
                 rows: relationshipRows(completed.rows),

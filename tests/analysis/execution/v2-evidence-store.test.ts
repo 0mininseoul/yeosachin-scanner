@@ -496,6 +496,47 @@ describe('analysis V2 evidence store', () => {
         );
     });
 
+    it('commits a merged relationship side through the two-run RPC and rejects a self-merge', async () => {
+        const rows = relationshipRows(2);
+        const { rpc, client } = rpcClient();
+        rpc.mockResolvedValueOnce({ data: sideResponse('following', rows), error: null });
+        const store = createAnalysisV2EvidenceStore(client);
+        const earlierOperation = `relationship-following:${'e'.repeat(64)}`;
+        const input = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'following' as const, declaredCount: 2, rows,
+            source: {
+                status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234',
+                providerOperationKey: validOperationKey('following'),
+                mergedProviderRun: { runId: 'EarlierRun1234', operationKey: earlierOperation },
+            },
+        };
+        await expect(store.checkpointRelationshipSide(input)).resolves.toEqual(sideResponse('following', rows));
+        expect(rpc).toHaveBeenCalledExactlyOnceWith(
+            ANALYSIS_V2_EVIDENCE_DATABASE_NAMES.checkpointMergedRelationshipRpc,
+            expect.objectContaining({
+                p_side: 'following',
+                p_provider_run_id: 'ApifyRun1234',
+                p_merged_run_id: 'EarlierRun1234',
+                p_merged_operation_key: earlierOperation,
+            })
+        );
+        for (const drift of [
+            { ...input, source: { ...input.source, mergedProviderRun: { runId: 'ApifyRun1234', operationKey: earlierOperation } } },
+            { ...input, source: { ...input.source, mergedProviderRun: { runId: 'EarlierRun1234', operationKey: input.source.providerOperationKey } } },
+            { ...input, source: { ...input.source, primaryProviderRun: { runId: 'EarlierRun1234', operationKey: earlierOperation } } },
+        ]) {
+            await expect(store.checkpointRelationshipSide(drift)).rejects.toThrow();
+        }
+        await expect(store.checkpointRelationshipSide({
+            ...input, source: { ...input.source, mergedProviderRun: {
+                runId: 'EarlierRun1234', operationKey: `relationship-followers:${'e'.repeat(64)}`,
+            } },
+        })).rejects.toThrow('invalid provider operation key');
+        expect(rpc).toHaveBeenCalledOnce();
+    });
+
     it('checkpoints an exact side identity and verifies the database echo', async () => {
         const rows = relationshipRows(2);
         const { rpc, client } = rpcClient();
