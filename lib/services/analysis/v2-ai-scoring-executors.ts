@@ -3419,23 +3419,26 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 ? 'corroborated_official' as const
                                 : 'uncorroborated_official' as const
                         : undefined;
-                    // profileTextGenderRule. A pet subject stands only when the display name or the
-                    // bio shows a pet. A bare Korean female given name settles an account the
-                    // feature stage left unresolved, unless a stage read it as male or it is an
-                    // official, business or pet account.
+                    // profileTextGenderRule. A pet subject stands only when the username, display
+                    // name or bio shows a pet. A bare Korean female given name settles an account
+                    // that every image stage left unresolved (decided in finalize, after the
+                    // resolver), unless a stage read it as male or it is an official or business
+                    // account. A dropped pet subject needs the surname form, as pets carry given names.
                     const screenedSubject = isNonpersonalFeatureSubject(features.result.features);
                     const petWithoutProfileText = profileTextGenderRule && screenedSubject
                         && features.result.features.subjectKind === 'pet'
-                        && !hasPetProfileTextSignal({ fullName: profile.fullName, bio: profile.bio });
-                    const femaleByDisplayName = profileTextGenderRule
+                        && !hasPetProfileTextSignal({
+                            username: profile.username, fullName: profile.fullName, bio: profile.bio,
+                        });
+                    const displayNameEligible = profileTextGenderRule
                         && featureBaseline === 'unresolved'
                         && features.result.features.gender !== 'male'
                         && gender.result.assessment.inferredGender !== 'male'
                         && modelAccountContext !== 'official_group_or_brand'
                         && (!screenedSubject || petWithoutProfileText)
-                        && koreanFemaleGivenName(profile.fullName) !== null;
-                    const baselineClassification = femaleByDisplayName ? 'verified_female' as const : featureBaseline;
-                    const couldResolveFemale = resolverHandle !== null
+                        && koreanFemaleGivenName(profile.fullName, { requireSurname: petWithoutProfileText }) !== null;
+                    const baselineClassification = featureBaseline;
+                    const couldResolveFemale = (resolverHandle !== null || displayNameEligible)
                         && (
                             baselineClassification === 'unresolved'
                             || baselineClassification === 'unresolved_stage_conflict'
@@ -3485,17 +3488,22 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                     : null;
                             const reconciliation = applyGenderResolution({
                                 baselineClassification,
-                                baselineSource: femaleByDisplayName
-                                    ? 'display_name'
-                                    : baselineClassification === 'verified_female'
-                                        || baselineClassification === 'verified_non_female'
-                                        ? 'feature'
-                                        : 'unknown',
+                                baselineSource: baselineClassification === 'verified_female'
+                                    || baselineClassification === 'verified_non_female'
+                                    ? 'feature'
+                                    : 'unknown',
                                 triage: gender.result.assessment,
                                 feature: features.result,
                                 resolver: readyResolver?.result ?? null,
                             });
-                            const status = reconciliation.finalClassification;
+                            // The display name settles the account at its baseline only when the
+                            // resolver, if it answered, did not read a man either.
+                            const femaleByDisplayName = displayNameEligible
+                                && reconciliation.finalClassification === 'unresolved'
+                                && readyResolver?.result.assessment.inferredGender !== 'male';
+                            const status = femaleByDisplayName
+                                ? 'verified_female' as const
+                                : reconciliation.finalClassification;
                             const genderResolutionStatus =
                                 !genderResolutionEnabled
                                     ? 'disabled' as const
@@ -3546,8 +3554,12 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                                 genderResultHash: gender.resultHash,
                                 featureOperationKey: features.operationKey,
                                 featureResultHash: features.resultHash,
-                                baselineClassification,
-                                classificationSource: reconciliation.classificationSource,
+                                baselineClassification: femaleByDisplayName
+                                    ? 'verified_female' as const
+                                    : baselineClassification,
+                                classificationSource: femaleByDisplayName
+                                    ? 'display_name' as const
+                                    : reconciliation.classificationSource,
                                 genderResolutionStatus,
                                 genderResolutionOperationKey:
                                     readyResolver?.operationKey ?? null,

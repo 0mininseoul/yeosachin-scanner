@@ -1,11 +1,12 @@
 -- Profile-text gender rules, pinned per paid order like the subject screen (20261208000500).
 -- A flagged request's profile stage applies two text rules after featureAnalysis:
 --   * Korean female given name: a public account whose display name is only a listed Korean
---     female given name (optionally after a surname) becomes a verified woman when the feature
---     stage left it unresolved, neither triage nor features read it as male, and it is not an
---     official, business or pet account. Its row says classification_source 'display_name'.
---   * Pet subject needs profile text: a screened pet subject stands only when the display name
---     or the bio shows a pet. Otherwise the outcome carries
+--     female given name (optionally after a surname) becomes a verified woman when it is still
+--     unresolved after the resolver, no stage (triage, features, resolver) read it as male, and
+--     it is not an official, business or pet account. Its row says classification_source
+--     'display_name', with baseline = terminal = verified_female.
+--   * Pet subject needs profile text: a screened pet subject stands only when the username,
+--     display name or bio shows a pet. Otherwise the outcome carries
 --     "nonpersonalSubjectOverride":"pet_without_profile_text" and the account is read as a
 --     person's; analysis_v2_outcome_nonpersonal_subject (gate, review and audit) honours it.
 -- The worker reads "profileTextGenderRule":"korean-name-pet-text-v1" from the runtime policy.

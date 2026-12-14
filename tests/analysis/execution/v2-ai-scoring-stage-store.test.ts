@@ -436,6 +436,24 @@ describe('analysis V2 AI/scoring stage store', () => {
                 outcome.feature!.finalGenderDecision = 'verified_female';
                 return outcome;
             })()],
+            ['an applied resolver result', {
+                ...displayNameOutcome(),
+                genderResolutionStatus: 'ready_applied' as const,
+                genderResolutionOperationKey: `gender-resolution:${digest('resolver')}`,
+                genderResolutionResultHash: digest('resolver-result'),
+            }],
+            ['a corroborated official account', {
+                ...displayNameOutcome(), accountContextOverride: 'official_group_or_brand' as const,
+            }],
+            ['a screened pet subject that still stands', (() => {
+                const outcome = displayNameOutcome();
+                outcome.feature!.features.subjectKind = 'pet';
+                outcome.feature!.features.evidenceSelectionIds = {
+                    ...outcome.feature!.features.evidenceSelectionIds,
+                    subjectKind: [outcome.feature!.analyzedSelectionIds[0]!],
+                };
+                return outcome;
+            })()],
         ])('rejects a display-name source with %s', async (_label, outcome) => {
             await expect(checkpoint(outcome)).rejects.toThrow('Display-name source');
         });
@@ -450,10 +468,17 @@ describe('analysis V2 AI/scoring stage store', () => {
             return { ...outcome, nonpersonalSubjectOverride: 'pet_without_profile_text' };
         }
 
-        it('keeps a dropped pet subject only when the stored name and bio show no pet', async () => {
+        it('keeps a dropped pet subject only when the stored username, name and bio show no pet', async () => {
             await expect(checkpoint(petOverride(''))).resolves.toMatchObject({ itemCount: 1 });
             await expect(checkpoint(petOverride('강아지 산책 일기'))).rejects.toThrow('Only a pet subject');
             await expect(checkpoint(petOverride('', 'uncertain'))).rejects.toThrow('Only a pet subject');
+            const dogUsername = petOverride('');
+            dogUsername.profile = { ...dogUsername.profile!, username: 'coco_dog' };
+            await expect(checkpoint(dogUsername)).rejects.toThrow('Only a pet subject');
+            // A dropped pet subject settles as a woman only in the surname form.
+            const bareName = petOverride('');
+            bareName.profile = { ...bareName.profile!, fullName: '서진' };
+            await expect(checkpoint(bareName)).rejects.toThrow('Display-name source');
         });
     });
 

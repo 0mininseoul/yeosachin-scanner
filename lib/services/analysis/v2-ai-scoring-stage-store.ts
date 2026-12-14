@@ -5,6 +5,7 @@ import { ANALYSIS_IMAGE_PREPARATION_FAILURE_REASONS } from '@/lib/services/ai/im
 import {
     featureAnalysisResultSchema,
     genderTriageResultSchema,
+    isNonpersonalFeatureSubject,
     partnerSafetyResultSchema,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
@@ -289,14 +290,21 @@ const profileOutcomeSchema = z.object({
             message: 'Gender resolution source requires an applied ready result.',
         });
     }
-    // profileTextGenderRule: the display name settles only a woman the feature stage left unresolved.
+    // profileTextGenderRule: the display name settles only a woman every image stage left
+    // unresolved, on a personal account (a dropped pet subject needs the surname form).
     if (value.classificationSource === 'display_name' && (
         value.status !== 'verified_female'
         || value.baselineClassification !== 'verified_female'
+        || value.genderResolutionStatus === 'ready_applied'
         || value.feature?.finalGenderDecision !== 'unresolved'
         || value.feature.features.gender === 'male'
+        || value.feature.features.accountContext === 'official_group_or_brand'
+        || value.accountContextOverride === 'official_group_or_brand'
+        || (isNonpersonalFeatureSubject(value.feature.features) && value.nonpersonalSubjectOverride === undefined)
         || value.triage?.assessment.inferredGender === 'male'
-        || koreanFemaleGivenName(value.profile?.fullName) === null
+        || koreanFemaleGivenName(value.profile?.fullName, {
+            requireSurname: value.nonpersonalSubjectOverride !== undefined,
+        }) === null
     )) {
         context.addIssue({
             code: 'custom',
@@ -306,7 +314,10 @@ const profileOutcomeSchema = z.object({
     }
     if (value.nonpersonalSubjectOverride !== undefined && (
         value.feature?.features.subjectKind !== 'pet'
-        || hasPetProfileTextSignal({ fullName: value.profile?.fullName, bio: value.profile?.bio })
+        || !isNonpersonalFeatureSubject(value.feature.features)
+        || hasPetProfileTextSignal({
+            username: value.profile?.username, fullName: value.profile?.fullName, bio: value.profile?.bio,
+        })
     )) {
         context.addIssue({
             code: 'custom',

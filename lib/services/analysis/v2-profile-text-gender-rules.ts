@@ -7,22 +7,24 @@
  *    Korean given name from the curated list below (optionally after a surname), and no stage
  *    read the account as male, it is a woman.
  * 2. A pet subject needs profile text. Pet photos alone do not make a pet account: the owner may
- *    post their dog. The model's pet subject stands only when the display name or the bio also
- *    shows a pet.
+ *    post their dog. The model's pet subject stands only when the username, the display name or
+ *    the bio also shows a pet.
  *
- * Both are pure text checks; the profile stage applies them and records the outcome.
+ * Both are pure text checks; the profile stage applies them and records the outcome. Stored
+ * checkpoints are re-validated with these lists, so v1 is frozen: a changed list or pattern
+ * needs a new rule version (tests/analysis/execution/v2-official-account-screening.test.ts
+ * pins a digest).
  */
 export const PROFILE_TEXT_GENDER_RULE = 'korean-name-pet-text-v1' as const;
 export type ProfileTextGenderRule = typeof PROFILE_TEXT_GENDER_RULE;
 
 /**
  * Clearly female two-syllable given names. Names commonly given to men too (지우, 지민, 유진,
- * 수빈, 지원, 지수, 수현, 민서, 윤서 …) are left out. 서진 and 다율 are in because the owner
- * reviewed them as women's names on a paid order (d4c2de66, 2026-12-14).
+ * 수빈, 지원, 지수, 수현, 민서, 윤서, 주연, 정은, 희정, 경희 …) are left out. 서진 and 다율
+ * are in because the owner reviewed them as women's names on a paid order (d4c2de66, 2026-12-14).
  */
 const KOREAN_FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
     '가영', '가윤', '가은',
-    '경희',
     '규리',
     '나래', '나리', '나연', '나영', '나윤', '나은',
     '다솜', '다연', '다율', '다은', '다인', '다현',
@@ -47,8 +49,8 @@ const KOREAN_FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
     '유나', '유리', '유정',
     '윤아', '윤지', '윤희',
     '은비', '은서', '은영', '은정', '은주', '은지', '은채', '은혜',
-    '정아', '정은',
-    '주아', '주연', '주희',
+    '정아',
+    '주아', '주희',
     '지아', '지연', '지영', '지유', '지윤', '지은', '지현', '지혜', '지희',
     '진아', '진희',
     '채린', '채아', '채원', '채윤', '채은',
@@ -57,7 +59,7 @@ const KOREAN_FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
     '해린',
     '현아', '현정', '현주', '현지',
     '혜린', '혜수', '혜원', '혜인', '혜정', '혜지', '혜진',
-    '희정', '희진',
+    '희진',
 ]);
 
 const KOREAN_SURNAMES: ReadonlySet<string> = new Set([
@@ -76,39 +78,63 @@ const KOREAN_COMPOUND_SURNAMES: ReadonlySet<string> = new Set([
 /** Letters, digits and marks other than complete Hangul syllables disqualify a display name. */
 const NON_HANGUL_TEXT = /[\p{L}\p{N}\p{M}]/u;
 const HANGUL_SYLLABLES = /[가-힣]/gu;
+/** Emoji presentation selectors and joiners belong to the emoji they follow ("지아❤️"). */
+const EMOJI_JOINERS = /[\uFE0E\uFE0F\u200D]/gu;
 
 /**
  * The listed female given name a display name consists of, or null. Decorations (spaces,
  * emoji, symbols, punctuation) are ignored; any other letter or digit means it is not a bare
- * Korean name ("Jia 지아", "지아22" and "지아 카페" do not match).
+ * Korean name ("Jia 지아", "지아22" and "지아 카페" do not match). With requireSurname only the
+ * surname form counts ("최서진", not "서진").
  */
-export function koreanFemaleGivenName(fullName: string | null | undefined): string | null {
-    const value = fullName?.normalize('NFC').trim() ?? '';
+export function koreanFemaleGivenName(
+    fullName: string | null | undefined,
+    options: { requireSurname?: boolean } = {},
+): string | null {
+    const value = fullName?.normalize('NFC').replace(EMOJI_JOINERS, '').trim() ?? '';
     if (!value || value.length > 40) return null;
     const hangul = value.match(HANGUL_SYLLABLES)?.join('') ?? '';
     if (NON_HANGUL_TEXT.test(value.replace(HANGUL_SYLLABLES, ''))) return null;
-    const given = hangul.length === 2 ? hangul
+    const given = hangul.length === 2 && !options.requireSurname ? hangul
         : hangul.length === 3 && KOREAN_SURNAMES.has(hangul[0]!) ? hangul.slice(1)
             : hangul.length === 4 && KOREAN_COMPOUND_SURNAMES.has(hangul.slice(0, 2)) ? hangul.slice(2)
                 : null;
     return given && KOREAN_FEMALE_GIVEN_NAMES.has(given) ? given : null;
 }
 
+// Lookarounds keep ordinary words out: 그냥, 반려자 (spouse), 고양이상 (a face type), 댕기,
+// 포메이션, 코기토. Rabbit emoji are left out: they decorate names more often than they mean a pet.
 const PET_PROFILE_TEXT = new RegExp([
-    '강아지', '멍멍', '멍뭉', '멍이', '댕', '냥', '고양이', '야옹', '반려', '집사', '견주', '애견', '애묘',
-    '(?<!카|럼|퍼)펫', '퍼피', '푸들', '말티', '포메', '비숑', '시츄', '시바견', '웰시', '코기', '리트리버',
-    '진돗', '닥스훈트', '치와와', '요크셔', '슈나우저', '코숏', '햄스터', '앵무', '고슴도치',
+    '강아지', '멍멍', '멍뭉', '멍이', '댕(?!기)', '(?<!그)냥', '고양이(?!상)', '야옹', '반려(?!자)', '집사',
+    '견주', '애견', '애묘',
+    '(?<!카|럼|퍼)펫', '퍼피', '푸들', '말티', '포메(?!이션)', '비숑', '시츄', '시바견', '웰시', '코기(?!토)',
+    '리트리버', '진돗', '닥스훈트', '치와와', '요크셔', '슈나우저', '코숏', '햄스터', '앵무', '고슴도치',
     '(?<![\\p{L}\\p{N}_])(?:dogs?|doggy|doggo|pupp(?:y|ies)|pups?|cats?|kitty|kittens?|kitties|pets?|meow|woof'
-        + '|corgi|poodle|maltese|pomeranian|bichon|shiba|retriever|hamster|bunny)(?![\\p{L}\\p{N}_])',
-    '🐶', '🐕', '🐩', '🦮', '🐱', '🐈', '🐾', '🐹', '🐰', '🐇', '🦜',
+        + '|corgi|poodle|maltese|pomeranian|bichon|shiba|retriever|hamster|bunny'
+        + '|meong(?:i|ie|meong)?|nyang(?:i|ie)?|daeng(?:i|daeng)?)(?![\\p{L}\\p{N}_])',
+    '🐶', '🐕', '🐩', '🦮', '🐱', '🐈', '🐾', '🐹', '🦜',
 ].join('|'), 'iu');
 
-/** True when the display name or the bio names a pet (Korean or English words, pet emoji). */
+/**
+ * True when the username, display name or bio names a pet (Korean or English words, pet
+ * emoji). Username separators (., _ and digits) count as word breaks ("coco_dog", "meong2").
+ */
 export function hasPetProfileTextSignal(input: {
+    username?: string | null;
     fullName: string | null | undefined;
     bio: string | null | undefined;
 }): boolean {
-    return [input.fullName, input.bio].some(text => (
+    const username = input.username?.replace(/[._\d]+/gu, ' ') ?? null;
+    return [username, input.fullName, input.bio].some(text => (
         !!text && PET_PROFILE_TEXT.test(text.normalize('NFC').slice(0, 2_200))
     ));
 }
+
+/** Digest input for the frozen v1 lists (see the module comment). */
+export const PROFILE_TEXT_GENDER_RULE_V1_SOURCE = [
+    [...KOREAN_FEMALE_GIVEN_NAMES].sort().join(','),
+    [...KOREAN_SURNAMES].sort().join(','),
+    [...KOREAN_COMPOUND_SURNAMES].sort().join(','),
+    PET_PROFILE_TEXT.source,
+    PET_PROFILE_TEXT.flags,
+].join('\n');

@@ -7043,8 +7043,31 @@ describe('v2.11 profile AI redelivery', () => {
             profile('fixture.minho', { fullName: '김민호', bio: '', postCount: 0 }),
             profile('fixture.coco', { fullName: '코코', bio: '강아지 일상', postCount: 1 }),
             profile('fixture.yerin.male', { fullName: '예린', bio: '', postCount: 0 }),
+            profile('fixture.jihyun', { fullName: '박지현', bio: '', postCount: 2 }),
+            profile('fixture.jiyoung', { fullName: '김지영', bio: '', postCount: 2 }),
+            profile('fixture.bomi', { fullName: '보미', bio: '', postCount: 1 }),
+            profile('fixture.nabi_dog', { fullName: '최나리', bio: '', postCount: 1 }),
         ];
-        const petSubjects = new Set(['최서진', '코코']);
+        const petSubjects = new Set(['최서진', '코코', '보미', '최나리']);
+        // The resolver reads 박지현 as a man with high confidence and 김지영 with low confidence.
+        const resolverMale = new Map([['박지현', 'high'], ['김지영', 'low']] as const);
+        const fullNameOf = (ids: readonly string[]) => accounts.find(account => ids.some(id => (
+            id.includes(account.username) || id.includes(account.username.replaceAll('.', '_'))
+        )))?.fullName ?? '';
+        const runGenderResolution = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runGenderResolution']>>(
+            async input => {
+                const ids = input.media.map(row => row.selectionId);
+                const male = resolverMale.get(fullNameOf(ids) as '박지현' | '김지영');
+                return {
+                    assessment: male
+                        ? { inferredGender: 'male', confidence: male, ownerConsistency: 'same_person',
+                            evidenceSelectionIds: ids.slice(0, 2) }
+                        : { inferredGender: 'unknown', confidence: 'low', ownerConsistency: 'not_visible',
+                            evidenceSelectionIds: [] },
+                    analyzedSelectionIds: ids,
+                };
+            },
+        );
         const runFeatures = vi.fn<NonNullable<AnalysisV2AiStageRuntimeDependencies['runFeatures']>>(
             async input => {
                 const ids = input.media.map(row => row.selectionId);
@@ -7095,6 +7118,7 @@ describe('v2.11 profile AI redelivery', () => {
                     result: triage(input.media.map(row => row.selectionId), 'unknown'),
                 })),
                 runFeatures,
+                runGenderResolution,
             });
             const job = context('profile_ai', {
                 jobKey: 'track:profile-ai:batch:0', batch: 0, aiStagePolicyVersion: AI_STAGE_POLICY_V211_VERSION,
@@ -7121,40 +7145,45 @@ describe('v2.11 profile AI redelivery', () => {
                 classificationSource: outcome.classificationSource as string,
                 mediaBundlePersisted: outcome.mediaBundlePersisted,
                 nonpersonalSubjectOverride: outcome.nonpersonalSubjectOverride as string | undefined,
+                genderResolutionStatus: outcome.genderResolutionStatus as string,
             }]));
         };
 
         await expect(run('korean-name-pet-text-v1', 'legacy')).rejects.toThrow(/POLICY_MISMATCH/);
+        const row = (
+            status: string, classificationSource: string, genderResolutionStatus: string,
+            options: { bundle?: boolean; override?: string } = {},
+        ) => ({
+            status, classificationSource, genderResolutionStatus,
+            mediaBundlePersisted: options.bundle ?? false,
+            nonpersonalSubjectOverride: options.override,
+        });
         expect(await run('korean-name-pet-text-v1')).toEqual({
             // A zero-post account named 신지아: only the name says who it is.
-            신지아: {
-                status: 'verified_female', classificationSource: 'display_name',
-                mediaBundlePersisted: true, nonpersonalSubjectOverride: undefined,
-            },
+            신지아: row('verified_female', 'display_name', 'not_eligible', { bundle: true }),
             // Dog photos with a human name and no pet text: a woman's account, not a pet account.
-            최서진: {
-                status: 'verified_female', classificationSource: 'display_name',
-                mediaBundlePersisted: true, nonpersonalSubjectOverride: 'pet_without_profile_text',
-            },
-            김민호: {
-                status: 'unresolved', classificationSource: 'unknown',
-                mediaBundlePersisted: false, nonpersonalSubjectOverride: undefined,
-            },
+            // The resolver ran and stayed inconclusive.
+            최서진: row('verified_female', 'display_name', 'ready_inconclusive', {
+                bundle: true, override: 'pet_without_profile_text',
+            }),
+            김민호: row('unresolved', 'unknown', 'not_eligible'),
             // The bio names a dog, so the pet subject stands.
-            코코: {
-                status: 'unresolved', classificationSource: 'unknown',
-                mediaBundlePersisted: false, nonpersonalSubjectOverride: undefined,
-            },
-            // A stage that read the account as male keeps it unresolved whatever the name.
-            예린: {
-                status: 'unresolved', classificationSource: 'unknown',
-                mediaBundlePersisted: false, nonpersonalSubjectOverride: undefined,
-            },
+            코코: row('unresolved', 'unknown', 'ready_inconclusive'),
+            // The username names a dog, so the pet subject stands even with a woman's name.
+            최나리: row('unresolved', 'unknown', 'ready_inconclusive'),
+            // A dropped pet subject needs the surname form: pets carry given names like 보미.
+            보미: row('unresolved', 'unknown', 'ready_inconclusive', { override: 'pet_without_profile_text' }),
+            // A stage that read the account as male keeps it out whatever the name.
+            예린: row('unresolved', 'unknown', 'not_eligible'),
+            박지현: row('verified_non_female', 'gender_resolution', 'ready_applied'),
+            김지영: row('unresolved', 'unknown', 'ready_inconclusive'),
         });
         // Orders without the pin keep the model's reading.
         const unpinned = await run(undefined);
-        expect(Object.values(unpinned).map(row => row.status)).toEqual(Array(5).fill('unresolved'));
-        expect(Object.values(unpinned).every(row => row.nonpersonalSubjectOverride === undefined)).toBe(true);
+        expect(Object.entries(unpinned).filter(([, value]) => value.status !== 'unresolved')
+            .map(([name, value]) => [name, value.status])).toEqual([['박지현', 'verified_non_female']]);
+        expect(Object.values(unpinned).some(value => value.classificationSource === 'display_name'
+            || value.nonpersonalSubjectOverride !== undefined)).toBe(false);
     });
 
     it('pins and runs feed-low feature keys on a LOW paid order with the feed marker', async () => {
