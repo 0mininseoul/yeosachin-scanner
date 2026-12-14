@@ -194,6 +194,35 @@ it.each([
     }
 });
 
+it('shows a browser code under each signed-out Preflight row', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const row = (id: string, mappingStatus: string, userName: string | null, visitorKey: string | null) => ({
+        inputAt: '2026-12-14T05:00:00.000+00:00', mappingStatus, userName,
+        attributionLabel: null, attributionOrigin: null, visitorKey, targetInstagramId: `target_${id}`, excludedInstagramId: null,
+        preflightId: null, preflightStatus: null, preflightStage: null, preflightErrorCode: null, preflightOutcomeAt: null,
+        preflightFollowersCount: null, preflightFollowingCount: null, preflightIsPrivate: null,
+        preflightRequiredPlanId: null, preflightScreenAvailable: false,
+    });
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async input => String(input).includes('/summary')
+        ? Response.json({ error: 'unavailable' }, { status: 503 })
+        : Response.json({ rows: [
+            row('a', 'anonymous_device', null, '0a1b2c3d'),
+            row('b', 'anonymous_device', null, '0a1b2c3d'),
+            row('c', 'anonymous_device', null, null),
+            row('d', 'authenticated_user', '김민연', null),
+        ], nextCursor: null }));
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<PreflightView refreshVersion={0} />));
+        const users = [...container.querySelectorAll('tbody tr')].map(tr => tr.children[1]?.textContent);
+        expect(users).toEqual(['비로그인브라우저 0a1b2c3d', '비로그인브라우저 0a1b2c3d', '비로그인브라우저 미상', '김민연로그인 사용자']);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
 it("opens the stored referrer origin from a Preflight row labelled '외부 참조: 기타'", async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const row = (id: string, attributionLabel: string, attributionOrigin: string | null) => ({
