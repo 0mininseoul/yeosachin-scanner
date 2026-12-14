@@ -275,14 +275,18 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
         // Only a notice still waiting, or one the worker left as a text: one it is sending is its to finish.
         // provider_message_id 'manual' marks the hand-sent text.
         case 'manual_sent': {
-            // The text the operator copied from the list, kept as sent; a notice that can no longer be written keeps none.
-            const { data: notice, error: noticeError } = await supabaseAdmin.from('cherry_notifications')
-                .select('subscription_id, kind, report_id, payload').eq('id', action.notificationId).maybeSingle();
-            assertNoDatabaseError('admin_manual_sent', noticeError);
-            const composed = notice ? await composeCherryNotice(notice as Parameters<typeof composeCherryNotice>[0], cherryNotificationStore).catch(() => null) : null;
+            // The text the operator copied from the list, kept as sent. Reading it must never stop the notice from
+            // being marked sent, and a notice that can no longer be written keeps whatever text it already had.
+            const text = await (async () => {
+                const { data: notice } = await supabaseAdmin.from('cherry_notifications')
+                    .select('subscription_id, kind, report_id, payload').eq('id', action.notificationId).maybeSingle();
+                if (!notice) return null;
+                const composed = await composeCherryNotice(notice as Parameters<typeof composeCherryNotice>[0], cherryNotificationStore);
+                return composed.outcome === 'ready' ? cherryNoticeText(composed.message) : null;
+            })().catch(() => null);
             return updateOne('cherry_notifications', action.notificationId, ['queued', 'manual'], {
                 status: 'sent', channel: 'sms', provider_message_id: 'manual', sent_at: now, error_code: null,
-                sent_text: composed?.outcome === 'ready' ? cherryNoticeText(composed.message) : null,
+                ...(text ? { sent_text: text } : {}),
             });
         }
         case 'manual_skip': {

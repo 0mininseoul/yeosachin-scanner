@@ -162,7 +162,8 @@ async function noticeText(
     counts: { current: Promise<MutualCounts> | null },
 ): Promise<Pick<CherryActivityNotice, 'text' | 'button' | 'textSource'>> {
     const rebuilt = await rebuildNotice(row, subscription, lastCheckBefore, counts);
-    return row.sent_text ? { text: row.sent_text, button: rebuilt.button, textSource: 'sent' } : rebuilt;
+    // Kept words describe a send that happened; a notice queued again or waiting to be sent by hand shows what would go out now.
+    return row.sent_text && row.status === 'sent' ? { text: row.sent_text, button: rebuilt.button, textSource: 'sent' } : rebuilt;
 }
 
 /**
