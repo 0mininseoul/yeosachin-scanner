@@ -127,6 +127,15 @@ describe('all-account Apify credit inventory', () => {
             .rejects.toThrow(APIFY_ACCOUNT_CREDIT_INVENTORY_PERSISTENCE_ERROR);
     });
 
+    it('reads an account that ran past its monthly limit as nothing left, and keeps the other accounts', async () => {
+        const rows = inventoryRows();
+        rows[0] = { ...rows[0]!, effectiveRemainingUsd: -1.4965 };
+
+        const loaded = await createApifyAccountCreditInventoryStore(rpcClient(rows)).load();
+        expect(loaded).toHaveLength(rows.length);
+        expect(loaded[0]!.effectiveRemainingUsd).toBe(0);
+    });
+
     it('requires canonical ten aliases, role labels, and explicit missing secondary state', async () => {
         const rows = inventoryRows();
         rows[1] = {

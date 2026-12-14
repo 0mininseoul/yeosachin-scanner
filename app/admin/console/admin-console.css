@@ -703,6 +703,52 @@ td.ac-empty { text-align: center; }
     .ac-ops-subs th:nth-child(4), .ac-ops-subs td:nth-child(4), .ac-ops-subs th:nth-child(6), .ac-ops-subs td:nth-child(6) { display: none; }
 }
 
+/* ---------- Cherry 서비스 운영: one subscription's collection, reports and notices by day ---------- */
+.ac-ops-subs tr.is-open > td { border-bottom-color: transparent; background: #fafbfc; }
+.ac-ops-row-acts .ac-btn + .ac-link { margin-left: 12px; }
+.ac-cact-tr > td { padding: 0 18px 18px; background: #fafbfc; white-space: normal; }
+.ac-cact { display: grid; gap: 14px; padding: 16px 18px 6px; border: 1px solid var(--ac-line); border-radius: 10px; background: var(--ac-panel); }
+.ac-cact-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 10px 20px; }
+.ac-cact-sum { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0; }
+.ac-cact-sum div { display: grid; gap: 2px; }
+.ac-cact-sum dt { color: var(--ac-muted); font-size: 11.5px; font-weight: 600; }
+.ac-cact-sum dd { margin: 0; font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ac-cact-sum dd small { margin-left: 6px; color: var(--ac-muted); font-size: 12px; font-weight: 500; }
+.ac-cact-dim { margin: 0; color: var(--ac-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.ac-cact-empty { padding: 6px 0 14px; }
+.ac-cact-days, .ac-cact-days ol, .ac-cact-accounts { margin: 0; padding: 0; list-style: none; }
+.ac-cact-days > li { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 0 14px; padding: 12px 0; border-top: 1px solid var(--ac-line-soft); }
+.ac-cact-days h4 { margin: 3px 0 0; font-size: 13px; font-weight: 700; }
+.ac-cact-row { --k: #3b4452; display: grid; grid-template-columns: 46px 104px minmax(0, 1fr); gap: 0 12px; align-items: start; padding: 6px 0 6px 12px; border-left: 2px solid var(--k); }
+.ac-cact-row + .ac-cact-row { margin-top: 6px; }
+.ac-cact-row.is-report { --k: #d4344a; }
+.ac-cact-row.is-notice { --k: #c79a00; }
+.ac-cact-time { color: var(--ac-muted); font-size: 12.5px; font-variant-numeric: tabular-nums; line-height: 22px; }
+.ac-cact-kind { color: var(--k); font-size: 12.5px; font-weight: 700; line-height: 22px; }
+.ac-cact-row.is-notice .ac-cact-kind { color: #8a6a00; }
+.ac-cact-main { display: grid; gap: 5px; min-width: 0; }
+.ac-cact-main p { margin: 0; font-size: 13.5px; overflow-wrap: anywhere; }
+.ac-cact-reading { margin-left: 4px; }
+.ac-cact-accounts { display: flex; flex-wrap: wrap; gap: 6px; }
+.ac-cact-accounts li { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 9px; border: 1px solid var(--ac-line); border-radius: 999px; background: #fff; font-size: 12.5px; }
+.ac-cact-accounts a { color: var(--ac-text); font-weight: 650; text-decoration: none; }
+.ac-cact-accounts a:hover { text-decoration: underline; }
+.ac-cact-accounts span { color: var(--ac-muted); }
+.ac-cact-accounts em { color: #8a6a00; font-size: 11.5px; font-style: normal; font-weight: 600; }
+.ac-cact-more { border-style: dashed !important; color: var(--ac-muted); }
+.ac-cact-msg { width: min(100%, 380px); margin: 2px 0; border: 1px solid var(--ac-line); border-radius: 12px; background: #fff; overflow: hidden; }
+.ac-cact-msg figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; background: #eef0f3; color: var(--ac-text-2); font-size: 11.5px; font-weight: 700; }
+.ac-cact-msg.is-kakao figcaption { background: #fee500; color: #3a2f00; }
+.ac-cact-msg figcaption span { font-weight: 500; opacity: 0.75; cursor: help; }
+.ac-cact-msg > p { padding: 11px 12px 12px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; }
+.ac-cact-msg-btn { display: block; margin: 0 12px 12px; padding: 8px; border-radius: 7px; background: #f3f4f6; color: var(--ac-text); font-size: 12.5px; font-weight: 650; text-align: center; text-decoration: none; }
+.ac-cact-msg-btn:hover { background: #e9ebef; }
+@media (max-width: 1180px) {
+    .ac-cact-days > li { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .ac-cact-row { grid-template-columns: 46px minmax(0, 1fr); }
+    .ac-cact-row .ac-cact-main { grid-column: 1 / -1; }
+}
+
 /* ---------- 주문 감사 상세: record strip + evidence rail (one line through seven numbered stops) ---------- */
 .ac-od-record { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0; margin: 0; border: 1px solid var(--ac-line); border-radius: 10px; background: var(--ac-panel); overflow: hidden; }
 .ac-od-record.is-block { border-color: #f1c9c4; }

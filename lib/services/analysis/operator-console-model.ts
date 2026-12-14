@@ -158,9 +158,10 @@ export function deriveEvidenceSteps(
     const final: EvidenceStep = {
         key: 'gender-final', title: '최종 성별 판정', measure: '남·여 확정 / 판정 대상',
         done: finalResolved, expected: screened, missing: publicUnavailable ?? null,
-        state: screened === 0 ? 'empty' : publicUnavailable === undefined ? 'unknown' : publicUnavailable > 0 ? 'missing' : 'ok',
+        state: publicUnavailable !== undefined && publicUnavailable > 0 ? 'missing'
+            : screened === 0 ? 'empty' : publicUnavailable === undefined ? 'unknown' : 'ok',
         accepted: false,
-        note: screened === 0 ? '판정할 공개 맞팔이 없습니다.'
+        note: screened === 0 && !publicUnavailable ? '판정할 공개 맞팔이 없습니다.'
             : publicUnavailable === undefined ? '프로필을 읽지 못한 건수가 따로 집계되지 않은 주문입니다. 아래 목록에서 조회 불가 건을 확인하세요.'
             : publicUnavailable > 0 ? `${count(publicUnavailable)}명은 프로필을 읽지 못해 판정하지 못했습니다. 성별 미확정(브랜드·반려동물 등)은 누락이 아닙니다.`
             : '판정 대상 전원을 판정했습니다. 성별 미확정(브랜드·반려동물 등)은 누락이 아닙니다.',

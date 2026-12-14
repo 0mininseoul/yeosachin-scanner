@@ -3,6 +3,7 @@ import {
     cherryAdminActionSchema, loadCherryAdminOverview, loadCherryLookupPreview, loadCherryMembers, loadCherrySubscriptionHistory, loadCherryTargetChecks,
     runCherryAdminAction,
 } from '@/lib/services/cherry/admin';
+import { loadCherrySubscriptionActivity } from '@/lib/services/cherry/admin-activity';
 import { loadCherrySupportWaitlists } from '@/lib/services/cherry/admin-waitlists';
 import { readCherryMutation } from '@/lib/services/cherry/session';
 
@@ -18,6 +19,10 @@ export async function GET(request: Request) {
         if (search.get('view') === 'members') return privateJson(await loadCherryMembers(records));
         if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory(records));
         if (search.get('view') === 'lookups') return privateJson(await loadCherryTargetChecks({ ...records, result: search.get('result') ?? undefined }));
+        if (search.get('view') === 'activity') {
+            const activity = await loadCherrySubscriptionActivity(search.get('id'));
+            return activity ? privateJson(activity) : privateJson({ error: 'not_found' }, 404);
+        }
         if (search.get('view') === 'lookup') {
             const preview = await loadCherryLookupPreview(search.get('id'));
             return preview ? privateJson(preview) : privateJson({ error: 'not_found' }, 404);

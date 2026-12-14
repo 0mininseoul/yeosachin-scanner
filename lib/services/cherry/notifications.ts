@@ -394,7 +394,9 @@ export async function deliverClaimedCherryNotification(
     }, deps);
     await store.settle(row, result.status === 'sent'
         // A notice sent again (after a release or a resend) is asked about again.
-        ? { status: 'sent', channel: result.channel, provider_message_id: result.messageId, sent_at: new Date().toISOString(), error_code: null, delivery_checked_at: null }
+        // sent_text keeps the words as they went out, for the console; an e-mail carries its link in the body.
+        ? { status: 'sent', channel: result.channel, provider_message_id: result.messageId, sent_at: new Date().toISOString(), error_code: null, delivery_checked_at: null,
+            sent_text: result.channel === 'email' ? cherryNoticeText(message) : message.text }
         : result.status === 'unconfirmed'
             ? { status: 'unconfirmed', channel: result.channel, error_code: result.code }
             : result.status === 'manual'

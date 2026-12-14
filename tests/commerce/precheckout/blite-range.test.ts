@@ -33,21 +33,18 @@ describe('computePrecheckoutBliteCandidateRange', () => {
         expect(range.max).toBeGreaterThan(0);
     });
 
-    it('scales up with a small account and keeps a broad, non-degenerate spread', () => {
-        const range = computePrecheckoutBliteCandidateRange(50, 80);
-        // circleCeiling=50, midpoint=round(50*0.12)=6 -> min=floor(6*0.6)=3, max=ceil(6*1.4)=9
-        expect(range).toEqual({ min: 3, max: 9 });
-    });
-
-    it('clamps very large accounts to a sane ceiling instead of an unbounded number', () => {
-        const range = computePrecheckoutBliteCandidateRange(10_000_000, 8_000_000);
-        expect(range.max).toBeLessThanOrEqual(560); // capped well below the raw follow counts
-        expect(range.min).toBeLessThan(range.max);
+    it('keeps every account with both counts inside 1~5, by the smaller count', () => {
+        expect(computePrecheckoutBliteCandidateRange(50, 80)).toEqual({ min: 1, max: 2 });
+        expect(computePrecheckoutBliteCandidateRange(99, 5_000)).toEqual({ min: 1, max: 2 });
+        expect(computePrecheckoutBliteCandidateRange(100, 100)).toEqual({ min: 1, max: 3 });
+        expect(computePrecheckoutBliteCandidateRange(312, 287)).toEqual({ min: 1, max: 3 });
+        expect(computePrecheckoutBliteCandidateRange(300, 400)).toEqual({ min: 2, max: 4 });
+        expect(computePrecheckoutBliteCandidateRange(1_200, 900)).toEqual({ min: 3, max: 5 });
+        expect(computePrecheckoutBliteCandidateRange(10_000_000, 8_000_000)).toEqual({ min: 3, max: 5 });
     });
 
     it('bounds the range by the smaller of followers/following for a lopsided account', () => {
-        const range = computePrecheckoutBliteCandidateRange(2_000_000, 1_000);
-        expect(range.max).toBeLessThanOrEqual(1_000);
+        expect(computePrecheckoutBliteCandidateRange(2_000_000, 60)).toEqual({ min: 1, max: 2 });
     });
 
     it('never produces a single-number output (only a min/max band)', () => {

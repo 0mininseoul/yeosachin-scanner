@@ -1,11 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
-import type { CherryAdminAction, loadCherryAdminOverview } from '@/lib/services/cherry/admin';
+import type { CherryAdminAction, CherryLatestCheck, CherryLatestNotice, loadCherryAdminOverview } from '@/lib/services/cherry/admin';
 import { CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/notice-number';
 import { CHERRY_NOTICE_KINDS, CherryManualNoticeRows } from './cherry-manual-notices';
+import { CherrySubscriptionActivityPanel, cherryNoticeDelivery } from './cherry-subscription-activity';
 import { CherryReportHistory, CherryReportRows, useCherryTargetReports } from './cherry-target-report-panel';
 import { CherryWaitlistCards } from './cherry-waitlists';
 import type { ChipTone } from './console-data';
@@ -326,35 +327,63 @@ function Inbox({ overview, reports, busy, act }: {
 
 // ---------- 이용 중인 구독 ----------
 
+/** The newest collection of the last day in a few words; older than that, only the last check time is known. */
+function LatestCheck({ check, lastCheckedAt }: { check: CherryLatestCheck | null; lastCheckedAt: unknown }) {
+    if (!check) return <span className="ac-ops-dim">{typeof lastCheckedAt === 'string' ? `${when(lastCheckedAt)} 확인` : '아직 없음'}</span>;
+    const tone: ChipTone = check.status === 'succeeded' ? 'ok' : check.status === 'failed' ? 'block' : check.status === 'running' ? 'info' : 'warn';
+    const label = check.status === 'succeeded' ? '성공' : check.status === 'failed' ? '실패' : check.status === 'running' ? '수집 중' : '대기';
+    return <><Chip tone={tone}>{label}</Chip><span className="ac-sub">{when(check.at)} · {check.kind === 'baseline' ? '첫 목록'
+        : check.status !== 'succeeded' ? text(check.errorCode ?? '매일 확인') : check.read.length > 0 ? `목록 읽음 · 새 맞팔 ${check.newCount ?? 0}명` : '수 그대로'}</span></>;
+}
+
+function LatestNotice({ notice }: { notice: CherryLatestNotice | null }) {
+    if (!notice) return <span className="ac-ops-dim">최근 7일 없음</span>;
+    const delivery = cherryNoticeDelivery({ status: notice.status, channel: notice.channel as 'alimtalk' | 'sms' | 'email' | null,
+        deliveryCheckedAt: notice.delivered ? notice.at : null, errorCode: null });
+    return <><Chip tone={delivery.tone}>{delivery.label}</Chip><span className="ac-sub">{when(notice.at)} · {CHERRY_NOTICE_KINDS[notice.kind] ?? notice.kind}</span></>;
+}
+
 function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; busy: boolean; act: Act }) {
+    const [open, setOpen] = useState<string | null>(null);
     // A late first list is on the operator (the Discord alert points here), so it comes first.
     const rows = [...overview.subscriptions].sort((a, b) => Number(b.baseline_late) - Number(a.baseline_late));
     return <section className="ac-card" aria-labelledby="ac-ops-subs-title">
         <div className="ac-card-h"><div>
             <h2 id="ac-ops-subs-title">이용 중인 구독<span className="ac-ops-count is-plain">{rows.length}</span></h2>
-            <p>끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</p>
+            <p>&apos;기록&apos;을 누르면 그 계정의 자동 수집, 새 맞팔 리포트, 보낸 알림톡 문구를 날짜순으로 봐요. 끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</p>
         </div></div>
         <div className="ac-table-box"><table className="ac-table ac-ops-subs" aria-label="이용 중인 구독">
-            <thead><tr>{['회원', '계정', '상태', '요금', '마지막 확인', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
-            <tbody>{rows.length === 0 ? <EmptyRow colSpan={8}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
+            <thead><tr>{['회원', '계정', '상태', '최근 수집', '최근 알림', '요금', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+            <tbody>{rows.length === 0 ? <EmptyRow colSpan={9}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
+                const id = String(row.id);
+                const expanded = open === id;
+                const panelId = `cherry-activity-${id}`;
                 const status = row.baseline_late ? { label: '첫 목록 지연', tone: 'block' as const }
                     : SUBSCRIPTION_STATUS[String(row.status)] ?? { label: text(row.status), tone: 'none' as const };
-                return <tr key={String(row.id)}>
+                return <Fragment key={id}><tr className={expanded ? 'is-open' : undefined}>
                     <td><b>{row.member_name ?? '-'}</b></td>
                     <td><b>@{text(row.target_username)}</b><span className="ac-sub">{count(row.followers_count)} / {count(row.following_count)} · {text(row.recipient_email)}</span></td>
                     <td><Chip tone={status.tone}>{status.label}</Chip>
                         {row.cancel_at_period_end ? <span className="ac-ops-dim"> 해지 예약</span> : null}
                         {Number(row.failure_streak) > 0 ? <span className="ac-ops-dim"> 실패 {String(row.failure_streak)}</span> : null}
                         {row.status_reason ? <span className="ac-sub">{text(row.status_reason)}</span> : null}</td>
+                    <td><LatestCheck check={row.last_check} lastCheckedAt={row.last_checked_at} />
+                        {typeof row.next_check_at === 'string' && row.status === 'active' ? <span className="ac-sub">다음 {when(row.next_check_at)}</span> : null}</td>
+                    <td><LatestNotice notice={row.last_notice} /></td>
                     <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원`}</td>
-                    <td className="ac-tabular">{when(row.last_checked_at)}</td>
                     <td className="ac-tabular">{day(row.current_period_end)}</td>
                     <td className="ac-tabular ac-ops-num">{WON.format(Number(row.items_used ?? 0))}</td>
-                    <td className="ac-ops-row-acts">{row.status === 'preparing' || row.status === 'active' ? <>
-                        <button type="button" className="ac-link" disabled={busy} onClick={() => void act({ action: 'recheck', subscriptionId: String(row.id) }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button>
-                        <button type="button" className="ac-link ac-ops-quiet" disabled={busy} onClick={() => void act({ action: 'end', subscriptionId: String(row.id) }, '이용을 끝내고 남은 기간 환불을 만들까요?')}>종료</button>
-                    </> : '-'}</td>
-                </tr>;
+                    <td className="ac-ops-row-acts">
+                        <button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined}
+                            onClick={() => setOpen(expanded ? null : id)}>{expanded ? '기록 접기' : '기록'}</button>
+                        {row.status === 'preparing' || row.status === 'active' ? <>
+                            <button type="button" className="ac-link" disabled={busy} onClick={() => void act({ action: 'recheck', subscriptionId: id }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button>
+                            <button type="button" className="ac-link ac-ops-quiet" disabled={busy} onClick={() => void act({ action: 'end', subscriptionId: id }, '이용을 끝내고 남은 기간 환불을 만들까요?')}>종료</button>
+                        </> : null}</td>
+                </tr>
+                {expanded ? <tr id={panelId} className="ac-cact-tr"><td colSpan={9}>
+                    <CherrySubscriptionActivityPanel subscriptionId={id} reloadKey={overview.loadedAt} />
+                </td></tr> : null}</Fragment>;
             })}</tbody>
         </table></div>
     </section>;
