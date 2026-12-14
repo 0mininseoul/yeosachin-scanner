@@ -111,7 +111,8 @@ export async function loadAdminLeadInputs(
             // A row saved before a host rule existed still names its source from the stored origin.
             attributionLabel: refineUnresolvedReferrerLabel(row.attributionLabel, row.attributionOrigin),
             attributionOrigin: row.attributionOrigin ?? null,
-            visitorKey: row.visitorKey ?? null,
+            // Only a signed-out row is known by its browser; the database sends no code for others.
+            visitorKey: row.mappingStatus === 'anonymous_device' ? row.visitorKey ?? null : null,
             targetInstagramId: row.targetInstagramId,
             excludedInstagramId: row.excludedInstagramId,
             preflightId: row.preflightId,
