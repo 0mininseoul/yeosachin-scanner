@@ -84,8 +84,9 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
     const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
-    // A separate Pro series: shown only once the overview returns proPayers for every bucket.
-    const showPro = buckets.length > 0 && buckets.every(bucket => bucket.proPayers !== undefined);
+    // A separate Pro series: shown only with the split Standard/Plus series (otherwise the combined
+    // 'Standard · Plus' series would double count Pro) and once every bucket returns proPayers.
+    const showPro = splitPlans && buckets.length > 0 && buckets.every(bucket => bucket.proPayers !== undefined);
     const knownCosts = buckets.map(bucket => apifyOnly ? bucket.apifyKnownCostUsd! : bucket.knownCostUsd);
     const estimatedCosts = buckets.map((bucket, index) => {
         const conservative = apifyOnly ? bucket.apifyConservativeCostUsd : bucket.conservativeCostUsd;

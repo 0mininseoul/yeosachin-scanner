@@ -424,6 +424,11 @@ it('shows a Pro payer series only when every overview bucket carries proPayers',
         await act(async () => root.render(<OverviewTrends key="no-pro" overview={build(day)} overviewError={null} />));
         expect(payersLegend()).not.toContain('Pro');
         expect(payersLegend()).toContain('Plus');
+        // proPayers without the Standard/Plus split: the combined series stays alone, no Pro series.
+        const { standardOnlyPayers: _standardOnly, plusPayers: _plus, ...unsplit } = day;
+        await act(async () => root.render(<OverviewTrends key="no-split" overview={build({ ...unsplit, proPayers: 1 })} overviewError={null} />));
+        expect(payersLegend()).toContain('Standard · Plus');
+        expect(payersLegend()).not.toContain('Pro');
     } finally {
         await act(async () => root.unmount());
         container.remove();
