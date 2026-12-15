@@ -17,7 +17,7 @@ import {
 } from '@/lib/services/analysis/preflight';
 
 // Task 9 (Pro plan DB functions) is built in three rounds that share this file and the
-// migration. Round a: groups 1, 2, 3, 7 and 8. Round b adds group 4 and round c groups 5
+// migration. Round a: groups 1, 2, 3, 7 and 8. Round b: group 4. Round c adds groups 5
 // and 6: add the names to PATCHED_SO_FAR, add spec rows to the migration, nothing else.
 
 const migration = readFileSync(
@@ -299,13 +299,15 @@ const GROUPS: Record<number, string[]> = {
 const ALL_PRO_FUNCTIONS = Object.values(LIVE_PINS).map((pin) => pin.signature);
 const ALL_PRO_NAMES = Object.keys(LIVE_PINS);
 
-// Round a: groups 1, 2, 3, 7 and 8 (10 functions). Round c replaces this with ALL_PRO_NAMES.
+// Rounds a and b: groups 1, 2, 3, 4, 7 and 8 (21 functions). Round c replaces this with ALL_PRO_NAMES.
 const PATCHED_SO_FAR = [
     ...GROUPS[1],
     ...GROUPS[2],
     ...GROUPS[3],
     ...GROUPS[7],
     ...GROUPS[8],
+    // Round b rows are appended after round a's, so the spec order ends with group 4.
+    ...GROUPS[4],
 ];
 
 const LEFT_ALONE = [
@@ -388,7 +390,7 @@ describe('Pro plan functions migration (static)', () => {
     });
 
     it('patches exactly the functions of the finished rounds, each inside the 44', () => {
-        expect(PATCHED_SO_FAR).toHaveLength(10);
+        expect(PATCHED_SO_FAR).toHaveLength(21);
         expect(PATCHED_SO_FAR.every((name) => ALL_PRO_NAMES.includes(name))).toBe(true);
         expect(specs.map((spec) => spec.name)).toEqual(PATCHED_SO_FAR);
         expect(new Set(specs.map((spec) => spec.name)).size).toBe(specs.length);
@@ -1037,5 +1039,296 @@ CREATE TABLE public.analysis_preflights (
             }
         }
         await db.close();
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan capacity and admission functions (group 4)', () => {
+    const live = (name: string): string => liveDefinition(name);
+    const patched = (name: string): string =>
+        applyPairs(live(name), specByName.get(name)!.pairs, name);
+    const IN3 = "IN ('basic', 'standard', 'plus')";
+    const IN4 = "IN ('basic', 'standard', 'plus', 'pro')";
+
+    it('patches the 11 group 4 functions, each with its own drift pin', () => {
+        for (const name of GROUPS[4]) {
+            expect(specByName.get(name), name).toBeDefined();
+            expect(specByName.get(name)!.md5, name).toBe(LIVE_PINS[name].md5);
+        }
+    });
+
+    it('adds pro to every plan allowlist that decides queueing, slot counting, admission and handoff', () => {
+        const allowlists: Record<string, number> = {
+            register_paid_analysis_capacity_v1: 1,
+            paid_analysis_capacity_available_v1: 1,
+            claim_paid_analysis_capacity_v1: 1,
+            admit_earlybird_fulfillment_core_20260730140000: 1,
+            rebind_expired_paid_earlybird_preflight: 1,
+            analysis_v2_reserve_preflight_admission_after_settlement_intern: 1,
+            handoff_ready_signed_paid_fulfillment_v1: 1,
+            create_or_replay_earlybird_fulfillment_request: 1,
+            analysis_v2_parallel_paid_order: 1,
+            recover_earlybird_schema_failed_fulfillment: 1,
+        };
+        for (const [name, count] of Object.entries(allowlists)) {
+            const text = patched(name);
+            expect(countOccurrences(text, IN4), name).toBe(count);
+            expect(text, name).not.toContain(IN3);
+        }
+    });
+
+    it('claim reads expected_pro_max_minutes for Pro the way it reads the Plus column', () => {
+        const text = patched('claim_paid_analysis_capacity_v1');
+        expect(text).toContain(
+            "WHEN 'plus' THEN v_policy.expected_plus_max_minutes\n" +
+                "                 WHEN 'pro' THEN v_policy.expected_pro_max_minutes END INTO v_expected_minutes"
+        );
+        expect(countOccurrences(text, 'expected_pro_max_minutes')).toBe(1);
+    });
+
+    it('admission core takes the largest plan from the stored catalog and keeps the over-capacity names', () => {
+        const text = patched('complete_analysis_v2_preflight_admission_core_20260730140000');
+        // Not CONSTANT any more: the plan list follows the stored snapshots.
+        expect(text).not.toContain('CONSTANT TEXT[]');
+        expect(text).toContain("v_plan_ids TEXT[] := ARRAY['basic', 'standard', 'plus'];");
+        expect(text).toContain(
+            "IF v_preflight.plan_catalog_snapshot ? 'pro' OR v_preflight.launch_status_snapshot ? 'pro' THEN\n" +
+                "        v_plan_ids := ARRAY['basic', 'standard', 'plus', 'pro'];"
+        );
+        expect(text.indexOf("v_plan_ids := ARRAY['basic', 'standard', 'plus', 'pro']")).toBeLessThan(
+            text.indexOf('FOREACH v_plan_id IN ARRAY v_plan_ids LOOP')
+        );
+        // The bound is the catalog itself, never a literal 1,200 or 1,500.
+        expect(text).not.toMatch(/\b(1200|1500)\b/);
+        expect(countOccurrences(text, "WHEN 'standard' THEN 2 WHEN 'plus' THEN 3 ELSE 4 END")).toBe(3);
+        expect(text).not.toContain('ELSE 3');
+        // Error and reason names stay as stored in DB rows and analytics.
+        expect(countOccurrences(text, "v_error_code := 'ANALYSIS_V2_OVER_PLUS_CAPACITY'")).toBe(1);
+        expect(countOccurrences(text, "v_unavailable_reason := 'over_plus_capacity'")).toBe(1);
+    });
+
+    it('admission rebuild and rebind loop over the keys present and rank Pro 4th', () => {
+        for (const name of [
+            'admit_earlybird_fulfillment_core_20260730140000',
+            'rebind_expired_paid_earlybird_preflight',
+        ]) {
+            const text = patched(name);
+            expect(text, name).not.toContain("IN ARRAY ARRAY['basic', 'standard', 'plus']");
+            expect(
+                countOccurrences(
+                    text,
+                    "WHEN v_preflight.plan_catalog_snapshot ? 'pro' OR v_preflight.launch_status_snapshot ? 'pro' THEN"
+                ),
+                name
+            ).toBe(3);
+            expect(countOccurrences(text, "THEN ARRAY['basic', 'standard', 'plus', 'pro']"), name).toBe(3);
+            expect(countOccurrences(text, "WHEN 'standard' THEN 2 WHEN 'plus' THEN 3 ELSE 4 END"), name).toBe(3);
+            expect(text, name).not.toContain('ELSE 3 END');
+            // A plan missing from the stored catalog fails closed instead of going NULL.
+            expect(text, name).toContain("->>'launchStatus' IS DISTINCT FROM 'production' THEN");
+        }
+        const admit = patched('admit_earlybird_fulfillment_core_20260730140000');
+        expect(countOccurrences(admit, "WHEN 'plus' THEN 3 WHEN 'pro' THEN 4")).toBe(3);
+        expect(patched('rebind_expired_paid_earlybird_preflight')).toContain(
+            "WHEN 'plus' THEN 3 WHEN 'pro' THEN 4 END)"
+        );
+    });
+
+    it('recovery lets Pro join the Plus branch and keeps the Basic/Standard-only adoption branch', () => {
+        const text = patched('recover_earlybird_schema_failed_fulfillment');
+        expect(text).toContain("(v_order.plan_id IN ('plus', 'pro') OR v_failed_request.error_message NOT IN (");
+        expect(text).not.toContain("v_order.plan_id = 'plus'");
+        expect(countOccurrences(text, "WHEN 'plus' THEN 3 WHEN 'pro' THEN 4 ELSE NULL END;")).toBe(3);
+        expect(text).toContain("THEN ARRAY['basic', 'standard', 'plus', 'pro']");
+        expect(text).toContain(
+            "WHEN v_preflight.plan_cards_snapshot ? 'pro' OR v_preflight.plan_catalog_snapshot ? 'pro' THEN"
+        );
+        expect(text).toContain("OR v_order.plan_id NOT IN ('basic', 'standard')\n");
+    });
+
+    it('does not touch the Plus-only or legacy pieces of these functions', () => {
+        const recovery = patched('recover_earlybird_schema_failed_fulfillment');
+        // The failed-request recovery proof requirement is the Plus rule, now shared with Pro.
+        expect(recovery).toContain('earlybird_checkpoint_recovery_proven');
+        for (const name of GROUPS[4]) {
+            const text = patched(name);
+            expect(text, name).not.toContain('allow_missing_10_or_5pct_v1');
+            expect(text, name).not.toMatch(/\b14900\b/);
+        }
+    });
+
+    describe('paid_analysis_capacity_available_v1 in PGlite', () => {
+        async function database(name: string): Promise<PGlite> {
+            const db = new PGlite();
+            await db.exec(`
+CREATE SCHEMA extensions;
+CREATE FUNCTION extensions.digest(text, text) RETURNS bytea LANGUAGE sql
+    AS $$ SELECT sha256(convert_to($1, 'UTF8')) $$;
+CREATE TABLE public.earlybird_orders (id uuid PRIMARY KEY, plan_id text, status text, preflight_id uuid);
+CREATE TABLE public.earlybird_fulfillments (
+    order_id uuid, request_id uuid, status text, capacity_acquired_at timestamptz,
+    capacity_queued_at timestamptz, lease_token uuid, lease_expires_at timestamptz);
+CREATE TABLE public.analysis_requests (id uuid PRIMARY KEY, status text);
+CREATE TABLE public.analysis_preflights (id uuid, admission_status text, admission_entitlement_jti_hash text);`);
+            await db.exec(name);
+            return db;
+        }
+
+        async function seed(db: PGlite): Promise<void> {
+            const plans = ['basic', 'standard', 'plus', 'pro', 'unknown_plan'];
+            for (const [index, plan] of plans.entries()) {
+                const id = `00000000-0000-4000-8000-00000000010${index}`;
+                await db.query(
+                    "INSERT INTO public.earlybird_orders VALUES ($1, $2, 'analysis_in_progress', NULL)",
+                    [id, plan]
+                );
+                await db.query("INSERT INTO public.analysis_requests VALUES ($1, 'processing')", [id]);
+                await db.query(
+                    "INSERT INTO public.earlybird_fulfillments(order_id, request_id, status) VALUES ($1, $1, 'analysis_in_progress')",
+                    [id]
+                );
+            }
+        }
+
+        it('counts a running Pro order against the slots, like Basic, Standard and Plus', async () => {
+            const patchedDb = await database(patched('paid_analysis_capacity_available_v1'));
+            await seed(patchedDb);
+            const after = await patchedDb.query<{ n: number }>(
+                'SELECT public.paid_analysis_capacity_available_v1(10) AS n'
+            );
+            expect(after.rows[0].n).toBe(6);
+            await patchedDb.close();
+
+            const liveDb = await database(live('paid_analysis_capacity_available_v1'));
+            await seed(liveDb);
+            const before = await liveDb.query<{ n: number }>(
+                'SELECT public.paid_analysis_capacity_available_v1(10) AS n'
+            );
+            expect(before.rows[0].n).toBe(7);
+            await liveDb.close();
+        });
+    });
+
+    describe('admission core in PGlite: the over-capacity bound is the largest stored plan', () => {
+        const CORE = 'complete_analysis_v2_preflight_admission_core_20260730140000';
+        const PREFLIGHT = '00000000-0000-4000-8000-000000000201';
+        const CLAIM = '00000000-0000-4000-8000-000000000202';
+        const legacySnapshots = {
+            launch: launchStatusSnapshot(),
+            catalog: planCatalogSnapshot(),
+            pricing: pricingSnapshot(),
+        };
+        const fourPlanSnapshots = {
+            launch: fixture.launch,
+            catalog: fixture.catalog,
+            pricing: fixture.pricing,
+        };
+
+        async function database(): Promise<PGlite> {
+            const db = new PGlite();
+            await db.exec(`
+CREATE TABLE public.analysis_preflights (
+    id uuid PRIMARY KEY, admission_generation integer, admission_status text, admission_claim_token uuid,
+    target_instagram_id text, status text, consumed_request_id uuid, expires_at timestamptz,
+    access_mode text, launch_status_snapshot jsonb, plan_catalog_snapshot jsonb, pricing_snapshot jsonb,
+    policy_versions_snapshot jsonb, target_followers_count integer, target_following_count integer,
+    target_is_private boolean, capacity_required_plan_id text, required_plan_id text,
+    plan_cards_snapshot jsonb, admission_refreshed_at timestamptz, admission_lease_expires_at timestamptz,
+    admission_error_code text, admission_target_followers_count integer,
+    admission_target_following_count integer, admission_capacity_required_plan_id text,
+    admission_required_plan_id text, admission_plan_cards_snapshot jsonb, updated_at timestamptz);
+CREATE FUNCTION public.analysis_v2_valid_policy_versions_snapshot(jsonb) RETURNS boolean
+    LANGUAGE sql AS 'SELECT true';`);
+            await db.exec('SET check_function_bodies = off');
+            for (const entry of [...VALIDATORS.map((item) => item.name), CORE]) {
+                await db.exec(patched(entry));
+            }
+            return db;
+        }
+
+        async function admit(
+            db: PGlite,
+            snapshots: { launch: unknown; catalog: unknown; pricing: unknown },
+            followers: number,
+            following: number
+        ) {
+            await db.exec('DELETE FROM public.analysis_preflights');
+            await db.query(
+                `INSERT INTO public.analysis_preflights
+                    (id, admission_generation, admission_status, admission_claim_token, target_instagram_id,
+                     status, expires_at, access_mode, launch_status_snapshot, plan_catalog_snapshot,
+                     pricing_snapshot, policy_versions_snapshot)
+                 VALUES ($1, 1, 'processing', $2, 'target.user', 'ready', now() + interval '10 minutes',
+                     'production', $3::jsonb, $4::jsonb, $5::jsonb, '{}'::jsonb)`,
+                [
+                    PREFLIGHT,
+                    CLAIM,
+                    JSON.stringify(snapshots.launch),
+                    JSON.stringify(snapshots.catalog),
+                    JSON.stringify(snapshots.pricing),
+                ]
+            );
+            const result = await db.query<{ admission_status: string; admission_error_code: string | null }>(
+                `SELECT * FROM public.${CORE}($1::uuid, 1, $2::uuid, 'target.user', $3, $4, false)`,
+                [PREFLIGHT, CLAIM, followers, following]
+            );
+            const stored = await db.query<{
+                capacity: string | null;
+                required: string | null;
+                pro_reason: string | null;
+            }>(
+                `SELECT admission_capacity_required_plan_id AS capacity, admission_required_plan_id AS required,
+                        admission_plan_cards_snapshot->'pro'->>'unavailableReason' AS pro_reason
+                   FROM public.analysis_preflights`
+            );
+            return { ...result.rows[0], ...stored.rows[0] };
+        }
+
+        it('a three-plan row blocks above 1,200 and still resolves Plus at 1,200', async () => {
+            const db = await database();
+            expect(await admit(db, legacySnapshots, 1_200, 1_200)).toMatchObject({
+                admission_status: 'ready',
+                admission_error_code: null,
+                capacity: 'plus',
+                required: 'plus',
+            });
+            expect(await admit(db, legacySnapshots, 1_201, 10)).toMatchObject({
+                admission_status: 'blocked',
+                admission_error_code: 'ANALYSIS_V2_OVER_PLUS_CAPACITY',
+            });
+            expect(await admit(db, legacySnapshots, 300, 300)).toMatchObject({
+                admission_status: 'ready',
+                capacity: 'basic',
+            });
+            await db.close();
+        });
+
+        it('a four-plan row admits Pro up to 1,500 and blocks above it with the same names', async () => {
+            const db = await database();
+            expect(await admit(db, fourPlanSnapshots, 1_300, 800)).toMatchObject({
+                admission_status: 'ready',
+                admission_error_code: null,
+                capacity: 'pro',
+                required: 'pro',
+            });
+            expect(await admit(db, fourPlanSnapshots, 1_500, 1_500)).toMatchObject({
+                admission_status: 'ready',
+                capacity: 'pro',
+            });
+            expect(await admit(db, fourPlanSnapshots, 1_201, 10)).toMatchObject({
+                admission_status: 'ready',
+                capacity: 'pro',
+            });
+            expect(await admit(db, fourPlanSnapshots, 1_501, 10)).toMatchObject({
+                admission_status: 'blocked',
+                admission_error_code: 'ANALYSIS_V2_OVER_PLUS_CAPACITY',
+                pro_reason: 'over_plus_capacity',
+            });
+            expect(await admit(db, fourPlanSnapshots, 1_100, 1_100)).toMatchObject({
+                admission_status: 'ready',
+                capacity: 'plus',
+                required: 'plus',
+            });
+            await db.close();
+        });
     });
 });
