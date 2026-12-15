@@ -67,6 +67,8 @@ export const APIFY_RELATIONSHIP_ACTOR_ID =
 export const DEFAULT_APIFY_RELATIONSHIP_BUILD = '0.0.98';
 export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-following-scraper';
 export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
+/** The official Actor's per-run ceiling: 1,500 rows x $0.002. */
+export const APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD = 3.0;
 const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
 export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
 const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
@@ -74,7 +76,7 @@ const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;
 // Reserve the highest slot rate, including the actor start fee scheduled for December 16.
 const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.00125;
 const APIFY_COREGENT_FOLLOWING_START_CHARGE_USD = 0.10;
-export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 1.60;
+export const APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD = 2.0;
 
 export function coregentFollowingMaximumCharge(declaredCount: number): number {
     return declaredCount * APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD
@@ -1160,7 +1162,7 @@ function relationshipDefinition(
         maximumLimit: integerSetting(
             env,
             'APIFY_RELATIONSHIP_MAX_RESULTS_PER_OPERATION',
-            1_200,
+            1_500,
             1,
             500_000
         ),
@@ -1333,8 +1335,8 @@ function officialRelationshipDefinition(
         actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
         actorBuild: APIFY_OFFICIAL_RELATIONSHIP_BUILD,
         minimumLimit: 1,
-        maximumLimit: Math.min(primary.maximumLimit, 1_200),
-        maximumEstimatedCostUsd: 2.4,
+        maximumLimit: Math.min(primary.maximumLimit, 1_500),
+        maximumEstimatedCostUsd: APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD,
         estimatedCostPerResultUsd: APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
         buildInput: (username, kind, resultsLimit) => ({
             usernames: [username],
@@ -1355,7 +1357,7 @@ function coregentRelationshipDefinition(
         actorBuild: APIFY_COREGENT_FOLLOWING_BUILD,
         ...(kind === 'followers' ? { memoryMbytes: 1_024 } : {}),
         minimumLimit: 1,
-        maximumLimit: Math.min(primary.maximumLimit, 1_200),
+        maximumLimit: Math.min(primary.maximumLimit, 1_500),
         maximumMetadataItems: 1,
         estimatedCostPerResultUsd: APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD,
         maximumEstimatedCostUsd: APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,

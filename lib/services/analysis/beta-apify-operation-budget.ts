@@ -53,7 +53,12 @@ export const BETATEST_APIFY_FROZEN_OPERATION_BUDGETS = Object.freeze({
         'target-comments': 0.234,
         'candidate-likers': 1.55,
     }),
-} satisfies Readonly<Record<PlanId, Readonly<BetaProviderOperationBudgetMap>>>);
+} satisfies Readonly<Record<Exclude<PlanId, 'pro'>, Readonly<BetaProviderOperationBudgetMap>>>);
+
+/** Free beta pools never serve Pro: it is a paid-only plan with no reviewed beta budget. */
+function assertBetaServesPlan(selectedPlanId: PlanId): asserts selectedPlanId is Exclude<PlanId, 'pro'> {
+    if (selectedPlanId === 'pro') throw new Error('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE');
+}
 
 function completeFamilyBudget(value: number): number {
     const normalized = Math.ceil(value * 1_000_000_000_000)
@@ -74,6 +79,7 @@ export function getRequiredBetaApifyOperationBudgetCatalog(
     selectedPlanId: PlanId,
     env: Record<string, string | undefined> = process.env
 ): Readonly<BetaProviderOperationBudgetMap> {
+    assertBetaServesPlan(selectedPlanId);
     const plan = getAnalysisPlan(selectedPlanId);
     const profileBatchCount = Math.ceil(
         plan.detailedMutualLimit / ANALYSIS_V2_PROFILE_BATCH_LIMIT
@@ -118,5 +124,6 @@ export function getBetaApifyOperationBudgetCatalog(
     _env: Record<string, string | undefined> = process.env
 ): Readonly<BetaProviderOperationBudgetMap> {
     void _env;
+    assertBetaServesPlan(selectedPlanId);
     return BETATEST_APIFY_FROZEN_OPERATION_BUDGETS[selectedPlanId];
 }

@@ -69,6 +69,7 @@ import {
     APIFY_FOLLOWER_SUPPLEMENT_RUN_HEADROOM_USD,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
     APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
+    APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD,
     APIFY_PUBLIC_SIGNAL_FOLLOWING_ACTOR_ID,
     APIFY_PUBLIC_SIGNAL_PAID_FOLLOWING_MAX_CHARGE_USD,
     publicSignalFollowingChargeCap,
@@ -1243,7 +1244,7 @@ export function createAnalysisV2RelationshipsExecutor(
                         if (!(error.cause instanceof RelationshipCoverageIncompleteError)) throw error;
                         const officialCharge = checkedMaximumCharge(
                             declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
-                            2.4,
+                            APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD,
                             'official Apify relationship fallback'
                         );
                         if (error.allowStandaloneFollowerSupplement) {
@@ -1343,7 +1344,7 @@ export function createAnalysisV2RelationshipsExecutor(
                             replacementActor,
                             existingReplacement?.maxChargeUsd ?? checkedMaximumCharge(
                                 declaredCount * APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD,
-                                2.4,
+                                APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD,
                                 'official Apify relationship fallback'
                             )
                         ), replacementActor === APIFY_RELATIONSHIP_ACTOR_ID);

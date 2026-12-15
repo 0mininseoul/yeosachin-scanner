@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { relationshipMaximumCharge } from '@/lib/services/analysis/v2-apify-operation-costs';
 import { AnalysisProviderAdmissionCapacityPendingError } from '@/lib/services/analysis/provider-admission-store';
 import { describe, it, expect, vi } from 'vitest';
 import { ApifyApiError } from 'apify-client';
@@ -23,7 +24,9 @@ vi.mock('@/lib/services/dev-ui/live-budget', () => ({
 
 import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+    APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD,
     APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD,
     APIFY_PROFILE_ACTOR_ID,
     APIFY_PROFILE_NO_ITEMS_ERROR,
     APIFY_PROFILE_SUMMARY_MAX_CHARGE_USD,
@@ -156,6 +159,20 @@ it('reads only the restricted, pinned Details dataset when reusing the retained 
 it('includes the Coregent actor-start charge for the smallest and largest supported runs', () => {
     expect(coregentFollowingMaximumCharge(1)).toBe(0.10125);
     expect(coregentFollowingMaximumCharge(1_200)).toBe(1.60);
+    expect(coregentFollowingMaximumCharge(1_500)).toBeCloseTo(1.975, 10);
+    expect(APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD).toBe(2.0);
+    expect(coregentFollowingMaximumCharge(1_500)).toBeLessThanOrEqual(APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD);
+});
+
+it('reserves the official relationship Actor at 0.002 per row up to a 3.0 ceiling', () => {
+    expect(APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD).toBe(3.0);
+    expect(1_500 * 0.002).toBeLessThanOrEqual(APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD);
+});
+
+it('prices a relationship run at declared x 0.00085 with a 1.3 default ceiling', () => {
+    expect(relationshipMaximumCharge(1_200, {})).toBeCloseTo(1.02, 10);
+    expect(relationshipMaximumCharge(1_500, {})).toBeCloseTo(1.275, 10);
+    expect(() => relationshipMaximumCharge(1_530, {})).toThrow('ANALYSIS_V2_COLLECTION_BUDGET_ERROR');
 });
 
 it('attributes Coregent rows to one following list and one stable account ID per username', () => {
@@ -1924,10 +1941,45 @@ describe('apifyProvider', () => {
         expect(listItems).toHaveBeenNthCalledWith(2, { offset: 1_000, limit: 201 });
     });
 
+    it('reads the Pro 1,500-result boundary on the primary, official and Coregent Actors', async () => {
+        const items = Array.from({ length: 1_500 }, (_, index) => relationshipItem(`u${index}`));
+        const primary = mockClient(items);
+        await expect(makeApifyProvider({ client: primary.client, env: {} }).getFollowers!('target', 1_500, {
+            maxChargeUsd: 1.275, recordUsage: vi.fn(),
+        })).resolves.toHaveLength(1_500);
+        expect(primary.listItems).toHaveBeenNthCalledWith(2, { offset: 1_000, limit: 501 });
+
+        const official = mockClient(items.map((_, index) => ({
+            sourceUsername: 'target', type: 'FOLLOWER', username: `u${index}`, fullName: '',
+            profilePicUrl: 'https://example.test/avatar.jpg', isPrivate: false, isVerified: false,
+        })));
+        await expect(makeApifyProvider({ client: official.client, env: {} }).getFollowers!('target', 1_500, {
+            actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, maxChargeUsd: 3.0, recordUsage: vi.fn(),
+        })).resolves.toHaveLength(1_500);
+        expect(official.call).toHaveBeenCalledWith(
+            { usernames: ['target'], resultsLimit: 1_500, dataToScrape: 'followers' },
+            expect.objectContaining({ maxItems: 1_500, maxTotalChargeUsd: 3.0 }),
+        );
+
+        const scope = { sourceProfile: { username: 'target', id: '1' }, relationshipType: 'FOLLOWER' };
+        const coregent = mockClient([
+            ...items.map((_, i) => ({
+                ...scope, rowType: 'relationship',
+                user: { id: String(i + 2), username: `follower_${i}`, isPrivate: false, isVerified: false },
+            })),
+            { ...scope, rowType: 'summary', coverage: { rowsReturned: 1_500, filteredOut: 0 } },
+        ]);
+        await expect(makeApifyProvider({ client: coregent.client, env: {} }).getFollowers!('target', 1_500, {
+            actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, credentialSlot: 'secondary' as const,
+            maxChargeUsd: coregentFollowingMaximumCharge(1_500), recordUsage: vi.fn(),
+            onBeforeRunStart: vi.fn(), onRunStarted: vi.fn(),
+        })).resolves.toHaveLength(1_500);
+    });
+
     it('rejects result and estimated-cost ceilings before starting the actor', async () => {
         const overLimit = mockClient([]);
         await expect(makeApifyProvider({ client: overLimit.client, env: {} })
-            .getFollowers!('target', 1_201)).rejects.toThrow('limit');
+            .getFollowers!('target', 1_501)).rejects.toThrow('limit');
         expect(overLimit.call).not.toHaveBeenCalled();
 
         const overCost = mockClient([]);
