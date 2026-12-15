@@ -1949,6 +1949,11 @@ describe('apifyProvider', () => {
         })).resolves.toHaveLength(1_500);
         expect(primary.listItems).toHaveBeenNthCalledWith(2, { offset: 1_000, limit: 501 });
 
+        // With the cost env unset, the definition's own ceiling (1.3) admits an unfenced 1,500-row read.
+        const unfenced = mockClient(items);
+        await expect(makeApifyProvider({ client: unfenced.client, env: {} }).getFollowers!('target', 1_500))
+            .resolves.toHaveLength(1_500);
+
         const official = mockClient(items.map((_, index) => ({
             sourceUsername: 'target', type: 'FOLLOWER', username: `u${index}`, fullName: '',
             profilePicUrl: 'https://example.test/avatar.jpg', isPrivate: false, isVerified: false,

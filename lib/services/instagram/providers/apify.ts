@@ -1170,7 +1170,7 @@ function relationshipDefinition(
         maximumEstimatedCostUsd: numberSetting(
             env,
             'APIFY_RELATIONSHIP_MAX_ESTIMATED_COST_USD_PER_OPERATION',
-            1.1,
+            1.3,
             0.00000001,
             100_000
         ),
