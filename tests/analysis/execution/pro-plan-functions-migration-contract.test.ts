@@ -5,6 +5,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { describe, expect, it } from 'vitest';
 import {
     ANALYSIS_PLAN_CATALOG,
+    LEGACY_PLAN_IDS,
     PLAN_IDS,
     PLAN_PRICING_VERSION,
 } from '@/lib/domain/analysis/plan-catalog';
@@ -24,6 +25,17 @@ const migration = readFileSync(
     new URL('../../../supabase/migrations/20261215091000_pro_plan_functions.sql', import.meta.url),
     'utf8'
 );
+// Pro is offered, so the default writers now emit four plans; these stay the three-plan snapshots
+// that requests created before Pro hold.
+const LEGACY_CATALOG = Object.fromEntries(
+    LEGACY_PLAN_IDS.map((planId) => [planId, ANALYSIS_PLAN_CATALOG[planId]])
+);
+const LEGACY_CATALOG_SNAPSHOT = {
+    plans: planCatalogSnapshot(LEGACY_CATALOG),
+    pricingVersion: PLAN_PRICING_VERSION,
+    prices: pricingSnapshot(LEGACY_CATALOG),
+};
+
 const fixture = JSON.parse(
     readFileSync(new URL('./fixtures/pro-plan-snapshots.json', import.meta.url), 'utf8')
 ) as Record<'launch' | 'catalog' | 'cards' | 'pricing', Record<string, unknown>>;
@@ -504,18 +516,15 @@ describe('Pro plan snapshot fixture', () => {
         }
     });
 
-    it('is a Pro-required card set and keeps the default writers at the legacy three plans', () => {
+    it('is a Pro-required card set, and the default writers emit four plans while Pro is offered', () => {
         const cards = fixture.cards as Record<string, { selectionState: string }>;
         expect(Object.entries(cards).filter(([, card]) => card.selectionState === 'required'))
             .toEqual([['pro', expect.anything()]]);
-        expect(Object.keys(launchStatusSnapshot())).toEqual(['basic', 'standard', 'plus']);
-        expect(Object.keys(planCatalogSnapshot())).toEqual(['basic', 'standard', 'plus']);
-        expect(Object.keys(pricingSnapshot())).toEqual(['basic', 'standard', 'plus']);
-        expect(Object.keys(planCardsSnapshot(readySnapshot(300, 300, false)))).toEqual([
-            'basic',
-            'standard',
-            'plus',
-        ]);
+        expect(Object.keys(launchStatusSnapshot())).toEqual([...PLAN_IDS]);
+        expect(Object.keys(planCatalogSnapshot())).toEqual([...PLAN_IDS]);
+        expect(Object.keys(pricingSnapshot())).toEqual([...PLAN_IDS]);
+        expect(Object.keys(planCardsSnapshot(readySnapshot(300, 300, false)))).toEqual([...PLAN_IDS]);
+        expect(Object.keys(launchStatusSnapshot(LEGACY_CATALOG))).toEqual([...LEGACY_PLAN_IDS]);
     });
 });
 
@@ -661,14 +670,15 @@ describe.skipIf(!hasLive)('Pro plan validators and coverage policy in PGlite', (
     const legacy = () => {
         const result = buildReadyPreflightSnapshot(
             { username: 'target.user', followersCount: 300, followingCount: 300, isPrivate: false },
-            'production'
+            'production',
+            LEGACY_CATALOG_SNAPSHOT
         );
         if (typeof result === 'string') throw new Error(result);
         return {
-            launch: launchStatusSnapshot(),
-            catalog: planCatalogSnapshot(),
+            launch: launchStatusSnapshot(LEGACY_CATALOG),
+            catalog: planCatalogSnapshot(LEGACY_CATALOG),
             cards: planCardsSnapshot(result),
-            pricing: pricingSnapshot(),
+            pricing: pricingSnapshot(LEGACY_CATALOG),
         } as Record<'launch' | 'catalog' | 'cards' | 'pricing', Record<string, unknown>>;
     };
 
@@ -922,12 +932,13 @@ CREATE TABLE public.analysis_preflights (
     const legacy = (followers: number) => {
         const result = buildReadyPreflightSnapshot(
             { username: 'target.user', followersCount: followers, followingCount: followers, isPrivate: false },
-            'production'
+            'production',
+            LEGACY_CATALOG_SNAPSHOT
         );
         if (typeof result === 'string') throw new Error(result);
         return {
-            launch: launchStatusSnapshot(),
-            catalog: planCatalogSnapshot(),
+            launch: launchStatusSnapshot(LEGACY_CATALOG),
+            catalog: planCatalogSnapshot(LEGACY_CATALOG),
             cards: planCardsSnapshot(result),
             requiredPlan: result.requiredPlan,
             capacityPlan: result.capacityRequiredPlan,
@@ -1217,9 +1228,9 @@ CREATE TABLE public.analysis_preflights (id uuid, admission_status text, admissi
         const PREFLIGHT = '00000000-0000-4000-8000-000000000201';
         const CLAIM = '00000000-0000-4000-8000-000000000202';
         const legacySnapshots = {
-            launch: launchStatusSnapshot(),
-            catalog: planCatalogSnapshot(),
-            pricing: pricingSnapshot(),
+            launch: launchStatusSnapshot(LEGACY_CATALOG),
+            catalog: planCatalogSnapshot(LEGACY_CATALOG),
+            pricing: pricingSnapshot(LEGACY_CATALOG),
         };
         const fourPlanSnapshots = {
             launch: fixture.launch,
@@ -1671,9 +1682,9 @@ describe.skipIf(!hasLive)('Pro plan preflight creation: pricing and catalog must
         applyPairs(liveDefinition(name), specByName.get(name)!.pairs, name);
     const INVALID = 'ANALYSIS_V2_INVALID_PREFLIGHT_INPUT';
     const legacy = {
-        launch: launchStatusSnapshot(),
-        catalog: planCatalogSnapshot(),
-        pricing: pricingSnapshot(),
+        launch: launchStatusSnapshot(LEGACY_CATALOG),
+        catalog: planCatalogSnapshot(LEGACY_CATALOG),
+        pricing: pricingSnapshot(LEGACY_CATALOG),
     } as Record<'launch' | 'catalog' | 'pricing', unknown>;
     const fourPlan = {
         launch: fixture.launch,

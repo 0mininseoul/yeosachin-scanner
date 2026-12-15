@@ -44,6 +44,19 @@ const runtime = vi.hoisted(() => ({
     model: vi.fn(),
     queue: [] as Record<string, string | number>[],
 }));
+// This fixture database holds the production migrations up to the Dev overlays and not the
+// Pro plan patches (they rewrite live definitions by exact text), so it only accepts the
+// three-plan snapshots that requests created before Pro hold. Keep writing those here.
+vi.mock('@/lib/domain/analysis/plan-catalog', async (original) => {
+    const actual = await original<typeof import('@/lib/domain/analysis/plan-catalog')>();
+    return {
+        ...actual,
+        OFFERED_PLAN_IDS: actual.LEGACY_PLAN_IDS,
+        OFFERED_ANALYSIS_PLAN_CATALOG: Object.freeze(Object.fromEntries(
+            actual.LEGACY_PLAN_IDS.map(planId => [planId, actual.ANALYSIS_PLAN_CATALOG[planId]])
+        )),
+    };
+});
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: runtime.admin }));
 vi.mock('@/lib/supabase/server', () => ({ createClient: runtime.session }));
 vi.mock('@/lib/services/dev-ui/live-runtime', async (original) => ({

@@ -8,8 +8,8 @@ import {
 } from '../../../../lib/domain/earlybird/catalog';
 import {
     ANALYSIS_PLAN_CATALOG,
-    LEGACY_PLAN_IDS,
     OFFERED_PLAN_IDS,
+    PLAN_IDS,
     PLAN_PRICING_VERSION,
 } from '@/lib/domain/analysis/plan-catalog';
 
@@ -80,7 +80,7 @@ describe('earlybird presale catalog', () => {
         expect(isPaidEarlybirdPlanId('pro')).toBe(true);
     });
 
-    it('keeps Pro supported but not offered until the launch PR', () => {
-        expect(OFFERED_PLAN_IDS).toEqual(LEGACY_PLAN_IDS);
+    it('offers every plan in the catalog, Pro included', () => {
+        expect(OFFERED_PLAN_IDS).toEqual(PLAN_IDS);
     });
 });

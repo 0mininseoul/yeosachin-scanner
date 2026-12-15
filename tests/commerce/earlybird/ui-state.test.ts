@@ -903,7 +903,7 @@ describe('earlybird analyze UI state', () => {
     });
 });
 
-describe('Pro plan support before Pro is offered', () => {
+describe('Pro plan offered', () => {
     it('lets a top-tier card be selected only when it is the required plan', () => {
         expect(isEarlybirdPlanSelectable({ planId: 'pro', selectionState: 'required' }, 'plus')).toBe(false);
         expect(isEarlybirdPlanSelectable({ planId: 'pro', selectionState: 'required' }, 'pro')).toBe(true);
@@ -931,12 +931,11 @@ describe('Pro plan support before Pro is offered', () => {
         }).success).toBe(true);
     });
 
-    it('keeps the gift headline at the best offered discount (69) and shows no Pro card in this release', () => {
-        expect(EARLYBIRD_GIFT_PERCENT).toBe(69);
+    it('raises the gift headline to the best offered discount (70) and shows the Pro card', () => {
+        expect(EARLYBIRD_GIFT_PERCENT).toBe(70);
         const demo = demoReadyPreflight({ id: '223e4567-e89b-42d3-a456-426614174000', created_at: '2026-07-01T00:00:00.000Z' });
-        expect(demo.plans.map(plan => plan.planId)).toEqual(['basic', 'standard', 'plus']);
+        expect(demo.plans.map(plan => plan.planId)).toEqual(['basic', 'standard', 'plus', 'pro']);
         const preview = renderToStaticMarkup(createElement(PurchasePreview, { clientKey: null }));
-        expect(preview).not.toContain('>Pro<');
         expect(preview).toContain('Standard');
     });
 });

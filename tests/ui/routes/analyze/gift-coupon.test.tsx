@@ -131,7 +131,7 @@ async function tapDetails() {
 it('opens the gift box at the first plan screen of this browser, then the plans on its clock', async () => {
     await tapDetails();
     expect(button('지금 분석하기')).toBeUndefined();
-    expect(dialog()?.textContent).toContain('최대 69% 할인 쿠폰이도착했어요');
+    expect(dialog()?.textContent).toContain('최대 70% 할인 쿠폰이도착했어요');
     expect(dialog()?.textContent).toContain('얼리버드 판독 특별 혜택');
     expect(dialog()?.textContent).toContain('20분 한정 특별 할인');
     expect(dialog()?.textContent).not.toContain('판독기가 선물을 보냈어요');
@@ -148,7 +148,7 @@ it('opens the gift box at the first plan screen of this browser, then the plans 
     expect(tracked('earlybird_gift_claimed')).toEqual([{ preflight_id: PREFLIGHT_ID }]);
 
     const bar = container.querySelector('[data-gift-bar]');
-    expect(bar?.textContent).toMatch(/^최대 69%할인 혜택 종료까지(19:5\d|20:00)$/);
+    expect(bar?.textContent).toMatch(/^최대 70%할인 혜택 종료까지(19:5\d|20:00)$/);
     expect(container.textContent).not.toContain('얼리버드 할인 종료까지');
     expect(container.textContent).toContain('선물 쿠폰 적용 중');
     expect(container.textContent).toContain('3,900원');
