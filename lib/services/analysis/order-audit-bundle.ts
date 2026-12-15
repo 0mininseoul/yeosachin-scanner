@@ -109,6 +109,8 @@ export const genderCountsSchema = z.object({
     finalResolved: countSchema,
     publicNonpersonalConfirmed: countSchema.optional(),
     publicUnresolved: countSchema.optional(),
+    /** Public accounts whose profile could not be read, so no judgment exists. Part of publicUnresolved. */
+    publicUnavailable: countSchema.optional(),
 }).strict();
 
 export const riskCountsSchema = z.object({

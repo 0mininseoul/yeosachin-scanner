@@ -11,7 +11,7 @@ import {
     type OrderAuditSummary,
     type RiskAuditRow,
 } from '@/lib/services/analysis/order-audit-bundle';
-import { deriveFirstDivergence } from '@/lib/services/analysis/operator-console-model';
+import { deriveEvidenceSteps, type EvidenceStep } from '@/lib/services/analysis/operator-console-model';
 import { stageSpecs } from '../analysis-audit/workbench';
 import {
     PAGE_SIZE,
@@ -33,7 +33,7 @@ import {
     type OrderCustomer,
     type Tone,
 } from './console-data';
-import { Card, Chip, ErrorNotice, Loading, Meter, Segmented } from './console-ui';
+import { Card, Chip, ErrorNotice, Loading, Segmented } from './console-ui';
 import { GenderReviewActions, GenderReviewChoices, useGenderReview, type GenderReviewEditor } from './gender-review';
 
 type StageSpec = ReturnType<typeof stageSpecs>[number];
@@ -62,39 +62,42 @@ const COMPONENT_LABEL: Record<string, string> = {
     weakPartnerAdjustment: '관계 안전 조정',
 };
 
-function stageTone(spec: StageSpec): Tone {
-    if (spec.declared === null || spec.collected === null || (spec.declared === 0 && spec.collected === 0)) return 'none';
-    if (spec.declared === spec.collected) return 'ok';
-    return spec.collected === 0 ? 'block' : 'warn';
+/** How a step reads at a glance. "누락" = rows the pipeline should have produced and did not. */
+function stepBadge(step: EvidenceStep): { tone: Tone; label: string } {
+    if (step.state === 'missing') return { tone: 'block', label: `누락 ${formatCount(step.missing)}건` };
+    if (step.accepted) return { tone: 'none', label: `허용 범위 · ${formatCount(step.missing)}건` };
+    if (step.state === 'unknown') return { tone: 'none', label: '수 미상' };
+    if (step.state === 'empty') return { tone: 'none', label: '대상 없음' };
+    return { tone: 'ok', label: '누락 없음' };
 }
 
-const STAGE_LABEL: Record<Tone, string> = { ok: '완전', warn: '불완전', block: '미수집', none: '미상' };
+function EvidenceRail({ steps, activeKey, onSelect }: {
+    steps: readonly EvidenceStep[]; activeKey: string | undefined; onSelect: (key: string) => void;
+}) {
+    return <div className="ac-ev-scroll"><ol className="ac-ev-rail">
+        {steps.map((step, index) => {
+            const badge = stepBadge(step);
+            const selected = step.key === activeKey;
+            return <li key={step.key} className={`ac-ev-step is-${badge.tone}${selected ? ' is-sel' : ''}`}>
+                <button type="button" aria-pressed={selected} onClick={() => onSelect(step.key)}>
+                    <span className="ac-ev-dot" aria-hidden="true">{index + 1}</span>
+                    <span className="ac-ev-t"><span className="ac-sr">{index + 1}단계 </span>{step.title}</span>
+                    <span className="ac-ev-c">{formatCount(step.done)}<small> / {formatCount(step.expected)}</small></span>
+                    <span className="ac-ev-m">{step.measure}</span>
+                    <span className="ac-ev-b">{badge.label}</span>
+                </button>
+            </li>;
+        })}
+    </ol></div>;
+}
 
-function RelationshipCoverageDetails({ followers, following }: Pick<OrderAuditSummary, 'followers' | 'following'>) {
-    const rows = [
-        { label: '팔로워', ...followers },
-        { label: '팔로잉', ...following },
-    ].map(row => ({
-        ...row,
-        missing: row.declared === null || row.collected === null
-            ? null
-            : Math.max(0, row.declared - row.collected),
-    }));
-    const hasMissing = rows.some(row => row.missing !== null && row.missing > 0);
-    return <Card title="관계 수집 현황" description={hasMissing ? '미수집 항목 · 맞팔 여부 미확인' : undefined}>
-        <div className="ac-table-box">
-            <table className="ac-table">
-                <caption className="ac-sr">팔로워·팔로잉 관계 수집 현황</caption>
-                <thead><tr><th scope="col">관계</th><th scope="col">선언</th><th scope="col">수집</th><th scope="col">미수집</th></tr></thead>
-                <tbody>{rows.map(row => <tr key={row.label}>
-                    <th scope="row">{row.label}</th>
-                    <td className="ac-num">{formatCount(row.declared)}</td>
-                    <td className="ac-num">{formatCount(row.collected)}</td>
-                    <td className="ac-num">{formatCount(row.missing)}</td>
-                </tr>)}</tbody>
-            </table>
-        </div>
-    </Card>;
+function EvidenceStepNote({ step, number }: { step: EvidenceStep; number: number }) {
+    const badge = stepBadge(step);
+    return <div className={`ac-ev-note is-${badge.tone}`}>
+        <div className="ac-ev-note-h"><b>{number}단계 · {step.title}</b><Chip tone={badge.tone}>{badge.label}</Chip></div>
+        <p>{step.note}</p>
+        {step.parts.length > 0 ? <dl>{step.parts.map(part => <div key={part.label}><dt>{part.label}</dt><dd>{formatCount(part.value)}</dd></div>)}</dl> : null}
+    </div>;
 }
 
 function ledgerValue(value: unknown): string {
@@ -213,7 +216,7 @@ function StageRows({ payload, spec, editor }: { payload: OrderAuditLoadPayload; 
     return <p className="ac-empty">이 구간의 데이터를 찾지 못했습니다.</p>;
 }
 
-function StagePanel({ requestId, spec }: { requestId: string; spec: NumberedStage }) {
+function StagePanel({ requestId, spec, step }: { requestId: string; spec: NumberedStage; step: EvidenceStep }) {
     const [filter, setFilter] = useState(spec.filter);
     const [cursor, setCursor] = useState(0);
     const [payload, setPayload] = useState<OrderAuditLoadPayload | null>(null);
@@ -245,8 +248,8 @@ function StagePanel({ requestId, spec }: { requestId: string; spec: NumberedStag
     const reviewVersionMatches = Boolean(payload && editor.review && payload.summary.version === editor.review.bundleVersion);
 
     return <Card
-        title={`STEP ${spec.number} · ${spec.title}`}
-        description={`${spec.subtitle} · 수집 ${formatCount(spec.collected)} / 선언 ${formatCount(spec.declared)}`}
+        title={`${spec.number}단계 · ${step.title} 목록`}
+        description={`${spec.subtitle} · ${step.measure} ${formatCount(step.done)} / ${formatCount(step.expected)}`}
         actions={<>
             {spec.filters.length > 1 ? <Segmented label="목록 필터" value={filter}
                 onChange={value => { if (value === filter) return; begin(); setFilter(value); setCursor(0); }}
@@ -483,8 +486,11 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
         return () => controller.abort();
     }, [onSummary, order, reload, requestId]);
 
-    const specs = useMemo(() => (summary ? stageSpecs(summary).map((spec, index) => ({ ...spec, number: index + 1 })) : []), [summary]);
-    const divergence = useMemo(() => deriveFirstDivergence(specs.map(spec => ({ key: spec.key, declared: spec.declared, collected: spec.collected }))), [specs]);
+    const toleratedRelationshipGap = Boolean(summary && order?.bundle?.version === summary.version
+        && order.bundle.relationshipCountGapWithinTolerance);
+    const steps = useMemo(() => (summary ? deriveEvidenceSteps(summary, { relationshipGapWithinTolerance: toleratedRelationshipGap }) : []),
+        [summary, toleratedRelationshipGap]);
+    const specs = useMemo(() => (summary ? stageSpecs(summary) : []), [summary]);
 
     if (order && (order.bundle === null || !requestId)) {
         return <OrderOnlyView order={order} costRefreshKey={costRefreshKey} note={order.retainedOrder
@@ -500,8 +506,7 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
         completenessStatus: summary.completeness,
         costStatus: summary.cost.status,
         retentionState: summary.retention.state,
-        relationshipCountGapWithinTolerance: order?.bundle?.version === summary.version
-            && order.bundle.relationshipCountGapWithinTolerance,
+        relationshipCountGapWithinTolerance: toleratedRelationshipGap,
     });
     let status = auditStatus;
     if (order && (order.hold || order.precisionReviewRequired || (order.orderStatus === 'paid' && order.recoveryWaiting))) {
@@ -509,9 +514,12 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
     } else if (order?.orderStatus === 'completed' && order.resultPublished) {
         status = publishedOrderStatus(auditStatus);
     }
-    const firstSpec = divergence ? specs.find(spec => spec.key === divergence.key) : undefined;
-    const activeKey = selected ?? firstSpec?.key ?? specs[0]?.key;
-    const active = specs.find(spec => spec.key === activeKey);
+    const gaps = steps.filter(step => step.state === 'missing');
+    // Open on the first step with something missing; with nothing missing, on the score ledger operators read most.
+    const activeKey = selected ?? gaps[0]?.key ?? 'risk';
+    const activeIndex = Math.max(0, steps.findIndex(step => step.key === activeKey));
+    const activeStep = steps[activeIndex];
+    const activeSpec = specs.find(spec => spec.key === activeStep?.key);
     const slots = summary.providerRuns.filter(run => run.credentialSlot).map(run => `${run.stage}: ${run.credentialSlot}`);
 
     return <div className="ac-stack">
@@ -530,48 +538,29 @@ export function OrderDetailView({ requestId, order, onSummary, costRefreshKey, o
                 conservative: formatUsd(summary.cost.conservativeUsd),
                 label: '감사 번들 기준',
             }} />
-            <Card className="ac-kpi"><div className="ac-kpi-l">감사 번들 원가 귀속</div><div className="ac-kpi-v">{COST_LABEL[summary.cost.status]}</div><div className="ac-meta">{summary.cost.missingSourceCodes?.join(', ') || '누락 소스 없음'}</div></Card>
-            <Card className="ac-kpi"><div className="ac-kpi-l">과금 계정</div><div className="ac-kpi-v ac-kpi-v--text">{slots[0]?.split(': ')[1] ?? '미상'}</div><div className="ac-meta">{slots.join(' · ') || 'Apify 슬롯 귀속 없음'}</div></Card>
         </div>
 
-        <div className={`ac-retention ac-retention--${RETENTION_TONE[summary.retention.state]}`}>
-            <Chip tone={RETENTION_TONE[summary.retention.state]}>{RETENTION_LABEL[summary.retention.state]}</Chip>
-            <span>{summary.retention.state === 'retained' ? '실행 테이블이 정리되어도 이 영구 감사 사본은 남습니다.' : summary.retention.state === 'fenced' ? '퍼지 펜스가 걸려 보관 상태를 확인해야 합니다.' : summary.retention.state === 'pending' ? '조립 큐가 처리 중이며 영구 보관 완료를 기다립니다.' : '큐 상태를 읽을 수 없어 영구 보관을 확정할 수 없습니다.'}</span>
-            {summary.retention.purgeFenceReason ? <span className="ac-meta">펜스 이유: {summary.retention.purgeFenceReason}</span> : null}
-            <span className="ac-meta ac-push ac-tabular">source_set {shortId(summary.sourceSetHash)}</span>
-        </div>
-
-        <RelationshipCoverageDetails followers={summary.followers} following={summary.following} />
+        <dl className={`ac-od-record is-${RETENTION_TONE[summary.retention.state]}`}>
+            <div><dt>감사 사본</dt><dd><Chip tone={RETENTION_TONE[summary.retention.state]}>{RETENTION_LABEL[summary.retention.state]}</Chip>
+                <span className="ac-meta">{summary.retention.state === 'retained' ? '실행 테이블이 정리돼도 남습니다' : summary.retention.state === 'fenced' ? `보관 상태 확인 필요${summary.retention.purgeFenceReason ? ` · ${summary.retention.purgeFenceReason}` : ''}` : summary.retention.state === 'pending' ? '조립 큐 처리 중' : '큐 상태를 읽지 못했습니다'}</span></dd></div>
+            <div><dt>원가 귀속</dt><dd>{COST_LABEL[summary.cost.status]}<span className="ac-meta">{summary.cost.missingSourceCodes?.join(', ') || '누락 소스 없음'}</span></dd></div>
+            <div><dt>과금 계정</dt><dd>{slots[0]?.split(': ')[1] ?? '미상'}<span className="ac-meta" title={slots.join(' · ')}>{slots.length > 1 ? `외 ${slots.length - 1}개 단계` : slots.length === 1 ? slots[0].split(': ')[0] : 'Apify 슬롯 귀속 없음'}</span></dd></div>
+            <div><dt>source_set</dt><dd className="ac-tabular">{shortId(summary.sourceSetHash)}</dd></div>
+        </dl>
 
         <Card
             title="증거 파이프라인"
-            description="수집 / 선언 비교 · 단계를 누르면 아래에서 행 단위 목록을 확인합니다"
-            actions={divergence ? <Chip tone="block">최초 이탈 · STEP {firstSpec?.number}</Chip> : <Chip tone="ok">이탈 없음</Chip>}
+            description="분석이 지나간 순서입니다. 단계마다 만들어졌어야 할 수와 실제로 남은 수를 비교하고, 빠진 건을 '누락'으로 표시합니다. 단계를 누르면 아래에 그 단계의 목록이 열립니다."
+            actions={gaps.length === 0 ? <Chip tone="ok">누락 없음</Chip>
+                : <Chip tone="block">누락 {gaps.length}개 단계 · 첫 누락 {steps.indexOf(gaps[0]) + 1}단계</Chip>}
         >
-            <div className="ac-pipe-box"><div className="ac-pipe">
-                {specs.map(spec => {
-                    const tone = stageTone(spec);
-                    const ratio = spec.declared && spec.collected !== null ? Math.min(1, spec.collected / spec.declared) : null;
-                    const delta = spec.declared !== null && spec.collected !== null && spec.declared !== spec.collected
-                        ? `${Math.abs(spec.declared - spec.collected).toLocaleString('ko-KR')}건 ${spec.collected < spec.declared ? '부족' : '초과'}` : '';
-                    return <button key={spec.key} type="button" className={`ac-stage${spec.key === activeKey ? ' is-sel' : ''}`} aria-pressed={spec.key === activeKey} onClick={() => setSelected(spec.key)}>
-                        {divergence?.key === spec.key ? <span className="ac-first">최초 이탈</span> : null}
-                        <span className="ac-stage-n">STEP {spec.number}</span>
-                        <span className="ac-stage-t">{spec.title}<small>{spec.subtitle}</small></span>
-                        <span className="ac-stage-c">{formatCount(spec.collected)} <small>/ {formatCount(spec.declared)}</small></span>
-                        <Meter ratio={ratio} tone={tone} />
-                        <span className="ac-stage-f"><Chip tone={tone}>{STAGE_LABEL[tone]}</Chip><span className="ac-delta">{delta}</span></span>
-                    </button>;
-                })}
-            </div></div>
-            {divergence && firstSpec ? <div className="ac-divergence">
-                <b>최초 이탈 — {firstSpec.title}</b>
-                <span>{divergence.kind === 'unknown' ? '이 단계의 선언 또는 수집 수가 미상이라 이탈 여부를 확정할 수 없습니다.' : divergence.missing > 0 ? `선언 ${formatCount(firstSpec.declared)}건 중 ${formatCount(firstSpec.collected)}건만 처리되어 ${divergence.missing.toLocaleString('ko-KR')}건이 부족합니다.` : '수집 수가 선언 수를 초과합니다.'}</span>
-            </div> : null}
+            <EvidenceRail steps={steps} activeKey={activeStep?.key} onSelect={setSelected} />
+            {activeStep ? <EvidenceStepNote step={activeStep} number={activeIndex + 1} /> : null}
         </Card>
 
-        <ResultEmbed requestId={summary.requestId} />
+        {activeStep && activeSpec ? <StagePanel key={`${summary.requestId}:${activeSpec.key}`} requestId={summary.requestId}
+            spec={{ ...activeSpec, number: activeIndex + 1 }} step={activeStep} /> : null}
 
-        {active ? <StagePanel key={`${summary.requestId}:${active.key}`} requestId={summary.requestId} spec={active} /> : null}
+        <ResultEmbed requestId={summary.requestId} />
     </div>;
 }
