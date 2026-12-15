@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    AGREED_PROVIDER_LIST_WAIVER,
+    agreedProviderListCoverageMet,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 import {
     PLAN_ACCESS_MODES,
     PLAN_IDS,
@@ -752,6 +756,7 @@ const relationshipCoverageSchema = z.object({
     exactCountMatch: z.boolean(),
     coverageWaiver: z.enum([
         'one_follower_shortfall', 'approved_follower_union', 'approved_following_shortfall', 'approved_follower_shortfall',
+        AGREED_PROVIDER_LIST_WAIVER,
     ]).optional(),
     relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
 }).strict().superRefine((value, context) => {
@@ -839,9 +844,14 @@ export const analysisResultSummaryV1Schema = z.object({
         && value.followers.relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
         && value.planId === 'basic' && value.followers.declared === 123 && value.followers.collected === 112
         && value.following.declared === 145 && value.following.collected === 145 && value.detectedMutuals === 81;
+    // Every paid Actor returned the same list: the side misses the policy but holds at least 95%.
+    const agreedProviderList = (side: 'followers' | 'following') => value[side].coverageWaiver === AGREED_PROVIDER_LIST_WAIVER
+        && value[side].relationshipCoveragePolicy === RELATIONSHIP_COVERAGE_POLICY
+        && !value[side].meetsCoverageGate
+        && agreedProviderListCoverageMet(value[side].collected, value[side].declared);
     for (const side of ['followers', 'following'] as const) {
-        const approved = side === 'followers'
-            ? approvedFollowerShortfall || approvedFollowerUnion || approvedFollowerCorrection : approvedFollowingShortfall;
+        const approved = agreedProviderList(side) || (side === 'followers'
+            ? approvedFollowerShortfall || approvedFollowerUnion || approvedFollowerCorrection : approvedFollowingShortfall);
         if (value[side].coverageWaiver && !approved) {
             context.addIssue({
                 code: 'custom',

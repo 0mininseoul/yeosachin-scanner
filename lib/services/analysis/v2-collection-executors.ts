@@ -82,6 +82,7 @@ import {
     RelationshipCoverageIncompleteError,
     uniqueRelationshipRows,
     assertRelationshipReplacementMembership,
+    relationshipListsAgree,
     validateRelationshipCompleteness,
 } from '@/lib/services/instagram/completeness';
 import {
@@ -98,6 +99,7 @@ import {
 } from '@/lib/services/instagram/scraper';
 import { assertAnalysisV2FreshProvenanceConfiguration } from '@/lib/services/instagram/config';
 import type { InstagramFollower, InstagramPost, InstagramProfile } from '@/lib/types/instagram';
+import { agreedProviderListCoverageMet, relationshipCoveragePasses } from '@/lib/analysis/relationship-coverage-policy';
 import { instagramPostUrl, selectRecentInteractionPosts } from './interaction-posts';
 import {
     ANALYSIS_V2_PROFILE_BATCH_LIMIT,
@@ -822,6 +824,7 @@ export function createAnalysisV2RelationshipsExecutor(
             const correction1719 = request.paidBasic1719RelationshipCorrection === true;
             const correctedFollowerShortfall = correction1719 && side === 'followers';
             let primaryFollowerRows: readonly InstagramFollower[] | undefined;
+            let agreedProviderList = false;
             const earlierLists: (readonly InstagramFollower[])[] = [];
             // The same lists with the run that produced each, for a merge of two reads.
             const earlierListSources: { rows: readonly InstagramFollower[]; operationKey: string }[] = [];
@@ -1061,6 +1064,40 @@ export function createAnalysisV2RelationshipsExecutor(
                     if (merged) return merged;
                 }
                 throw shortfall;
+            };
+            // The primary, official and Coregent Actors all read the same accounts, and the list
+            // holds at least 95% of the declared count: Instagram lists fewer accounts than its
+            // counter for this target (order 43d0d51a, 2026-12-15). The list is kept as read
+            // instead of being read again. Returns null when any of that does not hold.
+            const acceptAgreedProviderList = async () => {
+                if (!ordinaryProduction || !coveragePolicy) return null;
+                const coregentInput = canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]);
+                const coregentKey = createAnalysisV2ProviderOperationKey(operation, coregentInput);
+                const reads = new Map(earlierListSources.map(source => [source.operationKey, source.rows]));
+                if (reads.size !== 3 || !reads.has(coregentKey)) return null;
+                const runs = await Promise.all([...reads.keys()].map(loadMergeableRun));
+                const actors = new Set(runs.map(run => run?.actorId));
+                if (runs.some(run => !run) || actors.size !== 3
+                    || !actors.has(APIFY_RELATIONSHIP_ACTOR_ID) || !actors.has(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)
+                    || !actors.has(APIFY_COREGENT_FOLLOWING_ACTOR_ID)) return null;
+                const coregentRun = runs.find(run => run?.operationKey === coregentKey);
+                if (!coregentRun || coregentRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
+                    || runs.some(run => run !== coregentRun && !isReconciledSucceededRun(run))) return null;
+                if (!relationshipListsAgree([...reads.values()])) return null;
+                const rows = uniqueRelationshipRows([...(reads.get(coregentKey) ?? [])]);
+                if (relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy)
+                    || !agreedProviderListCoverageMet(rows.length, declaredCount)) return null;
+                const settled = await settleMergedRun(coregentRun);
+                agreedProviderList = true;
+                return {
+                    provider: 'apify' as const,
+                    inputHash: createAnalysisV2ProviderInputHash(coregentInput),
+                    operationKey: coregentKey,
+                    rows,
+                    run: settled,
+                    primaryProviderRun: undefined,
+                    mergedProviderRun: undefined as MergedRelationshipRun | undefined,
+                };
             };
             const readFollowerSupplement = async (
                 replacementInput: string,
@@ -1334,7 +1371,7 @@ export function createAnalysisV2RelationshipsExecutor(
                                 ? await executeCoregentFollowing() : await executeCoregentFollowers();
                         } catch (coregentError) {
                             if (!(coregentError instanceof RelationshipCoverageIncompleteError)) throw coregentError;
-                            return recollectRelationship(coregentError);
+                            return (await acceptAgreedProviderList()) ?? recollectRelationship(coregentError);
                         }
                         try {
                             return verifyReplacement(coregent);
@@ -1544,6 +1581,7 @@ export function createAnalysisV2RelationshipsExecutor(
                 ...(!coveragePolicy && retainedBasic1850Followers ? { paidBasic1850FollowerWaiver: true as const } : {}),
                 ...(acceptedFollowingShortfall ? { paidBasic1843FollowingShortfall: true as const } : {}),
                 ...(correctedFollowerShortfall ? { paidBasic1719FollowerShortfall: true as const } : {}),
+                ...(agreedProviderList ? { agreedProviderList: true as const } : {}),
                 source: {
                     status: 'collected',
                     inputHash: completed.inputHash,
