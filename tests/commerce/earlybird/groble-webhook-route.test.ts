@@ -996,6 +996,44 @@ describe('signed Groble webhook route', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['Pro env unset', {}],
+        ['Pro env set to other values', {
+            GROBLE_PRO_PRODUCT_ID: 'pro_product-01',
+            GROBLE_PRO_PAYMENT_ADDRESS: 'pro-checkout-d4',
+        }],
+    ])('treats a product id that matches no plan the same way (%s)', async (_label, proEnv) => {
+        for (const [name, value] of Object.entries(proEnv)) vi.stubEnv(name, value);
+        const unknownContent = { ...payload().data.object.content, id: 'unknown_product-99' };
+
+        // A recurring event for an unknown product is ignored, as it is today.
+        const refund = refundedPayload({
+            content: { ...unknownContent, paymentType: 'SUBSCRIPTION' },
+        });
+        const ignored = await POST(request(JSON.stringify({ ...refund, type: 'subscription_payment.refunded' })));
+        expect(ignored.status).toBe(200);
+        await expect(ignored.json()).resolves.toEqual({ received: true, disposition: 'ignored' });
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        // A one-time payment for an unknown product resolves to no plan: it reaches the finalizer
+        // as the unknown product, is never treated as Pro and starts no fulfillment.
+        mocks.rpc.mockResolvedValue({
+            data: [{ disposition: 'unmatched', order_id: null, status: null, plan_sequence: null }],
+            error: null,
+        });
+        const unmatched = await POST(request(JSON.stringify(payload({ content: unknownContent }))));
+        expect(unmatched.status).toBe(200);
+        await expect(unmatched.json()).resolves.toEqual({ received: true, disposition: 'unmatched' });
+        expect(mocks.rpc).toHaveBeenCalledTimes(1);
+        expect(mocks.rpc).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ p_product_id: 'unknown_product-99' }),
+        );
+        expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+        expect(mocks.bindCredentialSlot).not.toHaveBeenCalled();
+        expect(JSON.stringify(mocks.emit.mock.calls)).not.toContain('"plan_id":"pro"');
+    });
+
     it('hands a Cherry subscription round to Cherry billing instead of ignoring it', async () => {
         mocks.rpc.mockResolvedValueOnce({ data: { disposition: 'renewed' }, error: null });
         const completed = payload();
