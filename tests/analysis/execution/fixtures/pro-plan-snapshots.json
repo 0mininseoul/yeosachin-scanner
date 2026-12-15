@@ -1,0 +1,106 @@
+{
+  "launch": {
+    "basic": "production",
+    "standard": "production",
+    "plus": "production",
+    "pro": "production"
+  },
+  "catalog": {
+    "basic": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 400,
+        "following": 400
+      },
+      "detailedMutualLimit": 300
+    },
+    "standard": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 800,
+        "following": 800
+      },
+      "detailedMutualLimit": 600
+    },
+    "plus": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 1200,
+        "following": 1200
+      },
+      "detailedMutualLimit": 900
+    },
+    "pro": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 1500,
+        "following": 1500
+      },
+      "detailedMutualLimit": 1200
+    }
+  },
+  "cards": {
+    "basic": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 400,
+        "following": 400
+      },
+      "detailedMutualLimit": 300,
+      "selectionState": "unavailable",
+      "unavailableReason": "below_required_plan"
+    },
+    "standard": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 800,
+        "following": 800
+      },
+      "detailedMutualLimit": 600,
+      "selectionState": "unavailable",
+      "unavailableReason": "below_required_plan"
+    },
+    "plus": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 1200,
+        "following": 1200
+      },
+      "detailedMutualLimit": 900,
+      "selectionState": "unavailable",
+      "unavailableReason": "below_required_plan"
+    },
+    "pro": {
+      "launchStatus": "production",
+      "relationshipCapacity": {
+        "followers": 1500,
+        "following": 1500
+      },
+      "detailedMutualLimit": 1200,
+      "selectionState": "required",
+      "unavailableReason": null
+    }
+  },
+  "pricing": {
+    "basic": {
+      "currency": "KRW",
+      "status": "quoted",
+      "amountKrw": 3900
+    },
+    "standard": {
+      "currency": "KRW",
+      "status": "quoted",
+      "amountKrw": 6900
+    },
+    "plus": {
+      "currency": "KRW",
+      "status": "quoted",
+      "amountKrw": 10900
+    },
+    "pro": {
+      "currency": "KRW",
+      "status": "quoted",
+      "amountKrw": 14900
+    }
+  }
+}

@@ -24,7 +24,6 @@ import {
 } from '@/lib/contracts/analysis-v2';
 import {
     OFFERED_ANALYSIS_PLAN_CATALOG,
-    OFFERED_PLAN_IDS,
     PLAN_LAUNCH_STATUSES,
     PLAN_PRICING_VERSION,
     agreedSnapshotPlanIds,
@@ -32,6 +31,7 @@ import {
     determinePlanEligibility,
     planKeyedEntry,
     snapshotPlanIds,
+    type AnalysisPlan,
     type PlanAccessMode,
     type PlanEligibilityCatalog,
     type PlanId,
@@ -780,24 +780,33 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 // New snapshots are written from the offered catalog only, so a plan that is
-// supported but not yet offered (Pro in PR 1) never enters a stored row.
-export function launchStatusSnapshot(): PlanKeyedRecord<'production' | 'test_only' | 'disabled'> {
-    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [
+// supported but not yet offered (Pro in PR 1) never enters a stored row. The optional
+// catalog argument lets tests and the migration contract fixture write all four plans.
+type SnapshotPlanCatalog = Readonly<Partial<Record<PlanId, AnalysisPlan>>>;
+
+export function launchStatusSnapshot(
+    catalog: SnapshotPlanCatalog = OFFERED_ANALYSIS_PLAN_CATALOG
+): PlanKeyedRecord<'production' | 'test_only' | 'disabled'> {
+    return Object.fromEntries(snapshotPlanIds(Object.keys(catalog)).map(planId => [
         planId,
-        planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId).launchStatus,
+        planKeyedEntry(catalog, planId).launchStatus,
     ]));
 }
 
-export function pricingSnapshot(): PlanKeyedRecord<ReadyPreflightSnapshot['plans'][number]['price']> {
-    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [
+export function pricingSnapshot(
+    catalog: SnapshotPlanCatalog = OFFERED_ANALYSIS_PLAN_CATALOG
+): PlanKeyedRecord<ReadyPreflightSnapshot['plans'][number]['price']> {
+    return Object.fromEntries(snapshotPlanIds(Object.keys(catalog)).map(planId => [
         planId,
-        { ...planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId).price },
+        { ...planKeyedEntry(catalog, planId).price },
     ]));
 }
 
-export function planCatalogSnapshot(): PlanEligibilityCatalog {
-    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => {
-        const plan = planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId);
+export function planCatalogSnapshot(
+    catalog: SnapshotPlanCatalog = OFFERED_ANALYSIS_PLAN_CATALOG
+): PlanEligibilityCatalog {
+    return Object.fromEntries(snapshotPlanIds(Object.keys(catalog)).map(planId => {
+        const plan = planKeyedEntry(catalog, planId);
         return [planId, {
             launchStatus: plan.launchStatus,
             relationshipCapacity: { ...plan.relationshipCapacity },
@@ -814,7 +823,7 @@ export function currentPreflightCatalogSnapshot(): PreflightCatalogSnapshot {
     };
 }
 
-function planCardsSnapshot(
+export function planCardsSnapshot(
     snapshot: ReadyPreflightSnapshot
 ): PlanKeyedRecord<Omit<
     ReadyPreflightSnapshot['plans'][number],

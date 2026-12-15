@@ -1,0 +1,861 @@
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import { describe, expect, it } from 'vitest';
+import {
+    ANALYSIS_PLAN_CATALOG,
+    PLAN_IDS,
+    PLAN_PRICING_VERSION,
+} from '@/lib/domain/analysis/plan-catalog';
+import {
+    buildReadyPreflightSnapshot,
+    launchStatusSnapshot,
+    planCardsSnapshot,
+    planCatalogSnapshot,
+    pricingSnapshot,
+} from '@/lib/services/analysis/preflight';
+
+// Task 9 (Pro plan DB functions) is built in three rounds that share this file and the
+// migration. Round a: groups 1, 2, 3, 7 and 8. Round b adds group 4 and round c groups 5
+// and 6: add the names to PATCHED_SO_FAR, add spec rows to the migration, nothing else.
+
+const migration = readFileSync(
+    new URL('../../../supabase/migrations/20261215091000_pro_plan_functions.sql', import.meta.url),
+    'utf8'
+);
+const fixture = JSON.parse(
+    readFileSync(new URL('./fixtures/pro-plan-snapshots.json', import.meta.url), 'utf8')
+) as Record<'launch' | 'catalog' | 'cards' | 'pricing', Record<string, unknown>>;
+
+interface Pair {
+    old_text: string;
+    new_text: string;
+    expected: number;
+}
+interface Spec {
+    name: string;
+    sig: string;
+    md5: string;
+    pairs: Pair[];
+}
+
+const specMatch = migration.match(/\$pro_fn_spec\$([\s\S]*?)\$pro_fn_spec\$/);
+const specs: Spec[] = specMatch ? JSON.parse(specMatch[1]) : [];
+const specByName = new Map(specs.map((spec) => [spec.name, spec]));
+
+// Live pins read from production before this migration: regprocedure signature and
+// md5(pg_get_functiondef(oid)). Round c asserts the spec covers all 44.
+const LIVE_PINS: Record<string, { signature: string; md5: string }> = {
+    // group 1
+    analysis_v2_valid_launch_snapshot: {
+        signature: 'public.analysis_v2_valid_launch_snapshot(jsonb)',
+        md5: '0635246337fe6c256079cb3a5e4cac19',
+    },
+    analysis_v2_valid_plan_catalog_snapshot: {
+        signature: 'public.analysis_v2_valid_plan_catalog_snapshot(jsonb)',
+        md5: 'd063f3d8d9aedeccdc26689c640fc22c',
+    },
+    analysis_v2_valid_plan_cards_snapshot: {
+        signature: 'public.analysis_v2_valid_plan_cards_snapshot(jsonb)',
+        md5: 'a8a5a3fa0d54ad2882299e63f70b29d2',
+    },
+    analysis_v2_valid_pricing_snapshot: {
+        signature: 'public.analysis_v2_valid_pricing_snapshot(jsonb)',
+        md5: '0d933dee2fa0c8e86f3df75a99c07864',
+    },
+    // group 2
+    create_or_replay_analysis_v2_preflight: {
+        signature: 'public.create_or_replay_analysis_v2_preflight(uuid,text,text,text,text,text,jsonb,jsonb,text,jsonb,jsonb)',
+        md5: '58670a9ad2b354d3d099d2e5131a7bcb',
+    },
+    complete_analysis_v2_preflight: {
+        signature: 'public.complete_analysis_v2_preflight(uuid,uuid,uuid,text,text,text,integer,integer,boolean,text,text,jsonb)',
+        md5: 'eff3f2c379cfcc5119fdd5de640c0beb',
+    },
+    complete_anonymous_analysis_v2_preflight: {
+        signature: 'public.complete_anonymous_analysis_v2_preflight(uuid,uuid,text,text,text,integer,integer,boolean,text,text,jsonb)',
+        md5: 'babe5ce645eac1c0c431065cf3abd1a8',
+    },
+    // group 3
+    create_earlybird_checkout: {
+        signature: 'public.create_earlybird_checkout(uuid,uuid,text,text,integer,text,text,text,timestamp with time zone)',
+        md5: '1025684389cf716dc49304ee0f4aef8a',
+    },
+    // group 4
+    register_paid_analysis_capacity_v1: {
+        signature: 'public.register_paid_analysis_capacity_v1()',
+        md5: 'ed402974e09abaa0799068d80f814e74',
+    },
+    paid_analysis_capacity_available_v1: {
+        signature: 'public.paid_analysis_capacity_available_v1(integer)',
+        md5: '241c2de88c99c7b8bd9a186ccf7ff82c',
+    },
+    claim_paid_analysis_capacity_v1: {
+        signature: 'public.claim_paid_analysis_capacity_v1(uuid)',
+        md5: 'cf285f413362940d39266ddb4b5ff666',
+    },
+    admit_earlybird_fulfillment_core_20260730140000: {
+        signature: 'public.admit_earlybird_fulfillment_core_20260730140000(uuid)',
+        md5: 'a5e237d18363cf664ccafebcb61f9ba3',
+    },
+    rebind_expired_paid_earlybird_preflight: {
+        signature: 'public.rebind_expired_paid_earlybird_preflight(uuid)',
+        md5: '177cb6e14af9587c116252a357c54351',
+    },
+    analysis_v2_reserve_preflight_admission_after_settlement_intern: {
+        signature: 'public.analysis_v2_reserve_preflight_admission_after_settlement_intern(uuid,uuid,text,text,uuid,uuid)',
+        md5: 'dc2f273dc1e394edd3a84792a2901214',
+    },
+    complete_analysis_v2_preflight_admission_core_20260730140000: {
+        signature: 'public.complete_analysis_v2_preflight_admission_core_20260730140000(uuid,integer,uuid,text,integer,integer,boolean)',
+        md5: '504283adccbb235d04ccaa2031e35577',
+    },
+    handoff_ready_signed_paid_fulfillment_v1: {
+        signature: 'public.handoff_ready_signed_paid_fulfillment_v1(uuid,integer,integer,uuid)',
+        md5: 'a69256fd70e6643a54058f22c4c7a65c',
+    },
+    create_or_replay_earlybird_fulfillment_request: {
+        signature: 'public.create_or_replay_earlybird_fulfillment_request(uuid,uuid,bigint)',
+        md5: '74aabb5fbcb3c9025a9f29c152a8923a',
+    },
+    analysis_v2_parallel_paid_order: {
+        signature: 'public.analysis_v2_parallel_paid_order(uuid,uuid,text,text,uuid,boolean)',
+        md5: '0b885855db809a7b79b14cba032d687b',
+    },
+    recover_earlybird_schema_failed_fulfillment: {
+        signature: 'public.recover_earlybird_schema_failed_fulfillment(uuid)',
+        md5: 'a7faafb03df853dec1f3f56e9b992468',
+    },
+    // group 5
+    initialize_analysis_v2_dag_scope: {
+        signature: 'public.initialize_analysis_v2_dag_scope(uuid,text,text,uuid)',
+        md5: '6204fbe150c1d78f1aa58c1fc6c44afb',
+    },
+    load_analysis_v2_collection_context_with_policy_v2: {
+        signature: 'public.load_analysis_v2_collection_context_with_policy_v2(uuid,text,uuid,text)',
+        md5: '2f5a017d9b55ca4b0a9b032fb854727e',
+    },
+    analysis_v2_valid_relationship_rows: {
+        signature: 'public.analysis_v2_valid_relationship_rows(jsonb)',
+        md5: '7a6da38d7e54ba66d2ac54b3f44bb56f',
+    },
+    checkpoint_analysis_v2_relationship_side: {
+        signature: 'public.checkpoint_analysis_v2_relationship_side(uuid,text,uuid,text,text,integer,text,text,text,text,text,jsonb)',
+        md5: '5584db6f5b476dbcd7e6a7e0a469719c',
+    },
+    freeze_analysis_v2_relationships: {
+        signature: 'public.freeze_analysis_v2_relationships(uuid,text,uuid,text,integer)',
+        md5: '232dfa40063971cc478906ead7e5925c',
+    },
+    checkpoint_analysis_v2_dag_manifest_legacy: {
+        signature: 'public.checkpoint_analysis_v2_dag_manifest_legacy(uuid,text,text,uuid,text,jsonb)',
+        md5: '7fd2ca312fd2e1d26914b7c6a05ab979',
+    },
+    lock_analysis_v2_profile_plan_job: {
+        signature: 'public.lock_analysis_v2_profile_plan_job(uuid,text,uuid,text)',
+        md5: '3a1d86d6f78ee5dfaebb491a82510a04',
+    },
+    checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1: {
+        signature: 'public.checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1(uuid,text,uuid,text,text[],jsonb,text,text)',
+        md5: '6e49972f9dbdd65daa5ec4e0dda4396e',
+    },
+    paid_standard_capacity_approved_v1: {
+        signature: 'public.paid_standard_capacity_approved_v1(uuid,text,uuid)',
+        md5: 'd5527f7980c99a440ff06217489129cd',
+    },
+    paid_standard_capacity_lineage_v1: {
+        signature: 'public.paid_standard_capacity_lineage_v1(uuid)',
+        md5: '5f35649defd5e5084d1436b989e52b07',
+    },
+    checkpoint_analysis_v2_ai_scoring_stage: {
+        signature: 'public.checkpoint_analysis_v2_ai_scoring_stage(uuid,text,uuid,text,text,integer,integer,jsonb)',
+        md5: 'ad3f9749aed6f1528119cf8e256357a4',
+    },
+    mark_analysis_v2_job_dispatched_v2: {
+        signature: 'public.mark_analysis_v2_job_dispatched_v2(uuid,text,integer,uuid,text,text,smallint)',
+        md5: '3ce5e70c6869841530e31ffe947063fc',
+    },
+    checkpoint_analysis_v2_candidate_scores: {
+        signature: 'public.checkpoint_analysis_v2_candidate_scores(uuid,text,uuid,text,jsonb,text)',
+        md5: '87de066e9b450cf84b316872bd65d9e6',
+    },
+    checkpoint_analysis_v2_partner_safety: {
+        signature: 'public.checkpoint_analysis_v2_partner_safety(uuid,text,uuid,text,jsonb)',
+        md5: '2df738a74df9e3b02c2251e636f560a6',
+    },
+    checkpoint_analysis_v2_preliminary_scores_v24: {
+        signature: 'public.checkpoint_analysis_v2_preliminary_scores_v24(uuid,text,uuid,text,jsonb,text)',
+        md5: 'fb8da74779918db944ac4ac67422411f',
+    },
+    checkpoint_analysis_v2_reverse_likes: {
+        signature: 'public.checkpoint_analysis_v2_reverse_likes(uuid,text,uuid,text,jsonb)',
+        md5: '63f3d773c698ccfc8ca1436210136e90',
+    },
+    capture_analysis_v2_score_audit_source: {
+        signature: 'public.capture_analysis_v2_score_audit_source(uuid)',
+        md5: 'd1124f62c2697b3949e2c1af380afd46',
+    },
+    analysis_v2_relative_overview_fallback: {
+        signature: 'public.analysis_v2_relative_overview_fallback(integer)',
+        md5: 'baeb4257b22496ae64b9f6e4816e8ef6',
+    },
+    // group 6
+    analysis_v2_complete_result_and_purge_internal: {
+        signature: 'public.analysis_v2_complete_result_and_purge_internal(uuid,text,uuid,text,text)',
+        md5: 'a298942d28d8e71d0b872ce06eca4dee',
+    },
+    complete_published_capacity_order_v1: {
+        signature: 'public.complete_published_capacity_order_v1(uuid)',
+        md5: 'd6d1d724ce81fd6461b74ffa89b59695',
+    },
+    load_analysis_v2_result_page: {
+        signature: 'public.load_analysis_v2_result_page(uuid,uuid,integer,text,integer,text,integer)',
+        md5: '67bc658077a1081b273f2bb347813cb4',
+    },
+    save_admin_paid_gender_review_v1: {
+        signature: 'public.save_admin_paid_gender_review_v1(uuid,integer,integer,uuid,jsonb)',
+        md5: '239f5d56b7ec0e1992f8c511afe93097',
+    },
+    load_admin_console_overview: {
+        signature: 'public.load_admin_console_overview(timestamp with time zone,timestamp with time zone)',
+        md5: '82b44e4068a31d540f5fc8bc07065034',
+    },
+    // group 7
+    analysis_v2_relationship_coverage_met: {
+        signature: 'public.analysis_v2_relationship_coverage_met(text,integer,integer)',
+        md5: '4e6b67f34d61eee36582af3af3c1bf8c',
+    },
+    // group 8
+    analysis_v2_ordinary_paid_coregent_followers_allowed: {
+        signature: 'public.analysis_v2_ordinary_paid_coregent_followers_allowed(uuid,text,uuid,text,numeric)',
+        md5: '3106f8542f7c5d9d44378da7f1eb22de',
+    },
+};
+
+const GROUPS: Record<number, string[]> = {
+    1: [
+        'analysis_v2_valid_launch_snapshot',
+        'analysis_v2_valid_plan_catalog_snapshot',
+        'analysis_v2_valid_plan_cards_snapshot',
+        'analysis_v2_valid_pricing_snapshot',
+    ],
+    2: [
+        'create_or_replay_analysis_v2_preflight',
+        'complete_analysis_v2_preflight',
+        'complete_anonymous_analysis_v2_preflight',
+    ],
+    3: [
+        'create_earlybird_checkout',
+    ],
+    4: [
+        'register_paid_analysis_capacity_v1',
+        'paid_analysis_capacity_available_v1',
+        'claim_paid_analysis_capacity_v1',
+        'admit_earlybird_fulfillment_core_20260730140000',
+        'rebind_expired_paid_earlybird_preflight',
+        'analysis_v2_reserve_preflight_admission_after_settlement_intern',
+        'complete_analysis_v2_preflight_admission_core_20260730140000',
+        'handoff_ready_signed_paid_fulfillment_v1',
+        'create_or_replay_earlybird_fulfillment_request',
+        'analysis_v2_parallel_paid_order',
+        'recover_earlybird_schema_failed_fulfillment',
+    ],
+    5: [
+        'initialize_analysis_v2_dag_scope',
+        'load_analysis_v2_collection_context_with_policy_v2',
+        'analysis_v2_valid_relationship_rows',
+        'checkpoint_analysis_v2_relationship_side',
+        'freeze_analysis_v2_relationships',
+        'checkpoint_analysis_v2_dag_manifest_legacy',
+        'lock_analysis_v2_profile_plan_job',
+        'checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1',
+        'paid_standard_capacity_approved_v1',
+        'paid_standard_capacity_lineage_v1',
+        'checkpoint_analysis_v2_ai_scoring_stage',
+        'mark_analysis_v2_job_dispatched_v2',
+        'checkpoint_analysis_v2_candidate_scores',
+        'checkpoint_analysis_v2_partner_safety',
+        'checkpoint_analysis_v2_preliminary_scores_v24',
+        'checkpoint_analysis_v2_reverse_likes',
+        'capture_analysis_v2_score_audit_source',
+        'analysis_v2_relative_overview_fallback',
+    ],
+    6: [
+        'analysis_v2_complete_result_and_purge_internal',
+        'complete_published_capacity_order_v1',
+        'load_analysis_v2_result_page',
+        'save_admin_paid_gender_review_v1',
+        'load_admin_console_overview',
+    ],
+    7: [
+        'analysis_v2_relationship_coverage_met',
+    ],
+    8: [
+        'analysis_v2_ordinary_paid_coregent_followers_allowed',
+    ],
+};
+
+const ALL_PRO_FUNCTIONS = Object.values(LIVE_PINS).map((pin) => pin.signature);
+const ALL_PRO_NAMES = Object.keys(LIVE_PINS);
+
+// Round a: groups 1, 2, 3, 7 and 8 (10 functions). Round c replaces this with ALL_PRO_NAMES.
+const PATCHED_SO_FAR = [
+    ...GROUPS[1],
+    ...GROUPS[2],
+    ...GROUPS[3],
+    ...GROUPS[7],
+    ...GROUPS[8],
+];
+
+const LEFT_ALONE = [
+    'reserve_analysis_v2_provider_run',
+    'auto_admit_eligible_earlybird_fulfillments',
+    'finalize_paid_analysis_with_result_email_v1',
+    'join_earlybird_waitlist',
+    'analysis_v2_agreed_provider_list_side',
+    'analysis_beta_plan_operation_budget_map',
+];
+
+const VALIDATORS = [
+    { name: 'analysis_v2_valid_launch_snapshot', key: 'launch', cap: 2048 },
+    { name: 'analysis_v2_valid_plan_catalog_snapshot', key: 'catalog', cap: 4096 },
+    { name: 'analysis_v2_valid_plan_cards_snapshot', key: 'cards', cap: 8192 },
+    { name: 'analysis_v2_valid_pricing_snapshot', key: 'pricing', cap: 8192 },
+] as const;
+
+function countOccurrences(text: string, needle: string): number {
+    return text.split(needle).length - 1;
+}
+
+function applyPairs(definition: string, pairs: Pair[], label: string): string {
+    let next = definition;
+    for (const pair of pairs) {
+        expect(countOccurrences(next, pair.old_text), `${label}: ${pair.old_text}`).toBe(pair.expected);
+        next = next.split(pair.old_text).join(pair.new_text);
+    }
+    return next;
+}
+
+function invertPairs(definition: string, pairs: Pair[], label: string): string {
+    let next = definition;
+    for (const pair of [...pairs].reverse()) {
+        expect(countOccurrences(next, pair.new_text), `${label}: ${pair.new_text}`).toBe(pair.expected);
+        next = next.split(pair.new_text).join(pair.old_text);
+    }
+    return next;
+}
+
+const md5Of = (text: string): string => createHash('md5').update(text).digest('hex');
+
+describe('Pro plan functions migration (static)', () => {
+    it('starts with BEGIN and ends with COMMIT under the agreed timeouts, with one DO block', () => {
+        expect(migration.startsWith('BEGIN;')).toBe(true);
+        expect(migration.trimEnd().endsWith('COMMIT;')).toBe(true);
+        expect(migration).toContain("SET LOCAL lock_timeout = '5s';");
+        expect(migration).toContain("SET LOCAL statement_timeout = '120s';");
+        const outside = migration
+            .replace(/DO \$pro_functions\$[\s\S]*\$pro_functions\$;/, '')
+            .split('\n')
+            .filter((line) => line.trim() !== '' && !line.trim().startsWith('--'));
+        expect(outside).toEqual([
+            'BEGIN;',
+            "SET LOCAL lock_timeout = '5s';",
+            "SET LOCAL statement_timeout = '120s';",
+            'COMMIT;',
+        ]);
+        expect(countOccurrences(migration, 'DO $pro_functions$')).toBe(1);
+    });
+
+    it('uses dollar-quote tags that nest inside the rehearsal wrapper', () => {
+        const tags = new Set(migration.match(/\$[a-z_]*\$/g));
+        for (const forbidden of ['$dryrun$', '$mig$', '$function$']) {
+            expect(tags.has(forbidden), forbidden).toBe(false);
+        }
+        expect([...tags].sort()).toEqual(['$pro_fn_spec$', '$pro_functions$']);
+    });
+
+    it('lists all 44 functions once, grouped as the task brief groups them', () => {
+        expect(ALL_PRO_FUNCTIONS).toHaveLength(44);
+        expect(new Set(ALL_PRO_FUNCTIONS).size).toBe(44);
+        expect(Object.values(GROUPS).flat().sort()).toEqual([...ALL_PRO_NAMES].sort());
+        expect(GROUPS[1]).toHaveLength(4);
+        expect(GROUPS[2]).toHaveLength(3);
+        expect(GROUPS[4]).toHaveLength(11);
+        expect(GROUPS[5]).toHaveLength(18);
+        expect(GROUPS[6]).toHaveLength(5);
+        expect(ALL_PRO_NAMES).not.toContain('reserve_analysis_v2_provider_run');
+    });
+
+    it('patches exactly the functions of the finished rounds, each inside the 44', () => {
+        expect(PATCHED_SO_FAR).toHaveLength(10);
+        expect(PATCHED_SO_FAR.every((name) => ALL_PRO_NAMES.includes(name))).toBe(true);
+        expect(specs.map((spec) => spec.name)).toEqual(PATCHED_SO_FAR);
+        expect(new Set(specs.map((spec) => spec.name)).size).toBe(specs.length);
+        for (const spec of specs) expect(spec.sig, spec.name).toBe(LIVE_PINS[spec.name].signature);
+    });
+
+    it('pins the production md5 of every patched definition', () => {
+        for (const spec of specs) expect(spec.md5, spec.name).toBe(LIVE_PINS[spec.name].md5);
+    });
+
+    it('guards drift and reruns before touching any function', () => {
+        expect(migration).toContain("'PRO_PLAN_FUNCTION_DRIFT: %'");
+        expect(migration).toContain("'PRO_PLAN_ALREADY_PATCHED'");
+        expect(migration).toContain('md5(v_definition) IS DISTINCT FROM spec.md5');
+        expect(migration).toContain('v_matches <> pair.expected');
+        expect(migration).toContain('IF v_new_definition = v_definition THEN');
+        expect(migration).toContain(
+            "'public.analysis_v2_relationship_coverage_met(text,integer,integer)'::regprocedure"
+        );
+        expect(migration).toContain("position('allow_missing_10_or_5pct_v1' IN");
+        expect(migration.indexOf("'PRO_PLAN_ALREADY_PATCHED'")).toBeLessThan(
+            migration.indexOf('FOR spec IN')
+        );
+        // The count is measured on the text as it stands when the pair is applied.
+        expect(migration).toContain('replace(v_new_definition, pair.old_text');
+    });
+
+    it('executes only the patched definition and nothing from the left-alone list', () => {
+        const executes = migration.match(/\bEXECUTE\b[^;]*;/g) ?? [];
+        expect(executes).toEqual(['EXECUTE v_new_definition;']);
+        for (const name of LEFT_ALONE) expect(migration).not.toContain(name);
+        expect(migration).not.toMatch(/INSERT\s+INTO|ALTER\s+TABLE|\bGRANT\b|\bREVOKE\b/i);
+    });
+
+    it('never writes a bare number or a bare plan literal as a replacement', () => {
+        for (const spec of specs) {
+            expect(spec.pairs.length, spec.name).toBeGreaterThan(0);
+            for (const pair of spec.pairs) {
+                expect(pair.old_text, spec.name).not.toMatch(/^\s*[\d.]+\s*$/);
+                expect(pair.old_text, spec.name).not.toMatch(/^\s*'plus'\s*$/);
+                expect(pair.old_text.length, spec.name).toBeGreaterThan(14);
+                expect(pair.expected, spec.name).toBeGreaterThan(0);
+                expect(pair.old_text, spec.name).not.toBe(pair.new_text);
+            }
+        }
+    });
+
+    it('writes the exact Pro texts of the brief', () => {
+        const pairsOf = (name: string): Pair[] => specByName.get(name)!.pairs;
+        const checkout = pairsOf('create_earlybird_checkout');
+        expect(checkout.map((pair) => pair.new_text).join('\n')).toContain(
+            "WHEN 'plus' THEN 10900\n            WHEN 'pro' THEN 14900 END)"
+        );
+        expect(checkout.map((pair) => pair.new_text).join('\n')).toContain(
+            'p_expected_amount_krw IS DISTINCT FROM CASE p_plan_id'
+        );
+        expect(checkout.map((pair) => pair.new_text).join('\n')).toContain(
+            "IF p_plan_id = 'pro' AND greatest(v_preflight.target_followers_count,\n" +
+                '        v_preflight.target_following_count) NOT BETWEEN 1201 AND 1500 THEN\n' +
+                "        RAISE EXCEPTION 'PLAN_SELECTION_UNAVAILABLE';"
+        );
+        expect(pairsOf('analysis_v2_relationship_coverage_met')[0].new_text).toContain(
+            "WHEN p_policy = 'allow_missing_10_or_5pct_v1' THEN p_collected >= p_declared - " +
+                'greatest(least(p_declared / 10, 10), p_declared / 20)'
+        );
+        expect(pairsOf('analysis_v2_ordinary_paid_coregent_followers_allowed')).toEqual([
+            { old_text: 'p_usd > 0 AND p_usd <= 1.60', new_text: 'p_usd > 0 AND p_usd <= 2.0', expected: 1 },
+        ]);
+        for (const name of ['complete_analysis_v2_preflight', 'complete_anonymous_analysis_v2_preflight']) {
+            const rank = pairsOf(name).find((pair) => pair.old_text.includes('ELSE 3'))!;
+            expect(rank.new_text, name).toBe("WHEN 'standard' THEN 2 WHEN 'plus' THEN 3 ELSE 4 END");
+            expect(rank.expected, name).toBe(2);
+        }
+    });
+});
+
+describe('Pro plan snapshot fixture', () => {
+    const catalog = ANALYSIS_PLAN_CATALOG;
+    const readySnapshot = (followers: number, following: number, full: boolean) => {
+        const result = buildReadyPreflightSnapshot(
+            { username: 'target.user', followersCount: followers, followingCount: following, isPrivate: false },
+            'production',
+            full
+                ? {
+                      plans: planCatalogSnapshot(catalog),
+                      pricingVersion: PLAN_PRICING_VERSION,
+                      prices: pricingSnapshot(catalog),
+                  }
+                : undefined
+        );
+        if (typeof result === 'string') throw new Error(result);
+        return result;
+    };
+
+    it('equals what the PR 1 writers produce for a 1,300/800 account with all four plans', () => {
+        const snapshot = readySnapshot(1_300, 800, true);
+        const regenerated = {
+            launch: launchStatusSnapshot(catalog),
+            catalog: planCatalogSnapshot(catalog),
+            cards: planCardsSnapshot(snapshot),
+            pricing: pricingSnapshot(catalog),
+        };
+        expect(regenerated).toEqual(fixture);
+        expect(JSON.stringify(regenerated)).toBe(JSON.stringify(fixture));
+        for (const record of Object.values(fixture)) {
+            expect(Object.keys(record)).toEqual([...PLAN_IDS]);
+        }
+    });
+
+    it('is a Pro-required card set and keeps the default writers at the legacy three plans', () => {
+        const cards = fixture.cards as Record<string, { selectionState: string }>;
+        expect(Object.entries(cards).filter(([, card]) => card.selectionState === 'required'))
+            .toEqual([['pro', expect.anything()]]);
+        expect(Object.keys(launchStatusSnapshot())).toEqual(['basic', 'standard', 'plus']);
+        expect(Object.keys(planCatalogSnapshot())).toEqual(['basic', 'standard', 'plus']);
+        expect(Object.keys(pricingSnapshot())).toEqual(['basic', 'standard', 'plus']);
+        expect(Object.keys(planCardsSnapshot(readySnapshot(300, 300, false)))).toEqual([
+            'basic',
+            'standard',
+            'plus',
+        ]);
+    });
+});
+
+const liveDirectory = fileURLToPath(
+    new URL('../../../.superpowers/sdd/2026-12-15-pro-plan/live/functions/', import.meta.url)
+);
+const hasLive = existsSync(`${liveDirectory}INDEX.tsv`);
+
+// pg_get_functiondef text ends with a newline of its own. Most live files hold exactly that text;
+// a few were saved with one more trailing newline. The definition is whichever form hashes to the pin.
+function liveDefinition(name: string): string {
+    const text = readFileSync(`${liveDirectory}${name}.sql`, 'utf8');
+    for (const candidate of [text, text.slice(0, -1)]) {
+        if (md5Of(candidate) === LIVE_PINS[name].md5) return candidate;
+    }
+    throw new Error(`${name}: live file does not hash to its pin`);
+}
+
+describe.skipIf(!hasLive)('Pro plan functions migration against the live definitions', () => {
+    const live = (name: string): string => liveDefinition(name);
+    const patched = (name: string): string =>
+        applyPairs(live(name), specByName.get(name)!.pairs, name);
+
+    it('matches INDEX.tsv for all 44 functions', () => {
+        const rows = readFileSync(`${liveDirectory}INDEX.tsv`, 'utf8').trim().split('\n');
+        const indexed = new Map(rows.map((row) => {
+            const [name, signature, md5] = row.split('\t');
+            return [name, { signature: `public.${signature}`, md5: md5.replace('md5=', '') }] as const;
+        }));
+        for (const name of ALL_PRO_NAMES) expect(indexed.get(name), name).toEqual(LIVE_PINS[name]);
+        expect([...indexed.keys()].filter((name) => !ALL_PRO_NAMES.includes(name)))
+            .toEqual(['reserve_analysis_v2_provider_run']);
+    });
+
+    it('each live definition hashes to its pin and no dollar-quote tag of the file occurs in it', () => {
+        for (const name of ALL_PRO_NAMES) {
+            const text = live(name);
+            expect(md5Of(text), name).toBe(LIVE_PINS[name].md5);
+            expect(text, name).not.toMatch(/\$pro_fn_spec\$|\$pro_functions\$|\$dryrun\$|\$mig\$/);
+        }
+    });
+
+    it('each pair matches its live definition exactly the expected number of times, in order', () => {
+        for (const spec of specs) {
+            const result = patched(spec.name);
+            expect(result, spec.name).not.toBe(live(spec.name));
+            expect(result.split('\n')[0], spec.name).toBe(live(spec.name).split('\n')[0]);
+            expect(result.startsWith('CREATE OR REPLACE FUNCTION public.'), spec.name).toBe(true);
+        }
+    });
+
+    it('patch shape: inverting the replacements gives the live text back byte for byte', () => {
+        for (const spec of specs) {
+            const inverse = invertPairs(patched(spec.name), spec.pairs, spec.name);
+            expect(inverse, spec.name).toBe(live(spec.name));
+            expect(md5Of(inverse), spec.name).toBe(spec.md5);
+        }
+    });
+
+    it('rewrites the four validators to accept the legacy three plans or all four', () => {
+        for (const { name } of VALIDATORS) {
+            const text = patched(name);
+            expect(text, name).toContain("OR NOT (p_snapshot ?& ARRAY['basic', 'standard', 'plus'])");
+            expect(text, name).toContain(
+                "p_snapshot - ARRAY['basic', 'standard', 'plus', 'pro'] <> '{}'::JSONB"
+            );
+            expect(text, name).toContain(
+                "FOREACH plan_id IN ARRAY CASE WHEN p_snapshot ? 'pro' THEN " +
+                    "ARRAY['basic', 'standard', 'plus', 'pro'] ELSE ARRAY['basic', 'standard', 'plus'] END LOOP"
+            );
+            expect(text, name).not.toContain("IN ARRAY ARRAY['basic', 'standard', 'plus']");
+            expect(text, name).toContain('LANGUAGE plpgsql\n IMMUTABLE\n SET search_path TO \'\'');
+        }
+    });
+
+    it('rewrites the preflight writers: allowlists, ranks and loops cover Pro', () => {
+        for (const name of GROUPS[2]) {
+            const text = patched(name);
+            expect(text, name).not.toContain("IN ARRAY ARRAY['basic', 'standard', 'plus']");
+            expect(text, name).not.toMatch(/NOT IN \('basic', 'standard', 'plus'\)/);
+            expect(text, name).toContain('THEN ARRAY[\'basic\', \'standard\', \'plus\', \'pro\']');
+        }
+        for (const name of ['complete_analysis_v2_preflight', 'complete_anonymous_analysis_v2_preflight']) {
+            const text = patched(name);
+            expect(countOccurrences(text, "WHEN 'standard' THEN 2 WHEN 'plus' THEN 3 ELSE 4 END"), name).toBe(2);
+            expect(text, name).not.toContain('ELSE 3');
+            expect(countOccurrences(text, "NOT IN ('basic', 'standard', 'plus', 'pro')"), name).toBe(2);
+            expect(countOccurrences(text, "p_plan_cards_snapshot ? 'pro' OR v_preflight.plan_catalog_snapshot ? 'pro'"), name)
+                .toBe(2);
+        }
+        expect(patched('create_or_replay_analysis_v2_preflight')).toContain(
+            "WHEN p_launch_status_snapshot ? 'pro' OR p_plan_catalog_snapshot ? 'pro' THEN"
+        );
+    });
+
+    it('rewrites checkout: Pro needs v6 at 14,900 and a 1,201-1,500 account', () => {
+        const text = patched('create_earlybird_checkout');
+        expect(text).toContain("p_plan_id NOT IN ('basic', 'standard', 'plus', 'pro')");
+        expect(text).toContain("(p_plan_id IN ('plus', 'pro') AND p_pricing_version <> 'earlybird-2026-11-v6')");
+        expect(text).toContain("WHEN 'plus' THEN 10900\n            WHEN 'pro' THEN 14900 END)");
+        expect(text).toContain('p_expected_amount_krw IS DISTINCT FROM CASE p_plan_id');
+        expect(text).not.toContain('p_expected_amount_krw <> CASE p_plan_id');
+        expect(countOccurrences(text, "WHEN 'plus' THEN 3 WHEN 'pro' THEN 4 ELSE 99 END")).toBe(2);
+        expect(text).not.toContain("WHEN 'plus' THEN 3 ELSE 99");
+        expect(text).toContain('NOT BETWEEN 801 AND 1200 THEN');
+        expect(text).toContain('NOT BETWEEN 1201 AND 1500 THEN');
+        expect(countOccurrences(text, "RAISE EXCEPTION 'PLAN_SELECTION_UNAVAILABLE'")).toBe(3);
+        expect(text).not.toContain('14900 END) OR');
+    });
+
+    it('rewrites the coverage policy and the Coregent gate', () => {
+        const coverage = patched('analysis_v2_relationship_coverage_met');
+        expect(coverage).toContain('greatest(least(p_declared / 10, 10), p_declared / 20)');
+        expect(coverage).toContain(
+            "WHEN p_policy = 'allow_missing_10_v1' THEN p_collected >= p_declared - least(p_declared / 10, 10)"
+        );
+        const gate = patched('analysis_v2_ordinary_paid_coregent_followers_allowed');
+        expect(gate).toContain('p_usd <= 2.0');
+        expect(gate).not.toContain('1.60');
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan validators and coverage policy in PGlite', () => {
+    const live = (name: string): string => liveDefinition(name);
+    const patched = (name: string): string =>
+        applyPairs(live(name), specByName.get(name)!.pairs, name);
+    const FUNCTIONS = [...VALIDATORS.map((entry) => entry.name), 'analysis_v2_relationship_coverage_met'];
+
+    async function database(useLive: boolean): Promise<PGlite> {
+        const db = new PGlite();
+        for (const name of FUNCTIONS) await db.exec(useLive ? live(name) : patched(name));
+        return db;
+    }
+
+    async function valid(db: PGlite, name: string, snapshot: unknown): Promise<boolean> {
+        const result = await db.query<{ ok: boolean }>(`SELECT public.${name}($1::jsonb) AS ok`, [
+            JSON.stringify(snapshot),
+        ]);
+        return result.rows[0].ok;
+    }
+
+    const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+    const legacy = () => {
+        const result = buildReadyPreflightSnapshot(
+            { username: 'target.user', followersCount: 300, followingCount: 300, isPrivate: false },
+            'production'
+        );
+        if (typeof result === 'string') throw new Error(result);
+        return {
+            launch: launchStatusSnapshot(),
+            catalog: planCatalogSnapshot(),
+            cards: planCardsSnapshot(result),
+            pricing: pricingSnapshot(),
+        } as Record<'launch' | 'catalog' | 'cards' | 'pricing', Record<string, unknown>>;
+    };
+
+    it('accepts the four-plan fixture and the legacy three-plan snapshots', async () => {
+        const db = await database(false);
+        const old = legacy();
+        for (const { name, key, cap } of VALIDATORS) {
+            expect(await valid(db, name, fixture[key]), `${name} fixture`).toBe(true);
+            expect(await valid(db, name, old[key]), `${name} legacy`).toBe(true);
+            const size = await db.query<{ n: number }>(
+                'SELECT octet_length($1::jsonb::text) AS n',
+                [JSON.stringify(fixture[key])]
+            );
+            expect(size.rows[0].n, `${name} stays under its ${cap} cap`).toBeLessThan(cap);
+        }
+        await db.close();
+    });
+
+    it('still rejects the four-plan fixture on the unpatched definitions (the test discriminates)', async () => {
+        const db = await database(true);
+        const old = legacy();
+        for (const { name, key } of VALIDATORS) {
+            expect(await valid(db, name, fixture[key]), `${name} fixture`).toBe(false);
+            expect(await valid(db, name, old[key]), `${name} legacy`).toBe(true);
+        }
+        await db.close();
+    });
+
+    it('rejects a snapshot without plus, with another plan missing, or with a fifth key', async () => {
+        const db = await database(false);
+        for (const { name, key } of VALIDATORS) {
+            for (const missing of ['plus', 'basic', 'standard']) {
+                const broken = clone(fixture[key]);
+                delete broken[missing];
+                expect(await valid(db, name, broken), `${name} without ${missing}`).toBe(false);
+            }
+            const fifth = clone(fixture[key]);
+            fifth.max = clone(fifth.pro);
+            expect(await valid(db, name, fifth), `${name} fifth key`).toBe(false);
+            const onlyPro = clone(fixture[key]);
+            for (const legacyKey of ['basic', 'standard', 'plus']) delete onlyPro[legacyKey];
+            expect(await valid(db, name, onlyPro), `${name} pro only`).toBe(false);
+        }
+        await db.close();
+    });
+
+    it('keeps the catalog strictly increasing with Pro last and the cards at one required card', async () => {
+        const db = await database(false);
+        type Entries = Record<string, Record<string, unknown>>;
+        const edited = (
+            key: 'launch' | 'catalog' | 'cards' | 'pricing',
+            change: (entries: Entries) => void
+        ): Entries => {
+            const copy = clone(fixture[key]) as Entries;
+            change(copy);
+            return copy;
+        };
+        const capacity = (entries: Entries, plan: string) =>
+            entries[plan].relationshipCapacity as Record<string, unknown>;
+        const catalogName = 'analysis_v2_valid_plan_catalog_snapshot';
+        const cardsName = 'analysis_v2_valid_plan_cards_snapshot';
+
+        expect(await valid(db, catalogName, edited('catalog', (e) => { capacity(e, 'pro').followers = 1_200; })))
+            .toBe(false);
+        expect(await valid(db, catalogName, edited('catalog', (e) => { capacity(e, 'pro').following = 1_200; })))
+            .toBe(false);
+        expect(await valid(db, catalogName, edited('catalog', (e) => { e.pro.detailedMutualLimit = 900; })))
+            .toBe(false);
+        expect(await valid(db, catalogName, edited('catalog', (e) => {
+            [e.plus, e.pro] = [e.pro, e.plus];
+        }))).toBe(false);
+
+        expect(await valid(db, cardsName, edited('cards', (e) => {
+            e.plus.selectionState = 'required';
+            e.plus.unavailableReason = null;
+        }))).toBe(false);
+        expect(await valid(db, cardsName, edited('cards', (e) => {
+            e.pro.selectionState = 'available_upgrade';
+        }))).toBe(false);
+        expect(await valid(db, 'analysis_v2_valid_pricing_snapshot', edited('pricing', (e) => {
+            e.pro.amountKrw = 'free';
+        }))).toBe(false);
+        expect(await valid(db, 'analysis_v2_valid_launch_snapshot', {
+            ...(fixture.launch as Record<string, unknown>),
+            pro: 'beta',
+        })).toBe(false);
+        await db.close();
+    });
+
+    it('applies the 10-or-5-percent coverage rule and leaves the other policies as they were', async () => {
+        const probes: Array<[string | null, number, number, boolean]> = [
+            ['allow_missing_10_or_5pct_v1', 1_500, 1_425, true],
+            ['allow_missing_10_or_5pct_v1', 1_500, 1_424, false],
+            ['allow_missing_10_or_5pct_v1', 250, 238, true],
+            ['allow_missing_10_or_5pct_v1', 250, 237, false],
+            ['allow_missing_10_or_5pct_v1', 150, 140, true],
+            ['allow_missing_10_or_5pct_v1', 150, 139, false],
+            ['allow_missing_10_or_5pct_v1', 0, 0, true],
+            ['allow_missing_10_v1', 1_200, 1_190, true],
+            ['allow_missing_10_v1', 1_200, 1_189, false],
+            [null, 1_000, 990, true],
+            [null, 1_000, 989, false],
+            ['unknown_policy_v9', 100, 100, false],
+        ];
+        for (const useLive of [false, true]) {
+            const db = await database(useLive);
+            for (const [policy, declared, collected, expected] of probes) {
+                const supported = useLive ? policy !== 'allow_missing_10_or_5pct_v1' : true;
+                if (!supported) continue;
+                const result = await db.query<{ ok: boolean }>(
+                    'SELECT public.analysis_v2_relationship_coverage_met($1, $2, $3) AS ok',
+                    [policy, declared, collected]
+                );
+                expect(result.rows[0].ok, `${useLive ? 'live' : 'patched'} ${policy} ${declared}/${collected}`)
+                    .toBe(expected);
+            }
+            if (useLive) {
+                const unknown = await db.query<{ ok: boolean }>(
+                    "SELECT public.analysis_v2_relationship_coverage_met('allow_missing_10_or_5pct_v1', 1500, 1500) AS ok"
+                );
+                expect(unknown.rows[0].ok).toBe(false);
+            }
+            await db.close();
+        }
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan functions migration executed in PGlite', () => {
+    const doStatement = migration.match(/DO \$pro_functions\$[\s\S]*\$pro_functions\$;/)![0];
+
+    // Bodies of the live functions reference tables that do not exist here; the SQL-language
+    // function would otherwise be rejected at creation.
+    async function liveDatabase(): Promise<PGlite> {
+        const db = new PGlite();
+        await db.exec('SET check_function_bodies = off');
+        for (const spec of specs) await db.exec(liveDefinition(spec.name));
+        return db;
+    }
+
+    async function definitionOf(db: PGlite, signature: string): Promise<string> {
+        const result = await db.query<{ definition: string }>(
+            'SELECT pg_get_functiondef($1::regprocedure) AS definition',
+            [signature]
+        );
+        return result.rows[0].definition;
+    }
+
+    it('rewrites every patched function to the text the contract applies, once', async () => {
+        const db = await liveDatabase();
+        for (const spec of specs) {
+            expect(md5Of(await definitionOf(db, spec.sig)), `${spec.name} before`).toBe(spec.md5);
+        }
+        await db.exec(migration);
+        for (const spec of specs) {
+            const expected = applyPairs(liveDefinition(spec.name), spec.pairs, spec.name);
+            expect(await definitionOf(db, spec.sig), `${spec.name} after`).toBe(expected);
+        }
+        await expect(db.exec(migration)).rejects.toThrow('PRO_PLAN_ALREADY_PATCHED');
+        await db.close();
+    });
+
+    it('raises PRO_PLAN_FUNCTION_DRIFT for a function that changed after the pin', async () => {
+        // The failed run aborts the migration's own transaction block; roll it back each time.
+        const db = await liveDatabase();
+        for (const spec of specs) {
+            await db.exec(liveDefinition(spec.name).replace('$function$\n', '$function$\n-- drift\n'));
+            expect(md5Of(await definitionOf(db, spec.sig)), spec.name).not.toBe(spec.md5);
+            await expect(db.exec(migration), spec.name).rejects.toThrow(
+                `PRO_PLAN_FUNCTION_DRIFT: ${spec.name}`
+            );
+            await db.exec('ROLLBACK');
+            await db.exec(liveDefinition(spec.name));
+        }
+        await db.close();
+    });
+
+    it('raises on a function that is missing', async () => {
+        const db = await liveDatabase();
+        await db.exec('DROP FUNCTION public.analysis_v2_valid_pricing_snapshot(jsonb)');
+        await expect(db.exec(migration)).rejects.toThrow(
+            'PRO_PLAN_FUNCTION_DRIFT: analysis_v2_valid_pricing_snapshot'
+        );
+        await db.close();
+    });
+
+    it('runs unchanged inside the $mig$ / $dryrun$ rehearsal wrapper', async () => {
+        const db = await liveDatabase();
+        const wrapped =
+            'DO $dryrun$ BEGIN EXECUTE $mig$' + doStatement + "$mig$; RAISE EXCEPTION 'PRO_PLAN_REHEARSAL_OK'; END $dryrun$;";
+        await expect(db.exec(wrapped)).rejects.toThrow('PRO_PLAN_REHEARSAL_OK');
+        for (const spec of specs) {
+            expect(md5Of(await definitionOf(db, spec.sig)), `${spec.name} rolled back`).toBe(spec.md5);
+        }
+        await db.close();
+    });
+});
