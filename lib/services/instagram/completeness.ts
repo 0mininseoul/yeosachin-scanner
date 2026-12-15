@@ -62,6 +62,33 @@ export function validateRelationshipCompleteness<T extends InstagramFollower>(
     return uniqueResult;
 }
 
+/**
+ * True when every list holds exactly the same accounts and no two lists give one account different
+ * Instagram IDs. A short list is accepted only when every paid Actor read it the same way.
+ */
+export function relationshipListsAgree(lists: readonly (readonly InstagramFollower[])[]): boolean {
+    if (lists.length < 2) return false;
+    const ids = new Map<string, string>();
+    let reference: ReadonlySet<string> | undefined;
+    for (const list of lists) {
+        const members = new Set<string>();
+        for (const row of list) {
+            const username = row.username.trim().toLowerCase();
+            members.add(username);
+            if (!row.providerUserId) continue;
+            const known = ids.get(username);
+            if (known && known !== row.providerUserId) return false;
+            ids.set(username, row.providerUserId);
+        }
+        if (members.size === 0) return false;
+        if (reference && (reference.size !== members.size || [...members].some(member => !reference?.has(member)))) {
+            return false;
+        }
+        reference ??= members;
+    }
+    return true;
+}
+
 /** A complete replacement must corroborate every usable earlier list for the same side. */
 export function assertRelationshipReplacementMembership(
     replacement: readonly InstagramFollower[],

@@ -3458,6 +3458,82 @@ describe('analysis V2 concrete collection executors', () => {
     });
 
     it.each([
+        { scenario: 'agreed', side: 'following' },
+        { scenario: 'agreed', side: 'followers' },
+        { scenario: 'below-95', side: 'following' },
+        { scenario: 'one-differs', side: 'following' },
+    ] as const)('keeps a short list every paid Actor read the same way ($scenario, $side)', async ({ scenario, side }) => {
+        // The primary, official and Coregent Actors returned the same 361 of 376 followers (order 43d0d51a).
+        const declared = 300;
+        const rows = Array.from({ length: declared }, (_, index) => ({
+            username: `account_${index}`,
+            providerUserId: String(index + 1),
+            isPrivate: false,
+            isVerified: false,
+        }));
+        const kept = scenario === 'below-95' ? 280 : 288;
+        const providers = providerStore();
+        const coregentKeys = () => providers.bindAdapterCheckpoint.mock.calls
+            .map(([input]) => input)
+            .filter(input => input.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID)
+            .map(input => input.operationKey);
+        type ReadOptions = Parameters<NonNullable<
+            NonNullable<Parameters<typeof createAnalysisV2RelationshipsExecutor>[0]>['getFollowers']>>[2];
+        const read = (expected: number | undefined, options: ReadOptions) => {
+            const actor = options?.providerRun?.actorId;
+            const slice = scenario === 'one-differs' && actor === APIFY_RELATIONSHIP_ACTOR_ID
+                ? [...rows.slice(0, kept - 1), rows[kept]!] : rows.slice(0, kept);
+            // The official Actor reports no account IDs.
+            const list = actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
+                ? slice.map(({ providerUserId: _id, ...row }) => row) : slice;
+            expect(options?.expectedResultCount).toBe(expected);
+            (side === 'followers' ? options?.onIncompleteFollowerRows : options?.onIncompleteFollowingRows)?.(list);
+            throw new RelationshipCoverageIncompleteError(list.length, declared, RELATIONSHIP_COVERAGE_POLICY);
+        };
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                followersDeclaredCount: side === 'followers' ? declared : 0,
+                followingDeclaredCount: side === 'following' ? declared : 0,
+                relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            providerRunStore: providers.value,
+            getFollowers: async (_username, count, options) => read(count, options),
+            getFollowing: async (_username, count, options) => read(count, options),
+            reconcileProviderRunUsage: vi.fn(async () => null),
+            waitMs: vi.fn(async () => undefined),
+            evidenceStore: {
+                checkpointRelationshipSide,
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+            env: side === 'followers'
+                ? { ANALYSIS_V2_PAID_FOLLOWER_SUPPLEMENT_ENABLED: 'true' }
+                : { ANALYSIS_V2_PAID_FOLLOWING_COREGENT_ENABLED: 'true' },
+        });
+        const accepted = scenario === 'agreed';
+        await expect(executor(stageContext('relationships', state()))).rejects.toThrow(
+            accepted ? 'stop after checkpoint' : 'at least 290 relationships are required',
+        );
+        // An agreed list is not read again; any other short list still gets both re-reads.
+        expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId)).toEqual([
+            APIFY_RELATIONSHIP_ACTOR_ID,
+            APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+            ...Array(accepted ? 1 : 3).fill(APIFY_COREGENT_FOLLOWING_ACTOR_ID),
+        ]);
+        const checkpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === side)?.[0];
+        if (!accepted) {
+            expect(checkpoint).toBeUndefined();
+            return;
+        }
+        expect(checkpoint.rows).toHaveLength(kept);
+        expect(checkpoint.agreedProviderList).toBe(true);
+        expect(checkpoint.source.providerOperationKey).toBe(coregentKeys()[0]);
+        expect(checkpoint.source.primaryProviderRun).toBeUndefined();
+        expect(checkpoint.source.mergedProviderRun).toBeUndefined();
+    });
+
+    it.each([
         { mode: 'complete', primaryCount: 99, expectedCount: 99, receiptCount: 1, incidentRecovery: true },
         { mode: 'original request with supplement', primaryCount: 98, expectedCount: 99, receiptCount: 2, incidentRecovery: false },
         { mode: 'window expired', primaryCount: 98, expectedCount: 0, receiptCount: 1, incidentRecovery: true },
