@@ -22,7 +22,7 @@ import { TablePanel, TableTools, type ActiveFilter } from './table-panel';
 import { dateRangeLabel, setKstDateRange, TableDateRange } from './table-date-range';
 
 type AuditFilter = 'all' | 'attention' | 'ok';
-type PlanFilter = 'all' | 'basic' | 'standard' | 'plus';
+type PlanFilter = 'all' | 'basic' | 'standard' | 'plus' | 'pro';
 export type OrderFilters = { status: AdminOrderStatusFilter | ''; from: string; to: string; sort: AdminOrderSort };
 
 export function CustomerCell({ customer, orderId }: { customer: OrderCustomer | undefined; orderId: string }) {
@@ -197,7 +197,7 @@ export function OrdersView({ rows, loading, error, hasNext, onNext, onRetry, onO
                 />
                 <label className="ac-field ac-field--inline">요금제
                     <select value={plan} onChange={event => setPlan(event.target.value as PlanFilter)}>
-                        <option value="all">전체</option><option value="basic">basic</option><option value="standard">standard</option><option value="plus">plus</option>
+                        <option value="all">전체</option><option value="basic">basic</option><option value="standard">standard</option><option value="plus">plus</option><option value="pro">pro</option>
                     </select>
                 </label>
                 <span className="ac-meta">검색·감사 판정·요금제는 불러온 주문에 적용됩니다</span>

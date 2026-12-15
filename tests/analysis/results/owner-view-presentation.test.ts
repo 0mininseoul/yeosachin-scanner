@@ -274,6 +274,9 @@ describe('owner view presentation behavior', () => {
         expect(analysisPlanBadgePresentation('plus')).toMatchObject({
             planId: 'plus', label: 'PLUS',
         });
+        expect(analysisPlanBadgePresentation('pro')).toMatchObject({
+            planId: 'pro', label: 'PRO',
+        });
         expect(analysisPlanBadgePresentation(null).planId).toBe('basic');
     });
 

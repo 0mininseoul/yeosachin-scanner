@@ -244,6 +244,32 @@ describe('signed Groble webhook route', () => {
         }
     });
 
+    it('resolves the Pro product id to plan pro and finalizes it without starting analysis', async () => {
+        vi.stubEnv('GROBLE_PRO_PRODUCT_ID', 'pro_product-01');
+        vi.stubEnv('GROBLE_PRO_PAYMENT_ADDRESS', 'pro-checkout-d4');
+        mocks.orderDisclosure.mockResolvedValue({
+            data: { disclosure_version: 'earlybird-manual-email-v3' },
+            error: null,
+        });
+        const original = payload().data.object;
+        const response = await POST(request(JSON.stringify(payload({
+            sellerReference: SELLER_REFERENCE,
+            content: { ...original.content, id: 'pro_product-01' },
+            pricing: { ...original.pricing, finalAmount: 14_900 },
+        }))));
+
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith(
+            'finalize_earlybird_groble_payment_by_reference',
+            expect.objectContaining({ p_product_id: 'pro_product-01', p_amount_krw: 14_900 }),
+        );
+        expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({
+            event: 'groble.webhook_finalized',
+            fields: expect.objectContaining({ plan_id: 'pro', amount_krw: 14_900 }),
+        }));
+    });
+
     it('keeps an accepted payment disabled when webhook auto-admission is unset', async () => {
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED;
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE;
@@ -968,6 +994,44 @@ describe('signed Groble webhook route', () => {
             disposition: 'ignored',
         });
         expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['Pro env unset', {}],
+        ['Pro env set to other values', {
+            GROBLE_PRO_PRODUCT_ID: 'pro_product-01',
+            GROBLE_PRO_PAYMENT_ADDRESS: 'pro-checkout-d4',
+        }],
+    ])('treats a product id that matches no plan the same way (%s)', async (_label, proEnv) => {
+        for (const [name, value] of Object.entries(proEnv)) vi.stubEnv(name, value);
+        const unknownContent = { ...payload().data.object.content, id: 'unknown_product-99' };
+
+        // A recurring event for an unknown product is ignored, as it is today.
+        const refund = refundedPayload({
+            content: { ...unknownContent, paymentType: 'SUBSCRIPTION' },
+        });
+        const ignored = await POST(request(JSON.stringify({ ...refund, type: 'subscription_payment.refunded' })));
+        expect(ignored.status).toBe(200);
+        await expect(ignored.json()).resolves.toEqual({ received: true, disposition: 'ignored' });
+        expect(mocks.rpc).not.toHaveBeenCalled();
+
+        // A one-time payment for an unknown product resolves to no plan: it reaches the finalizer
+        // as the unknown product, is never treated as Pro and starts no fulfillment.
+        mocks.rpc.mockResolvedValue({
+            data: [{ disposition: 'unmatched', order_id: null, status: null, plan_sequence: null }],
+            error: null,
+        });
+        const unmatched = await POST(request(JSON.stringify(payload({ content: unknownContent }))));
+        expect(unmatched.status).toBe(200);
+        await expect(unmatched.json()).resolves.toEqual({ received: true, disposition: 'unmatched' });
+        expect(mocks.rpc).toHaveBeenCalledTimes(1);
+        expect(mocks.rpc).toHaveBeenCalledWith(
+            expect.any(String),
+            expect.objectContaining({ p_product_id: 'unknown_product-99' }),
+        );
+        expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+        expect(mocks.bindCredentialSlot).not.toHaveBeenCalled();
+        expect(JSON.stringify(mocks.emit.mock.calls)).not.toContain('"plan_id":"pro"');
     });
 
     it('hands a Cherry subscription round to Cherry billing instead of ignoring it', async () => {

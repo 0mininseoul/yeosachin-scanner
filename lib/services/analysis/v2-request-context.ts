@@ -1,7 +1,9 @@
 import { z } from 'zod';
-import { RELATIONSHIP_COVERAGE_POLICY, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
+import { RELATIONSHIP_COVERAGE_POLICIES, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
 import {
+    DETAILED_MUTUAL_LIMITS,
     getAnalysisPlan,
+    MAX_RELATIONSHIP_SIDE_COUNT,
     PLAN_ACCESS_MODES,
     PLAN_IDS,
     type PlanId,
@@ -105,10 +107,15 @@ const contextSchema = z.object({
         z.string().regex(/^private-account-name:[a-f0-9]{64}$/),
     ]).optional(),
     planId: z.enum(PLAN_IDS),
-    followersDeclaredCount: z.number().int().min(0).max(1_200),
-    followingDeclaredCount: z.number().int().min(0).max(1_200),
-    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
-    detailedMutualLimit: z.union([z.literal(300), z.literal(600), z.literal(900)]),
+    followersDeclaredCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    followingDeclaredCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    relationshipCoveragePolicy: z.enum(RELATIONSHIP_COVERAGE_POLICIES).optional(),
+    detailedMutualLimit: z.union([
+        z.literal(DETAILED_MUTUAL_LIMITS[0]),
+        z.literal(DETAILED_MUTUAL_LIMITS[1]),
+        z.literal(DETAILED_MUTUAL_LIMITS[2]),
+        z.literal(DETAILED_MUTUAL_LIMITS[3]),
+    ]),
 }).strict();
 
 export interface AnalysisV2CollectionJobClaim {
@@ -191,7 +198,7 @@ export interface AnalysisV2CollectionRequestContext {
     followersDeclaredCount: number;
     followingDeclaredCount: number;
     relationshipCoveragePolicy?: RelationshipCoveragePolicy;
-    detailedMutualLimit: 300 | 600 | 900;
+    detailedMutualLimit: (typeof DETAILED_MUTUAL_LIMITS)[number];
 }
 
 export interface AnalysisV2CollectionRequestContextStore {

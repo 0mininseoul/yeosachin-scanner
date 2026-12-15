@@ -2,11 +2,14 @@ import { z } from 'zod';
 import {
     PLAN_IDS,
     PLAN_LAUNCH_STATUSES,
+    agreedSnapshotPlanIds,
     assessPlanSelection,
     determinePlanEligibility,
+    planKeyedEntry,
     type PlanId,
     type PlanEligibilityCatalog,
 } from '@/lib/domain/analysis/plan-catalog';
+import { planKeyedRecordSchema } from '@/lib/contracts/analysis-v2';
 import { ANALYSIS_V2_BOOTSTRAP_JOB_KEY } from './v2-coordinator';
 import {
     authorizedTestProviderExecutionPolicySchema,
@@ -19,11 +22,7 @@ const usernameSchema = z.string()
     .min(1)
     .max(30)
     .regex(/^[a-z0-9._]+$/);
-const launchStatusSnapshotSchema = z.object({
-    basic: z.enum(PLAN_LAUNCH_STATUSES),
-    standard: z.enum(PLAN_LAUNCH_STATUSES),
-    plus: z.enum(PLAN_LAUNCH_STATUSES),
-}).strict();
+const launchStatusSnapshotSchema = planKeyedRecordSchema(z.enum(PLAN_LAUNCH_STATUSES));
 const planCardSchema = z.object({
     launchStatus: z.enum(PLAN_LAUNCH_STATUSES),
     relationshipCapacity: z.object({
@@ -34,11 +33,7 @@ const planCardSchema = z.object({
     selectionState: z.enum(['required', 'available_upgrade', 'unavailable']),
     unavailableReason: z.enum(['below_required_plan', 'launch_gate']).nullable(),
 }).strict();
-const planCardsSnapshotSchema = z.object({
-    basic: planCardSchema,
-    standard: planCardSchema,
-    plus: planCardSchema,
-}).strict();
+const planCardsSnapshotSchema = planKeyedRecordSchema(planCardSchema);
 const priceSchema = z.discriminatedUnion('status', [
     z.object({
         status: z.literal('deferred'),
@@ -51,11 +46,7 @@ const priceSchema = z.discriminatedUnion('status', [
         amountKrw: z.number().int().positive().max(1_000_000_000),
     }).strict(),
 ]);
-const pricingSnapshotSchema = z.object({
-    basic: priceSchema,
-    standard: priceSchema,
-    plus: priceSchema,
-}).strict();
+const pricingSnapshotSchema = planKeyedRecordSchema(priceSchema);
 
 const preflightRowSchema = z.object({
     id: uuidSchema,
@@ -297,17 +288,32 @@ export function validatePreflightForTestEntitlement(
         invalidPlan();
     }
 
-    const catalog = Object.fromEntries(PLAN_IDS.map(planId => {
-        const card = row.plan_cards_snapshot[planId];
-        if (card.launchStatus !== row.launch_status_snapshot[planId]) invalidPlan();
+    // Cards, launch statuses and prices must describe the same plan set: three
+    // plans for a row stored before Pro, four for a later one.
+    let planIds: readonly PlanId[];
+    try {
+        planIds = agreedSnapshotPlanIds(
+            row.plan_cards_snapshot,
+            row.launch_status_snapshot,
+            row.pricing_snapshot
+        );
+    } catch {
+        invalidPlan();
+    }
+
+    const catalog = Object.fromEntries(planIds.map(planId => {
+        const card = planKeyedEntry(row.plan_cards_snapshot, planId);
+        if (card.launchStatus !== planKeyedEntry(row.launch_status_snapshot, planId)) {
+            invalidPlan();
+        }
         return [planId, {
             launchStatus: card.launchStatus,
             relationshipCapacity: card.relationshipCapacity,
             detailedMutualLimit: card.detailedMutualLimit,
         }];
     })) as PlanEligibilityCatalog;
-    for (const planId of PLAN_IDS) {
-        const card = row.plan_cards_snapshot[planId];
+    for (const planId of planIds) {
+        const card = planKeyedEntry(row.plan_cards_snapshot, planId);
         if (card.selectionState === 'unavailable' && card.unavailableReason === null) invalidPlan();
         if (card.selectionState !== 'unavailable' && card.unavailableReason !== null) invalidPlan();
     }
@@ -338,7 +344,7 @@ export function validatePreflightForTestEntitlement(
         || eligibility.requiredPlanId !== row.required_plan_id
         || !assessPlanSelection(selectedPlanId, counts, optionsForPlan).allowed
         || !['required', 'available_upgrade'].includes(
-            row.plan_cards_snapshot[selectedPlanId].selectionState
+            planKeyedEntry(row.plan_cards_snapshot, selectedPlanId).selectionState
         )
     ) {
         invalidPlan();

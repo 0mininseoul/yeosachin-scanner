@@ -87,4 +87,48 @@ describe('Groble server configuration', () => {
         expect(() => getGrobleCheckoutUrl('plus', 'ord.0123456789abcdef0123456789abcdef', readGrobleConfig(VALID_ENV)))
             .toThrow('GROBLE_PLUS_PAYMENT_ADDRESS');
     });
+
+    it('keeps Pro optional: a config without Pro parses and its checkout names the missing Pro address', () => {
+        const config = readGrobleConfig(VALID_ENV);
+        expect(config.productIds.pro).toBeUndefined();
+        expect(() => getGrobleCheckoutUrl('pro', 'ord.0123456789abcdef0123456789abcdef', config))
+            .toThrow('GROBLE_PRO_PAYMENT_ADDRESS missing');
+        expect(() => readGrobleConfig({ ...VALID_ENV, GROBLE_PRO_PRODUCT_ID: 'pro-product' }))
+            .toThrow('GROBLE_PRO_PAYMENT_ADDRESS');
+    });
+
+    it('requires Pro product ids and payment addresses to differ from every other plan', () => {
+        const withPlusAndPro = {
+            ...VALID_ENV,
+            GROBLE_PLUS_PRODUCT_ID: 'plus-product',
+            GROBLE_PLUS_PAYMENT_ADDRESS: 'plus-checkout',
+            GROBLE_PRO_PRODUCT_ID: 'pro-product',
+            GROBLE_PRO_PAYMENT_ADDRESS: 'pro-checkout',
+        };
+        expect(() => readGrobleConfig(withPlusAndPro)).not.toThrow();
+        expect(() => readGrobleConfig({ ...withPlusAndPro, GROBLE_PRO_PRODUCT_ID: 'plus-product' }))
+            .toThrow('GROBLE_PRODUCT_IDS_MUST_BE_DISTINCT');
+        expect(() => readGrobleConfig({
+            ...VALID_ENV,
+            GROBLE_PRO_PRODUCT_ID: 'pro-product',
+            GROBLE_PRO_PAYMENT_ADDRESS: VALID_ENV.GROBLE_BASIC_PAYMENT_ADDRESS,
+        })).toThrow('GROBLE_PAYMENT_ADDRESSES_MUST_BE_DISTINCT');
+    });
+
+    it('parses a production-shaped config whose plan id equals its own payment address', () => {
+        const config = readGrobleConfig({
+            GROBLE_BASIC_PRODUCT_ID: 'AbC123',
+            GROBLE_BASIC_PAYMENT_ADDRESS: 'AbC123',
+            GROBLE_STANDARD_PRODUCT_ID: 'DeF456',
+            GROBLE_STANDARD_PAYMENT_ADDRESS: 'DeF456',
+            GROBLE_PLUS_PRODUCT_ID: 'GhI789',
+            GROBLE_PLUS_PAYMENT_ADDRESS: 'GhI789',
+            GROBLE_PRO_PRODUCT_ID: 'JkL012',
+            GROBLE_PRO_PAYMENT_ADDRESS: 'JkL012',
+            GROBLE_WEBHOOK_SECRET: 'current-secret',
+        });
+        expect(config.productIds.pro).toBe('JkL012');
+        expect(getGrobleCheckoutUrl('pro', 'ord.0123456789abcdef0123456789abcdef', config))
+            .toBe('https://groble.im/payment/JkL012?ref=ord.0123456789abcdef0123456789abcdef');
+    });
 });

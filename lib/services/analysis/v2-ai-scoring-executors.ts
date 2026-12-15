@@ -1,3 +1,4 @@
+import { isTopTierPlan } from '@/lib/domain/analysis/plan-catalog';
 import { AnalysisImagePreparationError } from '@/lib/services/ai/image-preprocessing';
 import { VertexAiBudgetCapacityPendingError } from '@/lib/services/ai/vertex-ai-cost-policy';
 import { paidStandardExpandedCapacityEnabled, type PaidStandardCapacityJob } from './paid-standard-capacity';
@@ -2716,7 +2717,7 @@ export function createAnalysisV2AiScoringExecutorRegistry(
                 // quality gate performs its own required lookup when the result is below the floor.
                 && await isAutomaticPaidOrder?.().catch(() => false) === true;
             const drainStartedOptionalResolver = hasSchedulerDeadline
-                && (context.state.planId === 'plus' || drainStartedPaidBasicResolver);
+                && (isTopTierPlan(context.state.planId) || drainStartedPaidBasicResolver);
             const optionalResolverDrainDeadline = () => drainStartedPaidBasicResolver
                 ? Math.min(context.handlerDeadlineAtMs!, performance.now() + PAID_BASIC_STARTED_RESOLVER_WAIT_MS
                     + 2 * ANALYSIS_V2_SCHEDULER_COMMIT_MARGIN_MS)

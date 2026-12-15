@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { planQuoteV1Schema, type PlanQuoteV1, type PreflightStatusV1 } from '@/lib/contracts/analysis-v2';
-import { ANALYSIS_PLAN_CATALOG, PLAN_IDS, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
+import { ANALYSIS_PLAN_CATALOG, LEGACY_PLAN_IDS, type AnalysisPlan, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
 
 export const DEV_UI_FIXTURE_VERSION = 'dev-ui-synthetic-v1' as const;
 export const DEV_UI_DURATION_SECONDS = 45;
@@ -31,16 +31,27 @@ export class DevUiStoreError extends Error {
     }
 }
 
-export function buildDevUiPlanSnapshot(): Record<'basic' | 'standard' | 'plus', PlanQuoteV1> {
-    const catalog = { ...ANALYSIS_PLAN_CATALOG, plus: { ...ANALYSIS_PLAN_CATALOG.plus, launchStatus: 'disabled' as const } };
-    return Object.fromEntries(buildPlanSelectionCards(DEV_UI_RELATIONSHIP_COUNTS, { catalog }).map(card => [card.planId, {
-        ...card,
-        relationshipCapacity: catalog[card.planId].relationshipCapacity,
-        detailedMutualLimit: catalog[card.planId].detailedMutualLimit,
-        pricingVersion: PLAN_PRICING_VERSION,
-        price: catalog[card.planId].price,
-        remainingSlots: null,
-    }])) as Record<'basic' | 'standard' | 'plus', PlanQuoteV1>;
+type DevUiLegacyPlanId = (typeof LEGACY_PLAN_IDS)[number];
+
+export function buildDevUiPlanSnapshot(): Record<DevUiLegacyPlanId, PlanQuoteV1> {
+    // The dev-UI fixture stays on the legacy three plans permanently, whatever is offered.
+    const catalog: Record<DevUiLegacyPlanId, AnalysisPlan> = {
+        basic: ANALYSIS_PLAN_CATALOG.basic,
+        standard: ANALYSIS_PLAN_CATALOG.standard,
+        plus: { ...ANALYSIS_PLAN_CATALOG.plus, launchStatus: 'disabled' },
+    };
+    return Object.fromEntries(buildPlanSelectionCards(DEV_UI_RELATIONSHIP_COUNTS, { catalog }).map(card => {
+        // The cards come from the three-plan catalog above, so the id is always legacy.
+        const entry = catalog[card.planId as DevUiLegacyPlanId];
+        return [card.planId, {
+            ...card,
+            relationshipCapacity: entry.relationshipCapacity,
+            detailedMutualLimit: entry.detailedMutualLimit,
+            pricingVersion: PLAN_PRICING_VERSION,
+            price: entry.price,
+            remainingSlots: null,
+        }];
+    })) as Record<DevUiLegacyPlanId, PlanQuoteV1>;
 }
 
 const expectedPlans = buildDevUiPlanSnapshot();
@@ -58,7 +69,7 @@ const selectedPlanSnapshot = planQuoteV1Schema.refine(quote => (
     (quote.planId === 'basic' || quote.planId === 'standard') && sameQuote(quote, expectedPlans[quote.planId])
 ));
 const allPlanSnapshots = z.object({ basic: planQuoteV1Schema, standard: planQuoteV1Schema, plus: planQuoteV1Schema }).strict()
-    .refine(snapshot => PLAN_IDS.every(id => sameQuote(snapshot[id], expectedPlans[id])));
+    .refine(snapshot => LEGACY_PLAN_IDS.every(id => sameQuote(snapshot[id], expectedPlans[id])));
 const fixtureFields = {
     fixture_version: z.literal(DEV_UI_FIXTURE_VERSION),
     fixture_scenario: scenario,

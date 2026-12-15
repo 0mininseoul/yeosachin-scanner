@@ -26,6 +26,9 @@ import {
 import { ANALYSIS_V2_PROFILE_BATCH_LIMIT } from '../../../lib/services/analysis/v2-dag-planner';
 import { getAnalysisPlan, PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
 
+/** Free beta pools never serve Pro, which is a paid-only plan. */
+const BETA_PLAN_IDS = PLAN_IDS.filter((planId): planId is Exclude<typeof planId, 'pro'> => planId !== 'pro');
+
 const UUID = '974247fa-8d0e-4ab7-b6d2-ddf256ad6bdd';
 const REQUEST_ID = '123e4567-e89b-42d3-a456-426614174001';
 const timestamps = {
@@ -294,7 +297,14 @@ describe('beta Apify runtime foundation', () => {
         await expect(store.recover()).rejects.toThrow(BETA_APIFY_POOL_PERSISTENCE_ERROR);
     });
 
-    it.each(PLAN_IDS)('reserves at least every bounded executor start for %s', planId => {
+    it('refuses the free beta pool budgets for the paid-only Pro plan', () => {
+        expect(() => getRequiredBetaApifyOperationBudgetCatalog('pro', {}))
+            .toThrow('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE');
+        expect(() => getBetaApifyOperationBudgetCatalog('pro'))
+            .toThrow('ANALYSIS_BETA_POOL_CAPACITY_UNAVAILABLE');
+    });
+
+    it.each(BETA_PLAN_IDS)('reserves at least every bounded executor start for %s', planId => {
         const plan = getAnalysisPlan(planId);
         const catalog = getBetaApifyOperationBudgetCatalog(planId);
         const batches = Math.ceil(plan.detailedMutualLimit / 30);
@@ -326,7 +336,7 @@ describe('beta Apify runtime foundation', () => {
         }
     });
 
-    it.each(PLAN_IDS)(
+    it.each(BETA_PLAN_IDS)(
         'freezes every candidate profile batch plus one independent target fallback for %s',
         planId => {
             const plan = getAnalysisPlan(planId);
@@ -369,7 +379,7 @@ describe('beta Apify runtime foundation', () => {
         expect(requiredBudget).toBeGreaterThanOrEqual(rawMaximum);
     });
 
-    it.each(PLAN_IDS)('keeps the %s frozen beta policy catalog immutable across general cost env overrides', planId => {
+    it.each(BETA_PLAN_IDS)('keeps the %s frozen beta policy catalog immutable across general cost env overrides', planId => {
         const baseline = getBetaApifyOperationBudgetCatalog(planId, {});
         const cheaper = getBetaApifyOperationBudgetCatalog(planId, {
             APIFY_PROFILE_ESTIMATED_COST_PER_RESULT_USD: '0.000001',

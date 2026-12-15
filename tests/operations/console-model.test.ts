@@ -108,6 +108,23 @@ describe("order-audit-console-contract", () => {
             expect(summarySchema.safeParse({ ...summary, unexpected: true }).success).toBe(false);
         });
 
+        it('accepts a Pro order with the widened 1,500 relationship and 1,200 detailed counts', async () => {
+            const contractModule = await import('../../lib/services/analysis/order-audit-bundle');
+            const listModule = await import('../../lib/services/analysis/order-audit-list');
+            const pro = {
+                ...summary,
+                planId: 'pro',
+                followers: { declared: 1_500, collected: 1_500 },
+                following: { declared: 1_500, collected: 1_500 },
+                mutuals: { ...summary.mutuals, total: 1_500, public: 1_200, private: 300, screened: 1_200, declared: 1_500, collected: 1_500 },
+            };
+
+            expect(contractModule.orderAuditSummarySchema.safeParse(pro).success).toBe(true);
+            expect(contractModule.orderAuditSummarySchema.safeParse({ ...pro, planId: 'enterprise' }).success).toBe(false);
+            expect(listModule.orderAuditListRowSchema.shape.planId.safeParse('pro').success).toBe(true);
+            expect(listModule.orderAuditListRowSchema.shape.planId.safeParse('enterprise').success).toBe(false);
+        });
+
         it('keeps independently paginated section payloads typed and rejects row shape drift', async () => {
             const contractModule = await import('../../lib/services/analysis/order-audit-bundle');
             const payloadSchema = contractModule.orderAuditLoadPayloadSchema;

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICIES,
+    RELATIONSHIP_COVERAGE_POLICY,
+    relationshipCoveragePasses,
+    requiredRelationshipCount,
+} from '@/lib/analysis/relationship-coverage-policy';
 import {
     expectedRelationshipCount,
     minimumCompleteRelationshipCount,
@@ -46,6 +52,38 @@ describe('relationship completeness', () => {
                 .toThrow(`at least ${required} relationships are required`);
         }
     );
+
+    it('names the paid 95 percent policy next to the legacy one', () => {
+        expect(RELATIONSHIP_COVERAGE_POLICIES).toEqual(['allow_missing_10_v1', 'allow_missing_10_or_5pct_v1']);
+        expect(RELATIONSHIP_COVERAGE_POLICY).toBe('allow_missing_10_v1');
+        expect(PAID_RELATIONSHIP_COVERAGE_POLICY).toBe('allow_missing_10_or_5pct_v1');
+    });
+
+    it.each([[1_500, 1_425], [1_000, 950], [250, 238], [150, 140], [100, 90], [9, 9], [0, 0]])(
+        'allows the larger of the old limit and 5 percent missing under the paid policy (%i declared, %i required)',
+        (declared, required) => {
+            expect(requiredRelationshipCount(declared, PAID_RELATIONSHIP_COVERAGE_POLICY)).toBe(required);
+            expect(relationshipCoveragePasses(required, declared, PAID_RELATIONSHIP_COVERAGE_POLICY)).toBe(true);
+            if (declared > 0) {
+                expect(relationshipCoveragePasses(required - 1, declared, PAID_RELATIONSHIP_COVERAGE_POLICY)).toBe(false);
+            }
+        }
+    );
+
+    it('keeps the old policy and the unversioned 1 percent rule unchanged', () => {
+        expect(requiredRelationshipCount(250, RELATIONSHIP_COVERAGE_POLICY)).toBe(240);
+        expect(requiredRelationshipCount(1_500, RELATIONSHIP_COVERAGE_POLICY)).toBe(1_490);
+        expect(requiredRelationshipCount(250)).toBe(248);
+        expect(requiredRelationshipCount(250, null)).toBe(248);
+    });
+
+    it('applies the paid policy to a Basic side of 400 declared', () => {
+        expect(minimumCompleteRelationshipCount(400, PAID_RELATIONSHIP_COVERAGE_POLICY)).toBe(380);
+        expect(validateRelationshipCompleteness(rows(380), 400, PAID_RELATIONSHIP_COVERAGE_POLICY)).toHaveLength(380);
+        expect(() => validateRelationshipCompleteness(rows(379), 400, PAID_RELATIONSHIP_COVERAGE_POLICY))
+            .toThrow('at least 380 relationships are required');
+        expect(minimumCompleteRelationshipCount(400, RELATIONSHIP_COVERAGE_POLICY)).toBe(390);
+    });
 
     it('rejects the observed truncated FlashAPI result for both relationships', () => {
         expect(() => validateRelationshipCompleteness(rows(320), 474)).toThrow('INCOMPLETE');

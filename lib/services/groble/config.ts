@@ -10,7 +10,7 @@ const productIdSchema = z.string()
 
 const secretSchema = z.string().min(1).max(1_024);
 
-type GrobleItems = Readonly<Record<Exclude<PaidEarlybirdPlanId, 'plus'>, string> & { plus?: string }>;
+type GrobleItems = Readonly<Record<Exclude<PaidEarlybirdPlanId, 'plus' | 'pro'>, string> & { plus?: string; pro?: string }>;
 
 export type GrobleConfig = Readonly<{
     productIds: GrobleItems;
@@ -35,6 +35,13 @@ function requiredValue(
     return parsed.data;
 }
 
+function assertDistinct(values: ReadonlyArray<string | undefined>, code: string): void {
+    const present = values.filter((value): value is string => value !== undefined);
+    if (new Set(present).size !== present.length) {
+        throw new Error(code);
+    }
+}
+
 export function readGrobleConfig(env: Environment = process.env): GrobleConfig {
     const previousSecretValue = env.GROBLE_WEBHOOK_PREVIOUS_SECRET?.trim();
     const previousSecret = previousSecretValue
@@ -49,9 +56,12 @@ export function readGrobleConfig(env: Environment = process.env): GrobleConfig {
     const standardProductId = requiredValue(env, 'GROBLE_STANDARD_PRODUCT_ID', productIdSchema);
     const plusConfigured = Boolean(env.GROBLE_PLUS_PRODUCT_ID?.trim() || env.GROBLE_PLUS_PAYMENT_ADDRESS?.trim());
     const plusProductId = plusConfigured ? requiredValue(env, 'GROBLE_PLUS_PRODUCT_ID', productIdSchema) : undefined;
-    if (basicProductId === standardProductId || plusProductId === basicProductId || plusProductId === standardProductId) {
-        throw new Error('GROBLE_PRODUCT_IDS_MUST_BE_DISTINCT');
-    }
+    const proConfigured = Boolean(env.GROBLE_PRO_PRODUCT_ID?.trim() || env.GROBLE_PRO_PAYMENT_ADDRESS?.trim());
+    const proProductId = proConfigured ? requiredValue(env, 'GROBLE_PRO_PRODUCT_ID', productIdSchema) : undefined;
+    assertDistinct(
+        [basicProductId, standardProductId, plusProductId, proProductId],
+        'GROBLE_PRODUCT_IDS_MUST_BE_DISTINCT'
+    );
     const basicPaymentAddress = requiredValue(
         env,
         'GROBLE_BASIC_PAYMENT_ADDRESS',
@@ -63,20 +73,24 @@ export function readGrobleConfig(env: Environment = process.env): GrobleConfig {
         productIdSchema
     );
     const plusPaymentAddress = plusConfigured ? requiredValue(env, 'GROBLE_PLUS_PAYMENT_ADDRESS', productIdSchema) : undefined;
-    if (basicPaymentAddress === standardPaymentAddress || plusPaymentAddress === basicPaymentAddress || plusPaymentAddress === standardPaymentAddress) {
-        throw new Error('GROBLE_PAYMENT_ADDRESSES_MUST_BE_DISTINCT');
-    }
+    const proPaymentAddress = proConfigured ? requiredValue(env, 'GROBLE_PRO_PAYMENT_ADDRESS', productIdSchema) : undefined;
+    assertDistinct(
+        [basicPaymentAddress, standardPaymentAddress, plusPaymentAddress, proPaymentAddress],
+        'GROBLE_PAYMENT_ADDRESSES_MUST_BE_DISTINCT'
+    );
 
     return Object.freeze({
         productIds: Object.freeze({
             basic: basicProductId,
             standard: standardProductId,
             ...(plusProductId ? { plus: plusProductId } : {}),
+            ...(proProductId ? { pro: proProductId } : {}),
         }),
         paymentAddresses: Object.freeze({
             basic: basicPaymentAddress,
             standard: standardPaymentAddress,
             ...(plusPaymentAddress ? { plus: plusPaymentAddress } : {}),
+            ...(proPaymentAddress ? { pro: proPaymentAddress } : {}),
         }),
         webhookSecret: requiredValue(env, 'GROBLE_WEBHOOK_SECRET', secretSchema),
         webhookPreviousSecret: previousSecret,
@@ -94,7 +108,7 @@ export function getGrobleCheckoutUrl(
         throw new Error('INVALID_GROBLE_SELLER_REFERENCE');
     }
     const paymentAddress = config.paymentAddresses[planId];
-    if (!paymentAddress) throw new Error('GROBLE_PLUS_PAYMENT_ADDRESS missing');
+    if (!paymentAddress) throw new Error(`GROBLE_${planId.toUpperCase()}_PAYMENT_ADDRESS missing`);
     const url = new URL(`https://groble.im/payment/${encodeURIComponent(paymentAddress)}`);
     url.searchParams.set('ref', parsedReference);
     return url.toString();

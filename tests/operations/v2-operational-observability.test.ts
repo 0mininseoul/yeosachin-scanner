@@ -118,6 +118,49 @@ describe('analysis V2 operational observability reader', () => {
         }
     });
 
+    it('accepts a Pro order with Pro-sized result coverage and rejects counts past the catalog maxima', async () => {
+        const coverage = {
+            planId: 'pro',
+            followersDeclared: 1_500,
+            followersCollected: 1_425,
+            followingDeclared: 1_500,
+            followingCollected: 1_425,
+            detectedMutuals: 1_500,
+            publicMutuals: 1_300,
+            privateMutuals: 200,
+            screenedMutuals: 1_200,
+            notScreenedMutuals: 100,
+            fetchUnavailableCount: 0,
+            mediaUnavailableCount: 0,
+            analysisUnavailableCount: 0,
+        };
+        const withCoverage = (overrides: Record<string, unknown>) => {
+            const base = payload('fresh_apify');
+            return {
+                ...base,
+                summary: {
+                    ...base.summary,
+                    planId: 'pro',
+                    completeness: { ...base.summary.completeness, resultCoverageAvailable: true },
+                    resultCoverage: { ...coverage, ...overrides },
+                },
+            };
+        };
+        const result = await loadAnalysisV2OperationalObservability(
+            clientReturning(withCoverage({})),
+            REQUEST_ID
+        );
+        expect(result?.summary.resultCoverage).toMatchObject({ planId: 'pro', screenedMutuals: 1_200 });
+        await expect(loadAnalysisV2OperationalObservability(
+            clientReturning(withCoverage({ followersDeclared: 1_501 })),
+            REQUEST_ID
+        )).rejects.toThrow();
+        await expect(loadAnalysisV2OperationalObservability(
+            clientReturning(withCoverage({ screenedMutuals: 1_201 })),
+            REQUEST_ID
+        )).rejects.toThrow();
+    });
+
     it('rejects an unknown telemetry source', async () => {
         // The outcome-level source is never surfaced raw: the trigger maps every attempt to one of
         // the five telemetry sources, so anything else is a contract violation, not a repair row.

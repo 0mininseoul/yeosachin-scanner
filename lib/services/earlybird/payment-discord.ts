@@ -48,6 +48,7 @@ function productName(value: unknown): string {
     if (value === 'basic') return 'Basic';
     if (value === 'standard') return 'Standard';
     if (value === 'plus') return 'Plus';
+    if (value === 'pro') return 'Pro';
     if (value === 'cherry') return '체리 월 이용권';
     return '미제공';
 }

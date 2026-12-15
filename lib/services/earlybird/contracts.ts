@@ -2,13 +2,14 @@ import { z } from 'zod';
 import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
     EARLYBIRD_DISCLOSURE_VERSION,
+    PAID_EARLYBIRD_PLAN_IDS,
 } from '@/lib/domain/earlybird/catalog';
 
 const uuidSchema = z.string().uuid();
 
 export const earlybirdCheckoutRequestSchema = z.object({
     preflightId: uuidSchema,
-    planId: z.enum(['basic', 'standard', 'plus']),
+    planId: z.enum(PAID_EARLYBIRD_PLAN_IDS),
     disclosureAccepted: z.literal(true),
     disclosureVersion: z.enum([
         EARLYBIRD_DISCLOSURE_VERSION,
@@ -18,7 +19,7 @@ export const earlybirdCheckoutRequestSchema = z.object({
 
 export const earlybirdCheckoutRecoveryRequestSchema = z.object({
     preflightId: uuidSchema,
-    planId: z.enum(['basic', 'standard', 'plus']),
+    planId: z.enum(PAID_EARLYBIRD_PLAN_IDS),
 }).strict();
 
 export const earlybirdWaitlistRequestSchema = z.object({

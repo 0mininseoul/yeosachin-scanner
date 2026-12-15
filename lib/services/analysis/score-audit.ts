@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_DETAILED_MUTUAL_COUNT } from '@/lib/domain/analysis/plan-catalog';
 
 const uuidSchema = z.string().uuid();
 const cursorSchema = z.number().int().min(0).max(100_000);
@@ -152,7 +153,7 @@ export const analysisAuditPayloadSchema = z.object({
     }).strict(),
     rows: z.array(analysisAuditRowSchema).max(50),
     nextCursor: cursorSchema.nullable(),
-    officialGroupCount: z.number().int().min(0).max(900),
+    officialGroupCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
 }).strict();
 
 export type AnalysisAuditPayload = z.infer<typeof analysisAuditPayloadSchema>;

@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 import { BASIC_0501_COREGENT_ARCHIVE_RECEIPT, BASIC_1332_COREGENT_ARCHIVE_RECEIPT } from '@/lib/services/analysis/v2-paid-basic-0501-coregent-archive';
 import { archiveMediaUrlAnchor } from '@/lib/services/dev-ui/standard-archive-media-identity';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
@@ -3460,6 +3463,62 @@ describe('analysis V2 concrete collection executors', () => {
             operationKey: scenario === 'larger-coregent' ? bindings[0]!.operationKey : coregentKeys()[0],
             runId: `run${(scenario === 'larger-coregent' ? bindings[0]!.operationKey : coregentKeys()[0]!).slice(-8)}`,
         });
+    });
+
+    it.each([
+        { plan: 'pro', declared: 1_500, kept: 1_425, detailed: 1_200, official: false, primaryCap: 1.275 },
+        { plan: 'plus', declared: 1_200, kept: 1_140, detailed: 900, official: false, primaryCap: 1.02 },
+        { plan: 'pro', declared: 1_500, kept: 1_424, detailed: 1_200, official: true, primaryCap: 1.275, officialCap: 3.0 },
+        { plan: 'plus', declared: 1_200, kept: 1_139, detailed: 900, official: true, primaryCap: 1.02, officialCap: 2.4 },
+    ] as const)('sizes the paid relationship caps from the declared count under the new policy ($plan $declared/$kept)', async ({
+        plan, declared, kept, detailed, official, primaryCap, ...caps
+    }) => {
+        const rows = Array.from({ length: declared }, (_, index) => ({
+            username: `account_${index}`, isPrivate: false, isVerified: false,
+        }));
+        const providers = providerStore();
+        const checkpointRelationshipSide = vi.fn(async input => input);
+        const policies: unknown[] = [];
+        const executor = createAnalysisV2RelationshipsExecutor({
+            requestContextStore: contextStore(requestContext({
+                planId: plan, detailedMutualLimit: detailed,
+                followersDeclaredCount: declared, followingDeclaredCount: 0,
+                relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+                orderScopedCredentialSlot: 'secondary',
+            })),
+            providerRunStore: providers.value,
+            getFollowers: async (_username, count, options) => {
+                expect(count).toBe(declared);
+                expect(options?.expectedResultCount).toBe(declared);
+                policies.push(options?.relationshipCoveragePolicy);
+                if (options?.providerRun?.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) return rows;
+                const list = rows.slice(0, kept);
+                if (official) {
+                    options?.onIncompleteFollowerRows?.(list);
+                    throw new RelationshipCoverageIncompleteError(
+                        kept, declared, PAID_RELATIONSHIP_COVERAGE_POLICY
+                    );
+                }
+                return list;
+            },
+            evidenceStore: {
+                checkpointRelationshipSide,
+                freezeRelationships: vi.fn(async () => { throw new Error('stop after checkpoint'); }),
+            } as unknown as AnalysisV2EvidenceStore,
+        });
+
+        await expect(executor(stageContext('relationships', state({ planId: plan }))))
+            .rejects.toThrow('stop after checkpoint');
+        const bindings = providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input);
+        expect(bindings.map(input => [input.actorId, input.maxChargeUsd])).toEqual([
+            [APIFY_RELATIONSHIP_ACTOR_ID, primaryCap],
+            ...(official ? [[APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, (caps as { officialCap: number }).officialCap]] : []),
+        ]);
+        // The request's own policy goes to every provider call.
+        expect(policies).toEqual(Array(bindings.length).fill(PAID_RELATIONSHIP_COVERAGE_POLICY));
+        const checkpoint = checkpointRelationshipSide.mock.calls.find(([input]) => input.side === 'followers')?.[0];
+        expect(checkpoint.rows).toHaveLength(official ? declared : kept);
+        expect(checkpoint.relationshipCoveragePolicy).toBe(PAID_RELATIONSHIP_COVERAGE_POLICY);
     });
 
     it.each([

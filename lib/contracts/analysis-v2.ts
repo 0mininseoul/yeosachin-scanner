@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
     AGREED_PROVIDER_LIST_WAIVER,
     agreedProviderListCoverageMet,
+    RELATIONSHIP_COVERAGE_POLICIES,
     RELATIONSHIP_COVERAGE_POLICY,
 } from '@/lib/analysis/relationship-coverage-policy';
 import {
@@ -13,7 +14,10 @@ import {
     calculateDetailedScreeningScope,
     determinePlanEligibility,
     getAnalysisPlan,
+    snapshotPlanIds,
     type PlanEligibilityCatalog,
+    type PlanId,
+    type PlanKeyedRecord,
 } from '@/lib/domain/analysis/plan-catalog';
 import { CURRENT_ANALYSIS_PIPELINE_VERSION } from '@/lib/domain/analysis/pipeline-version';
 import { calculateTrackProgressBp } from '@/lib/domain/analysis/progress-policy';
@@ -156,6 +160,67 @@ function resultCursorSchema(list: 'public' | 'private') {
 }
 
 export const planIdSchema = z.enum(PLAN_IDS);
+
+function hasValidPlanSnapshotShape(keys: Iterable<string>): boolean {
+    try {
+        snapshotPlanIds(keys);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function isCanonicalPlanSequence(planIds: readonly string[]): boolean {
+    try {
+        const expected = snapshotPlanIds(planIds);
+        return planIds.every((planId, index) => planId === expected[index]);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * A plan-keyed object that holds exactly the legacy three plans or all four.
+ * Rows stored before Pro existed carry three keys, so both shapes must parse.
+ */
+export function planKeyedRecordSchema<T>(value: z.ZodType<T>) {
+    return z.partialRecord(planIdSchema, value).superRefine((record, context) => {
+        if (!hasValidPlanSnapshotShape(Object.keys(record))) {
+            context.addIssue({
+                code: 'custom',
+                message: 'Plan snapshot must hold exactly the legacy plans or every plan.',
+            });
+        }
+    }) as z.ZodType<PlanKeyedRecord<T>>;
+}
+
+/**
+ * An array of plan quotes whose ids are the legacy three plans or all four,
+ * in canonical order.
+ */
+export function planQuoteSequenceSchema<T extends { planId: PlanId }>(
+    quote: z.ZodType<T>,
+    message = 'Plans must contain every catalog entry in canonical order.'
+) {
+    return z.array(quote).superRefine((plans, context) => {
+        let expectedPlanIds: readonly string[];
+        try {
+            expectedPlanIds = snapshotPlanIds(plans.map(plan => plan.planId));
+        } catch {
+            context.addIssue({ code: 'custom', message });
+            return;
+        }
+        plans.forEach((plan, index) => {
+            if (plan.planId !== expectedPlanIds[index]) {
+                context.addIssue({
+                    code: 'custom',
+                    message,
+                    path: [index, 'planId'],
+                });
+            }
+        });
+    });
+}
 export const planLaunchStatusSchema = z.enum(PLAN_LAUNCH_STATUSES);
 export const planAccessModeSchema = z.enum(PLAN_ACCESS_MODES);
 export const riskBandSchema = z.enum(RISK_BANDS);
@@ -211,19 +276,7 @@ export const planQuoteV1Schema = z.object({
     remainingSlots: z.number().int().nonnegative().nullable().optional(),
 }).strict();
 
-const planQuotesV1Schema = z.array(planQuoteV1Schema)
-    .length(PLAN_IDS.length)
-    .superRefine((plans, context) => {
-        plans.forEach((plan, index) => {
-            if (plan.planId !== PLAN_IDS[index]) {
-                context.addIssue({
-                    code: 'custom',
-                    message: 'Plans must contain every catalog entry in canonical order.',
-                    path: [index, 'planId'],
-                });
-            }
-        });
-    });
+const planQuotesV1Schema = planQuoteSequenceSchema(planQuoteV1Schema);
 
 export type PlanQuoteV1 = z.infer<typeof planQuoteV1Schema>;
 
@@ -282,7 +335,8 @@ const preflightReadyV1Schema = z.object({
         followers: value.target.followersCount,
         following: value.target.followingCount,
     };
-    if (value.plans.some((plan, index) => plan.planId !== PLAN_IDS[index])) {
+    // An invalid plan sequence is already reported by the plans schema.
+    if (!isCanonicalPlanSequence(value.plans.map(plan => plan.planId))) {
         return;
     }
     const snapshotCatalog = Object.fromEntries(value.plans.map(plan => [plan.planId, {
@@ -417,19 +471,10 @@ const freshPlanQuoteV1Schema = planQuoteV1Schema.extend({
     ]).nullable(),
 }).strict();
 
-const freshPlanQuotesV1Schema = z.array(freshPlanQuoteV1Schema)
-    .length(PLAN_IDS.length)
-    .superRefine((plans, context) => {
-        plans.forEach((plan, index) => {
-            if (plan.planId !== PLAN_IDS[index]) {
-                context.addIssue({
-                    code: 'custom',
-                    message: 'Fresh plans must use canonical catalog order.',
-                    path: [index, 'planId'],
-                });
-            }
-        });
-    });
+const freshPlanQuotesV1Schema = planQuoteSequenceSchema(
+    freshPlanQuoteV1Schema,
+    'Fresh plans must use canonical catalog order.'
+);
 
 export const freshPlanSnapshotV1Schema = z.object({
     followersCount: z.number().int().nonnegative().max(10_000_000),
@@ -474,8 +519,17 @@ export const freshPlanSnapshotV1Schema = z.object({
         return;
     }
 
-    const capacityIndex = PLAN_IDS.indexOf(value.capacityRequiredPlanId!);
-    const requiredIndex = PLAN_IDS.indexOf(value.requiredPlanId!);
+    const planIds = value.plans.map(plan => plan.planId);
+    const capacityIndex = planIds.indexOf(value.capacityRequiredPlanId!);
+    const requiredIndex = planIds.indexOf(value.requiredPlanId!);
+    if (capacityIndex === -1 || requiredIndex === -1) {
+        context.addIssue({
+            code: 'custom',
+            message: 'Fresh capacity and required plans must be part of the snapshot.',
+            path: ['requiredPlanId'],
+        });
+        return;
+    }
     if (requiredIndex < capacityIndex) {
         context.addIssue({
             code: 'custom',
@@ -707,7 +761,7 @@ export const progressReadV1Schema = z.object({
     events: z.array(progressEventV1Schema).max(200),
     paidFailureOrder: z.object({
         orderId: uuidSchema,
-        planId: z.enum(['basic', 'standard', 'plus']),
+        planId: planIdSchema,
         outcome: z.enum(['refund_required', 'no_charge']).nullable(),
     }).strict().optional(),
 }).strict().superRefine((value, context) => {
@@ -758,7 +812,7 @@ const relationshipCoverageSchema = z.object({
         'one_follower_shortfall', 'approved_follower_union', 'approved_following_shortfall', 'approved_follower_shortfall',
         AGREED_PROVIDER_LIST_WAIVER,
     ]).optional(),
-    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
+    relationshipCoveragePolicy: z.enum(RELATIONSHIP_COVERAGE_POLICIES).optional(),
 }).strict().superRefine((value, context) => {
     const expected = assessRelationshipCoverage(value.declared, value.collected, value.relationshipCoveragePolicy);
     if (value.relationshipCoveragePolicy && value.coverageWaiver === 'one_follower_shortfall') {

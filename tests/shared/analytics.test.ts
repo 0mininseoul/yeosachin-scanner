@@ -507,6 +507,44 @@ describe('Amplitude analytics adapter', () => {
             .toBeLessThan(amplitudeMocks.track.mock.invocationCallOrder[0]);
     });
 
+    it('accepts the Pro plan id and the 1,500-person relationship buckets, and drops the retired over_1200 bucket', async () => {
+        enableBrowser();
+        amplitudeMocks.getUserId.mockReturnValue(SECOND_UUID);
+        const analytics = await loadAnalytics();
+        await analytics.initAmplitude(SECOND_UUID);
+        analytics.markAnalyticsIdentityReady();
+
+        analytics.trackEvent(analytics.EVENTS.PLAN_VIEWED, {
+            plan_id: 'pro',
+            required_plan_id: 'pro',
+            amount_krw: 14_900,
+            source: 'direct',
+        });
+        analytics.trackEvent(analytics.EVENTS.PREFLIGHT_SUCCEEDED, {
+            required_plan_id: 'pro',
+            followers_bucket: '1201_1500',
+            following_bucket: 'over_1500',
+            preflight_id: SECOND_UUID,
+        });
+        analytics.trackEvent(analytics.EVENTS.PREFLIGHT_SUCCEEDED, {
+            required_plan_id: 'plus',
+            followers_bucket: 'over_1200',
+            following_bucket: '801_1200',
+            preflight_id: SECOND_UUID,
+        });
+
+        const sent = amplitudeMocks.track.mock.calls.map(call => call[1] as Record<string, unknown>);
+        expect(sent[0]).toEqual({ plan_id: 'pro', required_plan_id: 'pro', amount_krw: 14_900, source: 'direct' });
+        expect(sent[1]).toEqual({
+            required_plan_id: 'pro',
+            followers_bucket: '1201_1500',
+            following_bucket: 'over_1500',
+            preflight_id: SECOND_UUID,
+        });
+        expect(sent[2]).not.toHaveProperty('followers_bucket');
+        expect(sent[2]).toHaveProperty('following_bucket', '801_1200');
+    });
+
     it('preserves an exactly matching stored user on first authenticated boot', async () => {
         enableBrowser();
         amplitudeMocks.getUserId.mockReturnValue(SECOND_UUID);

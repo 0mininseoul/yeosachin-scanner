@@ -44,6 +44,7 @@ const PLAN_NAMES: Readonly<Record<string, string>> = {
     basic: 'Basic',
     standard: 'Standard',
     plus: 'Plus',
+    pro: 'Pro',
 };
 
 /**

@@ -16,6 +16,10 @@ import {
     type PrivateResultRowV1,
 } from '@/lib/contracts/analysis-v2';
 import {
+    MAX_DETAILED_MUTUAL_COUNT,
+    MAX_RELATIONSHIP_SIDE_COUNT,
+} from '@/lib/domain/analysis/plan-catalog';
+import {
     RESULT_PAGE_SIZE_DEFAULT,
     RESULT_PAGE_SIZE_MAX,
     ResultPaginationError,
@@ -919,8 +923,8 @@ const checkpointManifestSchema = z.object({
     requestId: z.string().uuid(),
     jobKey: z.string().regex(JOB_KEY_PATTERN),
     batch: z.number().int().min(0).max(100_000).nullable(),
-    itemCount: z.number().int().min(0).max(1_200),
-    rowCount: z.number().int().min(0).max(1_200),
+    itemCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    rowCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
     resultHash: hashSchema,
 }).strict().superRefine((value, context) => {
     if (value.rowCount > value.itemCount) {
@@ -985,21 +989,21 @@ const failureResultSchema = z.object({
 
 const finalizedFemaleEnvelopeSchema = z.object({
     candidateId: candidateIdSchema,
-    sortOrdinal: z.number().int().min(1).max(900),
+    sortOrdinal: z.number().int().min(1).max(MAX_DETAILED_MUTUAL_COUNT),
     row: rawFemaleResultRowSchema,
 }).strict();
 
 const finalizedPrivateEnvelopeSchema = z.object({
     candidateId: candidateIdSchema,
-    sortOrdinal: z.number().int().min(1).max(1_200),
+    sortOrdinal: z.number().int().min(1).max(MAX_RELATIONSHIP_SIDE_COUNT),
     row: rawPrivateResultRowSchema,
 }).strict();
 
 const finalizedSnapshotSchema = z.object({
     requestId: z.string().uuid(),
     summary: rawSummarySchema,
-    femaleAccounts: z.array(finalizedFemaleEnvelopeSchema).max(900),
-    privateAccounts: z.array(finalizedPrivateEnvelopeSchema).max(1_200),
+    femaleAccounts: z.array(finalizedFemaleEnvelopeSchema).max(MAX_DETAILED_MUTUAL_COUNT),
+    privateAccounts: z.array(finalizedPrivateEnvelopeSchema).max(MAX_RELATIONSHIP_SIDE_COUNT),
 }).strict().superRefine((value, context) => {
     const candidateIds = new Set<string>();
     const usernames = new Set<string>();
@@ -1086,18 +1090,18 @@ const resultImageStageSnapshotSchema = z.object({
             'unresolved_stage_conflict', 'media_unavailable', 'unavailable',
         ]),
         profileImageUrl: rawImageUrlSchema,
-    })).max(900),
+    })).max(MAX_DETAILED_MUTUAL_COUNT),
     finalScores: z.array(z.object({
         candidateId: candidateIdSchema,
         displayScore: femaleResultRowV1Schema.shape.displayScore,
-    })).max(900),
+    })).max(MAX_DETAILED_MUTUAL_COUNT),
     privateNames: z.array(z.object({
         candidateId: candidateIdSchema,
         instagramId: privateResultRowV1Schema.shape.instagramId,
         profileImageUrl: rawImageUrlSchema,
         nameFemaleScore: z.number().finite().min(0).max(1),
         nameConfidence: z.number().finite().min(0).max(1),
-    })).max(1_200),
+    })).max(MAX_RELATIONSHIP_SIDE_COUNT),
 }).strip();
 
 function safeRpcCode(error: RpcError): string {

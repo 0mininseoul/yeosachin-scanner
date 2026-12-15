@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isPostgresStatementTimeout } from '@/lib/supabase/rpc-retry';
+import { MAX_RELATIONSHIP_SIDE_COUNT } from '@/lib/domain/analysis/plan-catalog';
 import {
     APIFY_CREDENTIAL_SLOTS,
     type ApifyCredentialSlot,
@@ -25,7 +26,7 @@ const adoptedRunSchema = z.object({
     usageReconciledAt: z.string().datetime({ offset: true }),
     // Only the cross-count relationship resolver returns this. Exact adoption
     // deliberately leaves it absent so the adapter remains fail-closed.
-    relationshipSourceDeclaredCount: z.number().int().min(1).max(1_200).optional(),
+    relationshipSourceDeclaredCount: z.number().int().min(1).max(MAX_RELATIONSHIP_SIDE_COUNT).optional(),
     // Only an incident-specific, audited resolver can set this. It permits the
     // relationship executor to open its one existing replacement identity after
     // an adopted terminal Dataset proves incomplete.

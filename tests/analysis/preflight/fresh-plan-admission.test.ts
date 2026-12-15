@@ -407,6 +407,62 @@ describe('durable fresh V2 admission reservation', () => {
         });
     });
 
+    it('reads a four-plan snapshot as four plans and a three-plan one as three', async () => {
+        const proCard = {
+            launchStatus: 'test_only',
+            relationshipCapacity: { followers: 1_500, following: 1_500 },
+            detailedMutualLimit: 1_200,
+            selectionState: 'available_upgrade',
+            unavailableReason: null,
+        };
+        const fourPlanRow = readyRow({
+            plan_cards_snapshot: { ...cards(), pro: proCard },
+            pricing_snapshot: {
+                ...pricing,
+                pro: { status: 'deferred', currency: 'KRW', amountKrw: null },
+            },
+        });
+        const four = clientWith(async () => ({ data: [fourPlanRow], error: null }));
+        const three = clientWith(async () => ({ data: [readyRow()], error: null }));
+        const dependencies = {
+            createAdmissionToken: () => ADMISSION_TOKEN,
+            createDispatchToken: () => DISPATCH_TOKEN,
+        };
+
+        const fourResult = await reserveAnalysisV2FreshAdmission(
+            four.client,
+            reservationInput(),
+            dependencies
+        );
+        const threeResult = await reserveAnalysisV2FreshAdmission(
+            three.client,
+            reservationInput(),
+            dependencies
+        );
+
+        expect(fourResult.state === 'ready' && fourResult.snapshot.plans.map(plan => plan.planId))
+            .toEqual(['basic', 'standard', 'plus', 'pro']);
+        expect(threeResult.state === 'ready' && threeResult.snapshot.plans.map(plan => plan.planId))
+            .toEqual(['basic', 'standard', 'plus']);
+    });
+
+    it('rejects a snapshot whose plan cards and prices cover different plan sets', async () => {
+        const { client } = clientWith(async () => ({
+            data: [readyRow({
+                pricing_snapshot: {
+                    ...pricing,
+                    pro: { status: 'deferred', currency: 'KRW', amountKrw: null },
+                },
+            })],
+            error: null,
+        }));
+
+        await expect(reserveAnalysisV2FreshAdmission(client, reservationInput(), {
+            createAdmissionToken: () => ADMISSION_TOKEN,
+            createDispatchToken: () => DISPATCH_TOKEN,
+        })).rejects.toThrow('inconsistent plan snapshots');
+    });
+
     it('accepts the stable token already reserved by the same entitlement attempt', async () => {
         const { client } = clientWith(async () => ({ data: [readyRow()], error: null }));
 

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
 import { resolverAuditSchema } from './v2-resolver-audit';
 import { apifyCredentialSlotSchema } from '@/lib/contracts/apify-account-credit-inventory';
 
@@ -137,7 +138,7 @@ export const orderAuditSummarySchema = z.object({
     riskPolicyVersion: nullableTextSchema(64),
     aiPolicyVersion: nullableTextSchema(64),
     schedulerPolicyVersion: nullableTextSchema(64),
-    planId: z.enum(['basic', 'standard', 'plus']),
+    planId: z.enum(PLAN_IDS),
     accessMode: z.enum(['production', 'test_entitlement']),
     orderId: uuidSchema.nullable(),
     targetInstagramId: z.string().min(1).max(30).nullable(),

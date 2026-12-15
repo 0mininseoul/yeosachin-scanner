@@ -1609,6 +1609,18 @@ describe('analysis V2 durable test-entitlement route', () => {
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 
+    it('answers PLAN_SELECTION_UNAVAILABLE for the Pro plan before any lookup or RPC', async () => {
+        const response = await POST(request({ body: { planId: 'pro' } }), context());
+
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+            code: 'PLAN_SELECTION_UNAVAILABLE',
+        });
+        expect(mocks.requireActiveE2eTestRunner).not.toHaveBeenCalled();
+        expect(mocks.from).not.toHaveBeenCalled();
+        expect(mocks.rpc).not.toHaveBeenCalled();
+    });
+
     it('does not leak entitlement material on unexpected persistence failure', async () => {
         mocks.rpc.mockResolvedValueOnce({
             data: null,

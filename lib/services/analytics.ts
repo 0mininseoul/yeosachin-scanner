@@ -1,5 +1,6 @@
 'use client';
 
+import { PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
 import { RESULT_SHARE_CAMPAIGN, RESULT_SHARE_CHANNELS } from './result-share';
 import { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, PRODUCT_PAGE_EVENTS, REVENUE_SHARE_EVENTS } from './analytics-product-visits';
 export { ARCHIVE_NOTICE_EVENTS, CHERRY_EVENTS, EVENTS, PRECHECKOUT_EVENTS, REVENUE_SHARE_EVENTS };
@@ -224,7 +225,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     gender_answer: enumValidator(['confirmed', 'rejected']),
     error_code: registeredErrorCodeValidator,
     estimate_version: enumValidator(['v1', 'demo-v1']),
-    followers_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', 'over_1200']),
+    followers_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', '1201_1500', 'over_1500']),
     fallback_reason: enumValidator([
         'terminal_before_48',
         'unresolved_at_48',
@@ -234,7 +235,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
         'blite_terminal',
         'preflight_expired',
     ]),
-    following_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', 'over_1200']),
+    following_bucket: enumValidator(['unknown', '0_400', '401_800', '801_1200', '1201_1500', 'over_1500']),
     gender_confirmation_outcome: enumValidator(['confirmed', 'rejected']),
     is_shared: (value) => typeof value === 'boolean' ? value : undefined,
     lookup_result: enumValidator([
@@ -247,13 +248,13 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     parent_state: enumValidator(['pending', 'processing', 'ready', 'expired', 'unknown']),
     payment_provider: enumValidator(['groble', 'toss']),
     placement: enumValidator(['after_pay', 'home']),
-    plan_id: enumValidator(['basic', 'standard', 'plus']),
+    plan_id: enumValidator(PLAN_IDS),
     preflight_id: uuidValidator,
     provider: enumValidator(['google', 'kakao']),
     reason: enumValidator(['pay', 'reservation']),
     renewal: (value) => typeof value === 'boolean' ? value : undefined,
     request_id: uuidValidator,
-    required_plan_id: enumValidator(['basic', 'standard', 'plus']),
+    required_plan_id: enumValidator(PLAN_IDS),
     result_count: integerValidator(0, 10_000),
     resume_outcome: enumValidator(['continued', 'price_changed', 'terms_changed']),
     resumed: (value) => typeof value === 'boolean' ? value : undefined,

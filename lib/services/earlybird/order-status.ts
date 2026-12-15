@@ -3,6 +3,8 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
     EARLYBIRD_DISCLOSURE_VERSION,
+    PAID_EARLYBIRD_PLAN_IDS,
+    PLAN_NAMES,
     type PaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
@@ -36,7 +38,7 @@ const orderRowSchema = z.object({
     user_id: z.string().uuid(),
     preflight_id: z.string().uuid(),
     target_instagram_id: z.string().min(1).max(30),
-    plan_id: z.enum(['basic', 'standard', 'plus']),
+    plan_id: z.enum(PAID_EARLYBIRD_PLAN_IDS),
     pricing_version: z.string().min(1).max(64),
     expected_amount_krw: z.number().int().positive(),
     expected_groble_product_id: z.string().min(1).max(128),
@@ -102,7 +104,6 @@ const DISPLAY_STATUS: Readonly<Record<EarlybirdOrderSystemStatus, string>> = {
     refunded: '환불 완료',
 };
 
-const PLAN_NAMES = { basic: 'Basic', standard: 'Standard', plus: 'Plus' } as const;
 
 const capacitySchema = z.object({
     waiting: z.boolean(),
@@ -144,7 +145,7 @@ export interface EarlybirdOrderStatusDto {
     preflightId: string;
     targetInstagramId: string;
     planId: PaidEarlybirdPlanId;
-    planName: 'Basic' | 'Standard' | 'Plus';
+    planName: 'Basic' | 'Standard' | 'Plus' | 'Pro';
     actualAmountKrw: number | null;
     acceptedAt: string | null;
     dueAt: string | null;

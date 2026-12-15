@@ -11,7 +11,7 @@ import type {
     ProgressSnapshotV1,
 } from '@/lib/contracts/analysis-v2';
 import { paginateAnalysisResults } from '@/lib/domain/analysis/result-pagination';
-import { ANALYSIS_PLAN_CATALOG, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
+import { OFFERED_ANALYSIS_PLAN_CATALOG, PLAN_PRICING_VERSION, buildPlanSelectionCards, planKeyedEntry } from '@/lib/domain/analysis/plan-catalog';
 import { normalizeInstagramUsername } from '@/lib/services/analysis/v2-client-credentials';
 import { DEMO_V3_SOURCE_FIXTURE } from './demo-v3-source-fixture';
 import { DEMO_V4_SOURCE_FIXTURE } from './demo-v4-source-fixture';
@@ -1018,8 +1018,8 @@ export function demoReadyPreflight(
         ? { followers: fixtureTarget.followersCount, following: fixtureTarget.followingCount }
         : { followers: 600, following: 580 };
     const catalog = {
-        ...ANALYSIS_PLAN_CATALOG,
-        plus: { ...ANALYSIS_PLAN_CATALOG.plus, launchStatus: 'disabled' as const },
+        ...OFFERED_ANALYSIS_PLAN_CATALOG,
+        plus: { ...planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, 'plus'), launchStatus: 'disabled' as const },
     };
     const cards = buildPlanSelectionCards(counts, { catalog });
     return {
@@ -1046,13 +1046,13 @@ export function demoReadyPreflight(
         requiredPlan: 'standard' as const,
         plans: cards.map(card => ({
             planId: card.planId,
-            launchStatus: catalog[card.planId].launchStatus,
-            relationshipCapacity: catalog[card.planId].relationshipCapacity,
-            detailedMutualLimit: catalog[card.planId].detailedMutualLimit,
+            launchStatus: planKeyedEntry(catalog, card.planId).launchStatus,
+            relationshipCapacity: planKeyedEntry(catalog, card.planId).relationshipCapacity,
+            detailedMutualLimit: planKeyedEntry(catalog, card.planId).detailedMutualLimit,
             selectionState: card.selectionState,
             unavailableReason: card.unavailableReason,
             pricingVersion: PLAN_PRICING_VERSION,
-            price: catalog[card.planId].price,
+            price: planKeyedEntry(catalog, card.planId).price,
             remainingSlots: null,
         })),
         pricingVersion: PLAN_PRICING_VERSION,

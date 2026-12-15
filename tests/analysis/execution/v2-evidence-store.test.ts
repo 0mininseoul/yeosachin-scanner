@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
@@ -223,6 +226,23 @@ describe('analysis V2 evidence store', () => {
         expect(mutual.at(-1)?.username).toBe('user_0000');
     });
 
+    it('preserves all 1500 mutuals while limiting detailed public screening to 1200', () => {
+        const followers = relationshipRows(1_500);
+        const following = [...followers].reverse();
+        const mutual = deriveAnalysisV2MutualRows({
+            followers,
+            following,
+            excludedUsername: null,
+            detailedMutualLimit: 1_200,
+        });
+
+        expect(mutual).toHaveLength(1_500);
+        expect(mutual.filter(row => row.detailedOrdinal !== null)).toHaveLength(1_200);
+        expect(mutual.at(-1)).toMatchObject({ mutualOrdinal: 1_500, followingOrdinal: 1_500 });
+        expect(mutual[1_199]?.detailedOrdinal).toBe(1_200);
+        expect(mutual[1_200]?.detailedOrdinal).toBeNull();
+    });
+
     it('applies girlfriend exclusion before freezing ordinals and keeps every private mutual', () => {
         const followers = relationshipRows(1_200);
         const following = followers.map((row, index) => ({
@@ -355,6 +375,147 @@ describe('analysis V2 evidence store', () => {
         });
         await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
             collectedCount: 90, coverageBps: 9000, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        });
+    });
+
+    it('accepts a side at the paid 95 percent floor without any waiver and rejects one below it', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(950);
+        const input = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers' as const, declaredCount: 1_000, rows,
+            relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+        };
+        await expect(store.checkpointRelationshipSide({ ...input, rows: relationshipRows(949) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        // Under the old policy 950 of 1,000 is below the 990 floor.
+        await expect(store.checkpointRelationshipSide({
+            ...input, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        })).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        expect(rpc).not.toHaveBeenCalled();
+        const response = sideResponse('followers', rows, 1_000);
+        expect(response.coverageBps).toBe(9_500);
+        rpc.mockResolvedValueOnce({
+            data: { ...response, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
+            collectedCount: 950, coverageBps: 9_500, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+        });
+        rpc.mockResolvedValueOnce({
+            data: { ...sideResponse('followers', relationshipRows(949), 1_000),
+                relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide({ ...input, rows: rows.slice(0, 949) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+    });
+
+    it('accepts a 1,500 declared side at the paid 95 percent floor and rejects one past the side limit', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(1_425);
+        const input = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers' as const, declaredCount: 1_500, rows,
+            relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+        };
+        const response = sideResponse('followers', rows, 1_500);
+        expect(response.coverageBps).toBe(9_500);
+        rpc.mockResolvedValueOnce({
+            data: { ...response, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
+            declaredCount: 1_500, collectedCount: 1_425, coverageBps: 9_500,
+        });
+        await expect(store.checkpointRelationshipSide({ ...input, rows: relationshipRows(1_424) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        await expect(store.checkpointRelationshipSide({ ...input, declaredCount: 1_501 })).rejects.toThrow();
+        await expect(store.checkpointRelationshipSide({
+            ...input, declaredCount: 1_500, rows: relationshipRows(1_501),
+        })).rejects.toThrow();
+        expect(rpc).toHaveBeenCalledTimes(1);
+    });
+
+    describe('Pro-sized relationship staging snapshot', () => {
+        function proSnapshot() {
+            const base = (count: number) => relationshipRows(count).map(row => ({
+                ...row, isPrivate: Number(row.username.slice(5)) >= 1_300, fullName: null, profilePicUrl: null,
+            }));
+            const followerRows = base(1_500);
+            const followingRows = [...base(1_500)].reverse();
+            const stagedSide = (side: 'followers' | 'following', rows: typeof followerRows) => ({
+                ...sideResponse(side, rows, rows.length), rows, provider: 'apify',
+                providerCredentialSlot: 'secondary', providerRunId: 'ApifyRun1234',
+                providerOperationKey: validOperationKey(side),
+            });
+            const followers = stagedSide('followers', followerRows);
+            const following = stagedSide('following', followingRows);
+            const mutualRows = deriveAnalysisV2MutualRows({
+                followers: followerRows, following: followingRows, excludedUsername: null, detailedMutualLimit: 1_200,
+            });
+            const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+            const exclusionDecisionHash = digest('analysis-v2-girlfriend-exclusion-v1\nskip');
+            const lengthPrefixed = (value: string) => `${Buffer.byteLength(value, 'utf8')}:${value}`;
+            const material = mutualRows.map(row => [
+                row.mutualOrdinal, row.followingOrdinal, lengthPrefixed(row.username), row.isPrivate ? 1 : 0,
+                row.isVerified ? 1 : 0, lengthPrefixed(row.fullName ?? ''), lengthPrefixed(row.profilePicUrl ?? ''),
+                row.detailedOrdinal ?? '',
+            ].join('|')).join('\n');
+            const resultHash = digest(['analysis-v2-relationship-freeze-v2', followers.resultHash, following.resultHash,
+                exclusionDecisionHash, 1_200, material].join('\n'));
+            const privateRows = mutualRows.filter(row => row.isPrivate);
+            return {
+                requestId, jobKey: relationshipJobKey, excludedUsername: null, detailedMutualLimit: 1_200,
+                followers, following, mutualRows, privateMutualRows: privateRows,
+                privateMutualUsernames: privateRows.map(row => row.username),
+                detailedPublicUsernames: mutualRows.filter(row => row.detailedOrdinal !== null).map(row => row.username),
+                manifest: { revision: 1, resultHash, exclusionDecisionHash, followersResultHash: followers.resultHash,
+                    followingResultHash: following.resultHash, mutualCount: 1_500, publicCount: 1_300, privateCount: 200,
+                    detailedPublicCount: 1_200, unscreenedPublicCount: 100 },
+            };
+        }
+
+        it('loads 1,500 mutual rows with 1,200 detailed usernames and rejects 1,501 rows', async () => {
+            const { rpc, client } = rpcClient();
+            const store = createAnalysisV2EvidenceStore(client);
+            const key = { requestId, jobKey: relationshipJobKey };
+            rpc.mockResolvedValueOnce({ data: proSnapshot(), error: null });
+            await expect(store.loadRelationshipStaging(key)).resolves.toMatchObject({
+                detailedMutualLimit: 1_200,
+                manifest: { mutualCount: 1_500, detailedPublicCount: 1_200 },
+            });
+            const snapshot = proSnapshot();
+            rpc.mockResolvedValueOnce({
+                data: { ...snapshot, mutualRows: [...snapshot.mutualRows, snapshot.mutualRows[0]] }, error: null,
+            });
+            await expect(store.loadRelationshipStaging(key)).rejects.toThrow('invalid relationship staging load response');
+            rpc.mockResolvedValueOnce({
+                data: { ...snapshot, detailedPublicUsernames: [...snapshot.detailedPublicUsernames, 'extra_user'] },
+                error: null,
+            });
+            await expect(store.loadRelationshipStaging(key)).rejects.toThrow('relationship staging');
+        });
+
+        it('freezes a 1,500 mutual manifest under the 1,200 detailed limit', async () => {
+            const { rpc, client } = rpcClient();
+            const response = {
+                revision: 1, resultHash: '1'.repeat(64), exclusionDecisionHash: '2'.repeat(64),
+                followersResultHash: '3'.repeat(64), followingResultHash: '4'.repeat(64),
+                mutualCount: 1_500, publicCount: 1_300, privateCount: 200,
+                detailedPublicCount: 1_200, unscreenedPublicCount: 100,
+            };
+            rpc.mockResolvedValueOnce({ data: response, error: null });
+            const store = createAnalysisV2EvidenceStore(client);
+            await expect(store.freezeRelationships({
+                requestId, jobKey: relationshipJobKey, claimToken, jobInputHash, detailedMutualLimit: 1_200,
+            })).resolves.toEqual(response);
+            await expect(store.freezeRelationships({
+                requestId, jobKey: relationshipJobKey, claimToken, jobInputHash, detailedMutualLimit: 1_000 as 900,
+            })).rejects.toThrow();
         });
     });
 

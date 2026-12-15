@@ -2,6 +2,7 @@
 
 import { Gift } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { OFFERED_PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
 import { EARLYBIRD_PLAN_CATALOG } from '@/lib/domain/earlybird/catalog';
 import { createGiftCoupon, giftClock, type GiftCouponState } from '@/lib/gift-coupon';
 import './earlybird-gift.css';
@@ -17,7 +18,7 @@ export const earlybirdGift = createGiftCoupon('earlybird-gift-coupon', EARLYBIRD
 
 /** The coupon's headline: the best early-bird discount of any plan ("최대 69%"). */
 export const EARLYBIRD_GIFT_PERCENT = Math.max(
-    ...Object.values(EARLYBIRD_PLAN_CATALOG).map(plan => plan.displayDiscountPercent),
+    ...OFFERED_PLAN_IDS.map(planId => EARLYBIRD_PLAN_CATALOG[planId].displayDiscountPercent),
 );
 
 export function earlybirdGiftStateAt(endsAt: number | null, now: number): GiftCouponState {

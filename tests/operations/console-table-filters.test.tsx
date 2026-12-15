@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AdminConsole } from '@/app/admin/console/admin-console';
 import { CustomerProgress } from '@/app/admin0min/orders/[orderId]/progress/customer-progress';
 import { OrderLiveProgress } from '@/app/admin/console/order-live-progress';
-import { overviewSchema, type AdminOrderRow } from '@/app/admin/console/console-data';
+import { adminOrdersSchema, overviewSchema, type AdminOrderRow } from '@/app/admin/console/console-data';
 import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
@@ -354,6 +354,84 @@ it('applies the withdrawn-account filter to pages and ID search and clears it fr
         }));
     } finally {
         await act(async () => root.unmount());
+    }
+});
+
+it('lists a Pro order and filters the loaded orders under the pro plan option', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const base: AdminOrderRow = {
+        orderId: '30000000-0000-4000-8000-000000000001', requestId: null, orderStatus: 'completed', preflightId: null,
+        preflightScreenArchived: false, planId: 'basic', targetInstagramId: 'basic.example', excludedInstagramId: null,
+        paidAt: '2026-12-03T08:00:00Z', completedAt: '2026-12-03T09:00:00Z', paidAmountKrw: 4900, userName: null, gender: null,
+        birthyear: null, attributionLabel: null, deviceLabel: null, bundle: null, costSnapshot: null,
+    };
+    const proRow: AdminOrderRow = { ...base, orderId: '30000000-0000-4000-8000-000000000002', planId: 'pro', targetInstagramId: 'pro.example', paidAmountKrw: 14900 };
+    function Loaded() {
+        const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '', sort: 'paidAt' });
+        const [query, setQuery] = useState('');
+        const filteredOrders = useFilteredOrders(filters, 0, orderSearchRequestId(query));
+        return <OrdersView
+            rows={[base, proRow]} loading={false} error={null} hasNext={false} onNext={() => {}} onRetry={() => {}} onOpen={() => {}} onOpenAudit={() => {}}
+            orderFilters={filters} onOrderFiltersChange={setFilters} filteredOrders={filteredOrders} query={query} onQueryChange={setQuery}
+        />;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<Loaded />));
+        expect(adminOrdersSchema.safeParse({ rows: [proRow], nextCursor: null }).success).toBe(true);
+        await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent?.startsWith('필터'))!.click());
+        const select = [...container.querySelectorAll('select')].find(element => element.closest('label')?.textContent?.includes('요금제'))!;
+        expect([...select.options].map(option => option.value)).toEqual(['all', 'basic', 'standard', 'plus', 'pro']);
+        expect(container.querySelector('tbody')?.textContent).toContain('@basic.example');
+        expect(container.querySelector('tbody')?.textContent).toContain('@pro.example');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'pro');
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        expect(container.querySelector('tbody')?.textContent).toContain('@pro.example');
+        expect(container.querySelector('tbody')?.textContent).not.toContain('@basic.example');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('shows a Pro payer series only when every overview bucket carries proPayers', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const day = {
+        start: '2026-12-04', signups: 17, visitors: 20, payers: 6, basicPayers: 2, standardPayers: 4, standardOnlyPayers: 2, plusPayers: 1,
+        knownCostUsd: 1, conservativeCostUsd: 2, preflightCostUsd: 0.5, analysisCostUsd: 0.3, aiCostUsd: 0.2,
+        unsettledCalls: 0, preflightRequests: 10, revenueKrw: 12000,
+    };
+    const build = (bucket: Record<string, unknown>) => overviewSchema.parse({
+        generatedAt: '2026-12-04T01:00:00Z', conversionSince: '2026-11-19T00:00:00+09:00',
+        activeUsersNow: null, signups: { total: 81, today: 17, last7Days: 57 },
+        conversion: { payers: 6, visitors: 20, ratePercent: 30 },
+        today: bucket, daily: [bucket], weekly: [{ ...bucket, start: '2026-11-30' }],
+        visitorSource: 'amplitude',
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const payersLegend = () => [...container.querySelectorAll('figure.ac-chart')]
+        .find(figure => figure.querySelector('.ac-chart-t')?.textContent === '결제자')?.textContent ?? '';
+    try {
+        await act(async () => root.render(<OverviewTrends overview={build({ ...day, proPayers: 1 })} overviewError={null} />));
+        expect(payersLegend()).toContain('Pro');
+        expect(payersLegend()).toContain('Plus');
+        await act(async () => root.render(<OverviewTrends key="no-pro" overview={build(day)} overviewError={null} />));
+        expect(payersLegend()).not.toContain('Pro');
+        expect(payersLegend()).toContain('Plus');
+        // proPayers without the Standard/Plus split: the combined series stays alone, no Pro series.
+        const { standardOnlyPayers: _standardOnly, plusPayers: _plus, ...unsplit } = day;
+        await act(async () => root.render(<OverviewTrends key="no-split" overview={build({ ...unsplit, proPayers: 1 })} overviewError={null} />));
+        expect(payersLegend()).toContain('Standard · Plus');
+        expect(payersLegend()).not.toContain('Pro');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
     }
 });
 

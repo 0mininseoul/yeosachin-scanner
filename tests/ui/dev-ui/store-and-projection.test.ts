@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     analysisResultPageV1Schema, preflightStatusV1Schema, progressReadV1Schema,
 } from '@/lib/contracts/analysis-v2';
-import { ANALYSIS_PLAN_CATALOG, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
+import { PLAN_PRICING_VERSION } from '@/lib/domain/analysis/plan-catalog';
+import { buildDevUiPlanSnapshot, devUiPreflightRowSchema } from '@/lib/services/dev-ui/contracts';
 import * as storeModule from '@/lib/services/dev-ui/store';
 import * as projectionModule from '@/lib/services/dev-ui/projection';
 
@@ -20,11 +21,7 @@ const createdAt = '2026-10-09T00:00:00.000Z';
 const expiresAt = '2026-10-09T00:30:00.000Z';
 
 function snapshots() {
-    const catalog = { ...ANALYSIS_PLAN_CATALOG, plus: { ...ANALYSIS_PLAN_CATALOG.plus, launchStatus: 'disabled' as const } };
-    return Object.fromEntries(buildPlanSelectionCards({ followers: 320, following: 300 }, { catalog }).map(card => [card.planId, {
-        ...card, relationshipCapacity: catalog[card.planId].relationshipCapacity, detailedMutualLimit: catalog[card.planId].detailedMutualLimit,
-        pricingVersion: PLAN_PRICING_VERSION, price: catalog[card.planId].price, remainingSlots: null,
-    }]));
+    return buildDevUiPlanSnapshot();
 }
 
 function preflightRow() {
@@ -65,6 +62,18 @@ afterEach(() => {
 function store() {
     return storeModule.createDevUiStore({ getClient: spy.client });
 }
+
+describe('Dev UI plan snapshot fixture', () => {
+    it('stays on exactly the three legacy plans and parses through the strict preflight row schema', () => {
+        expect(Object.keys(buildDevUiPlanSnapshot())).toEqual(['basic', 'standard', 'plus']);
+        expect(buildDevUiPlanSnapshot().plus.launchStatus).toBe('disabled');
+        expect(devUiPreflightRowSchema.safeParse(preflightRow()).success).toBe(true);
+        expect(devUiPreflightRowSchema.safeParse({
+            ...preflightRow(),
+            plan_snapshot: { ...buildDevUiPlanSnapshot(), pro: buildDevUiPlanSnapshot().plus },
+        }).success).toBe(false);
+    });
+});
 
 describe('Dev UI server store boundary', () => {
     it('guards deployment and the private tester allowlist before every client access', async () => {

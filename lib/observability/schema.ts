@@ -1,3 +1,4 @@
+import { PLAN_IDS } from '../domain/analysis/plan-catalog';
 import { isAnalysisFailureCategory } from '../services/analysis/failure-categories';
 import { isAnalysisV2WorkerErrorCode } from '../services/analysis/v2-worker-error-codes';
 import { INSTAGRAM_USERNAME_PATTERN } from '../services/instagram/username';
@@ -291,7 +292,7 @@ export const OPERATIONAL_THINKING_LEVELS = [
     'high',
 ] as const;
 
-export const OPERATIONAL_PLAN_IDS = ['basic', 'standard', 'plus'] as const;
+export const OPERATIONAL_PLAN_IDS = PLAN_IDS;
 
 export const OPERATIONAL_OPERATIONS = [
     'callback',

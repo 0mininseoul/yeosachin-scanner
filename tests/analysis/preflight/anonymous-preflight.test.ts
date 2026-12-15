@@ -230,7 +230,7 @@ describe('anonymous preflight service', () => {
         expect(result?.readySnapshot?.plans.find(plan => plan.planId === 'standard')?.price)
             .toEqual({ status: 'quoted', currency: 'KRW', amountKrw: 19_900 });
         expect(result?.readySnapshot?.target.profileImageUrl).toBeNull();
-        expect(planCatalogSnapshot().standard.relationshipCapacity.followers).toBe(800);
+        expect(planCatalogSnapshot().standard!.relationshipCapacity.followers).toBe(800);
     });
 
     it.each([

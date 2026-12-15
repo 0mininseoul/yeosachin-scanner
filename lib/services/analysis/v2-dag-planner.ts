@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+    MAX_RELATIONSHIP_SIDE_COUNT,
     PLAN_IDS,
     getAnalysisPlan,
     type PlanId,
@@ -21,7 +22,7 @@ const MANIFEST_HASH_DOMAIN = 'analysis-v2-dag-manifest-v2';
 
 export const ANALYSIS_V2_PROFILE_BATCH_LIMIT = 30;
 export const ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT = 100;
-export const ANALYSIS_V2_MAX_DETECTED_MUTUALS = 1_200;
+export const ANALYSIS_V2_MAX_DETECTED_MUTUALS = MAX_RELATIONSHIP_SIDE_COUNT;
 export const ANALYSIS_V2_TARGET_INTERACTOR_LIMIT = 690;
 export const ANALYSIS_V2_SHORTLIST_LIMIT = 10;
 export const ANALYSIS_V2_FEATURED_HIGH_RISK_LIMIT = 3;
@@ -470,7 +471,7 @@ function normalizeBatchResults(
         );
         return {
             batch: integer(item.batch, `${label} batch`, 0, 100_000),
-            itemCount: integer(item.itemCount, `${label} item count`, 1, 1_200),
+            itemCount: integer(item.itemCount, `${label} item count`, 1, MAX_RELATIONSHIP_SIDE_COUNT),
             producerInputHash: hash(item.producerInputHash, `${label} producer input`),
             revision: integer(item.revision, `${label} revision`, 1, 1_000_000),
             resultHash: hash(item.resultHash, `${label} result`),

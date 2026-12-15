@@ -276,6 +276,17 @@ async function handlePOST(
             );
         }
 
+        // The test entitlement is free-lane only; Pro is a paid-only plan.
+        if (body.data.planId === 'pro') {
+            return NextResponse.json(
+                {
+                    error: '선택한 플랜으로 분석 테스트 이용권을 사용할 수 없습니다.',
+                    code: 'PLAN_SELECTION_UNAVAILABLE',
+                },
+                { status: 409 }
+            );
+        }
+
         if (devLive && body.data.planId !== devLive.approval.planId) {
             return entitlementError('ANALYSIS_V2_PLAN_NOT_ALLOWED');
         }

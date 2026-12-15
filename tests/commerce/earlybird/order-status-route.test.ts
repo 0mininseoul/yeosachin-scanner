@@ -735,6 +735,21 @@ describe('earlybird owner order status route', () => {
         expect(mocks.orderQuery?.eq).toHaveBeenCalledWith('plan_id', 'plus');
     });
 
+    it('accepts plan=pro and names the Pro order', async () => {
+        installQueries(orderRow({
+            plan_id: 'pro',
+            expected_amount_krw: 14_900,
+            actual_amount_krw: 14_900,
+            disclosure_version: 'earlybird-manual-email-v3',
+        }));
+
+        const response = await GET(new Request('https://example.com/api/earlybird/orders/latest?plan=pro'));
+
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toMatchObject({ order: { planId: 'pro', planName: 'Pro' } });
+        expect(mocks.orderQuery?.eq).toHaveBeenCalledWith('plan_id', 'pro');
+    });
+
     it('keeps a pre-cutoff awaiting-operator paid order on concierge delivery', async () => {
         process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED = 'true';
         process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE =

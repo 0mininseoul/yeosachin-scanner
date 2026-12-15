@@ -1,3 +1,4 @@
+import { PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
 import { oauthCheckoutAuthInsertId } from './auth/oauth-redirect-intent';
@@ -18,7 +19,7 @@ interface LifecycleLedgerRow {
     request_id: string;
     event_name: AnalysisLifecycleEventName;
     user_id: string;
-    plan_id: 'basic' | 'standard' | 'plus' | null;
+    plan_id: PlanId | null;
     preflight_id: string | null;
     occurred_at: string;
     insert_id: string;
@@ -70,9 +71,7 @@ function firstRow(data: unknown): LifecycleLedgerRow | null {
     ) return null;
     const planId = candidate.plan_id === null || candidate.plan_id === undefined
         ? null
-        : candidate.plan_id === 'basic' || candidate.plan_id === 'standard' || candidate.plan_id === 'plus'
-            ? candidate.plan_id
-            : null;
+        : PLAN_IDS.find(id => id === candidate.plan_id) ?? null;
     const durationMs = typeof candidate.duration_ms === 'number'
         && Number.isInteger(candidate.duration_ms)
         && candidate.duration_ms >= 0
@@ -187,7 +186,7 @@ export function prepareOAuthCheckoutEvents(request: Request, input: {
     provider: string | undefined;
     attemptId: string;
     preflightId: string;
-    planId: 'basic' | 'standard' | 'plus';
+    planId: PlanId;
     amountKrw: number;
     authCompletedAt: number;
 }) {

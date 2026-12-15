@@ -44,6 +44,18 @@ describe('earlybird pricing operations contract', () => {
         );
     });
 
+    it('documents the Pro column, its eligibility range and env names without any value', () => {
+        expect(operations).toContain('| 정가 | 10,900원 | 20,900원 | 34,900원 | 49,900원 |');
+        expect(operations).toContain('| 얼리버드 결제액 | 3,900원 | 6,900원 | 10,900원 | 14,900원 |');
+        expect(operations).toContain('| 표시 할인율 | 64% | 67% | 69% | 70% |');
+        expect(operations).toContain('1,200명을 넘고 둘 다 1,500명 이하');
+        expect(operations).toMatch(/^GROBLE_PRO_PRODUCT_ID=<[^>]+>$/m);
+        expect(operations).toMatch(/^GROBLE_PRO_PAYMENT_ADDRESS=<[^>]+>$/m);
+        const envExample = readFileSync(new URL('../../../.env.example', import.meta.url), 'utf8');
+        expect(envExample).toMatch(/^GROBLE_PRO_PRODUCT_ID=$/m);
+        expect(envExample).toMatch(/^GROBLE_PRO_PAYMENT_ADDRESS=$/m);
+    });
+
     it('does not retain the rejected Basic 4,900 KRW option in active docs', () => {
         expect([costModel, operations].join('\n')).not.toContain('4,900원');
     });

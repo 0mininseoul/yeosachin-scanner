@@ -1726,6 +1726,8 @@ describe('V2 AI and scoring executors', () => {
     it.each([
         { plan: 'plus', featureFailure: false, payment: 'not_needed' },
         { plan: 'plus', featureFailure: true, payment: 'not_needed' },
+        { plan: 'pro', featureFailure: false, payment: 'not_needed' },
+        { plan: 'pro', featureFailure: true, payment: 'not_needed' },
         { plan: 'basic', featureFailure: false, payment: 'confirmed' },
         { plan: 'basic', featureFailure: true, payment: 'confirmed' },
         { plan: 'basic', featureFailure: false, payment: 'unpaid' },

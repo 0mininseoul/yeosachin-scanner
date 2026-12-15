@@ -5,7 +5,8 @@ export type RelationshipBucket =
     | '0_400'
     | '401_800'
     | '801_1200'
-    | 'over_1200';
+    | '1201_1500'
+    | 'over_1500';
 
 export type AnalyticsErrorCode =
     | 'INTERNAL_ERROR'
@@ -136,7 +137,8 @@ export function relationshipBucket(value: number | null | undefined): Relationsh
     if (value <= 400) return '0_400';
     if (value <= 800) return '401_800';
     if (value <= 1_200) return '801_1200';
-    return 'over_1200';
+    if (value <= 1_500) return '1201_1500';
+    return 'over_1500';
 }
 
 export function normalizeAttributionSource(value: unknown): string | undefined {

@@ -542,6 +542,16 @@ describe('sanitizeOperationalEvent', () => {
         });
     });
 
+    it('keeps a registered Pro plan_id on operational events', () => {
+        const sanitized = sanitizeOperationalEvent({
+            event: 'analysis_v2.worker_completed',
+            severity: 'info',
+            fields: { plan_id: 'Pro' },
+        });
+
+        expect(sanitized.fields).toMatchObject({ plan_id: 'pro' });
+    });
+
     it('drops unregistered categorical values and broad-prefix error codes', () => {
         const sanitized = sanitizeOperationalEvent({
             event: 'attacker.secret_token',
