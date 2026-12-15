@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
 import {
     genderCountsSchema,
     retentionSchema,
@@ -49,7 +50,7 @@ export const orderAuditListRowSchema = z.object({
     requestId: uuidSchema,
     orderId: uuidSchema.nullable(),
     targetInstagramId: z.string().min(1).max(30).nullable(),
-    planId: z.enum(['basic', 'standard', 'plus']),
+    planId: z.enum(PLAN_IDS),
     version: z.number().int().positive().max(100_000),
     completenessStatus: z.enum(['complete', 'partial', 'inconsistent', 'failed']),
     gapCodes: z.array(gapCodeSchema).max(32),

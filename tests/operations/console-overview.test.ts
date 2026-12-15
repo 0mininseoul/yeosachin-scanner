@@ -158,6 +158,26 @@ describe('console overview assembly', () => {
         expect(overview.visitorSource).toBe('amplitude');
     });
 
+    it('keeps Pro payers optional and carries them through the assembled buckets', () => {
+        const withPro = (start: string) => ({ ...bucket(start, 3), standardOnlyPayers: 1, plusPayers: 1, proPayers: 1 });
+        const proRpc = overviewRpcSchema.parse({
+            signups: { total: 1, today: 0, last7Days: 1 },
+            payersSinceConversion: 3,
+            daily: days.map(withPro),
+            weekly: rpc.weekly.map(week => withPro(week.start)),
+        });
+        const assemble = (source: typeof rpc) => assembleConsoleOverview({
+            rpc: source, visitors: EMPTY_VISITOR_METRICS,
+            now: new Date('2026-11-19T05:00:00Z'), conversionSince: new Date('2026-11-18T15:00:00Z'),
+        });
+
+        expect(assemble(proRpc).today.proPayers).toBe(1);
+        expect(assemble(proRpc).weekly.every(week => week.proPayers === 1)).toBe(true);
+        // An older overview response has no Pro field and still parses.
+        expect(assemble(rpc).today.proPayers).toBeUndefined();
+        expect(() => overviewRpcSchema.parse({ ...proRpc, daily: days.map(day => ({ ...withPro(day), proPayers: -1 })) })).toThrow();
+    });
+
     it('never divides by an unknown visitor count', () => {
         const overview = assembleConsoleOverview({
             rpc, visitors: EMPTY_VISITOR_METRICS,
