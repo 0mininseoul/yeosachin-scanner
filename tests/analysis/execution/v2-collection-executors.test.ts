@@ -3470,6 +3470,8 @@ describe('analysis V2 concrete collection executors', () => {
         { scenario: 'all-differ', side: 'following', plan: 'basic' },
         { scenario: 'all-differ', side: 'following', plan: 'standard' },
         { scenario: 'below-95', side: 'following', plan: 'basic' },
+        // Three different lists; the first Coregent re-read matches the primary list.
+        { scenario: 'reread-agrees', side: 'following', plan: 'standard' },
     ] as const)('keeps a short list two paid Actors read the same way ($scenario, $side, $plan)', async ({
         scenario, side, plan,
     }) => {
@@ -3491,14 +3493,18 @@ describe('analysis V2 concrete collection executors', () => {
             NonNullable<Parameters<typeof createAnalysisV2RelationshipsExecutor>[0]>['getFollowers']>>[2];
         // A list that swaps its last account for another one.
         const swapped = (extra: number) => [...rows.slice(0, kept - 1), rows[kept + extra]!];
+        let coregentRead = 0;
         const read = (expected: number | undefined, options: ReadOptions) => {
             const actor = options?.providerRun?.actorId;
+            const threeLists = scenario === 'all-differ' || scenario === 'reread-agrees';
             const differs = actor === APIFY_RELATIONSHIP_ACTOR_ID
-                ? scenario === 'primary-differs' || scenario === 'all-differ'
+                ? scenario === 'primary-differs' || threeLists
                 : actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
-                    && (scenario === 'official-differs' || scenario === 'all-differ');
-            const slice = differs
-                ? swapped(actor === APIFY_RELATIONSHIP_ACTOR_ID ? 0 : 1) : rows.slice(0, kept);
+                    && (scenario === 'official-differs' || threeLists);
+            const coregentSlice = actor === APIFY_COREGENT_FOLLOWING_ACTOR_ID && scenario === 'reread-agrees'
+                ? [swapped(2), swapped(0)][coregentRead++] : undefined;
+            const slice = coregentSlice ?? (differs
+                ? swapped(actor === APIFY_RELATIONSHIP_ACTOR_ID ? 0 : 1) : rows.slice(0, kept));
             // The official Actor reports no account IDs.
             const list = actor === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID
                 ? slice.map(({ providerUserId: _id, ...row }) => row) : slice;
@@ -3535,7 +3541,8 @@ describe('analysis V2 concrete collection executors', () => {
         );
         // Primary and official agreeing skip Coregent; a short list nobody agrees on is read
         // again only on Standard and Plus.
-        const coregentReads = scenario === 'all-agree' ? 0 : accepted || plan === 'basic' ? 1 : 3;
+        const coregentReads = scenario === 'all-agree' ? 0 : scenario === 'reread-agrees' ? 2
+            : accepted || plan === 'basic' ? 1 : 3;
         expect(providers.bindAdapterCheckpoint.mock.calls.map(([input]) => input.actorId)).toEqual([
             APIFY_RELATIONSHIP_ACTOR_ID,
             APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
@@ -3551,6 +3558,8 @@ describe('analysis V2 concrete collection executors', () => {
         expect(checkpoint.rows).toHaveLength(kept);
         expect(checkpoint.agreedProviderList).toBe(true);
         expect(checkpoint.source.providerOperationKey).toBe(keysOf(named)[0]);
+        expect(checkpoint.source.inputHash).toBe(providers.bindAdapterCheckpoint.mock.calls
+            .map(([input]) => input).find(input => input.actorId === named)?.inputHash);
         expect(checkpoint.source.primaryProviderRun).toBeUndefined();
         expect(checkpoint.source.mergedProviderRun).toBeUndefined();
     });
