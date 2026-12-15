@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 import { PGlite, type Results } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { getAnalysisPlan, PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { getAnalysisPlan, OFFERED_PLAN_IDS, PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { getBetaApifyOperationBudgetCatalog } from '../../../lib/services/analysis/beta-apify-operation-budget';
 import { profileMaximumCharge } from '../../../lib/services/analysis/v2-apify-operation-costs';
 import { ANALYSIS_V2_PROFILE_BATCH_LIMIT } from '../../../lib/services/analysis/v2-dag-planner';
+
+const BETA_PLAN_IDS = PLAN_IDS.filter((planId): planId is Exclude<PlanId, 'pro'> => planId !== 'pro');
 
 const migrationUrls = [
     new URL(
@@ -960,8 +962,8 @@ function snapshots(): unknown[] {
 }
 
 function admissionSnapshotPayload() {
-    const launch = Object.fromEntries(PLAN_IDS.map(planId => [planId, 'production']));
-    const cards = Object.fromEntries(PLAN_IDS.map((planId, index) => {
+    const launch = Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [planId, 'production']));
+    const cards = Object.fromEntries(OFFERED_PLAN_IDS.map((planId, index) => {
         const plan = getAnalysisPlan(planId);
         return [planId, {
             launchStatus: 'production',
@@ -971,7 +973,7 @@ function admissionSnapshotPayload() {
             unavailableReason: null,
         }];
     }));
-    const pricing = Object.fromEntries(PLAN_IDS.map(planId => [planId, {
+    const pricing = Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [planId, {
         status: planId === 'plus' ? 'deferred' : 'quoted',
         currency: 'KRW',
         amountKrw: planId === 'basic' ? 6900 : planId === 'standard' ? 9900 : null,
@@ -2351,7 +2353,7 @@ describe('betatest provider policy/guard migration PGlite', () => {
         expect(replay).toEqual({ ...authorization, created: false });
     });
 
-    it.each(PLAN_IDS)('keeps the %s frozen TS and DB budget catalogs byte-identical', async planId => {
+    it.each(BETA_PLAN_IDS)('keeps the %s frozen TS and DB budget catalogs byte-identical', async planId => {
         const result = await db.query<{ catalog: Record<string, number> }>(
             `SELECT public.analysis_beta_plan_operation_budget_map($1) AS catalog`,
             [planId]
@@ -2363,7 +2365,7 @@ describe('betatest provider policy/guard migration PGlite', () => {
         );
     });
 
-    it.each(PLAN_IDS)('atomically admits one complete %s beta request and bootstrap job', async planId => {
+    it.each(BETA_PLAN_IDS)('atomically admits one complete %s beta request and bootstrap job', async planId => {
         await seedReadyBetaAdmission(planId);
         const admitted = await admitBetaPlan({ planId });
         expect(admitted).toMatchObject({
