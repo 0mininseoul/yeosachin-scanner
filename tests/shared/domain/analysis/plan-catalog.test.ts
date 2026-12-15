@@ -378,8 +378,8 @@ describe('plan snapshot shapes', () => {
         expect(snapshotPlanIds(new Set(['basic', 'standard', 'plus']))).toEqual(LEGACY_PLAN_IDS);
     });
 
-    it('limits the catalog written into new snapshots to the legacy plans in PR 1', () => {
-        expect(Object.keys(OFFERED_ANALYSIS_PLAN_CATALOG)).toEqual([...LEGACY_PLAN_IDS]);
+    it('writes every offered plan, Pro included, into new snapshots', () => {
+        expect(Object.keys(OFFERED_ANALYSIS_PLAN_CATALOG)).toEqual([...PLAN_IDS]);
         expect(OFFERED_ANALYSIS_PLAN_CATALOG.plus).toBe(ANALYSIS_PLAN_CATALOG.plus);
         expect(Object.isFrozen(OFFERED_ANALYSIS_PLAN_CATALOG)).toBe(true);
     });

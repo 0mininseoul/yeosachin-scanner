@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { PGlite, type Results } from '@electric-sql/pglite';
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { getAnalysisPlan, OFFERED_PLAN_IDS, PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { getAnalysisPlan, LEGACY_PLAN_IDS, PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { getBetaApifyOperationBudgetCatalog } from '../../../lib/services/analysis/beta-apify-operation-budget';
 import { profileMaximumCharge } from '../../../lib/services/analysis/v2-apify-operation-costs';
 import { ANALYSIS_V2_PROFILE_BATCH_LIMIT } from '../../../lib/services/analysis/v2-dag-planner';
@@ -962,8 +962,8 @@ function snapshots(): unknown[] {
 }
 
 function admissionSnapshotPayload() {
-    const launch = Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [planId, 'production']));
-    const cards = Object.fromEntries(OFFERED_PLAN_IDS.map((planId, index) => {
+    const launch = Object.fromEntries(LEGACY_PLAN_IDS.map(planId => [planId, 'production']));
+    const cards = Object.fromEntries(LEGACY_PLAN_IDS.map((planId, index) => {
         const plan = getAnalysisPlan(planId);
         return [planId, {
             launchStatus: 'production',
@@ -973,7 +973,7 @@ function admissionSnapshotPayload() {
             unavailableReason: null,
         }];
     }));
-    const pricing = Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [planId, {
+    const pricing = Object.fromEntries(LEGACY_PLAN_IDS.map(planId => [planId, {
         status: planId === 'plus' ? 'deferred' : 'quoted',
         currency: 'KRW',
         amountKrw: planId === 'basic' ? 6900 : planId === 'standard' ? 9900 : null,

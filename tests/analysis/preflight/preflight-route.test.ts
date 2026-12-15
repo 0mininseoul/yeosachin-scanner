@@ -1457,7 +1457,7 @@ describe('preflight owner routes', () => {
         const body = await response.json() as {
             plans: Array<{ planId: string; remainingSlots?: number }>;
         };
-        expect(body.plans).toHaveLength(3);
+        expect(body.plans).toHaveLength(4);
         expect(body.plans.every(plan => !('remainingSlots' in plan))).toBe(true);
     });
 

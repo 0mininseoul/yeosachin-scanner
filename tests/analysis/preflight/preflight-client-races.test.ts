@@ -67,7 +67,7 @@ describe('blocked preflight copy', () => {
             | undefined;
 
         expect(blockedPreflightMessage?.('OVER_PLUS_CAPACITY')).toBe(
-            '팔로워 또는 팔로잉 수가 현재 최대 지원 범위인 각각 1,200명을 초과해 판독할 수 없습니다.',
+            '팔로워 또는 팔로잉 수가 현재 최대 지원 범위인 각각 1,500명을 초과해 판독할 수 없습니다.',
         );
     });
 });

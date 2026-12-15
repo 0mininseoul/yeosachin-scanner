@@ -11,8 +11,8 @@ export type PlanId = (typeof PLAN_IDS)[number];
 /** The only other valid plan snapshot shape: requests created before Pro existed. */
 export const LEGACY_PLAN_IDS = ['basic', 'standard', 'plus'] as const;
 
-/** Plans written into new snapshots and shown as cards. Pro is supported but not offered yet. */
-export const OFFERED_PLAN_IDS: readonly PlanId[] = LEGACY_PLAN_IDS;
+/** Plans written into new snapshots and shown as cards. Every plan, Pro included, is offered. */
+export const OFFERED_PLAN_IDS: readonly PlanId[] = PLAN_IDS;
 
 /**
  * Resolves the ordered plan list of a snapshot or catalog from its keys. Only

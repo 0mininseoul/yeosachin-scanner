@@ -7,6 +7,7 @@ import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
+import { isEarlybirdPlanSelectable } from '@/lib/services/earlybird/ui-state';
 import {
     ANALYSIS_PLAN_CATALOG,
     LEGACY_PLAN_IDS,
@@ -1661,7 +1662,12 @@ describe('preflight persistence adapter', () => {
             readySnapshot: {
                 target: { username: 'target.name' },
                 requiredPlan: 'basic',
-                plans: [{ planId: 'basic' }, { planId: 'standard' }, { planId: 'plus' }],
+                plans: [
+                    { planId: 'basic' },
+                    { planId: 'standard' },
+                    { planId: 'plus' },
+                    { planId: 'pro' },
+                ],
             },
         });
         expect(query.eq).toHaveBeenNthCalledWith(1, 'id', preflightId);
@@ -3769,19 +3775,41 @@ describe('three-plan and four-plan preflight snapshots', () => {
         });
     }
 
-    it('writes only the legacy plans into new snapshots while Pro is not offered', () => {
-        expect(Object.keys(launchStatusSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
-        expect(Object.keys(pricingSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
-        expect(Object.keys(planCatalogSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
+    it('writes every offered plan, Pro included, into new snapshots', () => {
+        expect(Object.keys(launchStatusSnapshot())).toEqual([...PLAN_IDS]);
+        expect(Object.keys(pricingSnapshot())).toEqual([...PLAN_IDS]);
+        expect(Object.keys(planCatalogSnapshot())).toEqual([...PLAN_IDS]);
         const current = currentPreflightCatalogSnapshot();
-        expect(Object.keys(current.plans)).toEqual([...LEGACY_PLAN_IDS]);
-        expect(Object.keys(current.prices)).toEqual([...LEGACY_PLAN_IDS]);
+        expect(Object.keys(current.plans)).toEqual([...PLAN_IDS]);
+        expect(Object.keys(current.prices)).toEqual([...PLAN_IDS]);
         const snapshot = buildReadyPreflightSnapshot(
             profile(),
             'production'
         ) as ReadyPreflightSnapshot;
-        expect(snapshot.plans.map(plan => plan.planId)).toEqual([...LEGACY_PLAN_IDS]);
+        expect(snapshot.plans.map(plan => plan.planId)).toEqual([...PLAN_IDS]);
     });
+
+    it.each([
+        [1_300, 800, 'pro', ['pro']],
+        [900, 100, 'plus', ['plus']],
+        [300, 100, 'basic', ['basic', 'standard']],
+    ] as const)(
+        'offers four cards for %i followers / %i following with %s required',
+        (followersCount, followingCount, requiredPlan, selectable) => {
+            const snapshot = buildReadyPreflightSnapshot(
+                profile({ followersCount, followingCount }),
+                'production'
+            ) as ReadyPreflightSnapshot;
+
+            expect(snapshot.plans.map(plan => plan.planId)).toEqual([...PLAN_IDS]);
+            expect(snapshot.requiredPlan).toBe(requiredPlan);
+            expect(
+                snapshot.plans
+                    .filter(plan => isEarlybirdPlanSelectable(plan, snapshot.requiredPlan))
+                    .map(plan => plan.planId)
+            ).toEqual(selectable);
+        }
+    );
 
     it('reads a stored three-plan row as three plans and a four-plan row as four', async () => {
         const three = await storeReading(storedRow(LEGACY_PLAN_IDS))
