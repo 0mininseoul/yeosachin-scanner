@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
+    RELATIONSHIP_COVERAGE_POLICIES,
     RELATIONSHIP_COVERAGE_POLICY,
     agreedProviderListCoverageMet,
     relationshipCoveragePasses,
@@ -376,7 +377,7 @@ const relationshipSideManifestBaseSchema = z.object({
     coverageBps: z.number().int().min(0).max(10_000),
     inputHash: z.string().regex(SHA256_PATTERN),
     resultHash: z.string().regex(SHA256_PATTERN),
-    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
+    relationshipCoveragePolicy: z.enum(RELATIONSHIP_COVERAGE_POLICIES).optional(),
     paidBasic0251RetainedPair: z.literal(true).optional(),
     paidBasic1850FollowerWaiver: z.literal(true).optional(),
     paidStandard1053FollowerUnion: z.literal(true).optional(),

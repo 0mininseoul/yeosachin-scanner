@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
     AGREED_PROVIDER_LIST_WAIVER,
     agreedProviderListCoverageMet,
+    RELATIONSHIP_COVERAGE_POLICIES,
     RELATIONSHIP_COVERAGE_POLICY,
 } from '@/lib/analysis/relationship-coverage-policy';
 import {
@@ -811,7 +812,7 @@ const relationshipCoverageSchema = z.object({
         'one_follower_shortfall', 'approved_follower_union', 'approved_following_shortfall', 'approved_follower_shortfall',
         AGREED_PROVIDER_LIST_WAIVER,
     ]).optional(),
-    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
+    relationshipCoveragePolicy: z.enum(RELATIONSHIP_COVERAGE_POLICIES).optional(),
 }).strict().superRefine((value, context) => {
     const expected = assessRelationshipCoverage(value.declared, value.collected, value.relationshipCoveragePolicy);
     if (value.relationshipCoveragePolicy && value.coverageWaiver === 'one_follower_shortfall') {

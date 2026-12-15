@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
@@ -356,6 +359,40 @@ describe('analysis V2 evidence store', () => {
         await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
             collectedCount: 90, coverageBps: 9000, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
         });
+    });
+
+    it('accepts a side at the paid 95 percent floor without any waiver and rejects one below it', async () => {
+        const { rpc, client } = rpcClient();
+        const store = createAnalysisV2EvidenceStore(client);
+        const rows = relationshipRows(950);
+        const input = {
+            requestId, jobKey: relationshipJobKey, claimToken, jobInputHash,
+            side: 'followers' as const, declaredCount: 1_000, rows,
+            relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+            source: { status: 'collected' as const, inputHash, provider: 'apify' as const,
+                providerRunId: 'ApifyRun1234', providerOperationKey: validOperationKey('followers') },
+        };
+        await expect(store.checkpointRelationshipSide({ ...input, rows: relationshipRows(949) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        // Under the old policy 950 of 1,000 is below the 990 floor.
+        await expect(store.checkpointRelationshipSide({
+            ...input, relationshipCoveragePolicy: RELATIONSHIP_COVERAGE_POLICY,
+        })).rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
+        expect(rpc).not.toHaveBeenCalled();
+        const response = sideResponse('followers', rows, 1_000);
+        expect(response.coverageBps).toBe(9_500);
+        rpc.mockResolvedValueOnce({
+            data: { ...response, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide(input)).resolves.toMatchObject({
+            collectedCount: 950, coverageBps: 9_500, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+        });
+        rpc.mockResolvedValueOnce({
+            data: { ...sideResponse('followers', relationshipRows(949), 1_000),
+                relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY }, error: null,
+        });
+        await expect(store.checkpointRelationshipSide({ ...input, rows: rows.slice(0, 949) }))
+            .rejects.toBeInstanceOf(AnalysisV2RelationshipIncompleteError);
     });
 
     const approvedFollowerShortfalls = [

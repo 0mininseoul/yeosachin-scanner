@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 import {
     analysisResultPageV1Schema,
     analysisResultSummaryV1Schema,
@@ -154,6 +157,48 @@ describe('analysis V2 public contracts', () => {
         ]) {
             expect(analysisResultSummaryV1Schema.safeParse(bad).success).toBe(false);
         }
+    });
+
+    describe('paid 95 percent coverage policy', () => {
+        const side = (declared: number, collected: number, policy: string | null = PAID_RELATIONSHIP_COVERAGE_POLICY) => ({
+            declared, collected, coverageRatio: declared === 0 ? 1 : collected / declared,
+            meetsCoverageGate: true, exactCountMatch: declared === collected,
+            ...(policy ? { relationshipCoveragePolicy: policy } : {}),
+        });
+        const summaryOf = (planId: 'basic' | 'pro', followers: object, following: object) => ({
+            targetInstagramId: 'target', targetProfileImage: null, planId,
+            followers, following, detectedMutuals: 3, publicMutuals: 2, privateMutuals: 1,
+            screenedMutuals: 2, genderStats: { male: 1, female: 1, unknown: 0 },
+            notScreenedMutuals: 0, exclusionApplied: false, scorePolicyVersion: 'risk-policy-v2.6',
+        });
+        const parses = (value: unknown) => analysisResultSummaryV1Schema.safeParse(value).success;
+
+        it('accepts a Pro side at 1,425 of 1,500 and rejects 1,424', () => {
+            expect(parses(summaryOf('pro', side(1_500, 1_425), side(1_500, 1_500)))).toBe(true);
+            expect(parses(summaryOf('pro', side(1_500, 1_424), side(1_500, 1_500)))).toBe(false);
+            expect(parses(summaryOf('pro', side(1_500, 1_500), side(1_500, 1_425)))).toBe(true);
+            expect(parses(summaryOf('pro', side(1_500, 1_500), side(1_500, 1_424)))).toBe(false);
+        });
+
+        it('applies the paid rule to Basic and keeps the old rule for the old policy', () => {
+            expect(parses(summaryOf('basic', side(400, 380), side(400, 400)))).toBe(true);
+            expect(parses(summaryOf('basic', side(400, 379), side(400, 400)))).toBe(false);
+            const old = (collected: number) => side(400, collected, RELATIONSHIP_COVERAGE_POLICY);
+            expect(parses(summaryOf('basic', old(390), old(400)))).toBe(true);
+            expect(parses(summaryOf('basic', old(389), old(400)))).toBe(false);
+            expect(parses(summaryOf('basic', old(380), old(400)))).toBe(false);
+        });
+
+        it('still requires both sides to name the same policy', () => {
+            expect(parses(summaryOf('pro', side(1_500, 1_500), side(1_500, 1_500, RELATIONSHIP_COVERAGE_POLICY)))).toBe(false);
+            expect(parses(summaryOf('pro', side(1_500, 1_500), side(1_500, 1_500, null)))).toBe(false);
+        });
+
+        it('needs no agreed-list waiver at 95 percent and rejects that waiver under the paid policy', () => {
+            expect(parses(summaryOf('pro', side(1_500, 1_425), side(1_000, 950)))).toBe(true);
+            const waived = { ...side(1_500, 1_424), meetsCoverageGate: false, coverageWaiver: 'agreed_provider_list' };
+            expect(parses(summaryOf('pro', waived, side(1_500, 1_500)))).toBe(false);
+        });
     });
 
     it.each([[380, 376, 357, 356], [193, 191, 343, 341]] as const)(

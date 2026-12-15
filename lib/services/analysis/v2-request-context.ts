@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { RELATIONSHIP_COVERAGE_POLICY, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
+import { RELATIONSHIP_COVERAGE_POLICIES, type RelationshipCoveragePolicy } from '@/lib/analysis/relationship-coverage-policy';
 import {
     getAnalysisPlan,
     PLAN_ACCESS_MODES,
@@ -107,7 +107,7 @@ const contextSchema = z.object({
     planId: z.enum(PLAN_IDS),
     followersDeclaredCount: z.number().int().min(0).max(1_200),
     followingDeclaredCount: z.number().int().min(0).max(1_200),
-    relationshipCoveragePolicy: z.literal(RELATIONSHIP_COVERAGE_POLICY).optional(),
+    relationshipCoveragePolicy: z.enum(RELATIONSHIP_COVERAGE_POLICIES).optional(),
     detailedMutualLimit: z.union([z.literal(300), z.literal(600), z.literal(900)]),
 }).strict();
 
