@@ -24,6 +24,11 @@ const filterSchema = z.enum([
     'candidate_likes',
     'tags',
     'mentions',
+    // The gender section only: the final verdict.
+    'female',
+    'male',
+    'unknown',
+    'unavailable',
 ]);
 
 export const orderAuditQuerySchema = z.object({
