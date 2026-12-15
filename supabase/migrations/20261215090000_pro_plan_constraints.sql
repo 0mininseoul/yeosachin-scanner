@@ -31,8 +31,8 @@ BEGIN
     END IF;
 
     FOR spec IN
-        SELECT *
-          FROM jsonb_to_recordset($pro_spec$[
+        SELECT patch.name, patch.tbl, patch.md5, patch.pairs
+          FROM ROWS FROM (jsonb_to_recordset($pro_spec$[
     {"name":"analysis_lifecycle_plan_check","tbl":"analysis_lifecycle_events","md5":"1a09797184b7fd0882a34c2192db3c76","pairs":[{"old_text":"ARRAY['basic'::text, 'standard'::text, 'plus'::text]","new_text":"ARRAY['basic'::text, 'standard'::text, 'plus'::text, 'pro'::text]","expected":1}]},
     {"name":"analysis_order_audit_bundle_plan_check","tbl":"analysis_order_audit_bundles","md5":"5310536513b8a84135c0cd2370a33234","pairs":[{"old_text":"ARRAY['basic'::character varying, 'standard'::character varying, 'plus'::character varying]","new_text":"ARRAY['basic'::character varying, 'standard'::character varying, 'plus'::character varying, 'pro'::character varying]","expected":1}]},
     {"name":"analysis_order_audit_candidate_score_check","tbl":"analysis_order_audit_candidates","md5":"2592f6f788ec64f250395fc07cc00c33","pairs":[{"old_text":"(final_rank <= 1200)","new_text":"(final_rank <= 1500)","expected":1}]},
@@ -74,7 +74,9 @@ BEGIN
     {"name":"earlybird_orders_plan_check","tbl":"earlybird_orders","md5":"db98453aec1d84bb05fa5c3d089b4d7f","pairs":[{"old_text":"ARRAY['basic'::text, 'standard'::text, 'plus'::text]","new_text":"ARRAY['basic'::text, 'standard'::text, 'plus'::text, 'pro'::text]","expected":1}]},
     {"name":"paid_gender_review_floor_exceptions_minimum_determined_check","tbl":"paid_gender_review_floor_exceptions","md5":"f65690306490b2df76bec7d3a352e71c","pairs":[{"old_text":"(minimum_determined <= 900)","new_text":"(minimum_determined <= 1200)","expected":1}]}
     ]$pro_spec$::jsonb)
-               AS patch(name text, tbl text, md5 text, pairs jsonb)
+               AS (name text, tbl text, md5 text, pairs jsonb)
+          ) WITH ORDINALITY AS patch(name, tbl, md5, pairs, ord)
+         ORDER BY patch.ord
     LOOP
         SELECT pg_get_constraintdef(constraint_row.oid)
           INTO v_definition
@@ -88,12 +90,15 @@ BEGIN
 
         v_new_definition := v_definition;
         FOR pair IN
-            SELECT *
-              FROM jsonb_to_recordset(spec.pairs) AS replacement(old_text text, new_text text, expected integer)
+            SELECT replacement.old_text, replacement.new_text, replacement.expected
+              FROM ROWS FROM (
+                       jsonb_to_recordset(spec.pairs) AS (old_text text, new_text text, expected integer)
+                   ) WITH ORDINALITY AS replacement(old_text, new_text, expected, ord)
+             ORDER BY replacement.ord
         LOOP
             v_matches := (length(v_definition) - length(replace(v_definition, pair.old_text, '')))
                          / length(pair.old_text);
-            IF v_matches <> pair.expected THEN
+            IF v_matches IS DISTINCT FROM pair.expected THEN
                 RAISE EXCEPTION 'PRO_PLAN_CONSTRAINT_DRIFT: %', spec.name;
             END IF;
             v_new_definition := replace(v_new_definition, pair.old_text, pair.new_text);

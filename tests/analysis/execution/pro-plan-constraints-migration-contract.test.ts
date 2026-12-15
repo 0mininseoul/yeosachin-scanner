@@ -201,7 +201,7 @@ describe('Pro plan constraints migration (static)', () => {
         expect(migration).toContain("'PRO_PLAN_CONSTRAINT_DRIFT: %'");
         expect(migration).toContain("'PRO_PLAN_ALREADY_PATCHED'");
         expect(migration).toContain('md5(v_definition) IS DISTINCT FROM spec.md5');
-        expect(migration).toContain('v_matches <> pair.expected');
+        expect(migration).toContain('v_matches IS DISTINCT FROM pair.expected');
     });
 
     it('swaps each constraint in one ALTER statement and keeps validity as it was', () => {

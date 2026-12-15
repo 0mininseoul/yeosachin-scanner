@@ -409,7 +409,7 @@ describe('Pro plan functions migration (static)', () => {
         expect(migration).toContain("'PRO_PLAN_FUNCTION_DRIFT: %'");
         expect(migration).toContain("'PRO_PLAN_ALREADY_PATCHED'");
         expect(migration).toContain('md5(v_definition) IS DISTINCT FROM spec.md5');
-        expect(migration).toContain('v_matches <> pair.expected');
+        expect(migration).toContain('v_matches IS DISTINCT FROM pair.expected');
         expect(migration).toContain('IF v_new_definition = v_definition THEN');
         expect(migration).toContain(
             "'public.analysis_v2_relationship_coverage_met(text,integer,integer)'::regprocedure"
@@ -1663,5 +1663,99 @@ CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints (id integer);`;
         expect(await errorOf(old, stage(1_201))).toContain('ANALYSIS_V2_AI_SCORING_STAGE_INVALID');
         await fresh.close();
         await old.close();
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan preflight creation: pricing and catalog must agree on Pro', () => {
+    const patched = (name: string): string =>
+        applyPairs(liveDefinition(name), specByName.get(name)!.pairs, name);
+    const INVALID = 'ANALYSIS_V2_INVALID_PREFLIGHT_INPUT';
+    const legacy = {
+        launch: launchStatusSnapshot(),
+        catalog: planCatalogSnapshot(),
+        pricing: pricingSnapshot(),
+    } as Record<'launch' | 'catalog' | 'pricing', unknown>;
+    const fourPlan = {
+        launch: fixture.launch,
+        catalog: fixture.catalog,
+        pricing: fixture.pricing,
+    } as Record<'launch' | 'catalog' | 'pricing', unknown>;
+
+    async function database(): Promise<PGlite> {
+        const db = new PGlite();
+        // The writer's later statements read tables this test does not build; only the input
+        // guards in front of them are under test, so the body is created without checking.
+        await db.exec(`
+CREATE TABLE public.analysis_preflights (id uuid PRIMARY KEY);
+CREATE FUNCTION public.analysis_v2_valid_policy_versions_snapshot(p jsonb) RETURNS boolean
+    LANGUAGE sql IMMUTABLE AS 'SELECT true';`);
+        await db.exec('SET check_function_bodies = off');
+        for (const name of [
+            'analysis_v2_valid_launch_snapshot',
+            'analysis_v2_valid_plan_catalog_snapshot',
+            'analysis_v2_valid_pricing_snapshot',
+            'create_or_replay_analysis_v2_preflight',
+        ]) {
+            await db.exec(patched(name));
+        }
+        return db;
+    }
+
+    async function create(
+        db: PGlite,
+        launch: unknown,
+        catalog: unknown,
+        pricing: unknown
+    ): Promise<string> {
+        try {
+            await db.query(
+                `SELECT * FROM public.create_or_replay_analysis_v2_preflight(
+                    '00000000-0000-4000-8000-000000000301'::uuid, 'owner@example.com', 'kakao',
+                    'target.user', 'idempotency-key-0001', 'production',
+                    $1::jsonb, $2::jsonb, 'pricing-v1', $3::jsonb, '{}'::jsonb)`,
+                [JSON.stringify(launch), JSON.stringify(catalog), JSON.stringify(pricing)]
+            );
+            return 'ok';
+        } catch (error) {
+            return (error as Error).message;
+        }
+    }
+
+    it('carries the guard as an extension of the round a pair', () => {
+        const spec = specByName.get('create_or_replay_analysis_v2_preflight')!;
+        expect(spec.pairs).toHaveLength(1);
+        expect(spec.pairs[0].new_text).toContain(
+            "IF (p_pricing_snapshot ? 'pro') IS DISTINCT FROM (p_plan_catalog_snapshot ? 'pro') THEN\n"
+            + "        RAISE EXCEPTION USING MESSAGE = 'ANALYSIS_V2_INVALID_PREFLIGHT_INPUT', ERRCODE = 'P0001';"
+        );
+        expect(spec.pairs[0].new_text.indexOf('IS DISTINCT FROM (p_plan_catalog_snapshot')).toBeLessThan(
+            spec.pairs[0].new_text.indexOf('FOREACH v_plan_id')
+        );
+    });
+
+    it('rejects Pro in pricing only and Pro in the catalog and launch only, with the existing code', async () => {
+        const db = await database();
+        expect(
+            await create(db, legacy.launch, legacy.catalog, fourPlan.pricing),
+            'pricing has pro, catalog does not'
+        ).toContain(INVALID);
+        expect(
+            await create(db, fourPlan.launch, fourPlan.catalog, legacy.pricing),
+            'catalog has pro, pricing does not'
+        ).toContain(INVALID);
+        await db.close();
+    });
+
+    it('lets matching three-plan and four-plan snapshots past the guard', async () => {
+        const db = await database();
+        // Past the guard the writer reads tables this test does not build (the first is
+        // public.users), so it fails there, with anything but the input error.
+        const threePlan = await create(db, legacy.launch, legacy.catalog, legacy.pricing);
+        const fourPlanResult = await create(db, fourPlan.launch, fourPlan.catalog, fourPlan.pricing);
+        expect(threePlan).not.toContain(INVALID);
+        expect(fourPlanResult).not.toContain(INVALID);
+        expect(threePlan).toContain('relation "public.users" does not exist');
+        expect(fourPlanResult).toContain('relation "public.users" does not exist');
+        await db.close();
     });
 });
