@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { currentDevStandardArchive } from '@/lib/services/dev-ui/standard-archive-runtime';
-import { PLAN_IDS, type PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { planKeyedRecordSchema } from '@/lib/contracts/analysis-v2';
+import {
+    PLAN_IDS,
+    agreedSnapshotPlanIds,
+    planKeyedEntry,
+    type PlanId,
+} from '@/lib/domain/analysis/plan-catalog';
 import { getApifyProfile } from '@/lib/services/instagram/providers/apify';
 import { selectAnalysisV2ApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_CREDENTIAL_SLOTS, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
@@ -104,11 +110,7 @@ const priceSchema = z.discriminatedUnion('status', [
         amountKrw: z.number().int().positive().max(1_000_000_000),
     }).strict(),
 ]);
-const pricesSchema = z.object({
-    basic: priceSchema,
-    standard: priceSchema,
-    plus: priceSchema,
-}).strict();
+const pricesSchema = planKeyedRecordSchema(priceSchema);
 const admissionCardSchema = z.object({
     launchStatus: z.enum(['production', 'test_only', 'disabled']),
     relationshipCapacity: z.object({
@@ -123,11 +125,7 @@ const admissionCardSchema = z.object({
         'over_plus_capacity',
     ]).nullable(),
 }).strict();
-const admissionCardsSchema = z.object({
-    basic: admissionCardSchema,
-    standard: admissionCardSchema,
-    plus: admissionCardSchema,
-}).strict();
+const admissionCardsSchema = planKeyedRecordSchema(admissionCardSchema);
 
 const reserveInputSchema = z.object({
     preflightId: uuidSchema,
@@ -361,17 +359,28 @@ function snapshotFromRow(row: z.infer<typeof reserveRowSchema>): AnalysisV2Fresh
         || row.plan_cards_snapshot === null
     ) return null;
 
+    // A row stored before Pro holds three plans in both columns, a later one
+    // four; they must agree so no plan is quoted without its card or price.
+    const cards = row.plan_cards_snapshot;
+    const prices = row.pricing_snapshot;
+    let planIds: readonly PlanId[];
+    try {
+        planIds = agreedSnapshotPlanIds(cards, prices);
+    } catch {
+        throw new Error('ANALYSIS_V2_FRESH_ADMISSION_ERROR: inconsistent plan snapshots.');
+    }
+
     return Object.freeze({
         followersCount: row.target_followers_count,
         followingCount: row.target_following_count,
         capacityRequiredPlanId: row.capacity_required_plan_id,
         requiredPlanId: row.required_plan_id,
         selectedPlanId: row.selected_plan_id,
-        plans: PLAN_IDS.map(planId => Object.freeze({
+        plans: planIds.map(planId => Object.freeze({
             planId,
-            ...row.plan_cards_snapshot![planId],
+            ...planKeyedEntry(cards, planId),
             pricingVersion: row.pricing_version,
-            price: row.pricing_snapshot[planId],
+            price: planKeyedEntry(prices, planId),
         })),
         pricingVersion: row.pricing_version,
         refreshedAt: row.admission_refreshed_at,

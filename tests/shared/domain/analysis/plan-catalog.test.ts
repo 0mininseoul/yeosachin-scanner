@@ -5,6 +5,7 @@ import {
     LEGACY_PLAN_IDS,
     MAX_DETAILED_MUTUAL_COUNT,
     MAX_RELATIONSHIP_SIDE_COUNT,
+    OFFERED_ANALYSIS_PLAN_CATALOG,
     PLAN_IDS,
     PLAN_PRICING_VERSION,
     assessPlanSelection,
@@ -375,6 +376,12 @@ describe('plan snapshot shapes', () => {
         expect(snapshotPlanIds(['plus', 'basic', 'standard'])).toEqual(LEGACY_PLAN_IDS);
         expect(snapshotPlanIds(['pro', 'plus', 'standard', 'basic'])).toEqual(PLAN_IDS);
         expect(snapshotPlanIds(new Set(['basic', 'standard', 'plus']))).toEqual(LEGACY_PLAN_IDS);
+    });
+
+    it('limits the catalog written into new snapshots to the legacy plans in PR 1', () => {
+        expect(Object.keys(OFFERED_ANALYSIS_PLAN_CATALOG)).toEqual([...LEGACY_PLAN_IDS]);
+        expect(OFFERED_ANALYSIS_PLAN_CATALOG.plus).toBe(ANALYSIS_PLAN_CATALOG.plus);
+        expect(Object.isFrozen(OFFERED_ANALYSIS_PLAN_CATALOG)).toBe(true);
     });
 
     it('rejects every other key set', () => {

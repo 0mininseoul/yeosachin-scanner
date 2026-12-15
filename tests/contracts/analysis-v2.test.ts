@@ -4,10 +4,12 @@ import {
     analysisResultPageV1Schema,
     analysisResultSummaryV1Schema,
     freshAdmissionErrorResponseV1Schema,
+    planKeyedRecordSchema,
     preflightStatusV1Schema,
     progressSnapshotV1Schema,
     testEntitlementResponseV1Schema,
 } from '../../lib/contracts/analysis-v2';
+import { z } from 'zod';
 import { encodeResultCursor } from '@/lib/domain/analysis/result-pagination';
 
 const requestId = '123e4567-e89b-42d3-a456-426614174000';
@@ -558,6 +560,137 @@ describe('analysis V2 public contracts', () => {
                     : plan),
             }).success).toBe(false);
         }
+    });
+
+    describe('three-plan and four-plan snapshots', () => {
+        const capacity = {
+            basic: { followers: 400, following: 400 },
+            standard: { followers: 800, following: 800 },
+            plus: { followers: 1_200, following: 1_200 },
+            pro: { followers: 1_500, following: 1_500 },
+        } as const;
+        const limits = { basic: 300, standard: 600, plus: 900, pro: 1_200 } as const;
+        const deferredPrice = { status: 'deferred', currency: 'KRW', amountKrw: null } as const;
+
+        function readyStatus(
+            planIds: readonly ('basic' | 'standard' | 'plus' | 'pro')[],
+            followersCount = 650
+        ) {
+            return {
+                schemaVersion: 1,
+                preflightId: requestId,
+                expiresAt,
+                status: 'ready',
+                exclusionDecision: 'exclude',
+                target: {
+                    username: 'target.name',
+                    fullName: null,
+                    bio: null,
+                    profileImage: '/api/image-proxy?token=signed',
+                    followersCount,
+                    followingCount: 500,
+                    isPrivate: false,
+                },
+                accessMode: 'test_entitlement',
+                capacityRequiredPlan: 'standard',
+                requiredPlan: 'standard',
+                pricingVersion: 'deferred',
+                plans: planIds.map(planId => ({
+                    planId,
+                    launchStatus: 'test_only',
+                    relationshipCapacity: capacity[planId],
+                    detailedMutualLimit: limits[planId],
+                    selectionState: planId === 'basic'
+                        ? 'unavailable'
+                        : planId === 'standard' ? 'required' : 'available_upgrade',
+                    unavailableReason: planId === 'basic' ? 'below_required_plan' : null,
+                    pricingVersion: 'deferred',
+                    price: deferredPrice,
+                })),
+            };
+        }
+
+        it('accepts a ready status with three or four plans in canonical order', () => {
+            const three = preflightStatusV1Schema.parse(readyStatus(['basic', 'standard', 'plus']));
+            const four = preflightStatusV1Schema.parse(
+                readyStatus(['basic', 'standard', 'plus', 'pro'])
+            );
+            expect(three.status === 'ready' && three.plans.map(plan => plan.planId))
+                .toEqual(['basic', 'standard', 'plus']);
+            expect(four.status === 'ready' && four.plans.map(plan => plan.planId))
+                .toEqual(['basic', 'standard', 'plus', 'pro']);
+        });
+
+        it('rejects plan sequences that are neither the legacy nor the full catalog', () => {
+            for (const planIds of [
+                ['basic', 'standard', 'pro'],
+                ['basic', 'standard'],
+                ['basic', 'plus', 'standard', 'pro'],
+                ['basic', 'standard', 'plus', 'pro', 'pro'],
+            ] as const) {
+                expect(preflightStatusV1Schema.safeParse(readyStatus(planIds)).success)
+                    .toBe(false);
+            }
+        });
+
+        it('requires a four-plan ready status to name a plan that exists in it', () => {
+            const status = readyStatus(['basic', 'standard', 'plus']);
+            expect(preflightStatusV1Schema.safeParse({
+                ...status,
+                capacityRequiredPlan: 'pro',
+                requiredPlan: 'pro',
+            }).success).toBe(false);
+        });
+
+        it('keeps a fresh admission snapshot to the same two plan shapes', () => {
+            const fresh = (planIds: readonly ('basic' | 'standard' | 'plus' | 'pro')[]) => ({
+                error: '최신 계정 정보로 분석 가능 여부를 확인할 수 없습니다.',
+                code: 'ANALYSIS_V2_PLAN_NOT_ALLOWED',
+                latestPlan: {
+                    followersCount: 620,
+                    followingCount: 710,
+                    capacityRequiredPlanId: 'standard',
+                    requiredPlanId: 'standard',
+                    selectedPlanId: 'basic',
+                    pricingVersion: 'deferred',
+                    refreshedAt: '2026-07-14T12:00:00.000Z',
+                    plans: readyStatus(planIds).plans,
+                },
+            });
+            expect(freshAdmissionErrorResponseV1Schema.safeParse(
+                fresh(['basic', 'standard', 'plus'])
+            ).success).toBe(true);
+            expect(freshAdmissionErrorResponseV1Schema.safeParse(
+                fresh(['basic', 'standard', 'plus', 'pro'])
+            ).success).toBe(true);
+            expect(freshAdmissionErrorResponseV1Schema.safeParse(
+                fresh(['basic', 'standard', 'pro'])
+            ).success).toBe(false);
+            const missingPro = fresh(['basic', 'standard', 'plus']);
+            expect(freshAdmissionErrorResponseV1Schema.safeParse({
+                ...missingPro,
+                latestPlan: {
+                    ...missingPro.latestPlan,
+                    capacityRequiredPlanId: 'pro',
+                    requiredPlanId: 'pro',
+                },
+            }).success).toBe(false);
+        });
+
+        it('parses a plan-keyed record only with the legacy keys or all four', () => {
+            const schema = planKeyedRecordSchema(z.number());
+            expect(schema.safeParse({ basic: 1, standard: 2, plus: 3 }).success).toBe(true);
+            expect(schema.safeParse({ basic: 1, standard: 2, plus: 3, pro: 4 }).success).toBe(true);
+            for (const value of [
+                { basic: 1, standard: 2 },
+                { basic: 1, standard: 2, pro: 4 },
+                { basic: 1, standard: 2, plus: 3, other: 5 },
+                { basic: 1, standard: 2, plus: 3, pro: 'x' },
+                {},
+            ]) {
+                expect(schema.safeParse(value).success).toBe(false);
+            }
+        });
     });
 
     it('rejects hidden raw evidence fields from progress snapshots', () => {

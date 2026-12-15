@@ -7,6 +7,12 @@ import { APIFY_PROFILE_ACTOR_ID } from '@/lib/services/instagram/providers/apify
 import { selectPreflightApifyCredentialSlot } from '@/lib/services/instagram/providers/apify-relationship';
 import { APIFY_PROFILE_NO_ITEMS_ERROR, apifyProvider } from '@/lib/services/instagram/providers/apify';
 import { RISK_POLICY_VERSION } from '@/lib/domain/analysis/risk-policy';
+import {
+    ANALYSIS_PLAN_CATALOG,
+    LEGACY_PLAN_IDS,
+    PLAN_IDS,
+    type PlanId,
+} from '@/lib/domain/analysis/plan-catalog';
 import { AI_STAGE_POLICY_V211_VERSION } from '@/lib/services/ai/stage-policy';
 import { AI_SCHEDULER_POLICY_ID } from '@/lib/services/ai/scheduler-policy';
 
@@ -19,6 +25,10 @@ import {
     boundPrecheckoutBliteSourceExpiry,
     classifyPreflightError,
     createSupabasePreflightStore,
+    currentPreflightCatalogSnapshot,
+    launchStatusSnapshot,
+    planCatalogSnapshot,
+    pricingSnapshot,
     preflightPolicyVersions,
     processPreflight,
     publicPreflightStatusDto,
@@ -286,9 +296,9 @@ describe('B-lite single-collection preflight', () => {
             catalogSnapshot: {
                 ...claimed.catalogSnapshot,
                 plans: {
-                    basic: { ...plans.basic, launchStatus: 'production' },
-                    standard: { ...plans.standard, launchStatus: 'production' },
-                    plus: { ...plans.plus, launchStatus: 'production' },
+                    basic: { ...plans.basic!, launchStatus: 'production' },
+                    standard: { ...plans.standard!, launchStatus: 'production' },
+                    plus: { ...plans.plus!, launchStatus: 'production' },
                 },
             },
         });
@@ -2382,9 +2392,9 @@ describe('preflight worker domain', () => {
         const catalog = {
             ...claimed.catalogSnapshot,
             plans: {
-                basic: { ...plans.basic, launchStatus: 'production' as const },
-                standard: { ...plans.standard, launchStatus: 'production' as const },
-                plus: { ...plans.plus, launchStatus: 'production' as const },
+                basic: { ...plans.basic!, launchStatus: 'production' as const },
+                standard: { ...plans.standard!, launchStatus: 'production' as const },
+                plus: { ...plans.plus!, launchStatus: 'production' as const },
             },
         };
         const ordinary = { ...claimed, catalogSnapshot: catalog };
@@ -3685,5 +3695,150 @@ describe('preflight public mapping', () => {
         for (const plan of result.plans) {
             expect(plan).not.toHaveProperty('remainingSlots');
         }
+    });
+});
+
+describe('three-plan and four-plan preflight snapshots', () => {
+    function catalogFor(planIds: readonly PlanId[]): PreflightCatalogSnapshot {
+        return {
+            plans: Object.fromEntries(planIds.map(planId => [planId, {
+                launchStatus: 'test_only' as const,
+                relationshipCapacity: { ...ANALYSIS_PLAN_CATALOG[planId].relationshipCapacity },
+                detailedMutualLimit: ANALYSIS_PLAN_CATALOG[planId].detailedMutualLimit,
+            }])),
+            pricingVersion: 'deferred',
+            prices: Object.fromEntries(planIds.map(planId => [
+                planId,
+                { status: 'deferred' as const, currency: 'KRW' as const, amountKrw: null },
+            ])),
+        };
+    }
+
+    function storedRow(
+        cardPlanIds: readonly PlanId[],
+        launchPlanIds: readonly PlanId[] = cardPlanIds,
+        pricePlanIds: readonly PlanId[] = cardPlanIds
+    ) {
+        const snapshot = buildReadyPreflightSnapshot(
+            profile(),
+            'test_entitlement',
+            catalogFor(cardPlanIds)
+        ) as ReadyPreflightSnapshot;
+        return {
+            id: preflightId,
+            status: 'ready',
+            expires_at: expiresAt,
+            error_code: null,
+            target_instagram_id: snapshot.target.username,
+            target_full_name: snapshot.target.fullName,
+            target_bio: snapshot.target.bio,
+            target_profile_image_url: snapshot.target.profileImageUrl,
+            target_followers_count: snapshot.target.followersCount,
+            target_following_count: snapshot.target.followingCount,
+            target_is_private: false,
+            access_mode: snapshot.accessMode,
+            launch_status_snapshot: Object.fromEntries(
+                launchPlanIds.map(planId => [planId, 'test_only'])
+            ),
+            capacity_required_plan_id: snapshot.capacityRequiredPlan,
+            required_plan_id: snapshot.requiredPlan,
+            plan_cards_snapshot: Object.fromEntries(snapshot.plans.map(plan => [plan.planId, {
+                launchStatus: plan.launchStatus,
+                relationshipCapacity: plan.relationshipCapacity,
+                detailedMutualLimit: plan.detailedMutualLimit,
+                selectionState: plan.selectionState,
+                unavailableReason: plan.unavailableReason,
+            }])),
+            pricing_version: snapshot.pricingVersion,
+            pricing_snapshot: Object.fromEntries(pricePlanIds.map(planId => [
+                planId,
+                { status: 'deferred', currency: 'KRW', amountKrw: null },
+            ])),
+            exclusion_decision: 'exclude',
+        };
+    }
+
+    function storeReading(row: Record<string, unknown>) {
+        const query: Record<string, ReturnType<typeof vi.fn>> = {};
+        query.select = vi.fn(() => query);
+        query.eq = vi.fn(() => query);
+        query.maybeSingle = vi.fn(async () => ({ data: row, error: null }));
+        return createSupabasePreflightStore({
+            rpc: vi.fn() as never,
+            from: vi.fn(() => query as never),
+        });
+    }
+
+    it('writes only the legacy plans into new snapshots while Pro is not offered', () => {
+        expect(Object.keys(launchStatusSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
+        expect(Object.keys(pricingSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
+        expect(Object.keys(planCatalogSnapshot())).toEqual([...LEGACY_PLAN_IDS]);
+        const current = currentPreflightCatalogSnapshot();
+        expect(Object.keys(current.plans)).toEqual([...LEGACY_PLAN_IDS]);
+        expect(Object.keys(current.prices)).toEqual([...LEGACY_PLAN_IDS]);
+        const snapshot = buildReadyPreflightSnapshot(
+            profile(),
+            'production'
+        ) as ReadyPreflightSnapshot;
+        expect(snapshot.plans.map(plan => plan.planId)).toEqual([...LEGACY_PLAN_IDS]);
+    });
+
+    it('reads a stored three-plan row as three plans and a four-plan row as four', async () => {
+        const three = await storeReading(storedRow(LEGACY_PLAN_IDS))
+            .findForOwner(preflightId, userId);
+        const four = await storeReading(storedRow(PLAN_IDS)).findForOwner(preflightId, userId);
+
+        expect(three?.readySnapshot?.plans.map(plan => plan.planId))
+            .toEqual([...LEGACY_PLAN_IDS]);
+        expect(four?.readySnapshot?.plans.map(plan => plan.planId)).toEqual([...PLAN_IDS]);
+    });
+
+    it.each([
+        ['cards have four plans but prices three', PLAN_IDS, PLAN_IDS, LEGACY_PLAN_IDS],
+        ['cards have three plans but launch statuses four', LEGACY_PLAN_IDS, PLAN_IDS, LEGACY_PLAN_IDS],
+        ['cards have three plans but prices four', LEGACY_PLAN_IDS, LEGACY_PLAN_IDS, PLAN_IDS],
+    ] as const)('rejects a stored row where %s', async (_name, cards, launches, prices) => {
+        await expect(storeReading(storedRow(cards, launches, prices))
+            .findForOwner(preflightId, userId))
+            .rejects.toThrow('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
+    });
+
+    it('builds the plan quotes from the stored catalog shape', () => {
+        const fromThree = buildReadyPreflightSnapshot(
+            profile(),
+            'test_entitlement',
+            catalogFor(LEGACY_PLAN_IDS)
+        ) as ReadyPreflightSnapshot;
+        const fromFour = buildReadyPreflightSnapshot(
+            profile(),
+            'test_entitlement',
+            catalogFor(PLAN_IDS)
+        ) as ReadyPreflightSnapshot;
+
+        expect(fromThree.plans.map(plan => plan.planId)).toEqual([...LEGACY_PLAN_IDS]);
+        expect(fromFour.plans.map(plan => plan.planId)).toEqual([...PLAN_IDS]);
+    });
+
+    it('requires Pro for a target above the Plus capacity under a four-plan catalog', () => {
+        const target = profile({ followersCount: 1_300, followingCount: 800 });
+        const four = buildReadyPreflightSnapshot(
+            target,
+            'test_entitlement',
+            catalogFor(PLAN_IDS)
+        ) as ReadyPreflightSnapshot;
+
+        expect(four.capacityRequiredPlan).toBe('pro');
+        expect(four.requiredPlan).toBe('pro');
+        expect(four.plans.map(plan => [plan.planId, plan.selectionState])).toEqual([
+            ['basic', 'unavailable'],
+            ['standard', 'unavailable'],
+            ['plus', 'unavailable'],
+            ['pro', 'required'],
+        ]);
+        expect(buildReadyPreflightSnapshot(
+            target,
+            'test_entitlement',
+            catalogFor(LEGACY_PLAN_IDS)
+        )).toBe('OVER_PLUS_CAPACITY');
     });
 });

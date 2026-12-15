@@ -11,6 +11,8 @@ import {
     analysisV2ErrorCodeSchema,
     planAccessModeSchema,
     planIdSchema,
+    planKeyedRecordSchema,
+    planQuoteSequenceSchema,
     planQuoteV1Schema,
     preflightAcceptedV1Schema,
     preflightStatusV1Schema,
@@ -21,15 +23,19 @@ import {
     type PreflightStatusV1,
 } from '@/lib/contracts/analysis-v2';
 import {
-    ANALYSIS_PLAN_CATALOG,
-    PLAN_IDS,
+    OFFERED_ANALYSIS_PLAN_CATALOG,
+    OFFERED_PLAN_IDS,
     PLAN_LAUNCH_STATUSES,
     PLAN_PRICING_VERSION,
+    agreedSnapshotPlanIds,
     buildPlanSelectionCards,
     determinePlanEligibility,
+    planKeyedEntry,
+    snapshotPlanIds,
     type PlanAccessMode,
     type PlanEligibilityCatalog,
     type PlanId,
+    type PlanKeyedRecord,
 } from '@/lib/domain/analysis/plan-catalog';
 import {
     isPaidEarlybirdPlanId,
@@ -453,7 +459,7 @@ function notifyPreflightObserver(
 export interface PreflightCatalogSnapshot {
     plans: PlanEligibilityCatalog;
     pricingVersion: string;
-    prices: Record<PlanId, PlanQuoteV1['price']>;
+    prices: PlanKeyedRecord<PlanQuoteV1['price']>;
 }
 
 export interface ReadyPreflightSnapshot {
@@ -495,7 +501,7 @@ const readyPreflightSnapshotSchema = z.object({
     accessMode: planAccessModeSchema,
     capacityRequiredPlan: planIdSchema,
     requiredPlan: planIdSchema,
-    plans: z.array(planQuoteV1Schema).length(PLAN_IDS.length),
+    plans: planQuoteSequenceSchema(planQuoteV1Schema),
     pricingVersion: z.string().min(1).max(64).regex(/^[A-Za-z0-9._:-]+$/),
 }).strict();
 
@@ -508,11 +514,7 @@ const planDefinitionSchema = z.object({
     detailedMutualLimit: z.number().int().positive(),
 }).strict();
 
-const planCatalogSnapshotSchema = z.object({
-    basic: planDefinitionSchema,
-    standard: planDefinitionSchema,
-    plus: planDefinitionSchema,
-}).strict();
+const planCatalogSnapshotSchema = planKeyedRecordSchema(planDefinitionSchema);
 
 const boundedPriceSchema = z.discriminatedUnion('status', [
     z.object({
@@ -527,11 +529,7 @@ const boundedPriceSchema = z.discriminatedUnion('status', [
     }).strict(),
 ]);
 
-const pricingSnapshotSchema = z.object({
-    basic: boundedPriceSchema,
-    standard: boundedPriceSchema,
-    plus: boundedPriceSchema,
-}).strict();
+const pricingSnapshotSchema = planKeyedRecordSchema(boundedPriceSchema);
 
 export interface StoredPreflight {
     preflightId: string;
@@ -781,23 +779,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function launchStatusSnapshot(): Record<PlanId, 'production' | 'test_only' | 'disabled'> {
-    return Object.fromEntries(PLAN_IDS.map(planId => [
+// New snapshots are written from the offered catalog only, so a plan that is
+// supported but not yet offered (Pro in PR 1) never enters a stored row.
+export function launchStatusSnapshot(): PlanKeyedRecord<'production' | 'test_only' | 'disabled'> {
+    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [
         planId,
-        ANALYSIS_PLAN_CATALOG[planId].launchStatus,
-    ])) as Record<PlanId, 'production' | 'test_only' | 'disabled'>;
+        planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId).launchStatus,
+    ]));
 }
 
-export function pricingSnapshot(): Record<PlanId, ReadyPreflightSnapshot['plans'][number]['price']> {
-    return Object.fromEntries(PLAN_IDS.map(planId => [
+export function pricingSnapshot(): PlanKeyedRecord<ReadyPreflightSnapshot['plans'][number]['price']> {
+    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => [
         planId,
-        { ...ANALYSIS_PLAN_CATALOG[planId].price },
-    ])) as Record<PlanId, ReadyPreflightSnapshot['plans'][number]['price']>;
+        { ...planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId).price },
+    ]));
 }
 
 export function planCatalogSnapshot(): PlanEligibilityCatalog {
-    return Object.fromEntries(PLAN_IDS.map(planId => {
-        const plan = ANALYSIS_PLAN_CATALOG[planId];
+    return Object.fromEntries(OFFERED_PLAN_IDS.map(planId => {
+        const plan = planKeyedEntry(OFFERED_ANALYSIS_PLAN_CATALOG, planId);
         return [planId, {
             launchStatus: plan.launchStatus,
             relationshipCapacity: { ...plan.relationshipCapacity },
@@ -816,7 +816,7 @@ export function currentPreflightCatalogSnapshot(): PreflightCatalogSnapshot {
 
 function planCardsSnapshot(
     snapshot: ReadyPreflightSnapshot
-): Record<PlanId, Omit<
+): PlanKeyedRecord<Omit<
     ReadyPreflightSnapshot['plans'][number],
     'planId' | 'pricingVersion' | 'price'
 >> {
@@ -826,10 +826,7 @@ function planCardsSnapshot(
         detailedMutualLimit: plan.detailedMutualLimit,
         selectionState: plan.selectionState,
         unavailableReason: plan.unavailableReason,
-    }])) as Record<PlanId, Omit<
-        ReadyPreflightSnapshot['plans'][number],
-        'planId' | 'pricingVersion' | 'price'
-    >>;
+    }]));
 }
 
 function preflightReadyArguments(claim: ClaimedPreflight, snapshot: ReadyPreflightSnapshot) {
@@ -971,7 +968,16 @@ function readySnapshotFromColumns(row: Record<string, unknown>): ReadyPreflightS
         throw new Error('PREFLIGHT_PERSISTENCE_ERROR: invalid pricing version.');
     }
 
-    const plans = PLAN_IDS.map(planId => {
+    // The three snapshot columns must describe the same plan set: a row stored
+    // before Pro holds three plans in each, a later row holds four in each.
+    let planIds: readonly PlanId[];
+    try {
+        planIds = agreedSnapshotPlanIds(cards, launchStatuses, prices);
+    } catch {
+        throw new Error('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
+    }
+
+    const plans = planIds.map(planId => {
         const card = cards[planId];
         const price = prices[planId];
         if (!isRecord(card) || !isRecord(price) || launchStatuses[planId] !== card.launchStatus) {
@@ -1789,8 +1795,8 @@ export function buildReadyPreflightSnapshot(
         accessMode,
         capacityRequiredPlan: eligibility.capacityRequiredPlanId,
         requiredPlan: eligibility.requiredPlanId,
-        plans: PLAN_IDS.map((planId, index) => {
-            const plan = catalogSnapshot.plans[planId];
+        plans: snapshotPlanIds(Object.keys(catalogSnapshot.plans)).map((planId, index) => {
+            const plan = planKeyedEntry(catalogSnapshot.plans, planId);
             const card = cards[index];
             return {
                 planId,
@@ -1800,7 +1806,7 @@ export function buildReadyPreflightSnapshot(
                 selectionState: card.selectionState,
                 unavailableReason: card.unavailableReason,
                 pricingVersion: catalogSnapshot.pricingVersion,
-                price: { ...catalogSnapshot.prices[planId] },
+                price: { ...planKeyedEntry(catalogSnapshot.prices, planId) },
             };
         }),
         pricingVersion: catalogSnapshot.pricingVersion,

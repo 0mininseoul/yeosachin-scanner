@@ -29,6 +29,34 @@ export function snapshotPlanIds(keys: Iterable<string>): readonly PlanId[] {
     throw new RangeError('PLAN_SNAPSHOT_SHAPE_INVALID');
 }
 
+/**
+ * Resolves the plan list that several snapshot columns of one stored row share.
+ * Every record must hold a valid key set and all of them the same one;
+ * otherwise the row is inconsistent and must not be interpreted.
+ */
+export function agreedSnapshotPlanIds(...records: readonly object[]): readonly PlanId[] {
+    const [first, ...rest] = records;
+    const planIds = snapshotPlanIds(Object.keys(first));
+    for (const record of rest) {
+        if (snapshotPlanIds(Object.keys(record)) !== planIds) {
+            throw new RangeError('PLAN_SNAPSHOT_SHAPE_INVALID');
+        }
+    }
+    return planIds;
+}
+
+/** A per-plan record that holds either the legacy three plans or all four. */
+export type PlanKeyedRecord<T> = Readonly<Partial<Record<PlanId, T>>>;
+
+/** Reads one plan of a snapshot-shaped record; a missing key means a corrupt snapshot. */
+export function planKeyedEntry<T>(record: PlanKeyedRecord<T>, planId: PlanId): T {
+    const entry = record[planId];
+    if (entry === undefined) {
+        throw new RangeError('PLAN_SNAPSHOT_SHAPE_INVALID');
+    }
+    return entry;
+}
+
 export function isTopTierPlan(planId: PlanId): boolean {
     return planId === 'plus' || planId === 'pro';
 }
@@ -123,6 +151,16 @@ export const ANALYSIS_PLAN_CATALOG = Object.freeze({
         price: quotedKrwPrice(EARLYBIRD_PLAN_CATALOG.pro.earlybirdAmountKrw),
     }),
 } satisfies Readonly<Record<PlanId, AnalysisPlan>>);
+
+/**
+ * The catalog restricted to the plans a new preflight snapshot may contain.
+ * Every writer of new snapshots reads this, never `ANALYSIS_PLAN_CATALOG`, so
+ * Pro stays out of stored rows until it is offered.
+ */
+export const OFFERED_ANALYSIS_PLAN_CATALOG: Readonly<Partial<Record<PlanId, AnalysisPlan>>> =
+    Object.freeze(Object.fromEntries(
+        OFFERED_PLAN_IDS.map(planId => [planId, ANALYSIS_PLAN_CATALOG[planId]])
+    ));
 
 const CATALOG_PLANS = Object.values(ANALYSIS_PLAN_CATALOG);
 
