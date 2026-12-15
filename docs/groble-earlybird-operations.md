@@ -42,7 +42,9 @@ GROBLE_WEBHOOK_PREVIOUS_SECRET=<키 교체 기간에만 이전 secret>
 GROBLE_CHERRY_WEBHOOK_SECRET=<체리 스토어 웹훅 secret: 같은 URL로 오는 체리 스토어 서명용>
 ```
 
-상품 ID와 결제창 주소는 서로 다른 값으로 관리하며 영문, 숫자, `_`, `-`만 허용한다. 상품 ID는 webhook `content.id` 검증에만 사용하고, 결제창 주소는 URL 생성에만 사용한다. Webhook secret 교체 중에는 현재 서명과 이전 서명을 각각 공식 헤더로 검증하고, 교체가 끝나면 이전 secret을 제거한다.
+상품 ID끼리, 결제창 주소끼리는 플랜 사이에서 겹치면 안 되며(같은 값을 두 플랜에 쓰지 않는다) 영문, 숫자, `_`, `-`만 허용한다. 상품 ID는 webhook `content.id` 검증에만 사용하고, 결제창 주소는 URL 생성에만 사용한다. Webhook secret 교체 중에는 현재 서명과 이전 서명을 각각 공식 헤더로 검증하고, 교체가 끝나면 이전 secret을 제거한다.
+
+Pro를 열 때는 Vercel 환경 변수에 `GROBLE_PRO_PRODUCT_ID`와 `GROBLE_PRO_PAYMENT_ADDRESS`를 함께 설정하고, 두 값이 Basic·Standard·Plus의 상품 ID·결제창 주소와 겹치지 않는지 확인한 뒤 재배포한다. 한쪽만 설정하거나 다른 플랜과 같은 값을 쓰면 Pro뿐 아니라 모든 플랜의 Groble 설정 읽기가 실패한다. 실제 상품 ID와 결제창 주소는 이 문서나 저장소에 적지 않는다.
 
 ## 배포 순서
 
