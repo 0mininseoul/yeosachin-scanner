@@ -14,8 +14,10 @@
 --
 -- 1. analysis_v2_agreed_provider_list_side checks what the database can see: a production
 --    allow_missing_10_v1 request, a succeeded and settled secondary Coregent run in the
---    relationships job with that side's key and run, succeeded and settled secondary runs of the
---    primary and official Actors for the same side, and a count between 95% and the policy.
+--    relationships job with that side's key and run that is the side's first Coregent run,
+--    succeeded and settled secondary runs of the primary and official Actors for the same side,
+--    and a count between 95% and the policy. The side CHECK keeps the waiver off a merged or
+--    supplemented list (primary_provider_run_id set).
 -- 2. analysis_v2_relationship_sides.coverage_waiver records the waiver on the side; the
 --    checkpoint writes it only when that check passes and compares it on a replayed checkpoint.
 --    The side JSON returns agreedProviderList for it.
@@ -67,6 +69,14 @@ AS $function$
                   = ('apify', 'coregent/instagram-followers-following-scraper', 'secondary', 'succeeded')
               AND run.actual_usage_usd IS NOT NULL
               AND run.usage_reconciled_at IS NOT NULL
+              -- The agreed list is the side's first Coregent read, never a later re-read.
+              AND NOT EXISTS (
+                  SELECT FROM public.analysis_v2_provider_runs earlier
+                  WHERE (earlier.request_id, earlier.job_key, earlier.actor_id)
+                        = (run.request_id, run.job_key, run.actor_id)
+                    AND pg_catalog.split_part(earlier.operation_key, ':', 1) = 'relationship-' || p_side
+                    AND earlier.reserved_at < run.reserved_at
+              )
         )
         AND (
             SELECT count(DISTINCT witness.actor_id)
@@ -93,6 +103,8 @@ ALTER TABLE public.analysis_v2_relationship_sides
             coverage_waiver = 'agreed_provider_list'
             AND source_status = 'collected'
             AND provider = 'apify'
+            -- A merged or supplemented list never carries it.
+            AND primary_provider_run_id IS NULL
             AND relationship_coverage_policy = 'allow_missing_10_v1'
             AND declared_count > 0
             AND collected_count < declared_count
