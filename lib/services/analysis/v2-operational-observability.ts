@@ -1,4 +1,9 @@
 import { z } from 'zod';
+import {
+    MAX_DETAILED_MUTUAL_COUNT,
+    MAX_RELATIONSHIP_SIDE_COUNT,
+    PLAN_IDS,
+} from '@/lib/domain/analysis/plan-catalog';
 
 const UUID_PATTERN =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -34,19 +39,19 @@ const profileOutcomeSchema = z.object({
 }).strict();
 
 const resultCoverageSchema = z.object({
-    planId: z.enum(['basic', 'standard', 'plus']),
-    followersDeclared: z.number().int().min(0).max(1_200),
-    followersCollected: z.number().int().min(0).max(1_200),
-    followingDeclared: z.number().int().min(0).max(1_200),
-    followingCollected: z.number().int().min(0).max(1_200),
-    detectedMutuals: z.number().int().min(0).max(1_200),
-    publicMutuals: z.number().int().min(0).max(1_200),
-    privateMutuals: z.number().int().min(0).max(1_200),
-    screenedMutuals: z.number().int().min(0).max(900),
-    notScreenedMutuals: z.number().int().min(0).max(1_200),
-    fetchUnavailableCount: z.number().int().min(0).max(900),
-    mediaUnavailableCount: z.number().int().min(0).max(900),
-    analysisUnavailableCount: z.number().int().min(0).max(900).default(0),
+    planId: z.enum(PLAN_IDS),
+    followersDeclared: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    followersCollected: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    followingDeclared: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    followingCollected: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    detectedMutuals: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    publicMutuals: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    privateMutuals: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    screenedMutuals: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
+    notScreenedMutuals: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    fetchUnavailableCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
+    mediaUnavailableCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
+    analysisUnavailableCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT).default(0),
 }).strict();
 
 const jobSchema = z.object({
@@ -67,7 +72,7 @@ const summarySchema = z.object({
     schemaVersion: z.literal(1),
     requestId: z.string().regex(UUID_PATTERN),
     requestStatus: z.enum(['pending', 'processing', 'completed', 'failed']),
-    planId: z.enum(['basic', 'standard', 'plus']),
+    planId: z.enum(PLAN_IDS),
     timing: z.object({
         createdAt: timestampSchema,
         firstStartedAt: timestampSchema.nullable(),

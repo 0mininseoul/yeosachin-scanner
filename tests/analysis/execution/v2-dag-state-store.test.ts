@@ -105,6 +105,48 @@ describe('analysis V2 durable DAG state store', () => {
         );
     });
 
+    it('accepts Pro-sized relationship manifests and rejects counts past the catalog maxima', async () => {
+        const relationshipJob = claim('track:relationships:collect');
+        const batches = (kind: string, total: number, size: number) => Array.from(
+            { length: Math.ceil(total / size) },
+            (_, batch) => ({
+                batch,
+                itemCount: Math.min(size, total - batch * size),
+                inputHash: digest(`${kind}:${batch}`),
+            })
+        );
+        const manifest = (overrides: Record<string, unknown>) => ({
+            revision: 1,
+            resultHash: digest('relationships'),
+            detectedMutualCount: 1_500,
+            publicCount: 1_300,
+            privateCount: 200,
+            detailedSelectedPublicCount: 1_200,
+            notScreenedPublicCount: 100,
+            profileBatches: batches('profile', 1_200, 30),
+            privateNameBatches: batches('private', 200, 100),
+            ...overrides,
+        });
+        const store = (relationships: unknown) => createSupabaseAnalysisV2DagStateStore(rpcClient(
+            vi.fn().mockResolvedValue({ data: { ...baseState(), planId: 'pro', relationships }, error: null })
+        ));
+        const write = (relationships: ReturnType<typeof manifest>) => store(relationships)
+            .checkpointManifest(relationshipJob, { kind: 'relationships', manifest: relationships });
+
+        await expect(write(manifest({}))).resolves.toMatchObject({
+            relationships: { detectedMutualCount: 1_500, detailedSelectedPublicCount: 1_200 },
+        });
+        await expect(write(manifest({
+            publicCount: 0, privateCount: 1_500, detailedSelectedPublicCount: 0, notScreenedPublicCount: 0,
+            profileBatches: [], privateNameBatches: batches('private', 1_500, 100),
+        }))).resolves.toMatchObject({ relationships: { privateCount: 1_500 } });
+        await expect(write(manifest({ detectedMutualCount: 1_501 }))).rejects.toThrow();
+        await expect(write(manifest({
+            detailedSelectedPublicCount: 1_201, notScreenedPublicCount: 99,
+            profileBatches: batches('profile', 1_201, 30),
+        }))).rejects.toThrow();
+    });
+
     it('preserves exact profile batch producer lineage', async () => {
         const relationship = {
             revision: 1,

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { RELATIONSHIP_COVERAGE_POLICY } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    PAID_RELATIONSHIP_COVERAGE_POLICY,
+    RELATIONSHIP_COVERAGE_POLICY,
+} from '@/lib/analysis/relationship-coverage-policy';
 
 vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
@@ -107,6 +110,30 @@ describe('analysis V2 collection request context', () => {
             client({ ...data, accessMode: 'test_entitlement' }).value
         );
         await expect(testContext.load(claim)).rejects.toThrow('SNAPSHOT_DRIFT');
+    });
+
+    it('loads a Pro-sized request and validates the relationship coverage policy literal', async () => {
+        const claim = { requestId, claimToken, jobInputHash, jobKey: 'track:relationships:collect' };
+        const pro = {
+            requestId, targetUsername: 'target', excludedUsername: null, accessMode: 'production',
+            providerExecutionPolicy: null, planId: 'pro', followersDeclaredCount: 1_500,
+            followingDeclaredCount: 1_500, detailedMutualLimit: 1_200,
+            relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+        };
+        const store = createAnalysisV2CollectionRequestContextStore(client(pro).value);
+        await expect(store.load(claim)).resolves.toMatchObject({
+            planId: 'pro', followersDeclaredCount: 1_500, followingDeclaredCount: 1_500,
+            detailedMutualLimit: 1_200, relationshipCoveragePolicy: PAID_RELATIONSHIP_COVERAGE_POLICY,
+        });
+        await expect(createAnalysisV2CollectionRequestContextStore(
+            client({ ...pro, followersDeclaredCount: 1_501 }).value
+        ).load(claim)).rejects.toThrow();
+        await expect(createAnalysisV2CollectionRequestContextStore(
+            client({ ...pro, detailedMutualLimit: 1_000 }).value
+        ).load(claim)).rejects.toThrow();
+        await expect(createAnalysisV2CollectionRequestContextStore(
+            client({ ...pro, relationshipCoveragePolicy: 'allow_missing_unknown_v9' }).value
+        ).load(claim)).rejects.toThrow();
     });
 
     it('allows a scoped original paid Basic follower repair only on the relationship job', async () => {

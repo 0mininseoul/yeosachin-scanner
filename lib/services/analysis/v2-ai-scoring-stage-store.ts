@@ -9,6 +9,10 @@ import {
     partnerSafetyResultSchema,
 } from '@/lib/services/ai/v2-staged-analysis';
 import { selectAnalysisMedia } from '@/lib/domain/analysis/media-policy';
+import {
+    MAX_DETAILED_MUTUAL_COUNT,
+    MAX_RELATIONSHIP_SIDE_COUNT,
+} from '@/lib/domain/analysis/plan-catalog';
 import { buildCarouselCaptionPolicy } from '@/lib/domain/analysis/carousel-caption-policy';
 import { analysisV2CanonicalAiResultHash } from './v2-ai-stage-runtime';
 import { analysisV2CandidateBundleId, publicFeatureRow } from './v2-ai-scoring-executors';
@@ -108,7 +112,7 @@ const accountContextSchema = z.enum([
 ]);
 const riskBandSchema = z.enum(['normal', 'caution', 'high_risk']);
 const liveRiskPolicyVersionSchema = z.enum(['risk-policy-v2.4', 'risk-policy-v2.5', 'risk-policy-v2.6']);
-const nullableRankSchema = z.number().int().min(1).max(900).nullable();
+const nullableRankSchema = z.number().int().min(1).max(MAX_DETAILED_MUTUAL_COUNT).nullable();
 
 const mediaCoverageSchema = z.object({
     selectedCount: z.number().int().min(0).max(20),
@@ -744,16 +748,16 @@ const profilePayloadSchema = z.object({
     }
 });
 const primaryPayloadSchema = z.object({
-    candidates: z.array(primaryCandidateSchema).max(900),
+    candidates: z.array(primaryCandidateSchema).max(MAX_DETAILED_MUTUAL_COUNT),
 }).strict();
 const screeningPayloadLiveSchema = z.object({
     riskPolicyVersion: liveRiskPolicyVersionSchema,
     shortlistHash: hashSchema,
-    candidates: z.array(preliminaryCandidateSchema).max(900),
+    candidates: z.array(preliminaryCandidateSchema).max(MAX_DETAILED_MUTUAL_COUNT),
 }).strict().superRefine(refineNonpersonalSubjects);
 const screeningPayloadV23Schema = z.object({
     shortlistHash: hashSchema,
-    candidates: z.array(legacyPreliminaryCandidateSchema).max(900),
+    candidates: z.array(legacyPreliminaryCandidateSchema).max(MAX_DETAILED_MUTUAL_COUNT),
 }).strict();
 const screeningPayloadSchema = z.union([screeningPayloadLiveSchema, screeningPayloadV23Schema]);
 const reverseRowsPayloadSchema = z.object({
@@ -767,7 +771,7 @@ const narrativeRowsPayloadSchema = z.object({
 }).strict();
 const finalPayloadLiveSchema = z.object({
     riskPolicyVersion: liveRiskPolicyVersionSchema,
-    candidates: z.array(finalCandidateSchema).max(900),
+    candidates: z.array(finalCandidateSchema).max(MAX_DETAILED_MUTUAL_COUNT),
     narrativeCandidateIds: z.array(candidateIdSchema).max(3),
     narrativeBatchHash: hashSchema,
 }).strict().superRefine((value, context) => {
@@ -783,7 +787,7 @@ const finalPayloadLiveSchema = z.object({
     });
 });
 const finalPayloadV23Schema = z.object({
-    candidates: z.array(legacyFinalCandidateSchema).max(900),
+    candidates: z.array(legacyFinalCandidateSchema).max(MAX_DETAILED_MUTUAL_COUNT),
     narrativeCandidateIds: z.array(candidateIdSchema).max(3),
     narrativeBatchHash: hashSchema,
 }).strict();
@@ -911,11 +915,11 @@ const rpcEnvelopeSchema = z.object({
     batch: z.number().int().min(0).max(100_000).nullable(),
     revision: z.literal(1),
     resultHash: hashSchema,
-    itemCount: z.number().int().min(0).max(1_200),
+    itemCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
     payload: z.unknown(),
     paidGenderReview: z.object({
-        rosterSize: z.number().int().min(1).max(900),
-        minimumDetermined: z.number().int().min(1).max(900),
+        rosterSize: z.number().int().min(1).max(MAX_DETAILED_MUTUAL_COUNT),
+        minimumDetermined: z.number().int().min(1).max(MAX_DETAILED_MUTUAL_COUNT),
         decisions: z.record(candidateIdSchema, z.enum(['male', 'female', 'unknown'])),
         retainedMediaReady: z.literal(true).optional(),
         retainedFirstFollowups: z.literal(true).optional(),
@@ -1314,7 +1318,7 @@ export function createSupabaseAnalysisV2AiScoringStageStore(
         },
 
         async checkpointPrimaryJoin(input) {
-            const candidates = primaryCandidateSchema.array().max(900).parse(input.candidates);
+            const candidates = primaryCandidateSchema.array().max(MAX_DETAILED_MUTUAL_COUNT).parse(input.candidates);
             uniqueCandidates(candidates);
             const envelope = await checkpoint(
                 input, 'primary_join', null, candidates.length, { candidates }

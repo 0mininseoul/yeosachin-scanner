@@ -7,6 +7,11 @@ import {
     relationshipCoveragePasses,
     type RelationshipCoveragePolicy,
 } from '@/lib/analysis/relationship-coverage-policy';
+import {
+    DETAILED_MUTUAL_LIMITS,
+    MAX_DETAILED_MUTUAL_COUNT,
+    MAX_RELATIONSHIP_SIDE_COUNT,
+} from '@/lib/domain/analysis/plan-catalog';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
     APIFY_CREDENTIAL_SLOTS,
@@ -24,7 +29,7 @@ const PROVIDER_RUN_ID_PATTERN = /^[A-Za-z0-9]{8,64}$/;
 const BOUNDED_SOURCE_ID_PATTERN = /^[^\u0000-\u001f\u007f]{1,255}$/u;
 const MAX_COMMENT_TEXT_LENGTH = 1_000;
 
-export const ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT = 1_200;
+export const ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT = MAX_RELATIONSHIP_SIDE_COUNT;
 export const ANALYSIS_V2_RELATIONSHIP_COVERAGE_BPS = 9_900;
 export const ANALYSIS_V2_TARGET_EVIDENCE_LIMIT = 690;
 export const ANALYSIS_V2_TARGET_LIKER_POST_LIMIT = 4;
@@ -32,7 +37,7 @@ export const ANALYSIS_V2_TARGET_LIKER_PER_POST_LIMIT = 150;
 export const ANALYSIS_V2_TARGET_COMMENT_POST_LIMIT = 6;
 export const ANALYSIS_V2_TARGET_COMMENT_PER_POST_LIMIT = 15;
 
-export const ANALYSIS_V2_DETAILED_MUTUAL_LIMITS = [300, 600, 900] as const;
+export const ANALYSIS_V2_DETAILED_MUTUAL_LIMITS = DETAILED_MUTUAL_LIMITS;
 export type AnalysisV2DetailedMutualLimit =
     typeof ANALYSIS_V2_DETAILED_MUTUAL_LIMITS[number];
 export type AnalysisV2RelationshipSide = 'followers' | 'following';
@@ -450,7 +455,7 @@ const relationshipDagManifestSchema = z.object({
     mutualCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
     publicCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
     privateCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
-    detailedPublicCount: z.number().int().min(0).max(900),
+    detailedPublicCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
     unscreenedPublicCount: z.number().int().min(0).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
 }).strict().superRefine((value, context) => {
     if (
@@ -474,7 +479,7 @@ const canonicalRelationshipRowSchema = z.object({
 const mutualRowSchema = canonicalRelationshipRowSchema.extend({
     mutualOrdinal: z.number().int().min(1).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
     followingOrdinal: z.number().int().min(1).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
-    detailedOrdinal: z.number().int().min(1).max(900).nullable(),
+    detailedOrdinal: z.number().int().min(1).max(MAX_DETAILED_MUTUAL_COUNT).nullable(),
 }).strict();
 
 const relationshipStagingSideSchema = relationshipSideManifestBaseSchema.extend({
@@ -513,9 +518,10 @@ const relationshipSideSourceInputSchema = z.discriminatedUnion('status', [
 ]);
 
 const detailedLimitSchema = z.union([
-    z.literal(300),
-    z.literal(600),
-    z.literal(900),
+    z.literal(DETAILED_MUTUAL_LIMITS[0]),
+    z.literal(DETAILED_MUTUAL_LIMITS[1]),
+    z.literal(DETAILED_MUTUAL_LIMITS[2]),
+    z.literal(DETAILED_MUTUAL_LIMITS[3]),
 ]);
 
 const relationshipStagingSnapshotSchema = z.object({
@@ -527,7 +533,7 @@ const relationshipStagingSnapshotSchema = z.object({
     followers: relationshipStagingSideSchema,
     following: relationshipStagingSideSchema,
     mutualRows: z.array(mutualRowSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
-    detailedPublicUsernames: z.array(usernameSchema).max(900),
+    detailedPublicUsernames: z.array(usernameSchema).max(MAX_DETAILED_MUTUAL_COUNT),
     privateMutualUsernames: z.array(usernameSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
     privateMutualRows: z.array(mutualRowSchema).max(ANALYSIS_V2_RELATIONSHIP_SIDE_LIMIT),
 }).strict();

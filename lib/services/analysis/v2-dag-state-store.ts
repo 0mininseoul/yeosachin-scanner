@@ -1,7 +1,13 @@
 import { z } from 'zod';
-import { PLAN_IDS } from '@/lib/domain/analysis/plan-catalog';
+import {
+    MAX_DETAILED_MUTUAL_COUNT,
+    MAX_RELATIONSHIP_SIDE_COUNT,
+    PLAN_IDS,
+} from '@/lib/domain/analysis/plan-catalog';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import {
+    ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT,
+    ANALYSIS_V2_PROFILE_BATCH_LIMIT,
     buildAnalysisV2DagPlan,
     type AnalysisV2DagBatchResultManifest,
     type AnalysisV2DagFinalScoreManifest,
@@ -17,6 +23,10 @@ import {
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const JOB_KEY_PATTERN = /^[a-z0-9][a-z0-9:._-]{0,159}$/;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const MAX_PROFILE_BATCH_COUNT = Math.ceil(MAX_DETAILED_MUTUAL_COUNT / ANALYSIS_V2_PROFILE_BATCH_LIMIT);
+const MAX_PRIVATE_NAME_BATCH_COUNT = Math.ceil(
+    MAX_RELATIONSHIP_SIDE_COUNT / ANALYSIS_V2_PRIVATE_NAME_BATCH_LIMIT
+);
 
 export const ANALYSIS_V2_DAG_STATE_DATABASE_NAMES = Object.freeze({
     scopeTable: 'analysis_v2_dag_scopes',
@@ -138,24 +148,24 @@ const relationshipSelectionPolicySchema = z.object({
     relationshipCheckpointId: hashSchema,
     relationshipJobInputHash: hashSchema,
     planId: z.enum(['basic', 'standard']),
-    publicPopulationCount: z.number().int().min(0).max(1_200),
+    publicPopulationCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
     selectedCount: z.number().int().min(0).max(200),
 }).strict();
 const relationshipsSchema = resultManifestSchema.extend({
-    detectedMutualCount: z.number().int().min(0).max(1_200),
-    publicCount: z.number().int().min(0).max(1_200),
-    privateCount: z.number().int().min(0).max(1_200),
-    detailedSelectedPublicCount: z.number().int().min(0).max(900),
-    notScreenedPublicCount: z.number().int().min(0).max(1_200),
-    profileBatches: z.array(topologyBatchSchema).max(30),
-    privateNameBatches: z.array(topologyBatchSchema).max(12),
+    detectedMutualCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    publicCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    privateCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    detailedSelectedPublicCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
+    notScreenedPublicCount: z.number().int().min(0).max(MAX_RELATIONSHIP_SIDE_COUNT),
+    profileBatches: z.array(topologyBatchSchema).max(MAX_PROFILE_BATCH_COUNT),
+    privateNameBatches: z.array(topologyBatchSchema).max(MAX_PRIVATE_NAME_BATCH_COUNT),
     relationshipSelectionPolicy: relationshipSelectionPolicySchema.optional(),
 }).strict();
 const targetEvidenceSchema = resultManifestSchema.extend({
     interactorCount: z.number().int().min(0).max(690),
 }).strict();
 const primaryJoinSchema = resultManifestSchema.extend({
-    verifiedFemaleCount: z.number().int().min(0).max(900),
+    verifiedFemaleCount: z.number().int().min(0).max(MAX_DETAILED_MUTUAL_COUNT),
 }).strict();
 const screeningSchema = primaryJoinSchema.extend({
     shortlistCount: z.number().int().min(0).max(10),
@@ -184,9 +194,9 @@ const dagStateSchema = z.object({
     }).strict(),
     relationships: relationshipsSchema.optional(),
     targetEvidence: targetEvidenceSchema.optional(),
-    profileFetchBatches: z.array(batchResultSchema).max(30).optional(),
-    profileAiBatches: z.array(batchResultSchema).max(30).optional(),
-    privateNameBatches: z.array(batchResultSchema).max(12).optional(),
+    profileFetchBatches: z.array(batchResultSchema).max(MAX_PROFILE_BATCH_COUNT).optional(),
+    profileAiBatches: z.array(batchResultSchema).max(MAX_PROFILE_BATCH_COUNT).optional(),
+    privateNameBatches: z.array(batchResultSchema).max(MAX_PRIVATE_NAME_BATCH_COUNT).optional(),
     primaryJoin: primaryJoinSchema.optional(),
     screening: screeningSchema.optional(),
     reverseLikes: shortlistSchema.optional(),
