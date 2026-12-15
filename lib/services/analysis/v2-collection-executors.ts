@@ -619,6 +619,12 @@ const PAID_BASIC_1843_FOLLOWING = { declared: 209, collected: 193 } as const;
 // Instagram truncates each relationship read differently, so a short paid list gets up to two
 // more Coregent reads, each merged with the largest earlier list (order d4c2de66, 2026-12-14).
 const RELATIONSHIP_RECOLLECTION_ROUNDS = 2;
+// The paid relationship Actors whose agreeing lists may be kept below the policy.
+const AGREED_PROVIDER_LIST_ACTORS: ReadonlySet<string> = new Set([
+    APIFY_RELATIONSHIP_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID,
+]);
 type MergedRelationshipRun = { runId: string; operationKey: string };
 // The usage ledger settles a run 30 seconds after its terminal checkpoint.
 const RELATIONSHIP_MERGE_SETTLE_DELAY_MS = 31_000;
@@ -1037,8 +1043,11 @@ export function createAnalysisV2RelationshipsExecutor(
                 return null;
             };
             // After the last Actor of the paid chain is still short, read the list again with
-            // Coregent and merge each read with the largest earlier list.
+            // Coregent and merge each read with the largest earlier list (Standard and Plus).
             const recollectRelationship = async (shortfall: RelationshipCoverageIncompleteError) => {
+                // Basic is not read again (owner, 2026-12-15): two more Coregent reads alone can take a
+                // Basic order past its $2.6 Apify budget. Its short list goes to manual review.
+                if (request.planId === 'basic') throw shortfall;
                 const chargeCap = Number(coregentFollowingMaximumCharge(declaredCount).toFixed(5));
                 if (chargeCap > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) throw shortfall;
                 for (let round = 1; round <= RELATIONSHIP_RECOLLECTION_ROUNDS; round += 1) {
@@ -1062,42 +1071,53 @@ export function createAnalysisV2RelationshipsExecutor(
                         rows, operationKey, inputHash: createAnalysisV2ProviderInputHash(providerInput),
                     });
                     if (merged) return merged;
+                    const agreed = await acceptAgreedProviderList();
+                    if (agreed) return agreed;
                 }
                 throw shortfall;
             };
-            // The primary, official and Coregent Actors all read the same accounts, and the list
-            // holds at least 95% of the declared count: Instagram lists fewer accounts than its
-            // counter for this target (order 43d0d51a, 2026-12-15). The list is kept as read
-            // instead of being read again. Returns null when any of that does not hold.
+            // Two different paid Actors (primary, official, Coregent) read the same accounts, and the
+            // list holds at least 95% of the declared count: Instagram lists fewer accounts than its
+            // counter for this target (order 43d0d51a, 2026-12-15). The list is kept as read instead
+            // of being read again. It is named after the earlier read of the pair, which is the first
+            // read of its Actor for this side, as the database also checks. Returns null when no two
+            // reads of different Actors agree, or the agreed list is below 95% or meets the policy.
             const acceptAgreedProviderList = async () => {
                 if (!ordinaryProduction || !coveragePolicy) return null;
-                const coregentInput = canonicalProviderInput([`relationship-coregent-${side}-v1`, apifyCanonicalInput]);
-                const coregentKey = createAnalysisV2ProviderOperationKey(operation, coregentInput);
-                const reads = new Map(earlierListSources.map(source => [source.operationKey, source.rows]));
-                if (reads.size !== 3 || !reads.has(coregentKey)) return null;
-                const runs = await Promise.all([...reads.keys()].map(loadMergeableRun));
-                const actors = new Set(runs.map(run => run?.actorId));
-                if (runs.some(run => !run) || actors.size !== 3
-                    || !actors.has(APIFY_RELATIONSHIP_ACTOR_ID) || !actors.has(APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)
-                    || !actors.has(APIFY_COREGENT_FOLLOWING_ACTOR_ID)) return null;
-                const coregentRun = runs.find(run => run?.operationKey === coregentKey);
-                if (!coregentRun || coregentRun.actorId !== APIFY_COREGENT_FOLLOWING_ACTOR_ID
-                    || runs.some(run => run !== coregentRun && !isReconciledSucceededRun(run))) return null;
-                if (!relationshipListsAgree([...reads.values()])) return null;
-                const rows = uniqueRelationshipRows([...(reads.get(coregentKey) ?? [])]);
-                if (relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy)
-                    || !agreedProviderListCoverageMet(rows.length, declaredCount)) return null;
-                const settled = await settleMergedRun(coregentRun);
-                agreedProviderList = true;
-                return {
-                    provider: 'apify' as const,
-                    inputHash: createAnalysisV2ProviderInputHash(coregentInput),
-                    operationKey: coregentKey,
-                    rows,
-                    run: settled,
-                    primaryProviderRun: undefined,
-                    mergedProviderRun: undefined as MergedRelationshipRun | undefined,
-                };
+                const seen = new Set<string>();
+                const sources = earlierListSources.filter(source => {
+                    if (seen.has(source.operationKey)) return false;
+                    seen.add(source.operationKey);
+                    return true;
+                });
+                const runs = await Promise.all(sources.map(source => loadMergeableRun(source.operationKey)));
+                const reads = sources.flatMap((source, index) => {
+                    const run = runs[index];
+                    return run && AGREED_PROVIDER_LIST_ACTORS.has(run.actorId) ? [{ ...source, run }] : [];
+                });
+                for (const [index, named] of reads.entries()) {
+                    if (reads.slice(0, index).some(read => read.run.actorId === named.run.actorId)) continue;
+                    for (const witness of reads.slice(index + 1)) {
+                        if (witness.run.actorId === named.run.actorId
+                            || !relationshipListsAgree([named.rows, witness.rows])) continue;
+                        const rows = uniqueRelationshipRows([...named.rows]);
+                        if (relationshipCoveragePasses(rows.length, declaredCount, coveragePolicy)
+                            || !agreedProviderListCoverageMet(rows.length, declaredCount)) continue;
+                        const settled = await settleMergedRun(named.run);
+                        await settleMergedRun(witness.run);
+                        agreedProviderList = true;
+                        return {
+                            provider: 'apify' as const,
+                            inputHash: settled.inputHash,
+                            operationKey: named.operationKey,
+                            rows,
+                            run: settled,
+                            primaryProviderRun: undefined,
+                            mergedProviderRun: undefined as MergedRelationshipRun | undefined,
+                        };
+                    }
+                }
+                return null;
             };
             const readFollowerSupplement = async (
                 replacementInput: string,
@@ -1360,6 +1380,9 @@ export function createAnalysisV2RelationshipsExecutor(
                             throw replacementError;
                         }
                         if (officialRun.actorId !== APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) throw replacementError;
+                        // The primary and official lists already agree: Coregent is not read.
+                        const agreedPair = await acceptAgreedProviderList();
+                        if (agreedPair) return agreedPair;
                         // The database admits an ordinary Coregent follower call up to this cap.
                         if (side === 'followers'
                             && coregentFollowingMaximumCharge(declaredCount) > APIFY_COREGENT_FOLLOWING_MAX_CHARGE_USD) {
