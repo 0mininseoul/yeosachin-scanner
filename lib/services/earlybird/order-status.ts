@@ -4,6 +4,7 @@ import {
     EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
     EARLYBIRD_DISCLOSURE_VERSION,
     PAID_EARLYBIRD_PLAN_IDS,
+    PLAN_NAMES,
     type PaidEarlybirdPlanId,
 } from '@/lib/domain/earlybird/catalog';
 import { isAnalysisResultAuthoritativelyPublished } from '@/lib/services/analysis/result-publication-authority';
@@ -103,7 +104,6 @@ const DISPLAY_STATUS: Readonly<Record<EarlybirdOrderSystemStatus, string>> = {
     refunded: '환불 완료',
 };
 
-const PLAN_NAMES = { basic: 'Basic', standard: 'Standard', plus: 'Plus', pro: 'Pro' } as const;
 
 const capacitySchema = z.object({
     waiting: z.boolean(),

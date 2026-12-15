@@ -426,6 +426,33 @@ describe('earlybird checkout and waitlist routes', () => {
         }
     });
 
+    it('tells a Pro buyer the checkout is being prepared when Groble Pro env is unset, without building a Groble URL', async () => {
+        vi.stubEnv('GROBLE_PRO_PRODUCT_ID', '');
+        vi.stubEnv('GROBLE_PRO_PAYMENT_ADDRESS', '');
+        try {
+            const response = await checkout(request('/api/earlybird/checkout', {
+                preflightId: PREFLIGHT_ID,
+                planId: 'pro',
+                disclosureAccepted: true,
+            }));
+            expect(response.status).toBe(409);
+            const body = await response.json();
+            expect(body).toEqual({
+                code: 'EARLYBIRD_WAITLIST_REQUIRED',
+                error: 'Pro 플랜 결제를 준비하고 있어요. 잠시 후 다시 시도해주세요.',
+            });
+            expect(JSON.stringify(body)).not.toContain('groble.im');
+            expect(JSON.stringify(body)).not.toContain('Plus');
+            expect(mocks.rpc).not.toHaveBeenCalled();
+            expect(mocks.rpc).not.toHaveBeenCalledWith(
+                'issue_earlybird_groble_seller_reference',
+                expect.anything(),
+            );
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
     it.each([
         ['the pilot owner', USER_ID, 'earlybird-auto-email-v4'],
         ['another owner', '123e4567-e89b-42d3-a456-426614174099', 'earlybird-manual-email-v3'],
@@ -940,6 +967,9 @@ describe('earlybird checkout and waitlist routes', () => {
             disclosureAccepted: true,
         }));
         expect(plusResponse.status).toBe(409);
+        await expect(plusResponse.json()).resolves.toMatchObject({
+            error: 'Plus 플랜은 대기 신청으로 접수해주세요.',
+        });
         expect(mocks.rpc).not.toHaveBeenCalled();
     });
 

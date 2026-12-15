@@ -38,6 +38,14 @@ export type EarlybirdCheckoutDisclosureVersion = keyof typeof EARLYBIRD_CHECKOUT
 export const PAID_EARLYBIRD_PLAN_IDS = ['basic', 'standard', 'plus', 'pro'] as const;
 export type PaidEarlybirdPlanId = (typeof PAID_EARLYBIRD_PLAN_IDS)[number];
 
+/** Customer-facing plan names for server-built messages. */
+export const PLAN_NAMES = {
+    basic: 'Basic',
+    standard: 'Standard',
+    plus: 'Plus',
+    pro: 'Pro',
+} as const satisfies Readonly<Record<PaidEarlybirdPlanId, string>>;
+
 type PaidEarlybirdPlan = Readonly<{
     planId: PaidEarlybirdPlanId;
     referenceAmountKrw: number;

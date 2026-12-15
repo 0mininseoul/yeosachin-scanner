@@ -26,6 +26,7 @@ import {
 import {
     EARLYBIRD_PLAN_CATALOG,
     isPaidEarlybirdPlanId,
+    PLAN_NAMES,
 } from '@/lib/domain/earlybird/catalog';
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { preflightStore } from '@/lib/services/analysis/preflight';
@@ -339,7 +340,13 @@ async function handlePOST(
                 status: 409,
                 errorCode: 'VALIDATION_ERROR',
             });
-            return errorResponse(409, error.message, 'Plus 플랜은 대기 신청으로 접수해주세요.');
+            return errorResponse(
+                409,
+                error.message,
+                parsed.data.planId === 'plus'
+                    ? 'Plus 플랜은 대기 신청으로 접수해주세요.'
+                    : `${PLAN_NAMES[parsed.data.planId]} 플랜 결제를 준비하고 있어요. 잠시 후 다시 시도해주세요.`,
+            );
         }
         if (error instanceof EarlybirdSoldOutError) {
             scheduleCheckoutEvent({
