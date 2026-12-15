@@ -859,3 +859,183 @@ describe.skipIf(!hasLive)('Pro plan functions migration executed in PGlite', () 
         await db.close();
     });
 });
+
+describe.skipIf(!hasLive)('Pro required plan must exist in the snapshots (preflight completion guard)', () => {
+    const patched = (name: string): string =>
+        applyPairs(liveDefinition(name), specByName.get(name)!.pairs, name);
+    const COMPLETERS = [
+        { name: 'complete_analysis_v2_preflight', code: 'ANALYSIS_V2_PLAN_NOT_ALLOWED', anonymous: false },
+        {
+            name: 'complete_anonymous_analysis_v2_preflight',
+            code: 'ANONYMOUS_PREFLIGHT_PLAN_NOT_ALLOWED',
+            anonymous: true,
+        },
+    ] as const;
+    const USER = '00000000-0000-4000-8000-000000000001';
+    const PREFLIGHT = '00000000-0000-4000-8000-000000000002';
+    const CLAIM = '00000000-0000-4000-8000-000000000003';
+
+    it('adds exact-text guards that reuse the function own plan error code', () => {
+        for (const { name, code } of COMPLETERS) {
+            const text = patched(name);
+            // Both required ids, only when not null, against the cards and the stored catalog.
+            expect(text, name).toContain('AND (NOT (p_plan_cards_snapshot ? p_required_plan_id)');
+            expect(text, name).toContain('NOT (v_preflight.plan_catalog_snapshot ? p_required_plan_id)');
+            expect(text, name).toContain('p_capacity_required_plan_id IS NOT NULL');
+            expect(text, name).toContain('p_required_plan_id IS NOT NULL');
+            expect(text, name).toContain(`MESSAGE = '${code}'`);
+            // The guard precedes the first comparison that would go NULL (the rank check).
+            const guardAt = text.indexOf('p_plan_cards_snapshot ? p_required_plan_id');
+            expect(guardAt, name).toBeGreaterThan(-1);
+            expect(guardAt, name).toBeLessThan(text.indexOf("->>'selectionState' <> 'required'"));
+        }
+    });
+
+    async function database(): Promise<PGlite> {
+        const db = new PGlite();
+        await db.exec(`
+CREATE TABLE public.analysis_preflights (
+    id uuid PRIMARY KEY, user_id uuid, provider_selector text, status text, access_mode text,
+    expires_at timestamptz, lease_token uuid, lease_expires_at timestamptz,
+    launch_status_snapshot jsonb, plan_catalog_snapshot jsonb,
+    target_full_name text, target_bio text, target_profile_image_url text,
+    target_followers_count integer, target_following_count integer, target_is_private boolean,
+    capacity_required_plan_id text, required_plan_id text, plan_cards_snapshot jsonb,
+    ready_at timestamptz, updated_at timestamptz
+);`);
+        await db.exec('SET check_function_bodies = off');
+        for (const name of [
+            'analysis_v2_valid_plan_cards_snapshot',
+            ...COMPLETERS.map((entry) => entry.name),
+        ]) {
+            await db.exec(patched(name));
+        }
+        return db;
+    }
+
+    const legacy = (followers: number) => {
+        const result = buildReadyPreflightSnapshot(
+            { username: 'target.user', followersCount: followers, followingCount: followers, isPrivate: false },
+            'production'
+        );
+        if (typeof result === 'string') throw new Error(result);
+        return {
+            launch: launchStatusSnapshot(),
+            catalog: planCatalogSnapshot(),
+            cards: planCardsSnapshot(result),
+            requiredPlan: result.requiredPlan,
+            capacityPlan: result.capacityRequiredPlan,
+        };
+    };
+    const fourPlan = {
+        launch: fixture.launch,
+        catalog: fixture.catalog,
+        cards: fixture.cards,
+        requiredPlan: 'pro',
+        capacityPlan: 'pro',
+    };
+
+    async function complete(
+        db: PGlite,
+        anonymous: boolean,
+        row: { launch: unknown; catalog: unknown },
+        call: { cards: unknown; requiredPlan: string; capacityPlan: string; followers: number; following: number }
+    ): Promise<boolean> {
+        await db.exec('DELETE FROM public.analysis_preflights');
+        await db.query(
+            `INSERT INTO public.analysis_preflights
+                (id, user_id, provider_selector, status, access_mode, expires_at, lease_token,
+                 lease_expires_at, launch_status_snapshot, plan_catalog_snapshot)
+             VALUES ($1, $2, $3, 'processing', 'production', now() + interval '10 minutes', $4,
+                 now() + interval '10 minutes', $5::jsonb, $6::jsonb)`,
+            [
+                PREFLIGHT,
+                anonymous ? null : USER,
+                anonymous ? 'anonymous_apify' : 'apify',
+                CLAIM,
+                JSON.stringify(row.launch),
+                JSON.stringify(row.catalog),
+            ]
+        );
+        const tail = [call.followers, call.following, false, call.capacityPlan, call.requiredPlan];
+        const result = anonymous
+            ? await db.query<{ ok: boolean }>(
+                  `SELECT public.complete_anonymous_analysis_v2_preflight(
+                      $1::uuid, $2::uuid, 'Name', 'Bio', 'https://example.com/a.jpg',
+                      $3, $4, $5, $6, $7, $8::jsonb) AS ok`,
+                  [PREFLIGHT, CLAIM, ...tail, JSON.stringify(call.cards)]
+              )
+            : await db.query<{ ok: boolean }>(
+                  `SELECT public.complete_analysis_v2_preflight(
+                      $1::uuid, $2::uuid, $3::uuid, 'Name', 'Bio', 'https://example.com/a.jpg',
+                      $4, $5, $6, $7, $8, $9::jsonb) AS ok`,
+                  [PREFLIGHT, USER, CLAIM, ...tail, JSON.stringify(call.cards)]
+              );
+        return result.rows[0].ok;
+    }
+
+    it('rejects a required Pro plan against three-plan snapshots', async () => {
+        const db = await database();
+        const old = legacy(300);
+        for (const { anonymous, code, name } of COMPLETERS) {
+            const threePlanRow = { launch: old.launch, catalog: old.catalog };
+            // Cards and catalog both lack pro.
+            await expect(
+                complete(db, anonymous, threePlanRow, {
+                    cards: old.cards, requiredPlan: 'pro', capacityPlan: 'pro', followers: 1_300, following: 800,
+                }),
+                `${name} three-plan cards`
+            ).rejects.toThrow(code);
+            // Valid four-plan cards, but the stored catalog is the legacy three-plan one.
+            await expect(
+                complete(db, anonymous, threePlanRow, {
+                    cards: fourPlan.cards, requiredPlan: 'pro', capacityPlan: 'pro', followers: 1_300, following: 800,
+                }),
+                `${name} three-plan stored catalog`
+            ).rejects.toThrow(code);
+            // Capacity plan Pro only.
+            await expect(
+                complete(db, anonymous, threePlanRow, {
+                    cards: old.cards, requiredPlan: 'basic', capacityPlan: 'pro', followers: 300, following: 300,
+                }),
+                `${name} capacity only`
+            ).rejects.toThrow(code);
+        }
+        await db.close();
+    });
+
+    it('lets a required Pro plan through the guard against four-plan snapshots', async () => {
+        const db = await database();
+        for (const { anonymous, name } of COMPLETERS) {
+            const ok = await complete(db, anonymous, fourPlan, {
+                cards: fourPlan.cards, requiredPlan: 'pro', capacityPlan: 'pro', followers: 1_300, following: 800,
+            });
+            expect(ok, name).toBe(true);
+            const stored = await db.query<{ status: string; required_plan_id: string }>(
+                'SELECT status, required_plan_id FROM public.analysis_preflights'
+            );
+            expect(stored.rows[0], name).toEqual({ status: 'ready', required_plan_id: 'pro' });
+        }
+        await db.close();
+    });
+
+    it('leaves the legacy three-plan flow unchanged', async () => {
+        const db = await database();
+        const small = legacy(300);
+        const big = legacy(1_100);
+        expect([small.requiredPlan, big.requiredPlan]).toEqual(['basic', 'plus']);
+        for (const { anonymous, name } of COMPLETERS) {
+            for (const [label, snapshot, followers] of [['basic', small, 300], ['plus', big, 1_100]] as const) {
+                const ok = await complete(db, anonymous, snapshot, {
+                    cards: snapshot.cards,
+                    requiredPlan: snapshot.requiredPlan,
+                    capacityPlan: snapshot.capacityPlan,
+                    followers,
+                    following: followers,
+                });
+                expect(ok, `${name} ${label}`).toBe(true);
+            }
+        }
+        await db.close();
+    });
+});
