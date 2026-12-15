@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { planQuoteV1Schema, type PlanQuoteV1, type PreflightStatusV1 } from '@/lib/contracts/analysis-v2';
-import { ANALYSIS_PLAN_CATALOG, PLAN_IDS, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
+import { ANALYSIS_PLAN_CATALOG, LEGACY_PLAN_IDS, PLAN_PRICING_VERSION, buildPlanSelectionCards } from '@/lib/domain/analysis/plan-catalog';
 
 export const DEV_UI_FIXTURE_VERSION = 'dev-ui-synthetic-v1' as const;
 export const DEV_UI_DURATION_SECONDS = 45;
@@ -58,7 +58,7 @@ const selectedPlanSnapshot = planQuoteV1Schema.refine(quote => (
     (quote.planId === 'basic' || quote.planId === 'standard') && sameQuote(quote, expectedPlans[quote.planId])
 ));
 const allPlanSnapshots = z.object({ basic: planQuoteV1Schema, standard: planQuoteV1Schema, plus: planQuoteV1Schema }).strict()
-    .refine(snapshot => PLAN_IDS.every(id => sameQuote(snapshot[id], expectedPlans[id])));
+    .refine(snapshot => LEGACY_PLAN_IDS.every(id => sameQuote(snapshot[id], expectedPlans[id])));
 const fixtureFields = {
     fixture_version: z.literal(DEV_UI_FIXTURE_VERSION),
     fixture_scenario: scenario,

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { isPaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { createClient } from '@/lib/supabase/server';
 import { loadWaitingEarlybirdOrder } from '@/lib/services/earlybird/waiting-order';
 import {
@@ -60,7 +61,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     if (selectedOrder !== null && !z.string().uuid().safeParse(selectedOrder).success) {
         return response(400, { code: 'INVALID_ORDER', error: '주문을 확인해주세요.' });
     }
-    if (requestedPlan !== null && requestedPlan !== 'basic' && requestedPlan !== 'standard' && requestedPlan !== 'plus') {
+    if (requestedPlan !== null && !isPaidEarlybirdPlanId(requestedPlan)) {
         return response(400, { code: 'INVALID_PLAN', error: '플랜을 확인해주세요.' });
     }
 

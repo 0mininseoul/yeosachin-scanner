@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { isPaidEarlybirdPlanId, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 
 const orderIdSchema = z.string().uuid();
 
@@ -9,7 +9,7 @@ type EarlybirdReturnSelection = {
 };
 
 export function earlybirdReturnSelection(plan: unknown, order: unknown): EarlybirdReturnSelection {
-    if (plan !== 'basic' && plan !== 'standard' && plan !== 'plus') return {};
+    if (typeof plan !== 'string' || !isPaidEarlybirdPlanId(plan)) return {};
     const orderId = orderIdSchema.safeParse(order);
     return { planId: plan, orderId: orderId.success ? orderId.data.toLowerCase() : undefined };
 }

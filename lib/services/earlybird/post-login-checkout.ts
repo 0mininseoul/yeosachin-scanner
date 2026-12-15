@@ -1,4 +1,5 @@
 import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { isPaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 
 export const AUTO_CHECKOUT_QUERY_PARAM = 'checkout';
 
@@ -11,7 +12,7 @@ export function isCheckoutContinuationRequested(params: URLSearchParams): boolea
 export function checkoutContinuationPlan(params: URLSearchParams): PlanId | null {
     if (!isCheckoutContinuationRequested(params)) return null;
     const plan = params.get('plan');
-    return plan === 'basic' || plan === 'standard' || plan === 'plus' ? plan : null;
+    return plan !== null && isPaidEarlybirdPlanId(plan) ? plan : null;
 }
 
 /**

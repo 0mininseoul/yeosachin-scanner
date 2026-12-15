@@ -71,6 +71,34 @@ describe('server analysis lifecycle analytics', () => {
         });
     });
 
+    it('keeps the Pro plan id on a server lifecycle event', async () => {
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({
+                data: [{
+                    request_id: REQUEST_ID,
+                    event_name: 'analysis_completed',
+                    user_id: USER_ID,
+                    plan_id: 'pro',
+                    preflight_id: PREFLIGHT_ID,
+                    occurred_at: '2026-08-05T00:00:00.000Z',
+                    insert_id: `analysis:${REQUEST_ID}:analysis_completed`,
+                    duration_ms: 1_000,
+                    error_code: null,
+                }],
+                error: null,
+            })
+            .mockResolvedValueOnce({ data: [], error: null });
+        const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+
+        await expect(emitAnalysisLifecycleEvent({
+            requestId: REQUEST_ID,
+            eventName: 'analysis_completed',
+        }, { client: { rpc }, fetchImpl, apiKey: 'server-api-key' })).resolves.toBe(true);
+
+        const body = JSON.parse(fetchImpl.mock.calls[0][1].body as string);
+        expect(body.events[0].event_properties.plan_id).toBe('pro');
+    });
+
     it('fails open when Amplitude cannot be reached', async () => {
         const rpc = vi.fn().mockResolvedValue({
             data: [{

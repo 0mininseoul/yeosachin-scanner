@@ -32,7 +32,9 @@ describe('Amplitude funnel helpers', () => {
         [800, '401_800'],
         [801, '801_1200'],
         [1_200, '801_1200'],
-        [1_201, 'over_1200'],
+        [1_201, '1201_1500'],
+        [1_500, '1201_1500'],
+        [1_501, 'over_1500'],
     ] as const)('buckets relationship count %s as %s', (value, expected) => {
         expect(relationshipBucket(value)).toBe(expected);
     });

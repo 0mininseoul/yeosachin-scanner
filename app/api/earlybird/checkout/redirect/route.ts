@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { isPaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { createClient } from '@/lib/supabase/server';
 import { EarlybirdCheckoutRecoveryError } from '@/lib/services/earlybird/checkout';
 import { EarlybirdPersistenceError } from '@/lib/services/earlybird/store';
@@ -94,7 +95,7 @@ async function handleGET(
         const requestedPlanId = url.searchParams.get('planId');
         const queryEntries = Array.from(url.searchParams.keys());
         if (url.searchParams.getAll('planId').length === 1) {
-            validatedPlanId = requestedPlanId === 'basic' || requestedPlanId === 'standard' || requestedPlanId === 'plus'
+            validatedPlanId = requestedPlanId !== null && isPaidEarlybirdPlanId(requestedPlanId)
                 ? requestedPlanId
                 : undefined;
         }

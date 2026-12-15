@@ -1,13 +1,14 @@
 import 'server-only';
 
 import { z } from 'zod';
+import { PAID_EARLYBIRD_PLAN_IDS } from '@/lib/domain/earlybird/catalog';
 import { isDevUiTelemetryDisabled } from '@/lib/constants/dev-ui';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 
 const paymentSchema = z.object({
     order_id: z.string().uuid(),
     user_id: z.string().uuid(),
-    plan_id: z.enum(['basic', 'standard', 'plus']),
+    plan_id: z.enum(PAID_EARLYBIRD_PLAN_IDS),
     amount_krw: z.number().int().positive(),
     paid_at: z.string().refine(value => Number.isFinite(Date.parse(value))),
     lease_until: z.string(),

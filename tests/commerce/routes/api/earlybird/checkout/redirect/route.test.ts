@@ -131,6 +131,31 @@ describe('same-origin earlybird checkout redirect route contract', () => {
         );
     });
 
+    it('redirects a Pro order to the server-built Groble address', async () => {
+        mocks.findCheckoutForRedirect.mockResolvedValueOnce({
+            orderId,
+            userId,
+            preflightId,
+            targetInstagramId: 'target.account',
+            planId: 'pro',
+            sellerReference: 'ord.0123456789abcdef0123456789abcdef',
+            createdAt: new Date(Date.now() - 60 * 60 * 1_000).toISOString(),
+        });
+        mocks.recoverEarlybirdCheckout.mockResolvedValueOnce({
+            orderId,
+            planId: 'pro',
+            expectedAmountKrw: 14_900,
+        });
+
+        const response = await GET(new Request(
+            `https://example.com/api/earlybird/checkout/redirect?orderId=${orderId}&planId=pro`,
+        ));
+
+        expect(response.status).toBe(303);
+        expect(response.headers.get('location')).toBe('https://groble.im/payment/server-address');
+        expect(mocks.findCheckoutForRedirect).toHaveBeenCalledWith(userId, orderId, 'pro');
+    });
+
     it('keeps malformed input and failed age validation on a same-origin 303', async () => {
         const malformed = await GET(new Request(
             'https://example.com/api/earlybird/checkout/redirect?planId=standard',

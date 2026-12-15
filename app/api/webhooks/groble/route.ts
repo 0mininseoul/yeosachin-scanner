@@ -165,6 +165,7 @@ function planForProduct(productId: string, config: GrobleConfig): PaidEarlybirdP
     if (productId === config.productIds.basic) return 'basic';
     if (productId === config.productIds.standard) return 'standard';
     if (productId === config.productIds.plus) return 'plus';
+    if (productId === config.productIds.pro) return 'pro';
     return undefined;
 }
 

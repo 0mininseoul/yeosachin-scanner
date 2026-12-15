@@ -1,4 +1,4 @@
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { isPaidEarlybirdPlanId, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import type { EarlybirdOrderStatusDto } from './order-status';
 
 const PAYMENT_PENDING_REFRESH_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000] as const;
@@ -38,8 +38,8 @@ function isOwnerStatusSnapshot(value: unknown): value is EarlybirdOrderStatusDto
     return typeof order.orderId === 'string'
         && typeof order.preflightId === 'string'
         && typeof order.targetInstagramId === 'string'
-        && (order.planId === 'basic' || order.planId === 'standard' || order.planId === 'plus')
-        && (order.planName === 'Basic' || order.planName === 'Standard' || order.planName === 'Plus')
+        && typeof order.planId === 'string' && isPaidEarlybirdPlanId(order.planId)
+        && (order.planName === 'Basic' || order.planName === 'Standard' || order.planName === 'Plus' || order.planName === 'Pro')
         && (order.actualAmountKrw === null || typeof order.actualAmountKrw === 'number')
         && (order.acceptedAt === null || typeof order.acceptedAt === 'string')
         && (order.dueAt === null || typeof order.dueAt === 'string')

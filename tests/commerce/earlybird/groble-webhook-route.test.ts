@@ -244,6 +244,32 @@ describe('signed Groble webhook route', () => {
         }
     });
 
+    it('resolves the Pro product id to plan pro and finalizes it without starting analysis', async () => {
+        vi.stubEnv('GROBLE_PRO_PRODUCT_ID', 'pro_product-01');
+        vi.stubEnv('GROBLE_PRO_PAYMENT_ADDRESS', 'pro-checkout-d4');
+        mocks.orderDisclosure.mockResolvedValue({
+            data: { disclosure_version: 'earlybird-manual-email-v3' },
+            error: null,
+        });
+        const original = payload().data.object;
+        const response = await POST(request(JSON.stringify(payload({
+            sellerReference: SELLER_REFERENCE,
+            content: { ...original.content, id: 'pro_product-01' },
+            pricing: { ...original.pricing, finalAmount: 14_900 },
+        }))));
+
+        expect(response.status).toBe(200);
+        expect(mocks.rpc).toHaveBeenCalledWith(
+            'finalize_earlybird_groble_payment_by_reference',
+            expect.objectContaining({ p_product_id: 'pro_product-01', p_amount_krw: 14_900 }),
+        );
+        expect(mocks.admitFulfillment).not.toHaveBeenCalled();
+        expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({
+            event: 'groble.webhook_finalized',
+            fields: expect.objectContaining({ plan_id: 'pro', amount_krw: 14_900 }),
+        }));
+    });
+
     it('keeps an accepted payment disabled when webhook auto-admission is unset', async () => {
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_ENABLED;
         delete process.env.EARLYBIRD_WEBHOOK_AUTO_ADMISSION_NOT_BEFORE;

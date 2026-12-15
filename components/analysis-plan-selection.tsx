@@ -2,7 +2,7 @@ import { Gift } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Eyebrow } from '@/components/case-ui';
 import type { PlanQuoteV1 } from '@/lib/contracts/analysis-v2';
-import type { PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { isTopTierPlan, type PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { useEarlybirdPromotionDeadline } from '@/hooks/useEarlybirdPromotionDeadline';
 import { formatEarlybirdPromotionDeadline } from '@/lib/domain/earlybird/catalog';
 import { buildEarlybirdPlanPresentation, isEarlybirdPlanSelectable, isEarlybirdPlanSoldOut } from '@/lib/services/earlybird/ui-state';
@@ -12,6 +12,7 @@ const PLAN_NAMES: Readonly<Record<PlanId, string>> = {
     basic: 'Basic',
     standard: 'Standard',
     plus: 'Plus',
+    pro: 'Pro',
 };
 
 function relationshipCapacityLabel(
@@ -97,7 +98,7 @@ export function AnalysisPlanCards({
                     requiredPlan
                 );
                 const locked = lockedPlan !== undefined && plan.planId !== lockedPlan;
-                const outsidePlusRange = plan.planId === 'plus' && requiredPlan !== 'plus';
+                const outsidePlusRange = isTopTierPlan(plan.planId) && requiredPlan !== plan.planId;
                 const selected = selectedPlan === plan.planId;
                 const presentation = buildEarlybirdPlanPresentation(plan.planId);
                 const soldOut = isEarlybirdPlanSoldOut(plan);

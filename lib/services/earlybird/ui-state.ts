@@ -1,6 +1,7 @@
 import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import {
     PLAN_PRICING_VERSION,
+    isTopTierPlan,
     type PlanId,
 } from '@/lib/domain/analysis/plan-catalog';
 import {
@@ -149,9 +150,7 @@ export function parsePendingEarlybirdCheckoutPlan(
         return null;
     }
     const { pendingPlanId } = payload;
-    return pendingPlanId === 'basic'
-        || pendingPlanId === 'standard'
-        || pendingPlanId === 'plus'
+    return typeof pendingPlanId === 'string' && isPaidEarlybirdPlanId(pendingPlanId)
         ? pendingPlanId
         : null;
 }
@@ -329,7 +328,7 @@ export function isEarlybirdPlanSelectable(
 ): boolean {
     if (card.selectionState === 'unavailable') return false;
     if (isEarlybirdPlanSoldOut(card)) return false;
-    return card.planId !== 'plus' || requiredPlanId === 'plus';
+    return !isTopTierPlan(card.planId) || requiredPlanId === card.planId;
 }
 
 function formatKrw(amount: number): string {
@@ -337,7 +336,7 @@ function formatKrw(amount: number): string {
 }
 
 export function parseEarlybirdPlanParam(value: string | null): PlanId | null {
-    return value === 'basic' || value === 'standard' || value === 'plus' ? value : null;
+    return value !== null && isPaidEarlybirdPlanId(value) ? value : null;
 }
 
 export function resolveAvailableEarlybirdPlan(

@@ -2,17 +2,19 @@
 
 ## Groble 대시보드 입력값
 
-기존에 등록된 Basic·Standard·Plus 결제창을 사용한다.
+기존에 등록된 Basic·Standard·Plus 결제창과 새로 만드는 Pro 결제창을 사용한다.
 
-| 설정 | Basic | Standard | Plus |
-|---|---|---|---|
-| 정가 | 10,900원 | 20,900원 | 34,900원 |
-| 얼리버드 결제액 | 3,900원 | 6,900원 | 10,900원 |
-| 표시 할인율 | 64% | 67% | 69% |
-| 진입 페이지 | `https://yeosachin.com/analyze?plan=basic` | `https://yeosachin.com/analyze?plan=standard` | `https://yeosachin.com/analyze?plan=plus` |
-| 이동 페이지 | `https://yeosachin.com/earlybird?plan=basic` | `https://yeosachin.com/earlybird?plan=standard` | `https://yeosachin.com/earlybird?plan=plus` |
+| 설정 | Basic | Standard | Plus | Pro |
+|---|---|---|---|---|
+| 정가 | 10,900원 | 20,900원 | 34,900원 | 49,900원 |
+| 얼리버드 결제액 | 3,900원 | 6,900원 | 10,900원 | 14,900원 |
+| 표시 할인율 | 64% | 67% | 69% | 70% |
+| 진입 페이지 | `https://yeosachin.com/analyze?plan=basic` | `https://yeosachin.com/analyze?plan=standard` | `https://yeosachin.com/analyze?plan=plus` | `https://yeosachin.com/analyze?plan=pro` |
+| 이동 페이지 | `https://yeosachin.com/earlybird?plan=basic` | `https://yeosachin.com/earlybird?plan=standard` | `https://yeosachin.com/earlybird?plan=plus` | `https://yeosachin.com/earlybird?plan=pro` |
 
 Plus는 팔로워·팔로잉 중 하나가 800명을 넘고 둘 다 1,200명 이하인 계정에 판매한다. 서버의 Plus 결제 수락 한도는 10건이다. 판매 설정도 같은 한도로 설정한다.
+
+Pro는 팔로워·팔로잉 중 하나가 1,200명을 넘고 둘 다 1,500명 이하인 계정에 판매한다. 서버의 Pro 결제 수락 한도도 10건이며 판매 설정도 같은 한도로 설정한다. Pro 결제창의 상품 ID와 결제창 주소는 Vercel 환경변수에만 넣고 저장소 파일에는 적지 않는다.
 
 Webhook URL은 `https://yeosachin.com/api/webhooks/groble`이며 `payment.completed`, `payment.cancel_requested`, `payment.refunded`를 구독한다.
 
@@ -33,6 +35,8 @@ GROBLE_BASIC_PAYMENT_ADDRESS=<Basic 결제 URL의 payment/ 뒤 주소>
 GROBLE_STANDARD_PAYMENT_ADDRESS=<Standard 결제 URL의 payment/ 뒤 주소>
 GROBLE_PLUS_PRODUCT_ID=<Plus webhook content.id>
 GROBLE_PLUS_PAYMENT_ADDRESS=<Plus 결제 URL의 payment/ 뒤 주소>
+GROBLE_PRO_PRODUCT_ID=<Pro webhook content.id>
+GROBLE_PRO_PAYMENT_ADDRESS=<Pro 결제 URL의 payment/ 뒤 주소>
 GROBLE_WEBHOOK_SECRET=<Groble webhook secret>
 GROBLE_WEBHOOK_PREVIOUS_SECRET=<키 교체 기간에만 이전 secret>
 GROBLE_CHERRY_WEBHOOK_SECRET=<체리 스토어 웹훅 secret: 같은 URL로 오는 체리 스토어 서명용>

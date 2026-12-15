@@ -1,4 +1,4 @@
-import type { PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import { PAID_EARLYBIRD_PLAN_IDS, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { loadAccountCheckoutPhone } from '@/lib/services/identity/account-principal-store';
@@ -17,7 +17,7 @@ const checkoutRecoveryRowSchema = z.object({
     user_id: z.string().uuid(),
     preflight_id: z.string().uuid(),
     target_instagram_id: z.string().min(1).max(128),
-    plan_id: z.enum(['basic', 'standard', 'plus']),
+    plan_id: z.enum(PAID_EARLYBIRD_PLAN_IDS),
     pricing_version: z.string().min(1).max(64),
     expected_amount_krw: z.number().int().positive(),
     expected_groble_product_id: z.string().min(1).max(128),

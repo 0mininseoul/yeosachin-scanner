@@ -82,6 +82,6 @@ export const EARLYBIRD_PLAN_CATALOG = Object.freeze({
     } satisfies PaidEarlybirdPlan),
 } satisfies Readonly<Record<PlanId, PaidEarlybirdPlan>>);
 
-export function isPaidEarlybirdPlanId(planId: PlanId): planId is PaidEarlybirdPlanId {
-    return PAID_EARLYBIRD_PLAN_IDS.includes(planId);
+export function isPaidEarlybirdPlanId(planId: string): planId is PaidEarlybirdPlanId {
+    return (PAID_EARLYBIRD_PLAN_IDS as readonly string[]).includes(planId);
 }

@@ -392,6 +392,11 @@ const PLAN_BADGES = {
         label: 'PLUS',
         className: 'text-blood-2',
     },
+    pro: {
+        planId: 'pro',
+        label: 'PRO',
+        className: 'text-blood-2',
+    },
 } as const satisfies Readonly<Record<PlanId, AnalysisPlanBadgePresentation>>;
 
 export function analysisPlanBadgePresentation(

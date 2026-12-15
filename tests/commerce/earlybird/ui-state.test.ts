@@ -31,6 +31,12 @@ import {
 } from '../../../lib/services/earlybird/ui-state';
 import * as earlybirdUiState from '../../../lib/services/earlybird/ui-state';
 import { EARLYBIRD_DISCLOSURE_TEXT } from '@/lib/domain/earlybird/catalog';
+import { EARLYBIRD_GIFT_PERCENT } from '@/components/earlybird-gift';
+import { PurchasePreview } from '../../../app/login/pg-review/purchase-preview';
+import { demoReadyPreflight } from '../../../lib/services/demo-analysis/demo-analysis';
+import { earlybirdReturnSelection } from '../../../lib/services/earlybird/return-path';
+import { checkoutContinuationPlan } from '../../../lib/services/earlybird/post-login-checkout';
+import { earlybirdCheckoutRequestSchema } from '../../../lib/services/earlybird/contracts';
 import {
     buildEarlybirdCheckoutContinuationUrl,
     isSafeEarlybirdDemoProgressUrl,
@@ -894,5 +900,43 @@ describe('earlybird analyze UI state', () => {
         const resetRouteIndex = source.indexOf("router.replace('/analyze')", resetIndex);
         expect(resetClearIndex).toBeGreaterThan(resetIndex);
         expect(resetClearIndex).toBeLessThan(resetRouteIndex);
+    });
+});
+
+describe('Pro plan support before Pro is offered', () => {
+    it('lets a top-tier card be selected only when it is the required plan', () => {
+        expect(isEarlybirdPlanSelectable({ planId: 'pro', selectionState: 'required' }, 'plus')).toBe(false);
+        expect(isEarlybirdPlanSelectable({ planId: 'pro', selectionState: 'required' }, 'pro')).toBe(true);
+        expect(isEarlybirdPlanSelectable({ planId: 'plus', selectionState: 'required' }, 'pro')).toBe(false);
+        expect(isEarlybirdPlanSelectable({ planId: 'standard', selectionState: 'available_upgrade' }, 'pro')).toBe(true);
+    });
+
+    it('keeps ?plan=pro through every plan parser', () => {
+        expect(parseEarlybirdPlanParam('pro')).toBe('pro');
+        expect(earlybirdReturnSelection('pro', undefined)).toEqual({ planId: 'pro', orderId: undefined });
+        expect(parsePendingEarlybirdCheckoutPlan({ pendingPlanId: 'pro' })).toBe('pro');
+        expect(checkoutContinuationPlan(new URLSearchParams({ checkout: '1', plan: 'pro' }))).toBe('pro');
+        expect(earlybirdReturnSelection('enterprise', undefined)).toEqual({});
+        expect(buildEarlybirdCheckoutContinuationUrl({
+            orderId: '123e4567-e89b-42d3-a456-426614174000',
+            planId: 'pro',
+        })).toBe('/api/earlybird/checkout/redirect?orderId=123e4567-e89b-42d3-a456-426614174000&planId=pro');
+        expect(isSafeEarlybirdCheckoutContinuationUrl(
+            '/api/earlybird/checkout/redirect?orderId=123e4567-e89b-42d3-a456-426614174000&planId=pro',
+        )).toBe(true);
+        expect(earlybirdCheckoutRequestSchema.safeParse({
+            preflightId: '123e4567-e89b-42d3-a456-426614174000',
+            planId: 'pro',
+            disclosureAccepted: true,
+        }).success).toBe(true);
+    });
+
+    it('keeps the gift headline at the best offered discount (69) and shows no Pro card in this release', () => {
+        expect(EARLYBIRD_GIFT_PERCENT).toBe(69);
+        const demo = demoReadyPreflight({ id: '223e4567-e89b-42d3-a456-426614174000', created_at: '2026-07-01T00:00:00.000Z' });
+        expect(demo.plans.map(plan => plan.planId)).toEqual(['basic', 'standard', 'plus']);
+        const preview = renderToStaticMarkup(createElement(PurchasePreview, { clientKey: null }));
+        expect(preview).not.toContain('>Pro<');
+        expect(preview).toContain('Standard');
     });
 });

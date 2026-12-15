@@ -4,12 +4,12 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { AnalysisPlanCards, AnalysisPlanSection } from '@/components/analysis-plan-selection';
 import { CaseCard } from '@/components/case-ui';
-import { ANALYSIS_PLAN_CATALOG, buildPlanSelectionCards, type PlanId } from '@/lib/domain/analysis/plan-catalog';
+import { ANALYSIS_PLAN_CATALOG, OFFERED_ANALYSIS_PLAN_CATALOG, buildPlanSelectionCards, type PlanId } from '@/lib/domain/analysis/plan-catalog';
 import { EARLYBIRD_DISCLOSURE_TEXT, EARLYBIRD_PLAN_CATALOG, isPaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
 import { buildEarlybirdPlanPresentation } from '@/lib/services/earlybird/ui-state';
 import { TossReviewButton } from './toss-review-button';
 
-const plans = buildPlanSelectionCards({ followers: 100, following: 100 }).map(card => ({
+const plans = buildPlanSelectionCards({ followers: 100, following: 100 }, { catalog: OFFERED_ANALYSIS_PLAN_CATALOG }).map(card => ({
     ...ANALYSIS_PLAN_CATALOG[card.planId],
     ...card,
 }));

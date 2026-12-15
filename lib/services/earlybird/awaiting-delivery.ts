@@ -1,4 +1,8 @@
-import { EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION, type PaidEarlybirdPlanId } from '@/lib/domain/earlybird/catalog';
+import {
+    EARLYBIRD_AUTOMATIC_DISCLOSURE_VERSION,
+    PAID_EARLYBIRD_PLAN_IDS,
+    type PaidEarlybirdPlanId,
+} from '@/lib/domain/earlybird/catalog';
 import { z } from 'zod';
 import { supabaseAdmin } from '@/lib/supabase/admin';
 import { loadEarlybirdFinalAnalysisFailures } from './order-status';
@@ -12,7 +16,7 @@ const awaitingOrderRowSchema = z.object({
     id: z.string().uuid(),
     user_id: z.string().uuid(),
     target_instagram_id: z.string().min(1).max(30),
-    plan_id: z.enum(['basic', 'standard', 'plus']),
+    plan_id: z.enum(PAID_EARLYBIRD_PLAN_IDS),
     result_request_id: z.string().uuid().nullable(),
     disclosure_version: z.string(),
     paid_at: z.string().datetime({ offset: true }).nullable(),
