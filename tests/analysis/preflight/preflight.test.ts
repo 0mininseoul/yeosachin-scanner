@@ -3803,6 +3803,24 @@ describe('three-plan and four-plan preflight snapshots', () => {
             .rejects.toThrow('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
     });
 
+    it.each([
+        ['a three-plan row requiring Pro', LEGACY_PLAN_IDS, 'pro'],
+        ['a three-plan row requiring an unknown plan', LEGACY_PLAN_IDS, 'ultra'],
+    ] as const)('rejects %s', async (_name, planIds, required) => {
+        const row = { ...storedRow(planIds), required_plan_id: required };
+        await expect(storeReading(row).findForOwner(preflightId, userId))
+            .rejects.toThrow('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
+    });
+
+    it('still reads a row whose required plan is inside its plan set', async () => {
+        const threePlan = await storeReading({ ...storedRow(LEGACY_PLAN_IDS), required_plan_id: 'plus' })
+            .findForOwner(preflightId, userId);
+        const fourPlan = await storeReading({ ...storedRow(PLAN_IDS), required_plan_id: 'pro' })
+            .findForOwner(preflightId, userId);
+        expect(threePlan?.readySnapshot?.requiredPlan).toBe('plus');
+        expect(fourPlan?.readySnapshot?.requiredPlan).toBe('pro');
+    });
+
     it('builds the plan quotes from the stored catalog shape', () => {
         const fromThree = buildReadyPreflightSnapshot(
             profile(),

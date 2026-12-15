@@ -985,6 +985,16 @@ function readySnapshotFromColumns(row: Record<string, unknown>): ReadyPreflightS
     } catch {
         throw new Error('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
     }
+    // A required plan the row's own plan set does not hold (for example Pro on a row stored
+    // before Pro) is the same inconsistency.
+    const requiredPlan = row.required_plan_id;
+    if (
+        requiredPlan !== null
+        && requiredPlan !== undefined
+        && !(planIds as readonly unknown[]).includes(requiredPlan)
+    ) {
+        throw new Error('PREFLIGHT_PERSISTENCE_ERROR: inconsistent plan snapshots.');
+    }
 
     const plans = planIds.map(planId => {
         const card = cards[planId];
