@@ -16,9 +16,9 @@ import {
     pricingSnapshot,
 } from '@/lib/services/analysis/preflight';
 
-// Task 9 (Pro plan DB functions) is built in three rounds that share this file and the
-// migration. Round a: groups 1, 2, 3, 7 and 8. Round b: group 4. Round c adds groups 5
-// and 6: add the names to PATCHED_SO_FAR, add spec rows to the migration, nothing else.
+// Task 9 (Pro plan DB functions) was built in three rounds that share this file and the
+// migration. Round a: groups 1, 2, 3, 7 and 8. Round b: group 4. Round c: groups 5 and 6
+// (worker, result and console), which completes the 44 functions.
 
 const migration = readFileSync(
     new URL('../../../supabase/migrations/20261215091000_pro_plan_functions.sql', import.meta.url),
@@ -299,15 +299,17 @@ const GROUPS: Record<number, string[]> = {
 const ALL_PRO_FUNCTIONS = Object.values(LIVE_PINS).map((pin) => pin.signature);
 const ALL_PRO_NAMES = Object.keys(LIVE_PINS);
 
-// Rounds a and b: groups 1, 2, 3, 4, 7 and 8 (21 functions). Round c replaces this with ALL_PRO_NAMES.
-const PATCHED_SO_FAR = [
+// The spec rows come in the order the rounds appended them: round a (groups 1, 2, 3, 7, 8),
+// round b (group 4), round c (groups 5 and 6). Together they are all 44 functions.
+const ALL_PATCHED_IN_ORDER = [
     ...GROUPS[1],
     ...GROUPS[2],
     ...GROUPS[3],
     ...GROUPS[7],
     ...GROUPS[8],
-    // Round b rows are appended after round a's, so the spec order ends with group 4.
     ...GROUPS[4],
+    ...GROUPS[5],
+    ...GROUPS[6],
 ];
 
 const LEFT_ALONE = [
@@ -389,10 +391,12 @@ describe('Pro plan functions migration (static)', () => {
         expect(ALL_PRO_NAMES).not.toContain('reserve_analysis_v2_provider_run');
     });
 
-    it('patches exactly the functions of the finished rounds, each inside the 44', () => {
-        expect(PATCHED_SO_FAR).toHaveLength(21);
-        expect(PATCHED_SO_FAR.every((name) => ALL_PRO_NAMES.includes(name))).toBe(true);
-        expect(specs.map((spec) => spec.name)).toEqual(PATCHED_SO_FAR);
+    it('patches exactly the 44 functions, each once', () => {
+        expect(ALL_PATCHED_IN_ORDER).toHaveLength(44);
+        expect([...ALL_PATCHED_IN_ORDER].sort()).toEqual([...ALL_PRO_NAMES].sort());
+        expect(specs).toHaveLength(44);
+        expect(specs.map((spec) => spec.name)).toEqual(ALL_PATCHED_IN_ORDER);
+        expect([...specs.map((spec) => spec.name)].sort()).toEqual([...ALL_PRO_NAMES].sort());
         expect(new Set(specs.map((spec) => spec.name)).size).toBe(specs.length);
         for (const spec of specs) expect(spec.sig, spec.name).toBe(LIVE_PINS[spec.name].signature);
     });
@@ -1330,5 +1334,334 @@ CREATE FUNCTION public.analysis_v2_valid_policy_versions_snapshot(jsonb) RETURNS
             });
             await db.close();
         });
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan worker, result and console functions (groups 5 and 6)', () => {
+    const live = (name: string): string => liveDefinition(name);
+    const patched = (name: string): string =>
+        applyPairs(live(name), specByName.get(name)!.pairs, name);
+    const count = (name: string, needle: string): number => countOccurrences(patched(name), needle);
+    const bare = (name: string, literal: number): number =>
+        (patched(name).match(new RegExp(`\\b${literal}\\b`, 'g')) ?? []).length;
+    const WORKER_AND_RESULT = [...GROUPS[5], ...GROUPS[6]];
+
+    it('has a spec row for each of the 23 functions, in the brief order', () => {
+        expect(WORKER_AND_RESULT).toHaveLength(23);
+        expect(specs.slice(-23).map((spec) => spec.name)).toEqual(WORKER_AND_RESULT);
+        for (const name of WORKER_AND_RESULT) expect(specByName.get(name)!.md5, name).toBe(LIVE_PINS[name].md5);
+    });
+
+    it('adds pro to every plan allowlist and leaves no three-plan list behind', () => {
+        const four = "('basic', 'standard', 'plus', 'pro')";
+        const compact = "('basic','standard','plus','pro')";
+        for (const name of ['initialize_analysis_v2_dag_scope', 'analysis_v2_complete_result_and_purge_internal']) {
+            expect(count(name, `selected_plan_id_snapshot NOT IN ${four}`), name).toBe(1);
+        }
+        expect(count('complete_published_capacity_order_v1', `o.plan_id IN ${four}`)).toBe(1);
+        for (const name of [
+            'load_analysis_v2_collection_context_with_policy_v2',
+            'paid_standard_capacity_approved_v1',
+            'paid_standard_capacity_lineage_v1',
+        ]) {
+            expect(count(name, `selected_plan_id_snapshot ${name.startsWith('load') ? 'NOT IN' : 'IN'} ${compact}`), name)
+                .toBe(1);
+        }
+        expect(count('mark_analysis_v2_job_dispatched_v2', "selected_plan_id_snapshot IN ('standard', 'plus', 'pro')"))
+            .toBe(1);
+        expect(count('lock_analysis_v2_profile_plan_job', "AND v_plan IN ('basic','plus','pro'))")).toBe(1);
+        for (const name of WORKER_AND_RESULT) {
+            const text = patched(name);
+            expect(text, name).not.toMatch(/IN \('basic', ?'standard', ?'plus'\)/);
+            expect(text, name).not.toContain("IN ('standard', 'plus')");
+            expect(text, name).not.toContain("IN ('basic','plus')");
+        }
+    });
+
+    it('profile checkpoint: eight plan lists and both rank chains know Pro', () => {
+        const name = 'checkpoint_analysis_v2_profile_fresh_apify_earlybird_v1';
+        const text = patched(name);
+        expect(countOccurrences(text, "NOT IN ('basic', 'standard', 'plus', 'pro')")).toBe(8);
+        expect(countOccurrences(text, "WHEN 'standard' THEN 2 WHEN 'plus' THEN 3 ELSE 4")).toBe(4);
+        expect(text).not.toContain('ELSE 3');
+        expect(text).not.toContain('ELSE 99');
+    });
+
+    it('manifest: Pro limits are explicit and an unknown plan fails closed instead of getting the Plus limits', () => {
+        const name = 'checkpoint_analysis_v2_dag_manifest_legacy';
+        const text = patched(name);
+        expect(text).toContain("WHEN 'basic' THEN 300 WHEN 'standard' THEN 600 WHEN 'plus' THEN 900 WHEN 'pro' THEN 1200 ELSE -1");
+        expect(text).toContain("WHEN 'basic' THEN 400 WHEN 'standard' THEN 800 WHEN 'plus' THEN 1200 WHEN 'pro' THEN 1500 ELSE -1");
+        expect(text).not.toContain('ELSE 900');
+        expect(text).not.toContain('ELSE 1200');
+        // Relationship counts widen 1200 -> 1500, the detailed selection 900 -> 1200.
+        for (const key of ['detectedMutualCount', 'publicCount', 'privateCount', 'notScreenedPublicCount']) {
+            expect(text, key).toContain(`'${key}', 0, 1500`);
+            expect(text, key).not.toContain(`'${key}', 0, 1200`);
+        }
+        expect(text).toContain("'detailedSelectedPublicCount', 0, 1200");
+        expect(countOccurrences(text, "'verifiedFemaleCount', 0, 1200)")).toBe(2);
+        expect(text).not.toMatch(/'(?:detailedSelectedPublicCount|verifiedFemaleCount)', 0, 900/);
+        // The only 900 left is the Plus detailed limit; 1200 is the Pro detailed limit, the Plus
+        // capacity and the three detailed/female bounds; 1500 is four count bounds and the Pro capacity.
+        expect(bare(name, 900)).toBe(1);
+        expect(bare(name, 1200)).toBe(5);
+        expect(bare(name, 1500)).toBe(5);
+    });
+
+    it('no detailed or female-row bound of 900 is left in the worker and result functions', () => {
+        // Allowed: the detailed limit sets that keep 900 beside the new 1200 (Plus), nothing else.
+        const allowed: Record<string, number> = {
+            checkpoint_analysis_v2_dag_manifest_legacy: 1,
+            load_analysis_v2_collection_context_with_policy_v2: 1,
+            freeze_analysis_v2_relationships: 1,
+        };
+        for (const name of WORKER_AND_RESULT) expect(bare(name, 900), name).toBe(allowed[name] ?? 0);
+        for (const name of WORKER_AND_RESULT) expect(patched(name), name).not.toMatch(/(?:<=|>|AND) 900\b/);
+        expect(count('load_analysis_v2_collection_context_with_policy_v2', 'NOT IN (300,600,900,1200)')).toBe(1);
+        expect(count('freeze_analysis_v2_relationships', 'NOT IN (300, 600, 900, 1200)')).toBe(1);
+    });
+
+    it('widens the 1,200 relationship bounds to 1,500 and the 900 row caps to 1,200', () => {
+        expect(count('analysis_v2_valid_relationship_rows', 'pg_catalog.jsonb_array_length(p_rows) <= 1500')).toBe(1);
+        expect(bare('analysis_v2_valid_relationship_rows', 1200)).toBe(0);
+        expect(count('checkpoint_analysis_v2_relationship_side', 'p_declared_count NOT BETWEEN 0 AND 1500')).toBe(1);
+        expect(bare('checkpoint_analysis_v2_relationship_side', 1200)).toBe(0);
+        expect(count('freeze_analysis_v2_relationships', 'v_mutual_count > 1500')).toBe(1);
+        expect(bare('freeze_analysis_v2_relationships', 1200)).toBe(1);
+        expect(count('checkpoint_analysis_v2_ai_scoring_stage', 'p_item_count > 1500')).toBe(1);
+        expect(bare('checkpoint_analysis_v2_ai_scoring_stage', 1200)).toBe(0);
+        for (const name of [
+            'checkpoint_analysis_v2_candidate_scores',
+            'checkpoint_analysis_v2_partner_safety',
+            'checkpoint_analysis_v2_preliminary_scores_v24',
+            'checkpoint_analysis_v2_reverse_likes',
+        ]) {
+            expect(count(name, 'pg_catalog.jsonb_array_length(p_rows) > 1200'), name).toBe(1);
+        }
+        expect(count('capture_analysis_v2_score_audit_source', "jsonb_array_length(v_stage.payload->'candidates') > 1200"))
+            .toBe(1);
+        expect(count('analysis_v2_relative_overview_fallback', 'p_duplicate_ordinal NOT BETWEEN 1 AND 1200')).toBe(1);
+    });
+
+    it('result page and gender review take the new ordinals and review sizes', () => {
+        const page = patched('load_analysis_v2_result_page');
+        expect(page).toContain('p_female_after_ordinal NOT BETWEEN 1 AND 1200');
+        expect(page).toContain('p_private_after_ordinal NOT BETWEEN 1 AND 1500');
+        expect(bare('load_analysis_v2_result_page', 900)).toBe(0);
+        const review = patched('save_admin_paid_gender_review_v1');
+        expect(review).toContain('jsonb_array_length(p_changes) NOT BETWEEN 1 AND 1200');
+        expect(review).toContain('jsonb_object_keys(new_decisions)) > 1200');
+        expect(bare('save_admin_paid_gender_review_v1', 900)).toBe(0);
+    });
+
+    it('console overview adds proPayers beside plusPayers, once in the daily and once in the weekly bucket', () => {
+        const name = 'load_admin_console_overview';
+        const text = patched(name);
+        expect(countOccurrences(text, "'plusPayers', daily.plus_payers, 'proPayers', daily.pro_payers,")).toBe(1);
+        expect(countOccurrences(text, "'plusPayers', weekly.plus_payers, 'proPayers', weekly.pro_payers,")).toBe(1);
+        expect(countOccurrences(text, "'proPayers'")).toBe(2);
+        expect(countOccurrences(text, "FILTER (WHERE paid.plan_id = 'pro') AS pro_payers")).toBe(1);
+        expect(countOccurrences(text, "COALESCE(paid.pro_payers, 0) AS pro_payers")).toBe(1);
+        expect(countOccurrences(text, "AND paid.plan_id = 'pro') AS pro_payers")).toBe(1);
+        // The Pro count is computed exactly like the Plus count.
+        expect(countOccurrences(text, "FILTER (WHERE paid.plan_id = 'plus') AS plus_payers")).toBe(1);
+        expect(countOccurrences(text, "AND paid.plan_id = 'plus') AS plus_payers")).toBe(1);
+        // standardPayers keeps meaning "not Basic", so it already counts Pro; its definition is unchanged.
+        expect(countOccurrences(text, "FILTER (WHERE paid.plan_id <> 'basic') AS standard_payers")).toBe(1);
+        expect(countOccurrences(text, "AND paid.plan_id <> 'basic') AS standard_payers")).toBe(1);
+        expect(text).not.toMatch(/plan_id IN \(/);
+    });
+
+    it('leaves the Plus pilots, order-specific scopes and old coverage policy alone', () => {
+        const lock = patched('lock_analysis_v2_profile_plan_job');
+        expect(lock).toContain(
+            "AND NOT (v_plan='plus' AND p_job_key~'^track:profile-ai:batch:[2-9]$'\n" +
+                '            AND EXISTS (SELECT FROM public.paid_plus_010417_archive_scope_v1(p_request_id))))'
+        );
+        expect(countOccurrences(lock, 'paid_plus_010417_archive_scope_v1')).toBe(1);
+        expect(count('load_analysis_v2_collection_context_with_policy_v2',
+            "selected_plan_id_snapshot='plus' THEN '{\"paidPlusCoregentFollowers\":true}'::jsonb")).toBe(1);
+        const result = patched('analysis_v2_complete_result_and_purge_internal');
+        expect(countOccurrences(result, "relationship_coverage_policy='allow_missing_10_v1'")).toBe(4);
+        expect(result).not.toContain('allow_missing_10_or_5pct_v1');
+        for (const name of WORKER_AND_RESULT) expect(patched(name), name).not.toContain('ELSE 99');
+    });
+});
+
+describe.skipIf(!hasLive)('Pro plan worker, result and console functions in PGlite', () => {
+    const live = (name: string): string => liveDefinition(name);
+    const patched = (name: string): string =>
+        applyPairs(live(name), specByName.get(name)!.pairs, name);
+
+    // %ROWTYPE variables resolve their table when the function starts, so the functions that declare one
+    // get an empty stub table; the validation under test runs before any table is read.
+    const ROWTYPE_STUBS = `
+CREATE TABLE public.analysis_v2_result_summaries (id integer);
+CREATE TABLE public.analysis_pipeline_jobs (id integer);
+CREATE TABLE public.analysis_v2_ai_scoring_stage_checkpoints (id integer);`;
+
+    async function database(names: string[], useLive: boolean): Promise<PGlite> {
+        const db = new PGlite();
+        await db.exec('SET check_function_bodies = off');
+        await db.exec(ROWTYPE_STUBS);
+        for (const name of names) await db.exec(useLive ? live(name) : patched(name));
+        return db;
+    }
+
+    const relationshipRows = (size: number): string =>
+        JSON.stringify(
+            Array.from({ length: size }, (_, index) => ({
+                username: `user.${index}`,
+                is_private: index % 2 === 0,
+                is_verified: false,
+                full_name: null,
+                profile_pic_url: null,
+            }))
+        );
+
+    async function rowsValid(db: PGlite, size: number): Promise<boolean> {
+        const result = await db.query<{ ok: boolean }>(
+            'SELECT public.analysis_v2_valid_relationship_rows($1::jsonb) AS ok',
+            [relationshipRows(size)]
+        );
+        return result.rows[0].ok;
+    }
+
+    async function errorOf(db: PGlite, sql: string): Promise<string> {
+        try {
+            await db.query(sql);
+        } catch (error) {
+            return (error as Error).message;
+        }
+        return 'no error';
+    }
+
+    it('analysis_v2_valid_relationship_rows accepts 1,500 rows and rejects 1,501', async () => {
+        const db = await database(['analysis_v2_valid_relationship_rows'], false);
+        expect(await rowsValid(db, 1_500)).toBe(true);
+        expect(await rowsValid(db, 1_200)).toBe(true);
+        expect(await rowsValid(db, 1_501)).toBe(false);
+        expect(await rowsValid(db, 0)).toBe(true);
+        const shape = await db.query<{ ok: boolean | null }>(
+            `SELECT public.analysis_v2_valid_relationship_rows(NULL) AS ok`
+        );
+        expect(shape.rows[0].ok).toBe(false);
+        const duplicate = JSON.stringify([
+            { username: 'same.user', is_private: false, is_verified: false, full_name: null, profile_pic_url: null },
+            { username: 'same.user', is_private: false, is_verified: false, full_name: null, profile_pic_url: null },
+        ]);
+        const dup = await db.query<{ ok: boolean }>(
+            'SELECT public.analysis_v2_valid_relationship_rows($1::jsonb) AS ok',
+            [duplicate]
+        );
+        expect(dup.rows[0].ok).toBe(false);
+        await db.close();
+    });
+
+    it('the unpatched relationship rows validator stops at 1,200 (the test discriminates)', async () => {
+        const db = await database(['analysis_v2_valid_relationship_rows'], true);
+        expect(await rowsValid(db, 1_200)).toBe(true);
+        expect(await rowsValid(db, 1_201)).toBe(false);
+        await db.close();
+    });
+
+    it('analysis_v2_relative_overview_fallback returns a row up to 1,200 and keeps the first 900 texts', async () => {
+        const fresh = await database(['analysis_v2_relative_overview_fallback'], false);
+        const old = await database(['analysis_v2_relative_overview_fallback'], true);
+        const text = async (db: PGlite, ordinal: number): Promise<string | null> =>
+            (await db.query<{ copy: string | null }>(
+                'SELECT public.analysis_v2_relative_overview_fallback($1::integer) AS copy',
+                [ordinal]
+            )).rows[0].copy;
+        expect(await text(fresh, 1_200)).toEqual(expect.any(String));
+        expect(await text(fresh, 901)).toEqual(expect.any(String));
+        expect(await errorOf(fresh, 'SELECT public.analysis_v2_relative_overview_fallback(1201)'))
+            .toContain('ANALYSIS_V2_RELATIVE_OVERVIEW_INVALID');
+        expect(await errorOf(fresh, 'SELECT public.analysis_v2_relative_overview_fallback(0)'))
+            .toContain('ANALYSIS_V2_RELATIVE_OVERVIEW_INVALID');
+        expect(await errorOf(old, 'SELECT public.analysis_v2_relative_overview_fallback(1200)'))
+            .toContain('ANALYSIS_V2_RELATIVE_OVERVIEW_INVALID');
+        const digest = async (db: PGlite): Promise<{ n: number; unique: number; hash: string }> => {
+            const result = await db.query<{ n: number; unique: number; hash: string }>(
+                `SELECT count(*)::integer AS n, count(DISTINCT copy)::integer AS unique,
+                        md5(string_agg(copy, '|' ORDER BY ordinal)) AS hash
+                   FROM (SELECT ordinal, public.analysis_v2_relative_overview_fallback(ordinal) AS copy
+                           FROM generate_series(1, 900) AS ordinal) AS generated`
+            );
+            return result.rows[0];
+        };
+        const [before, after] = [await digest(old), await digest(fresh)];
+        expect(after).toEqual(before);
+        expect(after).toMatchObject({ n: 900, unique: 900 });
+        await fresh.close();
+        await old.close();
+    });
+
+    it('both pure helpers stay IMMUTABLE with search_path empty and read no table', async () => {
+        const names = ['analysis_v2_valid_relationship_rows', 'analysis_v2_relative_overview_fallback'];
+        const db = await database(names, false);
+        const result = await db.query<{ proname: string; provolatile: string; proconfig: string[] | null; src: string }>(
+            `SELECT proname, provolatile, proconfig, prosrc AS src FROM pg_proc
+              WHERE proname = ANY($1::text[]) ORDER BY proname`,
+            [names]
+        );
+        expect(result.rows.map((row) => row.proname)).toEqual([...names].sort());
+        for (const row of result.rows) {
+            expect(row.provolatile, row.proname).toBe('i');
+            expect(row.proconfig, row.proname).toEqual(['search_path=""']);
+            expect(row.src, row.proname).not.toMatch(/\bpublic\./);
+            expect(row.src, row.proname).not.toMatch(/\bFROM\s+(?!pg_catalog\.jsonb_array_elements)\w/i);
+        }
+        await db.close();
+    });
+
+    it('result page ordinals: female up to 1,200 and private up to 1,500 pass validation, one more is rejected', async () => {
+        const call = (female: number, private_: number): string =>
+            `SELECT public.load_analysis_v2_result_page(
+                '00000000-0000-4000-8000-000000000001'::uuid, '00000000-0000-4000-8000-000000000002'::uuid,
+                ${female}, 'candidate.one', ${private_}, 'candidate.two', 10)`;
+        const fresh = await database(['load_analysis_v2_result_page'], false);
+        const old = await database(['load_analysis_v2_result_page'], true);
+        // Past validation the function reads a table that does not exist here, so any other error means "accepted".
+        for (const [female, private_] of [[1_200, 1_500], [901, 1_201], [1, 1]] as const) {
+            expect(await errorOf(fresh, call(female, private_)), `${female}/${private_}`)
+                .not.toContain('ANALYSIS_V2_RESULT_INVALID');
+        }
+        for (const [female, private_] of [[1_201, 1], [1, 1_501], [0, 1]] as const) {
+            expect(await errorOf(fresh, call(female, private_)), `${female}/${private_}`)
+                .toContain('ANALYSIS_V2_RESULT_INVALID');
+        }
+        expect(await errorOf(old, call(901, 1))).toContain('ANALYSIS_V2_RESULT_INVALID');
+        expect(await errorOf(old, call(1, 1_201))).toContain('ANALYSIS_V2_RESULT_INVALID');
+        await fresh.close();
+        await old.close();
+    });
+
+    it('gender review takes up to 1,200 changes and the AI stage checkpoint up to 1,500 items', async () => {
+        const fresh = await database(
+            ['save_admin_paid_gender_review_v1', 'checkpoint_analysis_v2_ai_scoring_stage'],
+            false
+        );
+        const old = await database(
+            ['save_admin_paid_gender_review_v1', 'checkpoint_analysis_v2_ai_scoring_stage'],
+            true
+        );
+        const review = (size: number): string =>
+            `SELECT public.save_admin_paid_gender_review_v1(
+                '00000000-0000-4000-8000-000000000001'::uuid, 1, 0, '00000000-0000-4000-8000-000000000003'::uuid,
+                (SELECT jsonb_agg(jsonb_build_object('candidateId', 'c' || n)) FROM generate_series(1, ${size}) AS n))`;
+        expect(await errorOf(fresh, review(1_200))).not.toContain('ADMIN_GENDER_REVIEW_INVALID');
+        expect(await errorOf(fresh, review(1_201))).toContain('ADMIN_GENDER_REVIEW_INVALID');
+        expect(await errorOf(old, review(901))).toContain('ADMIN_GENDER_REVIEW_INVALID');
+        const stage = (items: number): string =>
+            `SELECT public.checkpoint_analysis_v2_ai_scoring_stage(
+                '00000000-0000-4000-8000-000000000001'::uuid, 'job', '00000000-0000-4000-8000-000000000004'::uuid,
+                'hash', 'final_score', 0, ${items}, '{}'::jsonb)`;
+        expect(await errorOf(fresh, stage(1_500))).not.toContain('ANALYSIS_V2_AI_SCORING_STAGE_INVALID');
+        expect(await errorOf(fresh, stage(1_501))).toContain('ANALYSIS_V2_AI_SCORING_STAGE_INVALID');
+        expect(await errorOf(old, stage(1_201))).toContain('ANALYSIS_V2_AI_SCORING_STAGE_INVALID');
+        await fresh.close();
+        await old.close();
     });
 });
