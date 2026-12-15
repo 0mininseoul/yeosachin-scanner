@@ -35,7 +35,7 @@ export const EARLYBIRD_CHECKOUT_DISCLOSURES = {
 } as const;
 export type EarlybirdCheckoutDisclosureVersion = keyof typeof EARLYBIRD_CHECKOUT_DISCLOSURES;
 
-export const PAID_EARLYBIRD_PLAN_IDS = ['basic', 'standard', 'plus'] as const;
+export const PAID_EARLYBIRD_PLAN_IDS = ['basic', 'standard', 'plus', 'pro'] as const;
 export type PaidEarlybirdPlanId = (typeof PAID_EARLYBIRD_PLAN_IDS)[number];
 
 type PaidEarlybirdPlan = Readonly<{
@@ -72,8 +72,16 @@ export const EARLYBIRD_PLAN_CATALOG = Object.freeze({
         serverLimit: 10,
         fulfillment: 'groble_payment',
     } satisfies PaidEarlybirdPlan),
+    pro: Object.freeze({
+        planId: 'pro',
+        referenceAmountKrw: 49_900,
+        earlybirdAmountKrw: 14_900,
+        displayDiscountPercent: 70,
+        serverLimit: 10,
+        fulfillment: 'groble_payment',
+    } satisfies PaidEarlybirdPlan),
 } satisfies Readonly<Record<PlanId, PaidEarlybirdPlan>>);
 
 export function isPaidEarlybirdPlanId(planId: PlanId): planId is PaidEarlybirdPlanId {
-    return planId === 'basic' || planId === 'standard' || planId === 'plus';
+    return PAID_EARLYBIRD_PLAN_IDS.includes(planId);
 }

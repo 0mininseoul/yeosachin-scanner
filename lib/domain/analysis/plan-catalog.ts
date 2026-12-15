@@ -4,9 +4,34 @@ import {
     type RelationshipCoveragePolicy,
 } from '@/lib/analysis/relationship-coverage-policy';
 
-export const PLAN_IDS = ['basic', 'standard', 'plus'] as const;
+export const PLAN_IDS = ['basic', 'standard', 'plus', 'pro'] as const;
 
 export type PlanId = (typeof PLAN_IDS)[number];
+
+/** The only other valid plan snapshot shape: requests created before Pro existed. */
+export const LEGACY_PLAN_IDS = ['basic', 'standard', 'plus'] as const;
+
+/** Plans written into new snapshots and shown as cards. Pro is supported but not offered yet. */
+export const OFFERED_PLAN_IDS: readonly PlanId[] = LEGACY_PLAN_IDS;
+
+/**
+ * Resolves the ordered plan list of a snapshot or catalog from its keys. Only
+ * the three-plan (legacy) and four-plan key sets are valid; anything else
+ * means the stored snapshot is corrupt and must not be interpreted.
+ */
+export function snapshotPlanIds(keys: Iterable<string>): readonly PlanId[] {
+    const keySet = new Set(keys);
+    for (const planIds of [LEGACY_PLAN_IDS, PLAN_IDS] as const) {
+        if (keySet.size === planIds.length && planIds.every(planId => keySet.has(planId))) {
+            return planIds;
+        }
+    }
+    throw new RangeError('PLAN_SNAPSHOT_SHAPE_INVALID');
+}
+
+export function isTopTierPlan(planId: PlanId): boolean {
+    return planId === 'plus' || planId === 'pro';
+}
 
 export const PLAN_LAUNCH_STATUSES = ['production', 'test_only', 'disabled'] as const;
 
@@ -18,10 +43,13 @@ export type PlanAccessMode = (typeof PLAN_ACCESS_MODES)[number];
 
 export type PlanLaunchStatusOverrides = Readonly<Partial<Record<PlanId, PlanLaunchStatus>>>;
 
-export type PlanEligibilityCatalog = Readonly<Record<PlanId, Readonly<Pick<
+export type PlanEligibilityEntry = Readonly<Pick<
     AnalysisPlan,
     'launchStatus' | 'relationshipCapacity' | 'detailedMutualLimit'
->>>>;
+>>;
+
+/** Holds either the legacy three plans or all four; see `snapshotPlanIds`. */
+export type PlanEligibilityCatalog = Readonly<Partial<Record<PlanId, PlanEligibilityEntry>>>;
 
 export interface PlanEligibilityOptions {
     accessMode?: PlanAccessMode;
@@ -86,7 +114,33 @@ export const ANALYSIS_PLAN_CATALOG = Object.freeze({
         pricingVersion: PLAN_PRICING_VERSION,
         price: quotedKrwPrice(EARLYBIRD_PLAN_CATALOG.plus.earlybirdAmountKrw),
     }),
+    pro: Object.freeze({
+        id: 'pro',
+        launchStatus: 'production',
+        relationshipCapacity: Object.freeze({ followers: 1_500, following: 1_500 }),
+        detailedMutualLimit: 1_200,
+        pricingVersion: PLAN_PRICING_VERSION,
+        price: quotedKrwPrice(EARLYBIRD_PLAN_CATALOG.pro.earlybirdAmountKrw),
+    }),
 } satisfies Readonly<Record<PlanId, AnalysisPlan>>);
+
+const CATALOG_PLANS = Object.values(ANALYSIS_PLAN_CATALOG);
+
+/** Largest followers/following count any plan accepts. */
+export const MAX_RELATIONSHIP_SIDE_COUNT = Math.max(
+    ...CATALOG_PLANS.map(plan => Math.max(
+        plan.relationshipCapacity.followers,
+        plan.relationshipCapacity.following
+    ))
+);
+
+/** Largest detailed mutual screening limit any plan grants. */
+export const MAX_DETAILED_MUTUAL_COUNT = Math.max(
+    ...CATALOG_PLANS.map(plan => plan.detailedMutualLimit)
+);
+
+/** The detailed mutual limits a request may pin, one per plan. */
+export const DETAILED_MUTUAL_LIMITS = [300, 600, 900, 1_200] as const;
 
 export type RelationshipCounts = Readonly<{
     followers: number;
@@ -177,6 +231,14 @@ function validatedCounts(counts: RelationshipCounts): RelationshipCounts {
     return Object.freeze({ ...counts });
 }
 
+function catalogEntry(catalog: PlanEligibilityCatalog, planId: PlanId): PlanEligibilityEntry {
+    const entry = catalog[planId];
+    if (entry === undefined) {
+        throw new RangeError(`${planId} is not part of the plan catalog.`);
+    }
+    return entry;
+}
+
 function supportsCounts(
     plan: Pick<AnalysisPlan, 'relationshipCapacity'>,
     counts: RelationshipCounts
@@ -214,7 +276,7 @@ export function getEffectivePlanLaunchStatus(
 ): PlanLaunchStatus {
     const override = overrides[planId];
     if (override === undefined) {
-        return catalog[planId].launchStatus;
+        return catalogEntry(catalog, planId).launchStatus;
     }
     if (!isPlanLaunchStatusOverrideAllowed(planId, override, catalog)) {
         throw new RangeError(
@@ -229,7 +291,7 @@ export function isPlanLaunchStatusOverrideAllowed(
     effectiveStatus: PlanLaunchStatus,
     catalog: PlanEligibilityCatalog = ANALYSIS_PLAN_CATALOG
 ): boolean {
-    const configuredStatus = catalog[planId].launchStatus;
+    const configuredStatus = catalogEntry(catalog, planId).launchStatus;
     const restrictiveness: Record<PlanLaunchStatus, number> = {
         disabled: 0,
         test_only: 1,
@@ -244,25 +306,26 @@ export function determinePlanEligibility(
 ): PlanEligibility {
     const counts = validatedCounts(input);
     const resolved = resolvedOptions(options);
-    const capacityRequiredPlanIndex = PLAN_IDS.findIndex(planId => (
-        supportsCounts(resolved.catalog[planId], counts)
+    const planIds = snapshotPlanIds(Object.keys(resolved.catalog));
+    const capacityRequiredPlanIndex = planIds.findIndex(planId => (
+        supportsCounts(catalogEntry(resolved.catalog, planId), counts)
     ));
 
     if (capacityRequiredPlanIndex === -1) {
-        const plus = resolved.catalog.plus;
+        const topPlan = catalogEntry(resolved.catalog, planIds[planIds.length - 1]);
         return Object.freeze({
             status: 'blocked',
             reason: 'over_plus_capacity',
             counts,
             maximumSupported: Object.freeze({
-                followers: plus.relationshipCapacity.followers,
-                following: plus.relationshipCapacity.following,
+                followers: topPlan.relationshipCapacity.followers,
+                following: topPlan.relationshipCapacity.following,
             }),
         });
     }
 
-    const capacityRequiredPlanId = PLAN_IDS[capacityRequiredPlanIndex];
-    const selectablePlanIds = PLAN_IDS.slice(capacityRequiredPlanIndex).filter(planId => (
+    const capacityRequiredPlanId = planIds[capacityRequiredPlanIndex];
+    const selectablePlanIds = planIds.slice(capacityRequiredPlanIndex).filter(planId => (
         planSupportsAccessMode(
             getEffectivePlanLaunchStatus(
                 planId,
@@ -347,11 +410,12 @@ export function buildPlanSelectionCards(
     const counts = validatedCounts(input);
     const resolved = resolvedOptions(options);
     const eligibility = determinePlanEligibility(counts, resolved);
-    const capacityRequiredPlanIndex = PLAN_IDS.findIndex(planId => (
-        supportsCounts(resolved.catalog[planId], counts)
+    const planIds = snapshotPlanIds(Object.keys(resolved.catalog));
+    const capacityRequiredPlanIndex = planIds.findIndex(planId => (
+        supportsCounts(catalogEntry(resolved.catalog, planId), counts)
     ));
 
-    return Object.freeze(PLAN_IDS.map((planId, index): PlanSelectionCardState => {
+    return Object.freeze(planIds.map((planId, index): PlanSelectionCardState => {
         const launchStatus = getEffectivePlanLaunchStatus(
             planId,
             resolved.launchStatusOverrides,

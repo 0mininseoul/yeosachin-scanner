@@ -8,6 +8,8 @@ import {
 } from '../../../../lib/domain/earlybird/catalog';
 import {
     ANALYSIS_PLAN_CATALOG,
+    LEGACY_PLAN_IDS,
+    OFFERED_PLAN_IDS,
     PLAN_PRICING_VERSION,
 } from '@/lib/domain/analysis/plan-catalog';
 
@@ -38,6 +40,14 @@ describe('earlybird presale catalog', () => {
             serverLimit: 10,
             fulfillment: 'groble_payment',
         });
+        expect(EARLYBIRD_PLAN_CATALOG.pro).toEqual({
+            planId: 'pro',
+            referenceAmountKrw: 49_900,
+            earlybirdAmountKrw: 14_900,
+            displayDiscountPercent: 70,
+            serverLimit: 10,
+            fulfillment: 'groble_payment',
+        });
     });
 
     it('keeps the exact disclosure and version that must be persisted', () => {
@@ -58,11 +68,19 @@ describe('earlybird presale catalog', () => {
         expect(EARLYBIRD_PLAN_CATALOG.plus.earlybirdAmountKrw).toBe(
             ANALYSIS_PLAN_CATALOG.plus.price.amountKrw
         );
+        expect(EARLYBIRD_PLAN_CATALOG.pro.earlybirdAmountKrw).toBe(
+            ANALYSIS_PLAN_CATALOG.pro.price.amountKrw
+        );
     });
 
-    it('supports checkout for all three plans', () => {
+    it('supports checkout for every plan in the catalog', () => {
         expect(isPaidEarlybirdPlanId('basic')).toBe(true);
         expect(isPaidEarlybirdPlanId('standard')).toBe(true);
         expect(isPaidEarlybirdPlanId('plus')).toBe(true);
+        expect(isPaidEarlybirdPlanId('pro')).toBe(true);
+    });
+
+    it('keeps Pro supported but not offered until the launch PR', () => {
+        expect(OFFERED_PLAN_IDS).toEqual(LEGACY_PLAN_IDS);
     });
 });
