@@ -216,7 +216,7 @@ const PROPERTY_VALIDATORS: Record<PropertyName, PropertyValidator> = {
     decision: enumValidator(['exclude', 'skip']),
     demo_mode: enumValidator(['success', 'fallback', 'waiting', 'result']),
     duration_ms: integerValidator(0, 86_400_000),
-    // The 판독기's 20-minute gift coupon at that moment (components/earlybird-gift.tsx).
+    // The 판독기's gift coupon (10 minutes since 2026-12-16, 20 before) at that moment (components/earlybird-gift.tsx).
     earlybird_gift: enumValidator(['none', 'active', 'expired']),
     after_graph_ms: integerValidator(0, 86_400_000),
     duration_range: enumValidator(['4_6', '5_8', '8_12', '10_15', '60_90_seconds']),

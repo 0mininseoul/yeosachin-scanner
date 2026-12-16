@@ -245,18 +245,24 @@ function StagePanel({ requestId, spec, step }: { requestId: string; spec: Number
     }, [cursor, filter, reload, requestId, spec.section]);
 
     const begin = () => { setLoading(true); setError(null); };
+    const changeFilter = (value: string) => { if (value === filter) return; begin(); setFilter(value); setCursor(0); };
+    // A public gender verdict (여성·남성·불명·조회 불가) is a narrower '공개' view, so '공개' stays selected above it.
+    const publicFilters = spec.publicFilters;
+    const listFilter = publicFilters?.some(option => option.value === filter) ? 'public' : filter;
     const reviewVersionMatches = Boolean(payload && editor.review && payload.summary.version === editor.review.bundleVersion);
 
     return <Card
         title={`${spec.number}단계 · ${step.title} 목록`}
         description={`${spec.subtitle} · ${step.measure} ${formatCount(step.done)} / ${formatCount(step.expected)}`}
         actions={<>
-            {spec.filters.length > 1 ? <Segmented label="목록 필터" value={filter}
-                onChange={value => { if (value === filter) return; begin(); setFilter(value); setCursor(0); }}
-                options={spec.filters} /> : null}
+            {spec.filters.length > 1 ? <Segmented label="목록 필터" value={listFilter} onChange={changeFilter} options={spec.filters} /> : null}
             {isFinalGender ? <GenderReviewActions editor={editor} versionMatches={reviewVersionMatches} /> : null}
         </>}
     >
+        {publicFilters && listFilter === 'public' ? <div className="ac-subfilter">
+            <span>공개 계정 성별</span>
+            <Segmented label="공개 계정 성별" value={filter} onChange={changeFilter} options={publicFilters} />
+        </div> : null}
         <ErrorNotice message={error} onRetry={() => { begin(); setReload(value => value + 1); }} />
         {editor.feedback?.error ? <ErrorNotice message={editor.feedback.message} /> : null}
         {editor.feedback && !editor.feedback.error ? <p className="ac-muted" role="status">{editor.feedback.message}</p> : null}

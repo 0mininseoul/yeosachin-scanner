@@ -132,6 +132,7 @@ td.ac-wrap { white-space: normal; min-width: 220px; max-width: 360px; }
 .ac-card-h h2 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.4; }
 .ac-card-h p { margin: 2px 0 0; font-size: 12.5px; font-weight: 450; color: var(--ac-muted); }
 .ac-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ac-subfilter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 18px; border-bottom: 1px solid var(--ac-line-soft); background: #f8f9fb; font-size: 12.5px; font-weight: 600; color: var(--ac-muted); }
 .ac-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 .ac-kpis--main { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .ac-kpi { display: flex; flex-direction: column; gap: 8px; padding: 16px 18px; }

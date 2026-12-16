@@ -9,11 +9,11 @@ import './earlybird-gift.css';
 
 /**
  * The 판독기 gift coupon (owner, 2026-12-13): the first plan screen of this browser comes with a gift box holding
- * "최대 69%" off, good for 20 minutes (lib/gift-coupon.ts). The coupon only frames the early-bird prices the cards
+ * the best early-bird discount ("최대 70%" since Pro), good for 10 minutes (owner, 2026-12-16; it was 20) (lib/gift-coupon.ts). The coupon only frames the early-bird prices the cards
  * already sell: while it runs a top bar counts it down, and once it is over the cards show the list prices with no
  * early-bird bar. The checkout charges the early-bird price either way; only the screen changes.
  */
-export const EARLYBIRD_GIFT_WINDOW_MS = 20 * 60_000;
+export const EARLYBIRD_GIFT_WINDOW_MS = 10 * 60_000;
 export const earlybirdGift = createGiftCoupon('earlybird-gift-coupon', EARLYBIRD_GIFT_WINDOW_MS);
 
 /** The coupon's headline: the best early-bird discount of any plan ("최대 69%"). */
