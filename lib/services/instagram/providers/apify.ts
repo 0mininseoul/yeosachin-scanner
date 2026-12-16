@@ -69,7 +69,7 @@ export const APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID = 'apify/instagram-followers-f
 export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
 /** The official Actor's per-run ceiling: 1,500 rows x $0.002. */
 export const APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD = 3.0;
-const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
+export const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
 export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
 const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
 const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;

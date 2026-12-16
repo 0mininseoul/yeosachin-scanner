@@ -198,6 +198,30 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
     return { ledgerId: reservation.id, attempt: reservation.attempt, rows };
 }
 
+/**
+ * The rows of the latest run of one operation that was set aside as too short, read again from the provider, or null
+ * when there is none. A first list's second read adds them to its own (see checks.ts). A run the provider no longer
+ * has gives no rows; a read that fails is tried again later (checks.ts stops waiting for it after a few tries).
+ */
+export async function readCherryShortRun(
+    ownerKey: string, operation: string, deadlineAtMs: number, deps: CherryRunDeps = defaultDeps,
+): Promise<unknown[] | null> {
+    const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('run_id, credential_slot, requested_items')
+        .eq('owner_key', ownerKey).eq('operation', operation).eq('status', 'failed').eq('error_code', 'incomplete')
+        .not('run_id', 'is', null).order('attempt', { ascending: false }).limit(1).maybeSingle();
+    assertNoDatabaseError('provider_run_short', error);
+    if (!data) return null;
+    const client = deps.client(data.credential_slot as ApifyCredentialSlot);
+    let run;
+    try {
+        run = await withinInvocationDeadline(client.run(String(data.run_id)).get(), deadlineAtMs);
+    } catch {
+        throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+    }
+    if (!run?.defaultDatasetId) return [];
+    return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
+}
+
 /** A finished run whose data cannot be used; the next try starts a new run. */
 export async function rejectCherryRun(ledgerId: string, code: string, deps: CherryRunDeps = defaultDeps): Promise<void> {
     await deps.update(ledgerId, { status: 'failed', error_code: code });

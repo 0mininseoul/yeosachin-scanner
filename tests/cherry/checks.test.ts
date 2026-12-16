@@ -6,7 +6,7 @@ import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
 import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
 import { runCherryActor, type CherryRunDeps, type CherryRunRequest } from '@/lib/services/cherry/provider-runs';
-import { DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
+import { APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
 
 const CREATED = '2026-12-02T22:00:00.000Z';
@@ -21,12 +21,18 @@ const profileRow = (overrides: Record<string, unknown> = {}) => ({
 const listRow = (direction: 'Followers' | 'Following', id: number) => ({
     username_scrape: 'target', type: direction, id, username: `u${id}`, full_name: '', is_private: false, is_verified: false, profile_pic_url: 'x',
 });
+const officialRow = (direction: 'followers' | 'following', id: number) => ({
+    sourceUsername: 'target', type: direction === 'followers' ? 'follower' : 'following', userId: String(id), username: `u${id}`,
+    fullName: '', profilePicUrl: 'https://x', isPrivate: false, isVerified: false,
+});
 const ids = (from: number, count: number) => Array.from({ length: count }, (_, index) => from + index);
 
 function setup(options: {
     profile?: Record<string, unknown> | null; followers?: number[]; following?: number[]; subscription?: Partial<CherrySubscription>;
     settings?: Partial<CherrySettings>; relations?: Map<string, CherryRelation>; attempt?: number; rowsUsed?: number;
     suspended?: boolean; history?: CherryCountRecord[];
+    /** A first list's earlier short read, and what the official Actor returns after it. */
+    earlier?: { followers?: number[]; following?: number[] }; official?: { followers?: number[]; following?: number[] };
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
@@ -49,6 +55,11 @@ function setup(options: {
             items_used: 0, items_period_start: CREATED, ...options.subscription,
         }) as CherrySubscription,
         reject,
+        shortRun: async (_owner, op) => {
+            const direction = op.startsWith('followers') ? 'Followers' : 'Following';
+            const list = direction === 'Followers' ? options.earlier?.followers : options.earlier?.following;
+            return list ? list.map(id => listRow(direction, id)) : null;
+        },
         rpc: async <T,>(name: string, params: Record<string, unknown>) => { calls.push({ name, params }); return {} as T; },
         run: async request => {
             runs.push(request);
@@ -56,6 +67,10 @@ function setup(options: {
                 return { ledgerId: 'p', attempt: 1, rows: options.profile === null ? [] : [options.profile ?? profileRow()] };
             }
             const direction = request.operation.startsWith('followers') ? 'Followers' : 'Following';
+            if (request.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
+                const kind = direction === 'Followers' ? 'followers' : 'following';
+                return { ledgerId: `${kind}-official`, attempt: 1, rows: (options.official?.[kind] ?? []).map(id => officialRow(kind, id)) };
+            }
             const list = direction === 'Followers' ? options.followers ?? [] : options.following ?? [];
             return { ledgerId: direction, attempt: options.attempt ?? 1, rows: list.slice(0, request.items).map(id => listRow(direction, id)) };
         },
@@ -165,16 +180,55 @@ describe('cherry check', () => {
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'list_incomplete' });
         expect(reject).toHaveBeenCalledWith('Followers', 'incomplete');
         expect(payload(calls)).toBeUndefined();
-        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete', p_delay_seconds: 600 } });
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete', p_delay_seconds: 60 } });
     });
 
-    it('keeps four quick tries for a first list, which has no next day', async () => {
-        const defer = async (attempt: number) => {
-            const { deps, calls } = setup({ followers: ids(1, 20), following: ids(1, 30), subscription: { status: 'preparing' }, attempt });
-            await processCherryCheck(check('baseline'), NOW + 500_000, deps);
-            return [calls.at(-1)?.params.p_delay_seconds, calls.at(-1)?.params.p_terminal];
+    it('reads a short first list once more with the official Actor and judges the two reads together', async () => {
+        // The first read held 27 of 30 followers (90%); the official one 27 too, but two the first missed: 29 together.
+        const { deps, runs, calls, reject } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 27) }, official: { followers: [...ids(3, 25), 28, 29] },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.map(run => [run.operation, run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID])).toEqual([
+            ['profile_s0', false], ['followers_official_s0', true], ['following_s0', false],
+        ]);
+        expect(runs[1]).toMatchObject({ slot: 'secondary', input: { usernames: ['target'], dataToScrape: 'followers' }, estimatedUsdPerItem: 0.0014 });
+        expect(reject).not.toHaveBeenCalled();
+        expect(payload(calls)).toMatchObject({ followers: { count: 30, gap: 1 }, following: { count: 30, gap: 0 } });
+    });
+
+    it('leaves a first list to the operator when even both reads together hold under 93%', async () => {
+        const { deps, calls, reject } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 26) }, official: { followers: ids(1, 26) },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'failed', code: 'list_incomplete' });
+        expect(reject).toHaveBeenCalledWith('followers-official', 'incomplete');
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: true, p_error: 'list_incomplete' } });
+    });
+
+    it('waits a few tries for an unreadable first read, then judges the second read on its own', async () => {
+        const unreadable = async (attempts: number) => {
+            const { deps, runs } = setup({ following: ids(101, 30), subscription: { status: 'preparing' }, official: { followers: ids(1, 29) } });
+            deps.shortRun = async (_owner, op) => {
+                if (op.startsWith('followers')) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+                return null;
+            };
+            const outcome = await processCherryCheck({ ...check('baseline'), attempts }, NOW + 500_000, deps);
+            return [outcome, runs.some(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)];
         };
-        expect([await defer(3), await defer(4)]).toEqual([[600, false], [600, true]]);
+        expect(await unreadable(2)).toEqual([{ outcome: 'deferred', code: 'short_run_unreadable' }, false]);
+        expect(await unreadable(3)).toEqual([{ outcome: 'done' }, true]);
+    });
+
+    it('never reads a daily list with the official Actor', async () => {
+        const { deps, runs } = setup({
+            profile: profileRow({ followersCount: 31, followsCount: 29 }), followers: ids(1, 20), following: ids(101, 29),
+            earlier: { followers: ids(1, 27) }, official: { followers: ids(1, 31) },
+        });
+        await processCherryCheck(check('daily'), NOW + 500_000, deps);
+        expect(runs.some(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)).toBe(false);
     });
 
     it('reads the retry of a short daily list against the first try\'s counts, and any other try against fresh ones', async () => {
