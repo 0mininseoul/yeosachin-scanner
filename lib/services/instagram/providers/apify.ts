@@ -71,7 +71,7 @@ export const APIFY_OFFICIAL_RELATIONSHIP_COST_PER_RESULT_USD = 0.002;
 export const APIFY_OFFICIAL_RELATIONSHIP_MAX_CHARGE_USD = 3.0;
 export const APIFY_OFFICIAL_RELATIONSHIP_BUILD = '0.0.227';
 export const APIFY_COREGENT_FOLLOWING_ACTOR_ID = 'coregent/instagram-followers-following-scraper';
-const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
+export const APIFY_COREGENT_FOLLOWING_BUILD = '1.0.13';
 const APIFY_COREGENT_FOLLOWING_TIMEOUT_SECS = 110;
 // Reserve the highest slot rate, including the actor start fee scheduled for December 16.
 const APIFY_COREGENT_FOLLOWING_COST_PER_RESULT_USD = 0.00125;

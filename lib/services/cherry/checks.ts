@@ -1,7 +1,7 @@
 import { type CherryAvatarSource, cherryAvatarSources, noteCherryAvatars } from './avatar-sources';
 import {
-    APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_BUILD, APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID,
-    DEFAULT_APIFY_RELATIONSHIP_BUILD,
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_COREGENT_FOLLOWING_BUILD, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
+    APIFY_OFFICIAL_RELATIONSHIP_BUILD, APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD,
 } from '@/lib/services/instagram/providers/apify';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
@@ -12,11 +12,15 @@ import {
 import { cherryProfileSlot } from './apify-slots';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import {
-    CHERRY_LIST_MIN, CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM, CHERRY_PROFILE_USD, CHERRY_RELATIONSHIP_USD_PER_ITEM,
-    officialRelationshipInput, officialRelationshipMaxCharge, parseOfficialRelationshipRows, parseProfileRows,
-    parseRelationshipRows, relationshipInput, relationshipMaxCharge, type CherryProfile, type CherryProfileResult,
+    CHERRY_COREGENT_RELATIONSHIP_USD_PER_ITEM, CHERRY_COREGENT_RELATIONSHIP_USD_PER_RUN, CHERRY_LIST_MIN,
+    CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM, CHERRY_PROFILE_USD, CHERRY_RELATIONSHIP_USD_PER_ITEM, coregentRelationshipInput,
+    coregentRelationshipMaxCharge, officialRelationshipInput, officialRelationshipMaxCharge, parseCoregentRelationshipRows,
+    parseOfficialRelationshipRows, parseProfileRows, parseRelationshipRows, relationshipInput, relationshipMaxCharge,
+    type CherryProfile, type CherryProfileResult,
 } from './instagram';
-import { readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult } from './provider-runs';
+import {
+    hasCherryShortRun, readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult,
+} from './provider-runs';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 import {
     isCherryTargetBlocked, loadCherryCountHistory, loadCherryRelations, loadCherrySettings, loadCherrySubscription,
@@ -36,13 +40,18 @@ const HIDDEN_ALLOWANCE = 3;
 const PROFILE_REUSE_SECONDS = 45 * 60;
 const LIST_REUSE_SECONDS = 12 * 3600;
 /**
- * A short daily list is read once more an hour later, then left to the next day. Reads minutes apart came back cut at
- * the same place (2026-12-15: 277 of 352 four times in 33 minutes), and every failed read is paid for and counts
- * against the month's rows. The retry keeps the first try's public counts (see collectCherryProfiles' reuse below), so
- * it reads the same lists against the same numbers.
+ * A short daily list is read once more an hour later by coregent's Actor, then left to the next day. Reads by the same
+ * Actor minutes apart came back cut at the same place (2026-12-15: 277 of 352 four times in 33 minutes; 11 of 11
+ * retries the same), and every failed read is paid for and counts against the month's rows. The retry keeps the first
+ * try's public counts (see collectCherryProfiles' reuse below), so it reads the same lists against the same numbers,
+ * and is judged on both reads together at the first read's bar.
  */
-const DAILY_LIST_TRIES = 2;
 const DAILY_LIST_RETRY_SECONDS = 3600;
+/**
+ * How long a short list's retry keeps the first try's counts: the whole life of a daily check (cherry_claim_checks
+ * expires one after 20 hours), so a retry the second read itself delays is still judged against the same numbers.
+ */
+const LIST_RETRY_PROFILE_REUSE_SECONDS = 20 * 3600;
 /**
  * A first list has no next day: a new member waits for it. A short one is read once more at once by the official Actor,
  * because reads minutes apart by the same Actor were always identical (11 of 11 retries, 2026-12-15..16), and the two
@@ -52,6 +61,36 @@ const DAILY_LIST_RETRY_SECONDS = 3600;
 const BASELINE_SECOND_READ_SECONDS = 60;
 /** Tries that wait for the first read to be read again; after them the second read is judged on its own. */
 const SHORT_RUN_TRIES = 3;
+
+/** Another Actor that reads a short list once more; its rows are added to the short read's (see collectSecondList). */
+interface CherrySecondReader {
+    name: string; actorId: string; actorBuild: string; coverage: number; usdPerItem: number; usdPerRun?: number;
+    /** Dataset rows beyond the accounts, such as a summary row. */
+    extraRows: number;
+    memoryMbytes?(direction: CherryDirection): number | undefined;
+    input(username: string, direction: CherryDirection, limit: number): unknown;
+    maxCharge(limit: number): number;
+    parse(rows: readonly unknown[], username: string, direction: CherryDirection): CherryListAccount[];
+}
+
+/** A first list's second read (owner, 2026-12-16): the official Actor, judged at 93%. */
+const FIRST_LIST_READER: CherrySecondReader = {
+    name: 'official', actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, actorBuild: APIFY_OFFICIAL_RELATIONSHIP_BUILD,
+    coverage: CHERRY_SECOND_LIST_COVERAGE, usdPerItem: CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM, extraRows: 0,
+    input: officialRelationshipInput, maxCharge: officialRelationshipMaxCharge, parse: parseOfficialRelationshipRows,
+};
+
+/**
+ * A daily list's second read (owner, 2026-12-16): coregent's Actor, cheaper than the official one ($0.001 a row and a
+ * $0.005 start against $0.0014), judged at the daily 95%. The paid analysis gives its followers read 1 GB.
+ */
+const DAILY_LIST_READER: CherrySecondReader = {
+    name: 'coregent', actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, actorBuild: APIFY_COREGENT_FOLLOWING_BUILD,
+    coverage: CHERRY_LIST_COVERAGE, usdPerItem: CHERRY_COREGENT_RELATIONSHIP_USD_PER_ITEM,
+    usdPerRun: CHERRY_COREGENT_RELATIONSHIP_USD_PER_RUN, extraRows: 1,
+    memoryMbytes: direction => direction === 'followers' ? 1_024 : undefined,
+    input: coregentRelationshipInput, maxCharge: coregentRelationshipMaxCharge, parse: parseCoregentRelationshipRows,
+};
 /** A direction is read again after this long even when its public count never moved. */
 const RELIST_DAYS = 14;
 
@@ -60,6 +99,8 @@ export interface CherryCheckDeps {
     reject(ledgerId: string, code: string): Promise<void>;
     /** The rows of an operation's latest read set aside as too short, or null (see readCherryShortRun). */
     shortRun(ownerKey: string, operation: string, deadlineAtMs: number): Promise<unknown[] | null>;
+    /** Whether any of these operations has a read set aside as too short (see hasCherryShortRun). */
+    hasShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean>;
     rpc<T>(name: string, params: Record<string, unknown>): Promise<T>;
     loadSubscription(id: string): Promise<CherrySubscription | null>;
     loadRelations(id: string): Promise<Map<string, CherryRelation>>;
@@ -81,6 +122,7 @@ const defaultDeps: CherryCheckDeps = {
     run: request => runCherryActor(request),
     reject: (id, code) => rejectCherryRun(id, code),
     shortRun: (ownerKey, op, deadlineAtMs) => readCherryShortRun(ownerKey, op, deadlineAtMs),
+    hasShortRun: (ownerKey, operations) => hasCherryShortRun(ownerKey, operations),
     rpc: (name, params) => cherryRpc(name, params),
     loadSubscription: loadCherrySubscription,
     loadRelations: loadCherryRelations,
@@ -165,12 +207,13 @@ async function collectList(input: {
     const limit = Math.max(CHERRY_LIST_MIN, Math.min(HARD_LIST_LIMIT, declared + 10));
     const ownerKey = `check:${input.check.id}`;
     const baseline = input.check.kind === 'baseline';
-    if (baseline) {
-        const earlier = await deps.shortRun(ownerKey, operation(input.direction, input.check), input.deadlineAtMs).catch(error => {
-            if (error instanceof CherryDeferError && input.check.attempts >= SHORT_RUN_TRIES) return [];
-            throw error;
-        });
-        if (earlier) return collectSecondList({ ...input, declared, limit, ownerKey, earlier }, deps);
+    const earlier = await deps.shortRun(ownerKey, operation(input.direction, input.check), input.deadlineAtMs).catch(error => {
+        if (error instanceof CherryDeferError && input.check.attempts >= SHORT_RUN_TRIES) return [];
+        throw error;
+    });
+    if (earlier) {
+        const reader = baseline ? FIRST_LIST_READER : DAILY_LIST_READER;
+        return collectSecondList({ ...input, declared, limit, ownerKey, earlier, reader }, deps);
     }
     const result = await deps.run({
         ownerKey, operation: operation(input.direction, input.check),
@@ -190,28 +233,29 @@ async function collectList(input: {
     const fewHidden = result.attempt >= 2 && accounts.length > 0 && listGap(accounts.length, declared) <= HIDDEN_ALLOWANCE;
     if (!fewHidden && coverageRatio(accounts.length, declared) < CHERRY_LIST_COVERAGE) {
         await deps.reject(result.ledgerId, 'incomplete');
-        throw new CherryDeferError('list_incomplete', baseline ? { delaySeconds: BASELINE_SECOND_READ_SECONDS }
-            : { delaySeconds: DAILY_LIST_RETRY_SECONDS, terminal: result.attempt >= DAILY_LIST_TRIES });
+        throw new CherryDeferError('list_incomplete', { delaySeconds: baseline ? BASELINE_SECOND_READ_SECONDS : DAILY_LIST_RETRY_SECONDS });
     }
     return accounts;
 }
 
-/** A first list's second and last read, by the official Actor, added to the short first read. */
+/** A short list's second and last read, by another Actor, added to the short first read. */
 async function collectSecondList(input: {
     check: CherryCheck; subscription: CherrySubscription; profile: CherryProfile; direction: CherryDirection; deadlineAtMs: number;
-    declared: number; limit: number; ownerKey: string; earlier: readonly unknown[];
+    declared: number; limit: number; ownerKey: string; earlier: readonly unknown[]; reader: CherrySecondReader;
 }, deps: CherryCheckDeps): Promise<CherryListAccount[]> {
+    const { reader } = input;
+    const memory = reader.memoryMbytes?.(input.direction);
     const result = await deps.run({
-        ownerKey: input.ownerKey, operation: operation(`${input.direction}_official`, input.check),
-        subscriptionId: input.subscription.id, slot: 'secondary', actorId: APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID,
-        actorBuild: APIFY_OFFICIAL_RELATIONSHIP_BUILD, input: officialRelationshipInput(input.profile.username, input.direction, input.limit),
-        items: input.limit, maxChargeUsd: officialRelationshipMaxCharge(input.limit),
-        estimatedUsdPerItem: CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM,
+        ownerKey: input.ownerKey, operation: operation(`${input.direction}_${reader.name}`, input.check),
+        subscriptionId: input.subscription.id, slot: 'secondary', actorId: reader.actorId, actorBuild: reader.actorBuild,
+        input: reader.input(input.profile.username, input.direction, input.limit), items: input.limit + reader.extraRows,
+        maxChargeUsd: reader.maxCharge(input.limit), estimatedUsdPerItem: reader.usdPerItem,
+        ...(reader.usdPerRun ? { estimatedUsdPerRun: reader.usdPerRun } : {}), ...(memory ? { memoryMbytes: memory } : {}),
         timeoutSecs: 900, deadlineAtMs: input.deadlineAtMs, reuseSeconds: LIST_REUSE_SECONDS,
     });
     let second: CherryListAccount[];
     try {
-        second = parseOfficialRelationshipRows(result.rows, input.profile.username, input.direction);
+        second = reader.parse(result.rows, input.profile.username, input.direction);
     } catch {
         await deps.reject(result.ledgerId, 'schema');
         throw new CherryDeferError('list_schema', { delaySeconds: 1800 });
@@ -224,7 +268,7 @@ async function collectSecondList(input: {
     }
     const accounts = unionLists(second, first);
     const fewHidden = accounts.length > 0 && listGap(accounts.length, input.declared) <= HIDDEN_ALLOWANCE;
-    if (!fewHidden && coverageRatio(accounts.length, input.declared) < CHERRY_SECOND_LIST_COVERAGE) {
+    if (!fewHidden && coverageRatio(accounts.length, input.declared) < reader.coverage) {
         await deps.reject(result.ledgerId, 'incomplete');
         throw new CherryDeferError('list_incomplete', { delaySeconds: 0, terminal: true });
     }
@@ -333,13 +377,15 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     }
     // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
     // read only when the free account fails.
-    // A retry after a short list keeps the first try's counts; any other try (a private target's second look an hour
-    // later included) buys a fresh one.
-    const listRetry = check.kind === 'daily' && check.error_code === 'list_incomplete';
+    // A short list's retry keeps the first try's counts whatever delayed it since (its second read still running, the
+    // first read not readable at once); any other try (a private target's second look an hour later included) buys a
+    // fresh one. The ledger, not the last error, says whether a list came back short.
+    const listRetry = check.kind === 'daily'
+        && await deps.hasShortRun(`check:${check.id}`, CHERRY_DIRECTIONS.map(direction => operation(direction, check)));
     const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
         subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
-        ...(listRetry ? { reuseSeconds: DAILY_LIST_RETRY_SECONDS + 15 * 60 } : {}),
+        ...(listRetry ? { reuseSeconds: LIST_RETRY_PROFILE_REUSE_SECONDS } : {}),
     }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {

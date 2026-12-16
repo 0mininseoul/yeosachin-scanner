@@ -23,6 +23,9 @@ export interface CherryRunRequest {
     /** Runtime cap; a little above the billing ceiling so the last charge does not abort the run. */
     executionMaxChargeUsd?: number;
     estimatedUsdPerItem: number;
+    /** A fee charged once a run, such as an Actor's start fee. */
+    estimatedUsdPerRun?: number;
+    memoryMbytes?: number;
     timeoutSecs: number;
     deadlineAtMs: number;
     /** A finished run younger than this is read again instead of being bought again. */
@@ -154,6 +157,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
             run = await startOrResumeApifyActor(client, request.actorId, request.input, {
                 logicalProvider: 'apify', credentialSlot: reservation.slot,
                 ...(request.actorBuild ? { actorBuild: request.actorBuild } : {}),
+                ...(request.memoryMbytes ? { memoryMbytes: request.memoryMbytes } : {}),
                 timeoutSecs: request.timeoutSecs, maxItems: request.items,
                 maxTotalChargeUsd: Number(reservation.maxChargeUsd),
                 executionMaxTotalChargeUsd: Math.max(request.executionMaxChargeUsd ?? 0, Number(reservation.maxChargeUsd)),
@@ -193,7 +197,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
     // Reading a finished run again must not make it look newly finished.
     if (reservation.status !== 'succeeded') await deps.update(reservation.id, {
         status: 'succeeded', items_returned: rows.length, finished_at: new Date().toISOString(),
-        estimated_cost_usd: Number((rows.length * request.estimatedUsdPerItem).toFixed(6)),
+        estimated_cost_usd: Number((rows.length * request.estimatedUsdPerItem + (request.estimatedUsdPerRun ?? 0)).toFixed(6)),
     });
     return { ledgerId: reservation.id, attempt: reservation.attempt, rows };
 }
@@ -220,6 +224,14 @@ export async function readCherryShortRun(
     }
     if (!run?.defaultDatasetId) return [];
     return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
+}
+
+/** Whether any of these operations has a read set aside as too short: the check is a short list's retry. */
+export async function hasCherryShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean> {
+    const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('id')
+        .eq('owner_key', ownerKey).in('operation', [...operations]).eq('status', 'failed').eq('error_code', 'incomplete').limit(1);
+    assertNoDatabaseError('provider_run_short_any', error);
+    return (data ?? []).length > 0;
 }
 
 /** A finished run whose data cannot be used; the next try starts a new run. */

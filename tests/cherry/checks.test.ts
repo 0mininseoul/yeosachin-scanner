@@ -6,7 +6,9 @@ import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
 import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
 import { runCherryActor, type CherryRunDeps, type CherryRunRequest } from '@/lib/services/cherry/provider-runs';
-import { APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
+import {
+    APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD,
+} from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
 
 const CREATED = '2026-12-02T22:00:00.000Z';
@@ -25,6 +27,16 @@ const officialRow = (direction: 'followers' | 'following', id: number) => ({
     sourceUsername: 'target', type: direction === 'followers' ? 'follower' : 'following', userId: String(id), username: `u${id}`,
     fullName: '', profilePicUrl: 'https://x', isPrivate: false, isVerified: false,
 });
+const coregentRows = (direction: 'followers' | 'following', list: number[]) => {
+    const relationshipType = direction === 'followers' ? 'FOLLOWER' : 'FOLLOWING';
+    const sourceProfile = { username: 'target', id: '9001' };
+    return [
+        ...list.map(id => ({ rowType: 'relationship', relationshipType, sourceProfile, user: {
+            id: String(id), username: `u${id}`, fullName: '', profilePicUrl: 'https://x', isPrivate: false, isVerified: false,
+        } })),
+        { rowType: 'summary', relationshipType, sourceProfile, coverage: { rowsReturned: list.length, filteredOut: 0 } },
+    ];
+};
 const ids = (from: number, count: number) => Array.from({ length: count }, (_, index) => from + index);
 
 function setup(options: {
@@ -33,6 +45,7 @@ function setup(options: {
     suspended?: boolean; history?: CherryCountRecord[];
     /** A first list's earlier short read, and what the official Actor returns after it. */
     earlier?: { followers?: number[]; following?: number[] }; official?: { followers?: number[]; following?: number[] };
+    coregent?: { followers?: number[]; following?: number[] };
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
@@ -60,6 +73,7 @@ function setup(options: {
             const list = direction === 'Followers' ? options.earlier?.followers : options.earlier?.following;
             return list ? list.map(id => listRow(direction, id)) : null;
         },
+        hasShortRun: async () => Boolean(options.earlier),
         rpc: async <T,>(name: string, params: Record<string, unknown>) => { calls.push({ name, params }); return {} as T; },
         run: async request => {
             runs.push(request);
@@ -70,6 +84,10 @@ function setup(options: {
             if (request.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID) {
                 const kind = direction === 'Followers' ? 'followers' : 'following';
                 return { ledgerId: `${kind}-official`, attempt: 1, rows: (options.official?.[kind] ?? []).map(id => officialRow(kind, id)) };
+            }
+            if (request.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) {
+                const kind = direction === 'Followers' ? 'followers' : 'following';
+                return { ledgerId: `${kind}-coregent`, attempt: 1, rows: coregentRows(kind, options.coregent?.[kind] ?? []) };
             }
             const list = direction === 'Followers' ? options.followers ?? [] : options.following ?? [];
             return { ledgerId: direction, attempt: options.attempt ?? 1, rows: list.slice(0, request.items).map(id => listRow(direction, id)) };
@@ -222,41 +240,56 @@ describe('cherry check', () => {
         expect(await unreadable(3)).toEqual([{ outcome: 'done' }, true]);
     });
 
-    it('never reads a daily list with the official Actor', async () => {
-        const { deps, runs } = setup({
-            profile: profileRow({ followersCount: 31, followsCount: 29 }), followers: ids(1, 20), following: ids(101, 29),
-            earlier: { followers: ids(1, 27) }, official: { followers: ids(1, 31) },
+    it('reads a short daily list once more with coregent and judges the two reads together at 95%', async () => {
+        // 31 followers: the first read held 28 (90%); coregent 28 too, with the two the first missed: 30 together (96.8%).
+        const { deps, runs, calls } = setup({
+            profile: profileRow({ followersCount: 31, followsCount: 29 }), following: ids(101, 29),
+            relations: stored(ids(1, 30), ids(101, 30)),
+            earlier: { followers: ids(1, 28) }, coregent: { followers: [...ids(3, 26), 29, 30] }, official: { followers: ids(1, 31) },
         });
-        await processCherryCheck(check('daily'), NOW + 500_000, deps);
+        expect(await processCherryCheck(check('daily'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.map(run => run.operation)).toEqual(['profile_s0', 'followers_coregent_s0', 'following_s0']);
+        expect(runs[1]).toMatchObject({
+            actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, slot: 'secondary', items: 42, memoryMbytes: 1024,
+            input: { profiles: ['target'], relationshipType: 'FOLLOWERS', maxFollowersPerProfile: 41 },
+            estimatedUsdPerItem: 0.001, estimatedUsdPerRun: 0.005,
+        });
         expect(runs.some(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)).toBe(false);
+        expect(payload(calls)).toMatchObject({ followers: { count: 31, gap: 1 } });
     });
 
     it('reads the retry of a short daily list against the first try\'s counts, and any other try against fresh ones', async () => {
-        const reuse = async (error_code: string | null) => {
-            const { deps, runs } = setup({});
-            await processCherryCheck({ ...check('daily'), attempts: 2, error_code }, NOW + 500_000, deps);
+        const reuse = async (error_code: string | null, short: boolean, kind: CherryCheck['kind'] = 'daily') => {
+            const { deps, runs } = setup({ ...(short ? { earlier: { followers: ids(1, 28) } } : {}) });
+            await processCherryCheck({ ...check(kind), attempts: 2, error_code }, NOW + 500_000, deps);
             return runs[0].reuseSeconds;
         };
-        expect([await reuse('list_incomplete'), await reuse('target_private'), await reuse(null)]).toEqual([4500, 2700, 2700]);
+        // Whatever delayed the retry since (its second read still running, say), the ledger's short read decides.
+        expect(await reuse('list_incomplete', true)).toBe(72_000);
+        expect(await reuse('provider_pending', true)).toBe(72_000);
+        expect([await reuse('target_private', false), await reuse(null, false), await reuse('list_incomplete', true, 'baseline')])
+            .toEqual([2700, 2700, 2700]);
     });
 
     it('reads a short list once more an hour later, then leaves it to the next day', async () => {
-        const defer = async (followers: number, attempt: number, failure_streak = 0) => {
+        const defer = async (followers: number, retry?: { earlier: number; coregent: number }, failure_streak = 0) => {
             const { deps, calls } = setup({
                 profile: profileRow({ followersCount: 100, followsCount: 31 }), followers: ids(1, followers), following: ids(1, 31),
-                subscription: { failure_streak }, attempt,
+                subscription: { failure_streak },
+                ...(retry ? { earlier: { followers: ids(1, retry.earlier) }, coregent: { followers: ids(1, retry.coregent) } } : {}),
             });
             await processCherryCheck(check('daily'), NOW + 500_000, deps);
             const last = calls.at(-1)!;
             return last.name === 'cherry_defer_check' ? [last.params.p_delay_seconds, last.params.p_terminal] : 'applied';
         };
-        expect(await defer(94, 1)).toEqual([3600, false]);
-        expect(await defer(94, 2)).toEqual([3600, true]);
+        expect(await defer(94)).toEqual([3600, false]);
         // Bad days before change nothing: the retry is the same one.
-        expect(await defer(80, 1, 3)).toEqual([3600, false]);
-        expect(await defer(95, 1)).toBe('applied');
+        expect(await defer(80, undefined, 3)).toEqual([3600, false]);
+        expect(await defer(95)).toBe('applied');
+        expect(await defer(0, { earlier: 94, coregent: 90 })).toEqual([0, true]);
+        expect(await defer(0, { earlier: 94, coregent: 95 })).toBe('applied');
         // A short list may miss three accounts once a retry agrees.
-        expect(await defer(97, 2)).toBe('applied');
+        expect(await defer(0, { earlier: 90, coregent: 97 })).toBe('applied');
     });
 
     it('drops an unusable profile run so the next try buys a new one', async () => {
