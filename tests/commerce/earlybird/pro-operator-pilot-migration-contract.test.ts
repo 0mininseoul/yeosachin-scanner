@@ -98,15 +98,15 @@ const PIN_REMOVALS = [
         name: 'pin_original_paid_public_display_name_triage',
         md5: '00b6332d235fc6d1cd7c8b5fa6035ae5',
         lines: [
-            { text: '\n              AND NOT paid.operator_paid_checkout_pilot', count: 5 },
-            { text: '\n          AND NOT paid.operator_paid_checkout_pilot', count: 1 },
+            { tag: 'l14', text: '\n              AND NOT paid.operator_paid_checkout_pilot', count: 5 },
+            { tag: 'l10', text: '\n          AND NOT paid.operator_paid_checkout_pilot', count: 1 },
         ],
     },
     {
         name: 'pin_original_paid_relationship_coverage_policy',
         md5: '54f2352747b5f7e96d4a550b3a91232c',
         lines: [
-            { text: "\n             AND (NOT paid.operator_paid_checkout_pilot OR paid.plan_id = 'pro')", count: 1 },
+            { tag: 'l13', text: "\n             AND (NOT paid.operator_paid_checkout_pilot OR paid.plan_id = 'pro')", count: 1 },
         ],
     },
 ] as const;
@@ -137,8 +137,8 @@ describe('operator pilot customer analysis pins migration', () => {
         for (const fn of PIN_REMOVALS) {
             expect(pinsMigration).toContain(fn.md5);
             for (const line of fn.lines) {
-                expect(pinsMigration).toContain(line.text);
-                expect(pinsMigration).toContain(`IS DISTINCT FROM ${line.count}`);
+                // each removed line is counted against its own expected number
+                expect(pinsMigration).toContain(`$${line.tag}$${line.text}$${line.tag}$) IS DISTINCT FROM ${line.count}`);
             }
         }
         expect(pinsMigration).toMatch(/length\('operator_paid_checkout_pilot'\) IS DISTINCT FROM 6/);
