@@ -120,15 +120,29 @@ function latestNotice(notifications: readonly Record<string, unknown>[], subscri
     };
 }
 
+/** A renewal comes a month or more after the first payment; a first list is in within a day of it. */
+const FIRST_PERIOD_GRACE_MS = 2 * 86_400_000;
+
+function periodStart(row: Record<string, unknown>): number | null {
+    const start = typeof row.current_period_start === 'string' ? Date.parse(row.current_period_start) : NaN;
+    const paid = typeof row.first_paid_at === 'string' ? Date.parse(row.first_paid_at) : NaN;
+    // The first period starts at the first payment: a grant's period starts only once its first list is in, and that
+    // list is the period's largest cost.
+    if (Number.isFinite(paid) && (!Number.isFinite(start) || start - paid < FIRST_PERIOD_GRACE_MS)) return paid;
+    return Number.isFinite(start) ? start : null;
+}
+
 /**
  * Each subscription's provider spend in its current billing period, one month or six as paid, from the run ledger's
- * per-row prices (see instagram.ts). Runs of the first list count toward the first period.
+ * per-row prices (see instagram.ts). The first period starts at the first payment, so its first list counts.
  */
 export async function cherryPeriodCosts(subscriptions: readonly Record<string, unknown>[]): Promise<Map<string, number>> {
-    const periods = new Map(subscriptions.flatMap(row => typeof row.current_period_start === 'string' ? [[String(row.id), {
-        from: Date.parse(row.current_period_start),
-        to: typeof row.current_period_end === 'string' ? Date.parse(row.current_period_end) : Infinity,
-    }] as const] : []));
+    const periods = new Map(subscriptions.flatMap(row => {
+        const from = periodStart(row);
+        return from === null ? [] : [[String(row.id), {
+            from, to: typeof row.current_period_end === 'string' ? Date.parse(row.current_period_end) : Infinity,
+        }] as const];
+    }));
     const costs = new Map<string, number>([...periods.keys()].map(id => [id, 0]));
     const since = Math.min(...[...periods.values()].map(period => period.from));
     const ids = [...periods.keys()];
