@@ -19,10 +19,20 @@ const scopedVertexRollupMigration = readFileSync(
     'utf8',
 );
 
+const proCostRollupMigration = readFileSync(
+    new URL(
+        '../../../supabase/migrations/20261216200000_include_pro_in_cost_rollups.sql',
+        import.meta.url,
+    ),
+    'utf8',
+);
+
 const REQUEST_ID = '80000000-0000-4000-8000-000000000001';
 const LEGACY_REQUEST_ID = '80000000-0000-4000-8000-000000000002';
 const SELFHOSTED_ZERO_REQUEST_ID = '80000000-0000-4000-8000-000000000003';
 const ANONYMOUS_ZERO_REQUEST_ID = '80000000-0000-4000-8000-000000000004';
+const PRO_FINISHED_REQUEST_ID = '80000000-0000-4000-8000-000000000005';
+const PRO_LIVE_REQUEST_ID = '80000000-0000-4000-8000-000000000006';
 const PREFLIGHT_ID = '70000000-0000-4000-8000-000000000001';
 const SELFHOSTED_ZERO_PREFLIGHT_ID = '70000000-0000-4000-8000-000000000003';
 const ANONYMOUS_ZERO_PREFLIGHT_ID = '70000000-0000-4000-8000-000000000004';
@@ -599,5 +609,61 @@ describe('analysis V2 per-order cost attribution migration', () => {
         } finally {
             await db.query('RESET ROLE');
         }
+    });
+
+    it('rolls up Pro requests and backfills the finished ones the old plan filter dropped', async () => {
+        // Production before the fix: the Pro migration already widened the snapshot CHECK, and a
+        // finished Pro request has an audit queue row but no cost row or snapshot.
+        await db.exec(`
+            ALTER TABLE public.analysis_v2_cost_rollup_snapshots
+                DROP CONSTRAINT analysis_v2_cost_snapshot_plan_check,
+                ADD CONSTRAINT analysis_v2_cost_snapshot_plan_check
+                    CHECK (plan_id IN ('basic', 'standard', 'plus', 'pro'));
+            CREATE TABLE public.analysis_order_audit_assembly_queue (request_id UUID PRIMARY KEY);
+            CREATE TABLE public.test_enqueued_order_audits (request_id UUID NOT NULL);
+            CREATE FUNCTION public.enqueue_analysis_order_audit_bundle(p_request_id UUID)
+            RETURNS JSONB LANGUAGE sql AS $$
+                INSERT INTO public.test_enqueued_order_audits VALUES (p_request_id)
+                RETURNING NULL::JSONB
+            $$;
+        `);
+        await db.query(`
+            INSERT INTO public.analysis_requests(
+                id, selected_plan_id_snapshot, plan_access_mode_snapshot,
+                status, policy_versions_snapshot, created_at, completed_at
+            ) VALUES ($1, 'pro', 'production', 'completed', '{}'::jsonb, $2, $2)
+        `, [PRO_FINISHED_REQUEST_ID, NOW]);
+        await db.query(
+            'INSERT INTO public.analysis_order_audit_assembly_queue(request_id) VALUES ($1)',
+            [PRO_FINISHED_REQUEST_ID],
+        );
+        const costRows = (requestId: string) => query<{ rollups: number; snapshots: number }>(db, `
+            SELECT (SELECT count(*)::int FROM public.analysis_v2_cost_rollups
+                     WHERE request_id = $1) AS rollups,
+                   (SELECT count(*)::int FROM public.analysis_v2_cost_rollup_snapshots
+                     WHERE request_id = $1 AND plan_id = 'pro') AS snapshots
+        `, [requestId]);
+        expect((await costRows(PRO_FINISHED_REQUEST_ID)).rows[0]).toEqual({ rollups: 0, snapshots: 0 });
+
+        await db.exec(proCostRollupMigration);
+
+        expect((await costRows(PRO_FINISHED_REQUEST_ID)).rows[0]).toEqual({ rollups: 1, snapshots: 1 });
+        const enqueued = await query<{ request_id: string }>(
+            db, 'SELECT request_id FROM public.test_enqueued_order_audits',
+        );
+        expect(enqueued.rows).toEqual([{ request_id: PRO_FINISHED_REQUEST_ID }]);
+
+        // A Pro request finishing after the fix gets its snapshot from the existing trigger.
+        await db.query(`
+            INSERT INTO public.analysis_requests(
+                id, selected_plan_id_snapshot, plan_access_mode_snapshot,
+                status, policy_versions_snapshot, created_at
+            ) VALUES ($1, 'pro', 'production', 'pending', '{}'::jsonb, $2)
+        `, [PRO_LIVE_REQUEST_ID, NOW]);
+        expect((await costRows(PRO_LIVE_REQUEST_ID)).rows[0]).toEqual({ rollups: 1, snapshots: 0 });
+        await db.query(`
+            UPDATE public.analysis_requests SET status = 'completed', completed_at = $2 WHERE id = $1
+        `, [PRO_LIVE_REQUEST_ID, NOW]);
+        expect((await costRows(PRO_LIVE_REQUEST_ID)).rows[0]).toEqual({ rollups: 1, snapshots: 1 });
     });
 });
