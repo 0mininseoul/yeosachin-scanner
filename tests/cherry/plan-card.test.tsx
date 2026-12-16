@@ -130,7 +130,7 @@ describe('cherry plan card', () => {
         const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
         expect(url).toBe('/api/cherry/checkout');
         expect(JSON.parse(String(init.body))).toEqual({
-            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v4',
+            targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion: 'cherry-2026-12-v5',
             consents: { terms: true, privacy: true, restriction: true },
         });
         expect(text()).toContain('지금은 신규 등록을 받지 않고 있어요.');
@@ -163,6 +163,7 @@ describe('cherry plan card', () => {
             targetCheckId: TARGET.id, offerCode: 'earlybird_6m', expectedAmountKrw: 39000, termsVersion,
             consents: { terms: true, privacy: true, restriction: true },
         });
+        expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v5')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v4')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v3')).success).toBe(true);
         expect(checkoutRequestSchema.safeParse(body('cherry-2026-12-v2')).success).toBe(true);
@@ -219,7 +220,7 @@ describe('cherry plan card', () => {
             expect(onSignIn).toHaveBeenCalledWith('pay', '6m');
             expect(fetchMock).not.toHaveBeenCalled();
             expect(JSON.parse(window.sessionStorage.getItem('cherry_pending_pay')!)).toMatchObject({
-                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4',
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v5',
             });
         });
 
@@ -233,7 +234,7 @@ describe('cherry plan card', () => {
         it('goes on with the waiting start after login, on the same plan and consents', async () => {
             fetchMock.mockResolvedValue({ status: 200, json: async () => ({ outcome: 'sales_closed' }) });
             window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
-                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v5', at: Date.now(),
             }));
             analytics.track.mockReset();
             await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="1m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
@@ -249,7 +250,7 @@ describe('cherry plan card', () => {
 
         it('shows a reservation price found at login instead of charging it unseen', async () => {
             window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
-                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v5', at: Date.now(),
             }));
             await act(async () => root.render(<CherryPlanCard offers={RESERVATION} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             expect(fetchMock).not.toHaveBeenCalled();
@@ -278,7 +279,7 @@ describe('cherry plan card', () => {
 
         it('does not go on with a start saved for another term than the one login came back on', async () => {
             window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
-                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v4', at: Date.now(),
+                checkId: TARGET.id, term: '1m', code: 'earlybird_monthly', priceKrw: 7900, termsVersion: 'cherry-2026-12-v5', at: Date.now(),
             }));
             await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             expect(fetchMock).not.toHaveBeenCalled();
@@ -296,7 +297,7 @@ describe('cherry plan card', () => {
 
         it('ignores a waiting start for another lookup or an old one', async () => {
             window.sessionStorage.setItem('cherry_pending_pay', JSON.stringify({
-                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v4', at: Date.now() - 31 * 60_000,
+                checkId: TARGET.id, term: '6m', code: 'earlybird_6m', priceKrw: 39000, termsVersion: 'cherry-2026-12-v5', at: Date.now() - 31 * 60_000,
             }));
             await act(async () => root.render(<CherryPlanCard offers={EARLYBIRD} initialTerm="6m" target={TARGET} email={null} onOffersChanged={vi.fn()} />));
             expect(fetchMock).not.toHaveBeenCalled();
