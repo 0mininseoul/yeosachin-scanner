@@ -120,12 +120,56 @@ function latestNotice(notifications: readonly Record<string, unknown>[], subscri
     };
 }
 
+/** A renewal comes a month or more after the first payment; a first list is in within a day of it. */
+const FIRST_PERIOD_GRACE_MS = 2 * 86_400_000;
+
+function periodStart(row: Record<string, unknown>): number | null {
+    const start = typeof row.current_period_start === 'string' ? Date.parse(row.current_period_start) : NaN;
+    const paid = typeof row.first_paid_at === 'string' ? Date.parse(row.first_paid_at) : NaN;
+    // The first period starts at the first payment: a grant's period starts only once its first list is in, and that
+    // list is the period's largest cost.
+    if (Number.isFinite(paid) && (!Number.isFinite(start) || start - paid < FIRST_PERIOD_GRACE_MS)) return paid;
+    return Number.isFinite(start) ? start : null;
+}
+
+/**
+ * Each subscription's provider spend in its current billing period, one month or six as paid, from the run ledger's
+ * per-row prices (see instagram.ts). The first period starts at the first payment, so its first list counts.
+ */
+export async function cherryPeriodCosts(subscriptions: readonly Record<string, unknown>[]): Promise<Map<string, number>> {
+    const periods = new Map(subscriptions.flatMap(row => {
+        const from = periodStart(row);
+        return from === null ? [] : [[String(row.id), {
+            from, to: typeof row.current_period_end === 'string' ? Date.parse(row.current_period_end) : Infinity,
+        }] as const];
+    }));
+    const costs = new Map<string, number>([...periods.keys()].map(id => [id, 0]));
+    const since = Math.min(...[...periods.values()].map(period => period.from));
+    const ids = [...periods.keys()];
+    for (let chunk = 0; chunk < ids.length; chunk += 50) {
+        for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('subscription_id, created_at, estimated_cost_usd')
+                .in('subscription_id', ids.slice(chunk, chunk + 50)).gte('created_at', new Date(since).toISOString())
+                .order('id').range(from, from + 999);
+            assertNoDatabaseError('admin_period_costs', error);
+            for (const run of data ?? []) {
+                const period = periods.get(String(run.subscription_id));
+                const at = Date.parse(String(run.created_at));
+                if (!period || at < period.from || at >= period.to) continue;
+                costs.set(String(run.subscription_id), (costs.get(String(run.subscription_id)) ?? 0) + Number(run.estimated_cost_usd ?? 0));
+            }
+            if ((data ?? []).length < 1000) break;
+        }
+    }
+    return costs;
+}
+
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
     const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
-        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, items_used, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
+        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
@@ -143,6 +187,8 @@ export async function loadCherryAdminOverview() {
             .eq('status', 'ended').not('groble_cycle_months', 'is', null).is('groble_terminated_at', null).eq('cancel_at_period_end', false)
             .order('ended_at', { ascending: true }).limit(100)),
     ]);
+    // The column alone goes blank when its read fails; the rest of the page still loads.
+    const periodCosts = await cherryPeriodCosts(subscriptions).catch(() => null);
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
@@ -150,6 +196,7 @@ export async function loadCherryAdminOverview() {
         offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
         subscriptions: subscriptions.map((row): Record<string, unknown> & {
             member_name: string | null; baseline_late: boolean; last_check: CherryLatestCheck | null; last_notice: CherryLatestNotice | null;
+            period_cost_usd: number | null;
         } => {
             const { users, ...rest } = row;
             // The same hour the Discord alert uses: the operator fixes a late first list by hand.
@@ -158,6 +205,7 @@ export async function loadCherryAdminOverview() {
             return {
                 ...rest, member_name: cherryMemberName(users), baseline_late: baselineLate,
                 last_check: latestCheck(checks, String(row.id)), last_notice: latestNotice(notifications, String(row.id)),
+                period_cost_usd: periodCosts?.get(String(row.id)) ?? null,
             };
         }),
         failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
@@ -373,7 +421,7 @@ export async function loadCherryMembers(input: unknown) {
     const ids = members.map(member => member.user_id);
     const subscriptions = ids.length === 0 ? [] : await rows('cherry_subscriptions', table => table
         .select('user_id, status, target_username, price_krw, current_period_end, created_at').in('user_id', ids)
-        .neq('status', 'awaiting_payment').order('created_at', { ascending: false }));
+        .not('first_paid_at', 'is', null).order('created_at', { ascending: false }));
     const latest = new Map<string, Record<string, unknown>>();
     for (const row of subscriptions) if (!latest.has(String(row.user_id))) latest.set(String(row.user_id), row);
     // Ever paid for an analysis, refunds included: the same rule as the analyzer's member list. Unknown (null) when the
@@ -412,7 +460,9 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
     const from = (page - 1) * PAGE_SIZE;
     let list = supabaseAdmin.from('cherry_subscriptions')
         .select('id, status, status_reason, target_username, price_krw, offer_code, payment_provider, variant, source, attribution, first_paid_at, current_period_end, cancel_at_period_end, ended_at, created_at, users!inner(email, phone_number_normalized), cherry_payments(cycle, provider, status, amount_krw, refunded_krw, paid_at, granted)', { count: 'exact' })
-        .neq('status', 'awaiting_payment');
+        // A subscription starts with its first payment (a grant sets it too); a checkout left on the Groble page, which
+        // ends as 'abandoned' a week later, never became one.
+        .not('first_paid_at', 'is', null);
     const filter = contactFilter(query);
     if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
     const [{ data, error, count }, paid] = await Promise.all([
@@ -584,7 +634,7 @@ export async function loadCherryTargetChecks(input: unknown) {
     // A lookup "became" a subscription when the same member registered the same account.
     const members = [...new Set(records.flatMap(row => row.user_id ? [row.user_id] : []))];
     const subscriptions = members.length === 0 ? [] : await rows('cherry_subscriptions', table => table
-        .select('user_id, target_username, status').in('user_id', members).neq('status', 'awaiting_payment')
+        .select('user_id, target_username, status').in('user_id', members).not('first_paid_at', 'is', null)
         .order('created_at', { ascending: false }));
     const subscribed = new Map<string, string>();
     for (const row of subscriptions) {

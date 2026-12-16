@@ -354,7 +354,7 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
             <p>&apos;기록&apos;을 누르면 그 계정의 자동 수집, 새 맞팔 리포트, 보낸 알림톡 문구를 날짜순으로 봐요. 끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</p>
         </div></div>
         <div className="ac-table-box"><table className="ac-table ac-ops-subs" aria-label="이용 중인 구독">
-            <thead><tr>{['회원', '계정', '상태', '최근 수집', '최근 알림', '요금', '이용 종료', '이번 달 수집', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+            <thead><tr>{['회원', '계정', '상태', '최근 수집', '최근 알림', '요금', '이용 종료', '이번 주기 원가', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
             <tbody>{rows.length === 0 ? <EmptyRow colSpan={9}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
                 const id = String(row.id);
                 const expanded = open === id;
@@ -373,7 +373,8 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
                     <td><LatestNotice notice={row.last_notice} /></td>
                     <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원`}</td>
                     <td className="ac-tabular">{day(row.current_period_end)}</td>
-                    <td className="ac-tabular ac-ops-num">{WON.format(Number(row.items_used ?? 0))}</td>
+                    <td className="ac-tabular ac-ops-num">{typeof row.period_cost_usd === 'number' ? `$${row.period_cost_usd.toFixed(2)}` : '-'}
+                        {Number(row.groble_cycle_months) > 0 ? <span className="ac-sub">{String(row.groble_cycle_months)}개월 주기</span> : null}</td>
                     <td className="ac-ops-row-acts">
                         <button type="button" className="ac-btn ac-btn--sm" aria-expanded={expanded} aria-controls={expanded ? panelId : undefined}
                             onClick={() => setOpen(expanded ? null : id)}>{expanded ? '기록 접기' : '기록'}</button>

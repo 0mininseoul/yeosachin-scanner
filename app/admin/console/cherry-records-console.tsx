@@ -144,7 +144,7 @@ export function CherrySubscriptionsView() {
             </tr>) : <EmptyRow colSpan={5}>{state ? (data?.byArm ? '아직 결제가 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
     </Card>
-    <Card title="구독 기록" description="결제까지 간 구독과 회차별 결제입니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
+    <Card title="구독 기록" description="결제를 마친 구독과 회차별 결제입니다. 결제 화면까지만 가고 결제하지 않은 신청은 넣지 않습니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}건` : ''}</span>
             <Search label="구독 검색" onSearch={query => setFilter({ query, page: 1 })} />
