@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PLAN_PRICING_VERSION } from '@/lib/domain/analysis/plan-catalog';
 
 // The 판독기 gift coupon (owner, 2026-12-13): the first plan screen of a browser comes in a gift box
-// with "최대 69%" off for 20 minutes; later ones open on the same clock, and once it is over the
+// with "최대 70%" off for 10 minutes (20 until 2026-12-16); later ones open on the same clock, and once it is over the
 // plans show list prices with no early-bird bar.
 
 const PREFLIGHT_ID = '10000000-0000-4000-8000-000000000001';
@@ -133,9 +133,9 @@ it('opens the gift box at the first plan screen of this browser, then the plans 
     expect(button('지금 분석하기')).toBeUndefined();
     expect(dialog()?.textContent).toContain('최대 70% 할인 쿠폰이도착했어요');
     expect(dialog()?.textContent).toContain('얼리버드 판독 특별 혜택');
-    expect(dialog()?.textContent).toContain('20분 한정 특별 할인');
+    expect(dialog()?.textContent).toContain('10분 한정 특별 할인');
     expect(dialog()?.textContent).not.toContain('판독기가 선물을 보냈어요');
-    expect(document.querySelector('.egm-timer')?.textContent).toMatch(/^혜택 종료까지 (19:5\d|20:00)$/);
+    expect(document.querySelector('.egm-timer')?.textContent).toMatch(/^혜택 종료까지 (09:5\d|10:00)$/);
     const started = JSON.parse(window.localStorage.getItem(STORAGE_KEY)!).startedAt as number;
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(tracked('earlybird_gift_shown')).toEqual([{ preflight_id: PREFLIGHT_ID }]);
@@ -148,7 +148,7 @@ it('opens the gift box at the first plan screen of this browser, then the plans 
     expect(tracked('earlybird_gift_claimed')).toEqual([{ preflight_id: PREFLIGHT_ID }]);
 
     const bar = container.querySelector('[data-gift-bar]');
-    expect(bar?.textContent).toMatch(/^최대 70%할인 혜택 종료까지(19:5\d|20:00)$/);
+    expect(bar?.textContent).toMatch(/^최대 70%할인 혜택 종료까지(09:5\d|10:00)$/);
     expect(container.textContent).not.toContain('얼리버드 할인 종료까지');
     expect(container.textContent).toContain('선물 쿠폰 적용 중');
     expect(container.textContent).toContain('3,900원');
@@ -165,7 +165,7 @@ it('gives the coupon once per browser: a later plan screen opens straight on the
     const given = window.localStorage.getItem(STORAGE_KEY);
     await tapDetails();
     expect(dialog()).toBeNull();
-    expect(container.querySelector('[data-gift-bar]')?.textContent).toMatch(/할인 혜택 종료까지1[45]:\d\d$/);
+    expect(container.querySelector('[data-gift-bar]')?.textContent).toMatch(/할인 혜택 종료까지0[45]:\d\d$/);
     expect(container.textContent).toContain('선물 쿠폰 적용 중');
     expect(window.localStorage.getItem(STORAGE_KEY)).toBe(given);
     expect(tracked('earlybird_gift_shown')).toEqual([]);
