@@ -612,6 +612,8 @@ describe('analysis V2 per-order cost attribution migration', () => {
     });
 
     it('rolls up Pro requests and backfills the finished ones the old plan filter dropped', async () => {
+        // Keep this case last: it changes the shared schema, and the Vertex case above compares the
+        // live view with the pre-fix view, which has no Pro rows.
         // Production before the fix: the Pro migration already widened the snapshot CHECK, and a
         // finished Pro request has an audit queue row but no cost row or snapshot.
         await db.exec(`
