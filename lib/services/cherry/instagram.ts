@@ -2,9 +2,17 @@ import { z } from 'zod';
 import { INSTAGRAM_USERNAME_PATTERN } from '@/lib/services/instagram/username';
 import type { CherryDirection, CherryListAccount } from './detection';
 
-/** Shapes of the two actors Cherry uses. Parsing keeps the stable account ID that other paths drop. */
-export const CHERRY_RELATIONSHIP_USD_PER_ITEM = 0.0007;
+/**
+ * Shapes of the actors Cherry uses. Parsing keeps the stable account ID that other paths drop.
+ * Row prices are what the 'secondary' account (SCALE plan, the actors' SILVER tier) is charged; the run records of
+ * 2026-12-16 show exactly $0.00065 and $0.0014 a row. Ceilings are the highest (FREE) tier, so a plan change cannot
+ * make a run stop short.
+ */
+export const CHERRY_RELATIONSHIP_USD_PER_ITEM = 0.00065;
 const RELATIONSHIP_CHARGE_CEILING_PER_ITEM = 0.00085;
+/** The official Apify Actor reads a first list that came back short once more (see checks.ts). */
+export const CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM = 0.0014;
+const OFFICIAL_RELATIONSHIP_CHARGE_CEILING_PER_ITEM = 0.002;
 export const CHERRY_PROFILE_USD = 0.0026;
 /** The actor rejects a smaller limit. */
 export const CHERRY_LIST_MIN = 25;
@@ -21,6 +29,17 @@ const relationshipRow = z.object({
     is_private: z.boolean(),
     is_verified: z.boolean(),
     profile_pic_url: z.string().nullish(),
+}).passthrough();
+
+const officialRelationshipRow = z.object({
+    sourceUsername: z.string().trim().min(1),
+    type: z.string().trim().min(1),
+    userId: decimalId,
+    username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+    fullName: z.string().nullish(),
+    isPrivate: z.boolean(),
+    isVerified: z.boolean(),
+    profilePicUrl: z.string().nullish(),
 }).passthrough();
 
 const httpsUrl = z.string().url().refine(value => value.startsWith('https://'));
@@ -83,6 +102,37 @@ export function relationshipInput(username: string, direction: CherryDirection, 
 
 export function relationshipMaxCharge(limit: number): number {
     return Number((Math.max(CHERRY_LIST_MIN, limit) * RELATIONSHIP_CHARGE_CEILING_PER_ITEM).toFixed(6));
+}
+
+export function officialRelationshipInput(username: string, direction: CherryDirection, limit: number) {
+    return { usernames: [username], resultsLimit: Math.max(1, limit), dataToScrape: direction };
+}
+
+export function officialRelationshipMaxCharge(limit: number): number {
+    return Number((Math.max(1, limit) * OFFICIAL_RELATIONSHIP_CHARGE_CEILING_PER_ITEM).toFixed(6));
+}
+
+/** The official Actor's rows, in the same shape; an empty list comes back as one 'no_items' row. */
+export function parseOfficialRelationshipRows(
+    rows: readonly unknown[], username: string, direction: CherryDirection,
+): CherryListAccount[] {
+    if (rows.length === 1 && (rows[0] as { error?: unknown } | null)?.error === 'no_items') return [];
+    const expected = direction === 'followers' ? 'follower' : 'following';
+    const result = new Map<string, CherryListAccount>();
+    for (const row of rows) {
+        const parsed = officialRelationshipRow.safeParse(row);
+        if (!parsed.success) throw new Error('CHERRY_RELATIONSHIP_SCHEMA');
+        if (parsed.data.sourceUsername.toLowerCase() !== username.toLowerCase()
+            || parsed.data.type.toLowerCase() !== expected) throw new Error('CHERRY_RELATIONSHIP_MISMATCH');
+        if (result.has(parsed.data.userId)) continue;
+        result.set(parsed.data.userId, {
+            id: parsed.data.userId, username: parsed.data.username.toLowerCase(),
+            fullName: parsed.data.fullName?.trim().slice(0, 120) || null,
+            isPrivate: parsed.data.isPrivate, isVerified: parsed.data.isVerified,
+            ...(parsed.data.profilePicUrl?.startsWith('https://') && { pictureUrl: parsed.data.profilePicUrl }),
+        });
+    }
+    return [...result.values()];
 }
 
 /** Keeps the provider order; a repeated account keeps its first position. */

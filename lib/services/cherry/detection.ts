@@ -60,10 +60,16 @@ const REMOVAL_MISSES = 2;
 const REMOVAL_DAYS = 14;
 
 /**
- * The share of the public count a list must hold, on its first read and on its one retry. Normal reads held 99.4% or
- * more; short ones were near 96% or cut off far lower (2026-12-08..16), so 95% keeps the first and refuses the second.
+ * The share of the public count a list must hold, on its first read and on a daily list's one retry. Normal reads held
+ * 99.4% or more; short ones were near 96% or cut off far lower (2026-12-08..16), so 95% keeps the first and refuses the
+ * second.
  */
 export const CHERRY_LIST_COVERAGE = 0.95;
+/**
+ * A first list's second read, by another Actor, is judged on both reads together against this. A new member waits for
+ * the first list, and some accounts no reader lists (2026-12-16: 922 of 988 the same three times).
+ */
+export const CHERRY_SECOND_LIST_COVERAGE = 0.93;
 
 export type CherryCounts = Record<CherryDirection, number>;
 
@@ -104,6 +110,13 @@ export function replayCounts(history: readonly CherryCountRecord[]): { low: Cher
         }
     }
     return { low, pending: CHERRY_DIRECTIONS.filter(direction => pending.has(direction)) };
+}
+
+/** Two reads of one list as one: the first read's entry is kept, the second adds only accounts the first missed. */
+export function unionLists(first: readonly CherryListAccount[], second: readonly CherryListAccount[]): CherryListAccount[] {
+    const result = new Map(first.map(account => [account.id, account]));
+    for (const account of second) if (!result.has(account.id)) result.set(account.id, account);
+    return [...result.values()];
 }
 
 export function coverageRatio(collected: number, declared: number): number {
