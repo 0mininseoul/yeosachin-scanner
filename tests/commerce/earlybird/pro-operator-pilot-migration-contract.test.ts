@@ -81,3 +81,81 @@ describe('Pro operator pilot migration', () => {
         }
     });
 });
+
+// Operator pilot orders get the customer's per-order analysis pins (2026-12-16: the owner's
+// Pro coupon test ran with all six request-insert pins off).
+const pinsMigration = readFileSync(
+    new URL('../../../supabase/migrations/20261216140000_operator_pilot_customer_analysis_pins.sql', import.meta.url),
+    'utf8'
+);
+const pinsDoBlock = pinsMigration.match(/DO \$operator_pilot_pins\$[\s\S]*\$operator_pilot_pins\$;/)?.[0] ?? '';
+const pinsLiveFile = (name: string) => new URL(`pilot-pins/${name}.sql`, liveDir);
+const hasPinsLive = existsSync(pinsLiveFile('pin_original_paid_public_display_name_triage'))
+    && existsSync(pinsLiveFile('pin_original_paid_relationship_coverage_policy'));
+
+const PIN_REMOVALS = [
+    {
+        name: 'pin_original_paid_public_display_name_triage',
+        md5: '00b6332d235fc6d1cd7c8b5fa6035ae5',
+        lines: [
+            { tag: 'l14', text: '\n              AND NOT paid.operator_paid_checkout_pilot', count: 5 },
+            { tag: 'l10', text: '\n          AND NOT paid.operator_paid_checkout_pilot', count: 1 },
+        ],
+    },
+    {
+        name: 'pin_original_paid_relationship_coverage_policy',
+        md5: '54f2352747b5f7e96d4a550b3a91232c',
+        lines: [
+            { tag: 'l13', text: "\n             AND (NOT paid.operator_paid_checkout_pilot OR paid.plan_id = 'pro')", count: 1 },
+        ],
+    },
+] as const;
+
+describe('operator pilot customer analysis pins migration', () => {
+    it('is one guarded transaction', () => {
+        expect(pinsMigration.startsWith("BEGIN;\nSET LOCAL lock_timeout = '5s';\nSET LOCAL statement_timeout = '120s';\n")).toBe(true);
+        expect(pinsMigration.trimEnd().endsWith('COMMIT;')).toBe(true);
+        expect(pinsDoBlock).not.toBe('');
+        expect(pinsMigration).not.toMatch(/\$mig\$|\$dryrun\$|\$q\$|\$function\$/);
+    });
+
+    it('raises already-applied before drift, and checks each function before replacing it', () => {
+        const applied = pinsDoBlock.indexOf("RAISE EXCEPTION 'OPERATOR_PILOT_PINS_ALREADY_APPLIED'");
+        const drifts = [...pinsDoBlock.matchAll(/RAISE EXCEPTION 'OPERATOR_PILOT_PINS_DRIFT'/g)].map((m) => m.index ?? -1);
+        const executes = [...pinsDoBlock.matchAll(/EXECUTE v_patched;/g)].map((m) => m.index ?? -1);
+        expect(applied).toBeGreaterThan(-1);
+        expect(drifts).toHaveLength(3);
+        expect(executes).toHaveLength(2);
+        expect(applied).toBeLessThan(drifts[0]);
+        // triage pin: md5/count check and leftover check, then replace; coverage pin: check, then replace
+        expect(drifts[1]).toBeLessThan(executes[0]);
+        expect(executes[0]).toBeLessThan(drifts[2]);
+        expect(drifts[2]).toBeLessThan(executes[1]);
+    });
+
+    it('pins both md5s and every removed line with its expected count', () => {
+        for (const fn of PIN_REMOVALS) {
+            expect(pinsMigration).toContain(fn.md5);
+            for (const line of fn.lines) {
+                // each removed line is counted against its own expected number
+                expect(pinsMigration).toContain(`$${line.tag}$${line.text}$${line.tag}$) IS DISTINCT FROM ${line.count}`);
+            }
+        }
+        expect(pinsMigration).toMatch(/length\('operator_paid_checkout_pilot'\) IS DISTINCT FROM 6/);
+    });
+
+    it.skipIf(!hasPinsLive)('removes every pilot exclusion from the saved live definitions and nothing else', () => {
+        for (const fn of PIN_REMOVALS) {
+            const live = readFileSync(pinsLiveFile(fn.name), 'utf8');
+            expect(md5(live)).toBe(fn.md5);
+            let patched = live;
+            for (const line of fn.lines) {
+                expect(count(live, line.text)).toBe(line.count);
+                patched = patched.split(line.text).join('');
+            }
+            expect(patched).not.toContain('operator_paid_checkout_pilot');
+            const removed = fn.lines.reduce((sum, line) => sum + line.text.length * line.count, 0);
+            expect(live.length - patched.length).toBe(removed);
+        }
+    });
+});
