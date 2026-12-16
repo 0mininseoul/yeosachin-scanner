@@ -18,7 +18,9 @@ import {
     parseOfficialRelationshipRows, parseProfileRows, parseRelationshipRows, relationshipInput, relationshipMaxCharge,
     type CherryProfile, type CherryProfileResult,
 } from './instagram';
-import { readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult } from './provider-runs';
+import {
+    hasCherryShortRun, readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult,
+} from './provider-runs';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 import {
     isCherryTargetBlocked, loadCherryCountHistory, loadCherryRelations, loadCherrySettings, loadCherrySubscription,
@@ -45,6 +47,11 @@ const LIST_REUSE_SECONDS = 12 * 3600;
  * and is judged on both reads together at the first read's bar.
  */
 const DAILY_LIST_RETRY_SECONDS = 3600;
+/**
+ * How long a short list's retry keeps the first try's counts: the whole life of a daily check (cherry_claim_checks
+ * expires one after 20 hours), so a retry the second read itself delays is still judged against the same numbers.
+ */
+const LIST_RETRY_PROFILE_REUSE_SECONDS = 20 * 3600;
 /**
  * A first list has no next day: a new member waits for it. A short one is read once more at once by the official Actor,
  * because reads minutes apart by the same Actor were always identical (11 of 11 retries, 2026-12-15..16), and the two
@@ -92,6 +99,8 @@ export interface CherryCheckDeps {
     reject(ledgerId: string, code: string): Promise<void>;
     /** The rows of an operation's latest read set aside as too short, or null (see readCherryShortRun). */
     shortRun(ownerKey: string, operation: string, deadlineAtMs: number): Promise<unknown[] | null>;
+    /** Whether any of these operations has a read set aside as too short (see hasCherryShortRun). */
+    hasShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean>;
     rpc<T>(name: string, params: Record<string, unknown>): Promise<T>;
     loadSubscription(id: string): Promise<CherrySubscription | null>;
     loadRelations(id: string): Promise<Map<string, CherryRelation>>;
@@ -113,6 +122,7 @@ const defaultDeps: CherryCheckDeps = {
     run: request => runCherryActor(request),
     reject: (id, code) => rejectCherryRun(id, code),
     shortRun: (ownerKey, op, deadlineAtMs) => readCherryShortRun(ownerKey, op, deadlineAtMs),
+    hasShortRun: (ownerKey, operations) => hasCherryShortRun(ownerKey, operations),
     rpc: (name, params) => cherryRpc(name, params),
     loadSubscription: loadCherrySubscription,
     loadRelations: loadCherryRelations,
@@ -367,13 +377,15 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     }
     // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
     // read only when the free account fails.
-    // A retry after a short list keeps the first try's counts; any other try (a private target's second look an hour
-    // later included) buys a fresh one.
-    const listRetry = check.kind === 'daily' && check.error_code === 'list_incomplete';
+    // A short list's retry keeps the first try's counts whatever delayed it since (its second read still running, the
+    // first read not readable at once); any other try (a private target's second look an hour later included) buys a
+    // fresh one. The ledger, not the last error, says whether a list came back short.
+    const listRetry = check.kind === 'daily'
+        && await deps.hasShortRun(`check:${check.id}`, CHERRY_DIRECTIONS.map(direction => operation(direction, check)));
     const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
         subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
-        ...(listRetry ? { reuseSeconds: DAILY_LIST_RETRY_SECONDS + 15 * 60 } : {}),
+        ...(listRetry ? { reuseSeconds: LIST_RETRY_PROFILE_REUSE_SECONDS } : {}),
     }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {

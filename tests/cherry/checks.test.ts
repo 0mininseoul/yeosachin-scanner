@@ -73,6 +73,7 @@ function setup(options: {
             const list = direction === 'Followers' ? options.earlier?.followers : options.earlier?.following;
             return list ? list.map(id => listRow(direction, id)) : null;
         },
+        hasShortRun: async () => Boolean(options.earlier),
         rpc: async <T,>(name: string, params: Record<string, unknown>) => { calls.push({ name, params }); return {} as T; },
         run: async request => {
             runs.push(request);
@@ -258,12 +259,16 @@ describe('cherry check', () => {
     });
 
     it('reads the retry of a short daily list against the first try\'s counts, and any other try against fresh ones', async () => {
-        const reuse = async (error_code: string | null) => {
-            const { deps, runs } = setup({});
-            await processCherryCheck({ ...check('daily'), attempts: 2, error_code }, NOW + 500_000, deps);
+        const reuse = async (error_code: string | null, short: boolean, kind: CherryCheck['kind'] = 'daily') => {
+            const { deps, runs } = setup({ ...(short ? { earlier: { followers: ids(1, 28) } } : {}) });
+            await processCherryCheck({ ...check(kind), attempts: 2, error_code }, NOW + 500_000, deps);
             return runs[0].reuseSeconds;
         };
-        expect([await reuse('list_incomplete'), await reuse('target_private'), await reuse(null)]).toEqual([4500, 2700, 2700]);
+        // Whatever delayed the retry since (its second read still running, say), the ledger's short read decides.
+        expect(await reuse('list_incomplete', true)).toBe(72_000);
+        expect(await reuse('provider_pending', true)).toBe(72_000);
+        expect([await reuse('target_private', false), await reuse(null, false), await reuse('list_incomplete', true, 'baseline')])
+            .toEqual([2700, 2700, 2700]);
     });
 
     it('reads a short list once more an hour later, then leaves it to the next day', async () => {

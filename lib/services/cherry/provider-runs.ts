@@ -226,6 +226,14 @@ export async function readCherryShortRun(
     return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
 }
 
+/** Whether any of these operations has a read set aside as too short: the check is a short list's retry. */
+export async function hasCherryShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean> {
+    const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('id')
+        .eq('owner_key', ownerKey).in('operation', [...operations]).eq('status', 'failed').eq('error_code', 'incomplete').limit(1);
+    assertNoDatabaseError('provider_run_short_any', error);
+    return (data ?? []).length > 0;
+}
+
 /** A finished run whose data cannot be used; the next try starts a new run. */
 export async function rejectCherryRun(ledgerId: string, code: string, deps: CherryRunDeps = defaultDeps): Promise<void> {
     await deps.update(ledgerId, { status: 'failed', error_code: code });
