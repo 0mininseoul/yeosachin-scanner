@@ -15,7 +15,9 @@ SET LOCAL statement_timeout = '120s';
 -- so the operator test runs the customer path. Plus pilot behaviour is unchanged.
 -- Every object is patched from its live definition: constraint definitions are compared
 -- exactly, function md5s are pinned and every replacement must match exactly once; any
--- difference raises PRO_OPERATOR_PILOT_DRIFT before anything changes. Re-running raises
+-- difference raises PRO_OPERATOR_PILOT_DRIFT and the whole transaction rolls back (the
+-- functions are checked one at a time, so the first may already be replaced in the
+-- transaction when the second's check fails). Re-running raises
 -- PRO_OPERATOR_PILOT_ALREADY_APPLIED.
 DO $pro_operator_pilot$
 DECLARE
