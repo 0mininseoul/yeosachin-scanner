@@ -32,12 +32,16 @@ const HIDDEN_ALLOWANCE = 3;
 const PROFILE_REUSE_SECONDS = 45 * 60;
 const LIST_REUSE_SECONDS = 12 * 3600;
 /**
- * A short list is read once more an hour later, then left to the next day. Reads minutes apart came back cut at the
- * same place (2026-12-15: 277 of 352 four times in 33 minutes), and every failed read is paid for and counts against
- * the month's rows.
+ * A short daily list is read once more an hour later, then left to the next day. Reads minutes apart came back cut at
+ * the same place (2026-12-15: 277 of 352 four times in 33 minutes), and every failed read is paid for and counts
+ * against the month's rows. The retry keeps the first try's public counts (see collectCherryProfiles' reuse below), so
+ * it reads the same lists against the same numbers.
  */
-const LIST_TRIES = 2;
-const LIST_RETRY_SECONDS = 3600;
+const DAILY_LIST_TRIES = 2;
+const DAILY_LIST_RETRY_SECONDS = 3600;
+/** A first list has no next day: a new member waits for it, so it keeps the earlier four quick tries. */
+const BASELINE_LIST_TRIES = 4;
+const BASELINE_LIST_RETRY_SECONDS = 600;
 /** A direction is read again after this long even when its public count never moved. */
 const RELIST_DAYS = 14;
 
@@ -164,7 +168,11 @@ async function collectList(input: {
     const fewHidden = result.attempt >= 2 && accounts.length > 0 && listGap(accounts.length, declared) <= HIDDEN_ALLOWANCE;
     if (!fewHidden && coverageRatio(accounts.length, declared) < CHERRY_LIST_COVERAGE) {
         await deps.reject(result.ledgerId, 'incomplete');
-        throw new CherryDeferError('list_incomplete', { delaySeconds: LIST_RETRY_SECONDS, terminal: result.attempt >= LIST_TRIES });
+        const baseline = input.check.kind === 'baseline';
+        throw new CherryDeferError('list_incomplete', {
+            delaySeconds: baseline ? BASELINE_LIST_RETRY_SECONDS : DAILY_LIST_RETRY_SECONDS,
+            terminal: result.attempt >= (baseline ? BASELINE_LIST_TRIES : DAILY_LIST_TRIES),
+        });
     }
     return accounts;
 }
@@ -271,9 +279,13 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     }
     // The daily count read runs on a free account; 'secondary' pays for the follower and following lists, and for this
     // read only when the free account fails.
+    // A retry after a short list keeps the first try's counts; any other try (a private target's second look an hour
+    // later included) buys a fresh one.
+    const listRetry = check.kind === 'daily' && check.error_code === 'list_incomplete';
     const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
         subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
+        ...(listRetry ? { reuseSeconds: DAILY_LIST_RETRY_SECONDS + 15 * 60 } : {}),
     }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {

@@ -165,7 +165,25 @@ describe('cherry check', () => {
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'list_incomplete' });
         expect(reject).toHaveBeenCalledWith('Followers', 'incomplete');
         expect(payload(calls)).toBeUndefined();
-        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete', p_delay_seconds: 3600 } });
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete', p_delay_seconds: 600 } });
+    });
+
+    it('keeps four quick tries for a first list, which has no next day', async () => {
+        const defer = async (attempt: number) => {
+            const { deps, calls } = setup({ followers: ids(1, 20), following: ids(1, 30), subscription: { status: 'preparing' }, attempt });
+            await processCherryCheck(check('baseline'), NOW + 500_000, deps);
+            return [calls.at(-1)?.params.p_delay_seconds, calls.at(-1)?.params.p_terminal];
+        };
+        expect([await defer(3), await defer(4)]).toEqual([[600, false], [600, true]]);
+    });
+
+    it('reads the retry of a short daily list against the first try\'s counts, and any other try against fresh ones', async () => {
+        const reuse = async (error_code: string | null) => {
+            const { deps, runs } = setup({});
+            await processCherryCheck({ ...check('daily'), attempts: 2, error_code }, NOW + 500_000, deps);
+            return runs[0].reuseSeconds;
+        };
+        expect([await reuse('list_incomplete'), await reuse('target_private'), await reuse(null)]).toEqual([4500, 2700, 2700]);
     });
 
     it('reads a short list once more an hour later, then leaves it to the next day', async () => {

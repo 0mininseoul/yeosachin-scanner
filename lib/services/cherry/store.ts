@@ -76,6 +76,8 @@ export interface CherryCheck {
     series: number;
     lease_token: string;
     created_at: string;
+    /** Why the last try was deferred; null on a first try or after an operator asked again. */
+    error_code?: string | null;
 }
 
 export interface CherryReportRow {
@@ -174,15 +176,17 @@ export async function loadCherryRelations(subscriptionId: string): Promise<Map<s
 }
 
 /**
- * The public counts of a subscription's finished checks, oldest first, for the rule that decides when a list is read.
- * A check without counts (a target found unavailable) says nothing about them and is left out.
+ * The public counts of a subscription's latest finished checks, oldest first, for the rule that decides when a list is
+ * read. A year of days is far more than a list ever waits (each is read again within two weeks), so older ones are left
+ * out; the oldest returned stands in for the read before it. A check without counts (a target found unavailable) is
+ * left out too.
  */
 export async function loadCherryCountHistory(subscriptionId: string): Promise<CherryCountRecord[]> {
     const { data, error } = await supabaseAdmin.from('cherry_checks').select('result')
         .eq('subscription_id', subscriptionId).eq('status', 'succeeded')
-        .order('finished_at', { ascending: true }).limit(1000);
+        .order('finished_at', { ascending: false }).limit(400);
     assertNoDatabaseError('check_history', error);
-    return (data ?? []).flatMap(row => {
+    return (data ?? []).reverse().flatMap(row => {
         const result = (row.result ?? {}) as { followers?: unknown; following?: unknown; read?: unknown };
         if (typeof result.followers !== 'number' || typeof result.following !== 'number') return [];
         const read = Array.isArray(result.read) ? CHERRY_DIRECTIONS.filter(direction => (result.read as unknown[]).includes(direction)) : [];
