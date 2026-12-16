@@ -50,6 +50,8 @@ const DAILY_LIST_RETRY_SECONDS = 3600;
  * the earlier four reads by the same Actor.
  */
 const BASELINE_SECOND_READ_SECONDS = 60;
+/** Tries that wait for the first read to be read again; after them the second read is judged on its own. */
+const SHORT_RUN_TRIES = 3;
 /** A direction is read again after this long even when its public count never moved. */
 const RELIST_DAYS = 14;
 
@@ -164,7 +166,10 @@ async function collectList(input: {
     const ownerKey = `check:${input.check.id}`;
     const baseline = input.check.kind === 'baseline';
     if (baseline) {
-        const earlier = await deps.shortRun(ownerKey, operation(input.direction, input.check), input.deadlineAtMs);
+        const earlier = await deps.shortRun(ownerKey, operation(input.direction, input.check), input.deadlineAtMs).catch(error => {
+            if (error instanceof CherryDeferError && input.check.attempts >= SHORT_RUN_TRIES) return [];
+            throw error;
+        });
         if (earlier) return collectSecondList({ ...input, declared, limit, ownerKey, earlier }, deps);
     }
     const result = await deps.run({

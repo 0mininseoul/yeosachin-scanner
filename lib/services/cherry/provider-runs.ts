@@ -200,7 +200,8 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
 
 /**
  * The rows of the latest run of one operation that was set aside as too short, read again from the provider, or null
- * when there is none. A first list's second read adds them to its own (see checks.ts).
+ * when there is none. A first list's second read adds them to its own (see checks.ts). A run the provider no longer
+ * has gives no rows; a read that fails is tried again later (checks.ts stops waiting for it after a few tries).
  */
 export async function readCherryShortRun(
     ownerKey: string, operation: string, deadlineAtMs: number, deps: CherryRunDeps = defaultDeps,
@@ -211,8 +212,13 @@ export async function readCherryShortRun(
     assertNoDatabaseError('provider_run_short', error);
     if (!data) return null;
     const client = deps.client(data.credential_slot as ApifyCredentialSlot);
-    const run = await withinInvocationDeadline(client.run(String(data.run_id)).get(), deadlineAtMs).catch(() => null);
-    if (!run?.defaultDatasetId) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60, countAttempt: false });
+    let run;
+    try {
+        run = await withinInvocationDeadline(client.run(String(data.run_id)).get(), deadlineAtMs);
+    } catch {
+        throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+    }
+    if (!run?.defaultDatasetId) return [];
     return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
 }
 

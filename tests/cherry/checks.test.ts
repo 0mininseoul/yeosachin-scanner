@@ -208,6 +208,20 @@ describe('cherry check', () => {
         expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: true, p_error: 'list_incomplete' } });
     });
 
+    it('waits a few tries for an unreadable first read, then judges the second read on its own', async () => {
+        const unreadable = async (attempts: number) => {
+            const { deps, runs } = setup({ following: ids(101, 30), subscription: { status: 'preparing' }, official: { followers: ids(1, 29) } });
+            deps.shortRun = async (_owner, op) => {
+                if (op.startsWith('followers')) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+                return null;
+            };
+            const outcome = await processCherryCheck({ ...check('baseline'), attempts }, NOW + 500_000, deps);
+            return [outcome, runs.some(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID)];
+        };
+        expect(await unreadable(2)).toEqual([{ outcome: 'deferred', code: 'short_run_unreadable' }, false]);
+        expect(await unreadable(3)).toEqual([{ outcome: 'done' }, true]);
+    });
+
     it('never reads a daily list with the official Actor', async () => {
         const { deps, runs } = setup({
             profile: profileRow({ followersCount: 31, followsCount: 29 }), followers: ids(1, 20), following: ids(101, 29),
