@@ -13,6 +13,11 @@ const RELATIONSHIP_CHARGE_CEILING_PER_ITEM = 0.00085;
 /** The official Apify Actor reads a first list that came back short once more (see checks.ts). */
 export const CHERRY_OFFICIAL_RELATIONSHIP_USD_PER_ITEM = 0.0014;
 const OFFICIAL_RELATIONSHIP_CHARGE_CEILING_PER_ITEM = 0.002;
+/** coregent's Actor reads a daily list that came back short once more. Its start fee began 2026-12-16. */
+export const CHERRY_COREGENT_RELATIONSHIP_USD_PER_ITEM = 0.001;
+export const CHERRY_COREGENT_RELATIONSHIP_USD_PER_RUN = 0.005;
+const COREGENT_RELATIONSHIP_CHARGE_CEILING_PER_ITEM = 0.00125;
+const COREGENT_RELATIONSHIP_START_CEILING_USD = 0.1;
 export const CHERRY_PROFILE_USD = 0.0026;
 /** The actor rejects a smaller limit. */
 export const CHERRY_LIST_MIN = 25;
@@ -41,6 +46,26 @@ const officialRelationshipRow = z.object({
     isVerified: z.boolean(),
     profilePicUrl: z.string().nullish(),
 }).passthrough();
+
+const coregentScope = z.object({
+    relationshipType: z.enum(['FOLLOWING', 'FOLLOWER']),
+    sourceProfile: z.object({ username: z.string().trim().min(1), id: decimalId }).passthrough(),
+}).passthrough();
+const coregentRow = coregentScope.extend({
+    rowType: z.literal('relationship'),
+    user: z.object({
+        id: decimalId,
+        username: z.string().trim().regex(INSTAGRAM_USERNAME_PATTERN),
+        fullName: z.string().nullish(),
+        profilePicUrl: z.string().nullish(),
+        isPrivate: z.boolean(),
+        isVerified: z.boolean(),
+    }).passthrough(),
+});
+const coregentSummary = coregentScope.extend({
+    rowType: z.literal('summary'),
+    coverage: z.object({ rowsReturned: z.number().int().nonnegative() }).passthrough(),
+});
 
 const httpsUrl = z.string().url().refine(value => value.startsWith('https://'));
 const postRow = z.object({
@@ -130,6 +155,54 @@ export function parseOfficialRelationshipRows(
             fullName: parsed.data.fullName?.trim().slice(0, 120) || null,
             isPrivate: parsed.data.isPrivate, isVerified: parsed.data.isVerified,
             ...(parsed.data.profilePicUrl?.startsWith('https://') && { pictureUrl: parsed.data.profilePicUrl }),
+        });
+    }
+    return [...result.values()];
+}
+
+/** The same input the paid analysis sends coregent's Actor. */
+export function coregentRelationshipInput(username: string, direction: CherryDirection, limit: number) {
+    const count = Math.max(1, limit);
+    return {
+        profiles: [username],
+        ...(direction === 'following'
+            ? { relationshipType: 'FOLLOWING', maxFollowingPerProfile: count }
+            : { relationshipType: 'FOLLOWERS', maxFollowersPerProfile: count }),
+        includePrivateAccounts: true, includeProfileMetrics: false, verifiedOnly: false,
+        maxConcurrency: 1, maxRetries: 0, proxyConfiguration: { useApifyProxy: false },
+    };
+}
+
+export function coregentRelationshipMaxCharge(limit: number): number {
+    return Number((Math.max(1, limit) * COREGENT_RELATIONSHIP_CHARGE_CEILING_PER_ITEM + COREGENT_RELATIONSHIP_START_CEILING_USD).toFixed(6));
+}
+
+/** coregent's rows: one 'summary' row that counts the 'relationship' rows, which hold the accounts. */
+export function parseCoregentRelationshipRows(
+    rows: readonly unknown[], username: string, direction: CherryDirection,
+): CherryListAccount[] {
+    const type = direction === 'followers' ? 'FOLLOWER' : 'FOLLOWING';
+    const summaries = rows.filter(row => (row as { rowType?: unknown } | null)?.rowType === 'summary');
+    const summary = coregentSummary.safeParse(summaries[0]);
+    if (summaries.length !== 1 || !summary.success || summary.data.coverage.rowsReturned !== rows.length - 1) {
+        throw new Error('CHERRY_RELATIONSHIP_SCHEMA');
+    }
+    if (summary.data.relationshipType !== type || summary.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()) {
+        throw new Error('CHERRY_RELATIONSHIP_MISMATCH');
+    }
+    const result = new Map<string, CherryListAccount>();
+    for (const row of rows) {
+        if (row === summaries[0]) continue;
+        const parsed = coregentRow.safeParse(row);
+        if (!parsed.success) throw new Error('CHERRY_RELATIONSHIP_SCHEMA');
+        if (parsed.data.relationshipType !== type
+            || parsed.data.sourceProfile.username.toLowerCase() !== username.toLowerCase()) throw new Error('CHERRY_RELATIONSHIP_MISMATCH');
+        const user = parsed.data.user;
+        if (result.has(user.id)) continue;
+        result.set(user.id, {
+            id: user.id, username: user.username.toLowerCase(), fullName: user.fullName?.trim().slice(0, 120) || null,
+            isPrivate: user.isPrivate, isVerified: user.isVerified,
+            ...(user.profilePicUrl?.startsWith('https://') && { pictureUrl: user.profilePicUrl }),
         });
     }
     return [...result.values()];
