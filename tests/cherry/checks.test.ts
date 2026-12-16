@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
 import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuild, type CherryCheckDeps } from '@/lib/services/cherry/checks';
-import type { CherryRelation } from '@/lib/services/cherry/detection';
+import type { CherryCountRecord, CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
 import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
@@ -26,7 +26,7 @@ const ids = (from: number, count: number) => Array.from({ length: count }, (_, i
 function setup(options: {
     profile?: Record<string, unknown> | null; followers?: number[]; following?: number[]; subscription?: Partial<CherrySubscription>;
     settings?: Partial<CherrySettings>; relations?: Map<string, CherryRelation>; attempt?: number; rowsUsed?: number;
-    suspended?: boolean;
+    suspended?: boolean; history?: CherryCountRecord[];
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
@@ -38,6 +38,7 @@ function setup(options: {
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
         loadRelations: async () => options.relations ?? new Map(),
+        loadCountHistory: async () => options.history ?? [],
         loadSettings: async () => ({
             monthly_item_limit: 6000, apify_limit_usd: 100, apify_usage_usd: 10, analyzer_reserve_usd: 20,
             apify_observed_at: new Date(NOW - 5 * 60_000).toISOString(), ...options.settings,
@@ -101,15 +102,46 @@ describe('cherry check', () => {
         expect(payload(calls)).toMatchObject({ items: 0, relations: [] });
     });
 
-    it('reads only the direction that changed', async () => {
+    it('reads both lists when one count rose and the other moved', async () => {
         const { deps, runs, calls } = setup({
-            profile: profileRow({ followersCount: 31 }), followers: [...ids(1, 30), 99], relations: stored(ids(1, 30), [99, ...ids(101, 29)]),
+            profile: profileRow({ followersCount: 31, followsCount: 29 }), followers: [...ids(1, 30), 99], following: [99, ...ids(101, 28)],
+            relations: stored(ids(1, 30), [99, ...ids(101, 29)]),
         });
         await processCherryCheck(check('daily'), NOW + 500_000, deps);
-        expect(runs.map(run => run.operation)).toEqual(['profile_s0', 'followers_s0']);
+        expect(runs.map(run => run.operation)).toEqual(['profile_s0', 'followers_s0', 'following_s0']);
         expect(payload(calls).events).toMatchObject([{ id: '99', kind: 'new', certainty: 'confirmed' }]);
-        expect(payload(calls)).toMatchObject({ followers: { count: 31, gap: 0 } });
-        expect(payload(calls)).not.toHaveProperty('following');
+        expect(payload(calls)).toMatchObject({ followers: { count: 31, gap: 0 }, following: { count: 29, gap: 0 } });
+    });
+
+    it('reads no list when both counts fell or only one rose, and says the counts moved', async () => {
+        for (const [followersCount, followsCount, moved] of [[28, 25, ['followers', 'following']], [31, 30, ['followers']]] as const) {
+            const { deps, runs, calls } = setup({ profile: profileRow({ followersCount, followsCount }) });
+            expect(await processCherryCheck(check('daily'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+            expect(runs.map(run => run.operation)).toEqual(['profile_s0']);
+            expect(payload(calls)).toMatchObject({ items: 0, relations: [], result: { read: [], paced: [], moved } });
+        }
+    });
+
+    it('measures a rise from the lowest count since the last read, not from the last read', async () => {
+        // Read at 30/30, then both fell to 20/22. Today's 19/24 is below the last read on both sides, yet following rose
+        // by 2 from its low, so its 2 unseen accounts are confirmed new and the follower among them is a new mutual.
+        const history = [{ followers: 30, following: 30, read: ['followers', 'following'] }, { followers: 20, following: 22, read: [] }] as CherryCountRecord[];
+        const { deps, runs, calls } = setup({
+            profile: profileRow({ followersCount: 19, followsCount: 24 }), followers: [...ids(1, 18), 99], following: [...ids(101, 22), 98, 99],
+            relations: stored([...ids(1, 29), 99], ids(101, 30)), subscription: { following_gap: 1 }, history,
+        });
+        await processCherryCheck(check('daily'), NOW + 500_000, deps);
+        expect(runs.map(run => run.operation)).toEqual(['profile_s0', 'followers_s0', 'following_s0']);
+        expect(payload(calls).events).toMatchObject([{ id: '99', kind: 'new', certainty: 'confirmed' }]);
+    });
+
+    it('reads a list an earlier change still owes once the month allows it', async () => {
+        const history = [
+            { followers: 30, following: 30, read: ['followers', 'following'] }, { followers: 31, following: 29, read: [] },
+        ] as CherryCountRecord[];
+        const { deps, runs } = setup({ profile: profileRow({ followersCount: 31, followsCount: 29 }), followers: ids(1, 31), following: ids(1, 29), history });
+        await processCherryCheck(check('daily'), NOW + 500_000, deps);
+        expect(runs.map(run => run.operation)).toEqual(['profile_s0', 'followers_s0', 'following_s0']);
     });
 
     it('reads both lists again after two weeks or a lapse even when counts are unchanged', async () => {
@@ -121,11 +153,11 @@ describe('cherry check', () => {
     });
 
     it('leaves a change pending when the month is used up faster than it passes', async () => {
-        const { deps, runs, calls } = setup({ profile: profileRow({ followersCount: 31 }), rowsUsed: 5990 });
+        const { deps, runs, calls } = setup({ profile: profileRow({ followersCount: 31, followsCount: 31 }), rowsUsed: 5990 });
         expect(await processCherryCheck(check('daily'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
         expect(runs.map(run => run.operation)).toEqual(['profile_s0']);
         expect(payload(calls)).not.toHaveProperty('followers');
-        expect(payload(calls).result).toMatchObject({ paced: ['followers'] });
+        expect(payload(calls).result).toMatchObject({ paced: ['followers', 'following'], moved: [] });
     });
 
     it('retries an incomplete first list with a new run and never activates on it', async () => {
@@ -133,16 +165,44 @@ describe('cherry check', () => {
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'list_incomplete' });
         expect(reject).toHaveBeenCalledWith('Followers', 'incomplete');
         expect(payload(calls)).toBeUndefined();
-        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete' } });
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false, p_error: 'list_incomplete', p_delay_seconds: 600 } });
     });
 
-    it('gives up sooner after repeated bad days', async () => {
-        const stop = async (failure_streak: number, attempt: number) => {
-            const { deps, calls } = setup({ profile: profileRow({ followersCount: 100 }), followers: ids(1, 80), subscription: { failure_streak }, attempt });
-            await processCherryCheck(check('daily'), NOW + 500_000, deps);
-            return calls.at(-1)?.params.p_terminal;
+    it('keeps four quick tries for a first list, which has no next day', async () => {
+        const defer = async (attempt: number) => {
+            const { deps, calls } = setup({ followers: ids(1, 20), following: ids(1, 30), subscription: { status: 'preparing' }, attempt });
+            await processCherryCheck(check('baseline'), NOW + 500_000, deps);
+            return [calls.at(-1)?.params.p_delay_seconds, calls.at(-1)?.params.p_terminal];
         };
-        expect([await stop(0, 2), await stop(3, 1), await stop(3, 2), await stop(0, 4)]).toEqual([false, false, true, true]);
+        expect([await defer(3), await defer(4)]).toEqual([[600, false], [600, true]]);
+    });
+
+    it('reads the retry of a short daily list against the first try\'s counts, and any other try against fresh ones', async () => {
+        const reuse = async (error_code: string | null) => {
+            const { deps, runs } = setup({});
+            await processCherryCheck({ ...check('daily'), attempts: 2, error_code }, NOW + 500_000, deps);
+            return runs[0].reuseSeconds;
+        };
+        expect([await reuse('list_incomplete'), await reuse('target_private'), await reuse(null)]).toEqual([4500, 2700, 2700]);
+    });
+
+    it('reads a short list once more an hour later, then leaves it to the next day', async () => {
+        const defer = async (followers: number, attempt: number, failure_streak = 0) => {
+            const { deps, calls } = setup({
+                profile: profileRow({ followersCount: 100, followsCount: 31 }), followers: ids(1, followers), following: ids(1, 31),
+                subscription: { failure_streak }, attempt,
+            });
+            await processCherryCheck(check('daily'), NOW + 500_000, deps);
+            const last = calls.at(-1)!;
+            return last.name === 'cherry_defer_check' ? [last.params.p_delay_seconds, last.params.p_terminal] : 'applied';
+        };
+        expect(await defer(94, 1)).toEqual([3600, false]);
+        expect(await defer(94, 2)).toEqual([3600, true]);
+        // Bad days before change nothing: the retry is the same one.
+        expect(await defer(80, 1, 3)).toEqual([3600, false]);
+        expect(await defer(95, 1)).toBe('applied');
+        // A short list may miss three accounts once a retry agrees.
+        expect(await defer(97, 2)).toBe('applied');
     });
 
     it('drops an unusable profile run so the next try buys a new one', async () => {
@@ -153,7 +213,7 @@ describe('cherry check', () => {
     });
 
     it('keeps counting a list that has failed for longer than a month', async () => {
-        const { deps, runs } = setup({ profile: profileRow({ followersCount: 31 }), rowsUsed: 6000,
+        const { deps, runs } = setup({ profile: profileRow({ followersCount: 31, followsCount: 29 }), rowsUsed: 6000,
             subscription: { items_period_start: '2026-10-01T00:00:00.000Z' } });
         const since: string[] = [];
         deps.rowsUsed = async (_id, from) => { since.push(from); return 6000; };

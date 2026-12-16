@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-    canCollect, classifyUnseen, diffBaseline, diffObservations, listGap, requiredCoverage,
-    type CherryListAccount, type CherryObservation, type CherryRelation,
+    canCollect, CHERRY_LIST_COVERAGE, classifyUnseen, countsSuggestMutual, diffBaseline, diffObservations, listGap, replayCounts,
+    type CherryCountRecord, type CherryDirection, type CherryListAccount, type CherryObservation, type CherryRelation,
 } from '@/lib/services/cherry/detection';
 import { planPricing } from '@/lib/services/cherry/offers';
 
@@ -95,9 +95,53 @@ describe('cherry detection', () => {
         expect(pace(30, 5900, 750, 1500)).toBe(false);
     });
 
-    it('accepts a slightly incomplete list only after retries', () => {
-        expect([requiredCoverage(1), requiredCoverage(2), requiredCoverage(3)]).toEqual([0.985, 0.96, 0.93]);
+    it('takes a list holding 95% of its public count, the same on the first read and the retry', () => {
+        expect(CHERRY_LIST_COVERAGE).toBe(0.95);
         expect([listGap(475, 476), listGap(476, 475)]).toEqual([1, 0]);
+    });
+});
+
+describe('cherry list reading rule', () => {
+    const counts = (followers: number, following: number) => ({ followers, following });
+    const day = (followers: number, following: number, ...read: CherryDirection[]): CherryCountRecord => ({ followers, following, read });
+
+    it('reads lists only when one count rose and the other moved', () => {
+        const low = counts(600, 607);
+        expect(countsSuggestMutual(counts(601, 608), low)).toBe(true);
+        expect(countsSuggestMutual(counts(601, 605), low)).toBe(true);
+        expect(countsSuggestMutual(counts(598, 610), low)).toBe(true);
+        // Both fell: only unfollows. One rose while the other stood still: taken as no new mutual.
+        expect(countsSuggestMutual(counts(597, 522), low)).toBe(false);
+        expect(countsSuggestMutual(counts(601, 607), low)).toBe(false);
+        expect(countsSuggestMutual(counts(600, 610), low)).toBe(false);
+        expect(countsSuggestMutual(counts(600, 607), low)).toBe(false);
+    });
+
+    it('skips a day where both counts fell, and reads the next day that rises from there', () => {
+        // Owner's example (2026-12-16): 600/607 → 597/522 reads nothing; 595/525 reads.
+        const afterFall = replayCounts([day(600, 607, 'followers', 'following'), day(597, 522)])!;
+        expect(afterFall).toEqual({ low: counts(597, 522), pending: [] });
+        expect(countsSuggestMutual(counts(595, 525), afterFall.low)).toBe(true);
+    });
+
+    it('measures each list from its own last read and keeps a held-back list wanted', () => {
+        const replay = replayCounts([
+            day(611, 604, 'followers', 'following'),
+            day(608, 607, 'followers'),
+            day(608, 609),
+        ])!;
+        // The second day suggested a mutual but only followers were read (the month's rows ran short for following).
+        expect(replay).toEqual({ low: counts(608, 604), pending: ['following'] });
+        expect(replayCounts([])).toBeNull();
+    });
+
+    it('rebuilds a live subscription\'s days the way the new rule would have read them', () => {
+        // 2026-12-09..16 of a busy account: the 12-14 change (607/610 after 608/607) is still owed to both lists.
+        const replay = replayCounts([
+            day(611, 604, 'followers', 'following'), day(611, 607, 'following'), day(609, 606, 'followers', 'following'),
+            day(608, 607, 'followers', 'following'), day(608, 608), day(607, 610), day(606, 522), day(606, 525),
+        ])!;
+        expect(replay).toEqual({ low: counts(606, 522), pending: ['followers', 'following'] });
     });
 });
 

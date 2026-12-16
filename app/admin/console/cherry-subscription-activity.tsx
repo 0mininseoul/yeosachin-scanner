@@ -35,7 +35,8 @@ function checkState(check: CherryActivityCheck): { label: string; tone: ChipTone
 function checkReading(check: CherryActivityCheck): string {
     if (check.status !== 'succeeded') return check.errorCode ? check.errorCode : '';
     if (check.read.length > 0) return `${check.read.map(direction => DIRECTIONS[direction] ?? direction).join('·')} 목록 ${WON.format(check.items)}명 읽음`;
-    if (check.paced.length > 0) return `수 변화 있음 · ${check.paced.map(direction => DIRECTIONS[direction] ?? direction).join('·')} 목록은 다음으로 미룸`;
+    if (check.paced.length > 0) return `수 변화 있음 · 월 수집 한도로 ${check.paced.map(direction => DIRECTIONS[direction] ?? direction).join('·')} 목록은 다음으로 미룸`;
+    if (check.moved.length > 0) return '수 변화 있음 · 새 맞팔이 생길 수 없는 변화라 목록 안 읽음';
     return '팔로워·팔로잉 수 그대로 · 목록 안 읽음';
 }
 
