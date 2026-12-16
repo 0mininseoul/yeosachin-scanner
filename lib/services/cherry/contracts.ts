@@ -3,13 +3,15 @@ import { z } from 'zod';
 /**
  * Bump when any consent sentence or the document it links changes; the version the member saw is stored with the
  * subscription. v4: the links point at Cherry's own terms and privacy policy (2026-12-09) instead of the analyzer's.
+ * v5: the terms announce how mutuals are confirmed and that dates and accounts can be off (published 2026-12-16,
+ * in force 2026-12-23).
  */
-export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v4';
+export const CHERRY_TERMS_VERSION = 'cherry-2026-12-v5';
 /**
  * Versions checkout still takes: a card opened before a deploy keeps the sentences it showed. v1 had the payment-terms
  * line; v2 said only "리포트 사진은 30일" before the mutual report's profile pictures were kept until withdrawal.
  */
-const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', 'cherry-2026-12-v2', 'cherry-2026-12-v3', CHERRY_TERMS_VERSION] as const;
+const ACCEPTED_TERMS_VERSIONS = ['cherry-2026-12-v1', 'cherry-2026-12-v2', 'cherry-2026-12-v3', 'cherry-2026-12-v4', CHERRY_TERMS_VERSION] as const;
 export type CherryAcceptedTermsVersion = typeof ACCEPTED_TERMS_VERSIONS[number];
 /** The list price every discount on the card is measured against (regular_*; the earlybird prices have no end since 2026-12-11). */
 export const CHERRY_LIST_PRICE_KRW = 10000;
