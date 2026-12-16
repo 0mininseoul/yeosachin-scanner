@@ -49,6 +49,8 @@ type StageSpec = {
     section: DetailSection;
     filter: string;
     filters: readonly { value: string; label: string }[];
+    /** Shown under the '공개' filter only: narrows the public accounts further. 'public' is its 전체. */
+    publicFilters?: readonly { value: string; label: string }[];
     declared: number | null;
     collected: number | null;
     mode: 'mutuals' | GenderPhase | 'likes' | 'comments' | 'risk';
@@ -347,8 +349,9 @@ function OrdersTable({ rows, loading, nextCursor, error, onOpen, onNext, onRetry
     </section>;
 }
 
-/** The final gender list can also show one final verdict at a time, e.g. every 불명 row. */
-const FINAL_GENDER_FILTERS = [
+/** Inside the '공개' view, the final gender list can show one final verdict at a time, e.g. every public 불명 row. */
+const PUBLIC_GENDER_FILTERS = [
+    { value: 'public', label: '전체' },
     { value: 'female', label: '여성' },
     { value: 'male', label: '남성' },
     { value: 'unknown', label: '불명' },
@@ -362,7 +365,7 @@ export function stageSpecs(summary: OrderAuditSummary): StageSpec[] {
         { key: 'gender-final', title: '최종 성별 판정', subtitle: summary.gender.publicNonpersonalConfirmed === undefined || summary.gender.publicUnresolved === undefined
             ? '모호 건 재판정'
             : `공개 계정 · 비개인 확인 ${summary.gender.publicNonpersonalConfirmed}건 · 미확정 ${summary.gender.publicUnresolved}건`,
-        section: 'gender', mode: 'final', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }, ...FINAL_GENDER_FILTERS], declared: summary.mutuals.screened, collected: summary.gender.finalResolved },
+        section: 'gender', mode: 'final', filter: 'all', filters: [{ value: 'all', label: '전체' }, { value: 'public', label: '공개' }, { value: 'private', label: '비공개' }], publicFilters: PUBLIC_GENDER_FILTERS, declared: summary.mutuals.screened, collected: summary.gender.finalResolved },
         { key: 'target-likes', title: '대상 게시물 좋아요', subtitle: '맞팔이 대상 글에 누른 좋아요', section: 'interactions', mode: 'likes', filter: 'likes', filters: [{ value: 'likes', label: '좋아요만' }], declared: summary.interactions.targetLikes.declared, collected: summary.interactions.targetLikes.collected },
         { key: 'target-comments', title: '대상 게시물 댓글', subtitle: '맞팔이 대상 글에 단 댓글', section: 'interactions', mode: 'comments', filter: 'comments', filters: [{ value: 'comments', label: '댓글만' }], declared: summary.interactions.targetComments.declared, collected: summary.interactions.targetComments.collected },
         { key: 'risk', title: '공개 여성 위험 산출', subtitle: '공개 여성 후보별 계산 원장', section: 'risk', mode: 'risk', filter: 'public_female', filters: [{ value: 'public_female', label: '공개 여성' }], declared: summary.risk.declared, collected: summary.risk.collected },
