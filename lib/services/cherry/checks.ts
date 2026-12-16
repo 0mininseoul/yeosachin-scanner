@@ -2,8 +2,9 @@ import { type CherryAvatarSource, cherryAvatarSources, noteCherryAvatars } from 
 import { APIFY_PROFILE_ACTOR_ID, APIFY_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD } from '@/lib/services/instagram/providers/apify';
 import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
-    canCollect, CHERRY_DIRECTIONS, coverageRatio, diffBaseline, diffObservations, listGap, requiredCoverage,
-    type CherryDiff, type CherryDirection, type CherryListAccount, type CherryObservation, type CherryRelation,
+    canCollect, CHERRY_DIRECTIONS, CHERRY_LIST_COVERAGE, countsSuggestMutual, coverageRatio, diffBaseline, diffObservations,
+    listGap, replayCounts, type CherryCountRecord, type CherryCounts, type CherryDiff, type CherryDirection,
+    type CherryListAccount, type CherryObservation, type CherryRelation,
 } from './detection';
 import { cherryProfileSlot } from './apify-slots';
 import { CherryDeferError, cherryErrorCode } from './errors';
@@ -14,7 +15,7 @@ import {
 import { rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult } from './provider-runs';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 import {
-    isCherryTargetBlocked, loadCherryRelations, loadCherrySettings, loadCherrySubscription,
+    isCherryTargetBlocked, loadCherryCountHistory, loadCherryRelations, loadCherrySettings, loadCherrySubscription,
     type CherryCheck, type CherrySettings, type CherrySubscription,
 } from './store';
 import { isCherryTargetSuspended } from './target-reports';
@@ -30,8 +31,13 @@ const HIDDEN_ALLOWANCE = 3;
 /** A public count must be recent, because a private account is confirmed by a second look an hour later. */
 const PROFILE_REUSE_SECONDS = 45 * 60;
 const LIST_REUSE_SECONDS = 12 * 3600;
-/** After repeated bad days one retry is enough; more would only spend the month's rows. */
-const BACKOFF_STREAK = 2;
+/**
+ * A short list is read once more an hour later, then left to the next day. Reads minutes apart came back cut at the
+ * same place (2026-12-15: 277 of 352 four times in 33 minutes), and every failed read is paid for and counts against
+ * the month's rows.
+ */
+const LIST_TRIES = 2;
+const LIST_RETRY_SECONDS = 3600;
 /** A direction is read again after this long even when its public count never moved. */
 const RELIST_DAYS = 14;
 
@@ -41,6 +47,8 @@ export interface CherryCheckDeps {
     rpc<T>(name: string, params: Record<string, unknown>): Promise<T>;
     loadSubscription(id: string): Promise<CherrySubscription | null>;
     loadRelations(id: string): Promise<Map<string, CherryRelation>>;
+    /** Finished checks' counts, oldest first (see replayCounts). */
+    loadCountHistory(subscriptionId: string): Promise<CherryCountRecord[]>;
     loadSettings(): Promise<CherrySettings>;
     isBlocked(instagramId: string, username: string): Promise<boolean>;
     /** An open report or a block. Checked right before anything is bought. */
@@ -59,6 +67,7 @@ const defaultDeps: CherryCheckDeps = {
     rpc: (name, params) => cherryRpc(name, params),
     loadSubscription: loadCherrySubscription,
     loadRelations: loadCherryRelations,
+    loadCountHistory: loadCherryCountHistory,
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
     isSuspended: isCherryTargetSuspended,
@@ -153,10 +162,9 @@ async function collectList(input: {
     }
     // In a short list a single hidden account is a large share, so a few are accepted once a retry agrees.
     const fewHidden = result.attempt >= 2 && accounts.length > 0 && listGap(accounts.length, declared) <= HIDDEN_ALLOWANCE;
-    if (!fewHidden && coverageRatio(accounts.length, declared) < requiredCoverage(result.attempt)) {
+    if (!fewHidden && coverageRatio(accounts.length, declared) < CHERRY_LIST_COVERAGE) {
         await deps.reject(result.ledgerId, 'incomplete');
-        const tries = input.subscription.failure_streak >= BACKOFF_STREAK ? 2 : 4;
-        throw new CherryDeferError('list_incomplete', { delaySeconds: 600, terminal: result.attempt >= tries });
+        throw new CherryDeferError('list_incomplete', { delaySeconds: LIST_RETRY_SECONDS, terminal: result.attempt >= LIST_TRIES });
     }
     return accounts;
 }
@@ -185,9 +193,12 @@ function relationPayload(diff: CherryDiff) {
     }));
 }
 
+/** Why lists went unread: 'paced' were wanted but the month's rows were short; 'moved' changed but hold no new mutual. */
+interface CherryUnread { paced: readonly CherryDirection[]; moved: readonly CherryDirection[] }
+
 async function applyDiff(
     check: CherryCheck, diff: CherryDiff, profile: CherryProfile, lists: ReadonlyMap<CherryDirection, CherryListAccount[]>,
-    paced: readonly CherryDirection[], deps: CherryCheckDeps,
+    unread: CherryUnread, deps: CherryCheckDeps,
 ): Promise<void> {
     const listed = (direction: CherryDirection, count: number) => {
         const accounts = lists.get(direction);
@@ -202,7 +213,8 @@ async function applyDiff(
             is_verified: event.isVerified, kind: event.kind, certainty: event.certainty, position: event.position,
         })),
         result: {
-            read: [...lists.keys()], paced, followers: profile.followersCount, following: profile.followingCount,
+            read: [...lists.keys()], paced: unread.paced, moved: unread.moved,
+            followers: profile.followersCount, following: profile.followingCount,
             new: diff.events.filter(event => event.kind === 'new').length,
             supplement: diff.events.filter(event => event.kind === 'supplement').length,
         },
@@ -281,13 +293,21 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
 
     if (check.kind === 'baseline') {
         const lists = await collectBoth(CHERRY_DIRECTIONS, collect);
-        await applyDiff(check, diffBaseline(lists.get('followers') ?? [], lists.get('following') ?? []), profile, lists, [], deps);
+        await applyDiff(check, diffBaseline(lists.get('followers') ?? [], lists.get('following') ?? []), profile, lists,
+            { paced: [], moved: [] }, deps);
         return;
     }
 
     const nowMs = deps.now();
-    const declared = { followers: profile.followersCount, following: profile.followingCount };
-    const previous = { followers: subscription.followers_count, following: subscription.following_count };
+    const declared: CherryCounts = { followers: profile.followersCount, following: profile.followingCount };
+    // Measured from the lowest count since each list was last read; the stored counts are those of the last read.
+    const replay = replayCounts(await deps.loadCountHistory(subscription.id));
+    const low: CherryCounts = replay?.low ?? {
+        followers: subscription.followers_count ?? declared.followers, following: subscription.following_count ?? declared.following,
+    };
+    const pending = new Set(replay?.pending ?? []);
+    const suggests = countsSuggestMutual(declared, low);
+    const moved = CHERRY_DIRECTIONS.filter(direction => declared[direction] !== low[direction]);
     const listedAt = { followers: subscription.followers_listed_at, following: subscription.following_listed_at };
     const stale = (direction: CherryDirection) => {
         const at = listedAt[direction];
@@ -300,7 +320,7 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     const wanted: CherryDirection[] = [];
     const paced: CherryDirection[] = [];
     for (const direction of CHERRY_DIRECTIONS) {
-        if (stale(direction) || declared[direction] !== previous[direction]) {
+        if (stale(direction) || pending.has(direction) || suggests) {
             const allowed = canCollect({
                 nowMs, periodStartMs, used, planned: declared[direction],
                 monthlyLimit: settings.monthly_item_limit, listTotal: declared.followers + declared.following,
@@ -310,16 +330,17 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
         }
     }
     const lists = await collectBoth(wanted, collect);
+    const unread: CherryUnread = { paced, moved: lists.size === 0 && paced.length === 0 ? moved : [] };
     if (lists.size === 0) {
-        await applyDiff(check, { changed: [], events: [], mutuals: 0 }, profile, lists, paced, deps);
+        await applyDiff(check, { changed: [], events: [], mutuals: 0 }, profile, lists, unread, deps);
         return;
     }
     const relations = await deps.loadRelations(subscription.id);
     const observations: CherryObservation[] = [...lists].map(([direction, accounts]) => ({
-        direction, accounts, declaredCount: declared[direction], previousCount: previous[direction] ?? declared[direction],
+        direction, accounts, declaredCount: declared[direction], previousCount: low[direction],
         previousGap: direction === 'followers' ? subscription.followers_gap : subscription.following_gap,
     }));
-    await applyDiff(check, diffObservations(relations, observations, nowMs), profile, lists, paced, deps);
+    await applyDiff(check, diffObservations(relations, observations, nowMs), profile, lists, unread, deps);
 }
 
 export async function processCherryCheck(

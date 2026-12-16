@@ -333,7 +333,8 @@ function LatestCheck({ check, lastCheckedAt }: { check: CherryLatestCheck | null
     const tone: ChipTone = check.status === 'succeeded' ? 'ok' : check.status === 'failed' ? 'block' : check.status === 'running' ? 'info' : 'warn';
     const label = check.status === 'succeeded' ? '성공' : check.status === 'failed' ? '실패' : check.status === 'running' ? '수집 중' : '대기';
     return <><Chip tone={tone}>{label}</Chip><span className="ac-sub">{when(check.at)} · {check.kind === 'baseline' ? '첫 목록'
-        : check.status !== 'succeeded' ? text(check.errorCode ?? '매일 확인') : check.read.length > 0 ? `목록 읽음 · 새 맞팔 ${check.newCount ?? 0}명` : '수 그대로'}</span></>;
+        : check.status !== 'succeeded' ? text(check.errorCode ?? '매일 확인') : check.read.length > 0 ? `목록 읽음 · 새 맞팔 ${check.newCount ?? 0}명`
+            : check.paced.length > 0 ? '수 변화 · 월 한도로 목록 미룸' : check.moved.length > 0 ? '수 변화 · 맞팔 신호 없어 목록 안 읽음' : '수 그대로'}</span></>;
 }
 
 function LatestNotice({ notice }: { notice: CherryLatestNotice | null }) {

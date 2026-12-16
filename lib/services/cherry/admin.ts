@@ -90,7 +90,9 @@ export function cherryMemberName(user: unknown): string | null {
 }
 
 /** A live subscription's newest collection of the last day, for the 서비스 운영 table. */
-export interface CherryLatestCheck { kind: string; status: string; at: string; read: string[]; newCount: number | null; errorCode: string | null }
+export interface CherryLatestCheck {
+    kind: string; status: string; at: string; read: string[]; paced: string[]; moved: string[]; newCount: number | null; errorCode: string | null;
+}
 /** Its newest notice of the last week. */
 export interface CherryLatestNotice { kind: string; status: string; channel: string | null; at: string; delivered: boolean }
 
@@ -98,10 +100,11 @@ export interface CherryLatestNotice { kind: string; status: string; channel: str
 function latestCheck(checks: readonly Record<string, unknown>[], subscriptionId: string): CherryLatestCheck | null {
     const check = checks.find(row => row.subscription_id === subscriptionId);
     if (!check) return null;
-    const result = (check.result ?? {}) as { read?: unknown; new?: unknown };
+    const result = (check.result ?? {}) as { read?: unknown; paced?: unknown; moved?: unknown; new?: unknown };
+    const list = (value: unknown) => Array.isArray(value) ? value.map(String) : [];
     return {
         kind: String(check.kind), status: String(check.status), at: String(check.finished_at ?? check.created_at),
-        read: Array.isArray(result.read) ? result.read.map(String) : [],
+        read: list(result.read), paced: list(result.paced), moved: list(result.moved),
         newCount: typeof result.new === 'number' ? result.new : null, errorCode: (check.error_code as string | null) ?? null,
     };
 }

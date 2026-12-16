@@ -1,5 +1,5 @@
 import { supabaseAdmin } from '@/lib/supabase/admin';
-import type { CherryRelation } from './detection';
+import { CHERRY_DIRECTIONS, type CherryCountRecord, type CherryRelation } from './detection';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 
 export interface CherrySettings {
@@ -171,6 +171,23 @@ export async function loadCherryRelations(subscriptionId: string): Promise<Map<s
         }
         if ((data?.length ?? 0) < pageSize) return relations;
     }
+}
+
+/**
+ * The public counts of a subscription's finished checks, oldest first, for the rule that decides when a list is read.
+ * A check without counts (a target found unavailable) says nothing about them and is left out.
+ */
+export async function loadCherryCountHistory(subscriptionId: string): Promise<CherryCountRecord[]> {
+    const { data, error } = await supabaseAdmin.from('cherry_checks').select('result')
+        .eq('subscription_id', subscriptionId).eq('status', 'succeeded')
+        .order('finished_at', { ascending: true }).limit(1000);
+    assertNoDatabaseError('check_history', error);
+    return (data ?? []).flatMap(row => {
+        const result = (row.result ?? {}) as { followers?: unknown; following?: unknown; read?: unknown };
+        if (typeof result.followers !== 'number' || typeof result.following !== 'number') return [];
+        const read = Array.isArray(result.read) ? CHERRY_DIRECTIONS.filter(direction => (result.read as unknown[]).includes(direction)) : [];
+        return [{ followers: result.followers, following: result.following, read }];
+    });
 }
 
 export async function isCherryTargetBlocked(instagramId: string, username: string): Promise<boolean> {

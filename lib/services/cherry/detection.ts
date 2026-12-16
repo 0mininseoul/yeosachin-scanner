@@ -36,7 +36,7 @@ export interface CherryObservation {
     accounts: readonly CherryListAccount[];
     /** Public count on the profile when this list was read. */
     declaredCount: number;
-    /** Public count when the previous list of this direction was read. */
+    /** Lowest public count since the previous list of this direction was read; any rise above it is new accounts. */
     previousCount: number;
     /** Accounts the previous list had left out of its public count. */
     previousGap: number;
@@ -59,9 +59,51 @@ export interface CherryDiff {
 const REMOVAL_MISSES = 2;
 const REMOVAL_DAYS = 14;
 
-export function requiredCoverage(attempt: number): number {
-    if (attempt <= 1) return 0.985;
-    return attempt === 2 ? 0.96 : 0.93;
+/**
+ * The share of the public count a list must hold, on its first read and on its one retry. Normal reads held 99.4% or
+ * more; short ones were near 96% or cut off far lower (2026-12-08..16), so 95% keeps the first and refuses the second.
+ */
+export const CHERRY_LIST_COVERAGE = 0.95;
+
+export type CherryCounts = Record<CherryDirection, number>;
+
+/** A finished check's public counts and the lists it read. */
+export interface CherryCountRecord extends CherryCounts {
+    read: readonly CherryDirection[];
+}
+
+/**
+ * Whether a change in the public counts can hold a new mutual: one side rose and the other moved either way. Both
+ * falling is only unfollows, and one side rising while the other stands still is taken as no new mutual (owner
+ * decision 2026-12-16); a mutual it did hold is found once the other side moves or the list is read again anyway.
+ */
+export function countsSuggestMutual(counts: CherryCounts, low: CherryCounts): boolean {
+    const rose = (direction: CherryDirection) => counts[direction] > low[direction];
+    const moved = (direction: CherryDirection) => counts[direction] !== low[direction];
+    return (rose('followers') && moved('following')) || (rose('following') && moved('followers'));
+}
+
+/**
+ * Replays finished checks, oldest first: each direction's lowest public count since its list was last read, and the
+ * directions a suggesting change asked for that no list has read since (one held back by the monthly rows stays
+ * wanted). Measuring from the lowest count lets a rise after a fall count, such as 522 to 525 after a read at 607.
+ */
+export function replayCounts(history: readonly CherryCountRecord[]): { low: CherryCounts; pending: CherryDirection[] } | null {
+    if (history.length === 0) return null;
+    const low: CherryCounts = { followers: history[0].followers, following: history[0].following };
+    const pending = new Set<CherryDirection>();
+    for (const record of history.slice(1)) {
+        if (countsSuggestMutual(record, low)) CHERRY_DIRECTIONS.forEach(direction => pending.add(direction));
+        for (const direction of CHERRY_DIRECTIONS) {
+            if (record.read.includes(direction)) {
+                low[direction] = record[direction];
+                pending.delete(direction);
+            } else {
+                low[direction] = Math.min(low[direction], record[direction]);
+            }
+        }
+    }
+    return { low, pending: CHERRY_DIRECTIONS.filter(direction => pending.has(direction)) };
 }
 
 export function coverageRatio(collected: number, declared: number): number {

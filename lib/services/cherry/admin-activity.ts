@@ -26,8 +26,10 @@ export interface CherryActivityCheck {
     following: number | null;
     /** Lists read this time; a daily check whose counts did not move reads none. */
     read: string[];
-    /** Lists left for later by the daily pacing. */
+    /** Lists left for later by the monthly rows. */
     paced: string[];
+    /** Counts that changed without a sign of a new mutual (one rose while the other stood still, or both fell), so no list was read. */
+    moved: string[];
     newCount: number | null;
     supplement: number | null;
     errorCode: string | null;
@@ -231,7 +233,7 @@ export async function loadCherrySubscriptionActivity(input: unknown, nowMs = Dat
             return {
                 id: check.id, kind: check.kind, date: check.check_date, status: check.status, attempts: Number(check.attempts),
                 items: Number(check.items_collected), followers: numberOrNull(result.followers), following: numberOrNull(result.following),
-                read: list(result.read), paced: list(result.paced), newCount: numberOrNull(result.new), supplement: numberOrNull(result.supplement),
+                read: list(result.read), paced: list(result.paced), moved: list(result.moved), newCount: numberOrNull(result.new), supplement: numberOrNull(result.supplement),
                 errorCode: check.error_code, createdAt: check.created_at, finishedAt: check.finished_at,
                 runs: cost?.runs ?? 0, costUsd: cost?.usd ?? 0,
             };
