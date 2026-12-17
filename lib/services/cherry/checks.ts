@@ -55,8 +55,9 @@ const LIST_RETRY_PROFILE_REUSE_SECONDS = 20 * 3600;
 /**
  * A first list has no next day: a new member waits for it. A short one is read once more at once by the official Actor,
  * because reads minutes apart by the same Actor were always identical (11 of 11 retries, 2026-12-15..16), and the two
- * reads together are judged (CHERRY_SECOND_LIST_COVERAGE). Both reads cost at most about $0.002 a listed account, under
- * the earlier four reads by the same Actor.
+ * reads together are judged (CHERRY_SECOND_LIST_COVERAGE). When even both stay short, coregent's Actor reads it a third
+ * time and the three are judged together (owner, 2026-12-17: a following list that both Actors cut at its first page of
+ * 25). The three reads cost at most about $0.003 a listed account.
  */
 const BASELINE_SECOND_READ_SECONDS = 60;
 /** Tries that wait for the first read to be read again; after them the second read is judged on its own. */
@@ -91,6 +92,11 @@ const DAILY_LIST_READER: CherrySecondReader = {
     memoryMbytes: direction => direction === 'followers' ? 1_024 : undefined,
     input: coregentRelationshipInput, maxCharge: coregentRelationshipMaxCharge, parse: parseCoregentRelationshipRows,
 };
+/** A first list's third read (owner, 2026-12-17): coregent's Actor after the official one, judged at the first list's 93%. */
+const FIRST_LIST_THIRD_READER: CherrySecondReader = { ...DAILY_LIST_READER, coverage: CHERRY_SECOND_LIST_COVERAGE };
+/** The reads a short list gets after its first, in order; the last one ends the check when the reads together stay short. */
+const FIRST_LIST_READERS = [FIRST_LIST_READER, FIRST_LIST_THIRD_READER] as const;
+const DAILY_LIST_READERS = [DAILY_LIST_READER] as const;
 /** A direction is read again after this long even when its public count never moved. */
 const RELIST_DAYS = 14;
 
@@ -217,13 +223,10 @@ async function collectList(input: {
     const limit = Math.max(CHERRY_LIST_MIN, Math.min(HARD_LIST_LIMIT, declared + 10));
     const ownerKey = `check:${input.check.id}`;
     const baseline = input.check.kind === 'baseline';
-    const earlier = await deps.shortRun(ownerKey, operation(input.direction, input.check), input.deadlineAtMs).catch(error => {
-        if (error instanceof CherryDeferError && input.check.attempts >= SHORT_RUN_TRIES) return [];
-        throw error;
-    });
+    const earlier = await readShortRun(deps, ownerKey, operation(input.direction, input.check), input.check, input.deadlineAtMs);
     if (earlier) {
-        const reader = baseline ? FIRST_LIST_READER : DAILY_LIST_READER;
-        return collectSecondList({ ...input, declared, limit, ownerKey, earlier, reader }, deps);
+        const readers = baseline ? FIRST_LIST_READERS : DAILY_LIST_READERS;
+        return collectSecondList({ ...input, declared, limit, ownerKey, earlier, readers }, deps);
     }
     const result = await deps.run({
         ownerKey, operation: operation(input.direction, input.check),
@@ -248,41 +251,70 @@ async function collectList(input: {
     return accounts;
 }
 
-/** A short list's second and last read, by another Actor, added to the short first read. */
+/**
+ * The rows of a read set aside as too short, or null when there is none. One that cannot be read back is waited for a
+ * few tries, then counts as empty.
+ */
+async function readShortRun(
+    deps: CherryCheckDeps, ownerKey: string, op: string, check: CherryCheck, deadlineAtMs: number,
+): Promise<unknown[] | null> {
+    return deps.shortRun(ownerKey, op, deadlineAtMs).catch(error => {
+        if (error instanceof CherryDeferError && check.attempts >= SHORT_RUN_TRIES) return [];
+        throw error;
+    });
+}
+
+/**
+ * A short list's further reads, each by another Actor and each added to the reads before it. The first reader that
+ * brings the reads together to its coverage ends it; after the last one the check fails for the operator. A reader
+ * set aside as too short on an earlier try (a later one was still running then) is read back, not bought again.
+ */
 async function collectSecondList(input: {
     check: CherryCheck; subscription: CherrySubscription; profile: CherryProfile; direction: CherryDirection; deadlineAtMs: number;
-    declared: number; limit: number; ownerKey: string; earlier: readonly unknown[]; reader: CherrySecondReader;
+    declared: number; limit: number; ownerKey: string; earlier: readonly unknown[]; readers: readonly CherrySecondReader[];
 }, deps: CherryCheckDeps): Promise<CherryListAccount[]> {
-    const { reader } = input;
-    const memory = reader.memoryMbytes?.(input.direction);
-    const result = await deps.run({
-        ownerKey: input.ownerKey, operation: operation(`${input.direction}_${reader.name}`, input.check),
-        subscriptionId: input.subscription.id, slot: 'secondary', actorId: reader.actorId, actorBuild: reader.actorBuild,
-        input: reader.input(input.profile.username, input.direction, input.limit), items: input.limit + reader.extraRows,
-        maxChargeUsd: reader.maxCharge(input.limit), estimatedUsdPerItem: reader.usdPerItem,
-        ...(reader.usdPerRun ? { estimatedUsdPerRun: reader.usdPerRun } : {}), ...(memory ? { memoryMbytes: memory } : {}),
-        timeoutSecs: 900, deadlineAtMs: input.deadlineAtMs, reuseSeconds: LIST_REUSE_SECONDS,
-    });
-    let second: CherryListAccount[];
+    let accounts: CherryListAccount[] = [];
     try {
-        second = reader.parse(result.rows, input.profile.username, input.direction);
-    } catch {
-        await deps.reject(result.ledgerId, 'schema');
-        throw new CherryDeferError('list_schema', { delaySeconds: 1800 });
-    }
-    let first: CherryListAccount[] = [];
-    try {
-        first = parseRelationshipRows(input.earlier, input.profile.username, input.direction);
+        accounts = parseRelationshipRows(input.earlier, input.profile.username, input.direction);
     } catch {
         // The first read was parsed once already; a read that no longer parses only adds nothing.
     }
-    const accounts = unionLists(second, first);
-    const fewHidden = accounts.length > 0 && listGap(accounts.length, input.declared) <= HIDDEN_ALLOWANCE;
-    if (!fewHidden && coverageRatio(accounts.length, input.declared) < reader.coverage) {
-        await deps.reject(result.ledgerId, 'incomplete');
-        throw new CherryDeferError('list_incomplete', { delaySeconds: 0, terminal: true });
+    for (const [index, reader] of input.readers.entries()) {
+        const last = index === input.readers.length - 1;
+        const op = operation(`${input.direction}_${reader.name}`, input.check);
+        const kept = last ? null : await readShortRun(deps, input.ownerKey, op, input.check, input.deadlineAtMs);
+        let read: CherryListAccount[] = [];
+        let ledgerId: string | null = null;
+        if (kept) {
+            try {
+                read = reader.parse(kept, input.profile.username, input.direction);
+            } catch {
+                // Parsed once already when it was set aside; a read that no longer parses only adds nothing.
+            }
+        } else {
+            const memory = reader.memoryMbytes?.(input.direction);
+            const result = await deps.run({
+                ownerKey: input.ownerKey, operation: op,
+                subscriptionId: input.subscription.id, slot: 'secondary', actorId: reader.actorId, actorBuild: reader.actorBuild,
+                input: reader.input(input.profile.username, input.direction, input.limit), items: input.limit + reader.extraRows,
+                maxChargeUsd: reader.maxCharge(input.limit), estimatedUsdPerItem: reader.usdPerItem,
+                ...(reader.usdPerRun ? { estimatedUsdPerRun: reader.usdPerRun } : {}), ...(memory ? { memoryMbytes: memory } : {}),
+                timeoutSecs: 900, deadlineAtMs: input.deadlineAtMs, reuseSeconds: LIST_REUSE_SECONDS,
+            });
+            ledgerId = result.ledgerId;
+            try {
+                read = reader.parse(result.rows, input.profile.username, input.direction);
+            } catch {
+                await deps.reject(result.ledgerId, 'schema');
+                throw new CherryDeferError('list_schema', { delaySeconds: 1800 });
+            }
+        }
+        accounts = unionLists(read, accounts);
+        const fewHidden = accounts.length > 0 && listGap(accounts.length, input.declared) <= HIDDEN_ALLOWANCE;
+        if (fewHidden || coverageRatio(accounts.length, input.declared) >= reader.coverage) return accounts;
+        if (ledgerId) await deps.reject(ledgerId, 'incomplete');
     }
-    return accounts;
+    throw new CherryDeferError('list_incomplete', { delaySeconds: 0, terminal: true });
 }
 
 /** Both directions run together; one failure still lets the other finish and be resumed. */
