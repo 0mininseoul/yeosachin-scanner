@@ -24,6 +24,10 @@ const paidRetentionMigration = readFileSync(new URL(
     '../../supabase/migrations/20261203050000_retain_confirmed_paid_recovery_inputs.sql',
     import.meta.url,
 ), 'utf8');
+const scrubOrderMigration = readFileSync(new URL(
+    '../../supabase/migrations/20261217020000_scrub_preflights_before_retention_check.sql',
+    import.meta.url,
+), 'utf8');
 
 function readMigrationFunction(filename: string, name: string, last = false): string {
     const sql = readFileSync(new URL(`../../supabase/migrations/${filename}`, import.meta.url), 'utf8');
@@ -637,6 +641,7 @@ describe('permanent order audit bundle SQL behavior', () => {
         const priorScoreRetention = sqlMigration('20261130113000_keep_active_scores_and_resume_coupon_narrative.sql');
         await db.exec(priorScoreRetention.slice(0, priorScoreRetention.indexOf('CREATE TABLE')) + 'COMMIT;');
         await db.exec(paidRetentionMigration);
+        await db.exec(scrubOrderMigration);
         await db.exec(readMigrationFunction(
             '20260716130000_allow_carousel_child_captions.sql', 'analysis_v2_valid_profile_snapshot',
         ));
@@ -2413,5 +2418,65 @@ describe('permanent order audit bundle SQL behavior', () => {
             service_execute: true,
             service_select: false,
         });
+    });
+
+    // Keep this case last: it scrubs every leftover candidate in the shared database.
+    // Held preflights are covered by the failure retention cases above.
+    it('scrubs only consumed terminal v2 preflights in completion order', async () => {
+        // Earlier cases leave their own scrub candidates behind.
+        await db.query('SELECT public.scrub_terminal_analysis_v2_preflights(1000)');
+        const policy = '{"pipeline":"v2","risk":"risk-policy-v2.5","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
+        const rows = [
+            // suffix, pipeline, request status, completed_at, preflight status, pre-scrubbed
+            ['01', 'v2', 'completed', '2026-09-04T01:00:00Z', 'consumed', false],
+            ['02', 'v2', 'completed', '2026-09-04T02:00:00Z', 'consumed', false],
+            ['03', 'v2', 'failed', null, 'consumed', false],
+            ['04', 'v2', 'processing', null, 'consumed', false],
+            ['05', 'v1', 'completed', '2026-09-04T00:30:00Z', 'consumed', false],
+            ['06', 'v2', 'completed', '2026-09-04T00:10:00Z', 'ready', false],
+            ['07', 'v2', 'completed', '2026-09-04T00:20:00Z', 'consumed', true],
+        ] as const;
+        for (const [suffix, pipeline, status, completedAt, preflightStatus, scrubbed] of rows) {
+            const requestId = `84000000-0000-4000-8000-0000000000${suffix}`;
+            await db.query(`
+                INSERT INTO public.analysis_requests(
+                    id, preflight_id, pipeline_version, selected_plan_id_snapshot,
+                    plan_access_mode_snapshot, status, policy_versions_snapshot, created_at, completed_at
+                ) VALUES ($1, $2, $3, 'basic', 'production', $4, $5::jsonb, $6, $7)
+            `, [requestId, `85000000-0000-4000-8000-0000000000${suffix}`, pipeline, status, policy, NOW, completedAt]);
+            await db.query(`
+                INSERT INTO public.analysis_preflights(
+                    id, consumed_request_id, status, target_instagram_id, target_full_name,
+                    target_bio, exclusion_decision, excluded_instagram_id, pii_scrubbed_at
+                ) VALUES ($1, $2, $3, $4, 'Synthetic', 'bio', 'exclude', 'excluded.account', $5)
+            `, [
+                `85000000-0000-4000-8000-0000000000${suffix}`, requestId, preflightStatus,
+                `fixture.scrub.${suffix}`, scrubbed ? NOW : null,
+            ]);
+        }
+        const scrubbedIds = async () => (await db.query<{ suffix: string }>(`
+            SELECT right(id::TEXT, 2) AS suffix FROM public.analysis_preflights
+            WHERE id::TEXT LIKE '85000000-%' AND target_instagram_id LIKE 'retained.%'
+            ORDER BY 1
+        `)).rows.map(row => row.suffix);
+
+        expect((await db.query('SELECT public.scrub_terminal_analysis_v2_preflights(1) AS n')).rows)
+            .toEqual([{ n: 1 }]);
+        expect(await scrubbedIds()).toEqual(['01']);
+        expect((await db.query('SELECT public.scrub_terminal_analysis_v2_preflights(10) AS n')).rows)
+            .toEqual([{ n: 2 }]);
+        expect(await scrubbedIds()).toEqual(['01', '02', '03']);
+        const scrubbed = await db.query(`
+            SELECT target_instagram_id, target_full_name, target_bio, exclusion_decision,
+                   excluded_instagram_id, pii_scrubbed_at IS NOT NULL AS stamped
+            FROM public.analysis_preflights WHERE id = '85000000-0000-4000-8000-000000000003'
+        `);
+        expect(scrubbed.rows).toEqual([{
+            target_instagram_id: 'retained.85000000000040008000',
+            target_full_name: null, target_bio: null, exclusion_decision: 'skip',
+            excluded_instagram_id: null, stamped: true,
+        }]);
+        expect((await db.query('SELECT public.scrub_terminal_analysis_v2_preflights(10) AS n')).rows)
+            .toEqual([{ n: 0 }]);
     });
 });
