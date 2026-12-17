@@ -686,6 +686,7 @@ td.ac-empty { text-align: center; }
 .ac-ops-row-acts .ac-link + .ac-link { margin-left: 12px; }
 /* --ac-ops-fold-room: the header's right edge kept clear for the pinned fold icon. */
 .ac-ops-list > .ac-card-h { --ac-ops-fold-room: 40px; position: relative; align-items: flex-start; min-height: 62px; padding-right: calc(18px + var(--ac-ops-fold-room)); }
+.ac-ops-list > .ac-card-h > div:first-child { flex: 1 1 320px; min-width: 0; }
 .ac-ops-list-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ac-ops-list-acts .ac-search { height: 34px; }
 .ac-ops-fold { position: absolute; top: 14px; right: 14px; display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid var(--ac-line); border-radius: 8px; background: #fff; color: var(--ac-text-2); cursor: pointer; }
