@@ -94,7 +94,7 @@ function memberDetails(row: Members['rows'][number]) {
 /** The name under the email, with the Kakao nickname when it differs, so a search by either shows why the row is there. */
 function memberNames(row: Members['rows'][number]): string | null {
     const nickname = row.nickname && row.nickname !== row.name ? row.nickname : null;
-    return row.name && nickname ? `${row.name} (${nickname})` : row.name ?? nickname;
+    return row.name && nickname ? `${row.name} (${nickname})` : row.name || nickname;
 }
 
 /** Signed up through Cherry, or an analyzer member who has paid for an analysis (refunded included) or never has. */
