@@ -46,6 +46,8 @@ function setup(options: {
     /** A first list's earlier short read, and what the official Actor returns after it. */
     earlier?: { followers?: number[]; following?: number[] }; official?: { followers?: number[]; following?: number[] };
     coregent?: { followers?: number[]; following?: number[] };
+    /** An official read set aside as too short on an earlier try. */
+    officialShort?: { followers?: number[]; following?: number[] };
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
@@ -70,7 +72,12 @@ function setup(options: {
         reject,
         shortRun: async (_owner, op) => {
             const direction = op.startsWith('followers') ? 'Followers' : 'Following';
-            const list = direction === 'Followers' ? options.earlier?.followers : options.earlier?.following;
+            const kind = direction === 'Followers' ? 'followers' : 'following';
+            if (op.includes('_official_')) {
+                const kept = options.officialShort?.[kind];
+                return kept ? kept.map(id => officialRow(kind, id)) : null;
+            }
+            const list = options.earlier?.[kind];
             return list ? list.map(id => listRow(direction, id)) : null;
         },
         hasShortRun: async () => Boolean(options.earlier),
@@ -208,21 +215,90 @@ describe('cherry check', () => {
             earlier: { followers: ids(1, 27) }, official: { followers: [...ids(3, 25), 28, 29] },
         });
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
-        expect(runs.map(run => [run.operation, run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID])).toEqual([
-            ['profile_s0', false], ['followers_official_s0', true], ['following_s0', false],
+        // The two directions run together, so only the set of reads is fixed, not their order.
+        expect(runs.map(run => [run.operation, run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID]).sort()).toEqual([
+            ['followers_official_s0', true], ['following_s0', false], ['profile_s0', false],
         ]);
-        expect(runs[1]).toMatchObject({ slot: 'secondary', input: { usernames: ['target'], dataToScrape: 'followers' }, estimatedUsdPerItem: 0.0014 });
+        expect(runs.find(run => run.operation === 'followers_official_s0')).toMatchObject({ slot: 'secondary', input: { usernames: ['target'], dataToScrape: 'followers' }, estimatedUsdPerItem: 0.0014 });
         expect(reject).not.toHaveBeenCalled();
         expect(payload(calls)).toMatchObject({ followers: { count: 30, gap: 1 }, following: { count: 30, gap: 0 } });
     });
 
-    it('leaves a first list to the operator when even both reads together hold under 93%', async () => {
+    it('reads a first list a third time with coregent when the official read stays short too, judged together at 93%', async () => {
+        // A following list cut at its first page by both Actors (2026-12-17): 25 of 30 twice, coregent the rest.
+        const { deps, runs, calls, reject } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 25) }, official: { followers: ids(1, 25) }, coregent: { followers: ids(1, 29) },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.map(run => run.operation).sort()).toEqual(['followers_coregent_s0', 'followers_official_s0', 'following_s0', 'profile_s0']);
+        expect(runs.find(run => run.operation === 'followers_coregent_s0'))
+            .toMatchObject({ slot: 'secondary', actorId: APIFY_COREGENT_FOLLOWING_ACTOR_ID, memoryMbytes: 1_024 });
+        expect(reject.mock.calls).toEqual([['followers-official', 'incomplete']]);
+        expect(payload(calls)).toMatchObject({ followers: { count: 30, gap: 1 } });
+    });
+
+    it('does not read a first list a third time when the official read brings it to 93%', async () => {
+        const { deps, runs } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 25) }, official: { followers: ids(1, 28) }, coregent: { followers: ids(1, 30) },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.some(run => run.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID)).toBe(false);
+    });
+
+    it('reads back an official read set aside on an earlier try instead of buying it again', async () => {
+        // The third read was still running on the last try; this one only waits on it. Only the kept official read holds
+        // 25-27, so the three together pass (27 of 30) where the first and third alone would not (24).
+        const { deps, runs, reject } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 20) }, officialShort: { followers: ids(25, 3) }, coregent: { followers: ids(1, 24) },
+        });
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
+        expect(runs.map(run => run.operation).sort()).toEqual(['followers_coregent_s0', 'following_s0', 'profile_s0']);
+        expect(reject).not.toHaveBeenCalled();
+    });
+
+    it('waits on a third read still running without ending the first list', async () => {
+        const { deps, reject, calls } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 25) }, official: { followers: ids(1, 25) },
+        });
+        const run = deps.run;
+        deps.run = async request => {
+            if (request.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
+            return run(request);
+        };
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'provider_pending' });
+        expect(reject.mock.calls).toEqual([['followers-official', 'incomplete']]);
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false } });
+    });
+
+    it('buys an official read again rather than dropping it when it cannot be read back', async () => {
+        const unreadable = async (attempts: number) => {
+            const { deps, runs } = setup({
+                following: ids(101, 30), subscription: { status: 'preparing' },
+                earlier: { followers: ids(1, 20) }, official: { followers: ids(25, 3) }, coregent: { followers: ids(1, 24) },
+            });
+            const shortRun = deps.shortRun;
+            deps.shortRun = async (owner, op, deadline) => {
+                if (op.includes('_official_')) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+                return shortRun(owner, op, deadline);
+            };
+            const outcome = await processCherryCheck({ ...check('baseline'), attempts }, NOW + 500_000, deps);
+            return [outcome, runs.filter(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID).length];
+        };
+        expect(await unreadable(2)).toEqual([{ outcome: 'deferred', code: 'short_run_unreadable' }, 0]);
+        expect(await unreadable(3)).toEqual([{ outcome: 'done' }, 1]);
+    });
+
+    it('leaves a first list to the operator when even all three reads together hold under 93%', async () => {
         const { deps, calls, reject } = setup({
             following: ids(101, 30), subscription: { status: 'preparing' },
-            earlier: { followers: ids(1, 26) }, official: { followers: ids(1, 26) },
+            earlier: { followers: ids(1, 26) }, official: { followers: ids(1, 26) }, coregent: { followers: ids(1, 26) },
         });
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'failed', code: 'list_incomplete' });
-        expect(reject).toHaveBeenCalledWith('followers-official', 'incomplete');
+        expect(reject.mock.calls).toEqual([['followers-official', 'incomplete'], ['followers-coregent', 'incomplete']]);
         expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: true, p_error: 'list_incomplete' } });
     });
 
@@ -230,7 +306,7 @@ describe('cherry check', () => {
         const unreadable = async (attempts: number) => {
             const { deps, runs } = setup({ following: ids(101, 30), subscription: { status: 'preparing' }, official: { followers: ids(1, 29) } });
             deps.shortRun = async (_owner, op) => {
-                if (op.startsWith('followers')) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+                if (op === 'followers_s0') throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
                 return null;
             };
             const outcome = await processCherryCheck({ ...check('baseline'), attempts }, NOW + 500_000, deps);
