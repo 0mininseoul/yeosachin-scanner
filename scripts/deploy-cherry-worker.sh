@@ -175,9 +175,10 @@ gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --source="$
 
 # Only a missing queue is created here. The live queue was raised to 20 concurrent dispatches on 2026-12-17
 # (gcloud tasks queues update), when a link-in-bio surge left lookups waiting behind the old cap of 5.
+# Max attempts went from 3 to 8 the same day: a deferred lookup answers 409 and is delivered again (10-60 s backoff).
 gcloud tasks queues describe "$QUEUE" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 \
   || gcloud tasks queues create "$QUEUE" --project="$PROJECT" --location="$REGION" \
-    --max-concurrent-dispatches=20 --max-dispatches-per-second=5 --max-attempts=3 --min-backoff=10s --max-backoff=60s --quiet
+    --max-concurrent-dispatches=20 --max-dispatches-per-second=5 --max-attempts=8 --min-backoff=10s --max-backoff=60s --quiet
 if ! gcloud scheduler jobs describe "$JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1; then
   gcloud scheduler jobs create http "$JOB" --project="$PROJECT" --location="$REGION" --schedule='* * * * *' --time-zone=Etc/UTC \
     --uri="$URL/api/cherry/worker" --http-method=POST --headers=Content-Type=application/json --message-body='{"kind":"tick"}' \

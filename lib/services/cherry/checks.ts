@@ -9,7 +9,7 @@ import {
     diffBaseline, diffObservations, listGap, replayCounts, unionLists, type CherryCountRecord, type CherryCounts, type CherryDiff, type CherryDirection,
     type CherryListAccount, type CherryObservation, type CherryRelation,
 } from './detection';
-import { cherryProfileSlot } from './apify-slots';
+import { cherryProfileSlots } from './apify-slots';
 import { CherryDeferError, cherryErrorCode } from './errors';
 import {
     CHERRY_COREGENT_RELATIONSHIP_USD_PER_ITEM, CHERRY_COREGENT_RELATIONSHIP_USD_PER_RUN, CHERRY_LIST_MIN,
@@ -111,8 +111,8 @@ export interface CherryCheckDeps {
     /** An open report or a block. Checked right before anything is bought. */
     isSuspended(target: { instagramId: string | null; username: string }): Promise<boolean>;
     rowsUsed(subscriptionId: string, since: string, checkId: string): Promise<number>;
-    /** The account for a profile read (see cherryProfileSlot); lists always use 'secondary'. */
-    profileSlot(): Promise<ApifyCredentialSlot>;
+    /** The free accounts for a profile read, first choice first (see cherryProfileSlots); empty means 'secondary'. Lists always use 'secondary'. */
+    profileSlots(): Promise<ApifyCredentialSlot[]>;
     now(): number;
     /** Records the picture links a check read for the report's pictures. Best effort; absent in tests. */
     noteAvatars?(subscriptionId: string, sources: readonly CherryAvatarSource[]): Promise<void>;
@@ -130,7 +130,7 @@ const defaultDeps: CherryCheckDeps = {
     loadSettings: loadCherrySettings,
     isBlocked: isCherryTargetBlocked,
     isSuspended: isCherryTargetSuspended,
-    profileSlot: () => cherryProfileSlot(),
+    profileSlots: () => cherryProfileSlots(),
     rowsUsed: (subscriptionId, since, checkId) => cherryRpc<number>('cherry_rows_used', { p_subscription: subscriptionId, p_since: since, p_check: checkId }),
     now: () => Date.now(),
     noteAvatars: noteCherryAvatars,
@@ -179,24 +179,34 @@ function freeAccountFailed(error: unknown): error is CherryDeferError {
     return error.code === 'provider_rejected' && ACCOUNT_REJECTIONS.has(error.options.providerStatus ?? 0);
 }
 
+/** Free accounts a profile read may try before 'secondary': the first choice and one other. */
+const FREE_PROFILE_TRIES = 2;
+
 /**
- * A profile read on the free account with the most credit left; when that account fails, the same read runs once on
- * 'secondary'. A failed run's ledger row lets the same owner and operation reserve again on the other account.
+ * A profile read on a free account (see cherryProfileSlots). When that account surely bought nothing, the read runs
+ * once on 'secondary'; a failed run's ledger row lets the same owner and operation reserve again there.
+ *
+ * A start the free account refused at once (401/402/403, as a busy account answers), on a read with no refusal before,
+ * first tries one other free account. Only then: every refusal counts toward the five that end the read
+ * (cherry_reserve_run), and a run that failed after waiting leaves too little time for a second free run.
  */
 export async function collectCherryProfilesWithFallback(
     input: Omit<Parameters<typeof collectCherryProfiles>[0], 'slot'>,
-    deps: { run?: CherryCheckDeps['run']; profileSlot?: CherryCheckDeps['profileSlot'] } = {},
+    deps: { run?: CherryCheckDeps['run']; profileSlots?: CherryCheckDeps['profileSlots'] } = {},
 ): Promise<{ profiles: Map<string, CherryProfileResult>; ledgerId: string }> {
     const run = deps.run ?? defaultDeps.run;
-    const slot = await (deps.profileSlot ?? defaultDeps.profileSlot)();
-    if (slot === 'secondary') return collectCherryProfiles({ ...input, slot }, run);
-    try {
-        return await collectCherryProfiles({ ...input, slot }, run);
-    } catch (error) {
-        if (!freeAccountFailed(error)) throw error;
-        console.warn('[cherry] profile read on secondary', { reason: error.code, status: error.options.providerStatus ?? null, free: slot });
-        return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
+    const free = (await (deps.profileSlots ?? defaultDeps.profileSlots)()).filter(slot => slot !== 'secondary').slice(0, FREE_PROFILE_TRIES);
+    for (const slot of free) {
+        try {
+            return await collectCherryProfiles({ ...input, slot }, run);
+        } catch (error) {
+            if (!freeAccountFailed(error)) throw error;
+            console.warn('[cherry] profile read refused by a free account', { reason: error.code, status: error.options.providerStatus ?? null, free: slot });
+            if (error.code !== 'provider_rejected' || error.options.attempt !== 1) break;
+        }
     }
+    if (free.length > 0) console.warn('[cherry] profile read on secondary', { reason: 'free_accounts_refused', tried: free.length });
+    return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
 }
 
 async function collectList(input: {

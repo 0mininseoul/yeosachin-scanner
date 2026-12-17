@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cherryProfileSlot, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
+import { cherryProfileSlots, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
 import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuild, type CherryCheckDeps } from '@/lib/services/cherry/checks';
 import type { CherryCountRecord, CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
@@ -52,7 +52,7 @@ function setup(options: {
     const reject = vi.fn(async () => undefined);
     const deps: CherryCheckDeps = {
         now: () => NOW,
-        profileSlot: async () => 'tertiary',
+        profileSlots: async () => ['tertiary'],
         isBlocked: async () => false,
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
@@ -527,14 +527,19 @@ describe('Apify account for profile reads', () => {
         expect(eligibleFreeSlots(inventory, { ...env, APIFY_TENTH_API_TOKEN: '' })).toEqual(['senary', 'primary']);
     });
 
-    it('uses the free account with the most credit left, as the free lookup did', async () => {
-        const loadInventory = async () => SLOTS.map((slot, index) => row(slot, { effectiveRemainingUsd: slot === 'octonary' ? 4.5 : 1 + index / 100 }));
-        expect(await cherryProfileSlot({ loadInventory, env })).toBe('octonary');
+    it('orders the free accounts at random so a surge is spread, the fallback included', async () => {
+        const loadInventory = async () => [row('octonary', { effectiveRemainingUsd: 4.5 }), row('nonary', { effectiveRemainingUsd: 3 }), row('septenary', { effectiveRemainingUsd: 1 })];
+        expect(await cherryProfileSlots({ loadInventory, env, random: () => 0 })).toEqual(['octonary', 'nonary', 'septenary']);
+        expect(await cherryProfileSlots({ loadInventory, env, random: () => 0.5 })).toEqual(['nonary', 'septenary', 'octonary']);
+        expect(await cherryProfileSlots({ loadInventory, env, random: () => 0.999 })).toEqual(['septenary', 'nonary', 'octonary']);
+        // Every account is reachable as the first choice, about equally often.
+        const firsts = new Set(await Promise.all([0, 0.34, 0.67].map(value => cherryProfileSlots({ loadInventory, env, random: () => value }).then(slots => slots[0]))));
+        expect(firsts).toEqual(new Set(['octonary', 'nonary', 'septenary']));
     });
 
-    it('falls back to secondary when no free account is usable or the balances cannot be read', async () => {
-        expect(await cherryProfileSlot({ loadInventory: async () => { throw new Error('down'); }, env })).toBe('secondary');
-        expect(await cherryProfileSlot({ loadInventory: async () => SLOTS.map(slot => row(slot, { effectiveRemainingUsd: 0 })), env })).toBe('secondary');
+    it('returns no free account (secondary) when none is usable or the balances cannot be read', async () => {
+        expect(await cherryProfileSlots({ loadInventory: async () => { throw new Error('down'); }, env })).toEqual([]);
+        expect(await cherryProfileSlots({ loadInventory: async () => SLOTS.map(slot => row(slot, { effectiveRemainingUsd: 0 })), env })).toEqual([]);
     });
 
     it('runs the read again on secondary only when the free account surely bought nothing', async () => {
@@ -547,7 +552,7 @@ describe('Apify account for profile reads', () => {
                 if (request.slot !== 'secondary') throw new CherryDeferError(code, { delaySeconds: 300, providerStatus });
                 return { ledgerId: 'l2', attempt: 2, rows: [] };
             };
-            const outcome = await collectCherryProfilesWithFallback(request, { run, profileSlot: async () => 'quaternary' })
+            const outcome = await collectCherryProfilesWithFallback(request, { run, profileSlots: async () => ['quaternary'] })
                 .then(() => 'secondary', (error: CherryDeferError) => error.code);
             return { outcome, runs };
         };
@@ -558,7 +563,55 @@ describe('Apify account for profile reads', () => {
         expect(await attempt('provider_start_failed')).toEqual({ outcome: 'provider_start_failed', runs: ['quaternary'] });
         expect(await attempt('provider_rejected', 500)).toEqual({ outcome: 'provider_rejected', runs: ['quaternary'] });
         expect(await attempt('provider_pending')).toEqual({ outcome: 'provider_pending', runs: ['quaternary'] });
-        expect(warn).toHaveBeenCalledWith('[cherry] profile read on secondary', expect.objectContaining({ reason: 'provider_rejected', status: 402 }));
+        expect(warn).toHaveBeenCalledWith('[cherry] profile read refused by a free account', expect.objectContaining({ reason: 'provider_rejected', status: 402 }));
+    });
+
+    it('tries one other free account before secondary on a first refused start, and never a third', async () => {
+        const request = { ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000 };
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        // `refusedBefore` stands for refusals already in the ledger for this owner and operation.
+        const attempt = async (refusing: readonly string[], refusedBefore = 0, code = 'provider_rejected') => {
+            const runs: string[] = [];
+            let refusals = refusedBefore;
+            const run = async (request: CherryRunRequest) => {
+                runs.push(request.slot);
+                if (refusing.includes(request.slot)) {
+                    refusals += 1;
+                    throw new CherryDeferError(code, { delaySeconds: 600, providerStatus: 402, attempt: refusals });
+                }
+                return { ledgerId: 'l', attempt: refusals + 1, rows: [] };
+            };
+            await collectCherryProfilesWithFallback(request, { run, profileSlots: async () => ['nonary', 'octonary', 'septenary'] });
+            return runs;
+        };
+        expect(await attempt([])).toEqual(['nonary']);
+        expect(await attempt(['nonary'])).toEqual(['nonary', 'octonary']);
+        expect(await attempt(['nonary', 'octonary'])).toEqual(['nonary', 'octonary', 'secondary']);
+        // A read refused before keeps its remaining refusals: straight to secondary after the first free one.
+        expect(await attempt(['nonary'], 1)).toEqual(['nonary', 'secondary']);
+        // A run that failed after waiting leaves no time for a second free run.
+        expect(await attempt(['nonary'], 0, 'provider_run_failed')).toEqual(['nonary', 'secondary']);
+        // A refusal by the second free account that bought something stays a deferral, never a third account.
+        const runs: string[] = [];
+        const run = async (request: CherryRunRequest) => {
+            runs.push(request.slot);
+            if (request.slot === 'nonary') throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: 402, attempt: 1 });
+            throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
+        };
+        await expect(collectCherryProfilesWithFallback(request, { run, profileSlots: async () => ['nonary', 'octonary', 'septenary'] }))
+            .rejects.toMatchObject({ code: 'provider_pending' });
+        expect(runs).toEqual(['nonary', 'octonary']);
+    });
+
+    it('goes straight to secondary when no free account is usable', async () => {
+        const runs: string[] = [];
+        const run = async (request: CherryRunRequest) => {
+            runs.push(request.slot);
+            return { ledgerId: 'l', attempt: 1, rows: [] };
+        };
+        await collectCherryProfilesWithFallback({ ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000 },
+            { run, profileSlots: async () => [] });
+        expect(runs).toEqual(['secondary']);
     });
 
     it('passes a lookup\'s short run limit to both accounts', async () => {
@@ -572,7 +625,7 @@ describe('Apify account for profile reads', () => {
         await collectCherryProfilesWithFallback({
             ownerKey: 'target:x', operation: 'profile', subscriptionId: null, usernames: ['maru'], deadlineAtMs: NOW + 120_000,
             timeoutSecs: 60, waitUntilDeadline: true,
-        }, { run, profileSlot: async () => 'quaternary' });
+        }, { run, profileSlots: async () => ['quaternary'] });
         expect(seen).toEqual([
             { slot: 'quaternary', timeoutSecs: 60, waitUntilDeadline: true }, { slot: 'secondary', timeoutSecs: 60, waitUntilDeadline: true },
         ]);
