@@ -51,6 +51,9 @@ function text(value: unknown): string {
 function when(value: unknown): string {
     return typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
 }
+function gender(value: unknown): string {
+    return value === 'female' ? '여성' : value === 'male' ? '남성' : text(value);
+}
 function day(value: unknown): string {
     return typeof value === 'string' ? DAY.format(new Date(value)) : '-';
 }
@@ -287,6 +290,19 @@ function Inbox({ overview, reports, busy, act }: {
             </li>)],
         },
         {
+            key: 'login-reads', category: 'collect', title: '로그인 수집 필요', count: overview.loginReads.length,
+            help: '로그인하지 않은 수집기 모두에서 목록이 잘려 온 구독이에요. 인스타그램에 로그인한 브라우저에서 팔로워·팔로잉 목록을 읽어 넣어야 해요. 다음 확인이 성공하면 빠져요.',
+            rows: overview.loginReads.map(read => <li key={read.subscriptionId} className="ac-ops-row">
+                <div className="ac-ops-meta"><b><a href={`https://www.instagram.com/${encodeURIComponent(read.target)}/`} target="_blank" rel="noreferrer noopener">@{read.target}</a></b>
+                    <span>{read.memberName ?? '이름 없음'} · {read.kind === 'baseline' ? `첫 목록 대기 (결제 ${when(read.firstPaidAt)})` : '매일 확인'} · {when(read.failedAt)} 실패{read.failureStreak > 1 ? ` · ${read.failureStreak}번 연속` : ''}</span></div>
+                <p className="ac-ops-line">{read.lists.map(list => <Fragment key={list.direction}>{list.direction === 'following' ? ' · ' : null}
+                    {list.direction === 'followers' ? '팔로워' : '팔로잉'} <b className="ac-tabular">{list.bestRead === null ? '-' : count(list.bestRead)}/{count(list.declared)}</b></Fragment>)}
+                    <span className="ac-ops-dim"> · 한 번에 가장 많이 읽힌 수</span></p>
+                <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
+                    onClick={() => void act({ action: 'recheck', subscriptionId: read.subscriptionId }, '로그인 없이 지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button></div>
+            </li>),
+        },
+        {
             key: 'failed-checks', category: 'collect', title: '실패한 수집', count: overview.failedChecks.length,
             help: '최근 24시간 안에 실패했거나 3번 이상 시도하고도 다시 기다리는 수집이에요.',
             rows: overview.failedChecks.map(check => <li key={String(check.id)} className="ac-ops-row">
@@ -500,12 +516,14 @@ function Tools({ overview, reports, busy, act }: {
         </Tool>
         <Tool title="환불 기록" hint="최근 50건, 처리한 환불까지" summary={`${overview.refunds.length}건`}>
             <div className="ac-table-box"><table className="ac-table" aria-label="환불 기록">
-                <thead><tr>{['요청', '대상', '결제사', '금액', '사유', '상태'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
-                <tbody>{overview.refunds.length === 0 ? <EmptyRow colSpan={6}>환불 요청이 없습니다.</EmptyRow> : overview.refunds.map(refund => {
+                <thead><tr>{['요청', '대상', '이름', '출생연도', '성별', '결제사', '금액', '사유', '상태'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
+                <tbody>{overview.refunds.length === 0 ? <EmptyRow colSpan={9}>환불 요청이 없습니다.</EmptyRow> : overview.refunds.map(refund => {
                     const payment = refund.cherry_payments as { provider?: string } | null;
                     const subscription = refund.cherry_subscriptions as { target_username?: string } | null;
                     return <tr key={String(refund.id)}>
-                        <td>{when(refund.requested_at)}</td><td>@{text(subscription?.target_username)}</td><td>{text(payment?.provider)}</td>
+                        <td>{when(refund.requested_at)}</td><td>@{text(subscription?.target_username)}</td>
+                        <td>{text(refund.member_name)}</td><td className="ac-tabular">{text(refund.member_birthyear)}</td><td>{gender(refund.member_gender)}</td>
+                        <td>{text(payment?.provider)}</td>
                         <td className="ac-tabular">{WON.format(Number(refund.amount_krw))}원</td><td>{REFUND_REASONS[String(refund.reason)] ?? text(refund.reason)}</td>
                         <td>{REFUND_STATUS[String(refund.status)] ?? text(refund.status)}{refund.failure_code ? ` (${String(refund.failure_code)})` : ''}</td>
                     </tr>;

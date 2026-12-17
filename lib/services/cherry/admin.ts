@@ -4,6 +4,7 @@ import { refundWithToss } from './billing';
 import { CHERRY_TERMS_VERSION } from './contracts';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { normalizeTargetUsername } from './instagram';
+import { loadCherryLoginReads } from './admin-login-reads';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
 import { CHERRY_BASELINE_DELAY_MS, cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
@@ -81,6 +82,17 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
  * The member's name for the live-subscription table: `users.name` holds the Kakao account name (real name) when the
  * member agreed to share it, else the profile nickname (auth callback). Operators only; never sent to member APIs.
  */
+/** A refund row with the paying member's name, birth year and gender (owner, 2026-12-18), read through its subscription. */
+export function cherryRefundWithMember(refund: Record<string, unknown>): Record<string, unknown> & {
+    member_name: string | null; member_birthyear: string | null; member_gender: string | null;
+} {
+    const subscription = refund.cherry_subscriptions as { users?: unknown } | null;
+    const user = (Array.isArray(subscription?.users) ? subscription.users[0] : subscription?.users) as
+        { gender?: unknown; birthyear?: unknown } | null | undefined;
+    const value = (field: unknown) => typeof field === 'string' && field.trim() ? field.trim() : null;
+    return { ...refund, member_name: cherryMemberName(subscription?.users), member_birthyear: value(user?.birthyear), member_gender: value(user?.gender) };
+}
+
 export function cherryMemberName(user: unknown): string | null {
     const account = (Array.isArray(user) ? user[0] : user) as { name?: unknown; nickname?: unknown } | null | undefined;
     for (const value of [account?.name, account?.nickname]) {
@@ -174,7 +186,7 @@ export async function loadCherryAdminOverview() {
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
         rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, sent_at, delivery_checked_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
-        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months)').order('requested_at', { ascending: false }).limit(50)),
+        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months, users(name, nickname, gender, birthyear))').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial'])
             // Nothing closes an event, so the list holds only the last week's.
@@ -189,11 +201,21 @@ export async function loadCherryAdminOverview() {
     ]);
     // The column alone goes blank when its read fails; the rest of the page still loads.
     const periodCosts = await cherryPeriodCosts(subscriptions).catch(() => null);
+    const loginReads = await loadCherryLoginReads(subscriptions.map(row => ({
+        id: String(row.id), status: String(row.status), target_username: String(row.target_username),
+        member_name: cherryMemberName(row.users), failure_streak: Number(row.failure_streak ?? 0),
+        followers_count: row.followers_count === null ? null : Number(row.followers_count),
+        following_count: row.following_count === null ? null : Number(row.following_count),
+        first_paid_at: typeof row.first_paid_at === 'string' ? row.first_paid_at : null,
+    })));
+    // A cut list is listed once, under 로그인 수집 필요, not again as a failed check.
+    const loginReadChecks = new Set(loginReads.map(read => read.checkId));
     return {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
-        offers, refunds, reviews, events, blocks, grobleCancelNeeded, capacityWaiting: waitlist.length,
+        offers, refunds: refunds.map(cherryRefundWithMember), reviews, events, blocks, grobleCancelNeeded, loginReads,
+        capacityWaiting: waitlist.length,
         subscriptions: subscriptions.map((row): Record<string, unknown> & {
             member_name: string | null; baseline_late: boolean; last_check: CherryLatestCheck | null; last_notice: CherryLatestNotice | null;
             period_cost_usd: number | null;
@@ -208,7 +230,8 @@ export async function loadCherryAdminOverview() {
                 period_cost_usd: periodCosts?.get(String(row.id)) ?? null,
             };
         }),
-        failedChecks: checks.filter(check => check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3)).slice(0, 50),
+        failedChecks: checks.filter(check => !loginReadChecks.has(String(check.id))
+            && (check.status === 'failed' || (check.status === 'queued' && Number(check.attempts) >= 3))).slice(0, 50),
         notificationProblems: notifications.filter(item => item.status === 'failed' || item.status === 'unconfirmed'
             || (item.status === 'canceled' && item.error_code === 'operator_skipped')).slice(0, 50),
         // Only while nothing sends them on its own; once the switch is on, the worker takes these.
