@@ -65,15 +65,19 @@ export function CherryListCard({ id, title, count, shown, description, summary, 
                 <h2 id={id}>{title}<span className="ac-ops-count is-plain">{searching && !folded && shown !== null ? `${shown} / ${count}` : count}</span></h2>
                 {folded ? (summary ? <p>{summary}</p> : null) : <p>{description}{summary ? ` ${summary}` : ''}</p>}
             </div>
-            <div className="ac-ops-list-acts">
-                {folded ? null : <div className="ac-search" role="search">
+            {folded ? null : <div className="ac-ops-list-acts">
+                <div className="ac-search" role="search">
                     <label htmlFor={`${id}-search`} className="ac-sr">{title}에서 회원 찾기</label>
                     <input id={`${id}-search`} type="search" autoComplete="off" maxLength={100} value={query}
                         placeholder="회원 이름 · 이메일 · 인스타 아이디" onChange={event => onQuery(event.target.value)} />
-                </div>}
-                <button type="button" className="ac-btn ac-btn--sm" aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
-                    onClick={() => writeFold(storageKey, !folded)}>{folded ? '펼치기' : '접기'}</button>
-            </div>
+                </div>
+            </div>}
+            {/* Pinned to the card's top-right corner, folded or not, like a toggle list's arrow. */}
+            <button type="button" className="ac-ops-fold" aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
+                aria-label={`${title} 목록`} title={folded ? '펼치기' : '접기'}
+                onClick={() => writeFold(storageKey, !folded)}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
+            </button>
         </div>
         {notice}
         {folded ? null : <div id={bodyId}>{children}</div>}
