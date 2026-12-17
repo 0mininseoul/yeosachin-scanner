@@ -401,14 +401,29 @@ function contactFilter(query: string): { column: 'email' | 'phone_number_normali
     return { column: 'email', pattern: `%${query.replace(/[\\%_]/g, '\\$&')}%` };
 }
 
+/**
+ * The 회원 search: a phone number as above, else part of the email, the name (the Kakao account name, or the nickname
+ * when none was shared) or the Kakao nickname, case ignored. The pattern is quoted for PostgREST's `or=(…)` list, where
+ * `,.:()` would otherwise end it; inside the quotes a backslash escapes the next character, so the LIKE escapes double.
+ */
+export function cherryMemberSearch(query: string): { column: 'phone_number_normalized'; pattern: string } | { or: string } | null {
+    const contact = contactFilter(query);
+    if (!contact) return null;
+    if (contact.column === 'phone_number_normalized') return { column: contact.column, pattern: contact.pattern };
+    const value = `"${contact.pattern.replace(/[\\"]/g, '\\$&')}"`;
+    return { or: ['email', 'name', 'nickname'].map(column => `${column}.ilike.${value}`).join(',') };
+}
+
 /** Members who signed in through Cherry, with their latest subscription. */
 export async function loadCherryMembers(input: unknown) {
     const { query, page } = recordQuery.parse(input ?? {});
     const from = (page - 1) * PAGE_SIZE;
     let list = supabaseAdmin.from('cherry_members')
         .select('user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(email, name, nickname, provider, gender, birthyear, phone_number_normalized, created_at)', { count: 'exact' });
-    const filter = contactFilter(query);
-    if (filter) list = list.ilike(`users.${filter.column}`, filter.pattern);
+    const search = cherryMemberSearch(query);
+    // Filters on the inner-joined users narrow the members themselves, so the count and pages cover only the matches.
+    if (search && 'or' in search) list = list.or(search.or, { referencedTable: 'users' });
+    else if (search) list = list.ilike(`users.${search.column}`, search.pattern);
     const { data, error, count } = await list.order('joined_at', { ascending: false }).range(from, from + PAGE_SIZE - 1);
     assertNoDatabaseError('admin_members', error);
     const members = (data ?? []) as unknown as {

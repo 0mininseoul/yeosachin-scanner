@@ -38,11 +38,17 @@ function useRecords<T>(view: 'members' | 'subscriptions', filter: { query: strin
     return state?.key === key ? state : null;
 }
 
-function Search({ label, onSearch }: { label: string; onSearch: (query: string) => void }) {
+function Search({ label, placeholder, onSearch }: { label: string; placeholder: string; onSearch: (query: string) => void }) {
     const [value, setValue] = useState('');
-    return <form className="ac-search" role="search" onSubmit={event => { event.preventDefault(); onSearch(value.trim()); }}>
+    const [applied, setApplied] = useState('');
+    const search = (query: string) => { setApplied(query); onSearch(query); };
+    return <form className="ac-search" role="search" onSubmit={event => { event.preventDefault(); search(value.trim()); }}>
         <label htmlFor="cherry-record-search" className="ac-sr">{label}</label>
-        <input id="cherry-record-search" type="search" autoComplete="off" maxLength={100} value={value} placeholder="이메일 또는 휴대폰 번호" onChange={event => setValue(event.target.value)} />
+        <input id="cherry-record-search" type="search" autoComplete="off" maxLength={100} value={value} placeholder={placeholder} onChange={event => {
+            setValue(event.target.value);
+            // Emptying the box, by typing or its clear button, brings the whole list back without another submit.
+            if (!event.target.value.trim() && applied) search('');
+        }} />
         <button className="ac-btn" type="submit">검색</button>
     </form>;
 }
@@ -85,6 +91,12 @@ function memberDetails(row: Members['rows'][number]) {
     ];
 }
 
+/** The name under the email, with the Kakao nickname when it differs, so a search by either shows why the row is there. */
+function memberNames(row: Members['rows'][number]): string | null {
+    const nickname = row.nickname && row.nickname !== row.name ? row.nickname : null;
+    return row.name && nickname ? `${row.name} (${nickname})` : row.name || nickname;
+}
+
 /** Signed up through Cherry, or an analyzer member who has paid for an analysis (refunded included) or never has. */
 function joinedVia(row: Members['rows'][number]): string {
     if (row.signedUpViaCherry) return '체리로 가입';
@@ -101,7 +113,7 @@ export function CherryMembersView() {
     return <Card title="체리 회원" description="체리에서 로그인한 회원입니다. 체리로 가입했고 판독기를 쓴 적이 없는 회원은 판독기 회원 목록과 통계에서 빠집니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}명` : ''}</span>
-            <Search label="체리 회원 검색" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
+            <Search label="체리 회원 검색" placeholder="이름, 이메일 또는 휴대폰 번호" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
         </div>
         {state && !data ? <ErrorNotice message="체리 회원을 불러오지 못했습니다." /> : null}
         <div className="ac-table-box"><table className="ac-table" aria-label="체리 회원">
@@ -111,7 +123,7 @@ export function CherryMembersView() {
                 const panelId = `cherry-member-${row.userId}`;
                 return <Fragment key={row.userId}>
                     <tr>
-                        <td><b>{row.email}</b>{row.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}{row.name ? <><br />{row.name}</> : null}</td>
+                        <td><b>{row.email}</b>{row.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}{memberNames(row) ? <><br />{memberNames(row)}</> : null}</td>
                         <td className="ac-tabular">{phone(row.phone)}</td>
                         <td>{joinedVia(row)}</td>
                         <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
@@ -124,7 +136,7 @@ export function CherryMembersView() {
                         </dl>
                     </td></tr> : null}
                 </Fragment>;
-            }) : <EmptyRow colSpan={8}>{state ? (data ? '체리 회원이 없습니다.' : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+            }) : <EmptyRow colSpan={8}>{state ? (data ? (filter.query ? '검색과 맞는 회원이 없습니다.' : '체리 회원이 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
         <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => { setOpen(null); setFilter({ ...filter, page }); }} />
     </Card>;
@@ -147,7 +159,7 @@ export function CherrySubscriptionsView() {
     <Card title="구독 기록" description="결제를 마친 구독과 회차별 결제입니다. 결제 화면까지만 가고 결제하지 않은 신청은 넣지 않습니다. 변형·유입은 결제 당시 방문 값이고, 없으면 사전 예약 때 남은 값입니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}건` : ''}</span>
-            <Search label="구독 검색" onSearch={query => setFilter({ query, page: 1 })} />
+            <Search label="구독 검색" placeholder="이메일 또는 휴대폰 번호" onSearch={query => setFilter({ query, page: 1 })} />
         </div>
         {state && !data ? <ErrorNotice message="구독 기록을 불러오지 못했습니다." /> : null}
         <div className="ac-table-box"><table className="ac-table" aria-label="구독 기록">
