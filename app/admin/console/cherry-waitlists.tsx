@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import type { CherryWaitlist, CherryWaitlistRow, loadCherrySupportWaitlists } from '@/lib/services/cherry/admin-waitlists';
 import { cherryDashedPhone } from './cherry-manual-notices';
+import { CherryListCard, cherryListMatches } from './cherry-list-card';
 import { Chip, EmptyRow, ErrorNotice } from './console-ui';
 
 type Waitlists = Awaited<ReturnType<typeof loadCherrySupportWaitlists>>;
@@ -55,23 +56,23 @@ function WaitlistCard({ id, title, description, list, tooLarge, maxRelationships
 }) {
     const columns = ['신청 시각', '등록하려던 계정', '회원', '팔로워', '팔로잉', '합계',
         ...(tooLarge ? ['걸린 한도', `지금 한도${maxRelationships === null ? '' : ` ${COUNT.format(maxRelationships)}명`}`] : []), '알림'];
+    const [query, setQuery] = useState('');
     const fits = list?.rows.filter(row => row.fitsNow && !row.notifiedAt).length ?? 0;
     const summary = list ? [
         `알림 대기 ${COUNT.format(list.waiting)}명`,
         tooLarge ? `그중 지금 등록 가능 ${COUNT.format(fits)}명` : null,
         list.count > list.rows.length ? `최근 ${COUNT.format(cap)}건만 보여요` : null,
     ].filter(Boolean).join(' · ') : '';
-    return <section className="ac-card" aria-labelledby={id}>
-        <div className="ac-card-h"><div>
-            <h2 id={id}>{title}<span className="ac-ops-count is-plain">{list ? COUNT.format(list.count) : '-'}</span></h2>
-            <p>{description}{summary ? ` ${summary}.` : ''}</p>
-        </div></div>
-        <ErrorNotice message={failed ? `${title} 명단을 불러오지 못했습니다.` : null} onRetry={retry} />
+    const rows = list?.rows.filter(row => cherryListMatches(query, [row.member?.name, row.member?.email, row.username])) ?? [];
+    return <CherryListCard id={id} title={title} count={list ? COUNT.format(list.count) : '-'} shown={list ? rows.length : null}
+        description={description} summary={summary ? `${summary}.` : undefined} query={query} onQuery={setQuery}
+        notice={<ErrorNotice message={failed ? `${title} 명단을 불러오지 못했습니다.` : null} onRetry={retry} />}>
         <div className="ac-table-box"><table className="ac-table" aria-label={title}>
             <thead><tr>{columns.map(name => <th scope="col" key={name} className={NUMBER_COLUMNS.has(name) ? 'ac-num' : undefined}>{name}</th>)}</tr></thead>
             <tbody>{!list ? <EmptyRow colSpan={columns.length}>{failed ? '표시할 수 없습니다.' : '불러오는 중…'}</EmptyRow>
                 : list.rows.length === 0 ? <EmptyRow colSpan={columns.length}>아직 신청이 없어요.</EmptyRow>
-                : list.rows.map(row => <tr key={row.id}>
+                : rows.length === 0 ? <EmptyRow colSpan={columns.length}>{list.count > list.rows.length ? `최근 ${COUNT.format(list.rows.length)}건 안에 ` : ''}&apos;{query.trim()}&apos;에 맞는 신청이 없어요.</EmptyRow>
+                : rows.map(row => <tr key={row.id}>
                     <td className="ac-tabular"><time dateTime={row.createdAt}>{DATE_TIME.format(new Date(row.createdAt))}</time></td>
                     <td><a className="ac-strong ac-lookup-handle" href={`https://www.instagram.com/${encodeURIComponent(row.username)}/`} target="_blank" rel="noreferrer noopener">@{row.username}</a></td>
                     <td><Member member={row.member} /></td>
@@ -87,7 +88,7 @@ function WaitlistCard({ id, title, description, list, tooLarge, maxRelationships
                         : <Chip tone="warn">{cherryWaitlistNotice(null)}</Chip>}</td>
                 </tr>)}</tbody>
         </table></div>
-    </section>;
+    </CherryListCard>;
 }
 
 /** The 서비스 운영 view's bottom cards: who asked to hear when a private or too-large account can be registered. */

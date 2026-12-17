@@ -5,6 +5,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { CherryAdminAction, CherryLatestCheck, CherryLatestNotice, loadCherryAdminOverview } from '@/lib/services/cherry/admin';
 import { CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/notice-number';
+import { CherryListCard, cherryListMatches } from './cherry-list-card';
 import { CHERRY_NOTICE_KINDS, CherryManualNoticeRows } from './cherry-manual-notices';
 import { CherrySubscriptionActivityPanel, cherryNoticeDelivery } from './cherry-subscription-activity';
 import { CherryReportHistory, CherryReportRows, useCherryTargetReports } from './cherry-target-report-panel';
@@ -346,16 +347,16 @@ function LatestNotice({ notice }: { notice: CherryLatestNotice | null }) {
 
 function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; busy: boolean; act: Act }) {
     const [open, setOpen] = useState<string | null>(null);
+    const [query, setQuery] = useState('');
     // A late first list is on the operator (the Discord alert points here), so it comes first.
-    const rows = [...overview.subscriptions].sort((a, b) => Number(b.baseline_late) - Number(a.baseline_late));
-    return <section className="ac-card" aria-labelledby="ac-ops-subs-title">
-        <div className="ac-card-h"><div>
-            <h2 id="ac-ops-subs-title">이용 중인 구독<span className="ac-ops-count is-plain">{rows.length}</span></h2>
-            <p>&apos;기록&apos;을 누르면 그 계정의 자동 수집, 새 맞팔 리포트, 보낸 알림톡 문구를 날짜순으로 봐요. 끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</p>
-        </div></div>
+    const all = [...overview.subscriptions].sort((a, b) => Number(b.baseline_late) - Number(a.baseline_late));
+    const rows = all.filter(row => cherryListMatches(query, [row.member_name, row.recipient_email, row.target_username]));
+    return <CherryListCard id="ac-ops-subs-title" title="이용 중인 구독" count={String(all.length)} shown={rows.length} query={query} onQuery={setQuery}
+        description={<>&apos;기록&apos;을 누르면 그 계정의 자동 수집, 새 맞팔 리포트, 보낸 알림톡 문구를 날짜순으로 봐요. 끝난 구독과 회차별 결제는 <Link className="ac-link" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>에서 봐요.</>}>
         <div className="ac-table-box"><table className="ac-table ac-ops-subs" aria-label="이용 중인 구독">
             <thead><tr>{['회원', '계정', '상태', '최근 수집', '최근 알림', '요금', '이용 종료', '이번 주기 원가', '처리'].map(name => <th scope="col" key={name}>{name}</th>)}</tr></thead>
-            <tbody>{rows.length === 0 ? <EmptyRow colSpan={9}>이용 중인 구독이 없어요.</EmptyRow> : rows.map(row => {
+            <tbody>{all.length === 0 ? <EmptyRow colSpan={9}>이용 중인 구독이 없어요.</EmptyRow>
+                : rows.length === 0 ? <EmptyRow colSpan={9}>&apos;{query.trim()}&apos;에 맞는 구독이 없어요.</EmptyRow> : rows.map(row => {
                 const id = String(row.id);
                 const expanded = open === id;
                 const panelId = `cherry-activity-${id}`;
@@ -388,7 +389,7 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
                 </td></tr> : null}</Fragment>;
             })}</tbody>
         </table></div>
-    </section>;
+    </CherryListCard>;
 }
 
 // ---------- 도구 ----------
