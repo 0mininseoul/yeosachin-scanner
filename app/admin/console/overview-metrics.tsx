@@ -119,7 +119,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
             totalNote: cumulativeSignups ? '지금까지 누적' : `${span} 합계`,
             series: [{ name: signupName, color: '#a43a78', fill: 'rgba(164,58,120,0.18)', values: signups }],
             format: people,
-            note: signupTotal === null ? '가입자 데이터를 불러오지 못했습니다.'
+            note: signupTotal === null ? `${cherry ? '가입 유저' : '가입자'} 데이터를 불러오지 못했습니다.`
                 : cherry ? `체리 첫 로그인일 기준 · 판독기 회원 포함${cumulativeSignups ? ' · 체리 오픈 이후 각 기간 끝까지 누적' : ''}`
                     : '가입일 기준 · 탈퇴 계정 포함',
         },
