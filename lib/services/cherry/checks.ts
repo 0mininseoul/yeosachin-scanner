@@ -184,8 +184,11 @@ const FREE_PROFILE_TRIES = 2;
 
 /**
  * A profile read on a free account (see cherryProfileSlots). When that account surely bought nothing, the read runs
- * once on another free account, then once on 'secondary'. A failed run's ledger row lets the same owner and operation
- * reserve again on the next account; five refusals end the read (cherry_reserve_run), so only two free tries are made.
+ * once on 'secondary'; a failed run's ledger row lets the same owner and operation reserve again there.
+ *
+ * A start the free account refused at once (401/402/403, as a busy account answers), on a read with no refusal before,
+ * first tries one other free account. Only then: every refusal counts toward the five that end the read
+ * (cherry_reserve_run), and a run that failed after waiting leaves too little time for a second free run.
  */
 export async function collectCherryProfilesWithFallback(
     input: Omit<Parameters<typeof collectCherryProfiles>[0], 'slot'>,
@@ -199,6 +202,7 @@ export async function collectCherryProfilesWithFallback(
         } catch (error) {
             if (!freeAccountFailed(error)) throw error;
             console.warn('[cherry] profile read refused by a free account', { reason: error.code, status: error.options.providerStatus ?? null, free: slot });
+            if (error.code !== 'provider_rejected' || error.options.attempt !== 1) break;
         }
     }
     if (free.length > 0) console.warn('[cherry] profile read on secondary', { reason: 'free_accounts_refused', tried: free.length });

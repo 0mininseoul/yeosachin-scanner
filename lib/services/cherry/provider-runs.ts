@@ -180,7 +180,7 @@ export async function runCherryActor(request: CherryRunRequest, deps: CherryRunD
                 throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
             }
             if (message.startsWith('SCRAPING_PROVIDER_START_REJECTED_ERROR')) {
-                throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: rejectedStatus });
+                throw new CherryDeferError('provider_rejected', { delaySeconds: 600, providerStatus: rejectedStatus, attempt: reservation.attempt });
             }
             throw new CherryDeferError('provider_start_failed', { delaySeconds: 300 });
         }

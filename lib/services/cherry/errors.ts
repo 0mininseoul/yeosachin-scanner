@@ -2,7 +2,11 @@
 export class CherryDeferError extends Error {
     constructor(
         readonly code: string,
-        readonly options: { delaySeconds: number; terminal?: boolean; countAttempt?: boolean; providerStatus?: number },
+        readonly options: {
+            delaySeconds: number; terminal?: boolean; countAttempt?: boolean; providerStatus?: number;
+            /** For a refused start: the ledger's try number for this owner and operation, 1 when nothing was refused before. */
+            attempt?: number;
+        },
     ) {
         super(code);
         this.name = 'CherryDeferError';
