@@ -1,4 +1,4 @@
-import type { SpanJSON, TransactionEvent } from '@sentry/core';
+import type { Exception, SpanJSON, TransactionEvent } from '@sentry/core';
 import type { Breadcrumb, ErrorEvent } from '@sentry/nextjs';
 
 const REDACTED = '[Filtered]';
@@ -34,6 +34,23 @@ function isExternalWebKitBridgeError(event: ErrorEvent): boolean {
             && frame.function === 'sendDataToNative'
         )
     ) ?? false;
+}
+
+// A script outside the app (seen from desktop Chrome on page load, most likely an extension) rejects with
+// a bare { code, message } object. This app never rejects with that shape: its API errors are { code, error }.
+function isBareCodeMessageRejection(exception: Exception, serialized: unknown): boolean {
+    if (exception.type !== 'UnhandledRejection'
+        || exception.value !== 'Object captured as promise rejection with keys: code, message'
+        || exception.mechanism?.type !== 'auto.browser.global_handlers.onunhandledrejection'
+        || exception.mechanism.handled !== false
+        || exception.stacktrace?.frames?.length
+        || !serialized || typeof serialized !== 'object' || Array.isArray(serialized)) {
+        return false;
+    }
+    const { code, message, ...rest } = serialized as Record<string, unknown>;
+    return Object.keys(rest).length === 0
+        && (typeof code === 'number' || typeof code === 'string')
+        && typeof message === 'string';
 }
 
 function scrubString(value: string): string {
@@ -154,6 +171,7 @@ export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
         && !frames?.length) {
         return null;
     }
+    if (exception && isBareCodeMessageRejection(exception, event.extra?.__serialized__)) return null;
     const sanitized = scrubSentryEvent(event);
     if (sanitized) restoreBrowserSourceMaps(event, sanitized);
     return sanitized;

@@ -116,6 +116,45 @@ describe('Sentry privacy scrubber', () => {
         })).not.toBeNull();
     });
 
+    it('drops a stackless bare { code, message } rejection from outside the app only', () => {
+        // Shape of Sentry AI-BARAM-DETECTOR-V: desktop Chrome on page load, no stack, and the SDK keeps the
+        // rejected object in extra.__serialized__. This app never rejects with that bare shape.
+        const exception = {
+            type: 'UnhandledRejection',
+            value: 'Object captured as promise rejection with keys: code, message',
+            mechanism: { type: 'auto.browser.global_handlers.onunhandledrejection', handled: false, synthetic: true },
+        };
+        const event = (serialized: unknown, overrides: Record<string, unknown> = {}) => ({
+            type: undefined,
+            exception: { values: [{ ...exception, ...overrides }] },
+            extra: { __serialized__: serialized },
+        });
+
+        expect(scrubBrowserSentryEvent(event({ code: 4001, message: 'User rejected the request.' }))).toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 'UNAUTHORIZED', message: 'denied' }))).toBeNull();
+        expect(scrubSentryEvent(event({ code: 4001, message: 'x' }))).not.toBeNull();
+
+        // Anything else keeps reporting: other keys, non-primitive values, a stack, a handled or other mechanism.
+        expect(scrubBrowserSentryEvent(event({ code: 1, message: 'x', data: {} }, {
+            value: 'Object captured as promise rejection with keys: code, data, message',
+        }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 1, error: 'x' }, {
+            value: 'Object captured as promise rejection with keys: code, error',
+        }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: { nested: true }, message: 'x' }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 1, message: { text: 'x' } }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event(undefined))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 1, message: 'x' }, {
+            stacktrace: { frames: [{ filename: 'app:///_next/static/chunks/app.js' }] },
+        }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 1, message: 'x' }, {
+            mechanism: { type: 'auto.browser.global_handlers.onunhandledrejection', handled: true },
+        }))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event({ code: 1, message: 'x' }, {
+            mechanism: { type: 'generic', handled: false },
+        }))).not.toBeNull();
+    });
+
     it('preserves matched build source-map references only in browser stack metadata', () => {
         const chunk = 'app:///_next/static/chunks/7716-5470c3e23653748e.js';
         const debugId = '123e4567-e89b-42d3-a456-426614174000';
