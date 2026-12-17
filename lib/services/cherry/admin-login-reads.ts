@@ -3,19 +3,22 @@ import { assertNoDatabaseError } from './rpc';
 
 /**
  * 로그인 수집 필요 (owner, 2026-12-18): live subscriptions whose last finished check failed because every logged-out
- * reader came back with a cut list. Instagram cuts some accounts' lists for anyone not signed in, whichever Actor
+ * reader came back with a cut list (a terminal list_incomplete, which also raises the failure streak). Instagram cuts some accounts' lists for anyone not signed in, whichever Actor
  * reads them, so the operator reads those while signed in. A later check that succeeds resets the failure streak and
  * takes the row off.
  */
-export const CHERRY_LOGIN_READ_CODES: readonly string[] = ['list_incomplete', 'list_schema'];
+export const CHERRY_LOGIN_READ_CODES: readonly string[] = ['list_incomplete'];
 
 type Direction = 'followers' | 'following';
 
 export interface CherryLoginRead {
     subscriptionId: string; checkId: string; target: string; memberName: string | null; status: string;
     kind: string; failedAt: string | null; failureStreak: number; firstPaidAt: string | null;
-    /** Each list's public count and the most rows a single read returned for the failed check. */
-    lists: { direction: Direction; declared: number | null; bestRead: number | null }[];
+    /**
+     * Each list's count as last saved (set at sign-up and by each successful read, so not today's public count) and the
+     * most rows a single read returned for the failed check.
+     */
+    lists: { direction: Direction; saved: number | null; bestRead: number | null }[];
 }
 
 export interface CherryLoginReadSubscription {
@@ -57,11 +60,7 @@ export function pickCherryLoginReads(
         if (subscription.failure_streak <= 0 || !['preparing', 'active'].includes(subscription.status)) return [];
         const check = newest.get(subscription.id);
         if (!check || !CHERRY_LOGIN_READ_CODES.includes(check.error_code ?? '')) return [];
-        const list = (direction: Direction, declared: number | null) => {
-            const read = best.get(`${check.id}:${direction}`);
-            // A read can carry a row more than the list (coregent's), so it is shown against the public count.
-            return { direction, declared, bestRead: read === undefined ? null : declared === null ? read : Math.min(read, declared) };
-        };
+        const list = (direction: Direction, saved: number | null) => ({ direction, saved, bestRead: best.get(`${check.id}:${direction}`) ?? null });
         return [{
             subscriptionId: subscription.id, checkId: check.id, target: subscription.target_username,
             memberName: subscription.member_name, status: subscription.status, kind: check.kind,

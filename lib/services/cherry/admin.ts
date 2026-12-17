@@ -82,6 +82,14 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
  * The member's name for the live-subscription table: `users.name` holds the Kakao account name (real name) when the
  * member agreed to share it, else the profile nickname (auth callback). Operators only; never sent to member APIs.
  */
+export function cherryMemberName(user: unknown): string | null {
+    const account = (Array.isArray(user) ? user[0] : user) as { name?: unknown; nickname?: unknown } | null | undefined;
+    for (const value of [account?.name, account?.nickname]) {
+        if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+    return null;
+}
+
 /** A refund row with the paying member's name, birth year and gender (owner, 2026-12-18), read through its subscription. */
 export function cherryRefundWithMember(refund: Record<string, unknown>): Record<string, unknown> & {
     member_name: string | null; member_birthyear: string | null; member_gender: string | null;
@@ -91,14 +99,6 @@ export function cherryRefundWithMember(refund: Record<string, unknown>): Record<
         { gender?: unknown; birthyear?: unknown } | null | undefined;
     const value = (field: unknown) => typeof field === 'string' && field.trim() ? field.trim() : null;
     return { ...refund, member_name: cherryMemberName(subscription?.users), member_birthyear: value(user?.birthyear), member_gender: value(user?.gender) };
-}
-
-export function cherryMemberName(user: unknown): string | null {
-    const account = (Array.isArray(user) ? user[0] : user) as { name?: unknown; nickname?: unknown } | null | undefined;
-    for (const value of [account?.name, account?.nickname]) {
-        if (typeof value === 'string' && value.trim()) return value.trim();
-    }
-    return null;
 }
 
 /** A live subscription's newest collection of the last day, for the 서비스 운영 table. */
@@ -201,13 +201,17 @@ export async function loadCherryAdminOverview() {
     ]);
     // The column alone goes blank when its read fails; the rest of the page still loads.
     const periodCosts = await cherryPeriodCosts(subscriptions).catch(() => null);
+    // A failed read leaves the list empty and its checks under 실패한 수집; the rest of the page still loads.
     const loginReads = await loadCherryLoginReads(subscriptions.map(row => ({
         id: String(row.id), status: String(row.status), target_username: String(row.target_username),
         member_name: cherryMemberName(row.users), failure_streak: Number(row.failure_streak ?? 0),
         followers_count: row.followers_count === null ? null : Number(row.followers_count),
         following_count: row.following_count === null ? null : Number(row.following_count),
         first_paid_at: typeof row.first_paid_at === 'string' ? row.first_paid_at : null,
-    })));
+    }))).catch(error => {
+        console.warn('[cherry] login-read list not loaded', error instanceof Error ? error.message : error);
+        return [];
+    });
     // A cut list is listed once, under 로그인 수집 필요, not again as a failed check.
     const loginReadChecks = new Set(loginReads.map(read => read.checkId));
     return {

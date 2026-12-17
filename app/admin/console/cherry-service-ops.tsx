@@ -296,8 +296,8 @@ function Inbox({ overview, reports, busy, act }: {
                 <div className="ac-ops-meta"><b><a href={`https://www.instagram.com/${encodeURIComponent(read.target)}/`} target="_blank" rel="noreferrer noopener">@{read.target}</a></b>
                     <span>{read.memberName ?? '이름 없음'} · {read.kind === 'baseline' ? `첫 목록 대기 (결제 ${when(read.firstPaidAt)})` : '매일 확인'} · {when(read.failedAt)} 실패{read.failureStreak > 1 ? ` · ${read.failureStreak}번 연속` : ''}</span></div>
                 <p className="ac-ops-line">{read.lists.map(list => <Fragment key={list.direction}>{list.direction === 'following' ? ' · ' : null}
-                    {list.direction === 'followers' ? '팔로워' : '팔로잉'} <b className="ac-tabular">{list.bestRead === null ? '-' : count(list.bestRead)}/{count(list.declared)}</b></Fragment>)}
-                    <span className="ac-ops-dim"> · 한 번에 가장 많이 읽힌 수</span></p>
+                    {list.direction === 'followers' ? '팔로워' : '팔로잉'} <b className="ac-tabular">{list.bestRead === null ? '-' : count(list.bestRead)}/{count(list.saved)}</b></Fragment>)}
+                    <span className="ac-ops-dim"> · 한 번에 가장 많이 읽힌 수 / 마지막으로 저장된 수. 지금 수는 프로필에서 봐요</span></p>
                 <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
                     onClick={() => void act({ action: 'recheck', subscriptionId: read.subscriptionId }, '로그인 없이 지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button></div>
             </li>),

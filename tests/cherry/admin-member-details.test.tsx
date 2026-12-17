@@ -403,10 +403,12 @@ it('lists a live subscription under 로그인 수집 필요 only while its failu
     const reads = pickCherryLoginReads([
         subscription('daily', 'active', 2), subscription('first', 'preparing', 1), subscription('ok', 'active', 0),
         subscription('other', 'active', 1), subscription('paused', 'paused', 1), subscription('older', 'active', 1),
+        subscription('schema', 'active', 1),
     ], [
         // Newest first, as read: the daily one failed twice, the newer failure decides.
         failed('c-daily-2', 'daily', 'daily', 'list_incomplete', '2026-12-19T22:40:00Z'),
-        failed('c-first', 'first', 'baseline', 'list_schema', '2026-12-19T09:00:00Z'),
+        failed('c-first', 'first', 'baseline', 'list_incomplete', '2026-12-19T09:00:00Z'),
+        failed('c-schema', 'schema', 'daily', 'list_schema', '2026-12-19T08:30:00Z'),
         failed('c-other', 'other', 'daily', 'provider_exhausted', '2026-12-19T08:00:00Z'),
         failed('c-paused', 'paused', 'daily', 'list_incomplete', '2026-12-19T07:00:00Z'),
         failed('c-older', 'older', 'daily', 'list_incomplete', '2026-12-18T22:30:00Z'),
@@ -416,17 +418,17 @@ it('lists a live subscription under 로그인 수집 필요 only while its failu
         { owner_key: 'check:c-first', operation: 'followers_s1', items_returned: 215 },
         { owner_key: 'check:c-first', operation: 'followers_official_s1', items_returned: 1 },
         { owner_key: 'check:c-first', operation: 'following_coregent_s1', items_returned: 202 },
-        // coregent's extra row never reads as more than the list.
-        { owner_key: 'check:c-daily-2', operation: 'followers_coregent_s1', items_returned: 264 },
+        // Saved counts are not today's public counts, so a read past one is shown as it came.
+        { owner_key: 'check:c-daily-2', operation: 'followers_coregent_s1', items_returned: 270 },
         { owner_key: 'check:c-daily-2', operation: 'profile_s1', items_returned: 1 },
     ]);
     expect(reads.map(read => [read.subscriptionId, read.kind, read.checkId])).toEqual([
         ['first', 'baseline', 'c-first'], ['older', 'daily', 'c-older'], ['daily', 'daily', 'c-daily-2'],
     ]);
     expect(reads[0]).toMatchObject({ target: 't_first', memberName: '회원 first', status: 'preparing', failureStreak: 1,
-        lists: [{ direction: 'followers', declared: 263, bestRead: 215 }, { direction: 'following', declared: 248, bestRead: 202 }] });
+        lists: [{ direction: 'followers', saved: 263, bestRead: 215 }, { direction: 'following', saved: 248, bestRead: 202 }] });
     expect(reads[2].lists).toEqual([
-        { direction: 'followers', declared: 263, bestRead: 263 }, { direction: 'following', declared: 248, bestRead: null },
+        { direction: 'followers', saved: 263, bestRead: 270 }, { direction: 'following', saved: 248, bestRead: null },
     ]);
 });
 
