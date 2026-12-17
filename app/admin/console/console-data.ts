@@ -89,7 +89,7 @@ export const overviewSchema = z.object({
     activeUsersNow: count.nullable(),
     analysisWait: adminAnalysisWaitSchema.nullable().default(null),
     customerQueue: paidAnalysisQueueEstimateSchema.nullable().default(null),
-    signups: z.object({ total: count, today: count, last7Days: count }),
+    signups: z.object({ total: count, today: count, last7Days: count }).nullable(),
     conversion: z.object({
         payers: count, visitors: count.nullable(), ratePercent: z.number().nullable(),
         // Cherry divides by plan-card viewers; an older response without these reads as the visitor rate.

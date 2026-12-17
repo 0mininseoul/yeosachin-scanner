@@ -53,9 +53,11 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
             <div className="ac-meta">{overview && overview.activeUsersNow === null ? '방문 데이터 조회 불가' : '직전 5분 구간 · Amplitude'}</div>
         </Card>
         <Card className="ac-kpi ac-kpi--main">
-            <div className="ac-kpi-l">누적 가입자<span className="ac-kpi-tag">{cherry ? '체리에서 신규 가입' : '카카오 가입'}</span></div>
-            <div className="ac-kpi-v">{overview ? formatCount(overview.signups.total) : '…'}<small>명</small></div>
-            <div className="ac-meta">{overview ? `오늘 +${formatCount(overview.signups.today)} · 최근 7일 +${formatCount(overview.signups.last7Days)}` : '불러오는 중'}</div>
+            <div className="ac-kpi-l">누적 가입자<span className="ac-kpi-tag">{cherry ? '체리 로그인 유저' : '카카오 가입'}</span></div>
+            <div className="ac-kpi-v">{overview ? (overview.signups ? formatCount(overview.signups.total) : '미상') : '…'}{overview?.signups !== null ? <small>명</small> : null}</div>
+            <div className="ac-meta">{overview
+                ? (overview.signups ? `오늘 +${formatCount(overview.signups.today)} · 최근 7일 +${formatCount(overview.signups.last7Days)}` : '가입 유저 데이터 조회 불가')
+                : '불러오는 중'}</div>
         </Card>
         <Card className="ac-kpi ac-kpi--main">
             <div className="ac-kpi-l">{overview?.conversion.base === 'plan_viewers' || (!overview && cherry) ? '결제전환율' : '방문자 대비 결제전환율'}<span className="ac-kpi-tag">{since ? `${since.label} 이후` : '집계 기간'}</span></div>

@@ -91,6 +91,21 @@ export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & {
 /** First sign-ins by KST day from `since` up to now, and how many came before `since` (Cherry's members). */
 export type MemberJoins = Readonly<{ since: string; before: number; days: readonly string[] }>;
 
+function kstDay(at: Date): string {
+    return new Date(at.getTime() + 9 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/** Everyone who had signed in by now, and those who first did today or in the last 7 KST days (today included). */
+export function memberSignups(joins: MemberJoins, now: Date): OverviewRpcPayload['signups'] {
+    const today = kstDay(now);
+    const weekStart = addDays(today, -6);
+    return {
+        total: joins.before + joins.days.length,
+        today: joins.days.filter(day => day === today).length,
+        last7Days: joins.days.filter(day => day >= weekStart).length,
+    };
+}
+
 function addDays(day: string, days: number): string {
     const date = new Date(`${day}T00:00:00Z`);
     date.setUTCDate(date.getUTCDate() + days);
@@ -119,7 +134,8 @@ export type ConsoleOverview = Readonly<{
     activeUsersNow: number | null;
     analysisWait: AdminAnalysisWait | null;
     customerQueue: PaidAnalysisQueueEstimate | null;
-    signups: OverviewRpcPayload['signups'];
+    /** Cherry counts everyone who has signed in to Cherry, as its 가입 유저 chart does; null when those cannot be read. */
+    signups: OverviewRpcPayload['signups'] | null;
     /** The analyzer divides by visitors; Cherry by plan-card viewers (`planViewers`). */
     conversion: Readonly<{ payers: number; visitors: number | null; planViewers: number | null; base: 'visitors' | 'plan_viewers'; ratePercent: number | null }>;
     revenue: Pick<RevenueTrend, 'since' | 'totalKrw'> | null;
@@ -171,7 +187,10 @@ export function assembleConsoleOverview(input: {
         activeUsersNow: input.visitors.activeNow,
         analysisWait: input.analysisWait ?? null,
         customerQueue: input.customerQueue ?? null,
-        signups: input.rpc.signups,
+        // The RPC counts only Cherry sign-ups; the card counts the same people as the chart, or says it cannot.
+        signups: input.product === 'cherry'
+            ? (input.memberJoins && input.memberJoins.since <= addDays(kstDay(input.now), -6) ? memberSignups(input.memberJoins, input.now) : null)
+            : input.rpc.signups,
         conversion: {
             payers,
             visitors,
@@ -228,7 +247,7 @@ export async function loadConsoleOverview(input: {
     const nowIso = now.toISOString();
     const cherry = input.product === 'cherry';
     // Before the earliest bucket either series can start (the weekly one, at most 55 days back).
-    const joinsSince = addDays(new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10), -62);
+    const joinsSince = addDays(kstDay(now), -62);
     const [rpcResult, visitors, preflight, analysisWait, customerQueue, revenue, memberJoins] = await Promise.all([
         input.client.rpc(cherry ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
             p_now: nowIso,
