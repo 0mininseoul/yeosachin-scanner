@@ -62,7 +62,7 @@ export function AccountsView({ inventory, loadError, actionError, busySlot, paid
         </Card>
 
         <Card
-            title="무료 계정 9개"
+            title={`무료 계정 ${APIFY_FREE_CREDENTIAL_SLOTS.length}개`}
             description="secondary를 제외한 슬롯 · 배차 제외 / 복귀를 여기서 바로 전환"
             actions={inventory ? <span className="ac-meta">배차 가능 {tones.filter(t => t === 'ok').length} · 주의 {tones.filter(t => t === 'warn').length} · 차단 {tones.filter(t => t === 'block').length} · 제외 {tones.filter(t => t === 'none').length}</span> : null}
         >

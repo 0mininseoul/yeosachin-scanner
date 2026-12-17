@@ -197,7 +197,7 @@ export function createApifyAccountCreditInventoryStore(
 
 /**
  * Server-side factory for the operator/paid monitor. The beta factory remains
- * separate and only accepts the nine free slots; this one is only constructed
+ * separate and only accepts the free slots; this one is only constructed
  * by an explicitly authorized server worker.
  */
 export function createServerApifyCreditClientFactory(

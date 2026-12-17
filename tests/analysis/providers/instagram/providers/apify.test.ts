@@ -249,6 +249,7 @@ import {
     selectApifyApiToken,
     selectApifyCredentialSlot,
     selectPreflightApifyCredentialSlot,
+    PREFLIGHT_APIFY_API_TOKEN_SLOTS as PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST,
     runWithApifyActorSlot,
     startOrResumeApifyActor,
 } from '../../../../../lib/services/instagram/providers/apify-relationship';
@@ -261,7 +262,6 @@ import { RevenueCostOperationStore } from '@/lib/services/analysis/revenue-cost-
 import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_CREDENTIAL_SLOTS,
-    APIFY_FREE_CREDENTIAL_SLOTS,
 } from '../../../../../lib/services/instagram/providers/types';
 
 function rejectedStartError(
@@ -616,7 +616,7 @@ describe('apifyProvider', () => {
         }));
     });
 
-    it('deterministically distributes preflight runs across all nine free credentials', () => {
+    it('deterministically distributes preflight runs across the nine legacy preflight credentials', () => {
         const env = {
             APIFY_PRIMARY_API_TOKEN: 'primary-token',
             APIFY_TERTIARY_API_TOKEN: 'tertiary-token',
@@ -627,7 +627,7 @@ describe('apifyProvider', () => {
             APIFY_OCTONARY_API_TOKEN: 'octonary-token',
             APIFY_NONARY_API_TOKEN: 'nonary-token',
             APIFY_TENTH_API_TOKEN: 'tenth-token',
-            PREFLIGHT_APIFY_API_TOKEN_SLOTS: APIFY_FREE_CREDENTIAL_SLOTS.join(','),
+            PREFLIGHT_APIFY_API_TOKEN_SLOTS: PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST.join(','),
         };
         const ids = Array.from({ length: 100 }, (_, index) =>
             `123e4567-e89b-42d3-a456-${index.toString().padStart(12, '0')}`
@@ -636,8 +636,8 @@ describe('apifyProvider', () => {
 
         expect(selectPreflightApifyCredentialSlot(ids[0], env))
             .toBe(selectPreflightApifyCredentialSlot(ids[0].toUpperCase(), env));
-        expect(new Set(selected)).toEqual(new Set(APIFY_FREE_CREDENTIAL_SLOTS));
-        for (const slot of APIFY_FREE_CREDENTIAL_SLOTS) {
+        expect(new Set(selected)).toEqual(new Set(PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST));
+        for (const slot of PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST) {
             expect(selected.filter(candidate => candidate === slot).length)
                 .toBeGreaterThanOrEqual(5);
             expect(selected.filter(candidate => candidate === slot).length)
@@ -657,7 +657,7 @@ describe('apifyProvider', () => {
             APIFY_OCTONARY_API_TOKEN: 'octonary-token',
             APIFY_NONARY_API_TOKEN: 'nonary-token',
             APIFY_TENTH_API_TOKEN: 'tenth-token',
-            PREFLIGHT_APIFY_API_TOKEN_SLOTS: APIFY_FREE_CREDENTIAL_SLOTS.join(','),
+            PREFLIGHT_APIFY_API_TOKEN_SLOTS: PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST.join(','),
             ANALYSIS_V2_APIFY_API_TOKEN_SLOT: 'tenth',
         };
         const withoutGlobalOverride = { ...env };
@@ -665,7 +665,7 @@ describe('apifyProvider', () => {
 
         expect(selectPreflightApifyCredentialSlot(preflightId, env))
             .toBe(selectPreflightApifyCredentialSlot(preflightId, withoutGlobalOverride));
-        expect(APIFY_FREE_CREDENTIAL_SLOTS).toContain(
+        expect(PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST).toContain(
             selectPreflightApifyCredentialSlot(preflightId, env)
         );
     });
@@ -722,7 +722,7 @@ describe('apifyProvider', () => {
             APIFY_OCTONARY_API_TOKEN: 'octonary-token',
             APIFY_NONARY_API_TOKEN: 'nonary-token',
             APIFY_TENTH_API_TOKEN: 'tenth-token',
-            PREFLIGHT_APIFY_API_TOKEN_SLOTS: APIFY_FREE_CREDENTIAL_SLOTS.join(','),
+            PREFLIGHT_APIFY_API_TOKEN_SLOTS: PREFLIGHT_APIFY_API_TOKEN_SLOTS_LIST.join(','),
         };
         env[tokenName] = ' ';
 
@@ -744,6 +744,11 @@ describe('apifyProvider', () => {
             'octonary',
             'nonary',
             'tenth',
+            'eleventh',
+            'twelfth',
+            'thirteenth',
+            'fourteenth',
+            'fifteenth',
         ]);
         const env = {
             APIFY_PRIMARY_API_TOKEN: 'primary-token',

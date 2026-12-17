@@ -6,7 +6,7 @@ import { isAdminConsoleId } from '@/lib/contracts/admin-console';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
 import type { OrderAuditSummary } from '@/lib/services/analysis/order-audit-bundle';
-import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
+import { APIFY_FREE_CREDENTIAL_SLOTS, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 import {
     PAGE_SIZE,
     accountTone,
@@ -46,7 +46,7 @@ const TITLES: Record<View, { title: string; description: string }> = {
     overview: { title: '개요', description: '지금 조치가 필요한 항목과 리소스 상태를 한 화면에서 확인합니다.' },
     orders: { title: '주문 감사', description: '결제 완료된 모든 주문 · 감사 번들이 있으면 함께 표시합니다.' },
     users: { title: '유저', description: '가입자 통계와 유저 DB 테이블' },
-    accounts: { title: 'Apify 계정', description: '잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 9개' },
+    accounts: { title: 'Apify 계정', description: `잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 ${APIFY_FREE_CREDENTIAL_SLOTS.length}개` },
     preflight: { title: 'Preflight', description: '분석할 계정 입력 1회 = 1행 · 사전 점검 완료·실패·미요청과 실패 사유' },
     feedback: { title: '결과 피드백', description: '결과 페이지 하단에서 사용자가 남긴 피드백을 확인합니다.' },
     pipeline: { title: '파이프라인', description: '대상 계정 입력부터 결과 공개까지 실제 코드의 실행 순서 · 단계를 누르면 상세가 나옵니다.' },

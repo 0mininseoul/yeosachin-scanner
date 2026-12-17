@@ -178,7 +178,7 @@ export function createBetaApifyPreflightCoordinator(input: {
                     clientForSlot: input.clientForSlot,
                     observedAt,
                 }, { now: input.now ?? Date.now });
-                // One exact-nine write is intentionally completed before any pool read/hold.
+                // One exact free-slot write is intentionally completed before any pool read/hold.
                 await input.store.upsertSnapshots(refreshed.map(snapshot => ({
                     credentialSlot: snapshot.credentialSlot,
                     monthlyLimitUsd: snapshot.monthlyLimitUsd,
@@ -242,6 +242,11 @@ export function createServerBetaApifyCreditClientFactory(
         octonary: 'APIFY_OCTONARY_API_TOKEN',
         nonary: 'APIFY_NONARY_API_TOKEN',
         tenth: 'APIFY_TENTH_API_TOKEN',
+        eleventh: 'APIFY_ELEVENTH_API_TOKEN',
+        twelfth: 'APIFY_TWELFTH_API_TOKEN',
+        thirteenth: 'APIFY_THIRTEENTH_API_TOKEN',
+        fourteenth: 'APIFY_FOURTEENTH_API_TOKEN',
+        fifteenth: 'APIFY_FIFTEENTH_API_TOKEN',
     });
     const clients = new Map<BetaApifyFreeCredentialSlot, ApifyUserCreditClient>();
     return slot => {

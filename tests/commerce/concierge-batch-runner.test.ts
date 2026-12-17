@@ -62,7 +62,7 @@ describe('concierge batch runner', () => {
         ]);
     });
 
-    it('keeps concierge ordinary priority scoped to all nine free slots', () => {
+    it('keeps concierge ordinary priority scoped to all fourteen free slots', () => {
         expect([...CONCIERGE_BATCH_TOKEN_PRIORITY]).toEqual([
             'octonary',
             'nonary',
@@ -73,6 +73,11 @@ describe('concierge batch runner', () => {
             'senary',
             'septenary',
             'tenth',
+            'eleventh',
+            'twelfth',
+            'thirteenth',
+            'fourteenth',
+            'fifteenth',
         ]);
         expect(selectConciergeApifyTokenSlot({ APIFY_OCTONARY_API_TOKEN: 'configured' }))
             .toBe('octonary');
