@@ -1128,8 +1128,12 @@ export async function bindPreflightProviderRunCheckpoint(input: {
             if (!(error instanceof AnalysisProviderAdmissionCapacityPendingError)
                 || !input.paidFallback || !hasStartWindow()) throw error;
             // No free account can take the read: read on the paid account rather than
-            // retrying until the preflight expires.
-            console.warn('[preflight] profile read on secondary', { reason: 'free_pool_unavailable' });
+            // retrying until the preflight expires. The paid tier charges at most $0.0023
+            // per profile (posts included), so $0.0026 also covers a B-lite full read.
+            console.warn('[preflight] profile read on secondary', {
+                reason: 'free_pool_unavailable',
+                blite: Boolean(reserveBliteFree),
+            });
             return bindReservedAtStart(preflightProviderIdentity(PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT));
         }
         current = reserved.run;

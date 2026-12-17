@@ -465,7 +465,9 @@ describe('preflight provider-run adapter', () => {
                 p_credential_slot: 'secondary',
                 p_max_charge_usd: 0.0026,
             }));
-            expect(warn).toHaveBeenCalledWith('[preflight] profile read on secondary', { reason: 'free_pool_unavailable' });
+            expect(warn).toHaveBeenCalledWith('[preflight] profile read on secondary', {
+                reason: 'free_pool_unavailable', blite: false,
+            });
         } finally {
             warn.mockRestore();
         }
