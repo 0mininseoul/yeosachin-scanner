@@ -20,6 +20,9 @@ const DISCORD_API_URL = /https?:\/\/(?:canary\.)?discord(?:app)?\.com\/api\/v\d+
 const SENTRY_SERVICE_HOOK_URL = /https?:\/\/[^\s"']+\/api\/webhooks\/sentry\/[^\s/?#"']+(?:\?[^\s"']*)?/giu;
 const INSTAGRAM_URL = /https?:\/\/[^\s"']*(?:instagram\.com|cdninstagram\.com|fbcdn\.net)[^\s"']*/giu;
 
+// Globals that only an iOS in-app browser host (WKWebView bridge, Meta IAB) defines; this app never reads them.
+const IN_APP_BROWSER_HOST_GLOBAL = /^undefined is not an object \(evaluating 'window\.(?:webkit|_META)\.[\w$.]+'\)$/u;
+
 const BUILD_CHUNK = /^app:\/\/\/_next\/static\/chunks\/[a-z0-9][a-z0-9_-]{0,79}-[a-f0-9]{12,32}\.js$/i;
 const BUILD_DEBUG_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -130,6 +133,17 @@ export function scrubBrowserSentryEvent(event: ErrorEvent): ErrorEvent | null {
     if (exception?.value === 'Error invoking postMessage: Java object is gone'
         && frames?.some(frame => frame.filename === 'app://navigation_performance_logger_android'
             && frame.function === 'sendDataToNative')) {
+        return null;
+    }
+    // iOS WebKit attributes a script the host app injects to the page URL itself, so no frame
+    // is in our /_next/ build chunks when the injected code reads a host global that is missing.
+    if (exception?.type === 'TypeError'
+        && IN_APP_BROWSER_HOST_GLOBAL.test(exception.value ?? '')
+        && exception.mechanism?.type === 'auto.browser.global_handlers.onerror'
+        && exception.mechanism.handled === false
+        && frames?.length
+        && frames.every(frame => frame.filename?.startsWith('app:///')
+            && !frame.filename.startsWith('app:///_next/'))) {
         return null;
     }
     // WebKit rejects pending Web Lock promises when their browsing context is destroyed.
