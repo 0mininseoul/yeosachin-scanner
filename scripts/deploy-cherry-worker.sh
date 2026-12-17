@@ -167,15 +167,17 @@ git archive "$COMMIT" | tar -x -C "$WORK/src"
 cp "$WORK/src/scripts/analysis-v2-source.gcloudignore" "$WORK/src/.gcloudignore"
 gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --source="$WORK/src" \
   --service-account="$RUNTIME_SA" --execution-environment=gen2 --cpu=1 --memory=1Gi --concurrency=4 \
-  --min-instances=0 --max-instances=3 --timeout=600s --port=8080 --cpu-throttling --cpu-boost \
+  --min-instances=0 --max=8 --max-instances=8 --timeout=600s --port=8080 --cpu-throttling --cpu-boost \
   --ingress=all --invoker-iam-check --no-allow-unauthenticated --labels="cherry-source-commit=$COMMIT" \
   --network=default --subnet=cherry-egress --vpc-egress=all-traffic \
   --description='Private Cherry worker' --env-vars-file="$WORK/env.json" --set-secrets="$SECRETS" \
   --build-env-vars-file="$WORK/build.json" --build-service-account="$BUILD_SA" --quiet
 
+# Only a missing queue is created here. The live queue was raised to 20 concurrent dispatches on 2026-12-17
+# (gcloud tasks queues update), when a link-in-bio surge left lookups waiting behind the old cap of 5.
 gcloud tasks queues describe "$QUEUE" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1 \
   || gcloud tasks queues create "$QUEUE" --project="$PROJECT" --location="$REGION" \
-    --max-concurrent-dispatches=5 --max-dispatches-per-second=5 --max-attempts=3 --min-backoff=10s --max-backoff=60s --quiet
+    --max-concurrent-dispatches=20 --max-dispatches-per-second=5 --max-attempts=3 --min-backoff=10s --max-backoff=60s --quiet
 if ! gcloud scheduler jobs describe "$JOB" --project="$PROJECT" --location="$REGION" >/dev/null 2>&1; then
   gcloud scheduler jobs create http "$JOB" --project="$PROJECT" --location="$REGION" --schedule='* * * * *' --time-zone=Etc/UTC \
     --uri="$URL/api/cherry/worker" --http-method=POST --headers=Content-Type=application/json --message-body='{"kind":"tick"}' \
