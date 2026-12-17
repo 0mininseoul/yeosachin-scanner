@@ -31,6 +31,7 @@ const admissionMigrations = [
     '20261122020300_rearm_unstarted_gemini_admissions',
     '20261122130000_restore_preflight_apify_admission_pool',
     '20261203093000_skip_expired_preflight_dispatch_recovery',
+    '20261218020000_allow_preflight_paid_secondary_fallback',
 ].map(readMigration);
 
 // gitleaks:allow -- deterministic UUID fixtures
@@ -654,11 +655,61 @@ describe('provider admission migration PGlite contract', () => {
             expect(await readBudgetCounts()).toEqual(before.map(count => count + 1));
         });
 
-        it('rejects the paid secondary credential at the preflight RPC boundary', async () => {
+        it('admits only an explicit paid secondary fallback through its own preflight budget', async () => {
+            const reserveSql = `SELECT public.reserve_analysis_preflight_provider_run($1,$2,$3,$4,$5) AS reservation`;
+            // An expected error aborts the test transaction: run it as the service role inside a savepoint.
+            const rejects = async (run: () => Promise<unknown>, message: string) => {
+                await db.exec('SAVEPOINT fallback_check');
+                await db.exec('SET LOCAL ROLE service_role');
+                await expect(run()).rejects.toThrow(message);
+                await db.exec('ROLLBACK TO SAVEPOINT fallback_check');
+            };
+
+            // Every free account is spent, so the allocator refuses and never picks secondary itself.
+            await db.query(`UPDATE public.analysis_apify_credit_snapshots SET health_state = 'unhealthy'`);
+            await rejects(
+                () => db.query(reserveSql, [preflight.requestId, preflight.claimToken, 'a'.repeat(64), null, 0.0026]),
+                'ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE',
+            );
+            await rejects(
+                () => db.query(reserveSql, [preflight.requestId, preflight.claimToken, 'a'.repeat(64), 'secondary', 0.003]),
+                'ANALYSIS_BETA_PREFLIGHT_PROVIDER_RUN_SLOT_MISMATCH',
+            );
+
+            const reserved = await asService<{ reservation: Record<string, unknown> }>(
+                reserveSql, [preflight.requestId, preflight.claimToken, 'a'.repeat(64), 'secondary', 0.0026],
+            );
+            expect(reserved.rows[0].reservation).toMatchObject({
+                created: true, run: { credentialSlot: 'secondary', maxChargeUsd: 0.0026, status: 'starting' },
+            });
+            const input = { ...preflight, credentialSlot: 'secondary', budgetKey: 'preflight:apify:secondary' };
             await db.exec('SET LOCAL ROLE service_role');
-            await expect(acquire({
-                ...preflight, credentialSlot: 'secondary', budgetKey: 'preflight:apify:secondary',
-            })).rejects.toThrow('ANALYSIS_PROVIDER_ADMISSION_CREDENTIAL_FORBIDDEN');
+            expect(await acquire(input)).toMatchObject({
+                outcome: 'acquired', credentialSlot: 'secondary', budgetKey: 'preflight:apify:secondary',
+            });
+            await db.exec('RESET ROLE');
+            await rejects(() => acquire({
+                ...preflightInput(1), credentialSlot: 'unknown', budgetKey: 'preflight:apify:unknown',
+            }), 'ANALYSIS_PROVIDER_ADMISSION_CREDENTIAL_FORBIDDEN');
+            const budget = await db.query<{ max_active: number; rate_limit_per_minute: number }>(
+                `SELECT max_active, rate_limit_per_minute FROM public.analysis_provider_admission_budgets
+                 WHERE budget_key = 'preflight:apify:secondary' AND workload_role = 'preflight'
+                   AND credential_slot = 'secondary'`,
+            );
+            expect(budget.rows).toEqual([{ max_active: 4, rate_limit_per_minute: 30 }]);
+
+            // A betatest preflight keeps its held free slot and can never take the paid fallback.
+            const beta = preflightInput(2);
+            await db.query(
+                `INSERT INTO public.analysis_preflights(
+                    id, status, expires_at, lease_token, lease_expires_at, analysis_entry_channel
+                 ) VALUES ($1, 'processing', now() + interval '10 minutes', $2, now() + interval '10 minutes', 'betatest')`,
+                [beta.requestId, beta.claimToken],
+            );
+            await rejects(
+                () => db.query(reserveSql, [beta.requestId, beta.claimToken, 'a'.repeat(64), 'secondary', 0.0026]),
+                'ANALYSIS_BETA_PREFLIGHT_PROVIDER_RUN_SLOT_MISMATCH',
+            );
         });
     });
 

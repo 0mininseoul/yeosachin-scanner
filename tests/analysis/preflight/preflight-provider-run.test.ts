@@ -420,6 +420,97 @@ describe('preflight provider-run adapter', () => {
         expect(rpc).toHaveBeenCalledTimes(2);
     });
 
+    it('reads on the paid secondary account when no free account can take a new read', async () => {
+        const rpc = vi.fn()
+            .mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValueOnce({
+                data: null,
+                error: { message: 'ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE' },
+            })
+            .mockResolvedValueOnce({
+                data: null,
+                error: { message: 'ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE' },
+            })
+            .mockResolvedValueOnce({
+                data: { created: true, run: row('starting', { credentialSlot: 'secondary' }) },
+                error: null,
+            });
+        const refreshFreePoolCredits = vi.fn(async () => undefined);
+        const admission = admissionStoreWithRpc();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            const bound = await bindPreflightProviderRunCheckpoint({
+                store: createPreflightProviderRunStore({ rpc }),
+                claim: { preflightId, claimToken } as ClaimedPreflight,
+                inputHash,
+                identity: preflightProviderIdentity('primary'),
+                freePool: true,
+                paidFallback: true,
+                refreshFreePoolCredits,
+                env: { NODE_ENV: 'test', ANALYSIS_PROVIDER_ADMISSION_ENABLED: 'true' },
+                providerAdmissionStore: admission.store,
+            });
+
+            expect(bound.stored).toBeNull();
+            expect(bound.checkpoint).toMatchObject({ credentialSlot: 'secondary', maxChargeUsd: 0.0026 });
+            expect(refreshFreePoolCredits).toHaveBeenCalledOnce();
+            await bound.checkpoint.onBeforeRunStart!(preflightProviderIdentity('secondary'));
+            expect(admission.rpc).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                p_workload_role: 'preflight',
+                p_credential_slot: 'secondary',
+                p_budget_key: 'preflight:apify:secondary',
+            }));
+            expect(rpc).toHaveBeenCalledTimes(4);
+            expect(rpc).toHaveBeenLastCalledWith(PREFLIGHT_PROVIDER_RUN_DATABASE_NAMES.reserveRpc, expect.objectContaining({
+                p_credential_slot: 'secondary',
+                p_max_charge_usd: 0.0026,
+            }));
+            expect(warn).toHaveBeenCalledWith('[preflight] profile read on secondary', {
+                reason: 'free_pool_unavailable', blite: false,
+            });
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('keeps other free-pool failures and a closed start window off the paid account', async () => {
+        const capacityThenPersistence = vi.fn()
+            .mockResolvedValueOnce({ data: null, error: null })
+            .mockResolvedValueOnce({ data: null, error: { code: '57014', message: 'statement timeout' } });
+        await expect(bindPreflightProviderRunCheckpoint({
+            store: createPreflightProviderRunStore({ rpc: capacityThenPersistence }),
+            claim: { preflightId, claimToken } as ClaimedPreflight,
+            inputHash,
+            identity: preflightProviderIdentity('primary'),
+            freePool: true,
+            paidFallback: true,
+        })).rejects.toThrow('PREFLIGHT_PROVIDER_RUN_PERSISTENCE_ERROR');
+        expect(capacityThenPersistence).toHaveBeenCalledTimes(2);
+
+        vi.useFakeTimers({ now: Date.parse('2026-12-18T00:00:00.000Z') });
+        try {
+            const lateCapacity = vi.fn()
+                .mockResolvedValueOnce({ data: null, error: null })
+                .mockImplementationOnce(async () => {
+                    // The free pool answers only after the start window has closed.
+                    vi.setSystemTime(Date.now() + 120_000);
+                    return { data: null, error: { message: 'ANALYSIS_APIFY_FREE_POOL_CAPACITY_UNAVAILABLE' } };
+                });
+            await expect(bindPreflightProviderRunCheckpoint({
+                store: createPreflightProviderRunStore({ rpc: lateCapacity }),
+                claim: { preflightId, claimToken } as ClaimedPreflight,
+                inputHash,
+                identity: preflightProviderIdentity('primary'),
+                freePool: true,
+                paidFallback: true,
+                freshStartDeadlineAtMs: Date.now() + 60_000,
+            })).rejects.toBeInstanceOf(AnalysisProviderAdmissionCapacityPendingError);
+            expect(lateCapacity).toHaveBeenCalledTimes(2);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('admits the durable free-pool slot with its exact preflight budget before start', async () => {
         const reserved = row('starting', { credentialSlot: 'octonary' }) as StoredPreflightProviderRun;
         const store = {
