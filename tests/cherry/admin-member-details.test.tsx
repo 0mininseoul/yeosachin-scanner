@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
-import { lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
+import { cherryMemberSearch, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
 
@@ -52,6 +52,61 @@ it('expands only the selected Cherry member and shows subscription details when 
         act(() => root.unmount());
         vi.unstubAllGlobals();
     }
+});
+
+it('searches Cherry members by name on the server and brings the whole list back when the box is emptied', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const visit = '2026-12-17T05:00:00Z';
+    const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+            count: 1, hasNext: false,
+            rows: [{
+                userId: 'one', email: 'one@example.test', name: '김민지', nickname: 'minji', phone: null, signedUpViaCherry: true,
+                arm: null, createdAt: visit, joinedAt: visit, lastSeenAt: visit, subscription: null,
+            }],
+        }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const queries = () => fetchMock.mock.calls.map(([url]) => new URL(String(url), 'http://console.test').searchParams.get('q'));
+    // Attached, because a detached form does not submit.
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    const type = (input: HTMLInputElement, value: string) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    try {
+        await act(async () => root.render(<CherryMembersView />));
+        const input = container.querySelector<HTMLInputElement>('#cherry-record-search');
+        expect(input?.placeholder).toBe('이름, 이메일 또는 휴대폰 번호');
+        // The nickname shows next to the name when it differs, so a match on either is visible in the row.
+        expect(container.querySelector('tbody tr td')?.textContent).toContain('김민지 (minji)');
+
+        await act(async () => type(input!, ' 민지 '));
+        expect(queries()).toEqual(['']);
+        await act(async () => container.querySelector<HTMLButtonElement>('form[role="search"] button[type="submit"]')?.click());
+        expect(queries()).toEqual(['', '민지']);
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('검색 결과 1명');
+
+        await act(async () => type(input!, ''));
+        expect(queries()).toEqual(['', '민지', '']);
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('전체 1명');
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('matches a member search on email, name and Kakao nickname, quoting the pattern for PostgREST', () => {
+    expect(cherryMemberSearch('')).toBeNull();
+    expect(cherryMemberSearch('010-1234-5678')).toEqual({ column: 'phone_number_normalized', pattern: '%821012345678%' });
+    expect(cherryMemberSearch('민지')).toEqual({ or: 'email.ilike."%민지%",name.ilike."%민지%",nickname.ilike."%민지%"' });
+    // `,` and `.` stay inside the quotes; LIKE's own escapes and a quote get one more backslash for PostgREST to strip.
+    expect(cherryMemberSearch('a.b,c_"d')).toEqual({
+        or: ['email', 'name', 'nickname'].map(column => `${column}.ilike."%a.b,c\\\\_\\"d%"`).join(','),
+    });
 });
 
 it('shows each looked-up account\'s followers and following together against its limit, stressing one over it', async () => {
