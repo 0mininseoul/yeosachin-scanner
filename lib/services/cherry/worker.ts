@@ -12,7 +12,7 @@ import { checkCherryAlimtalkReceipts, processCherryNotifications } from './notif
 import { claimCherryReports, processCherryReport } from './reports';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { claimCherryChecks, loadCherrySettings } from './store';
-import { pendingTargetChecks, processTargetCheck } from './target-checks';
+import { expireStaleTargetChecks, pendingTargetChecks, processTargetCheck } from './target-checks';
 
 const SNAPSHOT_MAX_AGE_MS = 10 * 60_000;
 const LEASE_SECONDS = 660;
@@ -116,6 +116,7 @@ export async function runCherryTick(deadlineAtMs: number): Promise<CherryTickSum
     };
     await step('snapshot', () => refreshApifySnapshot());
     await step('due', () => cherryRpc('cherry_enqueue_due'));
+    await step('targets_expired', () => expireStaleTargetChecks());
     await step('targets', async () => {
         const ids = await pendingTargetChecks(5);
         return (await Promise.all(ids.map(id => processTargetCheck(id, Math.min(deadlineAtMs, Date.now() + 120_000))))).length;

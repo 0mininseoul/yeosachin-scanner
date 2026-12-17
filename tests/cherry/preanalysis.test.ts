@@ -4,6 +4,7 @@ vi.mock('@/lib/supabase/admin', () => ({ supabaseAdmin: {} }));
 
 import { summarizeCherryAccount } from '@/lib/services/cherry/ai-summary';
 import type { CherryProfile, CherryProfileResult } from '@/lib/services/cherry/instagram';
+import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { CherryOpenAiError } from '@/lib/services/cherry/openai';
 import { analyzeCherryTarget, CHERRY_ANALYSIS_LABELS, targetFacts } from '@/lib/services/cherry/target-analysis';
 import {
@@ -438,5 +439,40 @@ describe('signing in after a signed-out lookup', () => {
         await expect(claimVisitorTargetChecks('member-1', { browserId: BROWSER, checkId: null }, recorder({ code: '42501' }).db)).resolves.toBeUndefined();
         expect(warn).toHaveBeenCalledWith('[cherry] visitor lookups not claimed');
         warn.mockRestore();
+    });
+});
+
+describe('a lookup the read could not finish', () => {
+    const ID = '0b9f2c1e-4c6a-4f43-9a52-6f1e1c2d3a4b';
+    async function defer(error: unknown, claimed: { attempts: number; created_at?: string }) {
+        const finish = vi.fn<CherryTargetCheckDeps['finish']>(async () => undefined);
+        const outcome = await processTargetCheck(ID, Date.now() + 60_000, {
+            claim: async id => ({ id, username: 'maru.onair_', lease_token: 'lease', ...claimed }) as never,
+            finish,
+            collectProfile: async () => { throw error; },
+        });
+        return { outcome, patch: finish.mock.calls[0]?.[1] };
+    }
+
+    it('waits again without spending the try when no account had room or the run is still going', async () => {
+        const result = await defer(new CherryDeferError('provider_capacity', { delaySeconds: 60, countAttempt: false }), { attempts: 4 });
+        expect(result).toEqual({ outcome: 'deferred', patch: { status: 'queued', attempts: 3 } });
+    });
+
+    it('spends the try on its own failure and ends as unavailable after the last one', async () => {
+        expect(await defer(new CherryDeferError('provider_start_failed', { delaySeconds: 300 }), { attempts: 2 }))
+            .toEqual({ outcome: 'deferred', patch: { status: 'queued' } });
+        expect((await defer(new CherryDeferError('provider_start_failed', { delaySeconds: 300 }), { attempts: 4 })).patch)
+            .toMatchObject({ status: 'done', result_code: 'unavailable' });
+    });
+
+    it('ends as unavailable once it is 30 minutes old, whatever the wait', async () => {
+        const old = new Date(Date.now() - 31 * 60_000).toISOString();
+        const result = await defer(new CherryDeferError('provider_capacity', { delaySeconds: 60, countAttempt: false }), { attempts: 1, created_at: old });
+        expect(result.outcome).toBe('done');
+        expect(result.patch).toMatchObject({ status: 'done', result_code: 'unavailable' });
+        const fresh = new Date(Date.now() - 29 * 60_000).toISOString();
+        expect((await defer(new CherryDeferError('provider_capacity', { delaySeconds: 60, countAttempt: false }), { attempts: 1, created_at: fresh })).outcome)
+            .toBe('deferred');
     });
 });

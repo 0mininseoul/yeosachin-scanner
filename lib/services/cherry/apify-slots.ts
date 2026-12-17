@@ -21,22 +21,31 @@ export function eligibleFreeSlots(
 
 /**
  * Every read other than a follower or following list (the free lookup, the daily count check, report accounts) uses
- * the free account with the most credit left, the same pool as the analyzer's preflight. With no usable free account,
- * or no readable balance, it falls back to 'secondary'.
+ * the free accounts, the same pool as the analyzer's preflight: the first is picked at random among the usable ones and
+ * the rest follow, most credit first, for a read the first one refused. An empty list means 'secondary': no usable
+ * free account, or no readable balance.
+ *
+ * Picking at random spreads the reads. Sending every read to the account with the most credit left put a whole surge
+ * on one account, which then refused most starts with 402 for running too much at once (2026-12-17: 404 of 616 runs in
+ * five minutes, refusals and successes mixed on every account).
  */
-export async function cherryProfileSlot(deps: {
+export async function cherryProfileSlots(deps: {
     loadInventory?: () => Promise<readonly ApifyAccountCreditInventoryRow[]>;
     env?: Record<string, string | undefined>;
-} = {}): Promise<ApifyCredentialSlot> {
+    random?: () => number;
+} = {}): Promise<ApifyCredentialSlot[]> {
     const env = deps.env ?? process.env;
     try {
         const inventory = await (deps.loadInventory
             ?? (() => createApifyAccountCreditInventoryStore(supabaseAdmin as unknown as ApifyAccountCreditInventoryClient).load(900)))();
         const eligible = eligibleFreeSlots(inventory, env);
-        if (eligible.length > 0) return eligible[0];
+        if (eligible.length > 0) {
+            const first = Math.min(eligible.length - 1, Math.floor((deps.random ?? Math.random)() * eligible.length));
+            return [eligible[first], ...eligible.filter((_, index) => index !== first)];
+        }
         console.warn('[cherry] profile read on secondary', { reason: 'no_free_account' });
     } catch {
         console.warn('[cherry] profile read on secondary', { reason: 'balance_unreadable' });
     }
-    return 'secondary';
+    return [];
 }

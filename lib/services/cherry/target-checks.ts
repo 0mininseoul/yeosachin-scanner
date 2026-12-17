@@ -17,6 +17,11 @@ const LEASE_SECONDS = 150;
  */
 const LOOKUP_RUN_TIMEOUT_SECONDS = 60;
 const MAX_ATTEMPTS = 4;
+/**
+ * A lookup still unfinished this long after it was made ends as 'unavailable' rather than waiting on: the visitor has
+ * long stopped watching, and the minute tick looks back only this far (pendingTargetChecks).
+ */
+const LOOKUP_GIVE_UP_MS = 30 * 60_000;
 /** A list this short says too little to be useful and is usually a new or empty account. */
 const MIN_RELATIONSHIPS = 2;
 
@@ -263,7 +268,7 @@ async function finish(check: { id: string; lease_token: string }, patch: Record<
     assertNoDatabaseError('target_check_finish', error);
 }
 
-type ClaimedTargetCheck = CherryTargetCheck & { lease_token: string };
+type ClaimedTargetCheck = CherryTargetCheck & { lease_token: string; created_at?: string };
 
 export interface CherryTargetCheckDeps {
     claim(id: string): Promise<ClaimedTargetCheck | null>;
@@ -324,16 +329,34 @@ export async function processTargetCheck(
         } else await complete('unavailable');
         return 'done';
     } catch (error) {
-        const stop = check.attempts >= MAX_ATTEMPTS || (error instanceof CherryDeferError && error.options.terminal);
+        const defer = error instanceof CherryDeferError ? error : null;
+        // A wait that is not the read's own failure (no free place on 'secondary', a run still going) keeps the try.
+        const attempts = defer?.options.countAttempt === false ? check.attempts - 1 : check.attempts;
+        const stale = check.created_at !== undefined && Date.now() - Date.parse(check.created_at) >= LOOKUP_GIVE_UP_MS;
+        const stop = attempts >= MAX_ATTEMPTS || stale || defer?.options.terminal === true;
         if (stop) await complete('unavailable');
-        else await deps.finish(check, { status: 'queued' });
+        else await deps.finish(check, { status: 'queued', ...(attempts !== check.attempts ? { attempts } : {}) });
         return stop ? 'done' : 'deferred';
     }
 }
 
+/**
+ * Ends the lookups of the last day that nobody finished within LOOKUP_GIVE_UP_MS (queued, or running on a lease that
+ * ran out) as 'unavailable', so the visitor's page stops waiting. The tick runs it before picking lookups up.
+ */
+export async function expireStaleTargetChecks(now = Date.now()): Promise<number> {
+    const at = new Date(now).toISOString();
+    const { data, error } = await supabaseAdmin.from('cherry_target_checks').update({
+        status: 'done', result_code: 'unavailable', completed_at: at, lease_token: null, lease_expires_at: null,
+    }).lt('created_at', new Date(now - LOOKUP_GIVE_UP_MS).toISOString()).gt('created_at', new Date(now - 86_400_000).toISOString())
+        .or(`status.eq.queued,and(status.eq.running,lease_expires_at.lt."${at}")`).select('id');
+    assertNoDatabaseError('target_check_expire', error);
+    return data?.length ?? 0;
+}
+
 export async function pendingTargetChecks(limit: number): Promise<string[]> {
     const { data, error } = await supabaseAdmin.from('cherry_target_checks').select('id').in('status', ['queued', 'running'])
-        .gt('created_at', new Date(Date.now() - 30 * 60_000).toISOString()).order('created_at').limit(limit);
+        .gt('created_at', new Date(Date.now() - LOOKUP_GIVE_UP_MS).toISOString()).order('created_at').limit(limit);
     assertNoDatabaseError('target_check_pending', error);
     return (data ?? []).map(row => row.id as string);
 }

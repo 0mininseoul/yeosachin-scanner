@@ -25,7 +25,9 @@ async function handlePOST(request: Request): Promise<NextResponse> {
     if (!work.success) return NextResponse.json({ code: 'INVALID_WORK' }, { status: 400 });
     if (work.data.kind === 'target_check') {
         const outcome = await processTargetCheck(work.data.id, Date.now() + 120_000);
-        return NextResponse.json({ outcome });
+        // A deferred lookup answers non-2xx so Cloud Tasks delivers it again after the queue's backoff (10-60 s), instead
+        // of waiting for the minute tick, which takes five at a time. Not 429 or 503: those slow the whole queue down.
+        return NextResponse.json({ outcome }, { status: outcome === 'deferred' ? 409 : 200 });
     }
     const summary = await runCherryTick(Date.now() + TICK_BUDGET_MS);
     if (summary.failed.length > 0 || Object.keys((summary.steps.checks ?? {}) as object).length > 0) {
