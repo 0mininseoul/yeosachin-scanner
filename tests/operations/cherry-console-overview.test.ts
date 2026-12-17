@@ -117,8 +117,9 @@ describe('Cherry overview loading', () => {
         expect(overview.daily.at(-1)!.revenueKrw).toBe(7900);
         expect(overview.daily[0]!.revenueKrw).toBeNull();
         expect(overview.weekly.at(-1)!.revenueKrw).toBe(15800);
-        // No member loader: the 가입 유저 chart reads unknown, never zero.
+        // No member loader: the 가입 유저 chart and the 누적 가입자 card read unknown, never zero or the RPC's Cherry-only count.
         expect(overview.daily.every(bucket => bucket.signups === undefined && bucket.cumulativeSignups === undefined)).toBe(true);
+        expect(overview.signups).toBeNull();
     });
 
     const rpc = async (name: string) => name === 'load_admin_cherry_overview'
@@ -139,6 +140,8 @@ describe('Cherry overview loading', () => {
         expect(overview.daily.map(bucket => bucket.cumulativeSignups)).toEqual([6, ...Array(11).fill(6), 7, 9]);
         expect(overview.weekly.map(bucket => bucket.signups)).toEqual([0, 0, 0, 0, 0, 1, 0, 3]);
         expect(overview.weekly.map(bucket => bucket.cumulativeSignups)).toEqual([5, 5, 5, 5, 5, 6, 6, 9]);
+        // The card counts the same people as the chart: everyone so far, today (12/9) and since 12/3.
+        expect(overview.signups).toEqual({ total: 9, today: 2, last7Days: 3 });
     });
 
     it('leaves the chart unknown when the sign-ins cannot be read or start after a bucket', async () => {
@@ -147,6 +150,12 @@ describe('Cherry overview loading', () => {
             loadMemberJoins: async () => { throw new Error('unavailable'); },
         });
         expect(failed.daily.every(bucket => bucket.signups === undefined)).toBe(true);
+        expect(failed.signups).toBeNull();
+        const short = await loadConsoleOverview({
+            product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {}, client: { rpc },
+            loadMemberJoins: async () => ({ since: '2026-12-04', before: 5, days: [] }),
+        });
+        expect(short.signups).toBeNull();
         const late = await loadConsoleOverview({
             product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {}, client: { rpc },
             loadMemberJoins: async () => ({ since: weeks[1]!, before: 5, days: [] }),
