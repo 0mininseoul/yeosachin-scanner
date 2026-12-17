@@ -248,14 +248,48 @@ describe('cherry check', () => {
     });
 
     it('reads back an official read set aside on an earlier try instead of buying it again', async () => {
-        // The third read was still running on the last try; this one only waits on it.
+        // The third read was still running on the last try; this one only waits on it. Only the kept official read holds
+        // 25-27, so the three together pass (27 of 30) where the first and third alone would not (24).
         const { deps, runs, reject } = setup({
             following: ids(101, 30), subscription: { status: 'preparing' },
-            earlier: { followers: ids(1, 25) }, officialShort: { followers: ids(1, 24) }, coregent: { followers: ids(1, 29) },
+            earlier: { followers: ids(1, 20) }, officialShort: { followers: ids(25, 3) }, coregent: { followers: ids(1, 24) },
         });
         expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'done' });
         expect(runs.map(run => run.operation).sort()).toEqual(['followers_coregent_s0', 'following_s0', 'profile_s0']);
         expect(reject).not.toHaveBeenCalled();
+    });
+
+    it('waits on a third read still running without ending the first list', async () => {
+        const { deps, reject, calls } = setup({
+            following: ids(101, 30), subscription: { status: 'preparing' },
+            earlier: { followers: ids(1, 25) }, official: { followers: ids(1, 25) },
+        });
+        const run = deps.run;
+        deps.run = async request => {
+            if (request.actorId === APIFY_COREGENT_FOLLOWING_ACTOR_ID) throw new CherryDeferError('provider_pending', { delaySeconds: 30, countAttempt: false });
+            return run(request);
+        };
+        expect(await processCherryCheck(check('baseline'), NOW + 500_000, deps)).toEqual({ outcome: 'deferred', code: 'provider_pending' });
+        expect(reject.mock.calls).toEqual([['followers-official', 'incomplete']]);
+        expect(calls.at(-1)).toMatchObject({ name: 'cherry_defer_check', params: { p_terminal: false } });
+    });
+
+    it('buys an official read again rather than dropping it when it cannot be read back', async () => {
+        const unreadable = async (attempts: number) => {
+            const { deps, runs } = setup({
+                following: ids(101, 30), subscription: { status: 'preparing' },
+                earlier: { followers: ids(1, 20) }, official: { followers: ids(25, 3) }, coregent: { followers: ids(1, 24) },
+            });
+            const shortRun = deps.shortRun;
+            deps.shortRun = async (owner, op, deadline) => {
+                if (op.includes('_official_')) throw new CherryDeferError('short_run_unreadable', { delaySeconds: 60 });
+                return shortRun(owner, op, deadline);
+            };
+            const outcome = await processCherryCheck({ ...check('baseline'), attempts }, NOW + 500_000, deps);
+            return [outcome, runs.filter(run => run.actorId === APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID).length];
+        };
+        expect(await unreadable(2)).toEqual([{ outcome: 'deferred', code: 'short_run_unreadable' }, 0]);
+        expect(await unreadable(3)).toEqual([{ outcome: 'done' }, 1]);
     });
 
     it('leaves a first list to the operator when even all three reads together hold under 93%', async () => {

@@ -265,6 +265,19 @@ async function readShortRun(
 }
 
 /**
+ * A later reader's own read set aside as too short on an earlier try, or null to buy it. One that cannot be read back is
+ * waited for a few tries like a first read, then bought again rather than dropped: the reads together may need it.
+ */
+async function readKeptRead(
+    deps: CherryCheckDeps, ownerKey: string, op: string, check: CherryCheck, deadlineAtMs: number,
+): Promise<unknown[] | null> {
+    return deps.shortRun(ownerKey, op, deadlineAtMs).catch(error => {
+        if (error instanceof CherryDeferError && !error.options.terminal && check.attempts >= SHORT_RUN_TRIES) return null;
+        throw error;
+    });
+}
+
+/**
  * A short list's further reads, each by another Actor and each added to the reads before it. The first reader that
  * brings the reads together to its coverage ends it; after the last one the check fails for the operator. A reader
  * set aside as too short on an earlier try (a later one was still running then) is read back, not bought again.
@@ -282,7 +295,7 @@ async function collectSecondList(input: {
     for (const [index, reader] of input.readers.entries()) {
         const last = index === input.readers.length - 1;
         const op = operation(`${input.direction}_${reader.name}`, input.check);
-        const kept = last ? null : await readShortRun(deps, input.ownerKey, op, input.check, input.deadlineAtMs);
+        const kept = last ? null : await readKeptRead(deps, input.ownerKey, op, input.check, input.deadlineAtMs);
         let read: CherryListAccount[] = [];
         let ledgerId: string | null = null;
         if (kept) {
@@ -290,6 +303,7 @@ async function collectSecondList(input: {
                 read = reader.parse(kept, input.profile.username, input.direction);
             } catch {
                 // Parsed once already when it was set aside; a read that no longer parses only adds nothing.
+                console.warn('[cherry] a list read set aside no longer parses', { reader: reader.name, direction: input.direction });
             }
         } else {
             const memory = reader.memoryMbytes?.(input.direction);
