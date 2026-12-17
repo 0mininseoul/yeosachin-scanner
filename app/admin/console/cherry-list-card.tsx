@@ -1,18 +1,38 @@
 'use client';
 
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 
-function subscribeToStorage(onChange: () => void) {
+const FOLD_EVENT = 'cherry-ops-fold';
+/** Fold state for this visit when browser storage is unavailable. */
+const memory = new Map<string, string>();
+
+function subscribeToFold(onChange: () => void) {
     window.addEventListener('storage', onChange);
-    return () => window.removeEventListener('storage', onChange);
+    window.addEventListener(FOLD_EVENT, onChange);
+    return () => {
+        window.removeEventListener('storage', onChange);
+        window.removeEventListener(FOLD_EVENT, onChange);
+    };
 }
 
-function readStorage(key: string): string | null {
+function readFold(key: string): string | null {
     try {
         return window.localStorage.getItem(key);
     } catch {
-        return null;
+        return memory.get(key) ?? null;
     }
+}
+
+/** Saves the fold and tells every card in this tab; other tabs hear it through the storage event. */
+function writeFold(key: string, folded: boolean) {
+    try {
+        if (folded) window.localStorage.setItem(key, '1');
+        else window.localStorage.removeItem(key);
+    } catch {
+        if (folded) memory.set(key, '1');
+        else memory.delete(key);
+    }
+    window.dispatchEvent(new Event(FOLD_EVENT));
 }
 
 /** Lowercased, without spaces or a leading '@', so '@Kim_A', 'kim_a' and '김 하나' / '김하나' meet. */
@@ -36,21 +56,9 @@ export function CherryListCard({ id, title, count, shown, description, summary, 
     notice?: ReactNode; query: string; onQuery: (query: string) => void; children: ReactNode;
 }) {
     const storageKey = `cherry-ops-folded:${id}`;
-    const saved = useSyncExternalStore(subscribeToStorage, () => readStorage(storageKey), () => null);
-    const [current, setCurrent] = useState<boolean | null>(null);
-    const folded = current ?? saved === '1';
+    const folded = useSyncExternalStore(subscribeToFold, () => readFold(storageKey), () => null) === '1';
     const bodyId = `${id}-body`;
     const searching = query.trim() !== '';
-    const toggle = () => {
-        const next = !folded;
-        setCurrent(next);
-        try {
-            if (next) window.localStorage.setItem(storageKey, '1');
-            else window.localStorage.removeItem(storageKey);
-        } catch {
-            // Folding still works for this visit when browser storage is unavailable.
-        }
-    };
     return <section className={`ac-card ac-ops-list${folded ? ' is-folded' : ''}`} aria-labelledby={id}>
         <div className="ac-card-h">
             <div>
@@ -64,7 +72,7 @@ export function CherryListCard({ id, title, count, shown, description, summary, 
                         placeholder="회원 이름 · 이메일 · 인스타 아이디" onChange={event => onQuery(event.target.value)} />
                 </div>}
                 <button type="button" className="ac-btn ac-btn--sm" aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
-                    onClick={toggle}>{folded ? '펼치기' : '접기'}</button>
+                    onClick={() => writeFold(storageKey, !folded)}>{folded ? '펼치기' : '접기'}</button>
             </div>
         </div>
         {notice}

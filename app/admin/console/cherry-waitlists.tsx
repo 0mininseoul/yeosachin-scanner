@@ -71,7 +71,7 @@ function WaitlistCard({ id, title, description, list, tooLarge, maxRelationships
             <thead><tr>{columns.map(name => <th scope="col" key={name} className={NUMBER_COLUMNS.has(name) ? 'ac-num' : undefined}>{name}</th>)}</tr></thead>
             <tbody>{!list ? <EmptyRow colSpan={columns.length}>{failed ? '표시할 수 없습니다.' : '불러오는 중…'}</EmptyRow>
                 : list.rows.length === 0 ? <EmptyRow colSpan={columns.length}>아직 신청이 없어요.</EmptyRow>
-                : rows.length === 0 ? <EmptyRow colSpan={columns.length}>&apos;{query.trim()}&apos;에 맞는 신청이 없어요.</EmptyRow>
+                : rows.length === 0 ? <EmptyRow colSpan={columns.length}>{list.count > list.rows.length ? `최근 ${COUNT.format(list.rows.length)}건 안에 ` : ''}&apos;{query.trim()}&apos;에 맞는 신청이 없어요.</EmptyRow>
                 : rows.map(row => <tr key={row.id}>
                     <td className="ac-tabular"><time dateTime={row.createdAt}>{DATE_TIME.format(new Date(row.createdAt))}</time></td>
                     <td><a className="ac-strong ac-lookup-handle" href={`https://www.instagram.com/${encodeURIComponent(row.username)}/`} target="_blank" rel="noreferrer noopener">@{row.username}</a></td>
