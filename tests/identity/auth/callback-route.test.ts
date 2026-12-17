@@ -578,6 +578,36 @@ describe('OAuth callback redirects', () => {
         );
     });
 
+    it.each(['provider_email_needs_verification', 'over_email_send_rate_limit'])(
+        'tells a Kakao user with an unverified email why sign-in stopped (%s)',
+        async errorCode => {
+            // GoTrue mails a confirmation on every attempt by an unconfirmed user whose Kakao email is
+            // unverified, then returns here with this code; a plain retry only sends (and bounces) another.
+            const cherry = await GET(new Request(
+                `https://preview.example/auth/callback?next=%2Fcherry%2Fstart&error=access_denied&error_code=${errorCode}&error_description=private`,
+            ));
+            expect(cherry.headers.get('location')).toBe(
+                `${CANONICAL_APP_ORIGIN}/cherry/login?error=email_unverified&redirectTo=%2Fcherry%2Fstart`
+            );
+            const analyzer = await GET(new Request(
+                `https://preview.example/auth/callback?next=%2Fanalyze&error=access_denied&error_code=${errorCode}`,
+            ));
+            expect(analyzer.headers.get('location')).toBe(`${CANONICAL_APP_ORIGIN}/login?error=email_unverified`);
+            expect(mocks.exchangeCodeForSession).not.toHaveBeenCalled();
+            expect(mocks.emit).toHaveBeenCalledWith(expect.objectContaining({
+                event: 'auth.callback_completed',
+                fields: expect.objectContaining({ disposition: 'rejected', error_code: 'PROVIDER_ERROR' }),
+            }));
+        },
+    );
+
+    it('keeps any other provider error on the generic missing-code result', async () => {
+        const response = await GET(new Request(
+            'https://preview.example/auth/callback?next=%2Fanalyze&error=access_denied&error_code=user_cancelled_login',
+        ));
+        expect(response.headers.get('location')).toBe(`${CANONICAL_APP_ORIGIN}/login?error=no_code`);
+    });
+
     it('lands a missing-code callback on a bounded terminal error', async () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const response = await GET(new Request(

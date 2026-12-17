@@ -8,6 +8,7 @@ export const dynamic = 'force-dynamic';
 
 const ERRORS: Record<string, string> = {
     account_unavailable: '이용할 수 없는 계정이에요. contact@ascentum.co.kr로 문의해 주세요.',
+    email_unverified: '카카오 계정의 이메일 인증이 필요해요. 카카오계정 설정에서 이메일을 인증한 뒤 다시 로그인해 주세요.',
 };
 
 /** Cherry's own sign-in screen, so a Cherry member never lands on the analyzer's. */

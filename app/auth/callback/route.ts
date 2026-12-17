@@ -48,6 +48,8 @@ const SIGNUP_ATTRIBUTION_WINDOW_MS = 10 * 60 * 1000;
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const PROVIDER_EMAIL_UNVERIFIED_CODES = new Set(['provider_email_needs_verification', 'over_email_send_rate_limit']);
+
 function asRecord(value: unknown): Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
         ? value as Record<string, unknown>
@@ -352,6 +354,10 @@ async function handleGET(
     };
 
     if (!code) {
+        // GoTrue mails a confirmation on every sign-in by an unconfirmed user whose provider (Kakao) email
+        // is unverified, then returns with one of these codes. A generic "retry" only mails and bounces again,
+        // so the login screen explains the fix: verify the email in the Kakao account first.
+        const emailUnverified = PROVIDER_EMAIL_UNVERIFIED_CODES.has(searchParams.get('error_code') ?? '');
         operationalLogger.emit({
             event: 'auth.callback_completed',
             severity: 'warn',
@@ -359,10 +365,10 @@ async function handleGET(
                 ...context,
                 operation: 'callback',
                 disposition: 'rejected',
-                error_code: 'INVALID_REQUEST',
+                error_code: emailUnverified ? 'PROVIDER_ERROR' : 'INVALID_REQUEST',
             },
         });
-        return redirectAfterAuthFailure('no_code');
+        return redirectAfterAuthFailure(emailUnverified ? 'email_unverified' : 'no_code');
     }
 
     const cookieStore = await cookies();
