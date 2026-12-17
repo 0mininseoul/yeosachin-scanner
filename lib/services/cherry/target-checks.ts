@@ -68,7 +68,8 @@ export interface CherryTargetView {
 }
 
 const IP_DAILY_LIMIT = 15;
-const TOTAL_DAILY_LIMIT = 1000;
+// Raised from 1,000 to 20,000 (owner, 2026-12-17) when a link-in-bio surge hit the cap at 13:02 KST.
+const TOTAL_DAILY_LIMIT = 20_000;
 
 export async function requestTargetCheck(username: string, userId: string | null, ipHash: string): Promise<{ id: string; created: boolean } | 'limited'> {
     const result = await cherryRpc<{ outcome: string; id?: string; created?: boolean }>('cherry_request_target_check', {
