@@ -5,7 +5,8 @@ import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
 import { cherryAgeGroup, summarizeCherryMembers } from '@/lib/services/cherry/member-demographics';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
-import { cherryMemberSearch, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
+import { cherryMemberSearch, cherryRefundWithMember, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
+import { pickCherryLoginReads } from '@/lib/services/cherry/admin-login-reads';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
 
@@ -390,4 +391,51 @@ it('splits ID lookups into the five named outcomes and 기타 for the rest', () 
         ['등록 가능', 6, 0.3], ['비공개 계정', 5, 0.25], ['인원 초과', 2, 0.1], ['없는 계정', 3, 0.15], ['인증 계정', 1, 0.05], ['기타', 3, 0.15],
     ]);
     expect(lookupShares({ ok: 0, private: 0, not_found: 0, too_large: 0, too_small: 0, verified: 0, blocked: 0, unavailable: 0, pending: 0 }).groups.every(group => group.share === 0)).toBe(true);
+});
+
+it('lists a live subscription under 로그인 수집 필요 only while its failures end on a cut list, first lists first', () => {
+    const subscription = (id: string, status: string, streak: number) => ({
+        id, status, target_username: `t_${id}`, member_name: `회원 ${id}`, failure_streak: streak,
+        followers_count: 263, following_count: 248, first_paid_at: '2026-12-17T08:36:00Z',
+    });
+    const failed = (id: string, subscriptionId: string, kind: string, code: string, at: string) =>
+        ({ id, subscription_id: subscriptionId, kind, error_code: code, created_at: at, finished_at: at });
+    const reads = pickCherryLoginReads([
+        subscription('daily', 'active', 2), subscription('first', 'preparing', 1), subscription('ok', 'active', 0),
+        subscription('other', 'active', 1), subscription('paused', 'paused', 1), subscription('older', 'active', 1),
+        subscription('schema', 'active', 1),
+    ], [
+        // Newest first, as read: the daily one failed twice, the newer failure decides.
+        failed('c-daily-2', 'daily', 'daily', 'list_incomplete', '2026-12-19T22:40:00Z'),
+        failed('c-first', 'first', 'baseline', 'list_incomplete', '2026-12-19T09:00:00Z'),
+        failed('c-schema', 'schema', 'daily', 'list_schema', '2026-12-19T08:30:00Z'),
+        failed('c-other', 'other', 'daily', 'provider_exhausted', '2026-12-19T08:00:00Z'),
+        failed('c-paused', 'paused', 'daily', 'list_incomplete', '2026-12-19T07:00:00Z'),
+        failed('c-older', 'older', 'daily', 'list_incomplete', '2026-12-18T22:30:00Z'),
+        failed('c-daily-1', 'daily', 'daily', 'provider_exhausted', '2026-12-18T22:40:00Z'),
+        failed('c-ok', 'ok', 'daily', 'list_incomplete', '2026-12-17T22:40:00Z'),
+    ], [
+        { owner_key: 'check:c-first', operation: 'followers_s1', items_returned: 215 },
+        { owner_key: 'check:c-first', operation: 'followers_official_s1', items_returned: 1 },
+        { owner_key: 'check:c-first', operation: 'following_coregent_s1', items_returned: 202 },
+        // Saved counts are not today's public counts, so a read past one is shown as it came.
+        { owner_key: 'check:c-daily-2', operation: 'followers_coregent_s1', items_returned: 270 },
+        { owner_key: 'check:c-daily-2', operation: 'profile_s1', items_returned: 1 },
+    ]);
+    expect(reads.map(read => [read.subscriptionId, read.kind, read.checkId])).toEqual([
+        ['first', 'baseline', 'c-first'], ['older', 'daily', 'c-older'], ['daily', 'daily', 'c-daily-2'],
+    ]);
+    expect(reads[0]).toMatchObject({ target: 't_first', memberName: '회원 first', status: 'preparing', failureStreak: 1,
+        lists: [{ direction: 'followers', saved: 263, bestRead: 215 }, { direction: 'following', saved: 248, bestRead: 202 }] });
+    expect(reads[2].lists).toEqual([
+        { direction: 'followers', saved: 263, bestRead: 270 }, { direction: 'following', saved: 248, bestRead: null },
+    ]);
+});
+
+it('adds the paying member\'s name, birth year and gender to a refund row through its subscription', () => {
+    const refund = { id: 'r1', amount_krw: 7900, cherry_subscriptions: { target_username: 'target', users: { name: ' 정회원 ', nickname: 'nick', gender: 'female', birthyear: '2001' } } };
+    expect(cherryRefundWithMember(refund)).toMatchObject({ id: 'r1', member_name: '정회원', member_birthyear: '2001', member_gender: 'female' });
+    expect(cherryRefundWithMember({ id: 'r2', cherry_subscriptions: { users: { name: '', nickname: '닉네임', gender: null, birthyear: '' } } }))
+        .toMatchObject({ member_name: '닉네임', member_birthyear: null, member_gender: null });
+    expect(cherryRefundWithMember({ id: 'r3', cherry_subscriptions: null })).toMatchObject({ member_name: null, member_birthyear: null, member_gender: null });
 });
