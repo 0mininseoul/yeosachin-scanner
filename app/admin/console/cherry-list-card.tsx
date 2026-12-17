@@ -74,7 +74,7 @@ export function CherryListCard({ id, title, count, shown, description, summary, 
             </div>}
             {/* Pinned to the card's top-right corner, folded or not, like a toggle list's arrow. */}
             <button type="button" className="ac-ops-fold" aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
-                aria-label={`${title} ${folded ? '펼치기' : '접기'}`} title={folded ? '펼치기' : '접기'}
+                aria-label={`${title} 목록`} title={folded ? '펼치기' : '접기'}
                 onClick={() => writeFold(storageKey, !folded)}>
                 <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
