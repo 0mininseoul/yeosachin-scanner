@@ -62,6 +62,8 @@ const count = z.number().int().nonnegative();
 const overviewBucketSchema = z.object({
     start: z.string(),
     signups: count.optional(),
+    /** Cherry only: everyone who had joined by the bucket's end. */
+    cumulativeSignups: count.optional(),
     payers: count,
     basicPayers: count,
     standardPayers: count,

@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
+import { cherryAgeGroup, summarizeCherryMembers } from '@/lib/services/cherry/member-demographics';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
 import { cherryMemberSearch, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
@@ -12,9 +13,13 @@ it('expands only the selected Cherry member and shows subscription details when 
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const visit = '2026-11-28T16:53:00Z';
     const member = { name: '테스트 회원', phone: null, signedUpViaCherry: true, arm: null, createdAt: visit, joinedAt: visit, lastSeenAt: visit };
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    const stats = {
+        total: 3, year: 2026, averageAge: 25, gender: { female: 2, male: 0, unknown: 1 },
+        age: { teens_mid: 0, teens_late: 0, twenties_early: 1, twenties_mid: 1, twenties_late: 0, thirties: 0, forties_plus: 0, unknown: 1 },
+    };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
         ok: true,
-        json: async () => ({
+        json: async () => url.includes('view=member-stats') ? stats : ({
             count: 2, hasNext: false,
             rows: [
                 { ...member, userId: 'first', gender: 'female', birthyear: '1997', email: 'first@example.test', subscription: { status: 'active', target_username: 'example', price_krw: 9900 } },
@@ -22,11 +27,28 @@ it('expands only the selected Cherry member and shows subscription details when 
                 { ...member, userId: 'third', signedUpViaCherry: false, analyzerPaid: false, gender: null, birthyear: null, email: 'third@example.test', subscription: null },
             ],
         }),
-    }));
+    })));
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
         await act(async () => root.render(<CherryMembersView />));
+        // Above the list, folded: key figures of every Cherry user; the largest age group ties go to the younger one.
+        expect(container.querySelector('.ac-pdist-total')?.textContent).toBe('유저 3명');
+        expect([...container.querySelectorAll('.ac-member-sum li')].map(item => item.textContent))
+            .toEqual(['여성66.7%', '남성0.0%', '성별 미상33.3%', '최다 연령20대 초반33.3%', '평균 나이25.0세']);
+        const toggle = container.querySelector<HTMLButtonElement>('.ac-pdist-toggle')!;
+        const charts = container.querySelector<HTMLElement>('.ac-pdist-body')!;
+        expect([toggle.textContent, toggle.getAttribute('aria-expanded'), charts.hidden]).toEqual(['차트 보기', 'false', true]);
+        act(() => toggle.click());
+        expect([toggle.textContent, toggle.getAttribute('aria-expanded'), charts.hidden]).toEqual(['차트 접기', 'true', false]);
+        const [gender, age] = charts.querySelectorAll('.ac-member-dist');
+        expect([...(gender?.querySelectorAll('dl > div') ?? [])].map(row => row.textContent)).toEqual(['여성66.7%2명', '남성0.0%0명', '미상성별 정보 없음33.3%1명']);
+        expect([...(age?.querySelectorAll('dt') ?? [])].map(label => label.textContent)).toEqual([
+            '10대 중반16세 이하', '10대 후반17–19세', '20대 초반20–23세', '20대 중반24–26세', '20대 후반27–29세', '30대30–39세', '40대 이상40세 이상', '미상출생연도 없음',
+        ]);
+        expect(age?.querySelectorAll('.ac-member-dist-bar > span')).toHaveLength(3);
+        expect(container.textContent).toContain('체리 유저 3명 기준');
+        expect(container.querySelector('thead th')?.textContent).toBe('유저');
         const [first, second] = container.querySelectorAll<HTMLButtonElement>('tbody button');
         expect([...container.querySelectorAll('tbody tr')].map(row => row.children[2]?.textContent))
             .toEqual(['체리로 가입', '판독기 유료회원', '판독기 무료회원']);
@@ -57,18 +79,24 @@ it('expands only the selected Cherry member and shows subscription details when 
 it('searches Cherry members by name on the server and brings the whole list back when the box is emptied', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const visit = '2026-12-17T05:00:00Z';
-    const fetchMock = vi.fn().mockResolvedValue({
+    const stats = {
+        total: 1, year: 2026, averageAge: null, gender: { female: 0, male: 0, unknown: 1 },
+        age: { teens_mid: 0, teens_late: 0, twenties_early: 0, twenties_mid: 0, twenties_late: 0, thirties: 0, forties_plus: 0, unknown: 1 },
+    };
+    const fetchMock = vi.fn(async (url: string) => ({
         ok: true,
-        json: async () => ({
+        json: async () => url.includes('view=member-stats') ? stats : ({
             count: 1, hasNext: false,
             rows: [{
                 userId: 'one', email: 'one@example.test', name: '김민지', nickname: 'minji', phone: null, signedUpViaCherry: true,
                 arm: null, createdAt: visit, joinedAt: visit, lastSeenAt: visit, subscription: null,
             }],
         }),
-    });
+    }));
     vi.stubGlobal('fetch', fetchMock);
-    const queries = () => fetchMock.mock.calls.map(([url]) => new URL(String(url), 'http://console.test').searchParams.get('q'));
+    // The distribution card above the list loads once and never searches.
+    const queries = () => fetchMock.mock.calls.map(([url]) => String(url)).filter(url => !url.includes('view=member-stats'))
+        .map(url => new URL(url, 'http://console.test').searchParams.get('q'));
     // Attached, because a detached form does not submit.
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -107,6 +135,24 @@ it('matches a member search on email, name and Kakao nickname, quoting the patte
     expect(cherryMemberSearch('a.b,c_"d')).toEqual({
         or: ['email', 'name', 'nickname'].map(column => `${column}.ilike."%a.b,c\\\\_\\"d%"`).join(','),
     });
+});
+
+it('groups Cherry users by this year minus their birth year into the owner\'s age bands', () => {
+    const years = [2012, 2010, 2009, 2007, 2006, 2003, 2002, 2000, 1999, 1997, 1996, 1987, 1986, 1926];
+    expect(years.map(year => cherryAgeGroup(String(year), 2026))).toEqual([
+        'teens_mid', 'teens_mid', 'teens_late', 'teens_late', 'twenties_early', 'twenties_early', 'twenties_mid', 'twenties_mid',
+        'twenties_late', 'twenties_late', 'thirties', 'thirties', 'forties_plus', 'forties_plus',
+    ]);
+    // No birth year, a malformed one, or an age no Kakao account can have.
+    expect([null, '', '19x7', '2020', '1925'].map(year => cherryAgeGroup(year, 2026))).toEqual(Array(5).fill('unknown'));
+    expect(summarizeCherryMembers([
+        { gender: 'female', birthyear: '2004' }, { gender: 'MALE', birthyear: '1990' }, { gender: null, birthyear: null }, { gender: 'other', birthyear: '2004' },
+    ], 2026)).toEqual({
+        total: 4, year: 2026, averageAge: 80 / 3, gender: { female: 1, male: 1, unknown: 2 },
+        age: { teens_mid: 0, teens_late: 0, twenties_early: 2, twenties_mid: 0, twenties_late: 0, thirties: 1, forties_plus: 0, unknown: 1 },
+    });
+    // An impossible age stays out of the average as it stays out of the groups.
+    expect(summarizeCherryMembers([{ gender: null, birthyear: '2020' }, { gender: null, birthyear: null }], 2026).averageAge).toBeNull();
 });
 
 it('shows each looked-up account\'s followers and following together against its limit, stressing one over it', async () => {

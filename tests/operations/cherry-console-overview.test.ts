@@ -117,6 +117,41 @@ describe('Cherry overview loading', () => {
         expect(overview.daily.at(-1)!.revenueKrw).toBe(7900);
         expect(overview.daily[0]!.revenueKrw).toBeNull();
         expect(overview.weekly.at(-1)!.revenueKrw).toBe(15800);
+        // No member loader: the 가입 유저 chart reads unknown, never zero.
+        expect(overview.daily.every(bucket => bucket.signups === undefined && bucket.cumulativeSignups === undefined)).toBe(true);
+    });
+
+    const rpc = async (name: string) => name === 'load_admin_cherry_overview'
+        ? { data: { signups: { total: 3, today: 1, last7Days: 3 }, payersSinceConversion: 2, daily: days.map(bucket), weekly: weeks.map(bucket) }, error: null }
+        : { data: null, error: { message: 'unavailable' } };
+
+    it('counts first Cherry sign-ins per bucket and as a running total since launch', async () => {
+        const asked: string[] = [];
+        const overview = await loadConsoleOverview({
+            product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {}, client: { rpc },
+            loadMemberJoins: async since => {
+                asked.push(since);
+                return { since, before: 5, days: [days[0]!, days[12]!, days[13]!, days[13]!] };
+            },
+        });
+        expect(asked).toEqual(['2026-10-08']);
+        expect(overview.daily.map(bucket => bucket.signups)).toEqual([1, ...Array(11).fill(0), 1, 2]);
+        expect(overview.daily.map(bucket => bucket.cumulativeSignups)).toEqual([6, ...Array(11).fill(6), 7, 9]);
+        expect(overview.weekly.map(bucket => bucket.signups)).toEqual([0, 0, 0, 0, 0, 1, 0, 3]);
+        expect(overview.weekly.map(bucket => bucket.cumulativeSignups)).toEqual([5, 5, 5, 5, 5, 6, 6, 9]);
+    });
+
+    it('leaves the chart unknown when the sign-ins cannot be read or start after a bucket', async () => {
+        const failed = await loadConsoleOverview({
+            product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {}, client: { rpc },
+            loadMemberJoins: async () => { throw new Error('unavailable'); },
+        });
+        expect(failed.daily.every(bucket => bucket.signups === undefined)).toBe(true);
+        const late = await loadConsoleOverview({
+            product: 'cherry', now: new Date('2026-12-09T03:00:00+09:00'), env: {}, client: { rpc },
+            loadMemberJoins: async () => ({ since: weeks[1]!, before: 5, days: [] }),
+        });
+        expect(late.weekly.every(bucket => bucket.cumulativeSignups === undefined)).toBe(true);
     });
 });
 
