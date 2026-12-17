@@ -60,6 +60,9 @@ export const APIFY_FREE_CREDENTIAL_SLOTS = Object.freeze(
     ),
 );
 
+/** The paid account an ordinary preflight reads on when no free account can take the read. */
+export const PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT = 'secondary' as const satisfies ApifyCredentialSlot;
+
 export function isApifyCredentialSlot(value: unknown): value is ApifyCredentialSlot {
     return typeof value === 'string'
         && APIFY_CREDENTIAL_SLOTS.includes(value as typeof APIFY_CREDENTIAL_SLOTS[number]);

@@ -81,8 +81,8 @@ const enabledEnv = {
 };
 
 describe('provider admission checkpoint', () => {
-    it.each(APIFY_FREE_CREDENTIAL_SLOTS)(
-        'maps the preflight free alias %s to its durable admission budget',
+    it.each([...APIFY_FREE_CREDENTIAL_SLOTS, 'secondary'] as const)(
+        'maps the preflight alias %s to its durable admission budget',
         async credentialSlot => {
             const admission = store();
             const base = checkpoint({ credentialSlot });
@@ -107,7 +107,7 @@ describe('provider admission checkpoint', () => {
         },
     );
 
-    it.each(['secondary', 'unknown'] as const)(
+    it.each(['unknown'] as const)(
         'rejects %s as a preflight admission credential',
         credentialSlot => {
             expect(() => withAnalysisProviderAdmissionCheckpoint({

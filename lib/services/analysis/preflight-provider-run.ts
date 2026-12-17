@@ -9,6 +9,7 @@ import type {
 } from '@/lib/services/instagram/providers/types';
 import {
     APIFY_FREE_CREDENTIAL_SLOTS,
+    PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT,
     isApifyCredentialSlot,
 } from '@/lib/services/instagram/providers/types';
 import {
@@ -927,6 +928,8 @@ export async function bindPreflightProviderRunCheckpoint(input: {
     loadedRun?: StoredPreflightProviderRun | null;
     /** New anonymous/B-lite/free admission uses the database best-fit fence. */
     freePool?: boolean;
+    /** A new free-pool read that no free account can take reads on the paid fallback account. */
+    paidFallback?: boolean;
     /** Initial B-lite collection can reserve the full Actor execution limit. */
     preferBliteHeadroom?: boolean;
     /** Used only by the ordinary preflight worker, never by fresh paid admissions. */
@@ -1048,6 +1051,45 @@ export async function bindPreflightProviderRunCheckpoint(input: {
         };
     }
 
+    // Reserves the explicit identity only after admission, just before the external start.
+    const bindReservedAtStart = async (identity: ProviderIdentity) => ({
+        stored: null,
+        checkpoint: await withAdmission({
+            ...costCallbacks,
+            ...identity,
+            onBeforeRunStart: async actual => {
+                assertIdentity(actual, identity);
+                const reserved = await input.store.reserve({
+                    ...claimInput,
+                    ...identity,
+                });
+                current = reserved.run;
+                if (!reserved.created) {
+                    throw new Error('PREFLIGHT_PROVIDER_RUN_ALREADY_RESERVED');
+                }
+            },
+            onRunStarted: async runId => {
+                requireCurrent();
+                current = await input.store.checkpointStarted({
+                    ...claimInput,
+                    ...identity,
+                    runId,
+                });
+            },
+            onRunStartRejected: async event => {
+                const reserved = requireCurrent();
+                assertIdentity(event, identity);
+                if (reserved.runId !== null || reserved.status !== 'starting') {
+                    throw new Error('PREFLIGHT_PROVIDER_RUN_IDENTITY_CONFLICT');
+                }
+                current = await input.store.checkpointRejected({
+                    ...claimInput,
+                    ...identity,
+                });
+            },
+        }),
+    });
+
     if (input.freePool) {
         const reserveBliteFree = input.preferBliteHeadroom && input.store.reserveBliteFree;
         const reserveFree = reserveBliteFree || input.store.reserveFree;
@@ -1063,20 +1105,32 @@ export async function bindPreflightProviderRunCheckpoint(input: {
         const hasStartWindow = () => input.freshStartDeadlineAtMs === undefined
             || input.freshStartDeadlineAtMs - Date.now() >= APIFY_PROFILE_MIN_START_WINDOW_MS;
         if (!hasStartWindow()) throw new AnalysisProviderAdmissionCapacityPendingError();
+        const reserveFreeSlot = async () => {
+            try {
+                return await reserveFree(reservationInput);
+            } catch (error) {
+                if (!(error instanceof AnalysisProviderAdmissionCapacityPendingError)
+                    || !input.refreshFreePoolCredits) throw error;
+                try {
+                    await input.refreshFreePoolCredits();
+                } catch {
+                    // Preserve the capacity defer when usage reads or persistence fail.
+                    throw error;
+                }
+                if (!hasStartWindow()) throw new AnalysisProviderAdmissionCapacityPendingError();
+                return await reserveFree(reservationInput);
+            }
+        };
         let reserved;
         try {
-            reserved = await reserveFree(reservationInput);
+            reserved = await reserveFreeSlot();
         } catch (error) {
             if (!(error instanceof AnalysisProviderAdmissionCapacityPendingError)
-                || !input.refreshFreePoolCredits) throw error;
-            try {
-                await input.refreshFreePoolCredits();
-            } catch {
-                // Preserve the capacity defer when usage reads or persistence fail.
-                throw error;
-            }
-            if (!hasStartWindow()) throw new AnalysisProviderAdmissionCapacityPendingError();
-            reserved = await reserveFree(reservationInput);
+                || !input.paidFallback || !hasStartWindow()) throw error;
+            // No free account can take the read: read on the paid account rather than
+            // retrying until the preflight expires.
+            console.warn('[preflight] profile read on secondary', { reason: 'free_pool_unavailable' });
+            return bindReservedAtStart(preflightProviderIdentity(PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT));
         }
         current = reserved.run;
         assertFreeIdentity(current, reserveBliteFree
@@ -1169,41 +1223,5 @@ export async function bindPreflightProviderRunCheckpoint(input: {
         };
     }
 
-    return {
-        stored: null,
-        checkpoint: await withAdmission({
-            ...costCallbacks,
-            ...input.identity,
-            onBeforeRunStart: async actual => {
-                assertIdentity(actual, input.identity);
-                const reserved = await input.store.reserve({
-                    ...claimInput,
-                    ...input.identity,
-                });
-                current = reserved.run;
-                if (!reserved.created) {
-                    throw new Error('PREFLIGHT_PROVIDER_RUN_ALREADY_RESERVED');
-                }
-            },
-            onRunStarted: async runId => {
-                requireCurrent();
-                current = await input.store.checkpointStarted({
-                    ...claimInput,
-                    ...input.identity,
-                    runId,
-                });
-            },
-            onRunStartRejected: async event => {
-                const reserved = requireCurrent();
-                assertIdentity(event, input.identity);
-                if (reserved.runId !== null || reserved.status !== 'starting') {
-                    throw new Error('PREFLIGHT_PROVIDER_RUN_IDENTITY_CONFLICT');
-                }
-                current = await input.store.checkpointRejected({
-                    ...claimInput,
-                    ...input.identity,
-                });
-            },
-        }),
-    };
+    return bindReservedAtStart(input.identity);
 }

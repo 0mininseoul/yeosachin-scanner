@@ -2193,7 +2193,7 @@ describe('preflight worker domain', () => {
     });
 
     it.each(['initial load', 'checkpoint binding'])(
-        'blocks stored secondary discovered during %s before collection',
+        'resumes a stored paid secondary fallback run discovered during %s',
         async stage => {
             const claimed = claim();
             const store = workerStore(claimed);
@@ -2205,20 +2205,65 @@ describe('preflight worker domain', () => {
             });
             const getFallbackProfile = vi.fn(async () => profile());
 
+            // The run stays valid after the fallback setting is switched off.
             await expect(processPreflight(preflightId, {
                 store,
                 providerRunStore: runs,
                 getFallbackProfile,
                 recordPreflightFailure: vi.fn(),
                 env: { PREFLIGHT_PROFILE_PROVIDER: 'apify_pool' },
-            })).resolves.toBe('blocked');
+            })).resolves.toBe('ready');
 
-            expect(store.finalizeBlocked).toHaveBeenCalledWith(claimed, 'ANALYSIS_FAILED');
-            expect(getFallbackProfile).not.toHaveBeenCalled();
+            expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith(
+                claimed.targetInstagramId,
+                expect.objectContaining({ credentialSlot: 'secondary', resumeRunId: 'StoredRun12345678' }),
+            );
+            expect(store.finalizeBlocked).not.toHaveBeenCalled();
             expect(runs.reserveFree).not.toHaveBeenCalled();
             expect(runs.reserve).not.toHaveBeenCalled();
         },
     );
+
+    it('reads on the paid secondary account when the free pool is empty and the fallback is set', async () => {
+        const claimed = claim();
+        const store = { ...workerStore(claimed), deferProviderCapacity: vi.fn(async () => true) };
+        const runs = providerRunStore();
+        vi.mocked(runs.reserveFree!).mockRejectedValue(new AnalysisProviderAdmissionCapacityPendingError());
+        vi.mocked(runs.reserve).mockImplementation(async input => ({
+            created: true,
+            run: { ...storedRun('starting'), credentialSlot: input.credentialSlot, maxChargeUsd: 0.0026 },
+        }));
+        const getFallbackProfile = vi.fn(async (_target: string, context?: ProviderCallContext) => {
+            await context?.onBeforeRunStart?.({
+                logicalProvider: 'apify',
+                actorId: APIFY_PROFILE_ACTOR_ID,
+                credentialSlot: 'secondary',
+                maxChargeUsd: 0.0026,
+            });
+            return profile();
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        try {
+            await expect(processPreflight(preflightId, {
+                store,
+                providerRunStore: runs,
+                getFallbackProfile,
+                env: { PREFLIGHT_PROFILE_PROVIDER: 'apify_pool', PREFLIGHT_PAID_FALLBACK_SLOT: 'secondary' },
+            })).resolves.toBe('ready');
+        } finally {
+            warn.mockRestore();
+        }
+
+        expect(store.deferProviderCapacity).not.toHaveBeenCalled();
+        expect(getFallbackProfile).toHaveBeenCalledExactlyOnceWith(
+            claimed.targetInstagramId,
+            expect.objectContaining({ credentialSlot: 'secondary', maxChargeUsd: 0.0026 }),
+        );
+        expect(runs.reserve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            credentialSlot: 'secondary',
+            maxChargeUsd: 0.0026,
+        }));
+    });
 
     it('waits for free-pool capacity without reaching another provider', async () => {
         const store = { ...workerStore(), deferProviderCapacity: vi.fn(async () => true) };

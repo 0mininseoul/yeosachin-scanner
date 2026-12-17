@@ -16,7 +16,10 @@ import {
     analysisProviderAdmissionStore,
     isAnalysisProviderAdmissionEnabled,
 } from './provider-admission-store';
-import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
+import {
+    APIFY_FREE_CREDENTIAL_SLOTS,
+    PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT,
+} from '@/lib/services/instagram/providers/types';
 
 type ActiveProviderRunStatus = 'starting' | 'running';
 
@@ -50,7 +53,7 @@ function budgetKey(input: Pick<
     if (input.workloadRole === 'preflight') {
         if (!APIFY_FREE_CREDENTIAL_SLOTS.includes(
             input.credentialSlot as typeof APIFY_FREE_CREDENTIAL_SLOTS[number]
-        )) {
+        ) && input.credentialSlot !== PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT) {
             throw new Error('ANALYSIS_PROVIDER_ADMISSION_CREDENTIAL_FORBIDDEN');
         }
         return `preflight:apify:${input.credentialSlot}`;

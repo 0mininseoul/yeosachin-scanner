@@ -68,6 +68,7 @@ import {
 import type { InstagramProfile } from '@/lib/types/instagram';
 import {
     APIFY_FREE_CREDENTIAL_SLOTS,
+    PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT,
     type ProviderRunCheckpoint,
 } from '@/lib/services/instagram/providers/types';
 import {
@@ -2165,8 +2166,15 @@ export async function processPreflight(
     // The free Apify pool is the only ordinary preflight reader. An unset provider
     // means the same pool; any other value is a configuration error below.
     const useFreeApifyPool = profileProvider === undefined || profileProvider === 'apify_pool';
+    // When no free account can take a new read, it moves to the paid account set here.
+    const paidFallback = runtime.PREFLIGHT_PAID_FALLBACK_SLOT === PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT;
     const assertPoolSlot = (credentialSlot: ProviderRunCheckpoint['credentialSlot']) => {
-        if (useFreeApifyPool && !APIFY_FREE_CREDENTIAL_SLOTS.some(slot => slot === credentialSlot)) {
+        // A stored paid fallback run stays valid even if the fallback is switched off later.
+        if (
+            useFreeApifyPool
+            && credentialSlot !== PREFLIGHT_PAID_FALLBACK_CREDENTIAL_SLOT
+            && !APIFY_FREE_CREDENTIAL_SLOTS.some(slot => slot === credentialSlot)
+        ) {
             throw new Error('SCRAPING_CONFIG_ERROR: stored preflight credential is outside the free pool.');
         }
     };
@@ -2176,6 +2184,7 @@ export async function processPreflight(
         const bound = await bindPreflightProviderRunCheckpoint({
             freshStartDeadlineAtMs: workerStartedAt + PREFLIGHT_PROVIDER_DEADLINE_MS,
             ...input,
+            paidFallback: input.freePool === true && paidFallback,
             env: dependencies.env,
             providerAdmissionStore: dependencies.providerAdmissionStore,
             refreshFreePoolCredits: dependencies.refreshFreePoolCredits,
