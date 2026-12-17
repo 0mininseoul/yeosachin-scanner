@@ -1,0 +1,73 @@
+'use client';
+
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
+
+function subscribeToStorage(onChange: () => void) {
+    window.addEventListener('storage', onChange);
+    return () => window.removeEventListener('storage', onChange);
+}
+
+function readStorage(key: string): string | null {
+    try {
+        return window.localStorage.getItem(key);
+    } catch {
+        return null;
+    }
+}
+
+/** Lowercased, without spaces or a leading '@', so '@Kim_A', 'kim_a' and '김 하나' / '김하나' meet. */
+function normalize(value: string): string {
+    return value.toLowerCase().replace(/\s+/g, '').replace(/^@+/, '');
+}
+
+/** Whether any of a row's names (member name, email, Instagram ID) contains the typed text. */
+export function cherryListMatches(query: string, values: readonly unknown[]): boolean {
+    const needle = normalize(query);
+    return !needle || values.some(value => typeof value === 'string' && normalize(value).includes(needle));
+}
+
+/**
+ * A 서비스 운영 list card the operator can fold and search. Folding is kept in this browser, so a folded list
+ * stays folded after a reload; the search filters the rows already loaded, as the operator types.
+ */
+export function CherryListCard({ id, title, count, shown, description, summary, notice, query, onQuery, children }: {
+    id: string; title: string; count: string; shown: number | null; description: ReactNode; summary?: string;
+    /** Shown folded or not, such as a failed load. */
+    notice?: ReactNode; query: string; onQuery: (query: string) => void; children: ReactNode;
+}) {
+    const storageKey = `cherry-ops-folded:${id}`;
+    const saved = useSyncExternalStore(subscribeToStorage, () => readStorage(storageKey), () => null);
+    const [current, setCurrent] = useState<boolean | null>(null);
+    const folded = current ?? saved === '1';
+    const bodyId = `${id}-body`;
+    const searching = query.trim() !== '';
+    const toggle = () => {
+        const next = !folded;
+        setCurrent(next);
+        try {
+            if (next) window.localStorage.setItem(storageKey, '1');
+            else window.localStorage.removeItem(storageKey);
+        } catch {
+            // Folding still works for this visit when browser storage is unavailable.
+        }
+    };
+    return <section className={`ac-card ac-ops-list${folded ? ' is-folded' : ''}`} aria-labelledby={id}>
+        <div className="ac-card-h">
+            <div>
+                <h2 id={id}>{title}<span className="ac-ops-count is-plain">{searching && !folded && shown !== null ? `${shown} / ${count}` : count}</span></h2>
+                {folded ? (summary ? <p>{summary}</p> : null) : <p>{description}{summary ? ` ${summary}` : ''}</p>}
+            </div>
+            <div className="ac-ops-list-acts">
+                {folded ? null : <div className="ac-search" role="search">
+                    <label htmlFor={`${id}-search`} className="ac-sr">{title}에서 회원 찾기</label>
+                    <input id={`${id}-search`} type="search" autoComplete="off" maxLength={100} value={query}
+                        placeholder="회원 이름 · 이메일 · 인스타 아이디" onChange={event => onQuery(event.target.value)} />
+                </div>}
+                <button type="button" className="ac-btn ac-btn--sm" aria-expanded={!folded} aria-controls={folded ? undefined : bodyId}
+                    onClick={toggle}>{folded ? '펼치기' : '접기'}</button>
+            </div>
+        </div>
+        {notice}
+        {folded ? null : <div id={bodyId}>{children}</div>}
+    </section>;
+}
