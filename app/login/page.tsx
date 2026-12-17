@@ -22,7 +22,9 @@ function LoginContent() {
         ? '이 계정은 개발 환경에 접근할 수 없습니다. 허용된 카카오 계정으로 다시 로그인해 주세요.'
         : isDev && error === 'dev_auth_unavailable'
             ? '개발 환경의 인증을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-            : '인증에 실패했습니다. 다시 시도해 주세요.';
+            : error === 'email_unverified'
+                ? '카카오 계정의 이메일 인증이 필요합니다. 카카오계정 설정에서 이메일을 인증한 뒤 다시 로그인해 주세요.'
+                : '인증에 실패했습니다. 다시 시도해 주세요.';
 
     useEffect(() => {
         clearLoginTerminalState(Boolean(error), availableAnalyticsSessionStorage());

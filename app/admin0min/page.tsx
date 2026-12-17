@@ -105,7 +105,7 @@ export default async function AnalysisAuditPage({
         : orderId ? adminOrderDetailPath(orderId)
         : !requestId && orderSearch ? adminOrderSearchPath(orderSearch) : adminConsolePath(requestId);
     const loginFailed = typeof params.error === 'string'
-        && ['bad_oauth_state', 'no_code', 'exchange_failed'].includes(params.error);
+        && ['bad_oauth_state', 'no_code', 'exchange_failed', 'email_unverified'].includes(params.error);
 
     const devContext = isDevUiDeploymentContext();
     if (devContext) {
