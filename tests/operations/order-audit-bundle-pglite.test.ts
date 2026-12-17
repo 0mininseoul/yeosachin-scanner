@@ -2420,7 +2420,9 @@ describe('permanent order audit bundle SQL behavior', () => {
         });
     });
 
-    it('scrubs only unheld consumed terminal v2 preflights in completion order', async () => {
+    // Keep this case last: it scrubs every leftover candidate in the shared database.
+    // Held preflights are covered by the failure retention cases above.
+    it('scrubs only consumed terminal v2 preflights in completion order', async () => {
         // Earlier cases leave their own scrub candidates behind.
         await db.query('SELECT public.scrub_terminal_analysis_v2_preflights(1000)');
         const policy = '{"pipeline":"v2","risk":"risk-policy-v2.5","aiStage":"ai-stage-policy-v2.12","scheduler":"ai-scheduler-v1"}';
