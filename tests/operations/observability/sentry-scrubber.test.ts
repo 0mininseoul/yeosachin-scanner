@@ -48,6 +48,44 @@ describe('Sentry privacy scrubber', () => {
         expect(scrubBrowserSentryEvent(event)).not.toBeNull();
     });
 
+    it('drops iOS in-app browser host-global errors only when no frame is in our build chunks', () => {
+        // Shapes of Sentry AI-BARAM-DETECTOR-S/T: WebKit reports scripts the host app injects
+        // with the page URL itself, so every frame points at the document, not /_next/.
+        const event = (value: string, functions: Array<string | undefined>) => ({
+            type: undefined,
+            exception: {
+                values: [{
+                    type: 'TypeError',
+                    value,
+                    mechanism: { type: 'auto.browser.global_handlers.onerror', handled: false },
+                    stacktrace: {
+                        frames: functions.map((fn, index) => ({
+                            filename: 'app:///cherry/start',
+                            function: fn,
+                            lineno: 1,
+                            colno: 51 + index,
+                        })),
+                    },
+                }],
+            },
+        });
+        const meta = event("undefined is not an object (evaluating 'window._META.IABInnerFrame')", ['global code', undefined]);
+        const webkit = event("undefined is not an object (evaluating 'window.webkit.messageHandlers')", ['T', 'M', undefined]);
+
+        expect(scrubBrowserSentryEvent(meta)).toBeNull();
+        expect(scrubBrowserSentryEvent(webkit)).toBeNull();
+        expect(scrubSentryEvent(meta)).not.toBeNull();
+
+        const inChunk = event("undefined is not an object (evaluating 'window._META.IABInnerFrame')", ['M']);
+        inChunk.exception.values[0].stacktrace.frames[0].filename = 'app:///_next/static/chunks/app.js';
+        expect(scrubBrowserSentryEvent(inChunk)).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event("undefined is not an object (evaluating 'result.items')", ['M']))).not.toBeNull();
+        expect(scrubBrowserSentryEvent(event("undefined is not an object (evaluating 'window._META.IABInnerFrame')", []))).not.toBeNull();
+        const handled = event("undefined is not an object (evaluating 'window._META.IABInnerFrame')", ['M']);
+        handled.exception.values[0].mechanism = { type: 'generic', handled: true };
+        expect(scrubBrowserSentryEvent(handled)).not.toBeNull();
+    });
+
     it('drops the stackless browser teardown rejection while preserving other aborts and handled errors', () => {
         const exception = {
             type: 'AbortError',
