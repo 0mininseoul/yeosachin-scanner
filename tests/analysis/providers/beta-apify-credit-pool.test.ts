@@ -64,7 +64,7 @@ function betaSlotAmounts(value: number): Record<BetaApifyFreeCredentialSlot, num
 }
 
 describe('beta Apify credit pool primitives', () => {
-    it('defines one immutable exact nine-slot subset that structurally excludes secondary', () => {
+    it('defines one immutable exact fourteen-slot subset that structurally excludes secondary', () => {
         expect(BETA_APIFY_FREE_CREDENTIAL_SLOTS).toEqual([
             'primary',
             'tertiary',
@@ -75,6 +75,11 @@ describe('beta Apify credit pool primitives', () => {
             'octonary',
             'nonary',
             'tenth',
+            'eleventh',
+            'twelfth',
+            'thirteenth',
+            'fourteenth',
+            'fifteenth',
         ]);
         expect(Object.isFrozen(BETA_APIFY_FREE_CREDENTIAL_SLOTS)).toBe(true);
 

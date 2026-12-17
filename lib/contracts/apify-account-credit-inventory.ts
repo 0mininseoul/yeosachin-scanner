@@ -79,7 +79,7 @@ export const apifyAccountCreditInventoryRowSchema = z.object({
     }
 });
 
-/** Strict all-ten projection with canonical ordering and slot roles. */
+/** Strict every-slot projection with canonical ordering and slot roles. */
 export const apifyAccountCreditInventorySchema = z.array(apifyAccountCreditInventoryRowSchema)
     .length(APIFY_CREDENTIAL_SLOTS.length)
     .superRefine((rows, context) => {
@@ -87,7 +87,7 @@ export const apifyAccountCreditInventorySchema = z.array(apifyAccountCreditInven
         if (received.some((slot, index) => slot !== APIFY_CREDENTIAL_SLOTS[index])) {
             context.addIssue({
                 code: 'custom',
-                message: 'Inventory must contain the canonical all-ten slot order.',
+                message: 'Inventory must contain the canonical slot order.',
             });
         }
         if (new Set(received).size !== APIFY_CREDENTIAL_SLOTS.length) {

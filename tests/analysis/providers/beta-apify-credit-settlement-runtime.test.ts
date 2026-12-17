@@ -149,11 +149,11 @@ describe('beta Apify terminal settlement runtime', () => {
 
         expect(emit).toHaveBeenCalledWith(expect.objectContaining({
             event: 'betatest_apify_credit.refresh_completed',
-            fields: expect.objectContaining({ total_effective_headroom_usd: 38.25 }),
+            fields: expect.objectContaining({ total_effective_headroom_usd: 94.5 }),
         }));
     });
 
-    it('persists one sanitized unhealthy row while eight healthy rows remain usable', async () => {
+    it('persists one sanitized unhealthy row while thirteen healthy rows remain usable', async () => {
         const observedAt = '2026-08-02T00:00:00.000Z';
         const cycle = {
             startAt: '2026-08-01T00:00:00.000Z',
@@ -191,7 +191,7 @@ describe('beta Apify terminal settlement runtime', () => {
 
         const payload = rpc.mock.calls[0]?.[1]?.p_snapshots as Array<Record<string, unknown>>;
         expect(payload).toHaveLength(BETA_APIFY_FREE_CREDENTIAL_SLOTS.length);
-        expect(payload.filter(row => row.healthState === 'healthy')).toHaveLength(8);
+        expect(payload.filter(row => row.healthState === 'healthy')).toHaveLength(13);
         expect(payload.find(row => row.credentialSlot === 'quinary')).toEqual({
             credentialSlot: 'quinary',
             monthlyLimitUsd: null,

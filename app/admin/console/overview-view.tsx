@@ -110,8 +110,8 @@ export function OverviewView({
                 <div className="ac-meta">{inventoryError ? '계정 상태를 불러오지 못했습니다' : `이번 주기 사용 ${paid && paid.freshnessState === 'fresh' ? formatUsd(paid.monthlyUsageUsd) : '미상'}`}</div>
             </Card>
             <Card className="ac-kpi">
-                <div className="ac-kpi-l">Apify 사용 가능 무료 토큰<span className="ac-kpi-tag">무료 9개 중</span></div>
-                <div className="ac-kpi-v">{inventory ? freeReady : '…'}<small>/ 9개</small></div>
+                <div className="ac-kpi-l">Apify 사용 가능 무료 토큰<span className="ac-kpi-tag">무료 {APIFY_FREE_CREDENTIAL_SLOTS.length}개 중</span></div>
+                <div className="ac-kpi-v">{inventory ? freeReady : '…'}<small>/ {APIFY_FREE_CREDENTIAL_SLOTS.length}개</small></div>
                 <div className="ac-meta">주의 {freeTones.filter(t => t === 'warn').length} · 차단 {freeTones.filter(t => t === 'block').length} · 제외 {freeTones.filter(t => t === 'none').length}</div>
             </Card>
             <Card className="ac-kpi">

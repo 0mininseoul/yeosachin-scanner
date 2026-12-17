@@ -12,7 +12,6 @@ import type {
 import {
     ProviderRunStartConfirmationPending,
     APIFY_CREDENTIAL_TOKEN_ENV,
-    APIFY_FREE_CREDENTIAL_SLOTS,
     isApifyCredentialSlot,
 } from './types';
 import { isInstagramUsername } from '../username';
@@ -22,7 +21,12 @@ export type ApifyRelationshipKind = 'followers' | 'following';
 
 const APIFY_RUN_ID_PATTERN = /^[A-Za-z0-9]{8,64}$/;
 const MAX_INVOCATION_WAIT_SECS = 240;
-const PREFLIGHT_APIFY_API_TOKEN_SLOTS = APIFY_FREE_CREDENTIAL_SLOTS;
+// The legacy deterministic selector keeps the nine accounts it hashed over, so a persisted run maps to the same
+// account and the deployed PREFLIGHT_APIFY_API_TOKEN_SLOTS setting stays valid. Accounts added later
+// (eleventh onward) are reached through the balance-aware free pool instead.
+export const PREFLIGHT_APIFY_API_TOKEN_SLOTS = Object.freeze([
+    'primary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary', 'octonary', 'nonary', 'tenth',
+] as const satisfies readonly ApifyCredentialSlot[]);
 const PREFLIGHT_APIFY_API_TOKEN_SLOTS_VALUE = PREFLIGHT_APIFY_API_TOKEN_SLOTS.join(',');
 export const APIFY_PROVIDER_QUOTA_ERROR_CODE = 'SCRAPING_PROVIDER_QUOTA_ERROR';
 export const APIFY_PROVIDER_START_REJECTED_ERROR_CODE =

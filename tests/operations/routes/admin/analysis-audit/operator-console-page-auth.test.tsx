@@ -47,7 +47,7 @@ async function unavailablePage(request?: string) {
     const html = renderToStaticMarkup(await page(request));
     expect(html).toContain('관리자 콘솔을 일시적으로 이용할 수 없습니다');
     expect(html).toContain('다시 확인');
-    expect(html).not.toContain('무료 계정 9개');
+    expect(html).not.toContain('무료 계정 14개');
     expect(html).not.toContain('카카오 계정으로 로그인');
     expect(boundary.redirect).not.toHaveBeenCalled();
     return html;
@@ -58,7 +58,7 @@ async function loginPage(request?: string | string[]) {
     const html = renderToStaticMarkup(result);
     expect(html).toContain('관리자 콘솔 로그인');
     expect(html).toContain('카카오 계정으로 로그인');
-    expect(html).not.toContain('무료 계정 9개');
+    expect(html).not.toContain('무료 계정 14개');
     expect(boundary.redirect).not.toHaveBeenCalled();
     return result;
 }

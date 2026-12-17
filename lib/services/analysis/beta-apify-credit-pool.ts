@@ -267,7 +267,7 @@ export async function readApifyAccountCredit(input: {
     }
 }
 
-/** Beta/free wrapper retaining the exact nine-slot type fence. */
+/** Beta/free wrapper retaining the exact free-slot type fence. */
 export async function readBetaApifyAccountCredit(input: {
     readonly credentialSlot: BetaApifyFreeCredentialSlot;
     readonly client: ApifyUserCreditClient;
@@ -359,7 +359,7 @@ export async function refreshBetaApifyCreditPool(input: {
                 }
             })
         );
-        // Preserve an exact-nine unhealthy catalog even when every account
+        // Preserve an exact free-slot unhealthy catalog even when every account
         // read fails. Persistence can then record the degraded inventory and
         // the allocator will fail closed without discarding healthy peers from
         // a partial refresh.

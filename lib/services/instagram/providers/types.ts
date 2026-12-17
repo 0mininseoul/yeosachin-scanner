@@ -24,6 +24,11 @@ export const APIFY_CREDENTIAL_SLOTS = [
     'octonary',
     'nonary',
     'tenth',
+    'eleventh',
+    'twelfth',
+    'thirteenth',
+    'fourteenth',
+    'fifteenth',
 ] as const;
 export type ApifyCredentialSlot = typeof APIFY_CREDENTIAL_SLOTS[number];
 
@@ -40,6 +45,11 @@ export const APIFY_CREDENTIAL_TOKEN_ENV: Readonly<Record<ApifyCredentialSlot, st
         octonary: 'APIFY_OCTONARY_API_TOKEN',
         nonary: 'APIFY_NONARY_API_TOKEN',
         tenth: 'APIFY_TENTH_API_TOKEN',
+        eleventh: 'APIFY_ELEVENTH_API_TOKEN',
+        twelfth: 'APIFY_TWELFTH_API_TOKEN',
+        thirteenth: 'APIFY_THIRTEENTH_API_TOKEN',
+        fourteenth: 'APIFY_FOURTEENTH_API_TOKEN',
+        fifteenth: 'APIFY_FIFTEENTH_API_TOKEN',
     });
 
 export type ApifyFreeCredentialSlot = Exclude<ApifyCredentialSlot, 'secondary'>;

@@ -251,7 +251,7 @@ describe('console order status', () => {
     });
 
     it('accepts the paid-refresh response that also carries the secondary snapshot', () => {
-        const slots = ['primary', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary', 'octonary', 'nonary', 'tenth'];
+        const slots = ['primary', 'secondary', 'tertiary', 'quaternary', 'quinary', 'senary', 'septenary', 'octonary', 'nonary', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth'];
         const inventory = slots.map(slot => ({
             credentialSlot: slot, workloadRole: slot === 'secondary' ? 'paid' : 'free', healthState: 'healthy', freshnessState: 'fresh',
             monthlyLimitUsd: 5, monthlyUsageUsd: 1, effectiveRemainingUsd: 4,

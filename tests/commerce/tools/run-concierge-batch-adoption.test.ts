@@ -783,17 +783,19 @@ describe('relationshipCollectionSlots (CONCIERGE_BATCH_RELATIONSHIP_SLOTS overri
         }
     }
 
-    it('defaults to all nine free slots when unset', () => {
+    it('defaults to all fourteen free slots when unset', () => {
         withEnv(undefined, () => {
             expect(relationshipCollectionSlots()).toEqual([
                 'octonary', 'nonary', 'quaternary', 'primary', 'tertiary',
                 'quinary', 'senary', 'septenary', 'tenth',
+                'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth',
             ]);
         });
         withEnv('', () => {
             expect(relationshipCollectionSlots()).toEqual([
                 'octonary', 'nonary', 'quaternary', 'primary', 'tertiary',
                 'quinary', 'senary', 'septenary', 'tenth',
+                'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth',
             ]);
         });
     });
