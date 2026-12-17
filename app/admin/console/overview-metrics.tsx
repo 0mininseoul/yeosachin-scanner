@@ -71,6 +71,7 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
 export function OverviewTrends({ overview, overviewError, cherry = false }: MetricsProps & { overviewError: string | null }) {
     const [period, setPeriod] = useState<'daily' | 'weekly'>('daily');
     const [costView, setCostView] = useState<'all' | 'apify'>('all');
+    const [signupView, setSignupView] = useState<'new' | 'cumulative'>('new');
     const buckets = overview ? (period === 'daily' ? overview.daily : overview.weekly) : [];
     const hasApifyCosts = !cherry && buckets.length > 0
         && buckets.every(b => b.apifyKnownCostUsd !== undefined && b.apifyConservativeCostUsd !== undefined);
@@ -79,8 +80,11 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
     const span = period === 'daily' ? '최근 14일' : '최근 8주';
     const visitors = buckets.map(bucket => bucket.visitors);
     const visitorTotal = sum(visitors);
-    const signups = buckets.map(bucket => bucket.signups ?? null);
-    const signupTotal = sum(signups);
+    // Cherry can show its users as a running total since launch; the last point is everyone who has joined.
+    const cumulativeSignups = cherry && signupView === 'cumulative';
+    const signups = buckets.map(bucket => (cumulativeSignups ? bucket.cumulativeSignups : bucket.signups) ?? null);
+    const signupTotal = cumulativeSignups ? signups.at(-1) ?? null : sum(signups);
+    const signupName = cherry ? (cumulativeSignups ? '누적 가입 유저' : '가입 유저') : '가입자';
     const preflightRequests = buckets.map(bucket => bucket.preflightRequests);
     const preflightTotal = sum(preflightRequests);
     const splitPlans = buckets.every(bucket => bucket.standardOnlyPayers !== undefined && bucket.plusPayers !== undefined);
@@ -107,12 +111,17 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
         },
         signups: {
             ...chartLabels,
-            title: '가입자',
+            title: cherry ? '가입 유저' : '가입자',
+            actions: cherry && <Segmented label="가입 유저 보기 방식" value={signupView} onChange={setSignupView} options={[
+                { value: 'new', label: '신규' }, { value: 'cumulative', label: '누적' },
+            ]} />,
             total: signupTotal === null ? '미상' : people(signupTotal),
-            totalNote: `${span} 합계`,
-            series: [{ name: '가입자', color: '#a43a78', fill: 'rgba(164,58,120,0.18)', values: signups }],
+            totalNote: cumulativeSignups ? '지금까지 누적' : `${span} 합계`,
+            series: [{ name: signupName, color: '#a43a78', fill: 'rgba(164,58,120,0.18)', values: signups }],
             format: people,
-            note: signupTotal === null ? '가입자 데이터를 불러오지 못했습니다.' : '가입일 기준 · 탈퇴 계정 포함',
+            note: signupTotal === null ? '가입자 데이터를 불러오지 못했습니다.'
+                : cherry ? `체리 첫 로그인일 기준 · 판독기 회원 포함${cumulativeSignups ? ' · 체리 오픈 이후 각 기간 끝까지 누적' : ''}`
+                    : '가입일 기준 · 탈퇴 계정 포함',
         },
         payers: {
             ...chartLabels,

@@ -15,7 +15,7 @@ import { CherryMembersView, CherrySubscriptionsView } from './cherry-records-con
 export const CHERRY_SERVICE_CONSOLE_PATH = `${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`;
 export type CherryConsoleView = 'overview' | 'service' | 'lookups' | 'members' | 'subscriptions';
 const VIEWS: readonly { view: CherryConsoleView; label: string }[] = [
-    { view: 'overview', label: '개요' }, { view: 'service', label: '서비스 운영' }, { view: 'lookups', label: 'ID 조회' }, { view: 'members', label: '회원' }, { view: 'subscriptions', label: '구독 기록' },
+    { view: 'overview', label: '개요' }, { view: 'service', label: '서비스 운영' }, { view: 'lookups', label: 'ID 조회' }, { view: 'members', label: '유저' }, { view: 'subscriptions', label: '구독 기록' },
 ];
 
 const OUTCOMES: Record<string, string> = {
@@ -87,7 +87,7 @@ export function CherryServiceConsole({ view = 'service' }: { view?: CherryConsol
                     <h1>{VIEWS.find(item => item.view === view)?.label}</h1>
                     <p>{view === 'overview' ? '체리 방문, 가입, 결제와 운영 원가를 확인합니다.' : view === 'service' ? '스위치와 예산을 보고, 쌓인 일을 처리합니다.'
                         : view === 'lookups' ? '랜딩에서 입력한 인스타그램 아이디와 그 계정의 팔로워·팔로잉 수를 입력 순서대로 봅니다.'
-                        : view === 'members' ? '체리에서 로그인한 회원을 판독기 회원과 따로 봅니다.' : '구독과 회차별 결제를 변형·유입 경로와 함께 봅니다.'}</p>
+                        : view === 'members' ? '체리에서 로그인한 유저의 성별·연령 분포와 목록을 판독기 회원과 따로 봅니다.' : '구독과 회차별 결제를 변형·유입 경로와 함께 봅니다.'}</p>
                 </div>
                 {view === 'service' ? <button type="button" className="ac-btn" onClick={() => void load()}>새로고침</button> : null}
             </header>

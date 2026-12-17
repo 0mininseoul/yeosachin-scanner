@@ -557,6 +557,26 @@ td.ac-empty { text-align: center; }
 .ac-share-other { background: #d3d8de; }
 .ac-share-mixed { background: linear-gradient(90deg, #7a4fd6, #e39a1f); }
 
+/* Cherry 유저: folded to one line of key figures (styled like the Preflight outcome line, with a little more room since
+   each figure has a label); opened, gender and age shares side by side, one bar per group against the largest group. */
+.ac-member-sum { gap: 4px 18px; }
+.ac-member-dists { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 18px 36px; padding: 4px 0 2px; }
+.ac-member-dist { display: grid; align-content: start; gap: 8px; min-width: 0; }
+.ac-member-dist-t { font-size: 13px; font-weight: 700; color: var(--ac-text-2); }
+/* Each group's label column is as wide as its longest label; rows share it through subgrids. */
+.ac-member-dist dl { display: grid; grid-template-columns: max-content minmax(48px, 1fr) 48px 44px; gap: 6px 10px; margin: 0; }
+.ac-member-dist dl > div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-height: 24px; }
+.ac-member-dist dt { display: flex; align-items: baseline; gap: 6px; padding-right: 4px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ac-member-dist dt small { font-size: 11px; font-weight: 500; color: var(--ac-muted); }
+.ac-member-dist dd { display: grid; grid-column: 2 / -1; grid-template-columns: subgrid; align-items: center; margin: 0; font-size: 12.5px; }
+.ac-member-dist dd b { text-align: right; font-weight: 700; }
+.ac-member-dist dd > span:last-child { text-align: right; color: var(--ac-muted); }
+.ac-member-dist-bar { display: block; height: 10px; overflow: hidden; border-radius: 99px; background: #eef0f3; }
+.ac-member-dist-bar > span { display: block; height: 100%; min-width: 3px; border-radius: inherit; background: #a43a78; }
+.ac-member-dist .is-unknown dt { color: var(--ac-muted); }
+.ac-member-dist .is-unknown .ac-member-dist-bar > span { background: #b8bfc8; }
+@media (max-width: 1180px) { .ac-member-dists { grid-template-columns: minmax(0, 1fr); } }
+
 /* Cherry ID lookup log: the typed handle opens the public profile without looking like a stray browser link. */
 .ac-lookup-handle { color: inherit; text-decoration: none; }
 .ac-lookup-handle:hover, .ac-lookup-handle:focus-visible { color: var(--ac-accent); text-decoration: underline; text-underline-offset: 3px; }

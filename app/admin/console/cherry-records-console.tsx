@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useState } from 'react';
 import type { loadCherryMembers, loadCherrySubscriptionHistory } from '@/lib/services/cherry/admin';
+import { CherryMemberStats } from './cherry-member-stats';
 import { Card, Chip, EmptyRow, ErrorNotice } from './console-ui';
 
 type Members = Awaited<ReturnType<typeof loadCherryMembers>>;
@@ -110,14 +111,14 @@ export function CherryMembersView() {
     const [open, setOpen] = useState<string | null>(null);
     const state = useRecords<Members>('members', filter);
     const data = state?.data;
-    return <Card title="체리 회원" description="체리에서 로그인한 회원입니다. 체리로 가입했고 판독기를 쓴 적이 없는 회원은 판독기 회원 목록과 통계에서 빠집니다.">
+    return <><CherryMemberStats /><Card title="체리 유저" description="체리에서 로그인한 유저입니다. 체리로 가입했고 판독기를 쓴 적이 없는 유저는 판독기 회원 목록과 통계에서 빠집니다.">
         <div className="ac-tools-bar">
             <span role="status">{data ? `${filter.query ? '검색 결과' : '전체'} ${data.count}명` : ''}</span>
-            <Search label="체리 회원 검색" placeholder="이름, 이메일 또는 휴대폰 번호" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
+            <Search label="체리 유저 검색" placeholder="이름, 이메일 또는 휴대폰 번호" onSearch={query => { setOpen(null); setFilter({ query, page: 1 }); }} />
         </div>
-        {state && !data ? <ErrorNotice message="체리 회원을 불러오지 못했습니다." /> : null}
-        <div className="ac-table-box"><table className="ac-table" aria-label="체리 회원">
-            <thead><tr>{['회원', '휴대폰', '가입 경로', '변형·유입', '처음 방문', '최근 방문', '구독'].map(name => <th key={name} scope="col">{name}</th>)}<th scope="col"><span className="ac-sr">상세 보기</span></th></tr></thead>
+        {state && !data ? <ErrorNotice message="체리 유저를 불러오지 못했습니다." /> : null}
+        <div className="ac-table-box"><table className="ac-table" aria-label="체리 유저">
+            <thead><tr>{['유저', '휴대폰', '가입 경로', '변형·유입', '처음 방문', '최근 방문', '구독'].map(name => <th key={name} scope="col">{name}</th>)}<th scope="col"><span className="ac-sr">상세 보기</span></th></tr></thead>
             <tbody>{data?.rows.length ? data.rows.map(row => {
                 const expanded = open === row.userId;
                 const panelId = `cherry-member-${row.userId}`;
@@ -136,10 +137,10 @@ export function CherryMembersView() {
                         </dl>
                     </td></tr> : null}
                 </Fragment>;
-            }) : <EmptyRow colSpan={8}>{state ? (data ? (filter.query ? '검색과 맞는 회원이 없습니다.' : '체리 회원이 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
+            }) : <EmptyRow colSpan={8}>{state ? (data ? (filter.query ? '검색과 맞는 유저가 없습니다.' : '체리 유저가 없습니다.') : '표시할 수 없습니다.') : '불러오는 중…'}</EmptyRow>}</tbody>
         </table></div>
         <Pager page={filter.page} hasNext={Boolean(data?.hasNext)} onPage={page => { setOpen(null); setFilter({ ...filter, page }); }} />
-    </Card>;
+    </Card></>;
 }
 
 /** Every paid subscription with its payments, so payments can be read by ad arm and channel. */

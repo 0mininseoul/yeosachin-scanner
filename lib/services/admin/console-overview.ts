@@ -84,7 +84,34 @@ export type ConsoleOverviewBucket = z.infer<typeof bucketSchema> & {
     visitors: number | null;
     preflightRequests: number | null;
     revenueKrw: number | null;
+    /** Cherry only: everyone who had joined by the bucket's end (now for the current bucket). */
+    cumulativeSignups?: number;
 };
+
+/** First sign-ins by KST day from `since` up to now, and how many came before `since` (Cherry's members). */
+export type MemberJoins = Readonly<{ since: string; before: number; days: readonly string[] }>;
+
+function addDays(day: string, days: number): string {
+    const date = new Date(`${day}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + days);
+    return date.toISOString().slice(0, 10);
+}
+
+/**
+ * New members in each bucket and the running total at its end. Left as it was when the joins start after a bucket,
+ * so a total is never short.
+ */
+export function attachMemberJoins(buckets: readonly ConsoleOverviewBucket[], joins: MemberJoins | undefined, spanDays: number): ConsoleOverviewBucket[] {
+    if (!joins || buckets.some(bucket => bucket.start < joins.since)) return [...buckets];
+    return buckets.map(bucket => {
+        const end = addDays(bucket.start, spanDays);
+        return {
+            ...bucket,
+            signups: joins.days.filter(day => day >= bucket.start && day < end).length,
+            cumulativeSignups: joins.before + joins.days.filter(day => day < end).length,
+        };
+    });
+}
 
 export type ConsoleOverview = Readonly<{
     generatedAt: string;
@@ -123,14 +150,15 @@ export function assembleConsoleOverview(input: {
     visitors: AmplitudeVisitorMetrics;
     preflight?: PreflightTrend;
     revenue?: RevenueTrend;
+    memberJoins?: MemberJoins;
     analysisWait?: AdminAnalysisWait | null;
     customerQueue?: PaidAnalysisQueueEstimate | null;
     now: Date;
     conversionSince: Date;
     product?: OverviewProduct;
 }): ConsoleOverview {
-    const daily = attachTrendMetrics(input.rpc.daily, input.visitors.daily, input.preflight?.daily, input.revenue?.daily);
-    const weekly = attachTrendMetrics(input.rpc.weekly, input.visitors.weekly, input.preflight?.weekly, input.revenue?.weekly);
+    const daily = attachMemberJoins(attachTrendMetrics(input.rpc.daily, input.visitors.daily, input.preflight?.daily, input.revenue?.daily), input.memberJoins, 1);
+    const weekly = attachMemberJoins(attachTrendMetrics(input.rpc.weekly, input.visitors.weekly, input.preflight?.weekly, input.revenue?.weekly), input.memberJoins, 7);
     const visitors = input.visitors.visitorsSinceConversion;
     const planViewers = input.visitors.planViewersSinceConversion;
     const base = input.product === 'cherry' ? 'plan_viewers' : 'visitors';
@@ -192,12 +220,16 @@ export async function loadConsoleOverview(input: {
     product?: OverviewProduct;
     now?: Date;
     env?: Record<string, string | undefined>;
+    /** Cherry's 가입 유저 chart: first sign-ins from a KST day. Without it the chart's values stay unknown. */
+    loadMemberJoins?: (since: string, now: Date) => Promise<MemberJoins>;
 }): Promise<ConsoleOverview> {
     const now = input.now ?? new Date();
     const since = conversionSince(input.env, input.product);
     const nowIso = now.toISOString();
     const cherry = input.product === 'cherry';
-    const [rpcResult, visitors, preflight, analysisWait, customerQueue, revenue] = await Promise.all([
+    // Before the earliest bucket either series can start (the weekly one, at most 55 days back).
+    const joinsSince = addDays(new Date(now.getTime() + 9 * 3_600_000).toISOString().slice(0, 10), -62);
+    const [rpcResult, visitors, preflight, analysisWait, customerQueue, revenue, memberJoins] = await Promise.all([
         input.client.rpc(cherry ? 'load_admin_cherry_overview' : 'load_admin_console_overview', {
             p_now: nowIso,
             p_conversion_since: since.toISOString(),
@@ -208,8 +240,11 @@ export async function loadConsoleOverview(input: {
         cherry ? null : loadAnalysisWait(input.client, nowIso).catch(() => null),
         cherry ? null : loadCustomerQueue(input.client, nowIso, input.env).catch(() => null),
         loadRevenueTrend(input.client, nowIso, cherry).catch(() => undefined),
+        cherry && input.loadMemberJoins ? input.loadMemberJoins(joinsSince, now).catch(() => undefined) : undefined,
     ]);
     if (rpcResult.error) throw new Error('ADMIN_CONSOLE_OVERVIEW_UNAVAILABLE');
     const rpc = overviewRpcSchema.parse(rpcResult.data);
-    return assembleConsoleOverview({ rpc, visitors, preflight, analysisWait, customerQueue, revenue, now, conversionSince: since, product: input.product });
+    return assembleConsoleOverview({
+        rpc, visitors, preflight, analysisWait, customerQueue, revenue, memberJoins, now, conversionSince: since, product: input.product,
+    });
 }
