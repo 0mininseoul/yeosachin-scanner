@@ -12,7 +12,7 @@ export const CHERRY_LOGIN_READ_CODES: readonly string[] = ['list_incomplete'];
 type Direction = 'followers' | 'following';
 
 export interface CherryLoginRead {
-    subscriptionId: string; checkId: string; target: string; memberName: string | null; status: string;
+    subscriptionId: string; checkId: string; target: string; targetId: string; memberName: string | null; status: string;
     kind: string; failedAt: string | null; failureStreak: number; firstPaidAt: string | null;
     /**
      * Each list's count as last saved (set at sign-up and by each successful read, so not today's public count) and the
@@ -22,7 +22,7 @@ export interface CherryLoginRead {
 }
 
 export interface CherryLoginReadSubscription {
-    id: string; status: string; target_username: string; member_name: string | null; failure_streak: number;
+    id: string; status: string; target_username: string; target_instagram_id: string; member_name: string | null; failure_streak: number;
     followers_count: number | null; following_count: number | null; first_paid_at: string | null;
 }
 interface FailedCheck { id: string; subscription_id: string; kind: string; error_code: string | null; created_at: string; finished_at: string | null }
@@ -62,7 +62,7 @@ export function pickCherryLoginReads(
         if (!check || !CHERRY_LOGIN_READ_CODES.includes(check.error_code ?? '')) return [];
         const list = (direction: Direction, saved: number | null) => ({ direction, saved, bestRead: best.get(`${check.id}:${direction}`) ?? null });
         return [{
-            subscriptionId: subscription.id, checkId: check.id, target: subscription.target_username,
+            subscriptionId: subscription.id, checkId: check.id, target: subscription.target_username, targetId: subscription.target_instagram_id,
             memberName: subscription.member_name, status: subscription.status, kind: check.kind,
             failedAt: check.finished_at ?? check.created_at, failureStreak: subscription.failure_streak,
             firstPaidAt: subscription.first_paid_at,

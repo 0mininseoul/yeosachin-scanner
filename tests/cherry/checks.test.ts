@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { cherryProfileSlots, eligibleFreeSlots } from '@/lib/services/cherry/apify-slots';
-import { collectCherryProfilesWithFallback, processCherryCheck, relationshipBuild, type CherryCheckDeps } from '@/lib/services/cherry/checks';
-import type { CherryCountRecord, CherryRelation } from '@/lib/services/cherry/detection';
+import {
+    applyCherryOperatorLists, collectCherryProfilesWithFallback, diffCherryOperatorLists, processCherryCheck, relationshipBuild, type CherryCheckDeps,
+} from '@/lib/services/cherry/checks';
+import type { CherryCountRecord, CherryDirection, CherryListAccount, CherryRelation } from '@/lib/services/cherry/detection';
 import { CherryDeferError } from '@/lib/services/cherry/errors';
 import { normalizeTargetUsername, parseProfileRows, parseRelationshipRows } from '@/lib/services/cherry/instagram';
 import { cherryAvatarSources } from '@/lib/services/cherry/avatar-sources';
@@ -705,5 +707,31 @@ describe('Apify account for profile reads', () => {
         expect(seen).toEqual([
             { slot: 'quaternary', timeoutSecs: 60, waitUntilDeadline: true }, { slot: 'secondary', timeoutSecs: 60, waitUntilDeadline: true },
         ]);
+    });
+});
+
+describe('an operator\'s signed-in read', () => {
+    const accounts = (list: number[]): CherryListAccount[] => list.map(id => ({ id: String(id), username: `u${id}`, fullName: null, isPrivate: false, isVerified: false }));
+    const profile = { id: '9001', username: 'target', fullName: null, biography: '', followersCount: 31, followingCount: 29, postsCount: 1,
+        isPrivate: false, isVerified: false, profilePicUrl: null, posts: [] };
+    const lists = new Map<CherryDirection, CherryListAccount[]>([['followers', accounts([...ids(1, 30), 99])], ['following', accounts([99, ...ids(101, 28)])]]);
+
+    it('is judged like a daily check\'s own lists and saved without buying or charging rows', async () => {
+        const { deps, runs, calls } = setup({ relations: stored(ids(1, 30), [99, ...ids(101, 29)]) });
+        const subscription = await deps.loadSubscription('sub');
+        const diff = await diffCherryOperatorLists('daily', subscription!, profile, lists, deps);
+        expect(diff.events).toMatchObject([{ id: '99', kind: 'new', certainty: 'confirmed' }]);
+        await applyCherryOperatorLists(check('daily'), diff, profile, lists, deps);
+        expect(runs).toEqual([]);
+        expect(payload(calls)).toMatchObject({
+            items: 0, followers: { count: 31, gap: 0 }, following: { count: 29, gap: 0 },
+            result: { read: ['followers', 'following'], source: 'operator_logged_in_read', new: 1 },
+        });
+    });
+
+    it('makes a first list from both reads as they are', async () => {
+        const { deps } = setup({});
+        const diff = await diffCherryOperatorLists('baseline', (await deps.loadSubscription('sub'))!, profile, lists, deps);
+        expect(diff).toMatchObject({ mutuals: 1, events: [] });
     });
 });
