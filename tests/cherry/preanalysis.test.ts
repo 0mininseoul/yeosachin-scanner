@@ -25,7 +25,7 @@ const ANSWER = {
 };
 
 function profile(overrides: Partial<CherryProfile> = {}): CherryProfile {
-    const post = (daysAgo: number, id: string) => ({ id, shortCode: id, caption: '비밀 캡션', imageUrl: null, takenAt: new Date(NOW - daysAgo * DAY).toISOString() });
+    const post = (daysAgo: number, id: string) => ({ id, shortCode: id, caption: '비밀 캡션', imageUrl: null, imageUrls: [], takenAt: new Date(NOW - daysAgo * DAY).toISOString() });
     return {
         id: '9001', username: 'maru.onair_', fullName: '마루', biography: '소개글 비밀', followersCount: 412, followingCount: 388,
         postsCount: 57, isPrivate: false, isVerified: false, profilePicUrl: PICTURE,

@@ -1,9 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { CherryReportView } from '@/components/cherry/report-view';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
+import { cherryEventGender } from '@/lib/services/cherry/event-gender';
+import { cherryReportImageSources } from '@/lib/services/cherry/reports';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
-import { cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
+import { CHERRY_REPORT_POST_IMAGES, cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
 import {
     alertCherryBaselineDelays, alertCherryManualNotices, CHERRY_BASELINE_DELAY_MS, type CherryDelayAlertStore, type CherryManualAlertStore,
 } from '@/lib/services/cherry/manual-notices';
@@ -425,6 +430,49 @@ describe('cherry report safeguards', () => {
         expect(verifiedGender('female', 'she/her', '소개 없음')).toBe('unknown');
         expect(verifiedGender('male', 'she/her', 'she/her')).toBe('unknown');
         expect(verifiedGender('none', '', '')).toBe('unknown');
+    });
+
+    it('reads a display name that is a woman\'s given name as a woman when the account states nothing', () => {
+        const event = (fullName: string | null, gender: 'female' | 'male' | 'unknown' | null = 'unknown') =>
+            ({ full_name: fullName, summary: gender ? { gender } : null });
+        expect(['민경', '김민경', '민경 🌷', '수진', '은경'].map(name => cherryEventGender(event(name)))).toEqual(Array(5).fill('female'));
+        // Without a summary (private, AI skipped) the name still counts; a stated gender always wins.
+        expect(cherryEventGender(event('민경', null))).toBe('female');
+        expect(cherryEventGender(event('민경', 'male'))).toBe('male');
+        // An account no summary read still has its bio: a man saying so is not made a woman by his name.
+        expect(cherryEventGender({ ...event('민경', null), profile: { biography: '남자입니다 he/him' } })).toBe('male');
+        expect(cherryEventGender({ ...event('민경', null), profile: { biography: '여자친구랑 여행' } })).toBe('female');
+        expect(['지민', 'Minkyung', '민경22', null].map(name => cherryEventGender(event(name)))).toEqual(Array(4).fill('unknown'));
+    });
+
+    it('fills a report with every post first, then the rest of each carousel, up to the limit', () => {
+        const post = (name: string, pictures: number) => ({ id: name, shortCode: name, caption: '', takenAt: null,
+            imageUrl: `${name}0`, imageUrls: Array.from({ length: pictures }, (_, index) => `${name}${index}`) });
+        const sources = cherryReportImageSources({ profilePicUrl: 'me', posts: [post('a', 3), post('b', 1), post('c', 0), post('d', 20)] });
+        expect(sources.map(source => source.url)).toEqual(['me', 'a0', 'b0', 'd0', 'a1', 'a2', ...Array.from({ length: 7 }, (_, index) => `d${index + 1}`)]);
+        expect(sources.filter(source => source.role === 'post')).toHaveLength(CHERRY_REPORT_POST_IMAGES);
+        // Covers keep the slots they always had; the rest get their own.
+        expect(sources.slice(0, 6).map(source => source.slot)).toEqual(['profile', 'post-0', 'post-1', 'post-3', 'post-0-1', 'post-0-2']);
+        expect(new Set(sources.map(source => source.slot)).size).toBe(sources.length);
+    });
+
+    it('shows no check time, and says the AI summary note once at the foot of the page', () => {
+        const event = (id: string, fullName: string | null, summary: boolean) => ({
+            id, username: `u${id}`, full_name: fullName, detected_at: '2026-12-18T17:44:20Z', is_private: false, detail_status: 'done',
+            profile: { followersCount: 1, followingCount: 1, postsCount: 2 },
+            images: [{ key: 'k0', role: 'post', shortCode: 'A' }, { key: 'k1', role: 'post', shortCode: 'A' }],
+            summary: summary ? { headline: '소개', description: '설명', interest: null, posts: null, tags: [], gender: 'unknown' } : null,
+        });
+        const html = renderToStaticMarkup(createElement(CherryReportView, {
+            data: { report: { new_count: 2, report_date: '2026-12-19' }, targetUsername: 'target',
+                events: [event('1', '민경', true), event('2', null, true)] } as never,
+            imagePath: (eventId: string, index: number) => `/i/${eventId}/${index}`,
+        }));
+        expect(html).not.toContain('확인 시각');
+        expect(html.split('AI가 요약했어요').length - 1).toBe(1);
+        expect(html.lastIndexOf('AI가 요약했어요')).toBeGreaterThan(html.lastIndexOf('인스타그램에서 보기'));
+        expect(html).toContain('<dd>여성</dd>');
+        expect(html.match(/src="\/i\/1\/\d"/g)).toHaveLength(2);
     });
 
     it('keeps report images under their own unguessable keys', () => {

@@ -75,6 +75,9 @@ const postRow = z.object({
     displayUrl: httpsUrl.nullish(),
     timestamp: z.string().nullish(),
     type: z.string().nullish(),
+    // A carousel lists all its pictures, in order, in images and again as its children's displayUrl.
+    images: z.array(z.unknown()).nullish(),
+    childPosts: z.array(z.unknown()).nullish(),
 }).passthrough();
 
 const profileRow = z.object({
@@ -102,7 +105,10 @@ export interface CherryPost {
     id: string;
     shortCode: string | null;
     caption: string;
+    /** The post's first picture (a carousel's first, a video's cover). */
     imageUrl: string | null;
+    /** Every picture of the post in order, first one first: a carousel's all, otherwise the one. */
+    imageUrls: string[];
     takenAt: string | null;
 }
 
@@ -236,8 +242,13 @@ function parsePost(value: unknown): CherryPost | null {
     const { data } = parsed;
     const id = data.id ?? data.shortCode;
     if (!id) return null;
+    const https = (value: unknown): value is string => httpsUrl.safeParse(value).success;
+    const listed = (data.images ?? []).filter(https);
+    const children = (data.childPosts ?? []).map(child => (child as { displayUrl?: unknown } | null)?.displayUrl).filter(https);
+    const carousel = listed.length > 0 ? listed : children;
+    const imageUrls = (carousel.length > 0 ? carousel : data.displayUrl ? [data.displayUrl] : []).slice(0, 20);
     return { id, shortCode: data.shortCode ?? null, caption: (data.caption ?? '').slice(0, 600),
-        imageUrl: data.displayUrl ?? null, takenAt: data.timestamp ?? null };
+        imageUrl: data.displayUrl ?? imageUrls[0] ?? null, imageUrls, takenAt: data.timestamp ?? null };
 }
 
 export type CherryProfileResult =

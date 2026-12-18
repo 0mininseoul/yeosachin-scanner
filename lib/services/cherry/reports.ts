@@ -2,7 +2,7 @@ import { supabaseAdmin } from '@/lib/supabase/admin';
 import { summarizeCherryAccount } from './ai-summary';
 import { collectCherryProfilesWithFallback } from './checks';
 import { CherryDeferError, cherryErrorCode } from './errors';
-import { deleteCherryImages, storeCherryImage, type CherryStoredImage } from './images';
+import { CHERRY_REPORT_POST_IMAGES, deleteCherryImages, storeCherryImage, type CherryStoredImage } from './images';
 import type { CherryProfile } from './instagram';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, type CherryEventImage, type CherryEventRow, type CherryReportRow } from './store';
@@ -27,12 +27,25 @@ async function updateEvent(id: string, patch: Record<string, unknown>): Promise<
     return (data?.length ?? 0) > 0;
 }
 
-async function storeImages(report: CherryReportRow, event: CherryEventRow, profile: CherryProfile): Promise<CherryStoredImage[]> {
-    const sources = [
+/**
+ * The pictures a report keeps of one account: the profile picture, every post's first picture, then the rest of each
+ * carousel in post order, up to CHERRY_REPORT_POST_IMAGES post pictures. Every post shows before a carousel fills the
+ * rest. The summary reads the first seven stored: with six posts the same covers as before, with fewer the carousel
+ * pictures fill its free places.
+ */
+export function cherryReportImageSources(profile: Pick<CherryProfile, 'profilePicUrl' | 'posts'>) {
+    const covers = profile.posts.flatMap((post, index) => post.imageUrls.length > 0
+        ? [{ slot: `post-${index}`, url: post.imageUrls[0]!, role: 'post' as const, shortCode: post.shortCode }] : []);
+    const rest = profile.posts.flatMap((post, index) => post.imageUrls.slice(1).map((url, child) => (
+        { slot: `post-${index}-${child + 1}`, url, role: 'post' as const, shortCode: post.shortCode })));
+    return [
         ...(profile.profilePicUrl ? [{ slot: 'profile', url: profile.profilePicUrl, role: 'profile' as const, shortCode: null }] : []),
-        ...profile.posts.flatMap((post, index) => post.imageUrl
-            ? [{ slot: `post-${index}`, url: post.imageUrl, role: 'post' as const, shortCode: post.shortCode }] : []),
+        ...[...covers, ...rest].slice(0, CHERRY_REPORT_POST_IMAGES),
     ];
+}
+
+async function storeImages(report: CherryReportRow, event: CherryEventRow, profile: CherryProfile): Promise<CherryStoredImage[]> {
+    const sources = cherryReportImageSources(profile);
     const settled = await Promise.allSettled(sources.map(source => storeCherryImage({
         subscriptionId: report.subscription_id, eventId: event.id, slot: source.slot, url: source.url,
     })));

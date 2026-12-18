@@ -5,6 +5,12 @@ import { downloadImageBytes, downloadImageBytesViaTrustedProxy } from '@/lib/ser
 import { loadResultImageR2Config } from '@/lib/services/media/r2-result-image-store';
 import { INSTAGRAM_MEDIA_HOST_SUFFIXES, validateAllowedRemoteImageUrl } from '@/lib/services/media/secure-image-fetch';
 
+/**
+ * Post pictures one account may show in a report (owner, 2026-12-19: a carousel's other pictures fill it too). With
+ * the profile picture an account has at most this many plus one images.
+ */
+export const CHERRY_REPORT_POST_IMAGES = 12;
+
 /** Report images share the analyzer's private bucket under their own prefix. */
 const KEY_PATTERN = /^cherry\/v1\/[0-9a-f]{32}\/[0-9a-f]{32}\.webp$/;
 const MAX_BYTES = 300 * 1024;

@@ -89,7 +89,7 @@ const EMOJI_JOINERS = /[\uFE0E\uFE0F\u200D]/gu;
  */
 export function koreanFemaleGivenName(
     fullName: string | null | undefined,
-    options: { requireSurname?: boolean } = {},
+    options: { requireSurname?: boolean; alsoNames?: ReadonlySet<string> } = {},
 ): string | null {
     const value = fullName?.normalize('NFC').replace(EMOJI_JOINERS, '').trim() ?? '';
     if (!value || value.length > 40) return null;
@@ -99,7 +99,8 @@ export function koreanFemaleGivenName(
         : hangul.length === 3 && KOREAN_SURNAMES.has(hangul[0]!) ? hangul.slice(1)
             : hangul.length === 4 && KOREAN_COMPOUND_SURNAMES.has(hangul.slice(0, 2)) ? hangul.slice(2)
                 : null;
-    return given && KOREAN_FEMALE_GIVEN_NAMES.has(given) ? given : null;
+    // alsoNames widens the list for a caller of its own (Cherry); v1 itself is unchanged.
+    return given && (KOREAN_FEMALE_GIVEN_NAMES.has(given) || options.alsoNames?.has(given)) ? given : null;
 }
 
 // Lookarounds keep ordinary words out: 그냥, 반려자 (spouse), 고양이상 (a face type), 댕기,
