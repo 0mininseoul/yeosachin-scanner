@@ -30,7 +30,8 @@ async function updateEvent(id: string, patch: Record<string, unknown>): Promise<
 /**
  * The pictures a report keeps of one account: the profile picture, every post's first picture, then the rest of each
  * carousel in post order, up to CHERRY_REPORT_POST_IMAGES post pictures. Every post shows before a carousel fills the
- * rest, and the summary, which reads the first seven, sees the same profile picture and covers as before.
+ * rest. The summary reads the first seven stored: with six posts the same covers as before, with fewer the carousel
+ * pictures fill its free places.
  */
 export function cherryReportImageSources(profile: Pick<CherryProfile, 'profilePicUrl' | 'posts'>) {
     const covers = profile.posts.flatMap((post, index) => post.imageUrls.length > 0

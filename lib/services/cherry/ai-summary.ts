@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cherryOpenAiJson, type CherryOpenAiDeps } from './openai';
+import { CHERRY_STATED_GENDER } from './event-gender';
 import type { CherryEventSummary } from './store';
 
 /** A report waits on summaries one at a time, so a slow answer must not hold the whole report. */
@@ -41,19 +42,13 @@ export interface CherrySummaryInput {
     attempt: number;
 }
 
-/** Statements an account makes about itself. Names, photos, tone, and words like '여자친구' never count. */
-const STATED_GENDER = {
-    female: /she\s*\/\s*her|여자(?:입니다|예요|에요|임)|여성(?:입니다|이에요|임)|女/i,
-    male: /he\s*\/\s*him|남자(?:입니다|예요|에요|임)|남성(?:입니다|이에요|임)|男/i,
-} as const;
-
 /** Keeps a gender only when the quoted evidence really is in the profile text and says so. */
 export function verifiedGender(stated: 'female' | 'male' | 'none', evidence: string, profileText: string): CherryEventSummary['gender'] {
     const quote = evidence.trim();
     if (stated === 'none' || quote.length < 2 || !profileText.includes(quote)) return 'unknown';
     // 'she/her' also contains 'he/h', so the opposite statement must be absent.
     const other = stated === 'female' ? /\bhe\s*\/\s*him|男/i : /she\s*\/\s*her|女/i;
-    return STATED_GENDER[stated].test(quote) && !other.test(quote) ? stated : 'unknown';
+    return CHERRY_STATED_GENDER[stated].test(quote) && !other.test(quote) ? stated : 'unknown';
 }
 
 function clean(value: string, limit: number): string {

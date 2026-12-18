@@ -439,6 +439,9 @@ describe('cherry report safeguards', () => {
         // Without a summary (private, AI skipped) the name still counts; a stated gender always wins.
         expect(cherryEventGender(event('민경', null))).toBe('female');
         expect(cherryEventGender(event('민경', 'male'))).toBe('male');
+        // An account no summary read still has its bio: a man saying so is not made a woman by his name.
+        expect(cherryEventGender({ ...event('민경', null), profile: { biography: '남자입니다 he/him' } })).toBe('male');
+        expect(cherryEventGender({ ...event('민경', null), profile: { biography: '여자친구랑 여행' } })).toBe('female');
         expect(['지민', 'Minkyung', '민경22', null].map(name => cherryEventGender(event(name)))).toEqual(Array(4).fill('unknown'));
     });
 
