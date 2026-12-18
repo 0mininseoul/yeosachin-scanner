@@ -156,7 +156,6 @@ button.ch-bar-link { border: 0; background: none; font-family: inherit; cursor: 
 .ch-posts { margin-top: 22px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .ch-posts img { width: 100%; aspect-ratio: 1; border-radius: 13px; object-fit: cover; background: #3a1820; }
 .ch-summary { margin-top: 22px; font-size: 19px; line-height: 1.6; letter-spacing: -0.02em; }
-.ch-summary + .ch-note { margin-top: 8px; }
 .ch-tags { margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
 .ch-tags li { padding: 5px 12px; border-radius: 999px; background: #3a1820; color: var(--night-accent); font-size: 13.5px; }
 .ch-open { margin-top: 22px; display: flex; align-items: center; justify-content: center; min-height: 52px; border-radius: 999px; background: #fff4f1; color: var(--ink); font-weight: 800; }

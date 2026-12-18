@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { readCherryImage } from '@/lib/services/cherry/images';
+import { CHERRY_REPORT_POST_IMAGES, readCherryImage } from '@/lib/services/cherry/images';
 import { loadMemberImage } from '@/lib/services/cherry/mutual-report';
 import { cherryReportReader } from '@/lib/services/cherry/report-access';
 import { cherryJson, cherryUser } from '@/lib/services/cherry/session';
 
-const parameters = z.object({ eventId: z.string().uuid(), index: z.coerce.number().int().min(0).max(6) });
+const parameters = z.object({ eventId: z.string().uuid(), index: z.coerce.number().int().min(0).max(CHERRY_REPORT_POST_IMAGES) });
 
 export async function GET(_request: Request, context: { params: Promise<{ eventId: string; index: string }> }) {
     const parsed = parameters.safeParse(await context.params);

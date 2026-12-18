@@ -466,6 +466,19 @@ describe('cherry provider rows', () => {
         expect(noteAvatars).toHaveBeenCalledWith('sub', [expect.objectContaining({ id: '9001', anchor: '900_n.jpg' })]);
     });
 
+    it('keeps every picture of a carousel in order, and one picture for any other post', () => {
+        const url = (name: string) => `https://scontent.cdninstagram.com/${name}.jpg`;
+        const [profile] = [...parseProfileRows([profileRow({ latestPosts: [
+            { id: '1', shortCode: 'A', type: 'Sidecar', displayUrl: url('a1'), images: [url('a1'), url('a2'), 'http://insecure/a3.jpg', url('a4')] },
+            { id: '2', shortCode: 'B', type: 'Image', displayUrl: url('b1'), images: [] },
+            // Children stand in when the list itself is missing.
+            { id: '3', shortCode: 'C', type: 'Sidecar', displayUrl: url('c1'), childPosts: [{ displayUrl: url('c1') }, { displayUrl: url('c2') }, null] },
+        ] })], ['target']).values()].map(result => result.status === 'found' ? result.profile : null);
+        expect(profile!.posts.map(post => [post.imageUrl, post.imageUrls])).toEqual([
+            [url('a1'), [url('a1'), url('a2'), url('a4')]], [url('b1'), [url('b1')]], [url('c1'), [url('c1'), url('c2')]],
+        ]);
+    });
+
     it('never reports a missing row as a missing account', () => {
         const rows = parseProfileRows([profileRow({ username: 'a' }), { username: 'b', errorCode: 'NOT_FOUND' }], ['a', 'b', 'c']);
         expect([rows.get('a')?.status, rows.get('b')?.status, rows.get('c')?.status]).toEqual(['found', 'not_found', 'unavailable']);

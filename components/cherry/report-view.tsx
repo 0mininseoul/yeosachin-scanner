@@ -2,8 +2,8 @@ import { cherryDottedDate } from '@/lib/services/cherry/kst-dates';
 import type { MemberReport } from '@/lib/services/cherry/member';
 import { cherryAvatarPath } from '@/lib/services/cherry/avatar-path';
 import type { CherryMutualReport } from '@/lib/services/cherry/mutual-report';
+import { cherryEventGender } from '@/lib/services/cherry/event-gender';
 import type { CherryEventRow } from '@/lib/services/cherry/store';
-import { koreanTime } from './format';
 import { CherryFace } from './shell';
 import { CherryMutualList } from './mutual-report-list';
 
@@ -32,9 +32,8 @@ function CherryPerson({ event, imagePath }: { event: CherryEventRow; imagePath(i
         {event.full_name ? <p className="ch-note">{event.full_name}</p> : null}
         <dl className="ch-facts-grid">
             {event.summary?.interest ? <div><dt>관심사</dt><dd>{event.summary.interest}</dd></div> : null}
-            <div><dt>성별</dt><dd>{GENDER[event.summary?.gender ?? 'unknown']}</dd></div>
+            <div><dt>성별</dt><dd>{GENDER[cherryEventGender(event)]}</dd></div>
             {event.summary?.posts ? <div><dt>주로 올리는 글</dt><dd>{event.summary.posts}</dd></div> : null}
-            <div><dt>확인 시각</dt><dd>{koreanTime(event.detected_at)}</dd></div>
         </dl>
         {event.is_private ? <p className="ch-possible">비공개 계정이라 게시물은 볼 수 없어요.</p> : null}
         {posts.length > 0 ? <div className="ch-posts">{posts.map(image =>
@@ -42,7 +41,6 @@ function CherryPerson({ event, imagePath }: { event: CherryEventRow; imagePath(i
             <img key={image.key} src={imagePath(image.index)} alt="최근 게시물" loading="lazy" />)}</div> : null}
         {event.summary ? <>
             <p className="ch-summary">{event.summary.headline} {event.summary.description}</p>
-            <p className="ch-note">공개 프로필과 최근 게시물을 AI가 요약했어요. 사실과 다를 수 있어요.</p>
             {event.summary.tags.length > 0 ? <ul className="ch-tags">{event.summary.tags.map(tag => <li key={tag}>{tag}</li>)}</ul> : null}
         </> : null}
         {event.detail_status === 'failed' ? <p className="ch-note" style={{ marginTop: 16 }}>상세 정보를 불러오지 못했어요. 인스타그램에서 확인해 주세요.</p> : null}
@@ -58,6 +56,9 @@ export function CherryReportView({ data, imagePath }: {
         <p className="ch-lead">@{data.targetUsername}, {reportDay.format(new Date(`${data.report.report_date}T00:00:00Z`))}</p>
         {data.events.map(event => <CherryPerson key={event.id} event={event} imagePath={index => imagePath(event.id, index)} />)}
         <p className="ch-note" style={{ marginTop: 40 }}>사진은 확인한 날부터 30일 동안 볼 수 있어요.</p>
+        {/* Said once for the page, at its foot, rather than under every account. */}
+        {data.events.some(event => event.summary) ? <p className="ch-note" style={{ marginTop: 8 }}>
+            공개 프로필과 최근 게시물을 AI가 요약했어요. 사실과 다를 수 있어요.</p> : null}
     </>;
 }
 
