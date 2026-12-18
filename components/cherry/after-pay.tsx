@@ -33,7 +33,7 @@ export interface CherryCompletedView {
     /** Subscription and charge, so a renewal on the same device is its own view. */
     key: string;
     properties: {
-        variant?: 'bf' | 'crush' | 'ex'; attribution_source?: string; cherry_term: string; payment_provider: 'groble' | 'toss'; renewal: boolean;
+        variant?: 'bf' | 'crush' | 'ex'; attribution_source?: string; cherry_term: string; payment_provider: 'groble' | 'toss' | 'nicepay'; renewal: boolean;
     };
 }
 

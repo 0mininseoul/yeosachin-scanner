@@ -32,7 +32,8 @@ Optional environment:
   CHERRY_ALIMTALK_TEMPLATES      JSON object of notice kind to template ID.
   CHERRY_SECRETS                 Extra comma-separated NAME=secret:version references
                                  (CHERRY_SOLAPI_API_KEY, CHERRY_SOLAPI_API_SECRET,
-                                 CHERRY_TOSS_SECRET_KEY, CHERRY_TOSS_CLIENT_KEY, CHERRY_BILLING_KEY_SECRET, RESEND_API_KEY).
+                                 CHERRY_TOSS_SECRET_KEY, CHERRY_TOSS_CLIENT_KEY, CHERRY_BILLING_KEY_SECRET, RESEND_API_KEY,
+                                 CHERRY_NICEPAY_MODE, CHERRY_NICEPAY_CLIENT_ID, CHERRY_NICEPAY_SECRET_KEY).
 EOF
 }
 while [[ $# -gt 0 ]]; do

@@ -8,8 +8,12 @@ const migrations = [
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
     '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
+    '20261201300000_cherry_target_reports.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
     '20261208213000_cherry_tester_zero_amount_payment.sql',
+    '20261210224000_cherry_stop_baseline_delayed_notice.sql',
+    '20261211022000_cherry_earlybird_without_end.sql',
+    '20261213045000_cherry_nicepay_kakao.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -344,5 +348,111 @@ describe('cherry reservation by phone', () => {
         expect(await claim(OTHER, '+821099990000', 'ipB')).toEqual({ outcome: 'not_found' });
         await db.exec(`update public.cherry_reservation_claim_attempts set created_at = now() - interval '1 day'`);
         expect(await claim(USER, '+821099990000', 'ipA')).toEqual({ outcome: 'not_found' });
+    });
+});
+
+describe('KakaoPay via NICEPAY', () => {
+    beforeEach(async () => {
+        await db.exec(`update public.cherry_offers set ends_at = now() - interval '1 day' where code like 'earlybird%';
+            update public.cherry_offers set starts_at = now() - interval '1 day' where code like 'regular%';`);
+    });
+    const begin = async (first = 7900) => rpc<{ registration: string; outcome: string }>(
+        "cherry_begin_nicepay($1,$2,'cherry-2026-12-v4',10000,null,null,'shop',$3,10,50,11000,'regular_monthly',10000)",
+        [USER, await targetCheck(), first]);
+    const accept = (registration: string) => rpc<{ order_ref: string; amount_krw: number }>(
+        "cherry_accept_nicepay($1,'shop','encrypted')", [registration]);
+    const record = (order: { order_ref: string; amount_krw: number }, id: string) =>
+        rpc<{ disposition: string }>("cherry_record_payment($1,'nicepay',$2,$3,null,$4,now())",
+            ['event_' + id, order.order_ref, id, order.amount_krw]);
+    const claim = async () => (await db.query<{ payment: { id: string; order_ref: string; amount_krw: number } }>(
+        "select public.cherry_claim_nicepay('shop',1) payment")).rows.map(row => row.payment);
+    async function activate(first = 7900) {
+        const { registration } = await begin(first);
+        const order = await accept(registration);
+        expect(order.amount_krw).toBe(first);
+        expect((await record(order, 'first')).disposition).toBe('activated');
+        expect((await record(order, 'first')).disposition).toBe('duplicate_event');
+        await storeFirstList();
+        await db.exec(`update public.cherry_subscriptions set current_period_start = now() - interval '29 days',
+            current_period_end = now() + interval '1 hour';`);
+    }
+    async function due() {
+        await db.exec(`update public.cherry_subscriptions set current_period_end = now() - interval '1 minute';`);
+    }
+    it('allows the ongoing earlybird offer as an introductory month without changing Groble', async () => {
+        await db.exec(`update public.cherry_offers set ends_at = null where code like 'earlybird%'`);
+        const order = await rpc<{ registration: string }>(
+            "cherry_begin_nicepay($1,$2,'cherry-2026-12-v4',7900,null,null,'shop',7900,0,0,10000,'earlybird_monthly',10000)",
+            [USER, await targetCheck()]);
+        expect(await one('select base_krw from public.cherry_nicepay_agreements')).toEqual({ base_krw: 10000 });
+        expect((await accept(order.registration)).amount_krw).toBe(7900);
+        expect((await checkout(OTHER, 'earlybird_monthly', 7900)).provider).toBe('groble');
+    });
+    it('supersedes stale registrations and claims a callback only once', async () => {
+        const old = await begin();
+        const current = await begin();
+        expect(current.outcome).toBe('ready');
+        expect(await accept(old.registration)).toBeNull();
+        expect(await accept(current.registration)).toBeTruthy();
+        expect(await accept(current.registration)).toBeNull();
+        expect((await begin()).outcome).toBe('payment_in_progress');
+        expect(await count("cherry_payments where status='processing'")).toBe(1);
+        expect((await one("select has_function_privilege('authenticated','public.cherry_claim_nicepay(text,integer)','execute') ok")).ok).toBe(false);
+    });
+    it('does not upgrade a discounted subscription without the right owner, amount and transition date', async () => {
+        await activate();
+        const confirm = (user: string, amount: number) => rpc<boolean>(
+            'cherry_confirm_nicepay($1,(select current_period_end from public.cherry_subscriptions),$2,11000)', [user, amount]);
+        expect(await confirm(OTHER, 10000)).toBe(false);
+        expect(await confirm(USER, 9999)).toBe(false);
+        expect(await confirm(USER, 10000)).toBe(true);
+        await due(); // different transition date invalidates the old confirmation
+        expect(await claim()).toEqual([]);
+        expect((await one('select status_reason from cherry_subscriptions')).status_reason).toBe('price_unconfirmed');
+        expect(await count("cherry_nicepay_expirations('shop')")).toBe(1);
+    });
+    it('ends at the agreed date without consent and never auto-charges a higher fee', async () => {
+        await activate();
+        await due();
+        expect(await claim()).toEqual([]);
+        expect(await count("cherry_payments where cycle > 1")).toBe(0);
+        expect(await count("cherry_subscriptions where status = 'ended' and status_reason = 'price_unconfirmed'")).toBe(1);
+    });
+    it('charges the regular base with capped period usage once, freezes retries, then drops back to base', async () => {
+        await activate();
+        await due();
+        await db.exec(`update public.cherry_nicepay_agreements set confirmed_at = now() - interval '1 day',
+            confirmed_for = (select current_period_end from public.cherry_subscriptions);
+            insert into public.cherry_checks(subscription_id,kind,check_date,status,items_collected,finished_at)
+            select id,'daily',current_date-1,'succeeded',40,now()-interval '1 day' from public.cherry_subscriptions;`);
+        const [first] = await claim();
+        expect(first.amount_krw).toBe(11000);
+        expect(await claim()).toEqual([]);
+        await rpc("cherry_fail_payment($1,'failed')", [first.id]);
+        expect(await claim()).toEqual([]);
+        await db.exec(`update public.cherry_checks set items_collected = 1;
+            update public.cherry_subscriptions set billing_next_attempt_at = now() - interval '1 minute';`);
+        const [retry] = await claim();
+        expect(retry.amount_krw).toBe(11000);
+        expect(retry.order_ref).not.toBe(first.order_ref);
+        expect((await record(retry, 'second')).disposition).toBe('renewed');
+        expect(await claim()).toEqual([]);
+        await due();
+        expect((await claim())[0].amount_krw).toBe(10000);
+    });
+    it('cannot open a parallel manual renewal or bill after cancellation', async () => {
+        await activate(10000);
+        expect((await rpc('cherry_begin_renewal($1,10000)', [USER])).outcome).toBe('not_renewable');
+        expect((await rpc("cherry_member_action($1,'cancel')", [USER])).outcome).toBe('done');
+        await due();
+        expect(await claim()).toEqual([]);
+        await rpc('cherry_enqueue_due()');
+        expect(await count("cherry_nicepay_expirations('shop')")).toBe(1);
+    });
+    it('routes refunds to the merchant dashboard and makes the key eligible for expiry', async () => {
+        await activate();
+        await rpc("cherry_end_with_refund((select id from cherry_subscriptions),'operator')");
+        expect(await count("cherry_refunds where status='manual_required'")).toBe(1);
+        expect(await count("cherry_nicepay_expirations('shop')")).toBe(1);
     });
 });

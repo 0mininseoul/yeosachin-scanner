@@ -14,8 +14,8 @@ export async function POST(request: Request) {
     try {
         // The landing visit (ad arm or channel) travels in a first-party cookie shared with the subdomain.
         const attribution = decodeCherryAttribution((await cookies()).get(CHERRY_ATTRIBUTION_COOKIE)?.value) ?? {};
-        const { targetCheckId, offerCode, expectedAmountKrw, termsVersion } = parsed.data;
-        return cherryJson(await beginCherryCheckout(member.userId, { targetCheckId, offerCode, expectedAmountKrw, termsVersion }, attribution));
+        const { targetCheckId, offerCode, expectedAmountKrw, termsVersion, kakaoPay } = parsed.data;
+        return cherryJson(await beginCherryCheckout(member.userId, { targetCheckId, offerCode, expectedAmountKrw, termsVersion, ...(kakaoPay ? { kakaoPay } : {}) }, attribution));
     } catch {
         return cherryJson({ code: 'UNAVAILABLE' }, 503);
     }
