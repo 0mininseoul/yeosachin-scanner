@@ -93,7 +93,7 @@ describe('the read code', () => {
         const page = '<html><head><title>&#xd0c0;&#xae43; (&#064;target_one) • Instagram 사진 및 동영상</title>'
             + '<meta property="og:url" content="https://www.instagram.com/target_one/" />'
             + '<meta content="&#xd314;&#xb85c;&#xc6cc; 1,203&#xba85;, &#xd314;&#xb85c;&#xc789; 4&#xba85;, &#xac8c;&#xc2dc;&#xbb3c; 7&#xac1c; - &#xd0c0;&#xae43;" property="og:description" />'
-            + '</head><body><script>{"props":{"id":"43870307737","show_suggested":true}}</script></body></html>';
+            + '</head><body><script>{"props":{"id":"43870307737"},"params":{"page_id":"profilePage_43870307737"},"is_private":false}</script></body></html>';
         const { requests, copied } = await runScript(path => {
             if (path.includes('/info/')) return { status: 429 };
             if (path === '/target_one/') return { status: 200, body: page };
@@ -108,15 +108,21 @@ describe('the read code', () => {
         expect(read.followers).toHaveLength(1203);
     });
 
-    it('reads the counts from an English profile page too, and stops on a page that is not the target', async () => {
-        const english = '<meta property="og:description" content="6 Followers, 4 Following, 1 Posts - See Instagram photos" />{"id":"43870307737"}';
+    it('reads the counts from an English profile page too, and stops on a page not the target\'s, private or abbreviated', async () => {
+        const owner = '{"page_id":"profilePage_43870307737"}';
+        const english = '<title>A &amp;quot; B (@target_one)</title><meta property="og:description" content="6 Followers, 4 Following, 1 Post - from 300 Followers" />' + owner;
         const { copied } = await runScript(path => path.includes('/info/') ? { status: 429 }
             : path === '/target_one/' ? { status: 200, body: english } : { status: 200, body: { users: [user(1)] } });
-        expect(cherryLoggedInReadSchema.parse(JSON.parse(copied!)).target).toMatchObject({ followers: 6, following: 4, posts: 1, fullName: null });
-        for (const body of ['<meta property="og:description" content="6 Followers, 4 Following" />{"id":"1"}',
-            '<meta property="og:description" content="팔로워 1.2만명, 팔로잉 4명" />{"id":"43870307737"}']) {
+        expect(cherryLoggedInReadSchema.parse(JSON.parse(copied!)).target).toMatchObject({ followers: 6, following: 4, posts: 1, fullName: 'A &quot; B' });
+        const counts = '<meta property="og:description" content="6 Followers, 4 Following" />';
+        for (const [body, message] of [
+            // Another account's page that only mentions the target (a tag, a follower).
+            [counts + '{"page_id":"profilePage_1"},{"id":"43870307737"}', '등록된 계정을 찾지 못했어요'],
+            [counts + owner + ',"is_private":true', '비공개 계정이에요'],
+            ['<meta property="og:description" content="팔로워 1.2만명, 팔로잉 4명" />' + owner, '수를 읽지 못했어요'],
+        ]) {
             const outcome = runScript(path => path.includes('/info/') ? { status: 429 } : { status: 200, body });
-            await expect(outcome).rejects.toThrow('[체리]');
+            await expect(outcome).rejects.toThrow(message);
         }
     });
 

@@ -22,35 +22,42 @@ export function cherryLoggedInReadScript(target: { id: string; username: string 
     }
     throw new Error('[체리] 요청 제한(429)이 계속돼요. 몇 시간 뒤 다시 해 주세요.');
   }
-  const decode = text => text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#([0-9]+);/g, (_, dec) => String.fromCodePoint(Number(dec)))
-    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const NAMED = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
+  // One pass, so '&amp;quot;' stays '&quot;'; a code point past Unicode stays as written.
+  const decode = text => text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|quot|apos|lt|gt|amp);/g, (whole, code) => {
+    if (code[0] !== '#') return NAMED[code];
+    const point = code[1] === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+    return point <= 0x10FFFF ? String.fromCodePoint(point) : whole;
+  });
   // Instagram can refuse the profile request (429) for hours while the lists still open (12-19). The profile page
   // carries the same counts in its description, so the read goes on from there.
   async function profileFromPage() {
     const response = await fetch('/' + TARGET.username + '/', { credentials: 'include' });
     if (!response.ok) throw new Error('[체리] 프로필 화면을 열지 못했어요 (' + response.status + '). 잠시 뒤 다시 해 주세요.');
     const html = await response.text();
-    if (!html.includes('"id":"' + TARGET.id + '"')) throw new Error('[체리] 등록된 계정을 찾지 못했어요. 아이디가 바뀌었을 수 있어요.');
+    // The page names its own account as profilePage_<id>; the id elsewhere (a tag, a follower) is someone else's page.
+    if (!html.includes('"page_id":"profilePage_' + TARGET.id + '"')) throw new Error('[체리] 등록된 계정을 찾지 못했어요. 아이디가 바뀌었을 수 있어요.');
+    if (html.includes('"is_private":true')) throw new Error('[체리] 비공개 계정이에요. 체리는 공개 계정만 확인해요.');
     let description = '';
     for (const tag of html.match(/<meta[^>]*>/g) ?? []) {
       if (!tag.includes('property="og:description"')) continue;
       description = decode((tag.match(/content="([^"]*)"/) ?? ['', ''])[1]);
       break;
     }
+    // The counts lead the description ('팔로워 538명, 팔로잉 496명, 게시물 1개 - 이름…'); the name after them is not read.
+    const head = description.split(' - ')[0];
     const number = patterns => {
-      for (const pattern of patterns) { const found = description.match(pattern); if (found) return Number(found[1].replace(/,/g, '')); }
+      for (const pattern of patterns) { const found = head.match(pattern); if (found) return Number(found[1].replace(/,/g, '')); }
       return null;
     };
-    const followers = number([/팔로워 ([0-9,]+)명/, /([0-9,]+) Followers/i]);
-    const following = number([/팔로잉 ([0-9,]+)명/, /([0-9,]+) Following/i]);
+    const followers = number([/^팔로워 ([0-9,]+)명/, /^([0-9,]+) Followers?/i]);
+    const following = number([/, 팔로잉 ([0-9,]+)명/, /, ([0-9,]+) Following/i]);
     if (followers === null || following === null) throw new Error('[체리] 프로필 화면에서 팔로워·팔로잉 수를 읽지 못했어요. 인스타그램 언어를 한국어나 영어로 두고 다시 해 주세요.');
     const name = decode((html.match(/<title[^>]*>([^<]*)/) ?? ['', ''])[1]).match(/^(.*)[(]@[^)]*[)]/);
-    // The page does not say whether the account is private: one this account cannot see stops at its lists, and the
-    // worker's own profile read on the next check ends a target that went private.
+    // A private target is stopped above when the page says so; one it does not mark stops at its lists unless this
+    // account follows it, and the worker's own profile read on the next check ends a target that went private.
     return { id: TARGET.id, username: TARGET.username, fullName: name ? name[1].trim() || null : null, followers, following,
-      posts: number([/게시물 ([0-9,]+)개/, /([0-9,]+) Posts?/i]) ?? 0, isPrivate: false, isVerified: false, pictureUrl: null };
+      posts: number([/, 게시물 ([0-9,]+)개/, /, ([0-9,]+) Posts?/i]) ?? 0, isPrivate: false, isVerified: false, pictureUrl: null };
   }
   async function profile() {
     const response = await fetch('/api/v1/users/' + TARGET.id + '/info/', { headers: HEADERS, credentials: 'include' });
