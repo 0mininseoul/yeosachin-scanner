@@ -735,3 +735,22 @@ describe('an operator\'s signed-in read', () => {
         expect(diff).toMatchObject({ mutuals: 1, events: [] });
     });
 });
+
+describe('an operator\'s signed-in daily read with a gap', () => {
+    it('keeps unseen accounts it cannot tell new from missed as supplements, so no doubtful mutual reaches the member', async () => {
+        // 5 followers were missing from the last list and the count grew by 1: six unseen followers are only 'possible'.
+        const { deps } = setup({
+            subscription: { followers_gap: 5 }, relations: stored(ids(1, 25), [26, 99, ...ids(101, 28)]),
+        });
+        const accounts = (list: number[]) => list.map(id => ({ id: String(id), username: `u${id}`, fullName: null, isPrivate: false, isVerified: false }));
+        const profile = { id: '9001', username: 'target', fullName: null, biography: '', followersCount: 31, followingCount: 30, postsCount: 1,
+            isPrivate: false, isVerified: false, profilePicUrl: null, posts: [] };
+        const lists = new Map<CherryDirection, CherryListAccount[]>([
+            ['followers', accounts([...ids(1, 30), 99])], ['following', accounts([26, 99, ...ids(101, 28)])],
+        ]);
+        const diff = await diffCherryOperatorLists('daily', (await deps.loadSubscription('sub'))!, profile, lists, deps);
+        expect(diff.events.map(event => [event.id, event.kind])).toEqual([['26', 'supplement'], ['99', 'supplement']]);
+        expect(diff.changed.filter(row => row.followerNew || row.followingNew)).toEqual([]);
+        expect(diff.mutuals).toBe(2);
+    });
+});

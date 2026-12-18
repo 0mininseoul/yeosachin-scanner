@@ -16,9 +16,10 @@ export const CHERRY_LOGGED_IN_READ_REFUSALS: Record<string, string> = {
     wrong_target: '다른 계정을 읽은 결과예요. 이 구독의 읽기 코드를 다시 복사해 실행해 주세요.',
     target_private: '대상 계정이 비공개예요.',
     target_stopped: '등록 막기나 신고로 멈춘 계정이에요.',
+    too_large: '팔로워와 팔로잉이 합쳐 2,500명을 넘어 체리가 확인하지 않는 계정이에요.',
     busy: '다른 확인이 진행 중이에요. 끝난 뒤 다시 해 주세요.',
     not_waiting: '저장할 실패한 확인이 없어요. 새로고침해 주세요.',
-    stale_read: '6시간 넘게 지난 결과예요. 다시 읽어 주세요.',
+    stale_read: '6시간 넘게 지났거나 마지막 확인보다 먼저 읽은 결과예요. 다시 읽어 주세요.',
     too_short: '목록이 90%보다 적게 읽혔어요. 잠시 뒤 다시 읽어 주세요.',
 };
 
@@ -36,8 +37,8 @@ function percent(read: number, total: number): string {
 export function cherryLoggedInReadEffect(summary: CherryLoggedInReadSummary): string {
     if (summary.kind === 'baseline') return `첫 목록으로 저장하면 이용이 시작되고 회원에게 첫 목록 준비 알림이 나가요. 맞팔 ${NUMBER.format(summary.mutuals)}명.`;
     return summary.newMutuals > 0
-        ? `새 맞팔 ${NUMBER.format(summary.newMutuals)}명은 평소 매일 확인처럼 회원에게 알림과 리포트가 나가요.`
-        : '새 맞팔은 없어요. 목록만 오늘 것으로 바뀌어요.';
+        ? `확인된 새 맞팔 ${NUMBER.format(summary.newMutuals)}명은 평소 매일 확인처럼 회원에게 알림과 리포트가 나가요. 새로 생겼는지 확실하지 않은 맞팔은 알림 없이 보충으로 저장돼요.`
+        : '확인된 새 맞팔은 없어요. 목록만 오늘 것으로 바뀌고, 확실하지 않은 맞팔은 알림 없이 보충으로 저장돼요.';
 }
 
 function Saver({ read, reload }: { read: CherryLoginRead; reload: () => void }) {

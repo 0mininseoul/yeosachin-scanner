@@ -433,8 +433,10 @@ function observationsOf(
 
 /**
  * What an operator's signed-in read of both lists changes (owner, 2026-12-18), for a target Instagram cuts for every
- * logged-out reader: a first list as diffBaseline, a daily one against the stored relations, exactly as a check's own
- * lists are judged, so new mutuals are reported as any check's.
+ * logged-out reader: a first list as diffBaseline, a daily one against the stored relations as a check's own lists are
+ * judged. A signed-in read passes at 90%, below the daily 95%, so two reads can leave out different accounts: an unseen
+ * account that is only 'possible' (more unseen than the count grew) is kept as a supplement instead of reported as new,
+ * and only confirmed new mutuals reach the member.
  */
 export async function diffCherryOperatorLists(
     kind: CherryCheck['kind'], subscription: CherrySubscription, profile: CherryProfile,
@@ -444,7 +446,7 @@ export async function diffCherryOperatorLists(
     const declared: CherryCounts = { followers: profile.followersCount, following: profile.followingCount };
     const { low } = await lowCounts(subscription, declared, deps);
     const relations = await deps.loadRelations(subscription.id);
-    return diffObservations(relations, observationsOf(subscription, lists, declared, low), deps.now());
+    return diffObservations(relations, observationsOf(subscription, lists, declared, low), deps.now(), { reportPossible: false });
 }
 
 /** Saves an operator's read on the check it replaces, held with a lease; nothing was bought, so no rows are charged. */

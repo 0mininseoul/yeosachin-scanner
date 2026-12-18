@@ -178,10 +178,15 @@ export function diffBaseline(
     return { changed, events: [], mutuals: changed.filter(row => row.follower && row.following).length };
 }
 
+/**
+ * `reportPossible: false` keeps unseen accounts that are only 'possible' as late ones (supplements, never new), for a
+ * read held to a lower bar than a check's own (an operator's signed-in read, checks.ts).
+ */
 export function diffObservations(
     relations: ReadonlyMap<string, CherryRelation>,
     observations: readonly CherryObservation[],
     nowMs: number,
+    options: { reportPossible?: boolean } = {},
 ): CherryDiff {
     const next = new Map<string, CherryRelation>();
     for (const [id, relation] of relations) next.set(id, { ...relation });
@@ -192,7 +197,8 @@ export function diffObservations(
     for (const observation of observations) {
         const isFollowers = observation.direction === 'followers';
         const unseen = observation.accounts.filter(account => !isKnown(relations.get(account.id), observation.direction));
-        const verdict = classifyUnseen(unseen.length, observation);
+        const judged = classifyUnseen(unseen.length, observation);
+        const verdict = judged === 'possible' && options.reportPossible === false ? 'late' : judged;
         for (const account of unseen) {
             const row = next.get(account.id) ?? emptyRelation(account);
             Object.assign(row, account);

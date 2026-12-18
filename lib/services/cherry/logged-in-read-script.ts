@@ -25,6 +25,7 @@ export function cherryLoggedInReadScript(target: { id: string; username: string 
   const user = (await get('/api/v1/users/' + TARGET.id + '/info/')).user;
   if (!user || String(user.pk ?? user.id) !== TARGET.id) throw new Error('[체리] 등록된 계정을 찾지 못했어요.');
   if (user.is_private) throw new Error('[체리] 비공개 계정이에요. 체리는 공개 계정만 확인해요.');
+  if (typeof user.follower_count !== 'number' || typeof user.following_count !== 'number') throw new Error('[체리] 팔로워·팔로잉 수를 읽지 못했어요. 잠시 뒤 다시 해 주세요.');
   const account = u => ({ id: String(u.pk ?? u.id), username: u.username, fullName: u.full_name || null,
     isPrivate: !!u.is_private, isVerified: !!u.is_verified, pictureUrl: u.profile_pic_url || null });
   async function read(direction, count, surface, found) {
@@ -53,7 +54,7 @@ export function cherryLoggedInReadScript(target: { id: string; username: string 
     target: { id: String(user.pk ?? user.id), username: user.username, fullName: user.full_name || null,
       followers: user.follower_count, following: user.following_count, posts: user.media_count ?? 0,
       isPrivate: !!user.is_private, isVerified: !!user.is_verified,
-      pictureUrl: user.hd_profile_pic_url_info?.url ?? user.profile_pic_url ?? null },
+      pictureUrl: user.hd_profile_pic_url_info?.url || user.profile_pic_url || null },
     followers: [...followers.values()], following: [...following.values()],
   });
   say('팔로워 ' + followers.size + '/' + user.follower_count + ', 팔로잉 ' + following.size + '/' + user.following_count + ' 읽음');

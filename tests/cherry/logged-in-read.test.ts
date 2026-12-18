@@ -89,8 +89,16 @@ describe('the read code', () => {
         expect(read.following).toHaveLength(4);
     });
 
-    it('stops on another account or a private one without copying anything', async () => {
-        for (const info of [{ pk: 1, username: 'someone' }, { pk: 43870307737, username: 'target_one', is_private: true }]) {
+    it('leaves an empty profile picture out rather than sending one the console refuses', async () => {
+        const { copied } = await runScript(path => path.includes('/info/')
+            ? { status: 200, body: { user: { pk: 43870307737, username: 'target_one', follower_count: 1, following_count: 1, is_private: false, profile_pic_url: '' } } }
+            : { status: 200, body: { users: [user(1)] } });
+        expect(cherryLoggedInReadSchema.parse(JSON.parse(copied!)).target.pictureUrl).toBeNull();
+    });
+
+    it('stops on another account, a private one or missing counts without copying anything', async () => {
+        for (const info of [{ pk: 1, username: 'someone' }, { pk: 43870307737, username: 'target_one', is_private: true },
+            { pk: 43870307737, username: 'target_one', follower_count: undefined }]) {
             const outcome = runScript(() => ({ status: 200, body: { user: { follower_count: 1, following_count: 1, ...info } } }));
             await expect(outcome).rejects.toThrow('[체리]');
         }
@@ -120,6 +128,8 @@ describe('a pasted read', () => {
         expect(cherryLoggedInReadShort(profile(241, 230), lists(216, 230))).toBe(true);
         expect(cherryLoggedInReadShort(profile(20, 10), lists(17, 7))).toBe(false);
         expect(cherryLoggedInReadShort(profile(20, 10), lists(17, 6))).toBe(true);
+        expect(cherryLoggedInReadShort(profile(2, 10), lists(0, 10))).toBe(true);
+        expect(cherryLoggedInReadShort(profile(0, 10), lists(0, 10))).toBe(false);
     });
 });
 
@@ -145,7 +155,8 @@ describe('saving a read', () => {
         expect(db.updates).toEqual([]);
         expect(await run(true)).toEqual({ outcome: 'saved', summary });
         expect(db.updates).toHaveLength(1);
-        expect(db.updates[0].patch).toMatchObject({ status: 'running' });
+        // Claimed with the attempts that make cherry_claim_checks fail it, should the save die holding it.
+        expect(db.updates[0].patch).toMatchObject({ status: 'running', attempts: 12 });
         expect(db.updates[0].filters).toEqual([['id', 'check-1'], ['status', 'failed'], ['error_code', 'list_incomplete']]);
         const [check] = fakes.apply.mock.calls[0] as unknown as [{ id: string; lease_token: string; kind: string }];
         expect(check).toMatchObject({ id: 'check-1', kind: 'baseline', lease_token: db.updates[0].patch.lease_token });
@@ -156,6 +167,7 @@ describe('saving a read', () => {
         fakes.apply.mockRejectedValueOnce(new Error('CHERRY_CHECK_FENCE'));
         await expect(run(true)).rejects.toThrow('CHERRY_CHECK_FENCE');
         expect(db.updates.map(update => update.patch.status)).toEqual(['running', 'failed']);
+        expect(db.updates[1].patch.attempts).toBe(3);
         expect(db.updates[1].filters).toEqual([['id', 'check-1'], ['lease_token', db.updates[0].patch.lease_token]]);
         expect(fakes.audit).not.toHaveBeenCalled();
     });
@@ -165,6 +177,10 @@ describe('saving a read', () => {
         expect(await run(true, read(224, 216, { isPrivate: true }))).toEqual({ outcome: 'target_private' });
         expect(await run(true, { ...read(224, 216), readAt: new Date(NOW - 7 * 3600_000).toISOString() })).toEqual({ outcome: 'stale_read' });
         expect(await run(true, read(200, 216))).toEqual({ outcome: 'too_short' });
+        expect(await run(true, read(224, 216, { followers: 2000, following: 600 }))).toEqual({ outcome: 'too_large' });
+        fakes.subscription = { ...fakes.subscription, last_checked_at: new Date(NOW - 30_000).toISOString() };
+        expect(await run(true)).toEqual({ outcome: 'stale_read' });
+        fakes.subscription = { ...fakes.subscription, last_checked_at: null };
         db.newest = [{ ...db.newest[0], status: 'queued' }];
         expect(await run(true)).toEqual({ outcome: 'busy' });
         db.newest = [{ ...db.newest[0], status: 'succeeded' }];
@@ -173,6 +189,12 @@ describe('saving a read', () => {
         expect(await run(true)).toEqual({ outcome: 'not_live' });
         expect(db.updates).toEqual([]);
         expect(fakes.apply).not.toHaveBeenCalled();
+    });
+
+    it('reports a save as saved even when its audit row is lost', async () => {
+        fakes.audit.mockRejectedValueOnce(new Error('audit down'));
+        expect(await run(true)).toMatchObject({ outcome: 'saved' });
+        expect(db.updates).toHaveLength(1);
     });
 
     it('steps back when the check was taken meanwhile', async () => {
