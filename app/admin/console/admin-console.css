@@ -824,3 +824,13 @@ td.ac-empty { text-align: center; }
 .ac-ev-note dl div { display: flex; align-items: baseline; gap: 6px; }
 .ac-ev-note dt { color: var(--ac-muted); font-size: 12px; }
 .ac-ev-note dd { margin: 0; font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* 로그인 수집 필요: the signed-in read and save under a row (cherry-login-reads.tsx). */
+.ac-login-read { grid-column: 1 / -1; display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--ac-line-soft); border-radius: 8px; background: #fbfcfd; font-size: 13px; }
+.ac-login-read ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ac-login-read li { display: grid; gap: 6px; justify-items: start; }
+.ac-login-read p { margin: 0; line-height: 1.5; }
+.ac-login-read p b { margin-right: 6px; }
+.ac-login-read code { padding: 1px 6px; border-radius: 4px; background: #f1f3f6; font-size: 12px; }
+.ac-login-read-paste { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid #d5dae1; border-radius: 8px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+.ac-login-read-preview { display: grid; gap: 6px; justify-items: start; padding: 10px 12px; border-radius: 8px; background: #eef4ff; }
+.ac-login-read-msg { color: #9e2318; }

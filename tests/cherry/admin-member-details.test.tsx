@@ -395,7 +395,7 @@ it('splits ID lookups into the five named outcomes and 기타 for the rest', () 
 
 it('lists a live subscription under 로그인 수집 필요 only while its failures end on a cut list, first lists first', () => {
     const subscription = (id: string, status: string, streak: number) => ({
-        id, status, target_username: `t_${id}`, member_name: `회원 ${id}`, failure_streak: streak,
+        id, status, target_username: `t_${id}`, target_instagram_id: `9${id.length}`, member_name: `회원 ${id}`, failure_streak: streak,
         followers_count: 263, following_count: 248, first_paid_at: '2026-12-17T08:36:00Z',
     });
     const failed = (id: string, subscriptionId: string, kind: string, code: string, at: string) =>

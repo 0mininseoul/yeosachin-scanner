@@ -181,7 +181,7 @@ export async function loadCherryAdminOverview() {
     const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
-        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
+        rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, target_instagram_id, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
             // Live ones only: ended subscriptions are read in the 구독 기록 view.
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
@@ -204,6 +204,7 @@ export async function loadCherryAdminOverview() {
     // A failed read leaves the list empty and its checks under 실패한 수집; the rest of the page still loads.
     const loginReads = await loadCherryLoginReads(subscriptions.map(row => ({
         id: String(row.id), status: String(row.status), target_username: String(row.target_username),
+        target_instagram_id: String(row.target_instagram_id),
         member_name: cherryMemberName(row.users), failure_streak: Number(row.failure_streak ?? 0),
         followers_count: row.followers_count === null ? null : Number(row.followers_count),
         following_count: row.following_count === null ? null : Number(row.following_count),

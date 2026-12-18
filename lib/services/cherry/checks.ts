@@ -358,9 +358,12 @@ function relationPayload(diff: CherryDiff) {
 /** Why lists went unread: 'paced' were wanted but the month's rows were short; 'moved' changed but hold no new mutual. */
 interface CherryUnread { paced: readonly CherryDirection[]; moved: readonly CherryDirection[] }
 
+/** A saved read not bought from a provider: where it came from, and the rows it charges against the month's (none). */
+interface CherryReadSource { source: string; items: number }
+
 async function applyDiff(
     check: CherryCheck, diff: CherryDiff, profile: CherryProfile, lists: ReadonlyMap<CherryDirection, CherryListAccount[]>,
-    unread: CherryUnread, deps: CherryCheckDeps,
+    unread: CherryUnread, deps: CherryCheckDeps, readSource?: CherryReadSource,
 ): Promise<void> {
     const listed = (direction: CherryDirection, count: number) => {
         const accounts = lists.get(direction);
@@ -368,7 +371,7 @@ async function applyDiff(
     };
     await deps.rpc('cherry_apply_check', { p_check: check.id, p_lease: check.lease_token, p_payload: {
         ...listed('followers', profile.followersCount), ...listed('following', profile.followingCount),
-        items: [...lists.values()].reduce((sum, accounts) => sum + accounts.length, 0), mutuals: diff.mutuals,
+        items: readSource?.items ?? [...lists.values()].reduce((sum, accounts) => sum + accounts.length, 0), mutuals: diff.mutuals,
         relations: relationPayload(diff),
         events: diff.events.map(event => ({
             id: event.id, username: event.username, full_name: event.fullName, is_private: event.isPrivate,
@@ -379,6 +382,7 @@ async function applyDiff(
             followers: profile.followersCount, following: profile.followingCount,
             new: diff.events.filter(event => event.kind === 'new').length,
             supplement: diff.events.filter(event => event.kind === 'supplement').length,
+            ...(readSource ? { source: readSource.source } : {}),
         },
     } });
     // After the lists are applied, so the database knows the current mutuals. Never fails the applied check.
@@ -405,6 +409,52 @@ function secondaryBudgetOpen(settings: CherrySettings, nowMs: number): boolean {
     if (!Number.isFinite(observedAt) || nowMs - observedAt > 60 * 60_000) return false;
     const left = (settings.apify_limit_usd ?? 0) - (settings.apify_usage_usd ?? 0) - settings.analyzer_reserve_usd;
     return left > CHERRY_PROFILE_USD;
+}
+
+/** The counts a daily check measures change from: the lowest since each list was last read, else the stored ones. */
+async function lowCounts(subscription: CherrySubscription, declared: CherryCounts, deps: CherryCheckDeps): Promise<{
+    low: CherryCounts; pending: ReadonlySet<CherryDirection>;
+}> {
+    const replay = replayCounts(await deps.loadCountHistory(subscription.id));
+    const low: CherryCounts = replay?.low ?? {
+        followers: subscription.followers_count ?? declared.followers, following: subscription.following_count ?? declared.following,
+    };
+    return { low, pending: new Set(replay?.pending ?? []) };
+}
+
+function observationsOf(
+    subscription: CherrySubscription, lists: ReadonlyMap<CherryDirection, CherryListAccount[]>, declared: CherryCounts, low: CherryCounts,
+): CherryObservation[] {
+    return [...lists].map(([direction, accounts]) => ({
+        direction, accounts, declaredCount: declared[direction], previousCount: low[direction],
+        previousGap: direction === 'followers' ? subscription.followers_gap : subscription.following_gap,
+    }));
+}
+
+/**
+ * What an operator's signed-in read of both lists changes (owner, 2026-12-18), for a target Instagram cuts for every
+ * logged-out reader: a first list as diffBaseline, a daily one against the stored relations as a check's own lists are
+ * judged. A signed-in read passes at 90%, below the daily 95%, so two reads can leave out different accounts: an unseen
+ * account that is only 'possible' (more unseen than the count grew) is kept as a supplement instead of reported as new,
+ * and only confirmed new mutuals reach the member.
+ */
+export async function diffCherryOperatorLists(
+    kind: CherryCheck['kind'], subscription: CherrySubscription, profile: CherryProfile,
+    lists: ReadonlyMap<CherryDirection, CherryListAccount[]>, deps: CherryCheckDeps = defaultDeps,
+): Promise<CherryDiff> {
+    if (kind === 'baseline') return diffBaseline(lists.get('followers') ?? [], lists.get('following') ?? []);
+    const declared: CherryCounts = { followers: profile.followersCount, following: profile.followingCount };
+    const { low } = await lowCounts(subscription, declared, deps);
+    const relations = await deps.loadRelations(subscription.id);
+    return diffObservations(relations, observationsOf(subscription, lists, declared, low), deps.now(), { reportPossible: false });
+}
+
+/** Saves an operator's read on the check it replaces, held with a lease; nothing was bought, so no rows are charged. */
+export async function applyCherryOperatorLists(
+    check: CherryCheck, diff: CherryDiff, profile: CherryProfile, lists: ReadonlyMap<CherryDirection, CherryListAccount[]>,
+    deps: CherryCheckDeps = defaultDeps,
+): Promise<void> {
+    await applyDiff(check, diff, profile, lists, { paced: [], moved: [] }, deps, { source: 'operator_logged_in_read', items: 0 });
 }
 
 async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCheckDeps): Promise<void> {
@@ -469,11 +519,7 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     const nowMs = deps.now();
     const declared: CherryCounts = { followers: profile.followersCount, following: profile.followingCount };
     // Measured from the lowest count since each list was last read; the stored counts are those of the last read.
-    const replay = replayCounts(await deps.loadCountHistory(subscription.id));
-    const low: CherryCounts = replay?.low ?? {
-        followers: subscription.followers_count ?? declared.followers, following: subscription.following_count ?? declared.following,
-    };
-    const pending = new Set(replay?.pending ?? []);
+    const { low, pending } = await lowCounts(subscription, declared, deps);
     const suggests = countsSuggestMutual(declared, low);
     const moved = CHERRY_DIRECTIONS.filter(direction => declared[direction] !== low[direction]);
     const listedAt = { followers: subscription.followers_listed_at, following: subscription.following_listed_at };
@@ -504,11 +550,7 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
         return;
     }
     const relations = await deps.loadRelations(subscription.id);
-    const observations: CherryObservation[] = [...lists].map(([direction, accounts]) => ({
-        direction, accounts, declaredCount: declared[direction], previousCount: low[direction],
-        previousGap: direction === 'followers' ? subscription.followers_gap : subscription.following_gap,
-    }));
-    await applyDiff(check, diffObservations(relations, observations, nowMs), profile, lists, unread, deps);
+    await applyDiff(check, diffObservations(relations, observationsOf(subscription, lists, declared, low), nowMs), profile, lists, unread, deps);
 }
 
 export async function processCherryCheck(

@@ -6,6 +6,7 @@ import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import type { CherryAdminAction, CherryLatestCheck, CherryLatestNotice, loadCherryAdminOverview } from '@/lib/services/cherry/admin';
 import { CHERRY_NOTICE_NUMBER } from '@/lib/services/cherry/notice-number';
 import { CherryListCard, cherryListMatches } from './cherry-list-card';
+import { CherryLoginReadRows } from './cherry-login-reads';
 import { CHERRY_NOTICE_KINDS, CherryManualNoticeRows } from './cherry-manual-notices';
 import { CherrySubscriptionActivityPanel, cherryNoticeDelivery } from './cherry-subscription-activity';
 import { CherryReportHistory, CherryReportRows, useCherryTargetReports } from './cherry-target-report-panel';
@@ -210,8 +211,8 @@ function isOpenRefund(refund: Row): boolean {
     return refund.status === 'manual_required' || ((refund.status === 'pending' || refund.status === 'processing') && provider === 'toss');
 }
 
-function Inbox({ overview, reports, busy, act }: {
-    overview: CherryOverview; reports: ReturnType<typeof useCherryTargetReports>; busy: boolean; act: Act;
+function Inbox({ overview, reports, busy, act, reload }: {
+    overview: CherryOverview; reports: ReturnType<typeof useCherryTargetReports>; busy: boolean; act: Act; reload: () => void;
 }) {
     const [filter, setFilter] = useState<Category | 'all'>('all');
     const now = Date.parse(overview.loadedAt);
@@ -291,16 +292,8 @@ function Inbox({ overview, reports, busy, act }: {
         },
         {
             key: 'login-reads', category: 'collect', title: '로그인 수집 필요', count: overview.loginReads.length,
-            help: '로그인하지 않은 수집기 모두에서 목록이 잘려 온 구독이에요. 인스타그램에 로그인한 브라우저에서 팔로워·팔로잉 목록을 읽어 넣어야 해요. 다음 확인이 성공하면 빠져요.',
-            rows: overview.loginReads.map(read => <li key={read.subscriptionId} className="ac-ops-row">
-                <div className="ac-ops-meta"><b><a href={`https://www.instagram.com/${encodeURIComponent(read.target)}/`} target="_blank" rel="noreferrer noopener">@{read.target}</a></b>
-                    <span>{read.memberName ?? '이름 없음'} · {read.kind === 'baseline' ? `첫 목록 대기 (결제 ${when(read.firstPaidAt)})` : '매일 확인'} · {when(read.failedAt)} 실패{read.failureStreak > 1 ? ` · ${read.failureStreak}번 연속` : ''}</span></div>
-                <p className="ac-ops-line">{read.lists.map(list => <Fragment key={list.direction}>{list.direction === 'following' ? ' · ' : null}
-                    {list.direction === 'followers' ? '팔로워' : '팔로잉'} <b className="ac-tabular">{list.bestRead === null ? '-' : count(list.bestRead)}/{count(list.saved)}</b></Fragment>)}
-                    <span className="ac-ops-dim"> · 한 번에 가장 많이 읽힌 수 / 마지막으로 저장된 수. 지금 수는 프로필에서 봐요</span></p>
-                <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
-                    onClick={() => void act({ action: 'recheck', subscriptionId: read.subscriptionId }, '로그인 없이 지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button></div>
-            </li>),
+            help: '로그인하지 않은 수집기 모두에서 목록이 잘려 온 구독이에요. \'로그인 읽기 저장\'으로 인스타그램에 로그인한 브라우저에서 읽어 저장해요. 다음 확인이 성공하면 빠져요.',
+            rows: <CherryLoginReadRows reads={overview.loginReads} busy={busy} act={act} reload={reload} />,
         },
         {
             key: 'failed-checks', category: 'collect', title: '실패한 수집', count: overview.failedChecks.length,
@@ -542,7 +535,7 @@ export function CherryServiceOps({ overview, busy, act, reload }: {
     const reports = useCherryTargetReports(overview, reload);
     return <>
         <StateStrip overview={overview} busy={busy} act={act} />
-        <Inbox overview={overview} reports={reports} busy={busy || reports.busy} act={act} />
+        <Inbox overview={overview} reports={reports} busy={busy || reports.busy} act={act} reload={reload} />
         <LiveSubscriptions overview={overview} busy={busy} act={act} />
         <Tools overview={overview} reports={reports} busy={busy} act={act} />
         <CherryWaitlistCards reloadKey={overview} />
