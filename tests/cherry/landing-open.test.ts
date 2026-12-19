@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderCherryLanding, type CherryVariant } from '@/lib/services/cherry/landing-variant';
 import {
-    SHARE_TAG_COPY, SOURCE_DEADLINE, cherryDeadlineLabel, cherryLandingCacheControl, cherryRegistrationDeadline, landingCopyFor,
+    AFTER_DEADLINE_COPY, CHERRY_LAST_DEADLINE, SHARE_TAG_COPY, SOURCE_DEADLINE, cherryDeadlineLabel, cherryLandingCacheControl, cherryRegistrationDeadline, landingCopyFor,
     shareImagesFor,
 } from '@/lib/services/cherry/landing-earlybird';
 
@@ -72,7 +72,8 @@ describe('landing copy for the 12/1 open', () => {
         const ends = [...landing.matchAll(/data-deadline-at="([^"]+)"/g)].map(([, at]) => Date.parse(at));
         // The closing section's board (owner pick A, 2026-12-13) stands in for the bar, which hides there.
         expect(ends).toEqual([FIRST_DEADLINE, FIRST_DEADLINE, FIRST_DEADLINE]);
-        expect(landing.match(/<!-- deadline-countdown -->/g)).toHaveLength(2);
+        expect(landing.match(/<!-- until-deadline -->/g)).toHaveLength(7);
+        expect(landing.match(/<!-- \/until-deadline -->/g)).toHaveLength(7);
         expect(landing).toContain('<p class="countdown-caption"><span>신규 등록 마감까지</span><span>12월 11일 오후 2시</span></p>');
     });
 
@@ -96,7 +97,9 @@ describe('rolling registration deadline (every day at 14:00 KST)', () => {
         expect(cherryRegistrationDeadline(FIRST_DEADLINE - 1)).toBe(FIRST_DEADLINE);
         expect(cherryRegistrationDeadline(FIRST_DEADLINE)).toBe(kst('2026-12-12T14:00:00'));
         expect(cherryRegistrationDeadline(kst('2026-12-10T23:59:59'))).toBe(FIRST_DEADLINE);
-        expect(cherryRegistrationDeadline(kst('2026-12-31T15:00:00'))).toBe(kst('2027-01-01T14:00:00'));
+        expect(cherryRegistrationDeadline(kst('2026-12-19T14:00:00'))).toBe(CHERRY_LAST_DEADLINE);
+        expect(cherryRegistrationDeadline(CHERRY_LAST_DEADLINE - 1)).toBe(kst('2026-12-20T14:00:00'));
+        expect(cherryRegistrationDeadline(CHERRY_LAST_DEADLINE)).toBeNull();
         expect(cherryDeadlineLabel(FIRST_DEADLINE)).toBe(SOURCE_DEADLINE);
         expect(cherryDeadlineLabel(kst('2027-01-01T14:00:00'))).toBe('1월 1일 오후 2시');
     });
@@ -111,6 +114,26 @@ describe('rolling registration deadline (every day at 14:00 KST)', () => {
         expect(cherryLandingCacheControl(at - 1_500)).toBe('public, s-maxage=1');
         expect(cherryLandingCacheControl(at - 500)).toBe('private, no-store');
         expect(cherryLandingCacheControl(at)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+    });
+
+    it.each([null, 'crush', 'ex'] as const)('has no countdown and no closing copy from 12/20 14:00 on (%s)', (variant) => {
+        for (const [from] of AFTER_DEADLINE_COPY) expect(landing, from).toContain(from);
+        expect(servedPage(CHERRY_LAST_DEADLINE - 1, variant)).toContain('data-deadline-at="2026-12-20T14:00:00+09:00"');
+        const html = servedPage(CHERRY_LAST_DEADLINE, variant);
+        for (const left of ['마감', '오후 2시', 'until-deadline', 'data-deadline-at', 'role="timer"', 'class="led', 'offer-label',
+            '신규 등록이', '당분간', 'og-closing']) expect(html, left).not.toContain(left);
+        const target = variant === 'crush' ? '짝남' : variant === 'ex' ? '전남친' : '남친';
+        expect(html).toContain(`property="og:title" content="${target} 맞팔 알리미 체리"`);
+        expect(html).toContain('<h2 id="missed-title"><em>지금 등록해야 알 수 있어요</em></h2>');
+        expect(html).toContain(`<p>등록하지 않으면 ${target}이 누구랑 맞팔하든 모르고 지나가요.</p>`);
+        expect(html).toContain(`<span class="dock-when">${target}이 맞팔하면</span> <span class="dock-deal">바로 카톡으로</span>`);
+        expect(html).toContain('<p>지금 결제하면 1개월 구독은 월 7,900원');
+        // Every way in stays: registration itself is open.
+        expect(html).toContain('id="check"');
+        expect(html.match(/data-check-cta/g)).toHaveLength(2);
+        expect(html).toContain('<ul class="wl-perks">');
+        expect(cherryLandingCacheControl(CHERRY_LAST_DEADLINE)).toBe('public, s-maxage=300, stale-while-revalidate=3600');
+        expect(cherryLandingCacheControl(CHERRY_LAST_DEADLINE - 60_000)).toBe('public, s-maxage=60');
     });
 
     it('finds every share tag it rewrites, and the date it moves', () => {
