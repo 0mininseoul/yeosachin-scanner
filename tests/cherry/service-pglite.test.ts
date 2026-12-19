@@ -515,6 +515,11 @@ describe('Cherry overview', () => {
         } finally {
             await db.exec('reset role');
         }
+        // A member allowed to pay as a test is neither.
+        await db.exec(`update cherry_settings set tester_user_ids = array['${OTHER}'::uuid]`);
+        expect(await rpc("load_admin_cherry_overview('2026-12-01 01:00+09', '2026-11-19 00:00+09')"))
+            .toMatchObject({ payersSinceConversion: 1, subscribers: { total: 1, canceling: 0 } });
+        await db.exec(`update cherry_settings set tester_user_ids = '{}'`);
         // An operator's own test and a free pass are neither payers nor paid subscribers.
         await db.exec(`update users set traffic_class = 'operator' where id = '${OTHER}';
             update cherry_subscriptions set payment_provider = 'grant' where user_id = '${USER}'`);

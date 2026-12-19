@@ -1,6 +1,7 @@
 -- Cherry 개요 (owner, 2026-12-19): 결제자 and the conversion rate count everyone who paid, refunded or not, and a new card
 -- shows the paid subscriptions running now (at most one a member) with those that will not renew. A full refund used to
--- be left out, which also hid the operators' own zeroed test payments; those are now left out by account instead.
+-- be left out, which also hid zeroed test payments; operators and the members allowed to pay as a test (테스트 결제 허용)
+-- are now left out by account instead.
 begin;
 set local lock_timeout = '5s';
 
@@ -22,6 +23,7 @@ returns jsonb language sql stable security definer set search_path = '' as $$
         from public.cherry_payments p
         join public.users u on u.id = p.user_id and u.account_class = 'production' and u.traffic_class = 'external'
         where p.granted and p.status in ('paid', 'partially_refunded', 'refunded') and p.amount_krw > 0
+          and not exists (select 1 from public.cherry_settings t where p.user_id = any (t.tester_user_ids))
           and p.paid_at between least((select start_at from bounds), p_conversion_since) and p_now
     ), spend as (
         select (r.created_at at time zone 'Asia/Seoul')::date as day,
@@ -63,7 +65,8 @@ returns jsonb language sql stable security definer set search_path = '' as $$
             'total', count(*), 'canceling', count(*) filter (where s.cancel_at_period_end)
         ) from public.cherry_subscriptions s
             join public.users u on u.id = s.user_id and u.account_class = 'production' and u.traffic_class = 'external'
-            where s.status in ('preparing', 'active', 'paused', 'past_due') and s.payment_provider <> 'grant'),
+            where s.status in ('preparing', 'active', 'paused', 'past_due') and s.payment_provider <> 'grant'
+                and not exists (select 1 from public.cherry_settings t where s.user_id = any (t.tester_user_ids))),
         'payersSinceConversion', (select count(distinct user_id) from payments where paid_at >= p_conversion_since),
         'daily', jsonb_agg(bucket order by start_day) filter (where unit = 'daily'),
         'weekly', jsonb_agg(bucket order by start_day) filter (where unit = 'weekly')
