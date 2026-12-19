@@ -464,6 +464,54 @@ describe('cherry provider ledger and messages', () => {
         expect((await one<{ status: string }>('select status from public.cherry_notifications where id = $1', [message.id])).status).toBe('unconfirmed');
     });
 
+    it('sends only a new member\'s first notices at night, for two hours after the payment', async () => {
+        const { subscriptionId } = await activate();
+        // The real functions with a clock the test sets; rolled back so the other tests keep the real one.
+        const clock = (name: string) => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8')
+            .replaceAll('pg_catalog.now()', `pg_catalog.current_setting('test.now')::timestamptz`);
+        await db.exec('begin');
+        try {
+            await db.exec(`alter table public.cherry_settings add column notify_any_hour_until timestamptz;
+                alter table public.cherry_notifications drop constraint cherry_notifications_kind_check;
+                select set_config('test.now', '2026-12-20 23:30+09', true);`);
+            await db.exec(clock('20261220010000_cherry_first_notices_any_hour.sql'));
+            const at = (time: string) => db.query(`select set_config('test.now', $1, true)`, [time]);
+            const queue = async (paidAt: string | null) => {
+                await db.exec('delete from public.cherry_notifications');
+                await db.query('update public.cherry_subscriptions set first_paid_at = $1 where id = $2', [paidAt, subscriptionId]);
+                for (const kind of ['welcome', 'baseline_ready', 'new_mutual', 'refund_done']) {
+                    await db.query(`select public.cherry_queue_notification($1, $2, $2, '{}'::jsonb)`, [subscriptionId, kind]);
+                }
+            };
+            const claim = async () => (await db.query<{ kind: string }>('select kind from public.cherry_claim_notifications(20, 60)'))
+                .rows.map(row => row.kind).sort();
+
+            await queue('2026-12-20 23:29+09');
+            expect(await claim()).toEqual(['baseline_ready', 'welcome']);
+            await at('2026-12-21 09:00+09');
+            expect(await claim()).toEqual(['new_mutual', 'refund_done']);
+
+            // Queued in time but not sent within the two hours: it waits for the morning too.
+            await at('2026-12-20 23:30+09');
+            await queue('2026-12-20 23:29+09');
+            await at('2026-12-21 01:30+09');
+            expect(await claim()).toEqual([]);
+            await at('2026-12-21 08:00+09');
+            expect(await claim()).toEqual(['baseline_ready', 'welcome']);
+
+            // A first list that took too long, or a subscription without a payment, keeps the morning hour.
+            for (const paidAt of ['2026-12-20 21:00+09', null]) {
+                await at('2026-12-20 23:30+09');
+                await queue(paidAt);
+                expect(await claim()).toEqual([]);
+                await at('2026-12-21 08:59+09');
+                expect(await claim()).toEqual([]);
+            }
+        } finally {
+            await db.exec('rollback');
+        }
+    });
+
     it('creates one recurring charge per cycle and retries a decline on later days', async () => {
         await activate();
         await db.exec(`update public.cherry_subscriptions set payment_provider = 'toss', current_period_end = now() - interval '1 minute'`);

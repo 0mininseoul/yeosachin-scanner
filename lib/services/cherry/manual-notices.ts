@@ -187,7 +187,7 @@ export async function alertCherryBaselineDelays(
 
 /**
  * Tells the operator on Discord when texts can be sent by hand, once for each notice, at the time it may go out (a
- * notice queued at night is announced in the morning). A notice that comes back to the queue, such as one released
+ * notice queued at night is announced in the morning, except a new member's first two notices). A notice that comes back to the queue, such as one released
  * after a report, is announced again. While the worker sends, only the notices it left as texts count. Nothing
  * happens when Discord is not set up.
  */
