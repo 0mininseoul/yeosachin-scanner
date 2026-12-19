@@ -86,6 +86,30 @@ async function buildEvent(report: CherryReportRow, event: CherryEventRow, profil
     }
 }
 
+/**
+ * Which accounts a round reads details for. `batch` is the first CHERRY_REPORT_DETAIL_LIMIT accounts, by position,
+ * of one detection: the earliest whose batch still has an account waiting. One check writes all of its accounts at
+ * once, and an operator's re-run of a check adds another detection to the same report, numbered from 0 again.
+ * `pending` is the part of the batch still waiting.
+ *
+ * The batch is fixed, so a round that resumes after a stopped one asks the profile read for the same accounts and
+ * reads the same paid run again (the worker ran out of memory mid-report on 2026-12-19). Taking the next waiting
+ * accounts instead left them out of that run and marked them as failed. Asking for fewer accounts lowered the row
+ * limit below the run's rows.
+ */
+export function cherryReportDetailBatch<T extends Pick<CherryEventRow, 'detail_status' | 'position' | 'detected_at'>>(
+    events: readonly T[],
+): { batch: T[]; pending: T[] } {
+    const detections = [...new Set(events.map(event => Date.parse(event.detected_at)))].sort((a, b) => a - b);
+    for (const detectedAt of detections) {
+        const batch = events.filter(event => Date.parse(event.detected_at) === detectedAt)
+            .sort((a, b) => a.position - b.position).slice(0, CHERRY_REPORT_DETAIL_LIMIT);
+        const pending = batch.filter(event => event.detail_status === 'pending');
+        if (pending.length > 0) return { batch, pending };
+    }
+    return { batch: [], pending: [] };
+}
+
 async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
     const queue = [...items];
     await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
@@ -106,7 +130,7 @@ async function releaseReport(report: CherryReportRow, delaySeconds: number): Pro
 
 export async function processCherryReport(report: CherryReportRow, deadlineAtMs: number): Promise<{ outcome: 'done' | 'deferred'; code?: string }> {
     const events = await loadEvents(report.id);
-    const pending = events.filter(event => event.detail_status === 'pending').slice(0, CHERRY_REPORT_DETAIL_LIMIT);
+    const { batch, pending } = cherryReportDetailBatch(events);
     const overdue = Date.now() - Date.parse(report.created_at) > MAX_WAIT_MS;
     // A reported account is not looked at again. Its notice is held at sending, so finishing late is harmless.
     const suspended = pending.length > 0 && await isCherrySubscriptionSuspended(report.subscription_id);
@@ -119,7 +143,7 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
             const settings = await loadCherrySettings();
             const { profiles } = await collectCherryProfilesWithFallback({
                 ownerKey: `report:${report.id}`, operation: `details_${events.length}`, subscriptionId: report.subscription_id,
-                usernames: pending.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
+                usernames: batch.map(event => event.username), deadlineAtMs, reuseSeconds: 6 * 3600,
             });
             await runLimited(pending, AI_CONCURRENCY, async event => {
                 const found = profiles.get(event.username.toLowerCase());
@@ -138,7 +162,14 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
             return { outcome: 'deferred', code: cherryErrorCode(error) };
         }
     }
-    const left = (await loadEvents(report.id)).filter(event => event.detail_status === 'pending');
+    const after = await loadEvents(report.id);
+    // Another detection of this report (an operator re-ran a check while it was building) still waits for its own
+    // first accounts: the next round reads them, instead of listing them plain here.
+    if (!overdue && cherryReportDetailBatch(after).pending.length > 0) {
+        await releaseReport(report, 0);
+        return { outcome: 'deferred', code: 'next_detection' };
+    }
+    const left = after.filter(event => event.detail_status === 'pending');
     for (const event of left) await updateEvent(event.id, { detail_status: 'skipped', ai_status: 'skipped' });
     await cherryRpc('cherry_finish_report', { p_report: report.id, p_lease: report.lease_token });
     return { outcome: 'done' };

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { CherryReportView } from '@/components/cherry/report-view';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { cherryEventGender } from '@/lib/services/cherry/event-gender';
-import { cherryReportImageSources } from '@/lib/services/cherry/reports';
+import { CHERRY_REPORT_DETAIL_LIMIT, cherryReportDetailBatch, cherryReportImageSources } from '@/lib/services/cherry/reports';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { CHERRY_REPORT_POST_IMAGES, cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
 import {
@@ -18,7 +18,7 @@ import {
     cherryAlimtalkVariableNames, cherryNoticeText, checkCherryAlimtalkReceipts, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
     type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage, type CherryReceiptStore,
 } from '@/lib/services/cherry/notifications';
-import type { CherrySubscription } from '@/lib/services/cherry/store';
+import type { CherryEventRow, CherrySubscription } from '@/lib/services/cherry/store';
 import {
     fetchSolapiDelivery, localKoreanNumber, readSolapiConfig, sendSolapi, solapiDeliveryState, SolapiRejectedError, SolapiUnknownError,
 } from '@/lib/services/cherry/solapi';
@@ -454,6 +454,29 @@ describe('cherry report safeguards', () => {
         // Covers keep the slots they always had; the rest get their own.
         expect(sources.slice(0, 6).map(source => source.slot)).toEqual(['profile', 'post-0', 'post-1', 'post-3', 'post-0-1', 'post-0-2']);
         expect(new Set(sources.map(source => source.slot)).size).toBe(sources.length);
+    });
+
+    it('reads details for the first accounts of a detection only, and asks for the same ones when a round resumes', () => {
+        const first = '2026-12-18T22:03:36.402177+00:00';
+        const wave = (detectedAt: string, count: number) => Array.from({ length: count }, (_, index) => ({
+            position: index, detected_at: detectedAt, detail_status: 'pending' as CherryEventRow['detail_status'] }));
+        const positions = (rows: readonly { position: number }[]) => rows.map(row => row.position);
+        const events = wave(first, 29);
+        const firstTen = Array.from({ length: CHERRY_REPORT_DETAIL_LIMIT }, (_, index) => index);
+        expect(positions(cherryReportDetailBatch(events).pending)).toEqual(firstTen);
+        // The first round stopped after four accounts. The next one builds the other six, never the eleventh onward,
+        // and still asks for all ten, so the paid run it reads again has exactly the rows it expects.
+        events.slice(0, 4).forEach(event => { event.detail_status = 'done'; });
+        const resumed = cherryReportDetailBatch([...events].reverse());
+        expect(positions(resumed.pending)).toEqual([4, 5, 6, 7, 8, 9]);
+        expect(positions(resumed.batch)).toEqual(firstTen);
+        events.slice(4, 10).forEach(event => { event.detail_status = 'done'; });
+        expect(cherryReportDetailBatch(events)).toEqual({ batch: [], pending: [] });
+        // An operator's re-run adds a second detection numbered from 0: its own first ten get details.
+        events.slice(10).forEach(event => { event.detail_status = 'skipped'; });
+        const rerun = cherryReportDetailBatch([...events, ...wave('2026-12-19T01:00:00.000001+00:00', 12)]);
+        expect(rerun.pending.map(event => [event.detected_at, event.position])).toEqual(
+            firstTen.map(position => ['2026-12-19T01:00:00.000001+00:00', position]));
     });
 
     it('shows no check time, and says the AI summary note once at the foot of the page', () => {
