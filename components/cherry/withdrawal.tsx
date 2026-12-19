@@ -2,10 +2,10 @@
 
 import { useId, useRef, useState } from 'react';
 import { CHERRY_WITHDRAWAL_REASON_MAX_LENGTH, CHERRY_WITHDRAWAL_REASONS } from '@/lib/contracts/cherry-withdrawal';
+import { CHERRY_CONTACT_EMAIL } from './contact-mail';
 import { CherrySheet } from './sheet';
 import styles from './withdrawal.module.css';
 
-const CONTACT = 'contact@ascentum.co.kr';
 /** The option that opens the text box. */
 const WRITE = '직접 입력';
 /** 제출하고 탈퇴하기 opens right where 탈퇴하기 was, so the second tap of a double tap is not an answer. */
@@ -25,7 +25,7 @@ export type CherryWithdrawalPlan = 'none' | 'pending' | 'running' | 'recurring';
  * 회원 탈퇴 in the footer of 내 서비스: a sheet that asks, a second that asks why, then a goodbye. Nothing is deleted before
  * the second is submitted, and an answer is welcome, not required. The same request signs this browser out.
  */
-export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
+export function CherryWithdrawal({ plan, contactMail }: { plan: CherryWithdrawalPlan; contactMail: string }) {
     const titleId = useId();
     const [open, setOpen] = useState(false);
     const [step, setStep] = useState<'ask' | 'reason' | 'done'>('ask');
@@ -99,7 +99,7 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
                 <ul className={styles.points}>
                     {plan === 'none' || plan === 'pending' ? <li>지금까지 받은 리포트를 다시 볼 수 없어요.</li> : <>
                         <li>남은 이용 기간이 사라지고, 맞팔 알림과 리포트를 더 받을 수 없어요.</li>
-                        <li>환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 <a className={styles.mail} href={`mailto:${CONTACT}`}>{CONTACT}</a>로 먼저 문의해 주세요.</li>
+                        <li>환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 <a className={styles.mail} href={contactMail}>{CHERRY_CONTACT_EMAIL}</a>로 먼저 문의해 주세요.</li>
                     </>}
                     {plan === 'none' ? null : <li>{plan === 'recurring' ? '정기결제는 저희가 해지해 드려요. 이름과 연락처는 해지를 마친 뒤에 지워요.'
                         : '이름과 연락처는 남은 처리를 마친 뒤에 지워요.'}</li>}
