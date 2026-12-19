@@ -5,6 +5,7 @@ import type { CherrySubscription } from '@/lib/services/cherry/store';
 import { CherryAfterPay, CherryProgressSteps, cherryCompletedView, cherryCycleMonths, type CherryProgressInput } from './after-pay';
 import { CherryChannelCard } from './channel-card';
 import { CherryCompletedViewed } from './completed-viewed';
+import { maskedCherryPhone } from './contact-mail';
 import { koreanDayTime } from './format';
 import { CherryActionButton, CherryPaymentWatch, CherryRenewButton } from './home-actions';
 import { CherryMascot } from './shell';
@@ -46,9 +47,11 @@ function LatePreparing() {
     </div>;
 }
 
-export function CherryHomeView({ subscription, overview, refund, pay, nowMs, renewalPriceKrw, suspended, progress }: {
+export function CherryHomeView({ subscription, overview, refund, pay, nowMs, renewalPriceKrw, suspended, progress, contactMail }: {
     subscription: CherrySubscription | null; overview: MemberOverview | null; refund: CherryHomeRefund | null; pay: string | null; nowMs: number;
     renewalPriceKrw: number; suspended: boolean; progress: Omit<CherryProgressInput, 'subscription' | 'mutuals'> | null;
+    /** The 문의하기 link, from cherryContactMail. */
+    contactMail: string;
 }) {
     // Groble returns here right after paying; the webhook usually lands within seconds.
     if (pay === 'checking' && (!subscription || subscription.status === 'ended')) {
@@ -157,7 +160,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
                 {periodEnd && !ended ? <div><dt>{(automatic || recurring) && !subscription.cancel_at_period_end ? '다음 결제' : '이용 종료'}</dt><dd>{day.format(new Date(periodEnd))}</dd></div> : null}
                 {recurring && subscription.cancel_at_period_end && !ended ? <div><dt>다음 결제</dt><dd>없음</dd></div> : null}
                 {overview.cardLabel && subscription.payment_provider === 'toss' ? <div><dt>결제 카드</dt><dd>{overview.cardLabel}</dd></div> : null}
-                {subscription.recipient_phone ? <div><dt>알림 받는 번호</dt><dd>{subscription.recipient_phone.replace(/^\+82(\d{2})(\d{4})(\d{4})$/, '0$1-****-$3')}</dd></div> : null}
+                {subscription.recipient_phone ? <div><dt>알림 받는 번호</dt><dd>{maskedCherryPhone(subscription.recipient_phone) ?? subscription.recipient_phone}</dd></div> : null}
             </dl>
             <div className="ch-actions">
                 {automatic && subscription.status === 'active' ? <CherryRenewButton label="결제 카드 바꾸기" amountKrw={renewalPriceKrw} quiet /> : null}
@@ -165,7 +168,7 @@ export function CherryHomeView({ subscription, overview, refund, pay, nowMs, ren
                     ? recurring ? <p className="ch-note">{GROBLE_CANCEL}</p> : <CherryActionButton action="cancel" label="해지하기" /> : null}
                 {subscription.status === 'active' && subscription.cancel_at_period_end && subscription.payment_provider !== 'grant' && !recurring
                     ? <CherryActionButton action="resume" label="해지 취소하기" /> : null}
-                <a className="ch-text-button" href="mailto:contact@ascentum.co.kr">문의하기</a>
+                <a className="ch-text-button" href={contactMail}>문의하기</a>
             </div>
         </section>
     </>;

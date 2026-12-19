@@ -39,15 +39,15 @@ export function CherryMascot({ moving = false }: { moving?: boolean }) {
 
 /**
  * Small corner links: Cherry's own terms and privacy policy, and 신고 for the monitored account. Kept out of the way of
- * members. `withdrawal` adds 회원 탈퇴, for a signed-in member's own 내 서비스.
+ * members. `withdrawal` adds 회원 탈퇴, for a signed-in member's own 내 서비스; its refund link opens `contactMail`.
  */
-export function CherryFooter({ live, withdrawal = null }: { live: boolean; withdrawal?: CherryWithdrawalPlan | null }) {
+export function CherryFooter({ live, withdrawal = null }: { live: boolean; withdrawal?: { plan: CherryWithdrawalPlan; contactMail: string } | null }) {
     // The public address is cherry.yeosachin.com/report; before the domain is live the page is reached directly.
     const href = live ? new URL('report', CHERRY_PUBLIC_URL).href : '/cherry/report';
     return <footer className="ch-foot">
         <a href="/cherry/terms">이용약관</a>
         <a href="/cherry/privacy">개인정보처리방침</a>
         <a href={href}>신고</a>
-        {withdrawal ? <CherryWithdrawal plan={withdrawal} /> : null}
+        {withdrawal ? <CherryWithdrawal {...withdrawal} /> : null}
     </footer>;
 }

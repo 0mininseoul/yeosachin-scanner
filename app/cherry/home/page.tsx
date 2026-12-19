@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { cherryCycleMonths, type CherryProgressInput } from '@/components/cherry/after-pay';
+import { cherryContactMail } from '@/components/cherry/contact-mail';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
 import { CherryBar, CherryFooter } from '@/components/cherry/shell';
 import type { CherryWithdrawalPlan } from '@/components/cherry/withdrawal';
@@ -85,12 +86,13 @@ export default async function CherryHomePage({ searchParams }: { searchParams: P
     // A sign-in from the landing comes here: lookups made signed out in this browser become the member's.
     await claimVisitorTargetChecks(user.id, { browserId: readCherryBrowserId((await cookies()).get(CHERRY_BROWSER_COOKIE)?.value), checkId: null });
     const home = await loadHome(user.id);
-    const withdrawal = await withdrawalPlan(user.id, home.subscription);
+    const contactMail = cherryContactMail({ email: user.email, phone: home.subscription?.recipient_phone ?? null });
+    const plan = await withdrawalPlan(user.id, home.subscription);
     return <>
         <main className="ch-column">
             <CherryBar signOut />
-            <CherryHomeView {...home} pay={typeof query.pay === 'string' ? query.pay : null} />
+            <CherryHomeView {...home} pay={typeof query.pay === 'string' ? query.pay : null} contactMail={contactMail} />
         </main>
-        <CherryFooter live={isCherryDomainLive()} withdrawal={withdrawal} />
+        <CherryFooter live={isCherryDomainLive()} withdrawal={{ plan, contactMail }} />
     </>;
 }

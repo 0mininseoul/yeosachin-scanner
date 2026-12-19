@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { cherryCompletedView } from '@/components/cherry/after-pay';
+import { cherryContactMail } from '@/components/cherry/contact-mail';
 import { CherryHomeView } from '@/components/cherry/home-view';
 import { CherryFooter } from '@/components/cherry/shell';
 import { CHERRY_EVENTS } from '@/lib/services/analytics';
@@ -18,6 +19,7 @@ vi.mock('@/lib/services/analytics', async original => ({
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const MAIL = cherryContactMail({ email: 'a+b&c@kakao.com', phone: '+821012345678' });
 const NOW = Date.parse('2026-12-20T03:00:00Z');
 const base = {
     id: 's1', user_id: 'u', status: 'active', status_reason: null, target_instagram_id: '9', target_username: 'maru.onair_',
@@ -31,7 +33,7 @@ const base = {
 } as unknown as CherrySubscription;
 const overview = { mutuals: 3, reports: [{ id: 'r', date: '2026-12-10', newCount: 1, accounts: ['a'] }], supplements: [], cardLabel: null };
 const render = (subscription: CherrySubscription) => renderToStaticMarkup(<CherryHomeView subscription={subscription} overview={overview}
-    refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} />);
+    refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} contactMail={MAIL} />);
 
 describe('cherry home for a Groble recurring plan', () => {
     it('shows the next charge and where to cancel instead of renewing or cancelling here', () => {
@@ -62,12 +64,32 @@ describe('cherry home for a Groble recurring plan', () => {
     });
 });
 
+describe('cherry 문의하기 mail', () => {
+    const body = (href: string) => new URL(href).searchParams.get('body')!.split('\r\n');
+
+    it('says who writes by sign-up email and masked phone, from the home link', () => {
+        const host = document.createElement('div');
+        host.innerHTML = render(base);
+        const href = [...host.querySelectorAll('a')].find(link => link.textContent === '문의하기')!.getAttribute('href')!;
+        expect(href).toMatch(/^mailto:contact@ascentum\.co\.kr\?/);
+        expect(new URL(href).searchParams.get('subject')).toBe('[체리] 문의');
+        expect(body(href)).toEqual(['문의 내용을 적어 주세요.', '', '', '', '----------',
+            '가입 이메일: a+b&c@kakao.com', '휴대폰 번호: 010-****-5678', '(회원 확인에 필요하니 지우지 말아 주세요)']);
+    });
+
+    it('leaves out what is missing and never writes a whole number', () => {
+        expect(body(cherryContactMail({ email: 'a@b.c', phone: null })).join()).not.toContain('휴대폰');
+        expect(body(cherryContactMail({ email: 'a@b.c', phone: '+82111234567' })).join()).not.toContain('1234567');
+        expect(body(cherryContactMail({ email: null, phone: null })).join()).toBe('문의 내용을 적어 주세요.,,,');
+    });
+});
+
 describe('cherry screen after payment', () => {
     it('tells the member they may leave, and that notices come as Alimtalk', () => {
         const preparing = { ...base, status: 'preparing', baseline_at: null, last_checked_at: null } as unknown as CherrySubscription;
         const html = renderToStaticMarkup(<CherryHomeView subscription={preparing} overview={{ ...overview, reports: [] }}
             refund={null} pay="checking" nowMs={NOW} renewalPriceKrw={7900} suspended={false}
-            progress={{ paid: { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' }, firstCheckAt: null }} />);
+            progress={{ paid: { amountKrw: 7900, months: 1, cycle: 1, paidAt: '2026-12-20T02:55:00Z' }, firstCheckAt: null }} contactMail={MAIL} />);
         const header = html.indexOf('구독이 시작됐어요');
         const channel = html.indexOf('카카오톡 채널 &#x27;체리&#x27;를 추가해 주세요');
         const steps = html.indexOf('지금 이렇게 준비하고 있어요');
@@ -96,7 +118,7 @@ describe('cherry subscription-completed event', () => {
         const host = document.createElement('div');
         const root = createRoot(host);
         await act(async () => root.render(<CherryHomeView subscription={subscription} overview={{ ...overview, reports }} refund={null}
-            pay={pay} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={{ paid: fresh, firstCheckAt: null }} />));
+            pay={pay} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={{ paid: fresh, firstCheckAt: null }} contactMail={MAIL} />));
         act(() => root.unmount());
     }
 
@@ -149,7 +171,7 @@ describe('cherry never tells a member an account may have been a mutual before (
     it('lists late mutuals on home without saying they were missed before', () => {
         const html = renderToStaticMarkup(<CherryHomeView subscription={base}
             overview={{ ...overview, supplements: [{ username: 'late.one', detectedAt: '2026-12-15T00:00:00Z' }] }}
-            refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} />);
+            refund={null} pay={null} nowMs={NOW} renewalPriceKrw={7900} suspended={false} progress={null} contactMail={MAIL} />);
         expect(html).toContain('나중에 보인 맞팔');
         expect(html).toContain('@late.one');
         expect(html).not.toMatch(OLD_MUTUAL);
@@ -182,7 +204,7 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         vi.stubGlobal('fetch', fetchMock);
         const host = document.body.appendChild(document.createElement('div'));
         const root = createRoot(host);
-        await act(async () => root.render(<CherryFooter live={false} withdrawal={plan} />));
+        await act(async () => root.render(<CherryFooter live={false} withdrawal={{ plan, contactMail: MAIL }} />));
         const press = async (label: string) => act(async () => {
             [...host.querySelectorAll('button')].find(button => button.textContent === label)?.click();
         });
@@ -192,7 +214,7 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
 
     it('is the last link, and only where it is asked for', () => {
         expect(renderToStaticMarkup(<CherryFooter live={false} />)).not.toContain('회원 탈퇴');
-        const html = renderToStaticMarkup(<CherryFooter live={false} withdrawal="none" />);
+        const html = renderToStaticMarkup(<CherryFooter live={false} withdrawal={{ plan: 'none', contactMail: MAIL }} />);
         expect([...html.matchAll(/>([^<>]+)<\/(?:a|button)>/g)].map(match => match[1])).toEqual(['이용약관', '개인정보처리방침', '신고', '회원 탈퇴']);
     });
 
@@ -202,6 +224,7 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         expect(text).toContain('환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 contact@ascentum.co.kr로 먼저 문의해 주세요.');
         expect(text).toContain('정기결제는 저희가 해지해 드려요.');
         expect(text).not.toContain('그로블');
+        expect(recurring.host.querySelector('[role="dialog"] a')?.getAttribute('href')).toBe(MAIL);
         expect(text).not.toContain('판독');
         recurring.close();
         const none = await openSheet('none');
