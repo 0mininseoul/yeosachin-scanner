@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { NAMCHIN_ADMIN_CONSOLE_PATH } from '@/lib/contracts/admin-console';
 import { reservationSourceLabels } from '@/public/cherry/reservation-source.mjs';
+import { cherryConsoleHref } from './cherry-console-views';
+import { ConsoleCommonNav } from './console-common-nav';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import { Card, EmptyRow, ErrorNotice } from './console-ui';
 
@@ -69,11 +71,13 @@ export function NamchinWaitlistConsole() {
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=overview`}>개요</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=service`}>서비스 운영</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=lookups`}>ID 조회</Link>
-                <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=members`}>회원</Link>
                 <Link className="ac-nav-btn" href={`${NAMCHIN_ADMIN_CONSOLE_PATH}&view=subscriptions`}>구독 기록</Link>
                 <Link className="ac-nav-btn is-active" href={NAMCHIN_ADMIN_CONSOLE_PATH} aria-current="page">사전 예약 명단</Link>
             </nav>
-            <div className="ac-side-bottom"><ConsoleWorkspaceSwitch active="namchin" /></div>
+            <div className="ac-side-bottom">
+                <ConsoleCommonNav active={null} href={cherryConsoleHref} />
+                <ConsoleWorkspaceSwitch active="namchin" />
+            </div>
         </aside>
         <main className="ac-main"><div className="ac-wrap">
             <header className="ac-top">

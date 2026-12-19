@@ -1,5 +1,5 @@
 import { createServerClient } from '@supabase/ssr';
-import { NextResponse, type NextRequest } from 'next/server';
+import { NextResponse, type NextFetchEvent, type NextRequest } from 'next/server';
 import {
     appRedirectUrlForRequest,
     CANONICAL_APP_ORIGIN,
@@ -16,6 +16,7 @@ import { isCherryPath } from '@/lib/services/cherry/paths';
 import { cherryDomainResponse } from '@/lib/services/cherry/public-domain';
 import { isKnownAiFetcher, isLegalPagePath } from '@/lib/services/seo/legal-page-crawlers';
 import { earlybirdReturnPath, earlybirdReturnQuerySelection } from '@/lib/services/earlybird/return-path';
+import { ANALYZER_VISIT_COOKIE, ANALYZER_VISIT_INTERVAL_SECONDS, shouldNoteAnalyzerVisit } from '@/lib/services/identity/analyzer-visit';
 
 const LEGACY_PUBLIC_HOSTNAMES = new Set([
     'www.yeosachin.com',
@@ -23,7 +24,7 @@ const LEGACY_PUBLIC_HOSTNAMES = new Set([
     'ai-yeosachinscanner.vercel.app',
 ]);
 
-export async function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest, event?: NextFetchEvent) {
     if (process.env.DEV_LIVE_WORKLOAD !== undefined || process.env.K_SERVICE?.startsWith('dev-live-')) {
         const { devLiveWorkerRequestBoundary } = await import('@/lib/services/dev-ui/live-runtime');
         const workerBoundary = devLiveWorkerRequestBoundary(request);
@@ -270,6 +271,20 @@ export async function proxy(request: NextRequest) {
             request.nextUrl.searchParams.get('redirectTo')
         );
         return redirectWithAuthCookies(redirectUrl);
+    }
+
+    // 판독기 최근 방문: recorded after the response, at most once per 10 minutes, and never in the way of the page.
+    if (user && deploymentBoundary === 'production' && shouldNoteAnalyzerVisit(request)) {
+        let noted: Promise<void>;
+        try {
+            noted = Promise.resolve(supabase.rpc('note_analyzer_visit')).then(() => undefined, () => undefined);
+        } catch {
+            noted = Promise.resolve();
+        }
+        event?.waitUntil(noted);
+        supabaseResponse.cookies.set(ANALYZER_VISIT_COOKIE, '1', {
+            maxAge: ANALYZER_VISIT_INTERVAL_SECONDS, path: '/', httpOnly: true, sameSite: 'lax', secure: true,
+        });
     }
 
     if (publicLegalPage) {

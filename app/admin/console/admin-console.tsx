@@ -4,9 +4,8 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { isAdminConsoleId } from '@/lib/contracts/admin-console';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { ApifyAccountCreditInventoryRow } from '@/lib/contracts/apify-account-credit-inventory';
 import type { OrderAuditSummary } from '@/lib/services/analysis/order-audit-bundle';
-import { APIFY_FREE_CREDENTIAL_SLOTS, type ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
+import { APIFY_FREE_CREDENTIAL_SLOTS } from '@/lib/services/instagram/providers/types';
 import {
     PAGE_SIZE,
     accountTone,
@@ -14,13 +13,12 @@ import {
     adminOrdersSchema,
     errorMessage,
     formatDateTime,
-    inventoryEnvelopeSchema,
     overviewSchema,
     requestJson,
     type AdminOrderRow,
     type ConsoleOverview,
 } from './console-data';
-import { AccountsView } from './accounts-view';
+import { ApifyAccountsSection, useApifyInventory } from './apify-inventory';
 import { PreflightView } from './preflight-view';
 import { OrderDetailView, OrderTimeline } from './order-detail-view';
 import { OrderHoldControl } from './order-hold-control';
@@ -30,7 +28,8 @@ import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters 
 import { ErrorNotice, Loading } from './console-ui';
 import { ResultFeedbackView } from './result-feedback-view';
 import { OverviewView } from './overview-view';
-import { UsersView, type UsersTab } from './users-view';
+import { CommonUsersView, parseCommonUsersTab, type CommonUsersTab as UsersTab } from './common-users-view';
+import { COMMON_USERS_DESCRIPTION, ConsoleCommonNav } from './console-common-nav';
 import { PipelineView } from './pipeline-view';
 import { ConsoleWorkspaceSwitch } from './console-workspace-switch';
 import type { PipelineMap } from '@/lib/services/admin/pipeline-map';
@@ -40,12 +39,14 @@ type OrderDetailLocation = { requestId: string | null; orderId: string | null };
 type Selection = OrderDetailLocation & { order?: AdminOrderRow };
 type OrderAuditHistory = 'list' | OrderDetailLocation;
 
-const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'users', 'pipeline', 'accounts'];
+/** This console's own menus; 유저 and Apify 계정 sit in the common menu at the sidebar foot. */
+const VIEWS: readonly View[] = ['overview', 'orders', 'preflight', 'feedback', 'pipeline'];
+const ALL_VIEWS: readonly View[] = [...VIEWS, 'users', 'accounts'];
 
 const TITLES: Record<View, { title: string; description: string }> = {
     overview: { title: '개요', description: '지금 조치가 필요한 항목과 리소스 상태를 한 화면에서 확인합니다.' },
     orders: { title: '주문 감사', description: '결제 완료된 모든 주문 · 감사 번들이 있으면 함께 표시합니다.' },
-    users: { title: '유저', description: '가입자 통계와 유저 DB 테이블' },
+    users: { title: '유저', description: COMMON_USERS_DESCRIPTION },
     accounts: { title: 'Apify 계정', description: `잔액 스냅샷과 배차 상태 · 유료 1개 + 무료 ${APIFY_FREE_CREDENTIAL_SLOTS.length}개` },
     preflight: { title: 'Preflight', description: '분석할 계정 입력 1회 = 1행 · 사전 점검 완료·실패·미요청과 실패 사유' },
     feedback: { title: '결과 피드백', description: '결과 페이지 하단에서 사용자가 남긴 피드백을 확인합니다.' },
@@ -56,8 +57,6 @@ function NavIcon({ view }: { view: View }) {
     const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };
     if (view === 'overview') return <svg {...common}><rect x="3" y="3" width="7" height="9" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="16" width="7" height="5" rx="1.5" /></svg>;
     if (view === 'orders') return <svg {...common}><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3 6h.01M3 12h.01M3 18h.01" /></svg>;
-    if (view === 'users') return <svg {...common}><circle cx="12" cy="8" r="4" /><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8" /></svg>;
-    if (view === 'accounts') return <svg {...common}><rect x="2" y="6" width="20" height="13" rx="2" /><path d="M2 10h20M6 15h4" /></svg>;
     if (view === 'pipeline') return <svg {...common}><rect x="3" y="3" width="6" height="6" rx="1.5" /><rect x="15" y="3" width="6" height="6" rx="1.5" /><rect x="9" y="15" width="6" height="6" rx="1.5" /><path d="M6 9v2a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V9M12 13v2" /></svg>;
     if (view === 'preflight') return <svg {...common}><path d="M9 11l3 3L22 4" /><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" /></svg>;
     if (view === 'feedback') return <svg {...common}><path d="M21 11.5a8 8 0 0 1-8 8H5l1.5-3.2A8 8 0 1 1 21 11.5Z" /><path d="M9 10h7m-7 4h5" /></svg>;
@@ -66,7 +65,7 @@ function NavIcon({ view }: { view: View }) {
 
 function parseView(value: string | undefined): View {
     if (value === 'leads') return 'preflight';
-    return VIEWS.includes(value as View) ? value as View : 'overview';
+    return ALL_VIEWS.includes(value as View) ? value as View : 'overview';
 }
 
 function orderAuditHistory(state: { orderAudit?: OrderAuditHistory } | null): OrderAuditHistory | undefined {
@@ -98,7 +97,7 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
     pipelineMap?: PipelineMap;
 }) {
     const [view, setView] = useState<View>(() => initialCustomerOrderId ? 'users' : initialOrderId || initialOrderSearch || isAdminConsoleId(initialRequestId) ? 'orders' : parseView(initialView));
-    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId || initialTab === 'table' ? 'table' : 'stats'));
+    const [usersTab, setUsersTab] = useState<UsersTab>(() => (initialCustomerOrderId ? 'table' : parseCommonUsersTab(initialTab)));
     const [customerOrderId, setCustomerOrderId] = useState(initialCustomerOrderId);
     const [searchOpen, setSearchOpen] = useState(false);
     const mainRef = useRef<HTMLElement>(null);
@@ -145,11 +144,8 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
     const [overview, setOverview] = useState<ConsoleOverview | null>(null);
     const [overviewError, setOverviewError] = useState<string | null>(null);
 
-    const [inventory, setInventory] = useState<readonly ApifyAccountCreditInventoryRow[] | null>(null);
-    const [inventoryError, setInventoryError] = useState<string | null>(null);
-    const [inventoryActionError, setInventoryActionError] = useState<string | null>(null);
-    const [busySlot, setBusySlot] = useState<ApifyCredentialSlot | null>(null);
-    const [paidBusy, setPaidBusy] = useState(false);
+    const apify = useApifyInventory();
+    const { inventory, loadError: inventoryError, load: loadInventory, clearActionError: clearInventoryActionError } = apify;
 
     const [orders, setOrders] = useState<readonly AdminOrderRow[]>([]);
     const [ordersCursor, setOrdersCursor] = useState<string | null>(null);
@@ -181,17 +177,6 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             setOverview(await requestJson('/api/admin/overview', overviewSchema));
         } catch (caught) {
             setOverviewError(errorMessage(caught, '개요 지표를 불러오지 못했습니다.'));
-        }
-    }, []);
-
-    const loadInventory = useCallback(async () => {
-        setInventoryError(null);
-        try {
-            setInventory((await requestJson('/api/admin/apify-accounts', inventoryEnvelopeSchema)).inventory);
-            setInventoryActionError(null);
-        } catch (caught) {
-            setInventory(null);
-            setInventoryError(errorMessage(caught, '계정 상태를 불러오지 못했습니다.'));
         }
     }, []);
 
@@ -255,50 +240,14 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
         refreshAll(!selection);
     };
 
-    const toggleExclusion = useCallback(async (row: ApifyAccountCreditInventoryRow) => {
-        setBusySlot(row.credentialSlot);
-        setInventoryActionError(null);
-        try {
-            const body = await requestJson('/api/admin/apify-accounts', inventoryEnvelopeSchema, {
-                method: 'PATCH',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ credentialSlot: row.credentialSlot, excluded: !row.manuallyExcluded }),
-            });
-            setInventory(body.inventory);
-        } catch (caught) {
-            setInventoryActionError(errorMessage(caught, '배차 상태를 저장하지 못했습니다.'));
-        } finally {
-            setBusySlot(null);
-        }
-    }, []);
-
-    const refreshPaid = useCallback(async () => {
-        setPaidBusy(true);
-        setInventoryActionError(null);
-        try {
-            const body = await requestJson('/api/admin/apify-accounts', inventoryEnvelopeSchema, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'refresh-paid-secondary' }),
-            });
-            setInventory(body.inventory);
-        } catch (caught) {
-            setInventoryActionError(errorMessage(caught, '유료 계정 잔액을 새로고침하지 못했습니다.'));
-            // The refresh may still have landed server-side; show the latest snapshot.
-            void loadInventory();
-        } finally {
-            setPaidBusy(false);
-        }
-    }, [loadInventory]);
-
     const showList = useCallback((next: View, resetScroll = true) => {
         setView(next);
         setSelection(null);
         setDetailSummary(null);
-        setInventoryActionError(null);
+        clearInventoryActionError();
         setSearchError(null);
         if (resetScroll) scrollTop();
-    }, [scrollTop]);
+    }, [clearInventoryActionError, scrollTop]);
 
     const go = useCallback((next: View) => {
         const entry = orderAuditHistory(window.history.state);
@@ -375,7 +324,7 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             }
             const orderId = params.get('customerOrderId') ?? '';
             setCustomerOrderId(isAdminConsoleId(orderId) ? orderId : undefined);
-            if (params.get('view') === 'users') setUsersTab(params.get('tab') === 'table' ? 'table' : 'stats');
+            if (params.get('view') === 'users') setUsersTab(parseCommonUsersTab(params.get('tab')));
             showList(parseView(params.get('view') ?? undefined), false);
         };
         window.addEventListener('popstate', onPopState);
@@ -409,7 +358,6 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
     const counts: Partial<Record<View, number>> = {
         overview: orderAttention + accountAttention,
         orders: orderAttention,
-        accounts: accountAttention,
     };
 
     const loadedOrderDetail = orderDetail?.key === detailKey ? orderDetail : undefined;
@@ -473,27 +421,18 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
             onOpenOrders={() => go('orders')}
         />;
     } else if (view === 'users') {
-        body = <UsersView tab={usersTab} customerOrderId={customerOrderId} refreshVersion={refreshVersion} onRefresh={refreshVisible} />;
+        body = <CommonUsersView tab={usersTab} onTabChange={switchUsersTab} customerOrderId={customerOrderId} refreshVersion={refreshVersion} onRefresh={refreshVisible} />;
     } else if (view === 'feedback') {
         body = <ResultFeedbackView key={refreshVersion} />;
     } else if (view === 'accounts') {
-        body = <AccountsView
-            inventory={inventory}
-            loadError={inventoryError}
-            actionError={inventoryActionError}
-            busySlot={busySlot}
-            paidBusy={paidBusy}
-            onRetry={() => void loadInventory()}
-            onToggle={row => void toggleExclusion(row)}
-            onRefreshPaid={() => void refreshPaid()}
-        />;
+        body = <ApifyAccountsSection state={apify} />;
     } else if (view === 'pipeline') {
         body = pipelineMap ? <PipelineView map={pipelineMap} /> : <p className="ac-alert ac-alert--soft">파이프라인 맵을 불러오지 못했습니다.</p>;
     } else if (view === 'preflight') {
         body = <PreflightView refreshVersion={refreshVersion} />;
     }
 
-    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || view === 'feedback' || (view === 'users' && usersTab === 'table'));
+    const fixedLayout = !selection && (view === 'orders' || view === 'preflight' || view === 'feedback' || (view === 'users' && (usersTab === 'table' || Boolean(customerOrderId))));
 
     return <div className="ac-app">
         <aside className="ac-side">
@@ -515,6 +454,11 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                 </button>)}
             </nav>
             <div className="ac-side-bottom">
+                <ConsoleCommonNav
+                    active={!selection && (view === 'users' || view === 'accounts') ? view : null}
+                    onSelect={go}
+                    counts={{ accounts: accountAttention }}
+                />
                 <ConsoleWorkspaceSwitch active="yeosachin" />
                 <div className="ac-side-foot"><span className="ac-live-dot" />operator session<br />응답 캐시 private / no-store<br />확인할 수 없는 값은 <b>미상</b>으로 표시</div>
             </div>
@@ -550,16 +494,6 @@ export function AdminConsole({ initialRequestId, initialOrderId, initialView, in
                     <button type="button" className="ac-btn" onClick={refreshVisible}>새로고침</button>
                 </div>
             </header>
-            {view === 'users' && !selection ? <div className="ac-subtabs" role="tablist" aria-label="유저 화면">
-                {(['stats', 'table'] as const).map(tab => <button
-                    key={tab}
-                    type="button"
-                    role="tab"
-                    aria-selected={usersTab === tab}
-                    className={usersTab === tab ? 'is-on' : undefined}
-                    onClick={() => switchUsersTab(tab)}
-                >{tab === 'stats' ? '통계' : 'DB 테이블'}</button>)}
-            </div> : null}
             {searchError ? <p className="ac-alert ac-alert--soft" role="status">{searchError}</p> : null}
             {view === 'orders' && <OrdersView
                 rows={orders}

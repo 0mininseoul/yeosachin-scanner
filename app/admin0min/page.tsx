@@ -9,6 +9,7 @@ import {
 } from '@/lib/services/analysis/score-audit';
 import { AdminConsole } from '../admin/console/admin-console';
 import { CherryServiceConsole } from '../admin/console/cherry-service-console';
+import { CHERRY_CONSOLE_VIEWS } from '../admin/console/cherry-console-views';
 import { NamchinWaitlistConsole } from '../admin/console/namchin-waitlist-console';
 import { buildPipelineMap } from '@/lib/services/admin/pipeline-map';
 import { isDevUiDeploymentContext } from '@/lib/constants/dev-ui';
@@ -148,8 +149,12 @@ export default async function AnalysisAuditPage({
     if (decision !== 'authorized') return <ConsoleAccessState state={decision} destination={destination} />;
 
     if (namchinWorkspace) {
-        return params.view === 'overview' || params.view === 'service' || params.view === 'lookups' || params.view === 'members' || params.view === 'subscriptions'
-            ? <CherryServiceConsole view={params.view} /> : <NamchinWaitlistConsole />;
+        // 회원 (view=members) moved into the common 유저 menu; old links land on its 체리 DB view.
+        if (params.view === 'members') return <CherryServiceConsole view="users" initialTab="table" initialUsersScope="cherry" />;
+        const cherryView = CHERRY_CONSOLE_VIEWS.find(view => view === params.view);
+        return cherryView
+            ? <CherryServiceConsole view={cherryView} initialTab={typeof params.tab === 'string' ? params.tab : undefined} />
+            : <NamchinWaitlistConsole />;
     }
 
     return <AdminConsole

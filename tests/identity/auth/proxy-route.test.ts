@@ -395,6 +395,39 @@ describe('authentication proxy redirects', () => {
         expect(later.headers.get('set-cookie') ?? '').not.toContain('kakao_signup_attribution=');
     });
 
+    it('notes a signed-in analyzer page view once per 10 minutes, after the response, and skips Cherry, the console and prefetches', async () => {
+        const rpc = vi.fn().mockResolvedValue({ data: null, error: null });
+        mocks.createServerClient.mockImplementation(() => ({
+            auth: { getUser: async () => ({ data: { user: { id: '123e4567-e89b-42d3-a456-426614174000' } }, error: null }) },
+            rpc,
+        }));
+        const waitUntil = vi.fn();
+        const event = { waitUntil } as unknown as Parameters<typeof proxy>[1];
+        const page = await proxy(new NextRequest('https://yeosachin.com/analyze'), event);
+        expect(rpc).toHaveBeenCalledWith('note_analyzer_visit');
+        expect(waitUntil).toHaveBeenCalledTimes(1);
+        const cookie = page.headers.get('set-cookie') ?? '';
+        expect(cookie).toContain('analyzer_visit_noted=1');
+        expect(cookie).toContain('Max-Age=600');
+        expect(cookie).toContain('HttpOnly');
+
+        rpc.mockClear();
+        await proxy(new NextRequest('https://yeosachin.com/mypage', { headers: { cookie: 'analyzer_visit_noted=1' } }), event);
+        await proxy(new NextRequest('https://yeosachin.com/cherry/home'), event);
+        await proxy(new NextRequest('https://yeosachin.com/admin0min?view=users'), event);
+        await proxy(new NextRequest('https://yeosachin.com/analyze', { headers: { 'next-router-prefetch': '1' } }), event);
+        await proxy(new NextRequest('https://yeosachin.com/analyze', { method: 'POST' }), event);
+        expect(rpc).not.toHaveBeenCalled();
+
+        // A failing write never reaches the page, and an anonymous visitor writes nothing.
+        rpc.mockImplementationOnce(() => { throw new Error('offline'); });
+        expect((await proxy(new NextRequest('https://yeosachin.com/'), event)).headers.get('x-middleware-next')).toBe('1');
+        mocks.createServerClient.mockImplementation(() => ({ auth: { getUser: async () => ({ data: { user: null }, error: null }) }, rpc }));
+        rpc.mockClear();
+        await proxy(new NextRequest('https://yeosachin.com/analyze'), event);
+        expect(rpc).not.toHaveBeenCalled();
+    });
+
     it('permanently redirects browser requests from legacy public domains', async () => {
         const response = await proxy(new NextRequest(
             'https://www.yeosachin.com/analyze?autostart=1'
