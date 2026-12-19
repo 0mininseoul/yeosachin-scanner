@@ -56,25 +56,30 @@ describe('POST /api/cherry/private-requests', () => {
     });
 });
 
+const images = vi.hoisted(() => ({ remove: vi.fn(async () => undefined) }));
 vi.mock('@/lib/services/cherry/billing', () => ({ forgetCherryBillingKey: vi.fn(async () => undefined) }));
-vi.mock('@/lib/services/cherry/images', () => ({ deleteCherryImages: vi.fn(async () => undefined) }));
+vi.mock('@/lib/services/cherry/images', () => ({ deleteCherryImages: images.remove }));
 
 describe('leaving members', () => {
-    it('forgets their private-account requests along with the rest of Cherry', async () => {
-        mocks.rpc.mockReset().mockResolvedValue({ data: [], error: null });
-        const { purgeCherryAccount } = await import('@/lib/services/cherry/account');
-        await purgeCherryAccount(USER);
-        const calls = mocks.rpc.mock.calls.map(([name]) => name);
-        expect(calls).toContain('cherry_forget_private_requests');
-        expect(calls.indexOf('cherry_forget_private_requests')).toBeLessThan(calls.indexOf('cherry_purge_account'));
+    it('end their Cherry, then lose only the report\'s profile pictures, files before records', async () => {
+        mocks.rpc.mockReset().mockImplementation(async (name: string) => ({ data: name === 'cherry_withdraw_account' ? null : ['key'], error: null }));
+        images.remove.mockClear().mockRejectedValueOnce(new Error('CHERRY_IMAGE_DELETE_FAILED'));
+        const called = () => mocks.rpc.mock.calls.map(([name]) => name);
+        const { forgetCherryReportPictures, withdrawCherryAccount } = await import('@/lib/services/cherry/account');
+        await withdrawCherryAccount(USER);
+        expect(called()).toEqual(['cherry_withdraw_account']);
+        mocks.rpc.mockClear();
+        // The records, and so the keys, are still there for the next try.
+        await expect(forgetCherryReportPictures(USER)).rejects.toThrow('CHERRY_IMAGE_DELETE_FAILED');
+        expect(called()).toEqual(['cherry_account_avatar_keys']);
+        mocks.rpc.mockClear();
+        await forgetCherryReportPictures(USER);
+        expect(called()).toEqual(['cherry_account_avatar_keys', 'cherry_forget_account_avatars']);
     });
 
-    it('still leaves when the request table is not deployed yet', async () => {
-        mocks.rpc.mockReset().mockImplementation(async (name: string) => name === 'cherry_forget_private_requests'
-            ? { data: null, error: { code: 'PGRST202', message: 'missing' } }
-            : { data: [], error: null });
-        const { purgeCherryAccount } = await import('@/lib/services/cherry/account');
-        await expect(purgeCherryAccount(USER)).resolves.toBeUndefined();
-        expect(mocks.rpc.mock.calls.map(([name]) => name)).toContain('cherry_purge_account');
+    it('stops the withdrawal when that fails, before the account loses the contacts an operator needs', async () => {
+        mocks.rpc.mockReset().mockResolvedValue({ data: null, error: { code: '57014' } });
+        const { withdrawCherryAccount } = await import('@/lib/services/cherry/account');
+        await expect(withdrawCherryAccount(USER)).rejects.toThrow('CHERRY_DATABASE_ERROR');
     });
 });

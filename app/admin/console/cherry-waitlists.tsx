@@ -57,7 +57,7 @@ function WaitlistCard({ id, title, description, list, tooLarge, maxRelationships
     const columns = ['신청 시각', '등록하려던 계정', '회원', '팔로워', '팔로잉', '합계',
         ...(tooLarge ? ['걸린 한도', `지금 한도${maxRelationships === null ? '' : ` ${COUNT.format(maxRelationships)}명`}`] : []), '알림'];
     const [query, setQuery] = useState('');
-    const fits = list?.rows.filter(row => row.fitsNow && !row.notifiedAt).length ?? 0;
+    const fits = list?.rows.filter(row => row.fitsNow && !row.notifiedAt && !row.withdrawn).length ?? 0;
     const summary = list ? [
         `알림 대기 ${COUNT.format(list.waiting)}명`,
         tooLarge ? `그중 지금 등록 가능 ${COUNT.format(fits)}명` : null,
@@ -84,7 +84,7 @@ function WaitlistCard({ id, title, description, list, tooLarge, maxRelationships
                         <td>{row.fitsNow ? <Chip tone="ok">지금 등록 가능</Chip>
                             : <span className="ac-muted">{row.total === null ? '수 모름' : '아직 초과'}</span>}</td>
                     </> : null}
-                    <td>{row.notifiedAt ? <Chip tone="none">{cherryWaitlistNotice(row.notifiedAt)}</Chip>
+                    <td>{row.withdrawn ? <Chip tone="none">탈퇴</Chip> : row.notifiedAt ? <Chip tone="none">{cherryWaitlistNotice(row.notifiedAt)}</Chip>
                         : <Chip tone="warn">{cherryWaitlistNotice(null)}</Chip>}</td>
                 </tr>)}</tbody>
         </table></div>

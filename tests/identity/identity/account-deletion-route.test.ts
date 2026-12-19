@@ -17,6 +17,7 @@ vi.mock('@/lib/services/identity/account-deletion', async (importOriginal) => ({
 }));
 
 import { POST } from '@/app/api/account/delete/route';
+import { AccountDeletionError } from '@/lib/services/identity/account-deletion';
 
 function request(body: unknown, origin = 'https://example.test') {
     return new Request('https://example.test/api/account/delete', {
@@ -54,5 +55,22 @@ describe('account deletion route', () => {
         expect(await response.json()).toEqual({ deleted: true });
         expect(mocks.deleteAccount).toHaveBeenCalledWith('6d809496-1cb8-4e4f-a081-8efc14a7a64c');
         expect(mocks.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    });
+
+    it('signs out an account that is already gone even when its job record could not be closed', async () => {
+        mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_COMPLETION_FAILED'));
+        expect((await POST(request({ confirmation: '탈퇴' }))).status).toBe(200);
+        expect(mocks.signOut).toHaveBeenCalledOnce();
+        mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
+        expect((await POST(request({ confirmation: '탈퇴' }))).status).toBe(503);
+        expect(mocks.signOut).toHaveBeenCalledOnce();
+    });
+
+    it('tells an operator account apart from a failure, and leaves it signed in', async () => {
+        mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_NOT_ALLOWED'));
+        const response = await POST(request({ confirmation: '탈퇴' }));
+        expect(response.status).toBe(403);
+        expect(await response.json()).toEqual({ code: 'ACCOUNT_DELETION_NOT_ALLOWED' });
+        expect(mocks.signOut).not.toHaveBeenCalled();
     });
 });

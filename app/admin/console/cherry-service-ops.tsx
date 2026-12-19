@@ -32,6 +32,7 @@ const REFUND_STATUS: Record<string, string> = {
 const END_REASONS: Record<string, string> = {
     operator: '운영자 종료', target_private: '비공개 전환', target_not_found: '확인 불가', target_too_large: '인원 초과',
     target_blocked: '등록 차단', target_reported: '신고 영구 차단', baseline_failed: '첫 목록 실패', payment_lapsed: '갱신 확인 없음',
+    account_deleted: '회원 탈퇴',
 };
 const SUBSCRIPTION_STATUS: Record<string, { label: string; tone: ChipTone }> = {
     preparing: { label: '첫 목록 대기', tone: 'warn' }, active: { label: '이용 중', tone: 'ok' },
@@ -40,7 +41,8 @@ const SUBSCRIPTION_STATUS: Record<string, { label: string; tone: ChipTone }> = {
 const NOTIFICATION_STATUS: Record<string, string> = { failed: '실패', unconfirmed: '결과 모름', canceled: '보내지 않음' };
 const REVIEW_REASONS: Record<string, string> = {
     amount_or_product_mismatch: '결제 금액이나 상품이 주문과 달라요', amount_mismatch: '갱신 금액이 구독 금액과 달라요',
-    order_closed: '이미 닫힌 주문에 결제가 왔어요', subscription_ended: '끝난 구독에 결제가 왔어요', already_subscribed: '이미 이용 중인 회원이 또 결제했어요',
+    order_closed: '이미 닫힌 주문에 결제가 왔어요. 환불하고, 그로블이면 정기결제도 해지해요',
+    subscription_ended: '끝난 구독에 결제가 왔어요. 환불하고, 그로블이면 정기결제도 해지해요', already_subscribed: '이미 이용 중인 회원이 또 결제했어요',
 };
 const PAYMENT_EVENTS: Record<string, string> = {
     cancel_requested: '구매자 취소 요청', unmatched: '주문을 찾지 못한 결제', renewal_before_initial: '첫 결제보다 먼저 온 갱신 결제',
@@ -48,6 +50,9 @@ const PAYMENT_EVENTS: Record<string, string> = {
 
 function text(value: unknown): string {
     return value === null || value === undefined || value === '' ? '-' : String(value);
+}
+function ContactPhone({ value }: { value: string | null }) {
+    return <span className="ac-tabular" style={{ whiteSpace: 'nowrap' }}>{value ? value.replace(/^\+8210(\d{4})(\d{4})$/, '010-$1-$2') : '-'}</span>;
 }
 function when(value: unknown): string {
     return typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
@@ -273,10 +278,12 @@ function Inbox({ overview, reports, busy, act, reload }: {
             key: 'groble-cancel', category: 'money', title: '그로블 정기결제 해지', count: overview.grobleCancelNeeded.length,
             help: '체리에서는 끝났지만 그로블의 해지·종료 알림을 받지 못했어요. 그로블에서 해지하면 알림이 와서 빠져요.',
             rows: overview.grobleCancelNeeded.map(row => <li key={String(row.id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span className="ac-ops-member">{row.member_name ?? '이름 없음'}</span><span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.recipient_email)}</span></div>
+                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span className="ac-ops-member">{row.member_name ?? '이름 없음'}</span>{row.withdrawn ? <Chip tone="none">탈퇴</Chip> : null}
+                    <span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.member_email ?? row.recipient_email)}{row.withdrawn ? <> · <ContactPhone value={row.member_phone} /></> : null}</span></div>
                 <p className="ac-ops-line">정기결제 해지 필요 <span className="ac-ops-dim">(체리에서는 {when(row.ended_at)} 종료 · {END_REASONS[String(row.status_reason)] ?? text(row.status_reason)})</span></p>
                 <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
-                    onClick={() => void act({ action: 'groble_cancel_done', subscriptionId: String(row.id) }, '그로블에서 이 정기결제를 해지했나요?')}>해지 완료</button></div>
+                    onClick={() => void act({ action: 'groble_cancel_done', subscriptionId: String(row.id) },
+                        row.withdrawn ? '그로블에서 이 정기결제를 해지했나요? 탈퇴한 회원이라, 남은 환불이 없으면 이름·이메일·전화번호도 함께 삭제해요.' : '그로블에서 이 정기결제를 해지했나요?')}>해지 완료</button></div>
             </li>),
         },
         {

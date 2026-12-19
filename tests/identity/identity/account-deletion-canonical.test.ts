@@ -20,7 +20,8 @@ describe('account deletion canonical maintenance mirror', () => {
         const mirrorMaintenanceJob = vi.fn(async () => ({ status: 'mirrored' }));
 
         await deleteAccountPermanently(accountId, {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: false,
@@ -43,7 +44,8 @@ describe('account deletion canonical maintenance mirror', () => {
         const deleteAuthUser = vi.fn(async () => undefined);
 
         await deleteAccountPermanently(accountId, {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser,
             dualWrite: false,

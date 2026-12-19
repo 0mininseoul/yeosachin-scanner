@@ -6,10 +6,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { cherryCompletedView } from '@/components/cherry/after-pay';
 import { CherryHomeView } from '@/components/cherry/home-view';
+import { CherryFooter } from '@/components/cherry/shell';
 import { CHERRY_EVENTS } from '@/lib/services/analytics';
 import type { CherrySubscription } from '@/lib/services/cherry/store';
 
 const tracked = vi.hoisted(() => ({ event: vi.fn<(...args: unknown[]) => boolean>(() => true) }));
+vi.mock('@/app/cherry/actions', () => ({ signOutOfCherry: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh() {} }) }));
 vi.mock('@/lib/services/analytics', async original => ({
     ...await original<typeof import('@/lib/services/analytics')>(), trackEvent: tracked.event,
@@ -172,5 +174,56 @@ describe('cherry Kakao channel card', () => {
         await act(async () => link.click());
         expect(tracked.event).toHaveBeenCalledWith(CHERRY_EVENTS.CHANNEL_ADD_CLICKED, { placement: 'home' });
         act(() => root.unmount());
+    });
+});
+
+describe('회원 탈퇴 in the footer of 내 서비스', () => {
+    async function openSheet(plan: 'none' | 'pending' | 'running' | 'recurring', fetchMock = vi.fn()) {
+        vi.stubGlobal('fetch', fetchMock);
+        const host = document.body.appendChild(document.createElement('div'));
+        const root = createRoot(host);
+        await act(async () => root.render(<CherryFooter live={false} withdrawal={plan} />));
+        const press = async (label: string) => act(async () => {
+            [...host.querySelectorAll('button')].find(button => button.textContent === label)?.click();
+        });
+        await press('회원 탈퇴');
+        return { host, press, close: () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); } };
+    }
+
+    it('is the last link, and only where it is asked for', () => {
+        expect(renderToStaticMarkup(<CherryFooter live={false} />)).not.toContain('회원 탈퇴');
+        const html = renderToStaticMarkup(<CherryFooter live={false} withdrawal="none" />);
+        expect([...html.matchAll(/>([^<>]+)<\/(?:a|button)>/g)].map(match => match[1])).toEqual(['이용약관', '개인정보처리방침', '신고', '회원 탈퇴']);
+    });
+
+    it('says what a running plan loses and never mentions the analyzer', async () => {
+        const recurring = await openSheet('recurring');
+        const text = recurring.host.querySelector('[role="dialog"]')?.textContent ?? '';
+        expect(text).toContain('환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 contact@ascentum.co.kr로 먼저 문의해 주세요.');
+        expect(text).toContain('그로블 정기결제는 저희가 해지해 드려요.');
+        expect(text).not.toContain('판독');
+        recurring.close();
+        const none = await openSheet('none');
+        expect(none.host.textContent).not.toContain('환불');
+        expect(none.host.textContent).not.toContain('연락처');
+        none.close();
+        // Nothing runs, but the contacts stay until our own work is done: the member is told.
+        const pending = await openSheet('pending');
+        expect(pending.host.textContent).toContain('이름과 연락처는 남은 처리를 마친 뒤에 지워요.');
+        pending.close();
+    });
+
+    it('withdraws once, then says so; a refused or failed request keeps the sheet open to try again', async () => {
+        const fetchMock = vi.fn()
+            .mockResolvedValueOnce({ ok: false, json: async () => ({ code: 'ACCOUNT_DELETION_NOT_ALLOWED' }) })
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ deleted: true }) });
+        const sheet = await openSheet('none', fetchMock);
+        expect(fetchMock).not.toHaveBeenCalled();
+        await sheet.press('탈퇴하기');
+        expect(sheet.host.querySelector('[role="alert"]')?.textContent).toBe('운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.');
+        await sheet.press('탈퇴하기');
+        expect(sheet.host.querySelector('[role="dialog"]')?.textContent).toContain('탈퇴했어요');
+        expect(fetchMock.mock.calls.map(([url, init]) => [url, init.body])).toEqual(Array(2).fill(['/api/account/delete', '{"confirmation":"탈퇴"}']));
+        sheet.close();
     });
 });
