@@ -254,6 +254,7 @@ function Inbox({ overview, reports, busy, act, reload }: {
                     && now - Date.parse(refund.updated_at) < 15 * 60_000;
                 return <li key={String(refund.id)} className="ac-ops-row">
                     <div className="ac-ops-meta"><b>@{text(subscription?.target_username)}</b>
+                        <span className="ac-ops-member">{refund.member_name ?? '이름 없음'}</span>
                         <span>{groble ? `그로블${subscription?.groble_cycle_months ? ` ${subscription.groble_cycle_months}개월 정기` : ''}` : text(payment?.provider)} · {REFUND_REASONS[String(refund.reason)] ?? text(refund.reason)} · {when(refund.requested_at)}</span></div>
                     <p className="ac-ops-line"><b className="ac-tabular">{amount}</b> 환불{payment?.amount_krw && Number(payment.amount_krw) !== Number(refund.amount_krw)
                         ? <span className="ac-ops-dim"> (결제 {WON.format(Number(payment.amount_krw))}원 중 남은 기간)</span> : null}
@@ -272,7 +273,7 @@ function Inbox({ overview, reports, busy, act, reload }: {
             key: 'groble-cancel', category: 'money', title: '그로블 정기결제 해지', count: overview.grobleCancelNeeded.length,
             help: '체리에서는 끝났지만 그로블의 해지·종료 알림을 받지 못했어요. 그로블에서 해지하면 알림이 와서 빠져요.',
             rows: overview.grobleCancelNeeded.map(row => <li key={String(row.id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.recipient_email)}</span></div>
+                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span className="ac-ops-member">{row.member_name ?? '이름 없음'}</span><span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.recipient_email)}</span></div>
                 <p className="ac-ops-line">정기결제 해지 필요 <span className="ac-ops-dim">(체리에서는 {when(row.ended_at)} 종료 · {END_REASONS[String(row.status_reason)] ?? text(row.status_reason)})</span></p>
                 <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
                     onClick={() => void act({ action: 'groble_cancel_done', subscriptionId: String(row.id) }, '그로블에서 이 정기결제를 해지했나요?')}>해지 완료</button></div>
