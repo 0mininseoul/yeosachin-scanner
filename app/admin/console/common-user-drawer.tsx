@@ -167,7 +167,7 @@ function accountFields(row: CommonUserRow): [string, ReactNode][] {
         ['로그인 수단', row.provider === 'kakao' ? '카카오' : row.provider || '—'],
         ['계정 상태', withdrawalStatus(row)?.label ?? (row.lifecycle === 'active' ? '정상' : row.lifecycle || '미상')],
     ];
-    if (row.withdrawal_state) fields.push(['탈퇴 시각', dateTime(row.withdrawn_at)]);
+    if (row.withdrawal_state) fields.push(['탈퇴 시각', dateTime(row.withdrawn_at)], ['탈퇴 사유', row.withdrawal_reason || '—']);
     if (row.withdrawn_contacts) fields.push(['보관 중인 연락처', '체리 그로블 해지·환불을 마치면 지워집니다']);
     if (y) fields.push(
         ['위여 가입', dateTime(y.joined_at)],

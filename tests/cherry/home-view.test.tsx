@@ -213,17 +213,43 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         pending.close();
     });
 
-    it('withdraws once, then says so; a refused or failed request keeps the sheet open to try again', async () => {
+    it('asks why on a second sheet, then withdraws and says goodbye; a refused request can be tried again', async () => {
         const fetchMock = vi.fn()
             .mockResolvedValueOnce({ ok: false, json: async () => ({ code: 'ACCOUNT_DELETION_NOT_ALLOWED' }) })
             .mockResolvedValueOnce({ ok: true, json: async () => ({ deleted: true }) });
         const sheet = await openSheet('none', fetchMock);
+        const dialog = () => sheet.host.querySelector('[role="dialog"]')!;
+        await sheet.press('탈퇴하기');
         expect(fetchMock).not.toHaveBeenCalled();
-        await sheet.press('탈퇴하기');
-        expect(sheet.host.querySelector('[role="alert"]')?.textContent).toBe('운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.');
-        await sheet.press('탈퇴하기');
-        expect(sheet.host.querySelector('[role="dialog"]')?.textContent).toContain('탈퇴했어요');
-        expect(fetchMock.mock.calls.map(([url, init]) => [url, init.body])).toEqual(Array(2).fill(['/api/account/delete', '{"confirmation":"탈퇴"}']));
+        expect(dialog().querySelector('h2')?.textContent).toBe('정말요? ㅠㅠ 왜인지 궁금해요..');
+        expect(document.activeElement).toBe(dialog());
+        expect([...dialog().querySelectorAll('option')].map(option => option.textContent)).toEqual([
+            '이유를 알려 주세요', '궁금한 게 다 풀렸어요', '등록할 사람이 없어요', '애인이 맞팔 변화가 별로 없어요', '결과가 정확하지 않은 것 같아요',
+            '가격이 부담돼요', '상대방이 알게 될까 봐 걱정돼요', '직접 입력',
+        ]);
+        // Nobody is told the answer can be left out, though it can (owner, 2026-12-19).
+        expect(dialog().textContent).not.toContain('선택');
+        expect(dialog().querySelector('textarea')).toBeNull();
+
+        // The second tap of a double tap on 탈퇴하기 lands on this button and must not withdraw anyone.
+        await sheet.press('제출하고 탈퇴하기');
+        expect(fetchMock).not.toHaveBeenCalled();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600);
+        await sheet.press('제출하고 탈퇴하기');
+        expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.');
+        const fill = async (field: HTMLSelectElement | HTMLTextAreaElement, value: string) => act(async () => {
+            Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event(field instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+        });
+        await fill(dialog().querySelector('select')!, '직접 입력');
+        await fill(dialog().querySelector('textarea')!, '  알림이 늦어요  ');
+        await sheet.press('제출하고 탈퇴하기');
+        expect(dialog().textContent).toBe('탈퇴가 완료되었어요.조심히 가세요오....😢확인');
+        expect(fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([
+            ['/api/account/delete', { confirmation: '탈퇴' }],
+            ['/api/account/delete', { confirmation: '탈퇴', reason: '알림이 늦어요' }],
+        ]);
+        clock.mockRestore();
         sheet.close();
     });
 });

@@ -340,7 +340,7 @@ td.ac-empty { text-align: center; }
 .ac-user-feedback-list p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; }
 .ac-user-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0 24px; margin: 0; padding: 14px 18px; background: #fafbfc; }
 .ac-user-fields div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px dashed var(--ac-line); font-size: 13px; }
-.ac-user-fields dt { color: var(--ac-muted); font-weight: 500; }
+.ac-user-fields dt { flex: none; color: var(--ac-muted); font-weight: 500; }
 .ac-user-fields dt small { display: block; font-size: 11px; color: #8a929e; }
 .ac-user-fields dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 

@@ -10,7 +10,7 @@ const migrations = [
     '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql', '20261208180000_cherry_regular_price_offers.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
     '20261208213000_cherry_tester_zero_amount_payment.sql', '20261209090000_cherry_profile_avatars.sql',
-    '20261219100000_cherry_member_withdrawal.sql',
+    '20261219100000_cherry_member_withdrawal.sql', '20261219125000_cherry_withdrawal_reasons.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -30,7 +30,7 @@ async function count(sql: string, params: unknown[] = []): Promise<number> {
 beforeAll(async () => {
     db = await PGlite.create();
     await db.exec(`
-        create role anon nologin; create role authenticated nologin; create role service_role nologin;
+        create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
         create table public.users (
             id uuid primary key, email text, name text, provider text, lifecycle text not null default 'active',
             phone_number_normalized text, phone_number_verification_source text
@@ -427,9 +427,21 @@ describe('cherry member withdrawal', () => {
             await db.exec(`set role ${role}`);
             await expect(db.query('select * from public.cherry_withdrawn_contacts')).rejects.toThrow('permission denied');
             await expect(rpc('cherry_withdraw_account($1)', [OTHER])).rejects.toThrow('permission denied');
+            await expect(db.query('select * from public.cherry_withdrawal_reasons')).rejects.toThrow('permission denied');
             await db.exec('reset role');
         }
         await db.exec('set role service_role');
+        const explain = (reason: string) => db.query('insert into public.cherry_withdrawal_reasons (account_id, reason) values ($1, $2)', [USER, reason]);
+        await expect(explain('가'.repeat(501))).rejects.toThrow('check constraint');
+        await explain('가'.repeat(500));
+        // saveCherryWithdrawalReason counts on this code to let the first answer stand.
+        await expect(explain('다른 이유')).rejects.toMatchObject({ code: '23505' });
+        // Kept for a year, then dropped by the daily clean-up.
+        await rpc('cherry_retention_batch(10)');
+        expect(await count('public.cherry_withdrawal_reasons')).toBe(1);
+        await db.exec(`reset role; update public.cherry_withdrawal_reasons set created_at = now() - interval '366 days'; set role service_role`);
+        await rpc('cherry_retention_batch(10)');
+        expect(await count('public.cherry_withdrawal_reasons')).toBe(0);
         await expect(db.query('delete from public.cherry_withdrawn_contacts')).rejects.toThrow('permission denied');
         await expect(rpc('cherry_withdraw_account($1)', [OTHER])).resolves.toBeDefined();
         await db.exec('reset role');

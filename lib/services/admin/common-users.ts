@@ -27,7 +27,15 @@ export async function loadCommonUserStats(client: RpcClient, now = new Date()): 
     return { year, totals: parsed.totals, daily: parsed.daily, services };
 }
 
-const rpcRowSchema = commonUserRowSchema.extend({ cursor_at: z.string().min(1).max(64) });
+const rpcRowSchema = commonUserRowSchema.omit({ withdrawal_reason: true }).extend({ cursor_at: z.string().min(1).max(64) });
+
+/** Cherry's answer to "why are you leaving", for the accounts that left. */
+async function loadWithdrawalReasons(accountIds: string[]): Promise<Map<string, string>> {
+    if (accountIds.length === 0) return new Map();
+    const { data, error } = await supabaseAdmin.from('cherry_withdrawal_reasons').select('account_id, reason').in('account_id', accountIds);
+    if (error) throw new Error('ADMIN_COMMON_USERS_UNAVAILABLE');
+    return new Map((data ?? []).map(row => [String(row.account_id), String(row.reason)]));
+}
 
 export async function loadCommonUsers(client: RpcClient, query: {
     scope: CommonUserScope; search?: string; userId?: string; cursor?: string; pageSize: number; withdrawnOnly?: boolean;
@@ -46,8 +54,9 @@ export async function loadCommonUsers(client: RpcClient, query: {
     const rows = z.object({ rows: z.array(rpcRowSchema).max(51) }).parse(data).rows;
     const page = rows.slice(0, query.pageSize);
     const last = page[page.length - 1];
+    const reasons = await loadWithdrawalReasons(page.filter(row => row.withdrawal_state).map(row => row.id));
     return {
-        rows: page.map(({ cursor_at: cursorAt, ...row }) => { void cursorAt; return row; }),
+        rows: page.map(({ cursor_at: cursorAt, ...row }) => { void cursorAt; return { ...row, withdrawal_reason: reasons.get(row.id) ?? null }; }),
         nextCursor: rows.length > query.pageSize && last ? encodeUserCursor(last.cursor_at, last.id) : null,
     };
 }

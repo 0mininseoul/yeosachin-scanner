@@ -139,6 +139,8 @@ export const commonUserRowSchema = z.object({
     withdrawn_contacts: z.object({
         name: z.string().nullable(), email: z.string().nullable(), phone_number_normalized: z.string().nullable(),
     }).nullable(),
+    /** What the member answered when leaving Cherry; null when blank, or when they left before it was asked. */
+    withdrawal_reason: nullableText(500),
     memo_count: count,
     yeosachin: yeosachinPartSchema.nullable(),
     cherry: cherryPartSchema.nullable(),

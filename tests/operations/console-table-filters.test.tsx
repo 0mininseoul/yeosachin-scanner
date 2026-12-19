@@ -35,7 +35,7 @@ function commonRow(overrides: Partial<CommonUserRow> & { id: string }): CommonUs
     return {
         name: null, nickname: null, provider: 'kakao', email: null, phone_number: null, phone_number_normalized: null,
         gender: null, birthyear: null, retained_demographics: false, profile_image: null, created_at: '2026-12-01T00:00:00Z',
-        lifecycle: 'active', account_class: null, traffic_class: null, withdrawal_state: null, withdrawn_at: null, withdrawn_contacts: null, memo_count: 0,
+        lifecycle: 'active', account_class: null, traffic_class: null, withdrawal_state: null, withdrawn_at: null, withdrawn_contacts: null, withdrawal_reason: null, memo_count: 0,
         yeosachin: yeosachinPart(), cherry: null, ...overrides,
     };
 }
@@ -1127,6 +1127,7 @@ it.each([
         await act(async () => opener.click());
         const drawer = container.querySelector('dialog[open]')!;
         expect(drawer.textContent).toContain('탈퇴 시각');
+        expect(drawer.textContent).toContain('탈퇴 사유—');
         expect(drawer.textContent).toContain('환불 완료');
         expect(drawer.textContent).not.toContain('retired+fixture@deleted.invalid');
         expect([...drawer.querySelectorAll('a')].find(link => link.textContent === '주문 감사 열기')?.getAttribute('href'))
