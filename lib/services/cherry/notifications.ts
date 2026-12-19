@@ -49,6 +49,24 @@ export const CHERRY_ALIMTALK_TEMPLATE_TEXT = {
     limit_raised: '[체리] 알림 신청하신 #{target} 계정 소식이에요. 이제 팔로워·팔로잉 합계 #{limit}명까지 등록할 수 있어요.',
 } as const;
 
+/**
+ * The large title and the small line above it on the 강조표기형 templates (owner, 2026-12-20), as registered. Their bodies
+ * are the texts above, unchanged. Only Alimtalk shows these: a text by hand and an e-mail carry the body alone. A
+ * title may use variables, the small line may not.
+ */
+export const CHERRY_ALIMTALK_EMPHASIS: Readonly<Partial<Record<CherryAlimtalkTemplate, { title: string; subtitle: string }>>> = {
+    welcome: { title: '구독이 시작됐어요', subtitle: '체리 구독 시작' },
+    baseline_ready: { title: '#{name}님의 맞팔 리포트', subtitle: '신청하신 리포트' },
+    new_mutual: { title: '새 맞팔 #{count}명', subtitle: '신청하신 맞팔 알림' },
+    target_unavailable: { title: '이용을 중지했어요', subtitle: '남은 기간 요금 환불' },
+    target_unavailable_norefund: { title: '이용을 중지했어요', subtitle: '체리 이용 안내' },
+    refund_done: { title: '환불 완료', subtitle: '체리 환불 안내' },
+    payment_failed: { title: '결제가 승인되지 않았어요', subtitle: '체리 정기 결제' },
+    price_change: { title: '요금이 곧 변경돼요', subtitle: '요금 변경 안내' },
+    private_ready: { title: '비공개 계정 지원 안내 🎉', subtitle: '알림 신청하신 소식' },
+    limit_raised: { title: '등록 한도 상향 안내 🎉', subtitle: '알림 신청하신 소식' },
+};
+
 /** The keys of CHERRY_ALIMTALK_TEMPLATES (`{"key":"templateId"}`). */
 export type CherryAlimtalkTemplate = keyof typeof CHERRY_ALIMTALK_TEMPLATE_TEXT;
 
@@ -65,9 +83,10 @@ export const CHERRY_ALIMTALK_BUTTONS: Readonly<Record<CherryAlimtalkTemplate, st
 /** Every button's mobile and PC address. Kakao refuses a variable that is the whole address, so only the path varies. */
 export const CHERRY_ALIMTALK_BUTTON_URL = `${CANONICAL_APP_ORIGIN}/#{path}`;
 
-/** A template's variable names in order, each once. */
+/** A template's variable names in order, each once: the body's, then any only its title uses. */
 export function cherryAlimtalkVariableNames(template: CherryAlimtalkTemplate): string[] {
-    return [...new Set(Array.from(CHERRY_ALIMTALK_TEMPLATE_TEXT[template].matchAll(/#\{(\w+)\}/g), match => match[1]))];
+    const texts = `${CHERRY_ALIMTALK_TEMPLATE_TEXT[template]}${CHERRY_ALIMTALK_EMPHASIS[template]?.title ?? ''}`;
+    return [...new Set(Array.from(texts.matchAll(/#\{(\w+)\}/g), match => match[1]))];
 }
 
 /** The template with its variables filled in, the way Kakao fills them. */
@@ -125,7 +144,7 @@ function date(value: unknown): string {
  * site, and the caller has not ruled the shape out.
  */
 function templated<Key extends CherryAlimtalkTemplate>(
-    subject: string, template: Key, values: CherryAlimtalkValues<Key>, link: string, shapeMatches = true,
+    subject: string, template: Key, values: CherryAlimtalkValues<Key> & { name?: string }, link: string, shapeMatches = true,
 ): CherryMessage {
     const filled: Readonly<Record<string, string>> = values;
     const names = cherryAlimtalkVariableNames(template);
@@ -137,6 +156,12 @@ function templated<Key extends CherryAlimtalkTemplate>(
     };
 }
 
+/** The display name in '…님의 맞팔 리포트'. The ID stands in for an empty name or one too long for Kakao's 50-character title. */
+function cherryTitleName(fullName: string | null | undefined, id: string): string {
+    const name = fullName?.replace(/\s+/g, ' ').trim() ?? '';
+    return name && name.length <= 40 ? name : id;
+}
+
 /** Writes each notice from CHERRY_ALIMTALK_TEMPLATE_TEXT; numbers and dates read the same in the text and the variables. */
 export function buildCherryMessage(
     kind: CherryNotificationKind, target: string, payload: Record<string, unknown>,
@@ -146,6 +171,8 @@ export function buildCherryMessage(
         subscriptionId?: string; counts?: { public: number; private: number }; checkedAt?: string | null;
         /** The landing the member came through, so the link's preview talks about the same person. */
         arm?: CherryArm;
+        /** The target's Instagram display name, for the report's title. */
+        targetName?: string | null;
     },
 ): CherryMessage {
     const arm = context.arm ?? 'bf';
@@ -173,7 +200,7 @@ export function buildCherryMessage(
             const link = context.subscriptionId ? cherryArmLink(`${CANONICAL_APP_ORIGIN}/cherry/reports/${context.subscriptionId}`, arm) : home;
             if (counts && day) {
                 return templated('체리 맞팔 계정 리포트', 'baseline_ready', {
-                    target: id, date: day, count: won.format(total), public: won.format(counts.public), private: won.format(counts.private),
+                    name: cherryTitleName(context.targetName, id), target: id, date: day, count: won.format(total), public: won.format(counts.public), private: won.format(counts.private),
                 }, link);
             }
             // Without the date or the public and private split the text is not the template's shape: a text message.
@@ -359,7 +386,7 @@ export async function composeCherryNotice(
         outcome: 'ready', subscription,
         message: buildCherryMessage(row.kind, subscription.target_username, row.payload, {
             reportId: row.report_id, accounts, subscriptionId: subscription.id, counts,
-            checkedAt: subscription.last_checked_at ?? subscription.baseline_at,
+            checkedAt: subscription.last_checked_at ?? subscription.baseline_at, targetName: subscription.target_full_name,
             arm: cherryNoticeArm({ page, variant: subscription.variant }),
         }),
     };

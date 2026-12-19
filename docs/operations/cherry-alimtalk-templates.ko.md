@@ -38,11 +38,31 @@
   - 응답을 알 수 없으면(시간 초과, 5xx) 이미 나갔을 수 있으므로 `unconfirmed`로 멈춰 운영자가 확인한다.
   - 전화번호가 없는 회원만 이메일로 보낸다.
 
+## 강조표기형 전환(2026-12-20 검수 요청)
+
+기본형 10개의 사본을 강조표기형으로 만들어 이름 뒤에 `_강조`를 붙여 등록했다. 본문·버튼·카테고리는 승인된 기본형과 같고, 제목과 보조문구만 더했다(사업자 확인). `renewal_due`·`subscription_lapsed`는 지금 나가지 않는 알림이라 기본형 그대로다. 승인된 템플릿은 수정할 수 없으므로 문구를 바꿀 때는 사본을 만든다.
+
+승인되면 워커의 `CHERRY_ALIMTALK_TEMPLATES`에서 아래 키의 ID를 바꾸면서 **이 코드를 담은 워커와 함께** 배포한다. `baseline_ready` 제목의 `#{name}`은 이 코드부터 보낸다. 되돌릴 때를 위해 기본형 템플릿은 지우지 않는다.
+
+```text
+welcome: KA01TP261219160021259LRHSjb49NE7
+baseline_ready: KA01TP261219160038601f6nT5VJzH62
+new_mutual: KA01TP261219160051661wr0BdYEHQIl
+target_unavailable: KA01TP26121916010473170FVSk3Hi7M
+target_unavailable_norefund: KA01TP261219160117736DNIcc73lhun
+refund_done: KA01TP261219160130852zfhAZJlyLas
+payment_failed: KA01TP2612191601439837cf0ffCgJdW
+price_change: KA01TP261219160157175as2VWKHq6g1
+private_ready: KA01TP261219160210594avpsWMmn5QJ
+limit_raised: KA01TP261219160223662Bu7xipX86xl
+```
+
 ## 템플릿
 
 ### `welcome` — 구독 시작
 
 - 카테고리: 구매 > 상품가입 (002002)
+- 강조표기: 보조문구 "체리 구독 시작" / 제목 "구독이 시작됐어요"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{path}`
 - `path`: `cherry/home`
@@ -55,8 +75,10 @@
 ### `baseline_ready` — 맞팔 계정 리포트
 
 - 카테고리: 서비스이용 > 처리완료 (004003)
+- 강조표기: 보조문구 "신청하신 리포트" / 제목 "#{name}님의 맞팔 리포트"
 - 버튼(웹 링크): "리포트 보기" → `https://yeosachin.com/#{path}`
-- 변수: `#{target}` `#{date}` `#{count}` `#{public}` `#{private}` `#{path}`
+- 변수: `#{target}` `#{date}` `#{count}` `#{public}` `#{private}` `#{name}` `#{path}`
+- `name`은 제목에만 쓰는 대상 계정의 표시 이름이다. 없거나 40자를 넘으면 `@아이디`를 쓴다.
 - `path`: `cherry/reports/<구독 ID>`. 구독마다 하나인 리포트 주소이고, 매일 같은 주소가 최신 목록을 연다.
 
 ```text
@@ -72,6 +94,7 @@
 ### `new_mutual` — 새 맞팔
 
 - 카테고리: 서비스이용 > 이용안내/공지 (004001)
+- 강조표기: 보조문구 "신청하신 맞팔 알림" / 제목 "새 맞팔 #{count}명"
 - 버튼(웹 링크): "새 맞팔 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{count}` `#{accounts}` `#{path}`
 - `path`: `cherry/reports/<리포트 ID>`
@@ -104,6 +127,7 @@
 ### `target_unavailable` — 이용 중지(환불 있음)
 
 - 카테고리: 서비스이용 > 이용안내/공지 (004001)
+- 강조표기: 보조문구 "남은 기간 요금 환불" / 제목 "이용을 중지했어요"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{reason}` `#{refund}` `#{path}`
 - `path`: `cherry/home`
@@ -117,6 +141,7 @@
 ### `target_unavailable_norefund` — 이용 중지(환불 없음)
 
 - 카테고리: 서비스이용 > 이용안내/공지 (004001)
+- 강조표기: 보조문구 "체리 이용 안내" / 제목 "이용을 중지했어요"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{reason}` `#{path}`
 - `path`: `cherry/home`
@@ -128,6 +153,7 @@
 ### `refund_done` — 환불 완료
 
 - 카테고리: 구매 > 구매취소 (002004)
+- 강조표기: 보조문구 "체리 환불 안내" / 제목 "환불 완료"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{refund}` `#{path}`
 - `path`: `cherry/home`
@@ -161,6 +187,7 @@
 ### `payment_failed` — 결제 실패
 
 - 카테고리: 리포팅 > 요금청구 (005002)
+- 강조표기: 보조문구 "체리 정기 결제" / 제목 "결제가 승인되지 않았어요"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{path}`
 - `path`: `cherry/home`
@@ -172,6 +199,7 @@
 ### `price_change` — 요금 안내
 
 - 카테고리: 리포팅 > 요금청구 (005002)
+- 강조표기: 보조문구 "요금 변경 안내" / 제목 "요금이 곧 변경돼요"
 - 버튼(웹 링크): "내 서비스 보기" → `https://yeosachin.com/#{path}`
 - 변수: `#{date}` `#{price}` `#{path}`
 - `path`: `cherry/home`
@@ -183,6 +211,7 @@
 ### `private_ready` — 비공개 계정 지원 안내
 
 - 카테고리: 구매 > 구매예약/입고알림 (002005)
+- 강조표기: 보조문구 "알림 신청하신 소식" / 제목 "비공개 계정 지원 안내 🎉"
 - 버튼(웹 링크): "등록하러 가기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{path}`
 - 비공개 계정 알림을 신청한 회원(`cherry_private_requests`)에게 보낼 안내다. 템플릿만 먼저 등록하고, 보내는 기능은 아직 없다. `path`(등록 화면 주소)는 그 기능을 만들 때 정한다.
@@ -194,6 +223,7 @@
 ### `limit_raised` — 등록 한도 상향 안내
 
 - 카테고리: 구매 > 구매예약/입고알림 (002005)
+- 강조표기: 보조문구 "알림 신청하신 소식" / 제목 "등록 한도 상향 안내 🎉"
 - 버튼(웹 링크): "등록하러 가기" → `https://yeosachin.com/#{path}`
 - 변수: `#{target}` `#{limit}` `#{path}`
 - 팔로워·팔로잉 한도를 넘어 알림을 신청한 회원에게 보낼 안내다. `private_ready`처럼 보내는 기능은 아직 없다.

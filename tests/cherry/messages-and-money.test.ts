@@ -14,7 +14,7 @@ import {
 } from '@/lib/services/cherry/manual-notices';
 import { cherryLinkMetadata, cherryNoticeArm } from '@/lib/services/cherry/link-preview';
 import {
-    buildCherryMessage, CHERRY_ALIMTALK_BUTTON_URL, CHERRY_ALIMTALK_BUTTONS, CHERRY_ALIMTALK_TEMPLATE_TEXT, cherryAlimtalkPath,
+    buildCherryMessage, CHERRY_ALIMTALK_BUTTON_URL, CHERRY_ALIMTALK_BUTTONS, CHERRY_ALIMTALK_EMPHASIS, CHERRY_ALIMTALK_TEMPLATE_TEXT, cherryAlimtalkPath,
     cherryAlimtalkVariableNames, cherryNoticeText, checkCherryAlimtalkReceipts, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
     type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage, type CherryReceiptStore,
 } from '@/lib/services/cherry/notifications';
@@ -53,7 +53,7 @@ describe('cherry notices', () => {
         expect(report.text).toContain('내일부터 매일 새 맞팔을 확인해요.');
         expect(report.link).toBe('https://yeosachin.com/cherry/reports/s1');
         expect(report.alimtalk).toEqual({ template: 'baseline_ready', variables: {
-            target: '@maru.onair_', date: '2026.11.30', count: '318', public: '251', private: '67', path: 'cherry/reports/s1',
+            name: '@maru.onair_', target: '@maru.onair_', date: '2026.11.30', count: '318', public: '251', private: '67', path: 'cherry/reports/s1',
         } });
         const welcome = buildCherryMessage('welcome', 'maru.onair_', {}, { reportId: null, accounts: [] });
         expect(welcome.text).toBe('[체리] 체리 구독이 시작됐어요. @maru.onair_의 새 맞팔이 생기면 바로 알려드려요.');
@@ -137,6 +137,18 @@ describe('cherry notices', () => {
         expect(cases[0][0].alimtalk?.variables.path).toBe('cherry/home?a=ex');
     });
 
+    it("puts the target's display name in the report title, and the ID when there is no usable name", () => {
+        const title = (targetName: string | null | undefined) => {
+            const notice = buildCherryMessage('baseline_ready', 'maru', {}, {
+                reportId: null, accounts: [], subscriptionId: 's1', counts: { public: 1, private: 0 }, checkedAt: '2026-11-30T00:12:00Z', targetName,
+            });
+            return fillCherryAlimtalk(CHERRY_ALIMTALK_EMPHASIS.baseline_ready?.title ?? '', notice.alimtalk?.variables ?? {});
+        };
+        expect(title(' 김\n마루 ')).toBe('김 마루님의 맞팔 리포트');
+        for (const none of [null, undefined, '  ', '가'.repeat(41)]) expect(title(none)).toBe('@maru님의 맞팔 리포트');
+        expect(title('가'.repeat(40)).length).toBeLessThanOrEqual(50);
+    });
+
     it('sends a text message when the text cannot match its template or the link leaves the site', () => {
         const report = (context: object) => buildCherryMessage('baseline_ready', 'maru', { mutuals: 3 }, {
             reportId: null, accounts: [], subscriptionId: 's1', ...context,
@@ -181,14 +193,15 @@ describe('cherry notices', () => {
             const key = /^`(\w+)`/.exec(section)?.[1] as CherryAlimtalkTemplate;
             const button = /^- 버튼\(웹 링크\): "([^"]+)" → `([^`]+)`$/m.exec(section);
             return {
-                key, text: /```text\n([\s\S]*?)\n```/.exec(section)?.[1], button: button?.[1], url: button?.[2],
+                key, emphasis: /^- 강조표기: 보조문구 "([^"]+)" \/ 제목 "([^"]+)"$/m.exec(section)?.slice(1), text: /```text\n([\s\S]*?)\n```/.exec(section)?.[1], button: button?.[1], url: button?.[2],
                 variables: Array.from(/^- 변수: (.*)$/m.exec(section)?.[1].matchAll(/#\{(\w+)\}/g) ?? [], match => match[1]),
             };
         });
         expect(documented.map(entry => entry.key)).toEqual(Object.keys(CHERRY_ALIMTALK_TEMPLATE_TEXT));
         for (const entry of documented) {
             expect(entry).toEqual({
-                key: entry.key, text: CHERRY_ALIMTALK_TEMPLATE_TEXT[entry.key], button: CHERRY_ALIMTALK_BUTTONS[entry.key],
+                key: entry.key, emphasis: CHERRY_ALIMTALK_EMPHASIS[entry.key] && [CHERRY_ALIMTALK_EMPHASIS[entry.key]?.subtitle, CHERRY_ALIMTALK_EMPHASIS[entry.key]?.title],
+                text: CHERRY_ALIMTALK_TEMPLATE_TEXT[entry.key], button: CHERRY_ALIMTALK_BUTTONS[entry.key],
                 url: 'https://yeosachin.com/#{path}', variables: [...cherryAlimtalkVariableNames(entry.key), 'path'],
             });
         }
