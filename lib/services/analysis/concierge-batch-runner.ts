@@ -25,7 +25,6 @@ export const CONCIERGE_BATCH_FREE_TOKEN_PRIORITY = Object.freeze([
     'twelfth',
     'thirteenth',
     'fourteenth',
-    'fifteenth',
 ] as const satisfies readonly ApifyCredentialSlot[]);
 /** Backwards-compatible name for the free-path profile priority. */
 export const CONCIERGE_BATCH_TOKEN_PRIORITY = CONCIERGE_BATCH_FREE_TOKEN_PRIORITY;

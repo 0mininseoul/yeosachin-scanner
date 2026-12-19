@@ -63,7 +63,7 @@ function store(): BetaApifyPreflightCoordinatorStore {
 }
 
 describe('beta preflight credit coordinator', () => {
-    it('maps only the fourteen named free-pool token keys to lazy Apify user clients', () => {
+    it('maps only the thirteen named free-pool token keys to lazy Apify user clients', () => {
         const created: string[] = [];
         const options: unknown[] = [];
         const factory = createServerBetaApifyCreditClientFactory({
@@ -74,7 +74,6 @@ describe('beta preflight credit coordinator', () => {
             APIFY_TENTH_API_TOKEN: 't10',
             APIFY_ELEVENTH_API_TOKEN: 'e11', APIFY_TWELFTH_API_TOKEN: 't12',
             APIFY_THIRTEENTH_API_TOKEN: 't13', APIFY_FOURTEENTH_API_TOKEN: 'f14',
-            APIFY_FIFTEENTH_API_TOKEN: 'f15',
             APIFY_SECONDARY_API_TOKEN: 'must-never-be-selected',
         }, (token, option) => {
             created.push(token);
@@ -82,9 +81,9 @@ describe('beta preflight credit coordinator', () => {
             return { user: () => ({ limits: async () => ({}), monthlyUsage: async () => ({}) }) };
         });
         for (const slot of BETA_APIFY_FREE_CREDENTIAL_SLOTS) factory(slot);
-        expect(created).toEqual(['p', 't', 'q4', 'q5', 's', 's7', 'o8', 'n9', 't10', 'e11', 't12', 't13', 'f14', 'f15']);
+        expect(created).toEqual(['p', 't', 'q4', 'q5', 's', 's7', 'o8', 'n9', 't10', 'e11', 't12', 't13', 'f14']);
         expect(created).not.toContain('must-never-be-selected');
-        expect(options).toEqual(Array(14).fill({ maxRetries: 0, timeoutSecs: 10 }));
+        expect(options).toEqual(Array(13).fill({ maxRetries: 0, timeoutSecs: 10 }));
     });
 
     it('refreshes all exact-nine accounts before atomically holding the deterministic fitting target slot', async () => {
