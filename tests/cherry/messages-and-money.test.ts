@@ -456,14 +456,27 @@ describe('cherry report safeguards', () => {
         expect(new Set(sources.map(source => source.slot)).size).toBe(sources.length);
     });
 
-    it('reads details for the day\'s first accounts only, also when a stopped round resumes', () => {
-        const events = Array.from({ length: 29 }, (_, index) => ({ position: index + 1, detail_status: 'pending' as CherryEventRow['detail_status'] }));
-        expect(cherryReportDetailBatch(events).map(event => event.position)).toEqual(Array.from({ length: CHERRY_REPORT_DETAIL_LIMIT }, (_, index) => index + 1));
-        // The first round stopped after four accounts: the next one takes the other six, never the eleventh onward.
+    it('reads details for the first accounts of a detection only, and asks for the same ones when a round resumes', () => {
+        const first = '2026-12-18T22:03:36.402177+00:00';
+        const wave = (detectedAt: string, count: number) => Array.from({ length: count }, (_, index) => ({
+            position: index, detected_at: detectedAt, detail_status: 'pending' as CherryEventRow['detail_status'] }));
+        const positions = (rows: readonly { position: number }[]) => rows.map(row => row.position);
+        const events = wave(first, 29);
+        const firstTen = Array.from({ length: CHERRY_REPORT_DETAIL_LIMIT }, (_, index) => index);
+        expect(positions(cherryReportDetailBatch(events).pending)).toEqual(firstTen);
+        // The first round stopped after four accounts. The next one builds the other six, never the eleventh onward,
+        // and still asks for all ten, so the paid run it reads again has exactly the rows it expects.
         events.slice(0, 4).forEach(event => { event.detail_status = 'done'; });
-        expect(cherryReportDetailBatch([...events].reverse()).map(event => event.position)).toEqual([5, 6, 7, 8, 9, 10]);
-        events.slice(4, 10).forEach(event => { event.detail_status = 'failed'; });
-        expect(cherryReportDetailBatch(events)).toEqual([]);
+        const resumed = cherryReportDetailBatch([...events].reverse());
+        expect(positions(resumed.pending)).toEqual([4, 5, 6, 7, 8, 9]);
+        expect(positions(resumed.batch)).toEqual(firstTen);
+        events.slice(4, 10).forEach(event => { event.detail_status = 'done'; });
+        expect(cherryReportDetailBatch(events)).toEqual({ batch: [], pending: [] });
+        // An operator's re-run adds a second detection numbered from 0: its own first ten get details.
+        events.slice(10).forEach(event => { event.detail_status = 'skipped'; });
+        const rerun = cherryReportDetailBatch([...events, ...wave('2026-12-19T01:00:00.000001+00:00', 12)]);
+        expect(rerun.pending.map(event => [event.detected_at, event.position])).toEqual(
+            firstTen.map(position => ['2026-12-19T01:00:00.000001+00:00', position]));
     });
 
     it('shows no check time, and says the AI summary note once at the foot of the page', () => {
