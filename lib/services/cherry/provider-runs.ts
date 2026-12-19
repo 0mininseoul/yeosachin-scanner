@@ -226,6 +226,14 @@ export async function readCherryShortRun(
     return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
 }
 
+/** The accounts whose runs of one operation returned data, so a second look can be read by another one. */
+export async function cherryRunSlots(ownerKey: string, operation: string): Promise<ApifyCredentialSlot[]> {
+    const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('credential_slot')
+        .eq('owner_key', ownerKey).eq('operation', operation).eq('status', 'succeeded');
+    assertNoDatabaseError('provider_run_slots', error);
+    return [...new Set((data ?? []).map(row => String(row.credential_slot) as ApifyCredentialSlot))];
+}
+
 /** Whether any of these operations has a read set aside as too short: the check is a short list's retry. */
 export async function hasCherryShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean> {
     const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('id')

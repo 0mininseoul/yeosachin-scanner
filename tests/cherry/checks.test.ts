@@ -12,6 +12,7 @@ import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD,
 } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
+import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 
 const CREATED = '2026-12-02T22:00:00.000Z';
 const NOW = Date.parse('2026-12-02T22:05:00.000Z');
@@ -50,13 +51,16 @@ function setup(options: {
     coregent?: { followers?: number[]; following?: number[] };
     /** An official read set aside as too short on an earlier try. */
     officialShort?: { followers?: number[]; following?: number[] };
+    /** The free accounts offered, and those whose earlier profile reads of this check returned data. */
+    profileSlots?: ApifyCredentialSlot[]; runSlots?: ApifyCredentialSlot[];
 }) {
     const runs: CherryRunRequest[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
     const reject = vi.fn(async () => undefined);
     const deps: CherryCheckDeps = {
         now: () => NOW,
-        profileSlots: async () => ['tertiary'],
+        profileSlots: async () => options.profileSlots ?? ['tertiary'],
+        runSlots: async () => options.runSlots ?? [],
         isBlocked: async () => false,
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
@@ -416,6 +420,26 @@ describe('cherry check', () => {
             expect(calls.at(-1)?.name).toBe(name);
             if (code) expect(calls.at(-1)?.params.p_code).toBe(code);
         }
+    });
+
+    it('looks at a target that looked private again on another account, in a fresh run, before it ends', async () => {
+        const look = async (options: Parameters<typeof setup>[0]) => {
+            const { deps, runs, calls } = setup({ profile: profileRow({ private: true }), ...options });
+            await processCherryCheck(check('daily'), NOW + 500_000, deps);
+            return { slot: runs[0]?.slot, reuse: runs[0]?.reuseSeconds, last: calls.at(-1) };
+        };
+        // The first look: any free account, an earlier run of the hour reused as usual.
+        expect(await look({ profileSlots: ['tertiary', 'nonary'], runSlots: [] }))
+            .toMatchObject({ slot: 'tertiary', reuse: 45 * 60, last: { name: 'cherry_mark_unavailable', params: { p_code: 'private' } } });
+        // The second look, an hour later: never the account of the first, and never its run again.
+        expect(await look({ subscription: { unavailable_code: 'private' }, profileSlots: ['tertiary', 'nonary'], runSlots: ['tertiary'] }))
+            .toMatchObject({ slot: 'nonary', reuse: 0, last: { name: 'cherry_mark_unavailable' } });
+        expect(await look({ subscription: { unavailable_code: 'private' }, profileSlots: ['tertiary'], runSlots: ['tertiary'] }))
+            .toMatchObject({ slot: 'secondary', reuse: 0 });
+        // A first look on secondary with no free account left waits instead of asking secondary again.
+        const waiting = await look({ subscription: { unavailable_code: 'private' }, profileSlots: [], runSlots: ['secondary'] });
+        expect(waiting.slot).toBeUndefined();
+        expect(waiting.last).toMatchObject({ name: 'cherry_defer_check', params: { p_error: 'profile_confirm_waiting' } });
     });
 
     it('keeps an account registered under the 2,000 limit that grew, reading each list up to 2,500', async () => {
