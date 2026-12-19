@@ -748,8 +748,10 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .footer-contact > span { font-weight: 800; }
 /* The seller details in English, always unfolded: a full-width row under the links. */
 .site-footer { flex-wrap: wrap; row-gap: 22px; }
-.footer-business { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 12px; font-style: normal; line-height: 1.7; }
+.footer-business { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 12px; font-style: normal; line-height: 1.7; word-break: keep-all; }
 .footer-business > span { display: block; }
+/* The registration number and the lookup link stay in one piece on narrow phones. */
+.footer-business > span > span, .footer-business .footer-lookup { white-space: nowrap; }
 .footer-business a { color: inherit; }
 .footer-business .footer-lookup { text-decoration: underline; text-underline-offset: 2px; }
 /* While the floating bar shows, keep the last footer line above it (phones already leave this room). */

@@ -408,12 +408,12 @@ export default function LandingPage({
               target="_blank"
               rel="noreferrer"
               lang="ko"
-              className="underline underline-offset-2 hover:text-fg"
+              className="whitespace-nowrap underline underline-offset-2 hover:text-fg"
             >
               사업자 정보 확인
             </a>
             <br />
-            Mail-order Sales Registration No.: <span lang="ko">2026-서울송파-1634</span>
+            Mail-order Sales Registration No.: <span lang="ko" className="whitespace-nowrap">2026-서울송파-1634</span>
             <br />
             Address: Suite 206, 51, Samjeon-ro 13-gil, Songpa-gu, Seoul 05565, Republic of Korea
             <br />
