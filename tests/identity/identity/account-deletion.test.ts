@@ -20,6 +20,7 @@ describe('deleteAccountPermanently', () => {
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             withdrawCherry: async () => { calls.push('cherry'); },
+            forgetCherryPictures: async () => { calls.push('pictures'); },
             rpc,
             deleteAuthUser: vi.fn(async () => { calls.push('auth'); }),
         });
@@ -29,6 +30,7 @@ describe('deleteAccountPermanently', () => {
             'cherry',
             'rpc:finalize_account_deletion_database_v2',
             'auth',
+            'pictures',
             'rpc:complete_account_deletion_v1',
         ]);
         expect(rpc).toHaveBeenNthCalledWith(2, 'finalize_account_deletion_database_v2', {
@@ -77,6 +79,21 @@ describe('deleteAccountPermanently', () => {
         expect(rpc).toHaveBeenCalledTimes(1);
     });
 
+    it('leaves the job open, with the code that signs the member out, when only the pictures could not be deleted', async () => {
+        const rpc = vi.fn(async (name: string) => ({
+            data: name === 'begin_account_deletion_v1' ? { state: 'requested', objectKeys: [] } : { state: 'database_purged' }, error: null,
+        }));
+        const deleteAuthUser = vi.fn(async () => undefined);
+        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => { throw new Error('CHERRY_IMAGE_DELETE_FAILED'); },
+            rpc,
+            deleteAuthUser,
+        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_COMPLETION_FAILED' });
+        expect(deleteAuthUser).toHaveBeenCalledOnce();
+        expect(rpc.mock.calls.map(([name]) => name)).not.toContain('complete_account_deletion_v1');
+    });
+
     it('resumes database-purged work without purging the database again', async () => {
         const rpc = vi.fn(async (name: string) => ({
             data: name === 'begin_account_deletion_v1'
@@ -88,6 +105,7 @@ describe('deleteAccountPermanently', () => {
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser,
         });
@@ -141,6 +159,7 @@ describe('deleteAccountPermanently', () => {
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
             withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: true,

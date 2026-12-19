@@ -21,6 +21,7 @@ describe('account deletion canonical maintenance mirror', () => {
 
         await deleteAccountPermanently(accountId, {
             withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: false,
@@ -44,6 +45,7 @@ describe('account deletion canonical maintenance mirror', () => {
 
         await deleteAccountPermanently(accountId, {
             withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser,
             dualWrite: false,

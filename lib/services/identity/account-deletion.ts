@@ -10,7 +10,7 @@ import {
     type AccountLifecycleInput,
 } from '@/lib/services/operations/canonical-operations-store';
 import { accountDeletionCanonicalAdapter } from './account-deletion-canonical-adapter';
-import { withdrawCherryAccount } from '@/lib/services/cherry/account';
+import { forgetCherryReportPictures, withdrawCherryAccount } from '@/lib/services/cherry/account';
 
 const beginResultSchema = z.object({
     state: z.enum(['requested', 'objects_purged', 'database_purged', 'completed']),
@@ -22,6 +22,7 @@ type Dependencies = {
     rpc?: (name: string, params: Record<string, unknown>) => RpcResult;
     deleteAuthUser?: (accountId: string) => Promise<void>;
     withdrawCherry?: (accountId: string) => Promise<void>;
+    forgetCherryPictures?: (accountId: string) => Promise<void>;
     dualWrite?: boolean;
     dualWriteMaintenance?: boolean;
     appendLifecycle?: (input: AccountLifecycleInput) => Promise<unknown>;
@@ -190,13 +191,18 @@ export async function deleteAccountPermanently(
         throw new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED');
     }
 
-    await recordLifecycle('retired', 'completed:auth', { phase: 'auth' });
-    await recordLifecycle('retired', 'prepared:completion', { phase: 'completion' });
-    await recordLifecycle('retired', 'started:completion', { phase: 'completion' });
-    const completed = await rpc('complete_account_deletion_v1', { p_account_id: id });
-    if (completed.error || completed.data !== true) {
+    // The member is gone from here on. Whatever fails leaves the job open for scripts/retry-account-deletions.ts and
+    // has one code, which tells the route to sign them out instead of asking them to try again.
+    try {
+        await recordLifecycle('retired', 'completed:auth', { phase: 'auth' });
+        await (dependencies.forgetCherryPictures ?? forgetCherryReportPictures)(id);
+        await recordLifecycle('retired', 'prepared:completion', { phase: 'completion' });
+        await recordLifecycle('retired', 'started:completion', { phase: 'completion' });
+        const completed = await rpc('complete_account_deletion_v1', { p_account_id: id });
+        if (completed.error || completed.data !== true) throw new Error('ACCOUNT_DELETION_NOT_COMPLETED');
+        await mirrorSourceJob();
+        await recordLifecycle('retired', 'completed:completion', { phase: 'completion' });
+    } catch {
         throw new AccountDeletionError('ACCOUNT_DELETION_COMPLETION_FAILED');
     }
-    await mirrorSourceJob();
-    await recordLifecycle('retired', 'completed:completion', { phase: 'completion' });
 }

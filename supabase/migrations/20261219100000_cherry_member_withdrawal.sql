@@ -92,6 +92,8 @@ begin
     else
         v_user := new.user_id;
     end if;
+    -- Two closing events at once would each still see the other's work open: the second waits here, then looks again.
+    perform 1 from public.cherry_withdrawn_contacts where account_id = v_user for update;
     if not public.cherry_operator_work_open(v_user) then
         delete from public.cherry_withdrawn_contacts where account_id = v_user;
     end if;
