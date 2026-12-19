@@ -98,7 +98,7 @@ describe('Cherry overview loading', () => {
                     calls.push([name, params]);
                     if (name === 'load_admin_cherry_overview') {
                         return { data: { signups: { total: 3, today: 1, last7Days: 3 }, payersSinceConversion: 2,
-                            daily: days.map(bucket), weekly: weeks.map(bucket) }, error: null };
+                            subscribers: { total: 108, canceling: 6 }, daily: days.map(bucket), weekly: weeks.map(bucket) }, error: null };
                     }
                     if (name === 'load_admin_cherry_revenue_trend') {
                         return { data: { since: '2026-12-01', totalKrw: 15800, daily: { [days[13]!]: 7900, [days[12]!]: 7900 },
@@ -113,6 +113,7 @@ describe('Cherry overview loading', () => {
         expect(overview.conversionSince).toBe('2026-12-08T18:00:00.000Z');
         expect(overview.conversion.payers).toBe(2);
         expect(overview.conversion.base).toBe('plan_viewers');
+        expect(overview.subscribers).toEqual({ total: 108, canceling: 6 });
         expect(overview.revenue).toEqual({ since: '2026-12-01', totalKrw: 15800 });
         expect(overview.daily.at(-1)!.revenueKrw).toBe(7900);
         expect(overview.daily[0]!.revenueKrw).toBeNull();

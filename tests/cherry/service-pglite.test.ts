@@ -10,6 +10,7 @@ const later = [
     '20261123200000_add_namchin_reservation_variant.sql', '20261125120000_add_namchin_reservation_source.sql',
     '20261127200000_allow_namchin_reservation_ex_variant.sql', '20261129120000_allow_namchin_reservation_ig_source.sql',
     '20261129140000_add_cherry_subscription_attribution.sql', '20261202060000_add_admin_cherry_overview.sql',
+    '20261219110000_count_refunded_cherry_payers_and_subscribers.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -28,6 +29,7 @@ beforeAll(async () => {
         create role anon nologin; create role authenticated nologin; create role service_role nologin;
         create table public.users (
             id uuid primary key, email text, provider text, lifecycle text not null default 'active',
+            account_class text not null default 'production', traffic_class text not null default 'external',
             phone_number_normalized text, phone_number_verification_source text
         );
         create table public.vertex_ai_budget_reservations (
@@ -496,20 +498,28 @@ describe('Cherry overview', () => {
             insert into cherry_provider_runs(owner_key,operation,attempt,credential_slot,actor_id,requested_items,max_charge_usd,status,estimated_cost_usd,created_at)
             select 'check:' || gen_random_uuid(),'example',1,'secondary','example',1,1,status,amount,'2026-12-01 00:00+09'
             from (values ('succeeded',0.1),('started',null),('rejected',null)) costs(status,amount);
+            update cherry_subscriptions set cancel_at_period_end = true where user_id = '${OTHER}';
             set role service_role;
         `);
         try {
-            const result = await rpc<{ signups: object; payersSinceConversion: number; daily: object[]; weekly: object[] }>(
+            const result = await rpc<{ signups: object; subscribers: object; payersSinceConversion: number; daily: object[]; weekly: object[] }>(
                 "load_admin_cherry_overview('2026-12-01 01:00+09', '2026-11-19 00:00+09')");
             expect(result.signups).toEqual({ total: 1, today: 1, last7Days: 1 });
-            expect(result.payersSinceConversion).toBe(1);
+            // The refunded member paid too; each member counts once.
+            expect(result.payersSinceConversion).toBe(2);
+            expect(result.subscribers).toEqual({ total: 2, canceling: 1 });
             expect(result.daily).toHaveLength(14);
             expect(result.weekly).toHaveLength(8);
             expect(result.daily.at(-1)).toMatchObject({ start: '2026-12-01', payers: 1, knownCostUsd: 0.35, conservativeCostUsd: 1.35 });
-            expect(result.weekly.at(-1)).toMatchObject({ start: '2026-11-30', payers: 1, unsettledCalls: 1 });
+            expect(result.weekly.at(-1)).toMatchObject({ start: '2026-11-30', payers: 2, unsettledCalls: 1 });
         } finally {
             await db.exec('reset role');
         }
+        // An operator's own test and a free pass are neither payers nor paid subscribers.
+        await db.exec(`update users set traffic_class = 'operator' where id = '${OTHER}';
+            update cherry_subscriptions set payment_provider = 'grant' where user_id = '${USER}'`);
+        expect(await rpc("load_admin_cherry_overview('2026-12-01 01:00+09', '2026-11-19 00:00+09')"))
+            .toMatchObject({ payersSinceConversion: 1, subscribers: { total: 0, canceling: 0 } });
     });
 });
 

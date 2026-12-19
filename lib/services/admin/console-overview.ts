@@ -60,6 +60,8 @@ const bucketSchema = z.object({
 export const overviewRpcSchema = z.object({
     signups: z.object({ total: nonNegativeInt, today: nonNegativeInt, last7Days: nonNegativeInt }),
     payersSinceConversion: nonNegativeInt,
+    /** Cherry only: paid subscriptions running now, and those among them that will not renew. */
+    subscribers: z.object({ total: nonNegativeInt, canceling: nonNegativeInt }).optional(),
     daily: z.array(bucketSchema).length(14),
     weekly: z.array(bucketSchema).length(8),
 });
@@ -136,6 +138,7 @@ export type ConsoleOverview = Readonly<{
     customerQueue: PaidAnalysisQueueEstimate | null;
     /** Cherry counts everyone who has signed in to Cherry, as its 가입 유저 chart does; null when those cannot be read. */
     signups: OverviewRpcPayload['signups'] | null;
+    subscribers: NonNullable<OverviewRpcPayload['subscribers']> | null;
     /** The analyzer divides by visitors; Cherry by plan-card viewers (`planViewers`). */
     conversion: Readonly<{ payers: number; visitors: number | null; planViewers: number | null; base: 'visitors' | 'plan_viewers'; ratePercent: number | null }>;
     revenue: Pick<RevenueTrend, 'since' | 'totalKrw'> | null;
@@ -191,6 +194,7 @@ export function assembleConsoleOverview(input: {
         signups: input.product === 'cherry'
             ? (input.memberJoins && input.memberJoins.since <= addDays(kstDay(input.now), -6) ? memberSignups(input.memberJoins, input.now) : null)
             : input.rpc.signups,
+        subscribers: input.rpc.subscribers ?? null,
         conversion: {
             payers,
             visitors,
