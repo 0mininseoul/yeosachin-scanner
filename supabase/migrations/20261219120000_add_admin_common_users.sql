@@ -73,7 +73,9 @@ grant execute on function public.note_analyzer_visit() to authenticated;
 
 -- ---------- numbers for the 통계 tab ----------
 -- 결제 유저: 판독기 = a real paid order, refunds and cancellations included (admin_user_paid_orders, the analyzer
--- console's rule); 체리 = a granted payment above 0원, refunds included. 결제 추이 counts a person once, on the day of
+-- console's rule); 체리 = a granted payment above 0원, refunds included, by the Cherry 개요's 결제자 rule
+-- (load_admin_cherry_overview, 20261219110000): production external accounts only, testers (테스트 결제 허용) left out.
+-- 결제 추이 counts a person once, on the day of
 -- their first payment (전체: the earlier of the two). 매출 = paid minus refunded, on the KST day of the payment, the
 -- same as load_admin_analyzer_revenue_trend and load_admin_cherry_revenue_trend.
 create function public.load_admin_common_user_stats(p_now timestamptz, p_days integer)
@@ -101,7 +103,11 @@ begin
         select payment.user_id, pg_catalog.min(payment.paid_at) as first_paid_at,
                pg_catalog.bool_or(payment.refunded_krw > 0 or payment.status in ('refunded', 'partially_refunded')) as refunded
         from public.cherry_payments as payment
-        where payment.granted and payment.amount_krw > 0 and payment.paid_at is not null and payment.paid_at <= p_now
+        join public.users as payer on payer.id = payment.user_id
+            and payer.account_class = 'production' and payer.traffic_class = 'external'
+        where payment.granted and payment.status in ('paid', 'partially_refunded', 'refunded') and payment.amount_krw > 0
+          and payment.paid_at is not null and payment.paid_at <= p_now
+          and not exists (select 1 from public.cherry_settings as settings where payment.user_id = any (settings.tester_user_ids))
         group by payment.user_id
     ), cherry_live as (
         select subscription.user_id,
@@ -336,6 +342,14 @@ begin
               or account.phone_number_normalized ilike v_pattern
               or (v_digits is not null
                   and pg_catalog.regexp_replace(coalesce(account.phone_number_normalized, ''), '[^0-9]', '', 'g') like '%' || v_digits || '%')
+              -- A Cherry member who left with work still open keeps the contacts here (20261219100000).
+              or exists (
+                  select 1 from public.cherry_withdrawn_contacts as kept
+                  where kept.account_id = account.id
+                    and (kept.name ilike v_pattern or kept.email ilike v_pattern or kept.phone_number_normalized ilike v_pattern
+                         or (v_digits is not null
+                             and pg_catalog.regexp_replace(coalesce(kept.phone_number_normalized, ''), '[^0-9]', '', 'g') like '%' || v_digits || '%'))
+              )
           )
     ), scoped as (
         select candidates.*,
@@ -379,6 +393,9 @@ begin
                 else 'in_progress'
             end,
             'withdrawn_at', job.completed_at,
+            'withdrawn_contacts', case when kept.account_id is not null then pg_catalog.jsonb_build_object(
+                'name', kept.name, 'email', kept.email, 'phone_number_normalized', kept.phone_number_normalized
+            ) end,
             'memo_count', memos.memo_count,
             'yeosachin', case when page.in_analyzer then pg_catalog.jsonb_build_object(
                 'joined_at', account.created_at,
@@ -414,6 +431,7 @@ begin
         join public.users as account on account.id = page.id
         left join public.cherry_members as member on member.user_id = page.id
         left join public.analyzer_user_visits as visit on visit.user_id = page.id
+        left join public.cherry_withdrawn_contacts as kept on kept.account_id = page.id
         left join public.account_deletion_jobs as job on job.account_id = page.id and account.lifecycle = 'retired'
         left join public.admin_retained_withdrawal_demographics as retained
           on retained.account_id = job.account_id and job.state in ('database_purged', 'completed')

@@ -135,6 +135,10 @@ export const commonUserRowSchema = z.object({
     traffic_class: nullableText(40),
     withdrawal_state: z.enum(['in_progress', 'database_purged', 'completed']).nullable(),
     withdrawn_at: time.nullable(),
+    /** Contacts a Cherry member who left keeps until the operator's Groble cancel or refund is done. */
+    withdrawn_contacts: z.object({
+        name: z.string().nullable(), email: z.string().nullable(), phone_number_normalized: z.string().nullable(),
+    }).nullable(),
     memo_count: count,
     yeosachin: yeosachinPartSchema.nullable(),
     cherry: cherryPartSchema.nullable(),

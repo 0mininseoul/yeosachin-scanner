@@ -19,7 +19,8 @@ describe('deleteAccountPermanently', () => {
         });
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => { calls.push('cherry'); },
+            withdrawCherry: async () => { calls.push('cherry'); },
+            forgetCherryPictures: async () => { calls.push('pictures'); },
             rpc,
             deleteAuthUser: vi.fn(async () => { calls.push('auth'); }),
         });
@@ -29,6 +30,7 @@ describe('deleteAccountPermanently', () => {
             'cherry',
             'rpc:finalize_account_deletion_database_v2',
             'auth',
+            'pictures',
             'rpc:complete_account_deletion_v1',
         ]);
         expect(rpc).toHaveBeenNthCalledWith(2, 'finalize_account_deletion_database_v2', {
@@ -43,7 +45,7 @@ describe('deleteAccountPermanently', () => {
         const deleteAuthUser = vi.fn();
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser,
         })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
@@ -60,13 +62,36 @@ describe('deleteAccountPermanently', () => {
         expect(isAuthUserAlreadyDeleted(null)).toBe(false);
     });
 
-    it('stops before any analyzer deletion when Cherry data cannot be removed', async () => {
+    it('reports an account that may not leave by itself before touching anything', async () => {
+        const withdrawCherry = vi.fn(async () => undefined);
+        const rpc = vi.fn(async () => ({ data: null, error: { code: 'P0001', message: 'ACCOUNT_DELETION_NOT_ALLOWED' } }));
+        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', { withdrawCherry, rpc }))
+            .rejects.toMatchObject({ code: 'ACCOUNT_DELETION_NOT_ALLOWED' });
+        expect(withdrawCherry).not.toHaveBeenCalled();
+    });
+
+    it('stops before any analyzer deletion when the Cherry step fails', async () => {
         const rpc = vi.fn(async () => ({ data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null }));
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => { throw new Error('unavailable'); },
+            withdrawCherry: async () => { throw new Error('unavailable'); },
             rpc,
         })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
         expect(rpc).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the job open, with the code that signs the member out, when only the pictures could not be deleted', async () => {
+        const rpc = vi.fn(async (name: string) => ({
+            data: name === 'begin_account_deletion_v1' ? { state: 'requested', objectKeys: [] } : { state: 'database_purged' }, error: null,
+        }));
+        const deleteAuthUser = vi.fn(async () => undefined);
+        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => { throw new Error('CHERRY_IMAGE_DELETE_FAILED'); },
+            rpc,
+            deleteAuthUser,
+        })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_COMPLETION_FAILED' });
+        expect(deleteAuthUser).toHaveBeenCalledOnce();
+        expect(rpc.mock.calls.map(([name]) => name)).not.toContain('complete_account_deletion_v1');
     });
 
     it('resumes database-purged work without purging the database again', async () => {
@@ -79,7 +104,8 @@ describe('deleteAccountPermanently', () => {
         const deleteAuthUser = vi.fn();
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser,
         });
@@ -104,7 +130,7 @@ describe('deleteAccountPermanently', () => {
         });
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             dualWrite: true,
             appendLifecycle,
@@ -132,7 +158,8 @@ describe('deleteAccountPermanently', () => {
         }));
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
+            forgetCherryPictures: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: true,
@@ -166,7 +193,7 @@ describe('deleteAccountPermanently', () => {
         });
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(),
             dualWrite: true,
@@ -181,7 +208,7 @@ describe('deleteAccountPermanently', () => {
         try {
             const rpc = vi.fn();
             const pending = deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-                purgeCherry: async () => undefined,
+                withdrawCherry: async () => undefined,
                 rpc,
                 dualWrite: true,
                 appendLifecycle: vi.fn(() => new Promise<never>(() => undefined)),
@@ -204,7 +231,7 @@ describe('deleteAccountPermanently', () => {
             const rpc = vi.fn();
             const queueMaintenanceJob = vi.fn(() => new Promise<never>(() => undefined));
             const pending = deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-                purgeCherry: async () => undefined,
+                withdrawCherry: async () => undefined,
                 rpc,
                 dualWrite: true,
                 appendLifecycle: vi.fn(async () => {

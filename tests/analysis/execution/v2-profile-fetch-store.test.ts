@@ -364,6 +364,19 @@ describe('analysis V2 profile fetch checkpoint store', () => {
         );
     });
 
+    it('asks the database whether the order stays within its unreadable-profile limit', async () => {
+        const fake = clientWith({ data: true, error: null });
+        const store = createAnalysisV2ProfileFetchCheckpointStore(fake.client);
+        await expect(store.orderFailuresWithinLimit!(requestId)).resolves.toBe(true);
+        expect(fake.rpc).toHaveBeenCalledWith(
+            'analysis_v2_profile_order_failures_within_limit', { p_request_id: requestId },
+        );
+
+        const invalid = createAnalysisV2ProfileFetchCheckpointStore(clientWith({ data: null, error: null }).client);
+        await expect(invalid.orderFailuresWithinLimit!(requestId))
+            .rejects.toThrow('invalid order failure limit response');
+    });
+
     it('keeps omitted fresh admission on the strict test-entitlement RPC', async () => {
         const directResume = {
             requestId,

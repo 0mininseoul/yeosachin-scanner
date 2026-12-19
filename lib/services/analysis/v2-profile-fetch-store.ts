@@ -228,6 +228,12 @@ export interface AnalysisV2ProfileFetchCheckpointStore {
         operationKey: string;
         providerInputHash: string;
     }): Promise<AnalysisV2ProfileFetchResume | null>;
+    /**
+     * Whether the unreadable profiles saved so far, across every profile batch of the order, stay
+     * within 10% of all its profiles. Optional keeps in-memory/test stores source-compatible; a
+     * store without it leaves the batch on its own 10% limit.
+     */
+    orderFailuresWithinLimit?(requestId: string): Promise<boolean>;
     purgeTerminal(requestId: string): Promise<number>;
 }
 
@@ -254,6 +260,7 @@ export const ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES = Object.freeze({
     repairRpc: 'checkpoint_analysis_v2_profile_repair',
     loadRpc: 'load_analysis_v2_profile_fetch_checkpoint',
     loadFreshApifyRetryRpc: 'load_analysis_v2_profile_fetch_checkpoint_for_retry',
+    orderFailuresWithinLimitRpc: 'analysis_v2_profile_order_failures_within_limit',
     purgeRpc: 'purge_analysis_v2_profile_fetch_checkpoints',
 });
 
@@ -680,6 +687,23 @@ export function createAnalysisV2ProfileFetchCheckpointStore(
             );
             if (error) throwRpcError(error, 'fresh Apify retry admission');
             return data === null ? null : parseResume(data, 'fresh Apify retry admission');
+        },
+
+        async orderFailuresWithinLimit(requestId) {
+            if (!UUID_PATTERN.test(requestId)) {
+                throw new Error('ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR: invalid request id.');
+            }
+            const { data, error } = await client.rpc(
+                ANALYSIS_V2_PROFILE_FETCH_DATABASE_NAMES.orderFailuresWithinLimitRpc,
+                { p_request_id: requestId }
+            );
+            if (error) throwRpcError(error, 'order failure limit');
+            if (typeof data !== 'boolean') {
+                throw new Error(
+                    'ANALYSIS_V2_PROFILE_CHECKPOINT_ERROR: invalid order failure limit response.'
+                );
+            }
+            return data;
         },
 
         async purgeTerminal(requestId) {

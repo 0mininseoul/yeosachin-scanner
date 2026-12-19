@@ -11,8 +11,8 @@ import { PAGE_SIZE, errorMessage, requestJson } from './console-data';
 import { Chip, EmptyRow, Segmented } from './console-ui';
 import { CommonUserDrawer, ServiceTag } from './common-user-drawer';
 import {
-    cherryArmLabel, count, dateOnly, dateTime, genderLabel, personLabel, phoneLabel, servicesOf, subscriptionStatus,
-    visibleEmail, withdrawalPurged, withdrawalStatus, won,
+    cherryArmLabel, count, dateOnly, dateTime, genderLabel, personLabel, servicesOf, subscriptionStatus,
+    visibleEmail, visiblePhone, withdrawalPurged, withdrawalStatus, won,
 } from './common-users-data';
 import { CommonUsersStats } from './common-users-stats';
 import { TablePanel, TableTools } from './table-panel';
@@ -101,7 +101,7 @@ function NameCell({ row, rowSpan, onOpen }: { row: CommonUserRow; rowSpan: numbe
 }
 
 function PersonCells({ row, rowSpan }: { row: CommonUserRow; rowSpan: number }) {
-    const phone = withdrawalPurged(row) ? null : phoneLabel(row);
+    const phone = visiblePhone(row);
     return <>
         <td rowSpan={rowSpan} className="ac-cu-person"><span>{visibleEmail(row) ?? '—'}</span><span className="ac-sub">{phone ?? '휴대전화 없음'}</span></td>
         <td rowSpan={rowSpan} className="ac-cu-person">{genderLabel(row.gender)} · {row.birthyear || '미상'}</td>

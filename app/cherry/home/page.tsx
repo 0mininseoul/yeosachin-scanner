@@ -2,10 +2,12 @@ import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import { cherryCycleMonths, type CherryProgressInput } from '@/components/cherry/after-pay';
 import { CherryHomeView, type CherryHomeRefund } from '@/components/cherry/home-view';
-import { CherryBar } from '@/components/cherry/shell';
+import { CherryBar, CherryFooter } from '@/components/cherry/shell';
+import type { CherryWithdrawalPlan } from '@/components/cherry/withdrawal';
 import { CHERRY_BROWSER_COOKIE, readCherryBrowserId } from '@/lib/services/cherry/browser-id';
 import { noteCherryMember } from '@/lib/services/cherry/members';
 import { cherryLinkMetadata } from '@/lib/services/cherry/link-preview';
+import { isCherryDomainLive } from '@/lib/services/cherry/public-domain';
 import { CherrySignIn } from '@/components/cherry/sign-in';
 import { loadMemberOverview } from '@/lib/services/cherry/member';
 import { assertNoDatabaseError, cherryRpc } from '@/lib/services/cherry/rpc';
@@ -58,21 +60,37 @@ async function loadHome(userId: string) {
     return { subscription, overview, refund, renewalPriceKrw, nowMs, suspended, progress };
 }
 
+/** What leaving now would end. A Groble plan already set to stop is not charged again. */
+async function withdrawalPlan(userId: string, subscription: CherrySubscription | null): Promise<CherryWithdrawalPlan> {
+    if (!subscription || !['preparing', 'active', 'paused', 'past_due'].includes(subscription.status)) {
+        // The rule cherry_withdraw_account keeps the contacts by; a failed read must not take the page down.
+        return await cherryRpc<boolean>('cherry_operator_work_open', { p_user: userId }).catch(() => false) ? 'pending' : 'none';
+    }
+    return subscription.groble_cycle_months !== null && !subscription.cancel_at_period_end ? 'recurring' : 'running';
+}
+
 export default async function CherryHomePage({ searchParams }: { searchParams: Promise<{ pay?: string | string[] }> }) {
     const user = await cherryUser();
     if (!user) {
-        return <main className="ch-column">
-            <CherryBar />
-            <CherrySignIn title="내 서비스" lead="등록할 때 쓴 카카오 계정으로 로그인해 주세요." redirectTo="/cherry/home" />
-        </main>;
+        return <>
+            <main className="ch-column">
+                <CherryBar />
+                <CherrySignIn title="내 서비스" lead="등록할 때 쓴 카카오 계정으로 로그인해 주세요." redirectTo="/cherry/home" />
+            </main>
+            <CherryFooter live={isCherryDomainLive()} />
+        </>;
     }
     const query = await searchParams;
     await noteCherryMember(user);
     // A sign-in from the landing comes here: lookups made signed out in this browser become the member's.
     await claimVisitorTargetChecks(user.id, { browserId: readCherryBrowserId((await cookies()).get(CHERRY_BROWSER_COOKIE)?.value), checkId: null });
     const home = await loadHome(user.id);
-    return <main className="ch-column">
-        <CherryBar signOut />
-        <CherryHomeView {...home} pay={typeof query.pay === 'string' ? query.pay : null} />
-    </main>;
+    const withdrawal = await withdrawalPlan(user.id, home.subscription);
+    return <>
+        <main className="ch-column">
+            <CherryBar signOut />
+            <CherryHomeView {...home} pay={typeof query.pay === 'string' ? query.pay : null} />
+        </main>
+        <CherryFooter live={isCherryDomainLive()} withdrawal={withdrawal} />
+    </>;
 }

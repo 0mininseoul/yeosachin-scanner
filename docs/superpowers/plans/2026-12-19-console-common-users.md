@@ -30,7 +30,7 @@
 ---
 
 ### Task 1: migration
-**Files:** Create `supabase/migrations/20261219100000_add_admin_common_users.sql`
+**Files:** Create `supabase/migrations/20261219120000_add_admin_common_users.sql`
 - [x] 테이블 `admin_user_memos`, `analyzer_user_visits`(+백필), 함수 `note_analyzer_visit()`, `load_admin_common_user_stats(timestamptz, integer)`, `load_admin_common_users(text, uuid, text, text, boolean, timestamptz, uuid, integer)`
 - [x] 운영 DB에 RAISE 롤백 리허설로 문법·결과 확인(적용은 사용자 확인 후)
 

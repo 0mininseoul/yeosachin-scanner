@@ -37,6 +37,13 @@ export function phoneLabel(row: CommonUserRow): string | null {
     return row.phone_number || null;
 }
 
+/** The phone shown for a person: none once a withdrawal erased it, unless Cherry still keeps it for open work. */
+export function visiblePhone(row: CommonUserRow): string | null {
+    if (!withdrawalPurged(row)) return phoneLabel(row);
+    const kept = row.withdrawn_contacts?.phone_number_normalized;
+    return kept ? phoneLabel({ ...row, phone_number_normalized: kept, phone_number: kept }) : null;
+}
+
 export function withdrawalStatus(row: CommonUserRow): { tone: ChipTone; label: string } | null {
     if (row.withdrawal_state === 'completed') return { tone: 'block', label: '탈퇴' };
     if (row.withdrawal_state) return { tone: 'warn', label: '탈퇴 처리 중' };
@@ -48,13 +55,14 @@ export function withdrawalPurged(row: CommonUserRow): boolean {
 }
 
 export function personLabel(row: CommonUserRow): string {
+    if (withdrawalPurged(row) && row.withdrawn_contacts?.name) return row.withdrawn_contacts.name;
     if (row.withdrawal_state === 'completed') return '탈퇴한 유저';
     if (row.withdrawal_state === 'database_purged') return '탈퇴 처리 중인 유저';
     return row.name || row.nickname || '이름 없음';
 }
 
 export function visibleEmail(row: CommonUserRow): string | null {
-    return withdrawalPurged(row) ? null : row.email || null;
+    return withdrawalPurged(row) ? row.withdrawn_contacts?.email || null : row.email || null;
 }
 
 /** The services a row shows in the chosen view: both of a person's in 전체, otherwise only the view's own. */

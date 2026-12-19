@@ -10,6 +10,7 @@ import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 import { CommonUsersView } from '@/app/admin/console/common-users-view';
+import { personLabel, visibleEmail, visiblePhone } from '@/app/admin/console/common-users-data';
 import { CherryServiceConsole } from '@/app/admin/console/cherry-service-console';
 import type { CommonUserRow } from '@/lib/contracts/admin-common-users';
 
@@ -34,7 +35,7 @@ function commonRow(overrides: Partial<CommonUserRow> & { id: string }): CommonUs
     return {
         name: null, nickname: null, provider: 'kakao', email: null, phone_number: null, phone_number_normalized: null,
         gender: null, birthyear: null, retained_demographics: false, profile_image: null, created_at: '2026-12-01T00:00:00Z',
-        lifecycle: 'active', account_class: null, traffic_class: null, withdrawal_state: null, withdrawn_at: null, memo_count: 0,
+        lifecycle: 'active', account_class: null, traffic_class: null, withdrawal_state: null, withdrawn_at: null, withdrawn_contacts: null, memo_count: 0,
         yeosachin: yeosachinPart(), cherry: null, ...overrides,
     };
 }
@@ -1142,4 +1143,14 @@ it.each([
     } finally {
         await act(async () => root.unmount());
     }
+});
+
+it('shows a Cherry member who left by the contacts kept for open Groble or refund work, and nothing once they are dropped', () => {
+    const left = commonRow({
+        id: '30000000-0000-4000-8000-000000000031', lifecycle: 'retired', withdrawal_state: 'completed', withdrawn_at: '2026-12-19T10:00:00Z',
+        name: null, email: 'retired+fixture@deleted.invalid', phone_number: null, phone_number_normalized: null, cherry: cherryPart(),
+    });
+    const kept = { ...left, withdrawn_contacts: { name: '김체리', email: 'me@example.com', phone_number_normalized: '+821011112222' } };
+    expect([personLabel(kept), visibleEmail(kept), visiblePhone(kept)]).toEqual(['김체리', 'me@example.com', '010-1111-2222']);
+    expect([personLabel(left), visibleEmail(left), visiblePhone(left)]).toEqual(['탈퇴한 유저', null, null]);
 });

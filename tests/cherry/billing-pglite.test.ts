@@ -7,9 +7,10 @@ const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
-    '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
+    '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql', '20261208180000_cherry_regular_price_offers.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
-    '20261208213000_cherry_tester_zero_amount_payment.sql',
+    '20261208213000_cherry_tester_zero_amount_payment.sql', '20261209090000_cherry_profile_avatars.sql',
+    '20261219100000_cherry_member_withdrawal.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -31,7 +32,7 @@ beforeAll(async () => {
     await db.exec(`
         create role anon nologin; create role authenticated nologin; create role service_role nologin;
         create table public.users (
-            id uuid primary key, email text, provider text, lifecycle text not null default 'active',
+            id uuid primary key, email text, name text, provider text, lifecycle text not null default 'active',
             phone_number_normalized text, phone_number_verification_source text
         );
         create table public.analysis_requests (id uuid primary key default gen_random_uuid(), user_id uuid);
@@ -344,5 +345,93 @@ describe('cherry reservation by phone', () => {
         expect(await claim(OTHER, '+821099990000', 'ipB')).toEqual({ outcome: 'not_found' });
         await db.exec(`update public.cherry_reservation_claim_attempts set created_at = now() - interval '1 day'`);
         expect(await claim(USER, '+821099990000', 'ipA')).toEqual({ outcome: 'not_found' });
+    });
+});
+
+describe('cherry member withdrawal', () => {
+    const contacts = () => db.query<Record<string, unknown>>('select account_id, name, email, phone_number_normalized from public.cherry_withdrawn_contacts')
+        .then(result => result.rows);
+    const MINE = { account_id: USER, name: '김체리', email: 'me@example.com', phone_number_normalized: '+821011112222' };
+    /** What finalize_account_deletion_database_v2 does to the account right after. */
+    const eraseAccount = () => db.exec(`update public.users set lifecycle = 'retired', name = null, phone_number_normalized = null,
+        email = 'retired+11111111111141118111111111111111@deleted.invalid' where id = '${USER}'`);
+    beforeEach(async () => { await db.query(`update public.users set name = '김체리' where id = $1`, [USER]); });
+
+    it('ends a running plan without a refund and keeps the contacts until Groble is cancelled', async () => {
+        const { subscriptionId } = await startMonthly();
+        await rpc('cherry_queue_notification($1, $2, $3, $4)', [subscriptionId, 'payment_failed', 'failed:test', '{}']);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        await eraseAccount();
+        expect(await subscription(subscriptionId)).toMatchObject({ status: 'ended', status_reason: 'account_deleted', next_check_at: null,
+            target_username: 'target_user', recipient_phone: null, recipient_email: null, purged_at: null, cancel_at_period_end: false });
+        expect(await count('public.cherry_refunds')).toBe(0);
+        expect(await count(`public.cherry_notifications where status = 'queued'`)).toBe(0);
+        expect(await count('public.cherry_relations')).toBe(1);
+        expect(await contacts()).toEqual([MINE]);
+
+        // A deletion that failed further on runs this step again; the kept contacts must not become the placeholder.
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await contacts()).toEqual([MINE]);
+
+        // The console's 해지 완료.
+        await db.query('update public.cherry_subscriptions set cancel_at_period_end = true where id = $1', [subscriptionId]);
+        expect(await contacts()).toEqual([]);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await contacts()).toEqual([]);
+    });
+
+    it('keeps the contacts past Groble\'s own cancel notice while a refund is still owed', async () => {
+        const { order, subscriptionId } = await startMonthly();
+        const payment = await one<{ id: string }>('select id from public.cherry_payments where provider_payment_id = $1', ['mu_1']);
+        await db.query(`insert into public.cherry_refunds (payment_id, subscription_id, amount_krw, reason, status)
+            values ($1, $2, 3000, 'operator', 'manual_required')`, [payment.id, subscriptionId]);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        await lifecycle(order, 'evt_cancel', 'subscription.cancel_requested');
+        expect(await contacts()).toEqual([MINE]);
+        await db.exec(`update public.cherry_refunds set status = 'done'`);
+        expect(await contacts()).toEqual([]);
+    });
+
+    it('keeps the contacts of a plan already set to stop until Groble ends it', async () => {
+        const { order } = await startMonthly();
+        await lifecycle(order, 'evt_cancel', 'subscription.cancel_requested');
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await contacts()).toEqual([MINE]);
+        await lifecycle(order, 'evt_end', 'subscription.terminated');
+        expect(await contacts()).toEqual([]);
+    });
+
+    it('drops the mutual report\'s profile pictures and nothing else it observed', async () => {
+        const { subscriptionId } = await startMonthly();
+        const key = `cherry/v1/${'a'.repeat(32)}/${'b'.repeat(32)}.webp`;
+        await db.query(`insert into public.cherry_avatars (subscription_id, instagram_id, source_anchor, image_key) values ($1, '1', 'a', $2)`, [subscriptionId, key]);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await rpc('cherry_account_avatar_keys($1)', [USER])).toEqual([key]);
+        expect(await rpc('cherry_forget_account_avatars($1)', [USER])).toEqual([key]);
+        expect(await rpc('cherry_account_avatar_keys($1)', [USER])).toEqual([]);
+        expect(await count('public.cherry_relations')).toBe(1);
+    });
+
+    it('keeps nothing for a member without a running plan and closes an open checkout', async () => {
+        const order = await checkout(USER, 'earlybird_monthly', 7900);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await contacts()).toEqual([]);
+        expect((await subscription(order.subscriptionId)).status).toBe('ended');
+        // Money that still arrives for it goes to an operator instead of starting a plan.
+        expect((await charge(order)).disposition).toBe('review');
+        expect(await contacts()).toEqual([]);
+    });
+
+    it('is closed to browser roles', async () => {
+        for (const role of ['anon', 'authenticated']) {
+            await db.exec(`set role ${role}`);
+            await expect(db.query('select * from public.cherry_withdrawn_contacts')).rejects.toThrow('permission denied');
+            await expect(rpc('cherry_withdraw_account($1)', [OTHER])).rejects.toThrow('permission denied');
+            await db.exec('reset role');
+        }
+        await db.exec('set role service_role');
+        await expect(db.query('delete from public.cherry_withdrawn_contacts')).rejects.toThrow('permission denied');
+        await expect(rpc('cherry_withdraw_account($1)', [OTHER])).resolves.toBeDefined();
+        await db.exec('reset role');
     });
 });

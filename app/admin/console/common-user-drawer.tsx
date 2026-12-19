@@ -10,7 +10,7 @@ import { errorMessage, requestJson } from './console-data';
 import { Chip, ErrorNotice, Loading } from './console-ui';
 import {
     PAYMENT_STATUS, PROVIDER_LABEL, REFUND_REASON_LABEL, REFUND_STATUS, SERVICE_TAG, cherryArmLabel, count, dateOnly, dateTime,
-    genderLabel, personLabel, phoneLabel, subscriptionStatus, visibleEmail, withdrawalPurged, withdrawalStatus, won,
+    genderLabel, personLabel, subscriptionStatus, visibleEmail, visiblePhone, withdrawalPurged, withdrawalStatus, won,
 } from './common-users-data';
 import { UserFeedbackHistory } from './result-feedback-view';
 import { UserOrderHistory } from './user-order-history';
@@ -158,16 +158,17 @@ function accountFields(row: CommonUserRow): [string, ReactNode][] {
     const y = row.yeosachin;
     const c = row.cherry;
     const fields: [string, ReactNode][] = [
-        ['이름', purged ? '—' : row.name || '—'],
+        ['이름', (purged ? row.withdrawn_contacts?.name : row.name) || '—'],
         ['카카오 닉네임', row.nickname || '—'],
         ['이메일', visibleEmail(row) ?? '—'],
-        ['휴대전화', purged ? '—' : phoneLabel(row) ?? '—'],
+        ['휴대전화', visiblePhone(row) ?? '—'],
         ['성별', genderLabel(row.gender)],
         ['출생연도', row.birthyear || '미상'],
         ['로그인 수단', row.provider === 'kakao' ? '카카오' : row.provider || '—'],
         ['계정 상태', withdrawalStatus(row)?.label ?? (row.lifecycle === 'active' ? '정상' : row.lifecycle || '미상')],
     ];
     if (row.withdrawal_state) fields.push(['탈퇴 시각', dateTime(row.withdrawn_at)]);
+    if (row.withdrawn_contacts) fields.push(['보관 중인 연락처', '체리 그로블 해지·환불을 마치면 지워집니다']);
     if (y) fields.push(
         ['판독기 가입', dateTime(y.joined_at)],
         ['판독기 최근 방문', dateTime(y.last_seen_at)],

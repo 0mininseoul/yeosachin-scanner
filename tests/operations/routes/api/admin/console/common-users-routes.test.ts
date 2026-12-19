@@ -46,7 +46,7 @@ const row = (id: string, extra: Record<string, unknown> = {}) => ({
     id, name: '김서연', nickname: '쿠키', provider: 'kakao', email: 'user01@example.com', phone_number: '+82 10-0000-0001',
     phone_number_normalized: '+821000000001', gender: 'female', birthyear: '2002', retained_demographics: false,
     profile_image: null, created_at: '2026-12-01T00:00:00Z', lifecycle: 'active', account_class: 'production',
-    traffic_class: 'external', withdrawal_state: null, withdrawn_at: null, memo_count: 0,
+    traffic_class: 'external', withdrawal_state: null, withdrawn_at: null, withdrawn_contacts: null, memo_count: 0,
     yeosachin: null,
     cherry: {
         joined_at: '2026-12-10T00:00:00Z', last_seen_at: '2026-12-18T00:00:00Z', signed_up_via_cherry: true, variant: 'bf', source: null,
