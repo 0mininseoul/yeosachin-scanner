@@ -156,6 +156,7 @@ export function CherrySubscriptionsView() {
     const [filter, setFilter] = useState<{ query: string; status: SubscriptionState | ''; plan: string; page: number }>({ query: '', status: '', plan: '', page: 1 });
     const { state, last } = useRecords<Subscriptions>('subscriptions', filter);
     const data = state?.data;
+    const counts = data?.counted ? data : null;
     const filtered = Boolean(filter.query || filter.status || filter.plan);
     // The filters do not touch this card, so it keeps its rows, and its height above the list, while they load.
     const byArm = last?.byArm;
@@ -173,17 +174,17 @@ export function CherrySubscriptionsView() {
             <span role="status">{data ? `${filtered ? '조건에 맞는 구독' : '전체'} ${data.count}건` : ''}</span>
             <label className="ac-field ac-field--inline">상태
                 <select value={filter.status} onChange={event => setFilter({ ...filter, status: event.target.value as SubscriptionState | '', page: 1 })}>
-                    <option value="">전체{data ? ` (${data.states.total})` : ''}</option>
+                    <option value="">전체{counts ? ` (${counts.states.total})` : ''}</option>
                     {(Object.keys(SUBSCRIPTION_STATES) as SubscriptionState[]).map(value => <option key={value} value={value}>
-                        {SUBSCRIPTION_STATES[value]}{data ? ` (${data.states.counts[value]})` : ''}
+                        {SUBSCRIPTION_STATES[value]}{counts ? ` (${counts.states.counts[value]})` : ''}
                     </option>)}
                 </select>
             </label>
             <label className="ac-field ac-field--inline">요금제
                 <select value={filter.plan} onChange={event => setFilter({ ...filter, plan: event.target.value, page: 1 })}>
-                    <option value="">전체{data ? ` (${data.plans.total})` : ''}</option>
+                    <option value="">전체{counts ? ` (${counts.plans.total})` : ''}</option>
                     {(data ?? last)?.plans.options.map(option => <option key={option.code} value={option.code}>
-                        {option.name}{data ? ` (${option.count})` : ''}
+                        {option.name}{counts ? ` (${option.count})` : ''}
                     </option>)}
                 </select>
             </label>
@@ -197,7 +198,7 @@ export function CherrySubscriptionsView() {
                 <td><b>{row.name || row.nickname || '-'}</b><span className="ac-sub">닉네임 {row.nickname || '-'}</span></td>
                 <td>{row.email}<br /><span className="ac-tabular">{phone(row.phone)}</span></td>
                 <td>@{String(row.target_username)}{row.status === 'awaiting_payment' ? null : <><br /><a className="ac-link" href={`/cherry/reports/${String(row.id)}`} target="_blank" rel="noopener noreferrer">맞팔 리포트 보기</a></>}</td>
-                <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${String(row.status_reason)}` : ''}{row.cancel_at_period_end && row.status !== 'ended' ? ' 해지 예약' : ''}</td>
+                <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${String(row.status_reason)}` : ''}{row.cancel_at_period_end && row.status !== 'ended' && row.payment_provider !== 'grant' ? ' 해지 예약' : ''}</td>
                 <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원 (${String(row.payment_provider)})`}{row.plan_name ? <span className="ac-sub">{row.plan_name}</span> : null}</td>
                 <td>{row.variant ? `v=${String(row.variant)}` : row.source ? `utm=${String(row.source)}` : '-'}{row.attribution === 'reservation' ? ' (사전 예약)' : ''}</td>
                 <td className="ac-tabular">{row.payments.length === 0 ? '-' : row.payments.map(payment =>

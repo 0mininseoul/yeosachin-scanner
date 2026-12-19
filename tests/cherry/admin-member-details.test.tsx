@@ -139,7 +139,7 @@ it('filters 구독 기록 by status and plan on the server and shows the member\
     const fetchMock = vi.fn(async () => ({
         ok: true,
         json: async () => ({
-            count: 2, hasNext: true, byArm: [],
+            count: 2, hasNext: true, byArm: [], counted: true,
             states: { total: 2, counts: { preparing: 0, active: 1, canceling: 1, paused: 0, past_due: 0, ended: 1 } },
             plans: { total: 2, options: [{ code: 'earlybird_monthly', name: '얼리버드 1개월 구독', count: 2 }, { code: 'grant', name: '무료 이용권', count: 0 }] },
             rows: [row, { ...row, id: 'two', status: 'ended' }],
@@ -189,13 +189,14 @@ it('counts 구독 기록 per status and plan, each under the other filter', () =
         ({ status, offer_code, cancel_at_period_end, payment_provider });
     const rows = [
         row('active', 'monthly'), row('active', 'monthly', true), row('ended', 'monthly', true), row('active', 'half'),
-        row('active', 'old', false, 'grant'), row('preparing', 'half'),
+        row('active', 'old', true, 'grant'), row('preparing', 'half'),
     ];
     const offers = [
         { code: 'monthly', name: '1개월', active: true }, { code: 'half', name: '6개월', active: true }, { code: 'old', name: '정가', active: false },
     ];
     const all = cherrySubscriptionFacets(rows, offers, { status: '', plan: '' });
-    // 해지 예약 is part of 이용 중, not a status of its own, so the parts add up to more than the total.
+    // 해지 예약 is part of 이용 중, not a status of its own, so the parts add up to more than the total. The free pass,
+    // which is created never to renew, is not one.
     expect(all.states).toEqual({ total: 6, counts: { preparing: 1, active: 4, canceling: 1, paused: 0, past_due: 0, ended: 1 } });
     // A free pass is stored on the list-price offer but is not that plan; a closed offer nobody holds is left out.
     expect(all.plans).toEqual({ total: 6, options: [

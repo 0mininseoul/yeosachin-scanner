@@ -521,9 +521,10 @@ export function cherrySubscriptionFacets(
     states: { total: number; counts: Record<CherrySubscriptionState, number> };
     plans: { total: number; options: { code: string; name: string; count: number }[] };
 } {
-    // Ended rows can carry the cancel mark too, so it only means 해지 예약 while the subscription lives.
+    // Ended rows can carry the cancel mark too, and a free pass is created with it (it never renews), so it only means
+    // 해지 예약 on a paid subscription that still lives.
     const inState = (row: CherrySubscriptionFacetRow, state: CherrySubscriptionState | '') => !state
-        || (state === 'canceling' ? row.cancel_at_period_end && row.status !== 'ended' : row.status === state);
+        || (state === 'canceling' ? row.cancel_at_period_end && row.status !== 'ended' && row.payment_provider !== 'grant' : row.status === state);
     const planOf = (row: CherrySubscriptionFacetRow) => row.payment_provider === 'grant' ? GRANT_PLAN : row.offer_code;
     const ofPlan = rows.filter(row => !selected.plan || planOf(row) === selected.plan);
     const ofState = rows.filter(row => inState(row, selected.status));
@@ -569,7 +570,7 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
     };
     let list = searched('id, status, status_reason, target_username, price_krw, offer_code, payment_provider, variant, source, attribution, first_paid_at, current_period_end, cancel_at_period_end, ended_at, created_at, users!inner(email, name, nickname, phone_number_normalized), cherry_payments(cycle, provider, status, amount_krw, refunded_krw, paid_at, granted)', { count: 'exact' });
     // The same rules as cherrySubscriptionFacets, so a filter shows as many rows as its option says.
-    if (status === 'canceling') list = list.eq('cancel_at_period_end', true).neq('status', 'ended');
+    if (status === 'canceling') list = list.eq('cancel_at_period_end', true).neq('status', 'ended').neq('payment_provider', 'grant');
     else if (status) list = list.eq('status', status);
     if (plan === GRANT_PLAN) list = list.eq('payment_provider', 'grant');
     else if (plan) list = list.eq('offer_code', plan).neq('payment_provider', 'grant');
@@ -577,14 +578,15 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
         list.order('created_at', { ascending: false }).range(from, from + PAGE_SIZE - 1),
         // The summary card must not take the subscription list down with it.
         cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm').catch(() => null),
-        facetRows(),
+        // Nor may the filters' counts: without them the options still show, uncounted.
+        facetRows().catch(() => null),
         rows('cherry_offers', table => table.select('code, name, active').order('billing_months').order('price_krw')),
     ]);
     assertNoDatabaseError('admin_subscriptions', error);
     const plans = offers as unknown as { code: string; name: string; active: boolean }[];
     return {
         count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0), byArm: paid ? paidByArm(paid) : null,
-        ...cherrySubscriptionFacets(matches, plans, { status, plan }),
+        counted: matches !== null, ...cherrySubscriptionFacets(matches ?? [], plans, { status, plan }),
         rows: ((data ?? []) as unknown as CherrySubscriptionRecordRow[]).map(row => {
             const { users, cherry_payments: payments, ...subscription } = row;
             return {

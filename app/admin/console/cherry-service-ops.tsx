@@ -376,7 +376,7 @@ function LiveSubscriptions({ overview, busy, act }: { overview: CherryOverview; 
                     <td><b>{row.member_name ?? '-'}</b></td>
                     <td><b>@{text(row.target_username)}</b><span className="ac-sub">{count(row.followers_count)} / {count(row.following_count)} · {text(row.recipient_email)}</span></td>
                     <td><Chip tone={status.tone}>{status.label}</Chip>
-                        {row.cancel_at_period_end ? <span className="ac-ops-dim"> 해지 예약</span> : null}
+                        {row.cancel_at_period_end && row.payment_provider !== 'grant' ? <span className="ac-ops-dim"> 해지 예약</span> : null}
                         {Number(row.failure_streak) > 0 ? <span className="ac-ops-dim"> 실패 {String(row.failure_streak)}</span> : null}
                         {row.status_reason ? <span className="ac-sub">{text(row.status_reason)}</span> : null}</td>
                     <td><LatestCheck check={row.last_check} lastCheckedAt={row.last_checked_at} />
