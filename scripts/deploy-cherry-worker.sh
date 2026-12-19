@@ -165,8 +165,10 @@ fi
 mkdir "$WORK/src"
 git archive "$COMMIT" | tar -x -C "$WORK/src"
 cp "$WORK/src/scripts/analysis-v2-source.gcloudignore" "$WORK/src/.gcloudignore"
+# 2Gi since 2026-12-19: at 1Gi the worker ran out of memory a few times a day once lookups, checks and report
+# pictures shared an instance, and a report stopped halfway.
 gcloud run deploy "$SERVICE" --project="$PROJECT" --region="$REGION" --source="$WORK/src" \
-  --service-account="$RUNTIME_SA" --execution-environment=gen2 --cpu=1 --memory=1Gi --concurrency=4 \
+  --service-account="$RUNTIME_SA" --execution-environment=gen2 --cpu=1 --memory=2Gi --concurrency=4 \
   --min-instances=0 --max=8 --max-instances=8 --timeout=600s --port=8080 --cpu-throttling --cpu-boost \
   --ingress=all --invoker-iam-check --no-allow-unauthenticated --labels="cherry-source-commit=$COMMIT" \
   --network=default --subnet=cherry-egress --vpc-egress=all-traffic \

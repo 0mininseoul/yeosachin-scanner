@@ -86,6 +86,17 @@ async function buildEvent(report: CherryReportRow, event: CherryEventRow, profil
     }
 }
 
+/**
+ * The accounts a round reads details for: those of the day's first CHERRY_REPORT_DETAIL_LIMIT (by position) that are
+ * still waiting. The set is fixed by position, not by what is left, so a round that resumes after a stopped one (the
+ * worker ran out of memory on 2026-12-19) only takes the rest of the same accounts. The paid run it reads again holds
+ * all of them; taking later accounts instead marked them as failed, though by the limit they were only a plain list.
+ */
+export function cherryReportDetailBatch<T extends Pick<CherryEventRow, 'detail_status' | 'position'>>(events: readonly T[]): T[] {
+    return [...events].sort((a, b) => a.position - b.position).slice(0, CHERRY_REPORT_DETAIL_LIMIT)
+        .filter(event => event.detail_status === 'pending');
+}
+
 async function runLimited<T>(items: readonly T[], limit: number, task: (item: T) => Promise<void>): Promise<void> {
     const queue = [...items];
     await Promise.all(Array.from({ length: Math.min(limit, queue.length) }, async () => {
@@ -106,7 +117,7 @@ async function releaseReport(report: CherryReportRow, delaySeconds: number): Pro
 
 export async function processCherryReport(report: CherryReportRow, deadlineAtMs: number): Promise<{ outcome: 'done' | 'deferred'; code?: string }> {
     const events = await loadEvents(report.id);
-    const pending = events.filter(event => event.detail_status === 'pending').slice(0, CHERRY_REPORT_DETAIL_LIMIT);
+    const pending = cherryReportDetailBatch(events);
     const overdue = Date.now() - Date.parse(report.created_at) > MAX_WAIT_MS;
     // A reported account is not looked at again. Its notice is held at sending, so finishing late is harmless.
     const suspended = pending.length > 0 && await isCherrySubscriptionSuspended(report.subscription_id);

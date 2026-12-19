@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { CherryReportView } from '@/components/cherry/report-view';
 import { verifiedGender } from '@/lib/services/cherry/ai-summary';
 import { cherryEventGender } from '@/lib/services/cherry/event-gender';
-import { cherryReportImageSources } from '@/lib/services/cherry/reports';
+import { CHERRY_REPORT_DETAIL_LIMIT, cherryReportDetailBatch, cherryReportImageSources } from '@/lib/services/cherry/reports';
 import { decryptBillingKey, encryptBillingKey } from '@/lib/services/cherry/billing';
 import { CHERRY_REPORT_POST_IMAGES, cherryImageKey, isCherryImageKey } from '@/lib/services/cherry/images';
 import {
@@ -18,7 +18,7 @@ import {
     cherryAlimtalkVariableNames, cherryNoticeText, checkCherryAlimtalkReceipts, composeCherryNotice, deliverCherryMessage, fillCherryAlimtalk,
     type CherryAlimtalkTemplate, type CherryDeliveryDeps, type CherryMessage, type CherryReceiptStore,
 } from '@/lib/services/cherry/notifications';
-import type { CherrySubscription } from '@/lib/services/cherry/store';
+import type { CherryEventRow, CherrySubscription } from '@/lib/services/cherry/store';
 import {
     fetchSolapiDelivery, localKoreanNumber, readSolapiConfig, sendSolapi, solapiDeliveryState, SolapiRejectedError, SolapiUnknownError,
 } from '@/lib/services/cherry/solapi';
@@ -454,6 +454,16 @@ describe('cherry report safeguards', () => {
         // Covers keep the slots they always had; the rest get their own.
         expect(sources.slice(0, 6).map(source => source.slot)).toEqual(['profile', 'post-0', 'post-1', 'post-3', 'post-0-1', 'post-0-2']);
         expect(new Set(sources.map(source => source.slot)).size).toBe(sources.length);
+    });
+
+    it('reads details for the day\'s first accounts only, also when a stopped round resumes', () => {
+        const events = Array.from({ length: 29 }, (_, index) => ({ position: index + 1, detail_status: 'pending' as CherryEventRow['detail_status'] }));
+        expect(cherryReportDetailBatch(events).map(event => event.position)).toEqual(Array.from({ length: CHERRY_REPORT_DETAIL_LIMIT }, (_, index) => index + 1));
+        // The first round stopped after four accounts: the next one takes the other six, never the eleventh onward.
+        events.slice(0, 4).forEach(event => { event.detail_status = 'done'; });
+        expect(cherryReportDetailBatch([...events].reverse()).map(event => event.position)).toEqual([5, 6, 7, 8, 9, 10]);
+        events.slice(4, 10).forEach(event => { event.detail_status = 'failed'; });
+        expect(cherryReportDetailBatch(events)).toEqual([]);
     });
 
     it('shows no check time, and says the AI summary note once at the foot of the page', () => {
