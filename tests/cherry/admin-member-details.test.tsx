@@ -192,20 +192,21 @@ it('counts 구독 기록 per status and plan, each under the other filter', () =
         row('active', 'old', true, 'grant'), row('preparing', 'half'),
     ];
     const offers = [
-        { code: 'monthly', name: '1개월', active: true }, { code: 'half', name: '6개월', active: true }, { code: 'old', name: '정가', active: false },
+        { code: 'old', name: '정가', active: false }, { code: 'half', name: '정가 6개월', active: true }, { code: 'monthly', name: '정가 1개월', active: true },
     ];
     const all = cherrySubscriptionFacets(rows, offers, { status: '', plan: '' });
     // 해지 예약 is part of 이용 중, not a status of its own, so the parts add up to more than the total. The free pass,
     // which is created never to renew, is not one.
     expect(all.states).toEqual({ total: 6, counts: { preparing: 1, active: 4, canceling: 1, paused: 0, past_due: 0, ended: 1 } });
     // A free pass is stored on the list-price offer but is not that plan; a closed offer nobody holds is left out.
+    // Options go by name, whatever order the offers come in.
     expect(all.plans).toEqual({ total: 6, options: [
-        { code: 'monthly', name: '1개월', count: 3 }, { code: 'half', name: '6개월', count: 2 }, { code: 'grant', name: '무료 이용권', count: 1 },
+        { code: 'grant', name: '무료 이용권', count: 1 }, { code: 'monthly', name: '정가 1개월', count: 3 }, { code: 'half', name: '정가 6개월', count: 2 },
     ] });
     const narrowed = cherrySubscriptionFacets(rows, offers, { status: 'canceling', plan: 'half' });
     expect(narrowed.states).toEqual({ total: 2, counts: { preparing: 1, active: 1, canceling: 0, paused: 0, past_due: 0, ended: 0 } });
     expect(narrowed.plans).toEqual({ total: 1, options: [
-        { code: 'monthly', name: '1개월', count: 1 }, { code: 'half', name: '6개월', count: 0 }, { code: 'grant', name: '무료 이용권', count: 0 },
+        { code: 'grant', name: '무료 이용권', count: 0 }, { code: 'monthly', name: '정가 1개월', count: 1 }, { code: 'half', name: '정가 6개월', count: 0 },
     ] });
 });
 
