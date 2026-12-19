@@ -174,9 +174,11 @@ export async function cherryPeriodCosts(subscriptions: readonly Record<string, u
     return costs;
 }
 
+const REFUND_COLUMNS = 'id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months, users(name, nickname, gender, birthyear, cherry_withdrawn_contacts(name)))';
+
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
+    const [settings, offers, subscriptions, checks, notifications, refunds, openRefunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, target_instagram_id, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
@@ -184,7 +186,10 @@ export async function loadCherryAdminOverview() {
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
         rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, sent_at, delivery_checked_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
-        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months, users(name, nickname, gender, birthyear, cherry_withdrawn_contacts(name)))').order('requested_at', { ascending: false }).limit(50)),
+        rows('cherry_refunds', table => table.select(REFUND_COLUMNS).order('requested_at', { ascending: false }).limit(50)),
+        // Read on their own, longest waiting first: among the latest 50 an old one would drop out before it is handled.
+        rows('cherry_refunds', table => table.select(REFUND_COLUMNS).in('status', ['pending', 'processing', 'manual_required'])
+            .order('requested_at', { ascending: true }).limit(200)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial'])
             // Nothing closes an event, so the list holds only the last week's.
@@ -217,7 +222,7 @@ export async function loadCherryAdminOverview() {
         settings: { ...settings, tester_count: settings.tester_user_ids.length, tester_user_ids: undefined } as Omit<CherrySettings, 'tester_user_ids'> & { tester_count: number },
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
-        offers, refunds: refunds.map(cherryRefundWithMember), reviews, events, blocks, loginReads,
+        offers, refunds: refunds.map(cherryRefundWithMember), openRefunds: openRefunds.map(cherryRefundWithMember), reviews, events, blocks, loginReads,
         grobleCancelNeeded: grobleCancelNeeded.map(({ users, ...row }): Record<string, unknown> & {
             member_name: string | null; member_email: string | null; member_phone: string | null; withdrawn: boolean;
         } => {
