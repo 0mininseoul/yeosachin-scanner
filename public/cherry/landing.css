@@ -746,10 +746,12 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
 .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(22px, 3vw, 44px); margin-left: auto; }
 .footer-links .text-link { color: var(--muted); font-weight: 400; }
 .footer-contact > span { font-weight: 800; }
-/* Business details in English, the same as the yeosachin.com footer: a full-width row under the links. */
+/* The seller details, always unfolded: a full-width row under the links. */
 .site-footer { flex-wrap: wrap; row-gap: 22px; }
-.footer-business { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.footer-business { flex: 1 0 100%; margin: 0; color: var(--muted); font-size: 12px; font-style: normal; line-height: 1.7; }
+.footer-business span { display: block; }
 .footer-business a { color: inherit; }
+.footer-business .footer-lookup { text-decoration: underline; text-underline-offset: 2px; }
 /* While the floating bar shows, keep the last footer line above it (phones already leave this room). */
 @media (min-width: 768px) { body:has(.dock.is-visible) .site-footer { padding-bottom: calc(36px + 104px + env(safe-area-inset-bottom)); } }
 
@@ -905,13 +907,6 @@ h2 { font-size: clamp(27px, 3.4vw, 48px); letter-spacing: -0.052em; line-height:
   .header-login { font-size: 12.5px; }
   .header-login.is-member { min-height: 34px; padding: 0 9px 0 12px; font-size: 12.5px; }
 }
-/* Business info: folded by default, still one tap away. */
-.footer-business summary { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; list-style: none; color: var(--muted); font-size: 12px; font-weight: 600; }
-.footer-business summary::-webkit-details-marker { display: none; }
-.footer-business summary::after { content: ''; width: 6px; height: 6px; margin-top: -3px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); transition: transform 160ms ease; }
-.footer-business[open] summary::after { margin-top: 3px; transform: rotate(-135deg); }
-.footer-business p { margin: 6px 0 0; }
-.footer-business p span { display: block; }
 
 /* Scroll reveal (enabled by landing.js) */
 

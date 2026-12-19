@@ -397,11 +397,30 @@ export default function LandingPage({
               개인정보처리방침
             </Link>
           </div>
-          <p className="mt-5 text-[12px] leading-relaxed text-fg-mute">
-            Company: Ascentum · BRN: 478-59-01063
+          {/* 전자상거래법이 초기 화면에 표시하도록 정한 사업자 정보. 체리 랜딩(public/cherry/landing.html) 푸터와 같은 값. */}
+          <address className="mt-5 text-[12px] not-italic leading-relaxed text-fg-dim">
+            상호 어센텀(Ascentum) · 대표자 박영민
             <br />
-            <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
-          </p>
+            사업자등록번호 478-59-01063 ·{' '}
+            <a
+              href="https://www.ftc.go.kr/bizCommPop.do?wrkr_no=4785901063"
+              target="_blank"
+              rel="noreferrer"
+              className="underline underline-offset-2 hover:text-fg"
+            >
+              사업자정보 확인
+            </a>
+            <br />
+            통신판매업 신고번호 2026-서울송파-1634
+            <br />
+            주소 서울특별시 송파구 삼전로13길 51, 206호 (05565)
+            <br />
+            전화 <a href="tel:+821057563484" className="hover:text-fg">010-5756-3484</a>
+            <br />
+            이메일 <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
+            <br />
+            호스팅 서비스 제공 Vercel Inc.
+          </address>
         </footer>
       </main>
 

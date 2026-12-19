@@ -45,7 +45,10 @@ describe('landing copy for the 12/1 open', () => {
             '비공개 계정은 곧 지원될 예정이에요. 지금 비공개 계정을 입력하고 카카오로 로그인해 두면, 준비됐을 때 카카오톡으로 알려드려요.',
             '공개 계정이라면 괜찮아요.',
             '<span>카드 정보는 결제창에서만 입력하고, 체리에는 저장되지 않아요. 구독을 해지하면 다음 결제부터 청구되지 않아요.</span>',
-            '<details class="footer-business"><summary>사업자 정보</summary><p lang="en">',
+            // The seller details 전자상거래법 asks for on the first screen: Korean and always unfolded.
+            '<address class="footer-business">',
+            '<span>상호 어센텀(Ascentum) · 대표자 박영민</span>',
+            '<span>통신판매업 신고번호 2026-서울송파-1634</span>',
             '<a class="footer-report" href="/report">신고</a>',
         ]) expect(landing, copy).toContain(copy);
         // The hero pill says it closes soon (owner decision 2026-12-09); the waitlist pill keeps the date.
