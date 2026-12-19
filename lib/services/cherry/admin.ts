@@ -540,7 +540,8 @@ export function cherrySubscriptionFacets(
                 // An offer no longer sold is listed only while it has rows to show or is the one picked.
                 .filter(offer => offer.active || offer.count > 0 || offer.code === selected.plan)
                 .map(({ code, name, count }) => ({ code, name, count })),
-            { code: GRANT_PLAN, name: '무료 이용권', count: planCount(GRANT_PLAN) }],
+            { code: GRANT_PLAN, name: '무료 이용권', count: planCount(GRANT_PLAN) }]
+                .sort((left, right) => left.name.localeCompare(right.name, 'ko', { numeric: true })),
         },
     };
 }
@@ -580,7 +581,7 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
         cherryRpc<Record<string, unknown>[]>('cherry_paid_by_arm').catch(() => null),
         // Nor may the filters' counts: without them the options still show, uncounted.
         facetRows().catch(() => null),
-        rows('cherry_offers', table => table.select('code, name, active').order('billing_months').order('price_krw')),
+        rows('cherry_offers', table => table.select('code, name, active')),
     ]);
     assertNoDatabaseError('admin_subscriptions', error);
     const plans = offers as unknown as { code: string; name: string; active: boolean }[];
