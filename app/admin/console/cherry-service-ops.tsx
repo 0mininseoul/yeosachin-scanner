@@ -221,7 +221,7 @@ function Inbox({ overview, reports, busy, act, reload }: {
 }) {
     const [filter, setFilter] = useState<Category | 'all'>('all');
     const now = Date.parse(overview.loadedAt);
-    const refunds = overview.refunds.filter(isOpenRefund);
+    const refunds = overview.openRefunds.filter(isOpenRefund);
     // Notices the operator chose not to send are kept under 도구 for a resend, not counted as work.
     const problems = overview.notificationProblems.filter(item => item.status !== 'canceled');
     const reportsKnown = reports.reports !== null;
