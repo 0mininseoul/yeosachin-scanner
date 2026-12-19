@@ -19,7 +19,7 @@ describe('deleteAccountPermanently', () => {
         });
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => { calls.push('cherry'); },
+            withdrawCherry: async () => { calls.push('cherry'); },
             rpc,
             deleteAuthUser: vi.fn(async () => { calls.push('auth'); }),
         });
@@ -43,7 +43,7 @@ describe('deleteAccountPermanently', () => {
         const deleteAuthUser = vi.fn();
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser,
         })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
@@ -60,10 +60,18 @@ describe('deleteAccountPermanently', () => {
         expect(isAuthUserAlreadyDeleted(null)).toBe(false);
     });
 
-    it('stops before any analyzer deletion when Cherry data cannot be removed', async () => {
+    it('reports an account that may not leave by itself before touching anything', async () => {
+        const withdrawCherry = vi.fn(async () => undefined);
+        const rpc = vi.fn(async () => ({ data: null, error: { code: 'P0001', message: 'ACCOUNT_DELETION_NOT_ALLOWED' } }));
+        await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', { withdrawCherry, rpc }))
+            .rejects.toMatchObject({ code: 'ACCOUNT_DELETION_NOT_ALLOWED' });
+        expect(withdrawCherry).not.toHaveBeenCalled();
+    });
+
+    it('stops before any analyzer deletion when the Cherry step fails', async () => {
         const rpc = vi.fn(async () => ({ data: { state: 'requested', objectKeys: ['v1/a.webp'] }, error: null }));
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => { throw new Error('unavailable'); },
+            withdrawCherry: async () => { throw new Error('unavailable'); },
             rpc,
         })).rejects.toMatchObject({ code: 'ACCOUNT_DELETION_DATABASE_PURGE_FAILED' });
         expect(rpc).toHaveBeenCalledTimes(1);
@@ -79,7 +87,7 @@ describe('deleteAccountPermanently', () => {
         const deleteAuthUser = vi.fn();
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser,
         });
@@ -104,7 +112,7 @@ describe('deleteAccountPermanently', () => {
         });
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             dualWrite: true,
             appendLifecycle,
@@ -132,7 +140,7 @@ describe('deleteAccountPermanently', () => {
         }));
 
         await deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(async () => undefined),
             dualWrite: true,
@@ -166,7 +174,7 @@ describe('deleteAccountPermanently', () => {
         });
 
         await expect(deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-            purgeCherry: async () => undefined,
+            withdrawCherry: async () => undefined,
             rpc,
             deleteAuthUser: vi.fn(),
             dualWrite: true,
@@ -181,7 +189,7 @@ describe('deleteAccountPermanently', () => {
         try {
             const rpc = vi.fn();
             const pending = deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-                purgeCherry: async () => undefined,
+                withdrawCherry: async () => undefined,
                 rpc,
                 dualWrite: true,
                 appendLifecycle: vi.fn(() => new Promise<never>(() => undefined)),
@@ -204,7 +212,7 @@ describe('deleteAccountPermanently', () => {
             const rpc = vi.fn();
             const queueMaintenanceJob = vi.fn(() => new Promise<never>(() => undefined));
             const pending = deleteAccountPermanently('6d809496-1cb8-4e4f-a081-8efc14a7a64c', {
-                purgeCherry: async () => undefined,
+                withdrawCherry: async () => undefined,
                 rpc,
                 dualWrite: true,
                 appendLifecycle: vi.fn(async () => {

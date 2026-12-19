@@ -2,6 +2,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { signOutOfCherry } from '@/app/cherry/actions';
 import { CHERRY_PUBLIC_URL } from '@/lib/constants/cherry-public-url';
+import { CherryWithdrawal, type CherryWithdrawalPlan } from './withdrawal';
 import './after-pay.css';
 
 /** The right corner holds one thing: a link (내 서비스) or, on the member's own home, 로그아웃. */
@@ -36,13 +37,17 @@ export function CherryMascot({ moving = false }: { moving?: boolean }) {
     </span>;
 }
 
-/** Small corner links: Cherry's own terms and privacy policy, and 신고 for the monitored account. Kept out of the way of members. */
-export function CherryFooter({ live }: { live: boolean }) {
+/**
+ * Small corner links: Cherry's own terms and privacy policy, and 신고 for the monitored account. Kept out of the way of
+ * members. `withdrawal` adds 회원 탈퇴, for a signed-in member's own 내 서비스.
+ */
+export function CherryFooter({ live, withdrawal = null }: { live: boolean; withdrawal?: CherryWithdrawalPlan | null }) {
     // The public address is cherry.yeosachin.com/report; before the domain is live the page is reached directly.
     const href = live ? new URL('report', CHERRY_PUBLIC_URL).href : '/cherry/report';
     return <footer className="ch-foot">
         <a href="/cherry/terms">이용약관</a>
         <a href="/cherry/privacy">개인정보처리방침</a>
         <a href={href}>신고</a>
+        {withdrawal ? <CherryWithdrawal plan={withdrawal} /> : null}
     </footer>;
 }

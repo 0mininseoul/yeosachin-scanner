@@ -5,6 +5,7 @@ import { CHERRY_TERMS_VERSION } from './contracts';
 import { normalizeKoreanMobileNumber } from '@/lib/services/identity/phone-number';
 import { normalizeTargetUsername } from './instagram';
 import { loadCherryLoginReads } from './admin-login-reads';
+import { CHERRY_MEMBER_COLUMNS, cherryMemberCell, cherryMemberContact } from './member-contact';
 import { assertNoDatabaseError, cherryRpc } from './rpc';
 import { loadCherrySettings, recordCherryAudit, type CherrySettings } from './store';
 import { CHERRY_BASELINE_DELAY_MS, cherryManualStatuses, loadCherryManualNotices } from './manual-notices';
@@ -49,6 +50,8 @@ export const cherryAdminActionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('unblock'), blockId: uuid }).strict(),
     // The operator cancelled the Groble subscription by hand; it leaves the "cancel in Groble" list.
     z.object({ action: z.literal('groble_cancel_done'), subscriptionId: uuid }).strict(),
+    // Erases the name, email and phone number kept for a member who left with a running subscription.
+    z.object({ action: z.literal('withdrawn_contact_delete'), accountId: uuid }).strict(),
     // Frees a reservation another member linked by number first, so the reserver can link it.
     z.object({ action: z.literal('reservation_release'), phone: z.string().trim().min(9).max(20) }).strict(),
 ]);
@@ -83,11 +86,8 @@ export function paidByArm(payments: readonly Record<string, unknown>[]): CherryA
  * member agreed to share it, else the profile nickname (auth callback). Operators only; never sent to member APIs.
  */
 export function cherryMemberName(user: unknown): string | null {
-    const account = (Array.isArray(user) ? user[0] : user) as { name?: unknown; nickname?: unknown } | null | undefined;
-    for (const value of [account?.name, account?.nickname]) {
-        if (typeof value === 'string' && value.trim()) return value.trim();
-    }
-    return null;
+    const contact = cherryMemberContact(user);
+    return contact.name ?? contact.nickname;
 }
 
 /** A refund row with the paying member's name, birth year and gender (owner, 2026-12-18), read through its subscription. */
@@ -178,7 +178,7 @@ export async function cherryPeriodCosts(subscriptions: readonly Record<string, u
 
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
+    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded, withdrawnContacts] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, target_instagram_id, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
@@ -186,19 +186,23 @@ export async function loadCherryAdminOverview() {
             .in('status', ['preparing', 'active', 'paused', 'past_due']).is('purged_at', null).order('created_at', { ascending: false }).limit(200)),
         rows('cherry_checks', table => table.select('id, subscription_id, kind, status, error_code, attempts, created_at, finished_at, result, cherry_subscriptions(target_username, status)').gte('created_at', dayAgo).order('created_at', { ascending: false }).limit(500)),
         rows('cherry_notifications', table => table.select('id, subscription_id, kind, status, channel, error_code, created_at, sent_at, delivery_checked_at, cherry_subscriptions(target_username, status)').gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('created_at', { ascending: false }).limit(300)),
-        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months, users(name, nickname, gender, birthyear))').order('requested_at', { ascending: false }).limit(50)),
+        rows('cherry_refunds', table => table.select('id, subscription_id, amount_krw, reason, status, failure_code, requested_at, updated_at, cherry_payments(provider, provider_payment_id, amount_krw), cherry_subscriptions(target_username, groble_cycle_months, users(name, nickname, gender, birthyear, cherry_withdrawn_contacts(name)))').order('requested_at', { ascending: false }).limit(50)),
         rows('cherry_payments', table => table.select('id, subscription_id, provider, status, review_reason, amount_krw, provider_payment_id, paid_at, updated_at').in('status', ['review', 'processing']).order('updated_at', { ascending: false }).limit(50)),
         rows('cherry_payment_events', table => table.select('event_id, provider, event_type, disposition, amount_krw, provider_payment_id, received_at').in('disposition', ['unmatched', 'review', 'cancel_requested', 'renewal_before_initial'])
             // Nothing closes an event, so the list holds only the last week's.
             .gte('received_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).order('received_at', { ascending: false }).limit(30)),
         rows('cherry_target_blocks', table => table.select('id, username, note, created_at').order('created_at', { ascending: false }).limit(100)),
-        rows('cherry_capacity_waitlist', table => table.select('user_id').is('notified_at', null).limit(1000)),
+        rows('cherry_capacity_waitlist', table => table.select('user_id, users!inner(lifecycle)').is('notified_at', null).eq('users.lifecycle', 'active').limit(1000)),
         // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble. No age limit,
         // since a six-month plan is billed again months later; Groble's cancel or end takes a row off, oldest first.
-        rows('cherry_subscriptions', table => table.select('id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at, users(name, nickname)')
+        rows('cherry_subscriptions', table => table.select(`id, user_id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at, users(${CHERRY_MEMBER_COLUMNS})`)
             .eq('status', 'ended').not('groble_cycle_months', 'is', null).is('groble_terminated_at', null).eq('cancel_at_period_end', false)
             .order('ended_at', { ascending: true }).limit(100)),
+        rows('cherry_withdrawn_contacts', table => table.select('account_id, name, email, phone_number_normalized, created_at, users(nickname)')
+            .order('created_at', { ascending: true }).limit(100)),
     ]);
+    // A kept contact is listed once: with the Groble payment it was kept for, or on its own when there is none to cancel.
+    const grobleAccounts = new Set(grobleCancelNeeded.map(row => row.user_id));
     // The column alone goes blank when its read fails; the rest of the page still loads.
     const periodCosts = await cherryPeriodCosts(subscriptions).catch(() => null);
     // A failed read leaves the list empty and its checks under 실패한 수집; the rest of the page still loads.
@@ -220,8 +224,16 @@ export async function loadCherryAdminOverview() {
         channels: { alimtalk: Boolean(readSolapiConfig()?.channelId && Object.keys(readSolapiConfig()?.templates ?? {}).length > 0), sms: Boolean(readSolapiConfig()), email: Boolean(readCherryEmailConfig()), toss: Boolean(readTossConfig()) },
         availableUsd: await cherryRpc<number | string>('cherry_available_budget_usd').then(Number),
         offers, refunds: refunds.map(cherryRefundWithMember), reviews, events, blocks, loginReads,
-        grobleCancelNeeded: grobleCancelNeeded.map(({ users, ...row }): Record<string, unknown> & { member_name: string | null } =>
-            ({ ...row, member_name: cherryMemberName(users) })),
+        grobleCancelNeeded: grobleCancelNeeded.map(({ users, ...row }): Record<string, unknown> & {
+            member_name: string | null; member_email: string | null; member_phone: string | null; withdrawn: boolean;
+        } => {
+            const { email, phone, withdrawn } = cherryMemberContact(users);
+            return { ...row, member_name: cherryMemberName(users), member_email: email, member_phone: phone, withdrawn };
+        }),
+        withdrawnContacts: withdrawnContacts.filter(row => !grobleAccounts.has(row.account_id)).map(({ users, ...contact }) => {
+            const { name, nickname, email, phone } = cherryMemberContact({ ...contact, nickname: (users as { nickname?: unknown } | null)?.nickname });
+            return { accountId: String(contact.account_id), name: name ?? nickname, email, phone, withdrawnAt: String(contact.created_at) };
+        }),
         capacityWaiting: waitlist.length,
         subscriptions: subscriptions.map((row): Record<string, unknown> & {
             member_name: string | null; baseline_late: boolean; last_check: CherryLatestCheck | null; last_notice: CherryLatestNotice | null;
@@ -393,7 +405,10 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             return 'done';
         }
         case 'groble_cancel_done':
-            return updateOne('cherry_subscriptions', action.subscriptionId, ['ended'], { cancel_at_period_end: true, updated_at: now });
+            // A member who left kept their contacts for this; they go with it (migration 20261219100000).
+            return cherryRpc<string>('cherry_finish_groble_cancel', { p_subscription: action.subscriptionId });
+        case 'withdrawn_contact_delete':
+            return cherryRpc<string>('cherry_forget_withdrawn_contacts', { p_account: action.accountId });
         case 'reservation_release': {
             const phone = normalizeKoreanMobileNumber(action.phone);
             if (!phone) return 'phone_invalid';
@@ -411,7 +426,8 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
 export async function runCherryAdminAction(action: CherryAdminAction, operatorId: string): Promise<string> {
     const outcome = await apply(action, operatorId);
     const subject = 'subscriptionId' in action ? action.subscriptionId : 'refundId' in action ? action.refundId
-        : 'notificationId' in action ? action.notificationId : 'code' in action ? action.code : 'blockId' in action ? action.blockId : null;
+        : 'notificationId' in action ? action.notificationId : 'code' in action ? action.code : 'blockId' in action ? action.blockId
+        : 'accountId' in action ? action.accountId : null;
     await recordCherryAudit(operatorId, action.action, subject, {
         outcome, ...(action.action === 'settings' || action.action === 'offer' ? { patch: action.patch } : {}),
     });
@@ -440,8 +456,26 @@ export function cherryMemberSearch(query: string): { column: 'phone_number_norma
     const contact = contactFilter(query);
     if (!contact) return null;
     if (contact.column === 'phone_number_normalized') return { column: contact.column, pattern: contact.pattern };
-    const value = `"${contact.pattern.replace(/[\\"]/g, '\\$&')}"`;
-    return { or: ['email', 'name', 'nickname'].map(column => `${column}.ilike.${value}`).join(',') };
+    return { or: ilikeAny(['email', 'name', 'nickname'], contact.pattern) };
+}
+
+function ilikeAny(columns: readonly string[], pattern: string): string {
+    const value = `"${pattern.replace(/[\\"]/g, '\\$&')}"`;
+    return columns.map(column => `${column}.ilike.${value}`).join(',');
+}
+
+/** The same search, also finding members who left by the name, email or phone number still kept for them. */
+async function loadMemberSearch(query: string): Promise<ReturnType<typeof cherryMemberSearch>> {
+    const search = cherryMemberSearch(query);
+    if (!search) return null;
+    const contact = contactFilter(query)!;
+    const kept = await rows('cherry_withdrawn_contacts', table => {
+        const list = table.select('account_id').limit(100);
+        return contact.column === 'email' ? list.or(ilikeAny(['email', 'name'], contact.pattern)) : list.ilike(contact.column, contact.pattern);
+    });
+    if (kept.length === 0) return search;
+    const account = 'or' in search ? search.or : ilikeAny([search.column], search.pattern);
+    return { or: `${account},id.in.(${kept.map(row => String(row.account_id)).join(',')})` };
 }
 
 /** Members who signed in through Cherry, with their latest subscription. */
@@ -449,8 +483,8 @@ export async function loadCherryMembers(input: unknown) {
     const { query, page } = recordQuery.parse(input ?? {});
     const from = (page - 1) * PAGE_SIZE;
     let list = supabaseAdmin.from('cherry_members')
-        .select('user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(email, name, nickname, provider, gender, birthyear, phone_number_normalized, created_at)', { count: 'exact' });
-    const search = cherryMemberSearch(query);
+        .select(`user_id, signed_up_via_cherry, variant, source, joined_at, last_seen_at, users!inner(${CHERRY_MEMBER_COLUMNS}, provider, gender, birthyear, created_at)`, { count: 'exact' });
+    const search = await loadMemberSearch(query);
     // Filters on the inner-joined users narrow the members themselves, so the count and pages cover only the matches.
     if (search && 'or' in search) list = list.or(search.or, { referencedTable: 'users' });
     else if (search) list = list.ilike(`users.${search.column}`, search.pattern);
@@ -458,11 +492,9 @@ export async function loadCherryMembers(input: unknown) {
     assertNoDatabaseError('admin_members', error);
     const members = (data ?? []) as unknown as {
         user_id: string; signed_up_via_cherry: boolean; variant: string | null; source: string | null; joined_at: string; last_seen_at: string;
-        users: {
-            email: string; name: string | null; nickname: string | null; provider: string | null;
-            gender: string | null; birthyear: string | null; phone_number_normalized: string | null; created_at: string | null;
-        };
+        users: { provider: string | null; gender: string | null; birthyear: string | null; created_at: string | null };
     }[];
+    const contacts = new Map(members.map(member => [member.user_id, cherryMemberContact(member.users)]));
     const ids = members.map(member => member.user_id);
     const subscriptions = ids.length === 0 ? [] : await rows('cherry_subscriptions', table => table
         .select('user_id, status, target_username, price_krw, current_period_end, created_at').in('user_id', ids)
@@ -475,16 +507,15 @@ export async function loadCherryMembers(input: unknown) {
         .select('user_id').in('user_id', ids)).then(paid => new Set(paid.map(row => String(row.user_id))), () => null);
     // Pre-reservers, matched by the Kakao account's phone number (both sides are stored as +8210…). Unknown (null) when
     // the lookup fails.
-    const phones = [...new Set(members.map(member => member.users.phone_number_normalized).filter((value): value is string => !!value))];
+    const phones = [...new Set([...contacts.values()].map(contact => contact.phone).filter((value): value is string => !!value))];
     const reserved = phones.length === 0 ? new Set<string>() : await rows('namchin_launch_reservations', table => table
         .select('phone').in('phone', phones)).then(found => new Set(found.map(row => String(row.phone))), () => null);
     return {
         count: count ?? 0, hasNext: from + PAGE_SIZE < (count ?? 0),
-        rows: members.map(member => ({
-            userId: member.user_id, email: member.users.email, name: member.users.name, phone: member.users.phone_number_normalized,
-            nickname: member.users.nickname, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
+        rows: members.map(member => ({ member, contact: contacts.get(member.user_id)! })).map(({ member, contact }) => ({
+            userId: member.user_id, ...contact, provider: member.users.provider, gender: member.users.gender, birthyear: member.users.birthyear,
             signedUpViaCherry: member.signed_up_via_cherry, analyzerPaid: analyzerPaid ? analyzerPaid.has(member.user_id) : null,
-            reserved: reserved ? !!member.users.phone_number_normalized && reserved.has(member.users.phone_number_normalized) : null, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
+            reserved: reserved ? !!contact.phone && reserved.has(contact.phone) : null, arm: member.variant ? `v=${member.variant}` : member.source ? `utm=${member.source}` : null,
             createdAt: member.users.created_at, joinedAt: member.joined_at, lastSeenAt: member.last_seen_at,
             subscription: latest.get(member.user_id) ?? null,
         })),
@@ -495,7 +526,7 @@ interface CherrySubscriptionRecordRow {
     id: string; status: string; status_reason: string | null; target_username: string; price_krw: number; offer_code: string;
     payment_provider: string; variant: string | null; source: string | null; attribution: string | null;
     first_paid_at: string | null; current_period_end: string | null; cancel_at_period_end: boolean; ended_at: string | null; created_at: string;
-    users: { email: string; name: string | null; nickname: string | null; phone_number_normalized: string | null };
+    users: unknown;
     cherry_payments: { cycle: number; provider: string; status: string; amount_krw: number; refunded_krw: number; paid_at: string | null; granted: boolean }[];
 }
 
@@ -550,7 +581,7 @@ export function cherrySubscriptionFacets(
 export async function loadCherrySubscriptionHistory(input: unknown) {
     const { query, page, status, plan } = subscriptionQuery.parse(input ?? {});
     const from = (page - 1) * PAGE_SIZE;
-    const search = cherryMemberSearch(query);
+    const search = await loadMemberSearch(query);
     const searched = (select: string, options?: { count: 'exact' }) => {
         // A subscription starts with its first payment (a grant sets it too); a checkout left on the Groble page, which
         // ends as 'abandoned' a week later, never became one.
@@ -569,7 +600,7 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
             if ((data ?? []).length < 1000) return all;
         }
     };
-    let list = searched('id, status, status_reason, target_username, price_krw, offer_code, payment_provider, variant, source, attribution, first_paid_at, current_period_end, cancel_at_period_end, ended_at, created_at, users!inner(email, name, nickname, phone_number_normalized), cherry_payments(cycle, provider, status, amount_krw, refunded_krw, paid_at, granted)', { count: 'exact' });
+    let list = searched(`id, status, status_reason, target_username, price_krw, offer_code, payment_provider, variant, source, attribution, first_paid_at, current_period_end, cancel_at_period_end, ended_at, created_at, users!inner(${CHERRY_MEMBER_COLUMNS}), cherry_payments(cycle, provider, status, amount_krw, refunded_krw, paid_at, granted)`, { count: 'exact' });
     // The same rules as cherrySubscriptionFacets, so a filter shows as many rows as its option says.
     if (status === 'canceling') list = list.eq('cancel_at_period_end', true).neq('status', 'ended').neq('payment_provider', 'grant');
     else if (status) list = list.eq('status', status);
@@ -591,7 +622,7 @@ export async function loadCherrySubscriptionHistory(input: unknown) {
         rows: ((data ?? []) as unknown as CherrySubscriptionRecordRow[]).map(row => {
             const { users, cherry_payments: payments, ...subscription } = row;
             return {
-                ...subscription, email: users.email, name: users.name, nickname: users.nickname, phone: users.phone_number_normalized,
+                ...subscription, ...cherryMemberContact(users),
                 plan_name: row.payment_provider === 'grant' ? null : plans.find(offer => offer.code === row.offer_code)?.name ?? null,
                 payments: payments.filter(payment => payment.granted).sort((left, right) => left.cycle - right.cycle),
             };
@@ -612,7 +643,7 @@ interface CherryLookupRecordRow {
     attempts: number; created_at: string; completed_at: string | null; user_id: string | null; ip_hash: string | null;
     analysis: { headline?: unknown } | null; entry_source: string | null; entry_detail: string | null; entry_tags: unknown;
     male_probability: number | null; gender_answer: 'confirmed' | 'rejected' | null;
-    users: { email: string; name: string | null } | null;
+    users: unknown;
 }
 
 /**
@@ -728,7 +759,7 @@ export async function loadCherryTargetChecks(input: unknown) {
         if (handle) list = list.ilike('username', `%${handle}%`);
         return list;
     };
-    let list = filtered('id, username, status, result_code, full_name, followers_count, following_count, posts_count, relationship_limit, attempts, created_at, completed_at, user_id, ip_hash, analysis, entry_source, entry_detail, entry_tags, male_probability, gender_answer, users(email, name)', { count: 'exact' });
+    let list = filtered(`id, username, status, result_code, full_name, followers_count, following_count, posts_count, relationship_limit, attempts, created_at, completed_at, user_id, ip_hash, analysis, entry_source, entry_detail, entry_tags, male_probability, gender_answer, users(${CHERRY_MEMBER_COLUMNS})`, { count: 'exact' });
     if (result === 'pending') list = list.in('status', ['queued', 'running']);
     else if (result) list = list.eq('result_code', result);
     // Counts per outcome for the same search, so the filter shows where lookups end up.
@@ -769,7 +800,7 @@ export async function loadCherryTargetChecks(input: unknown) {
             followersCount: row.followers_count, followingCount: row.following_count, postsCount: row.posts_count,
             relationships: lookupRelationships(row, settings.max_relationships),
             attempts: row.attempts, createdAt: row.created_at, completedAt: row.completed_at,
-            member: row.users ? { email: row.users.email, name: row.users.name } : null,
+            member: cherryMemberCell(row.users),
             // A free pass from the console looks the account up as `operator:<id>`, not as the member typing it.
             byOperator: row.ip_hash?.startsWith('operator:') === true,
             // Anonymous visitors are grouped by a short slice of the salted IP hash, never the address.

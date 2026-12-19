@@ -1,0 +1,7 @@
+.title { font-size: 23px; font-weight: 800; line-height: 1.35; letter-spacing: -0.04em; }
+.lede { margin-top: 6px; color: var(--muted); font-size: 14px; line-height: 1.6; }
+.points { display: grid; gap: 10px; margin: 18px 0 0; padding: 16px 18px; border-radius: 16px; background: var(--hero); list-style: none; }
+.points li { color: #4a3830; font-size: 14px; line-height: 1.6; word-break: keep-all; }
+.mail { color: #8f1230; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.actions { display: grid; gap: 4px; margin-top: 20px; justify-items: center; }
+.error { margin-top: 14px; color: #8f1230; font-size: 14px; line-height: 1.6; }

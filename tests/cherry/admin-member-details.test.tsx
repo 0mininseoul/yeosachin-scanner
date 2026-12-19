@@ -8,6 +8,7 @@ import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-
 import { cherryMemberSearch, cherryRefundWithMember, cherrySubscriptionFacets, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
 import { pickCherryLoginReads } from '@/lib/services/cherry/admin-login-reads';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
+import { cherryMemberCell, cherryMemberContact } from '@/lib/services/cherry/member-contact';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
 
 it('expands only the selected Cherry member and shows subscription details when available', async () => {
@@ -218,6 +219,18 @@ it('matches a member search on email, name and Kakao nickname, quoting the patte
     expect(cherryMemberSearch('a.b,c_"d')).toEqual({
         or: ['email', 'name', 'nickname'].map(column => `${column}.ilike."%a.b,c\\\\_\\"d%"`).join(','),
     });
+});
+
+it('reads a member who left as 탈퇴, with the contacts kept for the operator or none at all', () => {
+    const erased = { email: `retired+${'1'.repeat(32)}@deleted.invalid`, name: null, nickname: '체리콩', phone_number_normalized: null, lifecycle: 'retired' };
+    const kept = { name: '김체리', email: 'me@example.com', phone_number_normalized: '+821011112222' };
+    expect(cherryMemberContact({ ...erased, cherry_withdrawn_contacts: kept }))
+        .toEqual({ name: '김체리', nickname: '체리콩', email: 'me@example.com', phone: '+821011112222', withdrawn: true });
+    expect(cherryMemberContact({ ...erased, cherry_withdrawn_contacts: null }))
+        .toEqual({ name: null, nickname: '체리콩', email: null, phone: null, withdrawn: true });
+    expect(cherryMemberCell({ ...erased, cherry_withdrawn_contacts: null })).toMatchObject({ email: '탈퇴한 회원', withdrawn: true });
+    expect(cherryMemberCell(null)).toBeNull();
+    expect(cherryMemberContact({ ...kept, nickname: null, lifecycle: 'active', cherry_withdrawn_contacts: null })).toMatchObject({ name: '김체리', withdrawn: false });
 });
 
 it('groups Cherry users by this year minus their birth year into the owner\'s age bands', () => {

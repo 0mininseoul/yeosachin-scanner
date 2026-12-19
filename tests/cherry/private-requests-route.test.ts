@@ -57,24 +57,18 @@ describe('POST /api/cherry/private-requests', () => {
 });
 
 vi.mock('@/lib/services/cherry/billing', () => ({ forgetCherryBillingKey: vi.fn(async () => undefined) }));
-vi.mock('@/lib/services/cherry/images', () => ({ deleteCherryImages: vi.fn(async () => undefined) }));
 
 describe('leaving members', () => {
-    it('forgets their private-account requests along with the rest of Cherry', async () => {
-        mocks.rpc.mockReset().mockResolvedValue({ data: [], error: null });
-        const { purgeCherryAccount } = await import('@/lib/services/cherry/account');
-        await purgeCherryAccount(USER);
-        const calls = mocks.rpc.mock.calls.map(([name]) => name);
-        expect(calls).toContain('cherry_forget_private_requests');
-        expect(calls.indexOf('cherry_forget_private_requests')).toBeLessThan(calls.indexOf('cherry_purge_account'));
+    it('ends their Cherry without deleting what it stored, requests included', async () => {
+        mocks.rpc.mockReset().mockResolvedValue({ data: null, error: null });
+        const { withdrawCherryAccount } = await import('@/lib/services/cherry/account');
+        await withdrawCherryAccount(USER);
+        expect(mocks.rpc.mock.calls).toEqual([['cherry_withdraw_account', { p_user: USER }]]);
     });
 
-    it('still leaves when the request table is not deployed yet', async () => {
-        mocks.rpc.mockReset().mockImplementation(async (name: string) => name === 'cherry_forget_private_requests'
-            ? { data: null, error: { code: 'PGRST202', message: 'missing' } }
-            : { data: [], error: null });
-        const { purgeCherryAccount } = await import('@/lib/services/cherry/account');
-        await expect(purgeCherryAccount(USER)).resolves.toBeUndefined();
-        expect(mocks.rpc.mock.calls.map(([name]) => name)).toContain('cherry_purge_account');
+    it('stops the withdrawal when that fails, before the account loses the contacts an operator needs', async () => {
+        mocks.rpc.mockReset().mockResolvedValue({ data: null, error: { code: '57014' } });
+        const { withdrawCherryAccount } = await import('@/lib/services/cherry/account');
+        await expect(withdrawCherryAccount(USER)).rejects.toThrow('CHERRY_DATABASE_ERROR');
     });
 });

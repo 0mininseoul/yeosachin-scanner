@@ -32,6 +32,7 @@ const REFUND_STATUS: Record<string, string> = {
 const END_REASONS: Record<string, string> = {
     operator: '운영자 종료', target_private: '비공개 전환', target_not_found: '확인 불가', target_too_large: '인원 초과',
     target_blocked: '등록 차단', target_reported: '신고 영구 차단', baseline_failed: '첫 목록 실패', payment_lapsed: '갱신 확인 없음',
+    account_deleted: '회원 탈퇴',
 };
 const SUBSCRIPTION_STATUS: Record<string, { label: string; tone: ChipTone }> = {
     preparing: { label: '첫 목록 대기', tone: 'warn' }, active: { label: '이용 중', tone: 'ok' },
@@ -48,6 +49,9 @@ const PAYMENT_EVENTS: Record<string, string> = {
 
 function text(value: unknown): string {
     return value === null || value === undefined || value === '' ? '-' : String(value);
+}
+function ContactPhone({ value }: { value: string | null }) {
+    return <span className="ac-tabular" style={{ whiteSpace: 'nowrap' }}>{value ? value.replace(/^\+8210(\d{4})(\d{4})$/, '010-$1-$2') : '-'}</span>;
 }
 function when(value: unknown): string {
     return typeof value === 'string' ? DATE_TIME.format(new Date(value)) : '-';
@@ -190,9 +194,10 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
 
 // ---------- 처리할 일 ----------
 
-type Category = 'msg' | 'report' | 'money' | 'collect';
+type Category = 'msg' | 'report' | 'money' | 'collect' | 'member';
 const CATEGORIES: readonly { key: Category; label: string }[] = [
     { key: 'msg', label: '문자' }, { key: 'report', label: '신고' }, { key: 'money', label: '돈' }, { key: 'collect', label: '수집' },
+    { key: 'member', label: '회원' },
 ];
 interface Group { key: string; category: Category; title: string; help: ReactNode; count: number; rows: ReactNode; known?: boolean }
 
@@ -273,10 +278,12 @@ function Inbox({ overview, reports, busy, act, reload }: {
             key: 'groble-cancel', category: 'money', title: '그로블 정기결제 해지', count: overview.grobleCancelNeeded.length,
             help: '체리에서는 끝났지만 그로블의 해지·종료 알림을 받지 못했어요. 그로블에서 해지하면 알림이 와서 빠져요.',
             rows: overview.grobleCancelNeeded.map(row => <li key={String(row.id)} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span className="ac-ops-member">{row.member_name ?? '이름 없음'}</span><span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.recipient_email)}</span></div>
+                <div className="ac-ops-meta"><b>@{text(row.target_username)}</b><span className="ac-ops-member">{row.member_name ?? '이름 없음'}</span>{row.withdrawn ? <Chip tone="none">탈퇴</Chip> : null}
+                    <span>그로블 {text(row.groble_cycle_months)}개월 정기 · {text(row.member_email ?? row.recipient_email)}{row.withdrawn ? <> · <ContactPhone value={row.member_phone} /></> : null}</span></div>
                 <p className="ac-ops-line">정기결제 해지 필요 <span className="ac-ops-dim">(체리에서는 {when(row.ended_at)} 종료 · {END_REASONS[String(row.status_reason)] ?? text(row.status_reason)})</span></p>
                 <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
-                    onClick={() => void act({ action: 'groble_cancel_done', subscriptionId: String(row.id) }, '그로블에서 이 정기결제를 해지했나요?')}>해지 완료</button></div>
+                    onClick={() => void act({ action: 'groble_cancel_done', subscriptionId: String(row.id) },
+                        row.withdrawn ? '그로블에서 이 정기결제를 해지했나요? 탈퇴한 회원이라, 남은 환불이 없으면 이름·이메일·전화번호도 함께 삭제해요.' : '그로블에서 이 정기결제를 해지했나요?')}>해지 완료</button></div>
             </li>),
         },
         {
@@ -305,6 +312,16 @@ function Inbox({ overview, reports, busy, act, reload }: {
                 <div className="ac-ops-acts">{isLive(check) ? <button type="button" className="ac-btn" disabled={busy}
                     onClick={() => void act({ action: 'recheck', subscriptionId: String(check.subscription_id) }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button>
                     : <span className="ac-ops-dim">구독이 끝나 다시 확인할 수 없어요</span>}</div>
+            </li>),
+        },
+        {
+            key: 'withdrawn-contacts', category: 'member', title: '탈퇴한 회원 연락처', count: overview.withdrawnContacts.length,
+            help: '이용 중이거나 환불이 남은 채 탈퇴해서 지우지 않은 이름·이메일·전화번호예요. 그로블에서 해지할 정기결제는 없어요. 남은 일이 없으면 삭제해요.',
+            rows: overview.withdrawnContacts.map(row => <li key={row.accountId} className="ac-ops-row">
+                <div className="ac-ops-meta"><b>{row.name ?? '이름 없음'}</b><span>{text(row.email)} · <ContactPhone value={row.phone} /></span></div>
+                <p className="ac-ops-line">연락처 보관 중 <span className="ac-ops-dim">({when(row.withdrawnAt)} 탈퇴)</span></p>
+                <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
+                    onClick={() => void act({ action: 'withdrawn_contact_delete', accountId: row.accountId }, '이 회원의 이름·이메일·전화번호를 삭제할까요? 되돌릴 수 없습니다.')}>연락처 삭제</button></div>
             </li>),
         },
     ];

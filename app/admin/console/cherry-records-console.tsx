@@ -71,12 +71,13 @@ function memberDetails(row: Members['rows'][number]) {
     const gender = row.gender === 'female' ? '여성' : row.gender === 'male' ? '남성' : row.gender;
     const subscription = row.subscription;
     return [
+        ['유저 상태', row.withdrawn ? '탈퇴' : '가입'],
         ['이름', row.name ?? '-'],
         ['닉네임', row.nickname || '-'],
         ['로그인 수단', row.provider || '-'],
         ['성별', gender || '-'],
         ['출생연도', row.birthyear || '-'],
-        ['이메일', row.email],
+        ['이메일', row.email ?? '-'],
         ['휴대폰', phone(row.phone)],
         ['가입 경로', joinedVia(row)],
         // By phone only: a reservation linked another way (typed number, email) is not shown here.
@@ -127,7 +128,7 @@ export function CherryMembersView() {
                 const panelId = `cherry-member-${row.userId}`;
                 return <Fragment key={row.userId}>
                     <tr>
-                        <td><b>{row.email}</b>{row.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}{memberNames(row) ? <><br />{memberNames(row)}</> : null}</td>
+                        <td><b>{row.email ?? (row.withdrawn ? '탈퇴한 회원' : '-')}</b>{row.withdrawn ? <> <Chip tone="none">탈퇴</Chip></> : null}{row.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}{memberNames(row) ? <><br />{memberNames(row)}</> : null}</td>
                         <td className="ac-tabular">{phone(row.phone)}</td>
                         <td>{joinedVia(row)}</td>
                         <td>{row.arm ?? '-'}</td><td>{day(row.joinedAt)}</td><td>{day(row.lastSeenAt)}</td>
@@ -195,10 +196,10 @@ export function CherrySubscriptionsView() {
             <thead><tr>{['시작', '이름', '연락처', '등록 계정', '상태', '요금', '변형·유입', '결제', '이용 종료'].map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
             <tbody>{data?.rows.length ? data.rows.map(row => <tr key={String(row.id)}>
                 <td>{day(row.first_paid_at ?? row.created_at)}</td>
-                <td><b>{row.name || row.nickname || '-'}</b><span className="ac-sub">닉네임 {row.nickname || '-'}</span></td>
-                <td>{row.email}<br /><span className="ac-tabular">{phone(row.phone)}</span></td>
+                <td><b>{row.name || row.nickname || '-'}</b>{row.withdrawn ? <> <Chip tone="none">탈퇴</Chip></> : null}<span className="ac-sub">닉네임 {row.nickname || '-'}</span></td>
+                <td>{row.email ?? '-'}<br /><span className="ac-tabular">{phone(row.phone)}</span></td>
                 <td>@{String(row.target_username)}{row.status === 'awaiting_payment' ? null : <><br /><a className="ac-link" href={`/cherry/reports/${String(row.id)}`} target="_blank" rel="noopener noreferrer">맞팔 리포트 보기</a></>}</td>
-                <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${String(row.status_reason)}` : ''}{row.cancel_at_period_end && row.status !== 'ended' && row.payment_provider !== 'grant' ? ' 해지 예약' : ''}</td>
+                <td><Chip tone={row.status === 'active' ? 'ok' : row.status === 'ended' ? 'none' : 'warn'}>{STATUS[String(row.status)] ?? String(row.status)}</Chip>{row.status_reason ? ` ${row.status_reason === 'account_deleted' ? '회원 탈퇴' : row.status_reason}` : ''}{row.cancel_at_period_end && row.status !== 'ended' && row.payment_provider !== 'grant' ? ' 해지 예약' : ''}</td>
                 <td className="ac-tabular">{row.payment_provider === 'grant' ? '무료' : `${WON.format(Number(row.price_krw))}원 (${String(row.payment_provider)})`}{row.plan_name ? <span className="ac-sub">{row.plan_name}</span> : null}</td>
                 <td>{row.variant ? `v=${String(row.variant)}` : row.source ? `utm=${String(row.source)}` : '-'}{row.attribution === 'reservation' ? ' (사전 예약)' : ''}</td>
                 <td className="ac-tabular">{row.payments.length === 0 ? '-' : row.payments.map(payment =>
