@@ -19,7 +19,9 @@ export async function GET(request: Request) {
         if (search.get('view') === 'waitlists') return privateJson(await loadCherrySupportWaitlists());
         if (search.get('view') === 'members') return privateJson(await loadCherryMembers(records));
         if (search.get('view') === 'member-stats') return privateJson(await loadCherryMemberStats());
-        if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory(records));
+        if (search.get('view') === 'subscriptions') return privateJson(await loadCherrySubscriptionHistory({
+            ...records, status: search.get('status') ?? undefined, plan: search.get('plan') ?? undefined,
+        }));
         if (search.get('view') === 'lookups') return privateJson(await loadCherryTargetChecks({ ...records, result: search.get('result') ?? undefined }));
         if (search.get('view') === 'activity') {
             const activity = await loadCherrySubscriptionActivity(search.get('id'));

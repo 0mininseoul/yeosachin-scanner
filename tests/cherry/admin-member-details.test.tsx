@@ -2,10 +2,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { CherryMembersView } from '../../app/admin/console/cherry-records-console';
+import { CherryMembersView, CherrySubscriptionsView } from '../../app/admin/console/cherry-records-console';
 import { cherryAgeGroup, summarizeCherryMembers } from '@/lib/services/cherry/member-demographics';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
-import { cherryMemberSearch, cherryRefundWithMember, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
+import { cherryMemberSearch, cherryRefundWithMember, cherrySubscriptionFacets, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
 import { pickCherryLoginReads } from '@/lib/services/cherry/admin-login-reads';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
@@ -126,6 +126,87 @@ it('searches Cherry members by name on the server and brings the whole list back
         container.remove();
         vi.unstubAllGlobals();
     }
+});
+
+it('filters 구독 기록 by status and plan on the server and shows the member\'s name and Kakao nickname', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const row = {
+        id: 'one', status: 'active', status_reason: null, target_username: 'target', price_krw: 7900, offer_code: 'earlybird_monthly',
+        plan_name: '얼리버드 1개월 구독', payment_provider: 'groble', variant: null, source: null, attribution: null, first_paid_at: '2026-12-10T05:00:00Z',
+        current_period_end: '2027-01-10T05:00:00Z', cancel_at_period_end: true, ended_at: null, created_at: '2026-12-10T05:00:00Z',
+        email: 'one@example.test', name: '김민지', nickname: 'minji', phone: '+821012345678', payments: [],
+    };
+    const fetchMock = vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+            count: 2, hasNext: true, byArm: [], counted: true,
+            states: { total: 2, counts: { preparing: 0, active: 1, canceling: 1, paused: 0, past_due: 0, ended: 1 } },
+            plans: { total: 2, options: [{ code: 'earlybird_monthly', name: '얼리버드 1개월 구독', count: 2 }, { code: 'grant', name: '무료 이용권', count: 0 }] },
+            rows: [row, { ...row, id: 'two', status: 'ended' }],
+        }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const last = () => {
+        const params = new URL(String((fetchMock.mock.calls as unknown[][]).at(-1)?.[0]), 'http://console.test').searchParams;
+        return ['q', 'status', 'plan', 'page'].map(name => params.get(name));
+    };
+    const container = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CherrySubscriptionsView />));
+        const table = container.querySelector('table[aria-label="구독 기록"]')!;
+        expect([...table.querySelectorAll('th')].map(cell => cell.textContent).slice(0, 4)).toEqual(['시작', '이름', '연락처', '등록 계정']);
+        const [live, ended] = table.querySelectorAll('tbody tr');
+        expect([live.children[1].textContent, live.children[2].textContent]).toEqual(['김민지닉네임 minji', 'one@example.test010-1234-5678']);
+        // A canceled subscription that has already ended is no longer waiting to end.
+        expect([live.children[4].textContent, ended.children[4].textContent]).toEqual(['이용 중 해지 예약', '종료']);
+
+        const [status, plan] = container.querySelectorAll('select');
+        expect([...status.options].map(option => option.textContent)).toEqual(
+            ['전체 (2)', '준비 중 (0)', '이용 중 (1)', '해지 예약 (1)', '멈춤 (0)', '결제 대기 (0)', '종료 (1)']);
+        expect([...plan.options].map(option => option.textContent)).toEqual(['전체 (2)', '얼리버드 1개월 구독 (2)', '무료 이용권 (0)']);
+        const pick = (select: HTMLSelectElement, value: string) => act(async () => {
+            select.value = value;
+            select.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === '다음')?.click());
+        expect(last()).toEqual(['', null, null, '2']);
+        // Each filter keeps the other and goes back to the first page.
+        await pick(status, 'canceling');
+        expect(last()).toEqual(['', 'canceling', null, '1']);
+        await pick(plan, 'earlybird_monthly');
+        expect(last()).toEqual(['', 'canceling', 'earlybird_monthly', '1']);
+        expect(container.querySelector('[role="status"]')?.textContent).toBe('조건에 맞는 구독 2건');
+    } finally {
+        act(() => root.unmount());
+        container.remove();
+        vi.unstubAllGlobals();
+    }
+});
+
+it('counts 구독 기록 per status and plan, each under the other filter', () => {
+    const row = (status: string, offer_code: string, cancel_at_period_end = false, payment_provider = 'groble') =>
+        ({ status, offer_code, cancel_at_period_end, payment_provider });
+    const rows = [
+        row('active', 'monthly'), row('active', 'monthly', true), row('ended', 'monthly', true), row('active', 'half'),
+        row('active', 'old', true, 'grant'), row('preparing', 'half'),
+    ];
+    const offers = [
+        { code: 'monthly', name: '1개월', active: true }, { code: 'half', name: '6개월', active: true }, { code: 'old', name: '정가', active: false },
+    ];
+    const all = cherrySubscriptionFacets(rows, offers, { status: '', plan: '' });
+    // 해지 예약 is part of 이용 중, not a status of its own, so the parts add up to more than the total. The free pass,
+    // which is created never to renew, is not one.
+    expect(all.states).toEqual({ total: 6, counts: { preparing: 1, active: 4, canceling: 1, paused: 0, past_due: 0, ended: 1 } });
+    // A free pass is stored on the list-price offer but is not that plan; a closed offer nobody holds is left out.
+    expect(all.plans).toEqual({ total: 6, options: [
+        { code: 'monthly', name: '1개월', count: 3 }, { code: 'half', name: '6개월', count: 2 }, { code: 'grant', name: '무료 이용권', count: 1 },
+    ] });
+    const narrowed = cherrySubscriptionFacets(rows, offers, { status: 'canceling', plan: 'half' });
+    expect(narrowed.states).toEqual({ total: 2, counts: { preparing: 1, active: 1, canceling: 0, paused: 0, past_due: 0, ended: 0 } });
+    expect(narrowed.plans).toEqual({ total: 1, options: [
+        { code: 'monthly', name: '1개월', count: 1 }, { code: 'half', name: '6개월', count: 0 }, { code: 'grant', name: '무료 이용권', count: 0 },
+    ] });
 });
 
 it('matches a member search on email, name and Kakao nickname, quoting the pattern for PostgREST', () => {
