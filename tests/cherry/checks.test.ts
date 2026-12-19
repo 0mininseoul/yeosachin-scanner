@@ -12,6 +12,7 @@ import {
     APIFY_COREGENT_FOLLOWING_ACTOR_ID, APIFY_OFFICIAL_RELATIONSHIP_ACTOR_ID, DEFAULT_APIFY_RELATIONSHIP_BUILD,
 } from '@/lib/services/instagram/providers/apify';
 import type { CherryCheck, CherrySettings, CherrySubscription } from '@/lib/services/cherry/store';
+import type { ApifyCredentialSlot } from '@/lib/services/instagram/providers/types';
 
 const CREATED = '2026-12-02T22:00:00.000Z';
 const NOW = Date.parse('2026-12-02T22:05:00.000Z');
@@ -50,13 +51,20 @@ function setup(options: {
     coregent?: { followers?: number[]; following?: number[] };
     /** An official read set aside as too short on an earlier try. */
     officialShort?: { followers?: number[]; following?: number[] };
+    /** The free accounts offered, and the account of the profile read that marked the target unavailable. */
+    profileSlots?: ApifyCredentialSlot[]; markedBy?: ApifyCredentialSlot[];
 }) {
     const runs: CherryRunRequest[] = [];
+    const marks: { subscriptionId: string; before: string }[] = [];
     const calls: { name: string; params: Record<string, unknown> }[] = [];
     const reject = vi.fn(async () => undefined);
     const deps: CherryCheckDeps = {
         now: () => NOW,
-        profileSlots: async () => ['tertiary'],
+        profileSlots: async () => options.profileSlots ?? ['tertiary'],
+        profileReadSlots: async (subscriptionId, before) => {
+            marks.push({ subscriptionId, before });
+            return options.markedBy ?? [];
+        },
         isBlocked: async () => false,
         isSuspended: async () => options.suspended ?? false,
         rowsUsed: async () => options.rowsUsed ?? 0,
@@ -102,7 +110,7 @@ function setup(options: {
             return { ledgerId: direction, attempt: options.attempt ?? 1, rows: list.slice(0, request.items).map(id => listRow(direction, id)) };
         },
     };
-    return { deps, runs, calls, reject };
+    return { deps, runs, calls, reject, marks };
 }
 const stored = (followers: number[], following: number[]) => {
     const rows = new Map<string, CherryRelation>();
@@ -416,6 +424,34 @@ describe('cherry check', () => {
             expect(calls.at(-1)?.name).toBe(name);
             if (code) expect(calls.at(-1)?.params.p_code).toBe(code);
         }
+    });
+
+    it('looks at a target that looked private again on another account than the read that marked it', async () => {
+        const marked = (minutesAgo: number) => ({ unavailable_code: 'private' as const, unavailable_since: new Date(NOW - minutesAgo * 60_000).toISOString() });
+        const look = async (options: Parameters<typeof setup>[0]) => {
+            const { deps, runs, calls, marks } = setup({ profile: profileRow({ private: true }), ...options });
+            await processCherryCheck(check('daily'), NOW + 500_000, deps);
+            return { slot: runs[0]?.slot, reuse: runs[0]?.reuseSeconds, last: calls.at(-1), marks };
+        };
+        // The first look: any free account, an earlier run of the last 45 minutes reused as usual, no lookup.
+        expect(await look({ profileSlots: ['tertiary', 'nonary'], markedBy: ['tertiary'] })).toMatchObject({
+            slot: 'tertiary', reuse: 45 * 60, marks: [], last: { name: 'cherry_mark_unavailable', params: { p_code: 'private' } },
+        });
+        // The second look, an hour on: never the marking read's account, found by the subscription and the mark's time.
+        expect(await look({ subscription: marked(60), profileSlots: ['tertiary', 'nonary'], markedBy: ['tertiary'] })).toMatchObject({
+            slot: 'nonary', reuse: 45 * 60, last: { name: 'cherry_mark_unavailable' },
+            marks: [{ subscriptionId: 'sub', before: new Date(NOW - 60 * 60_000).toISOString() }],
+        });
+        // Sooner than 45 minutes on, only runs after the mark may be reused: never the marking read itself.
+        expect(await look({ subscription: marked(20), profileSlots: ['nonary'], markedBy: ['tertiary'] })).toMatchObject({ slot: 'nonary', reuse: 19 * 60 });
+        expect(await look({ subscription: marked(60), profileSlots: ['tertiary'], markedBy: ['tertiary'] })).toMatchObject({ slot: 'secondary' });
+        // A mark read on secondary with no free account left reads on secondary again rather than hold the subscription.
+        expect(await look({ subscription: marked(60), profileSlots: [], markedBy: ['secondary'] }))
+            .toMatchObject({ slot: 'secondary', last: { name: 'cherry_mark_unavailable' } });
+        expect(await look({ subscription: marked(60), profileSlots: ['nonary'], markedBy: ['secondary'] })).toMatchObject({ slot: 'nonary' });
+        // A short list's retry read the target after the mark: its own reuse rule, no second look.
+        expect(await look({ subscription: marked(60), earlier: { followers: ids(1, 20) }, markedBy: ['tertiary'] }))
+            .toMatchObject({ slot: 'tertiary', reuse: 20 * 3600, marks: [] });
     });
 
     it('keeps an account registered under the 2,000 limit that grew, reading each list up to 2,500', async () => {

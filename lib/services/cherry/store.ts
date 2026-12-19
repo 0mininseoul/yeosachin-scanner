@@ -59,7 +59,9 @@ export interface CherrySubscription {
     baseline_at: string | null;
     last_checked_at: string | null;
     next_check_at: string | null;
-    unavailable_code: 'private' | 'not_found' | null;
+    unavailable_code: 'private' | 'not_found' | 'too_large' | null;
+    /** When a check first saw unavailable_code; a check that reads the target again ends it with a refund an hour on. */
+    unavailable_since: string | null;
     items_period_start: string | null;
     items_used: number;
     failure_streak: number;
