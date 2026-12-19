@@ -122,10 +122,10 @@ function CherrySubscriptions({ userId, refreshVersion }: { userId: string; refre
                             <a className="ac-link" href={`/cherry/reports/${subscription.id}`} target="_blank" rel="noopener noreferrer">맞팔 리포트 보기</a></dd></div>
                         <div><dt>요금</dt><dd>{grant ? '무료 이용권' : `${won(subscription.price_krw)} (${PROVIDER_LABEL[subscription.payment_provider] ?? subscription.payment_provider})`}</dd></div>
                         <div><dt>구독 시작</dt><dd>{dateTime(subscription.first_paid_at)}</dd></div>
-                        <div><dt>{subscription.status === 'ended' ? '종료 시각' : subscription.cancel_at_period_end ? '해지 예정일' : grant ? '이용 종료일' : '다음 결제일'}</dt>
+                        <div><dt>{subscription.status === 'ended' ? '종료 시각' : grant ? '이용 종료일' : subscription.cancel_at_period_end ? '해지 예정일' : '다음 결제일'}</dt>
                             <dd>{dateTime(subscription.status === 'ended' ? subscription.ended_at ?? subscription.current_period_end : subscription.current_period_end)}</dd></div>
                     </dl>
-                    {subscription.cancel_at_period_end && subscription.status !== 'ended'
+                    {subscription.cancel_at_period_end && subscription.status !== 'ended' && !grant
                         ? <p className="ac-alert ac-alert--soft ac-cu-pad">해지 예약됨 · {dateOnly(subscription.current_period_end)}까지 이용하고 다음 결제는 되지 않습니다.</p> : null}
                     {subscription.payments.length ? <div className="ac-table-box"><table className="ac-table">
                         <caption className="ac-sr">체리 회차별 결제</caption>

@@ -10,7 +10,7 @@ import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
 import { CommonUsersView } from '@/app/admin/console/common-users-view';
-import { personLabel, visibleEmail, visiblePhone } from '@/app/admin/console/common-users-data';
+import { personLabel, subscriptionStatus, visibleEmail, visiblePhone } from '@/app/admin/console/common-users-data';
 import { CherryServiceConsole } from '@/app/admin/console/cherry-service-console';
 import type { CommonUserRow } from '@/lib/contracts/admin-common-users';
 
@@ -1153,4 +1153,10 @@ it('shows a Cherry member who left by the contacts kept for open Groble or refun
     const kept = { ...left, withdrawn_contacts: { name: '김체리', email: 'me@example.com', phone_number_normalized: '+821011112222' } };
     expect([personLabel(kept), visibleEmail(kept), visiblePhone(kept)]).toEqual(['김체리', 'me@example.com', '010-1111-2222']);
     expect([personLabel(left), visibleEmail(left), visiblePhone(left)]).toEqual(['탈퇴한 유저', null, null]);
+});
+
+it('reads a free pass as 이용 중 until its end, not as a cancellation, while a paid plan set to stop is 해지 예정', () => {
+    const base = { status: 'active', cancel_at_period_end: true, current_period_end: '2026-12-26T00:00:00Z', ended_at: null };
+    expect(subscriptionStatus({ ...base, payment_provider: 'grant' }).label).toBe('이용 중');
+    expect(subscriptionStatus({ ...base, payment_provider: 'groble' }).label).toBe('해지 예정');
 });

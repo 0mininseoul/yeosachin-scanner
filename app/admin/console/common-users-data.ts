@@ -92,7 +92,8 @@ export function subscriptionStatus(subscription: SubscriptionLike): { tone: Chip
         return { tone: 'none', label: '종료', when: `${dateOnly(subscription.ended_at ?? subscription.current_period_end)} 종료` };
     }
     if (subscription.status === 'past_due') return { tone: 'warn', label: '결제 대기', when: '정기 결제 실패, 재시도 중' };
-    if (subscription.cancel_at_period_end) {
+    // A free pass is made with cancel_at_period_end on, since it never renews: that is no cancellation.
+    if (subscription.cancel_at_period_end && subscription.payment_provider !== 'grant') {
         return { tone: 'warn', label: '해지 예정', when: `${dateOnly(subscription.current_period_end)}에 끝남` };
     }
     if (subscription.status === 'paused') return { tone: 'warn', label: '멈춤', when: '수집·알림 멈춤' };
