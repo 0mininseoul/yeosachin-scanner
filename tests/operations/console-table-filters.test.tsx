@@ -445,7 +445,7 @@ it('lists a person once in 전체 with a row per service, and opens the detail f
         const [bothRows, cherryRows] = [...groups].map(group => [...group.querySelectorAll('tr')]);
         expect(bothRows).toHaveLength(2);
         expect(bothRows[0]!.querySelector('td')!.rowSpan).toBe(2);
-        expect(bothRows.map(row => row.querySelector('.ac-cu-tag')?.textContent)).toEqual(['판독기', '체리']);
+        expect(bothRows.map(row => row.querySelector('.ac-cu-tag')?.textContent)).toEqual(['위여', '체리']);
         expect(bothRows[0]!.textContent).toContain('결제 2건');
         expect(bothRows[0]!.textContent).toContain('환불 1건');
         expect(bothRows[0]!.textContent).toContain('010-1234-5678');
@@ -464,7 +464,7 @@ it('lists a person once in 전체 with a row per service, and opens the detail f
         const drawer = container.querySelector('dialog[open]')!;
         expect(drawer.querySelector('h2')?.textContent).toBe('두 서비스');
         expect([...drawer.querySelectorAll('h3')].map(title => title.textContent)).toEqual([
-            '계정 정보', '관리자 메모', '체리구독', '판독기결제 주문 내역', '판독기결과 피드백',
+            '계정 정보', '관리자 메모', '체리구독', '위여결제 주문 내역', '위여결과 피드백',
         ]);
         expect(drawer.textContent).toContain('해지 예약됨');
         expect(drawer.textContent).toContain('환불 대기');
@@ -485,7 +485,7 @@ it('lists a person once in 전체 with a row per service, and opens the detail f
         expect(container.querySelector('dialog')).toBeNull();
         expect(document.activeElement).toBe(opener);
 
-        const yeosachinView = [...container.querySelectorAll<HTMLButtonElement>('.ac-seg button')].find(button => button.textContent === '위장여사친판독기')!;
+        const yeosachinView = [...container.querySelectorAll<HTMLButtonElement>('.ac-seg button')].find(button => button.textContent === '위여')!;
         await act(async () => yeosachinView.click());
         expect(fetch.mock.calls.some(([input]) => input === '/api/admin/common-users?scope=yeosachin&pageSize=25')).toBe(true);
         expect([...container.querySelectorAll('thead th')].map(cell => cell.textContent)).not.toContain('서비스');

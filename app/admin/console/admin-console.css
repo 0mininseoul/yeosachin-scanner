@@ -838,7 +838,6 @@ td.ac-empty { text-align: center; }
 
 /* 공통 메뉴 (두 콘솔 사이드바 하단) · 공통 유저 화면 */
 .ac-nav-common { padding-top: 12px; border-top: 1px solid #222b36; }
-.ac-cu-scope select { height: 30px; font-size: 12.5px; }
 .ac-cu-charts-3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
 .ac-cu-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; align-items: start; }
 .ac-cu-service { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
