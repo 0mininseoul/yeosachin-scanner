@@ -1414,8 +1414,13 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 }
                 // The database admits attempt 2 after a usage-less 403 only for a resumed order.
                 const resumedForbiddenRetry = attempts.length === 2 && isUsagelessForbidden(attempts[0]);
+                // Likewise after a first call answered once the order had stopped, so its result was
+                // never saved. The attempts after it follow the ordinary rate-limit rules.
+                const countedAttempts = attempts.length > 1 && attempts[0].status === 'success'
+                    ? attempts.slice(1)
+                    : attempts;
                 if (!resumedForbiddenRetry
-                    && attempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
+                    && countedAttempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
                     throw new AnalysisV2AiResultReplayBlockedError();
                 }
                 const last = attempts.at(-1);
@@ -1465,11 +1470,16 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
                 }
-                if (attempts.length === 1 && last && isUsagelessForbidden(last)
+                if (attempts.length === 1 && last && (isUsagelessForbidden(last) || last.status === 'success')
                     && !options.schedulerRecoveryOnly
                     && await resultStore!.canRetryResumedForbiddenAi?.(lookup) === true) {
                     expectedAttempt = 2;
-                    return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
+                    return {
+                        result: null, source: null, startingAttempt: expectedAttempt,
+                        ...(last.status === 'success' && !options.singleProviderCall
+                            ? {}
+                            : { singleProviderCall: true as const }),
+                    };
                 }
                 // The resumed order had its one extra call; a rate limit on it ends the operation.
                 if (resumedForbiddenRetry && last?.status === 'rate_limited') {
@@ -1491,7 +1501,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 }
                 if (
                     (attempts.length === 4
-                        && attempts.every(attempt => attempt.status === 'rate_limited'))
+                        && countedAttempts.every(attempt => attempt.status === 'rate_limited'))
                     || (options.singleProviderCall && last?.status === 'rate_limited')
                 ) {
                     terminal = true;

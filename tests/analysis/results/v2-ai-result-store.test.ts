@@ -1121,6 +1121,52 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(reserve).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('repeats an answered call whose result was never saved only when authorized (%s)', async (authorized) => {
+        const answered = reservation({
+            status: 'success',
+            usageMetadataStatus: 'complete',
+            usageComplete: true,
+            latencyMs: 800,
+            terminalizedAt: '2026-07-14T03:00:01.000Z',
+        });
+        const reserve = vi.fn();
+        const authorize = vi.fn().mockResolvedValue(authorized);
+        const adapterFor = (attempts: unknown[]) => createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: identity(), resultSchema,
+            attemptStore: { reserve, terminalize: vi.fn(), loadOperation: vi.fn().mockResolvedValue(attempts) },
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+                terminalizeSuccess: vi.fn(),
+                canRetryResumedForbiddenAi: authorize,
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        if (authorized) {
+            await expect(adapterFor([answered]).prepare()).resolves.toEqual({
+                result: null, source: null, startingAttempt: 2,
+            });
+        } else {
+            await expect(adapterFor([answered]).prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        }
+        expect(authorize).toHaveBeenCalledOnce();
+
+        // Later attempts follow the ordinary rules: a rate limit may be retried, up to attempt four.
+        const later = (attempt: number, status: 'success' | 'rate_limited') => ({
+            ...answered, attempt, retryCount: attempt - 1, status,
+            reservationToken: `123e4567-e89b-42d3-a456-42661417400${attempt}`,
+        });
+        const limited = [answered, later(2, 'rate_limited'), later(3, 'rate_limited')];
+        await expect(adapterFor(limited).prepare()).resolves.toMatchObject({ result: null, startingAttempt: 4 });
+        await expect(adapterFor([...limited, later(4, 'rate_limited')]).prepare())
+            .rejects.toMatchObject({ name: 'AnalysisV2AiResultRateLimitExhaustedError' });
+
+        // A second unsaved answer is never repeated again.
+        await expect(adapterFor([answered, later(2, 'success')]).prepare())
+            .rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        expect(authorize).toHaveBeenCalledOnce();
+        expect(reserve).not.toHaveBeenCalled();
+    });
+
     it('replays a second resumed 403 as the same terminal refusal', async () => {
         const forbidden = (attempt: number) => reservation({
             attempt,
