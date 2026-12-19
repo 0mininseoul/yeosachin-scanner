@@ -397,29 +397,30 @@ export default function LandingPage({
               개인정보처리방침
             </Link>
           </div>
-          {/* 전자상거래법이 초기 화면에 표시하도록 정한 사업자 정보. 체리 랜딩(public/cherry/landing.html) 푸터와 같은 값. */}
-          <address className="mt-5 text-[12px] not-italic leading-relaxed text-fg-dim">
-            상호 어센텀(Ascentum) · 대표자 박영민
+          {/* 전자상거래법이 초기 화면에 표시하도록 정한 사업자 정보(영문 표기). 체리 랜딩(public/cherry/landing.html) 푸터와 같은 값.
+              통신판매업 신고번호는 신고증에 적힌 그대로 둔다. */}
+          <address lang="en" className="mt-5 text-[12px] not-italic leading-relaxed text-fg-dim">
+            Company: Ascentum · Representative: Youngmin Park
             <br />
-            사업자등록번호 478-59-01063 ·{' '}
+            Business Registration No.: 478-59-01063 ·{' '}
             <a
               href="https://www.ftc.go.kr/bizCommPop.do?wrkr_no=4785901063"
               target="_blank"
               rel="noreferrer"
               className="underline underline-offset-2 hover:text-fg"
             >
-              사업자정보 확인
+              Business info lookup
             </a>
             <br />
-            통신판매업 신고번호 2026-서울송파-1634
+            Mail-order Sales Registration No.: <span lang="ko">2026-서울송파-1634</span>
             <br />
-            주소 서울특별시 송파구 삼전로13길 51, 206호 (05565)
+            Address: Suite 206, 51, Samjeon-ro 13-gil, Songpa-gu, Seoul 05565, Republic of Korea
             <br />
-            전화 <a href="tel:+821057563484" className="hover:text-fg">010-5756-3484</a>
+            Tel: <a href="tel:+821057563484" className="hover:text-fg">+82 10-5756-3484</a>
             <br />
-            이메일 <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
+            Email: <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
             <br />
-            호스팅 서비스 제공 Vercel Inc.
+            Hosting: Vercel Inc.
           </address>
         </footer>
       </main>
