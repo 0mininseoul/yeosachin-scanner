@@ -445,10 +445,10 @@ describe('cherry check', () => {
         // Sooner than 45 minutes on, only runs after the mark may be reused: never the marking read itself.
         expect(await look({ subscription: marked(20), profileSlots: ['nonary'], markedBy: ['tertiary'] })).toMatchObject({ slot: 'nonary', reuse: 19 * 60 });
         expect(await look({ subscription: marked(60), profileSlots: ['tertiary'], markedBy: ['tertiary'] })).toMatchObject({ slot: 'secondary' });
-        // A mark read on secondary with no free account left waits instead of asking secondary again.
-        const waiting = await look({ subscription: marked(60), profileSlots: [], markedBy: ['secondary'] });
-        expect(waiting.slot).toBeUndefined();
-        expect(waiting.last).toMatchObject({ name: 'cherry_defer_check', params: { p_error: 'profile_confirm_waiting' } });
+        // A mark read on secondary with no free account left reads on secondary again rather than hold the subscription.
+        expect(await look({ subscription: marked(60), profileSlots: [], markedBy: ['secondary'] }))
+            .toMatchObject({ slot: 'secondary', last: { name: 'cherry_mark_unavailable' } });
+        expect(await look({ subscription: marked(60), profileSlots: ['nonary'], markedBy: ['secondary'] })).toMatchObject({ slot: 'nonary' });
         // A short list's retry read the target after the mark: its own reuse rule, no second look.
         expect(await look({ subscription: marked(60), earlier: { followers: ids(1, 20) }, markedBy: ['tertiary'] }))
             .toMatchObject({ slot: 'tertiary', reuse: 20 * 3600, marks: [] });

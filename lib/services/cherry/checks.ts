@@ -201,7 +201,7 @@ const FREE_PROFILE_TRIES = 2;
  */
 export async function collectCherryProfilesWithFallback(
     { avoidSlots = [], ...input }: Omit<Parameters<typeof collectCherryProfiles>[0], 'slot'> & {
-        /** Accounts this read must not use: a second look at a target is read by another account than the first. */
+        /** Free accounts this read must not use: a second look at a target is read by another account than the first. */
         avoidSlots?: readonly ApifyCredentialSlot[];
     },
     deps: { run?: CherryCheckDeps['run']; profileSlots?: CherryCheckDeps['profileSlots'] } = {},
@@ -218,8 +218,8 @@ export async function collectCherryProfilesWithFallback(
             if (error.code !== 'provider_rejected' || error.options.attempt !== 1) break;
         }
     }
-    // With 'secondary' itself to avoid and no other account free, the look waits for one rather than read twice there.
-    if (avoidSlots.includes('secondary')) throw new CherryDeferError('profile_confirm_waiting', { delaySeconds: 900 });
+    // 'secondary' reads even when it is the account to avoid: with no free account left, waiting for one would hold the
+    // subscription with no check and no refund for as long as the pool stays empty.
     if (free.length > 0) console.warn('[cherry] profile read on secondary', { reason: 'free_accounts_refused', tried: free.length });
     return collectCherryProfiles({ ...input, slot: 'secondary' }, run);
 }
