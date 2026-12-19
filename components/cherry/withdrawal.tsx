@@ -101,7 +101,7 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
                         <li>남은 이용 기간이 사라지고, 맞팔 알림과 리포트를 더 받을 수 없어요.</li>
                         <li>환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 <a className={styles.mail} href={`mailto:${CONTACT}`}>{CONTACT}</a>로 먼저 문의해 주세요.</li>
                     </>}
-                    {plan === 'none' ? null : <li>{plan === 'recurring' ? '그로블 정기결제는 저희가 해지해 드려요. 이름과 연락처는 해지를 마친 뒤에 지워요.'
+                    {plan === 'none' ? null : <li>{plan === 'recurring' ? '정기결제는 저희가 해지해 드려요. 이름과 연락처는 해지를 마친 뒤에 지워요.'
                         : '이름과 연락처는 남은 처리를 마친 뒤에 지워요.'}</li>}
                 </ul>
                 <div className={styles.actions}>
