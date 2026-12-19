@@ -1,10 +1,13 @@
 'use client';
 
 import { useId, useState } from 'react';
+import { CHERRY_WITHDRAWAL_REASON_MAX_LENGTH, CHERRY_WITHDRAWAL_REASONS } from '@/lib/contracts/cherry-withdrawal';
 import { CherrySheet } from './sheet';
 import styles from './withdrawal.module.css';
 
 const CONTACT = 'contact@ascentum.co.kr';
+/** The option that opens the text box. */
+const WRITE = '직접 입력';
 const ERRORS: Record<string, string> = {
     ACCOUNT_DELETION_AUTH_REQUIRED: '로그인이 풀렸어요. 다시 로그인한 뒤 탈퇴해 주세요.',
     ACCOUNT_DELETION_NOT_ALLOWED: '운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.',
@@ -16,45 +19,72 @@ const ERRORS: Record<string, string> = {
  */
 export type CherryWithdrawalPlan = 'none' | 'pending' | 'running' | 'recurring';
 
-/** 회원 탈퇴 in the footer of 내 서비스. Once the account is gone this browser is signed out by the same answer. */
+/**
+ * 회원 탈퇴 in the footer of 내 서비스: a sheet that asks, a second that asks why, then a goodbye. Nothing is deleted before
+ * the second is submitted, and an answer is welcome, not required. The same request signs this browser out.
+ */
 export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
     const titleId = useId();
     const [open, setOpen] = useState(false);
-    const [state, setState] = useState<'ask' | 'busy' | 'done'>('ask');
+    const [step, setStep] = useState<'ask' | 'reason' | 'done'>('ask');
+    const [busy, setBusy] = useState(false);
+    const [picked, setPicked] = useState('');
+    const [written, setWritten] = useState('');
     const [error, setError] = useState<string | null>(null);
 
     function close() {
-        if (state === 'busy') return;
+        if (busy) return;
         // The page behind still shows a member who is signed out now.
-        if (state === 'done') return window.location.replace('/cherry');
+        if (step === 'done') return window.location.replace('/cherry');
         setOpen(false);
+        setStep('ask');
         setError(null);
     }
 
     async function withdraw() {
-        if (state !== 'ask') return;
-        setState('busy');
+        if (busy) return;
+        const reason = picked === WRITE ? written.trim() : picked;
+        setBusy(true);
         setError(null);
         try {
             const response = await fetch('/api/account/delete', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmation: '탈퇴' }), cache: 'no-store',
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, cache: 'no-store',
+                body: JSON.stringify({ confirmation: '탈퇴', ...(reason ? { reason } : {}) }),
             });
-            if (response.ok) return setState('done');
-            const { code } = await response.json().catch(() => ({})) as { code?: string };
-            setError(ERRORS[code ?? ''] ?? '탈퇴를 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+            if (response.ok) {
+                setStep('done');
+            } else {
+                const { code } = await response.json().catch(() => ({})) as { code?: string };
+                setError(ERRORS[code ?? ''] ?? '탈퇴를 마치지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+            }
         } catch {
             setError('인터넷 연결을 확인하고 다시 시도해 주세요.');
         }
-        setState('ask');
+        setBusy(false);
     }
 
     return <>
         <button type="button" onClick={() => setOpen(true)}>회원 탈퇴</button>
-        <CherrySheet open={open} titleId={titleId} onClose={close}>
-            {state === 'done' ? <>
-                <h2 id={titleId} className={styles.title}>탈퇴했어요</h2>
-                <p className={styles.lede} role="status">로그아웃도 함께 했어요. 그동안 체리를 이용해 주셔서 고마워요.</p>
+        {/* Each step is a sheet of its own: the key moves focus to it, so a screen reader reads the new title. */}
+        <CherrySheet key={step} open={open} titleId={titleId} onClose={close}>
+            {step === 'done' ? <>
+                <h2 id={titleId} className={styles.title}>탈퇴가 완료되었어요.<br />조심히 가세요오....😢</h2>
                 <div className={styles.actions}><button type="button" className="ch-button" onClick={close}>확인</button></div>
+            </> : step === 'reason' ? <>
+                <h2 id={titleId} className={styles.title}>정말요? ㅠㅠ 왜인지 궁금해요..</h2>
+                <div className={styles.reason}>
+                    <select className={styles.select} aria-label="탈퇴하는 이유" value={picked} disabled={busy} onChange={event => setPicked(event.target.value)}>
+                        <option value="">이유를 알려 주세요</option>
+                        {[...CHERRY_WITHDRAWAL_REASONS, WRITE].map(reason => <option key={reason} value={reason}>{reason}</option>)}
+                    </select>
+                    {picked === WRITE ? <textarea className="ch-textarea" aria-label="탈퇴하는 이유 직접 입력" rows={4} placeholder="편하게 적어 주세요"
+                        maxLength={CHERRY_WITHDRAWAL_REASON_MAX_LENGTH} value={written} disabled={busy} onChange={event => setWritten(event.target.value)} /> : null}
+                </div>
+                {error ? <p className={styles.error} role="alert">{error}</p> : null}
+                <div className={styles.actions}>
+                    <button type="button" className="ch-button" disabled={busy} onClick={withdraw}>{busy ? '탈퇴하는 중' : '제출하고 탈퇴하기'}</button>
+                    <button type="button" className="ch-text-button" disabled={busy} onClick={close}>취소</button>
+                </div>
             </> : <>
                 <h2 id={titleId} className={styles.title}>체리를 탈퇴할까요?</h2>
                 <p className={styles.lede}>탈퇴하면 바로 로그아웃되고 되돌릴 수 없어요.</p>
@@ -66,10 +96,9 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
                     {plan === 'none' ? null : <li>{plan === 'recurring' ? '그로블 정기결제는 저희가 해지해 드려요. 이름과 연락처는 해지를 마친 뒤에 지워요.'
                         : '이름과 연락처는 남은 처리를 마친 뒤에 지워요.'}</li>}
                 </ul>
-                {error ? <p className={styles.error} role="alert">{error}</p> : null}
                 <div className={styles.actions}>
-                    <button type="button" className="ch-button" disabled={state === 'busy'} onClick={withdraw}>{state === 'busy' ? '탈퇴하는 중' : '탈퇴하기'}</button>
-                    <button type="button" className="ch-text-button" disabled={state === 'busy'} onClick={close}>취소</button>
+                    <button type="button" className="ch-button" onClick={() => setStep('reason')}>탈퇴하기</button>
+                    <button type="button" className="ch-text-button" onClick={close}>취소</button>
                 </div>
             </>}
         </CherrySheet>

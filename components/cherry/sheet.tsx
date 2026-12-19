@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import styles from './sheet.module.css';
 
-const FOCUSABLE = 'a[href], button:not([disabled]), summary, input:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), summary, input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** A modal bottom sheet. Escape and the dimmed page close it, and focus returns to what opened it. */
 export function CherrySheet({ open, titleId, onClose, children }: {

@@ -3,5 +3,12 @@
 .points { display: grid; gap: 10px; margin: 18px 0 0; padding: 16px 18px; border-radius: 16px; background: var(--hero); list-style: none; }
 .points li { color: #4a3830; font-size: 14px; line-height: 1.6; word-break: keep-all; }
 .mail { color: #8f1230; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.reason { display: grid; gap: 10px; margin-top: 18px; }
+.select {
+    width: 100%; min-height: 60px; padding: 0 46px 0 18px; border: 1.5px solid #cbb9ad; border-radius: 18px; appearance: none; outline: none;
+    background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' fill='none' stroke='%238a7468' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1.5 1.5 5.5 5.5 5.5-5.5'/%3E%3C/svg%3E") no-repeat right 18px center;
+    color: inherit; font: inherit; font-size: 16px; text-overflow: ellipsis;
+}
+.select:focus { border-color: var(--cherry); }
 .actions { display: grid; gap: 4px; margin-top: 20px; justify-items: center; }
 .error { margin-top: 14px; color: #8f1230; font-size: 14px; line-height: 1.6; }

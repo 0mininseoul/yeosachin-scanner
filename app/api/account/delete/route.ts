@@ -2,13 +2,29 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { signOutHere } from '@/lib/supabase/sign-out-here';
+import { CHERRY_WITHDRAWAL_REASON_MAX_LENGTH } from '@/lib/contracts/cherry-withdrawal';
+import { saveCherryWithdrawalReason } from '@/lib/services/cherry/account';
 import { isJsonRequest, isSameOriginMutation } from '@/lib/services/earlybird/contracts';
 import {
     AccountDeletionError,
     deleteAccountPermanently,
 } from '@/lib/services/identity/account-deletion';
 
-const bodySchema = z.object({ confirmation: z.literal('탈퇴') }).strict();
+const bodySchema = z.object({
+    confirmation: z.literal('탈퇴'),
+    /** Cherry asks why; a blank answer is left out. */
+    reason: z.string().trim().min(1).max(CHERRY_WITHDRAWAL_REASON_MAX_LENGTH).optional(),
+}).strict();
+
+/** The account is gone by now, so a reason that cannot be stored never turns the answer into a failure. */
+async function keepReason(userId: string, reason: string | undefined): Promise<void> {
+    if (!reason) return;
+    try {
+        await saveCherryWithdrawalReason(userId, reason);
+    } catch {
+        console.error('[account-deletion] withdrawal reason not stored');
+    }
+}
 
 export async function POST(request: Request) {
     if (!isSameOriginMutation(request) || !isJsonRequest(request)) {
@@ -28,6 +44,7 @@ export async function POST(request: Request) {
 
     try {
         await deleteAccountPermanently(user.id);
+        await keepReason(user.id, body.data.reason);
         await signOutHere(supabase);
         return NextResponse.json({ deleted: true });
     } catch (deletionError) {
@@ -40,6 +57,7 @@ export async function POST(request: Request) {
         // The account is already gone and only clean-up is left (scripts/retry-account-deletions.ts finishes it).
         // Asked to try again, the member would have to sign up anew to do so.
         if (code === 'ACCOUNT_DELETION_COMPLETION_FAILED') {
+            await keepReason(user.id, body.data.reason);
             await signOutHere(supabase);
             return NextResponse.json({ deleted: true });
         }

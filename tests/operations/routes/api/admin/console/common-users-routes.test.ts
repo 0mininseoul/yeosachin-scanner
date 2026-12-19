@@ -124,8 +124,16 @@ describe('console common users routes', () => {
         expect(first.rows[0]?.cherry?.subscription?.cancel_at_period_end).toBe(true);
         expect(first.nextCursor).toEqual(expect.any(String));
 
-        mocks.rpc.mockResolvedValueOnce({ data: { rows: [] }, error: null });
-        await getUsers(new Request(`${endpoint}?scope=cherry&pageSize=1&withdrawnOnly=true&cursor=${first.nextCursor}`));
+        expect(first.rows[0]?.withdrawal_reason).toBeNull();
+        expect(mocks.from).not.toHaveBeenCalled();
+
+        const left = { withdrawal_state: 'completed', withdrawn_at: '2026-12-19T13:00:00Z' };
+        const reasons = query({ data: [{ account_id: personId, reason: '가격이 부담돼요' }], error: null });
+        mocks.from.mockReturnValueOnce(reasons.chain);
+        mocks.rpc.mockResolvedValueOnce({ data: { rows: [row(personId, left)] }, error: null });
+        const withdrawn = await getUsers(new Request(`${endpoint}?scope=cherry&pageSize=1&withdrawnOnly=true&cursor=${first.nextCursor}`));
+        expect(commonUsersPageSchema.parse(await withdrawn.json()).rows[0]?.withdrawal_reason).toBe('가격이 부담돼요');
+        expect(reasons.calls).toContainEqual(['in', ['account_id', [personId]]]);
         expect(mocks.rpc).toHaveBeenLastCalledWith('load_admin_common_users', expect.objectContaining({
             p_scope: 'cherry', p_withdrawn_only: true, p_cursor_at: '2026-12-10T00:00:00Z', p_cursor_id: personId,
         }));

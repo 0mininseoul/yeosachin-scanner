@@ -4,6 +4,7 @@ const mocks = vi.hoisted(() => ({
     getUser: vi.fn(),
     signOut: vi.fn(),
     deleteAccount: vi.fn(),
+    saveReason: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/server', () => ({
@@ -14,6 +15,10 @@ vi.mock('@/lib/supabase/server', () => ({
 vi.mock('@/lib/services/identity/account-deletion', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../../lib/services/identity/account-deletion')>()),
     deleteAccountPermanently: mocks.deleteAccount,
+}));
+vi.mock('@/lib/services/cherry/account', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../../lib/services/cherry/account')>()),
+    saveCherryWithdrawalReason: mocks.saveReason,
 }));
 
 import { POST } from '@/app/api/account/delete/route';
@@ -64,6 +69,23 @@ describe('account deletion route', () => {
         mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
         expect((await POST(request({ confirmation: '탈퇴' }))).status).toBe(503);
         expect(mocks.signOut).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the reason only once the account is gone, and never fails the withdrawal over it', async () => {
+        const leave = (reason?: string) => POST(request({ confirmation: '탈퇴', reason }));
+        expect((await leave('   ')).status).toBe(400);
+        expect((await leave('가'.repeat(501))).status).toBe(400);
+        mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
+        expect((await leave('가격이 부담돼요')).status).toBe(503);
+        expect((await leave()).status).toBe(200);
+        expect(mocks.saveReason).not.toHaveBeenCalled();
+
+        mocks.saveReason.mockRejectedValueOnce(new Error('unavailable'));
+        expect((await leave(' 가격이 부담돼요 ')).status).toBe(200);
+        expect(mocks.saveReason).toHaveBeenCalledWith('6d809496-1cb8-4e4f-a081-8efc14a7a64c', '가격이 부담돼요');
+        mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_COMPLETION_FAILED'));
+        expect((await leave('가격이 부담돼요')).status).toBe(200);
+        expect(mocks.saveReason).toHaveBeenCalledTimes(2);
     });
 
     it('tells an operator account apart from a failure, and leaves it signed in', async () => {

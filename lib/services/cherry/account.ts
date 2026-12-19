@@ -1,6 +1,7 @@
+import { supabaseAdmin } from '@/lib/supabase/admin';
 import { forgetCherryBillingKey } from './billing';
 import { deleteCherryImages } from './images';
-import { cherryRpc } from './rpc';
+import { assertNoDatabaseError, cherryRpc } from './rpc';
 
 /**
  * The Cherry part of an account deletion: every subscription ends without a refund, notices stop, and the member's
@@ -22,4 +23,10 @@ export async function forgetCherryReportPictures(userId: string): Promise<void> 
     // with the records and is deleted too; one settled later finds no record and the worker deletes it.
     await deleteCherryImages(await cherryRpc<string[]>('cherry_account_avatar_keys', { p_user: userId }));
     await deleteCherryImages(await cherryRpc<string[]>('cherry_forget_account_avatars', { p_user: userId }));
+}
+
+/** Why the member left, kept for the console's user detail. The first answer stands if the request is sent again. */
+export async function saveCherryWithdrawalReason(userId: string, reason: string): Promise<void> {
+    const { error } = await supabaseAdmin.from('cherry_withdrawal_reasons').insert({ account_id: userId, reason });
+    if (error?.code !== '23505') assertNoDatabaseError('cherry_withdrawal_reasons', error);
 }
