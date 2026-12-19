@@ -200,7 +200,8 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         const recurring = await openSheet('recurring');
         const text = recurring.host.querySelector('[role="dialog"]')?.textContent ?? '';
         expect(text).toContain('환불은 자동으로 되지 않아요. 환불을 원하시면 탈퇴하기 전에 contact@ascentum.co.kr로 먼저 문의해 주세요.');
-        expect(text).toContain('그로블 정기결제는 저희가 해지해 드려요.');
+        expect(text).toContain('정기결제는 저희가 해지해 드려요.');
+        expect(text).not.toContain('그로블');
         expect(text).not.toContain('판독');
         recurring.close();
         const none = await openSheet('none');
