@@ -9,14 +9,14 @@ import {
 import { errorMessage, requestJson } from './console-data';
 import { Chip, ErrorNotice, Loading } from './console-ui';
 import {
-    PAYMENT_STATUS, PROVIDER_LABEL, REFUND_REASON_LABEL, REFUND_STATUS, SERVICE_TAG, cherryArmLabel, count, dateOnly, dateTime,
+    PAYMENT_STATUS, PROVIDER_LABEL, REFUND_REASON_LABEL, REFUND_STATUS, SERVICE_LABEL, cherryArmLabel, count, dateOnly, dateTime,
     genderLabel, personLabel, subscriptionStatus, visibleEmail, visiblePhone, withdrawalPurged, withdrawalStatus, won,
 } from './common-users-data';
 import { UserFeedbackHistory } from './result-feedback-view';
 import { UserOrderHistory } from './user-order-history';
 
 export function ServiceTag({ service }: { service: CommonUserService }) {
-    return <span className={`ac-cu-tag is-${service}`}>{SERVICE_TAG[service]}</span>;
+    return <span className={`ac-cu-tag is-${service}`}>{SERVICE_LABEL[service]}</span>;
 }
 
 function MemoSection({ userId, refreshVersion, onCountChange }: { userId: string; refreshVersion: number; onCountChange: (count: number) => void }) {
@@ -170,16 +170,16 @@ function accountFields(row: CommonUserRow): [string, ReactNode][] {
     if (row.withdrawal_state) fields.push(['탈퇴 시각', dateTime(row.withdrawn_at)]);
     if (row.withdrawn_contacts) fields.push(['보관 중인 연락처', '체리 그로블 해지·환불을 마치면 지워집니다']);
     if (y) fields.push(
-        ['판독기 가입', dateTime(y.joined_at)],
-        ['판독기 최근 방문', dateTime(y.last_seen_at)],
-        ['판독기 유입 경로', y.signup_source || '미상'],
+        ['위여 가입', dateTime(y.joined_at)],
+        ['위여 최근 방문', dateTime(y.last_seen_at)],
+        ['위여 유입 경로', y.signup_source || '미상'],
         ['preflight 입력', `${count(y.lead_input_count)}회`],
-        ['판독기 결제', `${count(y.paid_order_count)}건 · ${won(y.paid_amount_krw)}`],
+        ['위여 결제', `${count(y.paid_order_count)}건 · ${won(y.paid_amount_krw)}`],
     );
     if (c) fields.push(
         ['체리 처음 방문', dateTime(c.joined_at)],
         ['체리 최근 방문', dateTime(c.last_seen_at)],
-        ['체리 가입 경로', `${c.signed_up_via_cherry ? '체리로 가입' : '판독기 회원'}${cherryArmLabel(c) ? ` · ${cherryArmLabel(c)}` : ''}`],
+        ['체리 가입 경로', `${c.signed_up_via_cherry ? '체리로 가입' : '위여 회원'}${cherryArmLabel(c) ? ` · ${cherryArmLabel(c)}` : ''}`],
         ['체리 ID 조회', `${count(c.lookup_count)}회`],
         ['사전예약', c.reserved ? '예 (휴대폰 번호 일치)' : '아니요'],
     );

@@ -29,23 +29,23 @@ const AGE_ROWS = [...CHERRY_AGE_GROUPS.map(({ key, label, range }) => ({ key, la
 
 const TREND_COPY: Record<TrendKind, { title: string; unit: string; note: Record<CommonUserScope, string> }> = {
     signups: {
-        title: '전체 가입 추이', unit: '가입',
+        title: '가입 추이', unit: '가입',
         note: {
             all: '처음 가입한 날 기준 · 두 서비스에 모두 가입한 사람은 먼저 가입한 날 1번만 셈',
-            yeosachin: '판독기 회원이 된 날 기준',
+            yeosachin: '위여 회원이 된 날 기준',
             cherry: '체리에 처음 로그인한 날 기준',
         },
     },
     payers: {
-        title: '전체 결제 추이', unit: '신규 결제 유저',
+        title: '결제 추이', unit: '신규 결제 유저',
         note: {
             all: '처음 결제한 날 1번만 셈 · 두 서비스 모두 결제했으면 먼저 결제한 날 · 나중에 환불한 사람 포함 · 0원·테스트·무료 이용권 제외',
-            yeosachin: '판독기에서 처음 결제한 날 · 나중에 환불한 사람 포함 · 0원·테스트 결제 제외',
+            yeosachin: '위여에서 처음 결제한 날 · 나중에 환불한 사람 포함 · 0원·테스트 결제 제외',
             cherry: '체리 구독을 처음 결제한 날 · 정기 결제는 세지 않음 · 나중에 환불한 사람 포함 · 무료 이용권 제외',
         },
     },
     revenue: {
-        title: '전체 매출 추이', unit: '매출',
+        title: '매출 추이', unit: '매출',
         note: {
             all: '그날 결제된 금액 − 그중 환불된 금액 · 체리 정기 결제 포함 · 결제한 날 기준(나중에 환불되면 그날 값이 줄어듦)',
             yeosachin: '그날 결제된 분석 금액 − 그중 환불된 금액 · 결제한 날 기준',
@@ -60,21 +60,11 @@ function seriesOf(stats: CommonUserStats, kind: TrendKind, scope: CommonUserScop
         : day[kind][scope]);
 }
 
-function ScopeSelect({ label, value, onChange }: { label: string; value: CommonUserScope; onChange: (value: CommonUserScope) => void }) {
-    return <label className="ac-field ac-field--inline ac-cu-scope">
-        <span className="ac-sr">{label}</span>
-        <select value={value} onChange={event => onChange(event.target.value as CommonUserScope)}>
-            {SCOPE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-        </select>
-    </label>;
-}
-
-function Trend({ stats, kind }: { stats: CommonUserStats; kind: TrendKind }) {
-    const [scope, setScope] = useState<CommonUserScope>('all');
+function Trend({ stats, kind, scope }: { stats: CommonUserStats; kind: TrendKind; scope: CommonUserScope }) {
     const values = seriesOf(stats, kind, scope);
     const days = stats.daily.map(day => { const [, month, date] = day.day.split('-'); return `${Number(month)}/${Number(date)}`; });
     const last = days.length - 1;
-    const scopeName = SCOPE_OPTIONS.find(option => option.value === scope)!.label;
+    const scopeName = scope === 'all' ? '전체' : SERVICE_LABEL[scope];
     const copy = TREND_COPY[kind];
     const format = kind === 'revenue' ? won : (value: number) => `${count(value)}명`;
     return <TrendChart
@@ -86,8 +76,19 @@ function Trend({ stats, kind }: { stats: CommonUserStats; kind: TrendKind }) {
         series={[{ name: `${scopeName} ${copy.unit}`, ...SCOPE_COLOR[scope], values }]}
         format={format}
         note={copy.note[scope]}
-        actions={<ScopeSelect label={`${copy.title} 범위`} value={scope} onChange={setScope} />}
     />;
+}
+
+function TrendsCard({ stats }: { stats: CommonUserStats }) {
+    const [scope, setScope] = useState<CommonUserScope>('all');
+    return <Card title="가입 · 결제 · 매출 추이" description={`최근 ${stats.daily.length}일 · KST · 마지막 지점은 오늘`}
+        actions={<Segmented label="추이 차트 범위" value={scope} options={SCOPE_OPTIONS} onChange={setScope} />}>
+        <div className="ac-charts ac-cu-charts-3">
+            <Trend stats={stats} kind="signups" scope={scope} />
+            <Trend stats={stats} kind="payers" scope={scope} />
+            <Trend stats={stats} kind="revenue" scope={scope} />
+        </div>
+    </Card>;
 }
 
 function GenderCard({ data }: { data: Record<Basis, CommonAgeGender> }) {
@@ -147,7 +148,7 @@ function ServiceStats({ stats, service }: { stats: CommonUserStats; service: Com
                 <div className="ac-kpi-l">가입 유저</div>
                 <div className="ac-kpi-v">{count(own.signups)}<small>명</small></div>
                 <div className="ac-meta">최근 {stats.daily.length}일 +{count(recent)}명</div>
-                <div className="ac-meta">{service === 'yeosachin' ? '체리에도' : '판독기에도'} 가입 {count(totals.overlap.signups)}명</div>
+                <div className="ac-meta">{service === 'yeosachin' ? '체리에도' : '위여에도'} 가입 {count(totals.overlap.signups)}명</div>
             </Card>
             <Card className="ac-kpi">
                 <div className="ac-kpi-l">결제 유저</div>
@@ -187,21 +188,15 @@ export function CommonUsersStats({ refreshVersion }: { refreshVersion: number })
             <Card className="ac-kpi ac-kpi--main">
                 <div className="ac-kpi-l">전체 가입 유저<span className="ac-kpi-tag">중복 제거</span></div>
                 <div className="ac-kpi-v">{count(totals.all.signups)}<small>명</small></div>
-                <div className="ac-meta">판독기 {count(totals.yeosachin.signups)} + 체리 {count(totals.cherry.signups)} − 둘 다 {count(totals.overlap.signups)}명</div>
+                <div className="ac-meta">위여 {count(totals.yeosachin.signups)} + 체리 {count(totals.cherry.signups)} − 둘 다 {count(totals.overlap.signups)}명</div>
             </Card>
             <Card className="ac-kpi ac-kpi--main">
                 <div className="ac-kpi-l">전체 결제 유저<span className="ac-kpi-tag">중복 제거</span></div>
                 <div className="ac-kpi-v">{count(totals.all.payers)}<small>명</small></div>
-                <div className="ac-meta">판독기 {count(totals.yeosachin.payers)} + 체리 {count(totals.cherry.payers)} − 둘 다 {count(totals.overlap.payers)}명 · 가입 대비 {pct(totals.all.payers, totals.all.signups)}</div>
+                <div className="ac-meta">위여 {count(totals.yeosachin.payers)} + 체리 {count(totals.cherry.payers)} − 둘 다 {count(totals.overlap.payers)}명 · 가입 대비 {pct(totals.all.payers, totals.all.signups)}</div>
             </Card>
         </div>
-        <Card title="가입 · 결제 · 매출 추이" description={`최근 ${stats.daily.length}일 · KST · 마지막 지점은 오늘 · 차트마다 범위를 바꿀 수 있습니다`}>
-            <div className="ac-charts ac-cu-charts-3">
-                <Trend stats={stats} kind="signups" />
-                <Trend stats={stats} kind="payers" />
-                <Trend stats={stats} kind="revenue" />
-            </div>
-        </Card>
+        <TrendsCard stats={stats} />
         <div className="ac-cu-services">
             <ServiceStats stats={stats} service="yeosachin" />
             <ServiceStats stats={stats} service="cherry" />

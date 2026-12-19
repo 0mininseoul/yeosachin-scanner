@@ -1,10 +1,9 @@
 import type { CommonUserRow, CommonUserScope, CommonUserService } from '@/lib/contracts/admin-common-users';
 import type { ChipTone } from './console-data';
 
-export const SERVICE_LABEL: Record<CommonUserService, string> = { yeosachin: '위장여사친판독기', cherry: '체리' };
-export const SERVICE_TAG: Record<CommonUserService, string> = { yeosachin: '판독기', cherry: '체리' };
+export const SERVICE_LABEL: Record<CommonUserService, string> = { yeosachin: '위여', cherry: '체리' };
 export const SCOPE_OPTIONS: readonly { value: CommonUserScope; label: string }[] = [
-    { value: 'all', label: '전체' }, { value: 'yeosachin', label: '위장여사친판독기' }, { value: 'cherry', label: '체리' },
+    { value: 'all', label: '전체' }, { value: 'cherry', label: SERVICE_LABEL.cherry }, { value: 'yeosachin', label: SERVICE_LABEL.yeosachin },
 ];
 
 const NUMBER = new Intl.NumberFormat('ko-KR');

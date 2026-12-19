@@ -4,7 +4,7 @@ import Link from 'next/link';
 export type CommonConsoleView = 'accounts' | 'users';
 export const COMMON_CONSOLE_VIEWS: readonly CommonConsoleView[] = ['accounts', 'users'];
 export const COMMON_VIEW_TITLE: Record<CommonConsoleView, string> = { accounts: 'Apify 계정', users: '유저' };
-export const COMMON_USERS_DESCRIPTION = '위장여사친판독기와 체리 유저를 한곳에서 봅니다 · 두 서비스를 모두 쓴 사람은 1명으로 셉니다';
+export const COMMON_USERS_DESCRIPTION = '위여와 체리 유저를 한곳에서 봅니다 · 두 서비스를 모두 쓴 사람은 1명으로 셉니다';
 
 export function CommonNavIcon({ view }: { view: CommonConsoleView }) {
     const common = { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const, 'aria-hidden': true };

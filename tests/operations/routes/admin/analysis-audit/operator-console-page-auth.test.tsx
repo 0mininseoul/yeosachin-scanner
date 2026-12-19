@@ -308,7 +308,9 @@ describe('operator console page authentication boundary', () => {
         expect(authorized).toContain('휴대폰 번호');
         expect(authorized).toContain('수신 동의 일시');
         expect(authorized).toContain(`href="${destination}"`);
-        expect(authorized).not.toContain('Apify 계정');
+        // Both consoles carry the common menu, so tell them apart by the analyzer console's own brand line.
+        expect(authorized).toContain('Apify 계정');
+        expect(authorized).not.toContain('운영 콘솔 · production');
 
         boundary.getUser.mockResolvedValue({ data: { user: { id: otherUserId } }, error: null });
         const forbidden = renderToStaticMarkup(await reservationsPage());

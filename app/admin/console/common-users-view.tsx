@@ -22,7 +22,7 @@ export const parseCommonUsersTab = (value: unknown): CommonUsersTab => (value ==
 
 const userIdSchema = z.string().uuid();
 const DB_VIEWS = [
-    { value: 'yeosachin', label: '위장여사친판독기' }, { value: 'cherry', label: '체리' }, { value: 'all', label: '전체' },
+    { value: 'yeosachin', label: '위여' }, { value: 'cherry', label: '체리' }, { value: 'all', label: '전체' },
 ] as const;
 
 function yeosachinPayment(part: NonNullable<CommonUserRow['yeosachin']>): ReactNode {
@@ -75,7 +75,7 @@ function serviceCells(row: CommonUserRow, service: CommonUserService) {
     if (service === 'cherry' && c) return {
         pay: cherrySubscription(c),
         ids: <>ID 조회 <b>{count(c.lookup_count)}</b>회</>,
-        source: <>{c.signed_up_via_cherry ? '체리로 가입' : '판독기 회원'}{c.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}
+        source: <>{c.signed_up_via_cherry ? '체리로 가입' : '위여 회원'}{c.reserved ? <> <Chip tone="restricted">사전예약자</Chip></> : null}
             <span className="ac-sub">{cherryArmLabel(c) ?? '변형·유입 미상'}</span></>,
         joined: dateTime(c.joined_at),
         seen: dateOnly(c.last_seen_at),
