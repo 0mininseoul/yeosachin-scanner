@@ -397,11 +397,32 @@ export default function LandingPage({
               개인정보처리방침
             </Link>
           </div>
-          <p className="mt-5 text-[12px] leading-relaxed text-fg-mute">
-            Company: Ascentum · BRN: 478-59-01063
+          {/* 전자상거래법이 초기 화면에 표시하도록 정한 사업자 정보(영문 표기). 체리 랜딩(public/cherry/landing.html) 푸터와 같은 값.
+              통신판매업 신고번호는 신고증에 적힌 그대로 둔다. */}
+          <address lang="en" className="mt-5 text-[12px] not-italic leading-relaxed text-fg-dim">
+            Company: Ascentum · Representative: Youngmin Park
             <br />
-            <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
-          </p>
+            Business Registration No.: 478-59-01063 ·{' '}
+            <a
+              href="https://www.ftc.go.kr/bizCommPop.do?wrkr_no=4785901063"
+              target="_blank"
+              rel="noreferrer"
+              lang="ko"
+              className="whitespace-nowrap underline underline-offset-2 hover:text-fg"
+            >
+              사업자 정보 확인
+            </a>
+            <br />
+            Mail-order Sales Registration No.: <span lang="ko" className="whitespace-nowrap">2026-서울송파-1634</span>
+            <br />
+            Address: Suite 206, 51, Samjeon-ro 13-gil, Songpa-gu, Seoul 05565, Republic of Korea
+            <br />
+            Tel: <a href="tel:+821057563484" className="hover:text-fg">+82 10-5756-3484</a>
+            <br />
+            Email: <a href="mailto:contact@ascentum.co.kr" className="hover:text-fg">contact@ascentum.co.kr</a>
+            <br />
+            Hosting: Vercel Inc.
+          </address>
         </footer>
       </main>
 
