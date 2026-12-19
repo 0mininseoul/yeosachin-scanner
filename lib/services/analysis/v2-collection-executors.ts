@@ -2053,8 +2053,8 @@ function checkpointAttemptResults(
  * primary row itself. The later attempt wins only where the primary did not already succeed,
  * and the repair outranks the fallback because it is the more recent terminal evidence for
  * the same username — not because it is more favourable. A repair that failed therefore stays
- * a failure here and is still counted by `evaluateProfileBatchCompleteness`, which remains the
- * only 90 percent predicate; repair never buys back failure budget.
+ * a failure here and is still counted by `evaluateProfileBatchCompleteness` and by the order-wide
+ * count; repair never buys back failure budget.
  *
  * `resume.repairResults` is the server-derived repair attempt the checkpoint carries. It is
  * read as given and never re-derived: the client-side repair-set prediction in
@@ -2759,11 +2759,16 @@ function durableSuccessfulProfiles(
 export function evaluateProfileBatchCompleteness(
     final: readonly AnalysisV2CheckpointResult[],
     requestedUsernames: readonly string[]
-): { satisfied: boolean; failedUsernames: readonly string[]; allowedFailures: number } {
+): {
+    satisfied: boolean;
+    /** Every account has an outcome and each failure is one the 10% allowance covers. */
+    tolerable: boolean;
+    failedUsernames: readonly string[];
+    allowedFailures: number;
+} {
     const failed = final.filter(result => result.outcome.status === 'failed');
     const allowedFailures = requestedUsernames.length - Math.ceil(0.9 * requestedUsernames.length);
-    const satisfied = final.length === requestedUsernames.length
-        && failed.length <= allowedFailures
+    const tolerable = final.length === requestedUsernames.length
         // A malformed external profile row is never used as evidence.  It is safe to
         // classify that one candidate as unavailable, subject to the same 90% coverage
         // floor as an omitted row; retryable transport/auth failures remain terminal.
@@ -2772,7 +2777,8 @@ export function evaluateProfileBatchCompleteness(
             || result.outcome.failureCategory === 'schema'
         ));
     return {
-        satisfied,
+        satisfied: tolerable && failed.length <= allowedFailures,
+        tolerable,
         failedUsernames: failed.map(result => result.outcome.requestedUsername),
         allowedFailures,
     };
@@ -2782,6 +2788,7 @@ function durableTerminalProfileResults(
     resume: AnalysisV2ProfileFetchResume,
     requestedUsernames: readonly string[],
     allowSettledSingleOmission = false,
+    orderWithinLimit: boolean | null = null,
 ): AnalysisV2CheckpointResult[] {
     if (
         resume.requestedUsernames.length !== requestedUsernames.length
@@ -2804,7 +2811,12 @@ function durableTerminalProfileResults(
         && repaired.status === 'failed'
         && repaired.failureCategory === 'incomplete'
         && repaired.requestedUsername === coverage.failedUsernames[0];
-    if (!coverage.satisfied && !settledSingleOmission) {
+    // Unreadable accounts cluster, so the 10% allowance is counted over the whole order when the
+    // store can count it; a small last batch no longer stops an order that is almost complete.
+    const satisfied = orderWithinLimit === null
+        ? coverage.satisfied
+        : coverage.tolerable && orderWithinLimit;
+    if (!satisfied && !settledSingleOmission) {
         throw new Error('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
     }
     return final;
@@ -3446,7 +3458,13 @@ export function createAnalysisV2ProfileFetchExecutor(
         const allowSettledSingleOmission = request.paidBasicProfileBuildRecovery === true
             && context.claim.generation >= 4
             && resume.repairCapturedAt !== null;
-        const results = durableTerminalProfileResults(repaired, usernames, allowSettledSingleOmission);
+        // This batch's outcomes are already saved, so the last batch to finish counts every failure.
+        const orderWithinLimit = finalCheckpointResults(repaired).some(result => result.outcome.status === 'failed')
+            ? await dependencies.profileCheckpointStore.orderFailuresWithinLimit?.(claim.requestId) ?? null
+            : null;
+        const results = durableTerminalProfileResults(
+            repaired, usernames, allowSettledSingleOmission, orderWithinLimit,
+        );
         const archive = currentDevStandardArchive();
         if (archive?.mode === 'capture') {
             await archive.capture(

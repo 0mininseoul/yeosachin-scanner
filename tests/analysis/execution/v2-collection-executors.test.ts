@@ -5868,6 +5868,37 @@ describe('analysis V2 concrete collection executors', () => {
         expect(runProfileRepair).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { failures: 2, withinOrder: true, accepted: true },
+        { failures: 1, withinOrder: false, accepted: false },
+        { failures: 0, withinOrder: false, accepted: true },
+    ])('counts $failures unreadable profiles of a 13-account batch against the whole order ($withinOrder)', async ({
+        failures, withinOrder, accepted,
+    }) => {
+        const usernames = Array.from({ length: 13 }, (_, index) => `user${index}`);
+        const topology = createAnalysisV2CollectionTopology('profiles', usernames);
+        const { store } = inMemoryProfileStore(null);
+        const orderFailuresWithinLimit = vi.fn(async () => {
+            // The order's count must already include this batch.
+            expect(store.checkpointFreshApify).toHaveBeenCalledOnce();
+            return withinOrder;
+        });
+        const run = createAnalysisV2ProfileFetchExecutor({
+            requestContextStore: contextStore(requestContext()),
+            evidenceStore: relationshipEvidence(usernames),
+            profileCheckpointStore: { ...store, orderFailuresWithinLimit },
+            getProfilesBatchV2: directApifyFetcher(usernames.map((username, index) => (
+                index < failures ? incompleteFailure(username) : success(username, 'apify')
+            ))),
+            providerRunStore: providerStore().value,
+            env: directApifyEnv,
+        })(stageContext('profile_fetch', state({ relationships: relationshipManifest(topology) }), 0));
+
+        if (accepted) await expect(run).resolves.toMatchObject({ checkpoint: { manifest: { itemCount: 13 } } });
+        else await expect(run).rejects.toThrow('ANALYSIS_V2_PROFILE_EVIDENCE_INCOMPLETE');
+        expect(orderFailuresWithinLimit).toHaveBeenCalledTimes(failures > 0 ? 1 : 0);
+    });
+
     it('rejects a non-incomplete candidate profile failure within the numeric bound', async () => {
         const usernames = Array.from({ length: 30 }, (_, index) => `user${index}`);
         const failedUsername = usernames.at(-1)!;
@@ -5878,7 +5909,9 @@ describe('analysis V2 concrete collection executors', () => {
         await expect(createAnalysisV2ProfileFetchExecutor({
             requestContextStore: contextStore(requestContext()),
             evidenceStore: relationshipEvidence(usernames),
-            profileCheckpointStore: inMemoryProfileStore(null).store,
+            profileCheckpointStore: {
+                ...inMemoryProfileStore(null).store, orderFailuresWithinLimit: async () => true,
+            },
             getProfilesBatchV2: directApifyFetcher([
                 ...usernames.slice(0, -1).map(username => success(username, 'apify')),
                 failure(failedUsername, 'apify'),

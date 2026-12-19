@@ -1121,6 +1121,43 @@ describe('analysis V2 Gemini audit adapter', () => {
         expect(reserve).not.toHaveBeenCalled();
     });
 
+    it.each([false, true])('repeats an answered call whose result was never saved only when authorized (%s)', async (authorized) => {
+        const answered = reservation({
+            status: 'success',
+            usageMetadataStatus: 'complete',
+            usageComplete: true,
+            latencyMs: 800,
+            terminalizedAt: '2026-07-14T03:00:01.000Z',
+        });
+        const reserve = vi.fn();
+        const authorize = vi.fn().mockResolvedValue(authorized);
+        const adapterFor = (attempts: unknown[]) => createAnalysisV2AiAuditAdapter({
+            requestId, jobKey, claimToken, resultIdentity: identity(), resultSchema,
+            attemptStore: { reserve, terminalize: vi.fn(), loadOperation: vi.fn().mockResolvedValue(attempts) },
+            resultStore: {
+                loadRequest: vi.fn().mockResolvedValue(null),
+                checkpointGlobalHit: vi.fn(),
+                terminalizeSuccess: vi.fn(),
+                canRetryResumedForbiddenAi: authorize,
+            } as unknown as AnalysisV2AiResultStore,
+        });
+        if (authorized) {
+            await expect(adapterFor([answered]).prepare()).resolves.toEqual({
+                result: null, source: null, startingAttempt: 2, singleProviderCall: true,
+            });
+        } else {
+            await expect(adapterFor([answered]).prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        }
+        expect(authorize).toHaveBeenCalledOnce();
+
+        // A second unsaved answer is never repeated again.
+        await expect(adapterFor([answered, {
+            ...answered, attempt: 2, retryCount: 1, reservationToken: '123e4567-e89b-42d3-a456-426614174002',
+        }]).prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        expect(authorize).toHaveBeenCalledOnce();
+        expect(reserve).not.toHaveBeenCalled();
+    });
+
     it('replays a second resumed 403 as the same terminal refusal', async () => {
         const forbidden = (attempt: number) => reservation({
             attempt,

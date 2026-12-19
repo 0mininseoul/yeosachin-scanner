@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -169,7 +170,53 @@ function buildOutcomes(
     return { outcomes, frozenUnresolvedUsernames };
 }
 
+const orderLimitMigration = readFileSync(new URL(
+    '../../../supabase/migrations/20261219010000_order_wide_profile_failure_limit.sql', import.meta.url,
+), 'utf8');
+
+/** Applies the order-wide limit and its patch of the consumer's ready check from the migration. */
+async function applyOrderLimit(db: PGlite, batchSizes: number[]): Promise<void> {
+    await db.exec(`CREATE TABLE public.analysis_v2_dag_batch_topology(
+        request_id uuid, topology_kind text, batch integer, item_count integer)`);
+    await db.query(
+        `INSERT INTO public.analysis_v2_dag_batch_topology
+         SELECT $1, 'profile', ordinality - 1, size FROM unnest($2::integer[]) WITH ORDINALITY AS t(size, ordinality)`,
+        [REQUEST_ID, batchSizes],
+    );
+    const [create] = orderLimitMigration.match(/CREATE FUNCTION public\.analysis_v2_profile_order[\s\S]*?\$\$;/)!;
+    await db.exec(create);
+    const signature = 'public.analysis_v2_profile_fetch_bounded_direct_fresh_apify_ready(uuid,text,integer)';
+    const [, original, replacement] = orderLimitMigration
+        .slice(orderLimitMigration.indexOf(`('${signature}'`))
+        .match(/\$old\$([\s\S]*?)\$old\$,\s*\$new\$([\s\S]*?)\$new\$/)!;
+    const { rows: [{ definition }] } = await db.query<{ definition: string }>(
+        'SELECT pg_get_functiondef($1::regprocedure) AS definition', [signature],
+    );
+    expect(definition.split(original)).toHaveLength(2);
+    await db.exec(definition.replace(original, () => replacement));
+}
+
 describe('bounded direct fresh_apify consumer (PGlite)', () => {
+    it('accepts a batch over its own 10% while the whole order stays within 10%', async () => {
+        const db = await createDb();
+        await seedRequestAndJobs(db);
+        const names = usernames(13);
+        const { outcomes, frozenUnresolvedUsernames } = buildOutcomes(names, 2);
+        await seedBatch(db, { requestedUsernames: names, frozenUnresolvedUsernames, outcomes });
+        await expect(loadForConsumer(db, 13)).rejects.toThrow('ANALYSIS_V2_PROFILE_CONSUMER_NOT_READY');
+
+        // 20 profiles in all allow two unreadable ones; 19 allow one.
+        await applyOrderLimit(db, [13, 7]);
+        const snapshot = (await loadForConsumer(db, 13)).rows[0].snapshot as Record<string, unknown>;
+        expect(snapshot.frozenUnresolvedUsernames).toEqual(names.slice(0, 2));
+        await db.exec('UPDATE public.analysis_v2_dag_batch_topology SET item_count = 6 WHERE batch = 1');
+        await expect(loadForConsumer(db, 13)).rejects.toThrow('ANALYSIS_V2_PROFILE_CONSUMER_NOT_READY');
+
+        // Without the order's batch sizes only the batch's own limit applies.
+        await db.exec('DELETE FROM public.analysis_v2_dag_batch_topology');
+        await expect(loadForConsumer(db, 13)).rejects.toThrow('ANALYSIS_V2_PROFILE_CONSUMER_NOT_READY');
+    });
+
     // Regression guard: production's analysis_v2_profile_fetch_outcomes.username
     // is VARCHAR(30) (20260713164030_add_analysis_v2_profile_fetch_checkpoints.sql),
     // not TEXT. array_agg() over a VARCHAR(30) column yields character
