@@ -407,9 +407,10 @@ export default function LandingPage({
               href="https://www.ftc.go.kr/bizCommPop.do?wrkr_no=4785901063"
               target="_blank"
               rel="noreferrer"
+              lang="ko"
               className="underline underline-offset-2 hover:text-fg"
             >
-              Business info lookup
+              사업자 정보 확인
             </a>
             <br />
             Mail-order Sales Registration No.: <span lang="ko">2026-서울송파-1634</span>
