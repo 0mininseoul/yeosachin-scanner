@@ -333,15 +333,24 @@ describe('cherry plan bar clock', () => {
         }
     });
 
-    it('moves on to the next day once 14:00 KST passes, with no end', () => {
+    it('moves on to the next day once 14:00 KST passes, and is gone from 12/20 14:00 on', () => {
         at('2026-12-11T15:00:00+09:00');
         render(EARLYBIRD);
         expect(bar()).toBe('신규 등록 마감까지23:00:00.000');
         act(() => root.unmount());
         root = createRoot(container);
-        vi.setSystemTime(Date.parse('2027-01-02T13:00:00+09:00'));
+        vi.setSystemTime(Date.parse('2026-12-20T14:00:00+09:00'));
         render(EARLYBIRD);
-        expect(bar()).toBe('신규 등록 마감까지01:00:00.000');
+        expect(bar()).toBeUndefined();
+        expect(button('체리 시작하기').textContent).toBe('체리 시작하기');
+    });
+
+    it('takes the bar off a card left open when the last deadline passes', () => {
+        vi.useFakeTimers({ now: Date.parse('2026-12-20T13:59:58+09:00'), toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        render(EARLYBIRD);
+        expect(bar()).toBe('신규 등록 마감까지00:00:02.000');
+        act(() => { vi.advanceTimersByTime(2_100); });
+        expect(bar()).toBeUndefined();
     });
 });
 

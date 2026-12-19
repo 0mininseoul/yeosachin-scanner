@@ -8,7 +8,7 @@ import type { CherryConcept } from '@/lib/services/cherry-funnel-analytics';
 import {
     CHERRY_CONSENTS, CHERRY_LIST_PRICE_KRW, CHERRY_TERMS_VERSION, type CherryConsentId,
 } from '@/lib/services/cherry/contracts';
-import { cherryRegistrationDeadline } from '@/lib/services/cherry/landing-earlybird';
+import { CHERRY_LAST_DEADLINE, cherryRegistrationDeadline } from '@/lib/services/cherry/landing-earlybird';
 import { planTermMonths, type CherryPlanOffers, type CherryPlanOption, type CherryPlanTerm } from '@/lib/services/cherry/plan-pricing';
 import {
     CHERRY_GIFT_WINDOW_MS, cherryGiftPercent, giftClock, useCherryGiftEndsAt, type CherryGiftState,
@@ -91,7 +91,7 @@ function useBarClock(endsAt: number | null, format: (ms: number) => string) {
         let drawn = 0;
         function tick() {
             const now = Date.now();
-            const left = Math.max(0, (endsAt ?? cherryRegistrationDeadline(now)) - now);
+            const left = Math.max(0, (endsAt ?? cherryRegistrationDeadline(now) ?? now) - now);
             if (calm || now - drawn >= CLOCK_FRAME_MS) {
                 drawn = now;
                 if (whole.current) whole.current.textContent = format(left);
@@ -114,9 +114,13 @@ function useBarClock(endsAt: number | null, format: (ms: number) => string) {
 /**
  * The bar over the early-bird card, pinned edge to edge at the top while the card scrolls: counts down to the
  * registration deadline (every day at 14:00 KST, cherryRegistrationDeadline), down to the millisecond. The prices
- * do not change with it.
+ * do not change with it. It is gone for good once the last deadline passes (CHERRY_LAST_DEADLINE).
  */
 function RegistrationCountdown() {
+    return usePast(CHERRY_LAST_DEADLINE) ? null : <RegistrationBar />;
+}
+
+function RegistrationBar() {
     const { whole, fraction } = useBarClock(null, countdownText);
     return <div className="chp-timer" role="timer" aria-live="off" aria-label={`${DEADLINE_LABEL} 남은 시간`}>
         <span className="chp-timer-label"><i className="chp-timer-dot" aria-hidden="true" />{DEADLINE_LABEL}</span>
@@ -154,8 +158,8 @@ function GiftCountdown({ endsAt, percent }: { endsAt: number; percent: number })
     </div>;
 }
 
-/** The coupon on this card: running, or over once its fifteen minutes pass (checked before the card paints). */
-function useGiftState(endsAt: number | null, percent: number | null): CherryGiftState {
+/** Whether `endsAt` has passed, checked before the card paints and again at that moment. */
+function usePast(endsAt: number | null): boolean {
     const [over, setOver] = useState(false);
     useLayoutEffect(() => {
         if (endsAt === null) return;
@@ -164,6 +168,12 @@ function useGiftState(endsAt: number | null, percent: number | null): CherryGift
         const timer = window.setTimeout(check, Math.max(0, endsAt - Date.now()) + 50);
         return () => window.clearTimeout(timer);
     }, [endsAt]);
+    return over;
+}
+
+/** The coupon on this card: running, or over once its fifteen minutes pass. */
+function useGiftState(endsAt: number | null, percent: number | null): CherryGiftState {
+    const over = usePast(endsAt);
     if (endsAt === null || percent === null) return 'none';
     return over ? 'expired' : 'active';
 }
