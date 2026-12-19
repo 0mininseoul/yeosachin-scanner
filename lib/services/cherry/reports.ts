@@ -162,7 +162,14 @@ export async function processCherryReport(report: CherryReportRow, deadlineAtMs:
             return { outcome: 'deferred', code: cherryErrorCode(error) };
         }
     }
-    const left = (await loadEvents(report.id)).filter(event => event.detail_status === 'pending');
+    const after = await loadEvents(report.id);
+    // Another detection of this report (an operator re-ran a check while it was building) still waits for its own
+    // first accounts: the next round reads them, instead of listing them plain here.
+    if (!overdue && cherryReportDetailBatch(after).pending.length > 0) {
+        await releaseReport(report, 0);
+        return { outcome: 'deferred', code: 'next_detection' };
+    }
+    const left = after.filter(event => event.detail_status === 'pending');
     for (const event of left) await updateEvent(event.id, { detail_status: 'skipped', ai_status: 'skipped' });
     await cherryRpc('cherry_finish_report', { p_report: report.id, p_lease: report.lease_token });
     return { outcome: 'done' };
