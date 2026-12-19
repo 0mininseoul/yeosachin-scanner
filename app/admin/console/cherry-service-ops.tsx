@@ -41,7 +41,8 @@ const SUBSCRIPTION_STATUS: Record<string, { label: string; tone: ChipTone }> = {
 const NOTIFICATION_STATUS: Record<string, string> = { failed: '실패', unconfirmed: '결과 모름', canceled: '보내지 않음' };
 const REVIEW_REASONS: Record<string, string> = {
     amount_or_product_mismatch: '결제 금액이나 상품이 주문과 달라요', amount_mismatch: '갱신 금액이 구독 금액과 달라요',
-    order_closed: '이미 닫힌 주문에 결제가 왔어요', subscription_ended: '끝난 구독에 결제가 왔어요', already_subscribed: '이미 이용 중인 회원이 또 결제했어요',
+    order_closed: '이미 닫힌 주문에 결제가 왔어요. 환불하고, 그로블이면 정기결제도 해지해요',
+    subscription_ended: '끝난 구독에 결제가 왔어요. 환불하고, 그로블이면 정기결제도 해지해요', already_subscribed: '이미 이용 중인 회원이 또 결제했어요',
 };
 const PAYMENT_EVENTS: Record<string, string> = {
     cancel_requested: '구매자 취소 요청', unmatched: '주문을 찾지 못한 결제', renewal_before_initial: '첫 결제보다 먼저 온 갱신 결제',
@@ -194,10 +195,9 @@ function StateStrip({ overview, busy, act }: { overview: CherryOverview; busy: b
 
 // ---------- 처리할 일 ----------
 
-type Category = 'msg' | 'report' | 'money' | 'collect' | 'member';
+type Category = 'msg' | 'report' | 'money' | 'collect';
 const CATEGORIES: readonly { key: Category; label: string }[] = [
     { key: 'msg', label: '문자' }, { key: 'report', label: '신고' }, { key: 'money', label: '돈' }, { key: 'collect', label: '수집' },
-    { key: 'member', label: '회원' },
 ];
 interface Group { key: string; category: Category; title: string; help: ReactNode; count: number; rows: ReactNode; known?: boolean }
 
@@ -312,16 +312,6 @@ function Inbox({ overview, reports, busy, act, reload }: {
                 <div className="ac-ops-acts">{isLive(check) ? <button type="button" className="ac-btn" disabled={busy}
                     onClick={() => void act({ action: 'recheck', subscriptionId: String(check.subscription_id) }, '지금 다시 확인할까요? 수집 비용이 듭니다.')}>다시 확인</button>
                     : <span className="ac-ops-dim">구독이 끝나 다시 확인할 수 없어요</span>}</div>
-            </li>),
-        },
-        {
-            key: 'withdrawn-contacts', category: 'member', title: '탈퇴한 회원 연락처', count: overview.withdrawnContacts.length,
-            help: '이용 중이거나 환불이 남은 채 탈퇴해서 지우지 않은 이름·이메일·전화번호예요. 그로블에서 해지할 정기결제는 없어요. 남은 일이 없으면 삭제해요.',
-            rows: overview.withdrawnContacts.map(row => <li key={row.accountId} className="ac-ops-row">
-                <div className="ac-ops-meta"><b>{row.name ?? '이름 없음'}</b><span>{text(row.email)} · <ContactPhone value={row.phone} /></span></div>
-                <p className="ac-ops-line">연락처 보관 중 <span className="ac-ops-dim">({when(row.withdrawnAt)} 탈퇴)</span></p>
-                <div className="ac-ops-acts"><button type="button" className="ac-btn" disabled={busy}
-                    onClick={() => void act({ action: 'withdrawn_contact_delete', accountId: row.accountId }, '이 회원의 이름·이메일·전화번호를 삭제할까요? 되돌릴 수 없습니다.')}>연락처 삭제</button></div>
             </li>),
         },
     ];

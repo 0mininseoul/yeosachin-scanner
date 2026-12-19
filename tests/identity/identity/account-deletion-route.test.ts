@@ -57,6 +57,15 @@ describe('account deletion route', () => {
         expect(mocks.signOut).toHaveBeenCalledWith({ scope: 'local' });
     });
 
+    it('signs out an account that is already gone even when its job record could not be closed', async () => {
+        mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_COMPLETION_FAILED'));
+        expect((await POST(request({ confirmation: '탈퇴' }))).status).toBe(200);
+        expect(mocks.signOut).toHaveBeenCalledOnce();
+        mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
+        expect((await POST(request({ confirmation: '탈퇴' }))).status).toBe(503);
+        expect(mocks.signOut).toHaveBeenCalledOnce();
+    });
+
     it('tells an operator account apart from a failure, and leaves it signed in', async () => {
         mocks.deleteAccount.mockRejectedValue(new AccountDeletionError('ACCOUNT_DELETION_NOT_ALLOWED'));
         const response = await POST(request({ confirmation: '탈퇴' }));

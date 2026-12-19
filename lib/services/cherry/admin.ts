@@ -50,8 +50,6 @@ export const cherryAdminActionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('unblock'), blockId: uuid }).strict(),
     // The operator cancelled the Groble subscription by hand; it leaves the "cancel in Groble" list.
     z.object({ action: z.literal('groble_cancel_done'), subscriptionId: uuid }).strict(),
-    // Erases the name, email and phone number kept for a member who left with a running subscription.
-    z.object({ action: z.literal('withdrawn_contact_delete'), accountId: uuid }).strict(),
     // Frees a reservation another member linked by number first, so the reserver can link it.
     z.object({ action: z.literal('reservation_release'), phone: z.string().trim().min(9).max(20) }).strict(),
 ]);
@@ -178,7 +176,7 @@ export async function cherryPeriodCosts(subscriptions: readonly Record<string, u
 
 export async function loadCherryAdminOverview() {
     const dayAgo = new Date(Date.now() - 86_400_000).toISOString();
-    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded, withdrawnContacts] = await Promise.all([
+    const [settings, offers, subscriptions, checks, notifications, refunds, reviews, events, blocks, waitlist, grobleCancelNeeded] = await Promise.all([
         loadCherrySettings(),
         rows('cherry_offers', table => table.select('*').order('price_krw')),
         rows('cherry_subscriptions', table => table.select('id, status, status_reason, target_username, target_instagram_id, recipient_email, price_krw, payment_provider, groble_cycle_months, current_period_start, current_period_end, cancel_at_period_end, baseline_at, last_checked_at, next_check_at, failure_streak, followers_count, following_count, first_paid_at, created_at, users(name, nickname)')
@@ -195,14 +193,10 @@ export async function loadCherryAdminOverview() {
         rows('cherry_capacity_waitlist', table => table.select('user_id, users!inner(lifecycle)').is('notified_at', null).eq('users.lifecycle', 'active').limit(1000)),
         // Ended here, but Groble has not said it stopped billing: the operator cancels it in Groble. No age limit,
         // since a six-month plan is billed again months later; Groble's cancel or end takes a row off, oldest first.
-        rows('cherry_subscriptions', table => table.select(`id, user_id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at, users(${CHERRY_MEMBER_COLUMNS})`)
+        rows('cherry_subscriptions', table => table.select(`id, target_username, recipient_email, status_reason, groble_cycle_months, ended_at, users(${CHERRY_MEMBER_COLUMNS})`)
             .eq('status', 'ended').not('groble_cycle_months', 'is', null).is('groble_terminated_at', null).eq('cancel_at_period_end', false)
             .order('ended_at', { ascending: true }).limit(100)),
-        rows('cherry_withdrawn_contacts', table => table.select('account_id, name, email, phone_number_normalized, created_at, users(nickname)')
-            .order('created_at', { ascending: true }).limit(100)),
     ]);
-    // A kept contact is listed once: with the Groble payment it was kept for, or on its own when there is none to cancel.
-    const grobleAccounts = new Set(grobleCancelNeeded.map(row => row.user_id));
     // The column alone goes blank when its read fails; the rest of the page still loads.
     const periodCosts = await cherryPeriodCosts(subscriptions).catch(() => null);
     // A failed read leaves the list empty and its checks under 실패한 수집; the rest of the page still loads.
@@ -229,10 +223,6 @@ export async function loadCherryAdminOverview() {
         } => {
             const { email, phone, withdrawn } = cherryMemberContact(users);
             return { ...row, member_name: cherryMemberName(users), member_email: email, member_phone: phone, withdrawn };
-        }),
-        withdrawnContacts: withdrawnContacts.filter(row => !grobleAccounts.has(row.account_id)).map(({ users, ...contact }) => {
-            const { name, nickname, email, phone } = cherryMemberContact({ ...contact, nickname: (users as { nickname?: unknown } | null)?.nickname });
-            return { accountId: String(contact.account_id), name: name ?? nickname, email, phone, withdrawnAt: String(contact.created_at) };
         }),
         capacityWaiting: waitlist.length,
         subscriptions: subscriptions.map((row): Record<string, unknown> & {
@@ -405,10 +395,8 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
             return 'done';
         }
         case 'groble_cancel_done':
-            // A member who left kept their contacts for this; they go with it (migration 20261219100000).
-            return cherryRpc<string>('cherry_finish_groble_cancel', { p_subscription: action.subscriptionId });
-        case 'withdrawn_contact_delete':
-            return cherryRpc<string>('cherry_forget_withdrawn_contacts', { p_account: action.accountId });
+            // The contacts kept for a member who left go with this (migration 20261219100000).
+            return updateOne('cherry_subscriptions', action.subscriptionId, ['ended'], { cancel_at_period_end: true, updated_at: now });
         case 'reservation_release': {
             const phone = normalizeKoreanMobileNumber(action.phone);
             if (!phone) return 'phone_invalid';
@@ -426,8 +414,7 @@ async function apply(action: CherryAdminAction, operatorId: string): Promise<str
 export async function runCherryAdminAction(action: CherryAdminAction, operatorId: string): Promise<string> {
     const outcome = await apply(action, operatorId);
     const subject = 'subscriptionId' in action ? action.subscriptionId : 'refundId' in action ? action.refundId
-        : 'notificationId' in action ? action.notificationId : 'code' in action ? action.code : 'blockId' in action ? action.blockId
-        : 'accountId' in action ? action.accountId : null;
+        : 'notificationId' in action ? action.notificationId : 'code' in action ? action.code : 'blockId' in action ? action.blockId : null;
     await recordCherryAudit(operatorId, action.action, subject, {
         outcome, ...(action.action === 'settings' || action.action === 'offer' ? { patch: action.patch } : {}),
     });

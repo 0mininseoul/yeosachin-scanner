@@ -56,14 +56,22 @@ describe('POST /api/cherry/private-requests', () => {
     });
 });
 
+const images = vi.hoisted(() => ({ remove: vi.fn(async () => undefined) }));
 vi.mock('@/lib/services/cherry/billing', () => ({ forgetCherryBillingKey: vi.fn(async () => undefined) }));
+vi.mock('@/lib/services/cherry/images', () => ({ deleteCherryImages: images.remove }));
 
 describe('leaving members', () => {
-    it('ends their Cherry without deleting what it stored, requests included', async () => {
-        mocks.rpc.mockReset().mockResolvedValue({ data: null, error: null });
+    it('ends their Cherry and deletes only the report\'s profile pictures, files before records', async () => {
+        mocks.rpc.mockReset().mockImplementation(async (name: string) => ({ data: name === 'cherry_withdraw_account' ? null : ['key'], error: null }));
+        images.remove.mockClear().mockRejectedValueOnce(new Error('CHERRY_IMAGE_DELETE_FAILED'));
         const { withdrawCherryAccount } = await import('@/lib/services/cherry/account');
+        // The records, and so the keys, are still there for the next try.
+        await expect(withdrawCherryAccount(USER)).rejects.toThrow('CHERRY_IMAGE_DELETE_FAILED');
+        expect(mocks.rpc.mock.calls.map(([name]) => name)).toEqual(['cherry_withdraw_account', 'cherry_account_avatar_keys']);
+        mocks.rpc.mockClear();
         await withdrawCherryAccount(USER);
-        expect(mocks.rpc.mock.calls).toEqual([['cherry_withdraw_account', { p_user: USER }]]);
+        expect(mocks.rpc.mock.calls.map(([name]) => name))
+            .toEqual(['cherry_withdraw_account', 'cherry_account_avatar_keys', 'cherry_forget_account_avatars']);
     });
 
     it('stops the withdrawal when that fails, before the account loses the contacts an operator needs', async () => {

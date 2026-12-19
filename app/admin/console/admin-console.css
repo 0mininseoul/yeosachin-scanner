@@ -654,7 +654,6 @@ td.ac-empty { text-align: center; }
 .ac-ops-g-report { --g: #b4232c; }
 .ac-ops-g-money { --g: #b25e09; }
 .ac-ops-g-collect { --g: #3b4452; }
-.ac-ops-g-member { --g: #5b6472; }
 .ac-ops-group h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 12px 0 6px; font-size: 13.5px; font-weight: 700; }
 .ac-ops-group h3::before { content: ''; align-self: center; width: 8px; height: 8px; border-radius: 2px; background: var(--g); }
 .ac-ops-group h3 > span { color: var(--g); font-variant-numeric: tabular-nums; }

@@ -178,7 +178,7 @@ describe('cherry Kakao channel card', () => {
 });
 
 describe('회원 탈퇴 in the footer of 내 서비스', () => {
-    async function openSheet(plan: 'none' | 'running' | 'recurring', fetchMock = vi.fn()) {
+    async function openSheet(plan: 'none' | 'pending' | 'running' | 'recurring', fetchMock = vi.fn()) {
         vi.stubGlobal('fetch', fetchMock);
         const host = document.body.appendChild(document.createElement('div'));
         const root = createRoot(host);
@@ -205,7 +205,12 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         recurring.close();
         const none = await openSheet('none');
         expect(none.host.textContent).not.toContain('환불');
+        expect(none.host.textContent).not.toContain('연락처');
         none.close();
+        // Nothing runs, but the contacts stay until our own work is done: the member is told.
+        const pending = await openSheet('pending');
+        expect(pending.host.textContent).toContain('이름과 연락처는 남은 처리를 마친 뒤에 지워요.');
+        pending.close();
     });
 
     it('withdraws once, then says so; a refused or failed request keeps the sheet open to try again', async () => {

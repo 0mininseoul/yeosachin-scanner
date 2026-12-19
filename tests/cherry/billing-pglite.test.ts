@@ -7,9 +7,10 @@ const migrations = [
     '20261123120000_create_cherry_service.sql', '20261123200000_add_namchin_reservation_variant.sql',
     '20261125120000_add_namchin_reservation_source.sql', '20261127200000_allow_namchin_reservation_ex_variant.sql',
     '20261129120000_allow_namchin_reservation_ig_source.sql', '20261129140000_add_cherry_subscription_attribution.sql',
-    '20261201100000_cherry_open_billing.sql', '20261208180000_cherry_regular_price_offers.sql',
+    '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql', '20261208180000_cherry_regular_price_offers.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
-    '20261208213000_cherry_tester_zero_amount_payment.sql', '20261219100000_cherry_member_withdrawal.sql',
+    '20261208213000_cherry_tester_zero_amount_payment.sql', '20261209090000_cherry_profile_avatars.sql',
+    '20261219100000_cherry_member_withdrawal.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
@@ -372,24 +373,43 @@ describe('cherry member withdrawal', () => {
         await rpc('cherry_withdraw_account($1)', [USER]);
         expect(await contacts()).toEqual([MINE]);
 
-        expect(await rpc('cherry_finish_groble_cancel($1)', [subscriptionId])).toBe('done');
-        expect((await subscription(subscriptionId)).cancel_at_period_end).toBe(true);
+        // The console's 해지 완료.
+        await db.query('update public.cherry_subscriptions set cancel_at_period_end = true where id = $1', [subscriptionId]);
         expect(await contacts()).toEqual([]);
         await rpc('cherry_withdraw_account($1)', [USER]);
         expect(await contacts()).toEqual([]);
     });
 
-    it('keeps the contacts past the Groble cancellation while a refund is still owed', async () => {
-        const { subscriptionId } = await startMonthly();
+    it('keeps the contacts past Groble\'s own cancel notice while a refund is still owed', async () => {
+        const { order, subscriptionId } = await startMonthly();
         const payment = await one<{ id: string }>('select id from public.cherry_payments where provider_payment_id = $1', ['mu_1']);
         await db.query(`insert into public.cherry_refunds (payment_id, subscription_id, amount_krw, reason, status)
             values ($1, $2, 3000, 'operator', 'manual_required')`, [payment.id, subscriptionId]);
         await rpc('cherry_withdraw_account($1)', [USER]);
-        expect(await rpc('cherry_finish_groble_cancel($1)', [subscriptionId])).toBe('done');
+        await lifecycle(order, 'evt_cancel', 'subscription.cancel_requested');
         expect(await contacts()).toEqual([MINE]);
-        expect(await rpc('cherry_forget_withdrawn_contacts($1)', [USER])).toBe('done');
-        expect(await rpc('cherry_forget_withdrawn_contacts($1)', [USER])).toBe('not_allowed');
+        await db.exec(`update public.cherry_refunds set status = 'done'`);
         expect(await contacts()).toEqual([]);
+    });
+
+    it('keeps the contacts of a plan already set to stop until Groble ends it', async () => {
+        const { order } = await startMonthly();
+        await lifecycle(order, 'evt_cancel', 'subscription.cancel_requested');
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await contacts()).toEqual([MINE]);
+        await lifecycle(order, 'evt_end', 'subscription.terminated');
+        expect(await contacts()).toEqual([]);
+    });
+
+    it('drops the mutual report\'s profile pictures and nothing else it observed', async () => {
+        const { subscriptionId } = await startMonthly();
+        const key = `cherry/v1/${'a'.repeat(32)}/${'b'.repeat(32)}.webp`;
+        await db.query(`insert into public.cherry_avatars (subscription_id, instagram_id, source_anchor, image_key) values ($1, '1', 'a', $2)`, [subscriptionId, key]);
+        await rpc('cherry_withdraw_account($1)', [USER]);
+        expect(await rpc('cherry_account_avatar_keys($1)', [USER])).toEqual([key]);
+        expect(await rpc('cherry_forget_account_avatars($1)', [USER])).toEqual([key]);
+        expect(await rpc('cherry_account_avatar_keys($1)', [USER])).toEqual([]);
+        expect(await count('public.cherry_relations')).toBe(1);
     });
 
     it('keeps nothing for a member without a running plan and closes an open checkout', async () => {
@@ -399,7 +419,7 @@ describe('cherry member withdrawal', () => {
         expect((await subscription(order.subscriptionId)).status).toBe('ended');
         // Money that still arrives for it goes to an operator instead of starting a plan.
         expect((await charge(order)).disposition).toBe('review');
-        expect(await rpc('cherry_finish_groble_cancel($1)', [USER])).toBe('not_allowed');
+        expect(await contacts()).toEqual([]);
     });
 
     it('is closed to browser roles', async () => {

@@ -37,6 +37,12 @@ export async function POST(request: Request) {
         // Nothing failed: an operator or test account is not one that leaves this way.
         if (code === 'ACCOUNT_DELETION_NOT_ALLOWED') return NextResponse.json({ code }, { status: 403 });
         console.error('[account-deletion] request failed', { code });
+        // The account is already gone and only its job record is open (scripts/retry-account-deletions.ts closes it).
+        // Asked to try again, the member would have to sign up anew to do so.
+        if (code === 'ACCOUNT_DELETION_COMPLETION_FAILED') {
+            await signOutHere(supabase);
+            return NextResponse.json({ deleted: true });
+        }
         return NextResponse.json({ code }, { status: 503 });
     }
 }
