@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { adminOrderDetailPath } from '@/lib/contracts/admin-console';
 import { adminUserOrderHistorySchema, type AdminUserOrderHistory } from '@/lib/contracts/admin-user-order-history';
 import { errorMessage, formatDateTime, formatKrw, requestJson, type ChipTone } from './console-data';
@@ -20,7 +20,7 @@ const STATUS: Record<Order['orderStatus'], { label: string; tone: ChipTone }> = 
     refunded: { label: '환불 완료', tone: 'none' },
 };
 
-export function UserOrderHistory({ userId, refreshVersion, targetRedacted }: { userId: string; refreshVersion: number; targetRedacted: boolean }) {
+export function UserOrderHistory({ userId, refreshVersion, targetRedacted, tag }: { userId: string; refreshVersion: number; targetRedacted: boolean; tag?: ReactNode }) {
     const [page, setPage] = useState<AdminUserOrderHistory>({ rows: [], nextCursor: null });
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<{ message: string; cursor: string | null } | null>(null);
@@ -61,7 +61,7 @@ export function UserOrderHistory({ userId, refreshVersion, targetRedacted }: { u
     }, [load, refreshVersion]);
 
     return <section className="ac-user-order-history" aria-labelledby={`user-order-history-${userId}`}>
-        <header className="ac-card-h"><h3 id={`user-order-history-${userId}`}>결제 주문 내역</h3></header>
+        <header className="ac-card-h"><h3 id={`user-order-history-${userId}`}>{tag}결제 주문 내역</h3></header>
         {error ? <ErrorNotice message={error.message} onRetry={() => void load(error.cursor)} /> : null}
         {loading && page.rows.length === 0 ? <Loading label="결제 주문 내역을 불러오는 중…" /> : null}
         {!loading && !error && page.rows.length === 0 ? <p className="ac-empty">결제 주문 내역이 없습니다.</p> : null}

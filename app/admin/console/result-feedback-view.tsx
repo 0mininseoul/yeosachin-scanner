@@ -2,7 +2,7 @@
 
 import { adminOrderSearchPath } from '@/lib/contracts/admin-console';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { adminResultFeedbackSchema } from '@/lib/contracts/admin-result-feedback';
 import { errorMessage, formatDateTime, requestJson } from './console-data';
 import { EmptyRow, ErrorNotice, Loading } from './console-ui';
@@ -82,10 +82,10 @@ export function ResultFeedbackView() {
     </TablePanel>;
 }
 
-export function UserFeedbackHistory({ userId, refreshVersion }: { userId: string; refreshVersion: number }) {
+export function UserFeedbackHistory({ userId, refreshVersion, tag }: { userId: string; refreshVersion: number; tag?: ReactNode }) {
     const { page, loading, error, load, retry } = useResultFeedback(userId, refreshVersion);
     return <section aria-labelledby="admin-user-feedback-title">
-        <header className="ac-card-h"><h3 id="admin-user-feedback-title">결과 피드백</h3></header>
+        <header className="ac-card-h"><h3 id="admin-user-feedback-title">{tag}결과 피드백</h3></header>
         <ErrorNotice message={error} onRetry={retry} />
         {loading && !page.rows.length ? <Loading label="결과 피드백을 불러오는 중…" /> : null}
         {!loading && !error && !page.rows.length ? <p className="ac-empty">남긴 결과 피드백이 없습니다.</p> : null}

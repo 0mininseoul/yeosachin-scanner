@@ -835,3 +835,59 @@ td.ac-empty { text-align: center; }
 .ac-login-read-paste { width: 100%; min-height: 64px; padding: 8px 10px; border: 1px solid #d5dae1; border-radius: 8px; font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
 .ac-login-read-preview { display: grid; gap: 6px; justify-items: start; padding: 10px 12px; border-radius: 8px; background: #eef4ff; }
 .ac-login-read-msg { color: #9e2318; }
+
+/* 공통 메뉴 (두 콘솔 사이드바 하단) · 공통 유저 화면 */
+.ac-nav-common { padding-top: 12px; border-top: 1px solid #222b36; }
+.ac-cu-scope select { height: 30px; font-size: 12.5px; }
+.ac-cu-charts-3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.ac-cu-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 16px; align-items: start; }
+.ac-cu-service { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.ac-cu-service-h { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 17px; font-weight: 700; }
+.ac-cu-service-h i { width: 10px; height: 10px; border-radius: 3px; }
+.ac-cu-service-h.is-yeosachin i { background: #e4132a; }
+.ac-cu-service-h.is-cherry i { background: #e8743b; }
+.ac-cu-kpis-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ac-cu-age li { grid-template-columns: 104px minmax(0, 1fr) 72px; }
+.ac-cu-age .ac-hbar-label small { display: block; font-size: 11px; color: var(--ac-muted); font-weight: 450; }
+.ac-cu-age li.is-unknown .ac-hbar-label { color: var(--ac-muted); }
+.ac-cu-tag { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border-radius: 5px; font-size: 11px; font-weight: 700; white-space: nowrap; vertical-align: middle; }
+.ac-cu-tag.is-yeosachin { background: #fde7e9; color: #a10f20; }
+.ac-cu-tag.is-cherry { background: #ffe3ca; color: #812a14; }
+.ac-cu-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+.ac-cu-inline { margin-left: 4px; }
+.ac-cu-db td { vertical-align: top; }
+.ac-cu-db tbody.ac-cu-group { border-bottom: 1px solid var(--ac-line); }
+.ac-cu-db tbody.ac-cu-group td { border-bottom: 0; }
+.ac-cu-db tbody.ac-cu-group tr.ac-cu-sub td { border-top: 1px dashed var(--ac-line); }
+.ac-cu-db tbody.ac-cu-group td.ac-cu-person { background: #fff; }
+.ac-cu-db tbody.ac-cu-group:hover td,
+.ac-cu-db tbody.ac-cu-group:focus-within td { background: #f8fafd; }
+.ac-cu-name { min-width: 200px; }
+.ac-cu-name-line { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+/* Notion-style: '열기' shows at the end of the name cell while the pointer is on the person's rows (or focus is in them). */
+.ac-cu-open {
+    display: inline-flex; align-items: center; gap: 4px; margin-left: auto; height: 24px; padding: 0 8px;
+    border: 1px solid #d5dae1; border-radius: 6px; background: #fff; color: #3b4655; font: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer; opacity: 0; pointer-events: none; transition: opacity .12s ease; box-shadow: 0 1px 2px #14181f14;
+}
+.ac-cu-open:hover { background: #f1f4f8; color: #14181f; }
+.ac-cu-db tbody.ac-cu-group:hover .ac-cu-open,
+.ac-cu-db tbody.ac-cu-group:focus-within .ac-cu-open,
+.ac-cu-open:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none) {
+    .ac-cu-open { opacity: 1; pointer-events: auto; }
+}
+.ac-cu-memo-dot { padding: 1px 6px; border-radius: 5px; background: #fff0d1; color: #7a4800; font-size: 11px; font-weight: 700; }
+.ac-cu-memo-form { display: grid; gap: 8px; padding: 14px 18px 4px; }
+.ac-cu-memo-form textarea { width: 100%; padding: 10px 12px; border: 1px solid #d5dae1; border-radius: 8px; font: inherit; font-size: 13.5px; resize: vertical; }
+.ac-cu-memo-actions { display: flex; align-items: center; justify-content: space-between; }
+.ac-cu-memo-delete { margin-left: auto; font-size: 12px; }
+.ac-cu-pad { margin: 0 18px 12px; }
+.ac-cu-subscription + .ac-cu-subscription { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--ac-line); }
+.ac-cu-refunds { display: grid; gap: 6px; margin: 10px 18px 12px; padding: 0; list-style: none; font-size: 13px; }
+.ac-cu-refunds li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ac-user-drawer-body .ac-card-h h3 { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 900px) {
+    .ac-cu-services { grid-template-columns: minmax(0, 1fr); }
+    .ac-nav-common .ac-nav-label { display: none; }
+}

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { CherryMembersView, CherrySubscriptionsView } from '../../app/admin/console/cherry-records-console';
+import { CherrySubscriptionsView } from '../../app/admin/console/cherry-records-console';
 import { cherryAgeGroup, summarizeCherryMembers } from '@/lib/services/cherry/member-demographics';
 import { CherryLookupsView, lookupShares } from '../../app/admin/console/cherry-lookups-view';
 import { cherryMemberSearch, cherryRefundWithMember, cherrySubscriptionFacets, lookupPeople, lookupRelationships, type CherryLookupPersonRow } from '@/lib/services/cherry/admin';
@@ -10,124 +10,6 @@ import { pickCherryLoginReads } from '@/lib/services/cherry/admin-login-reads';
 import { cherryWaitlistRows } from '@/lib/services/cherry/admin-waitlists';
 import { cherryMemberCell, cherryMemberContact } from '@/lib/services/cherry/member-contact';
 import { CherryWaitlistCards, cherryWaitlistNotice } from '../../app/admin/console/cherry-waitlists';
-
-it('expands only the selected Cherry member and shows subscription details when available', async () => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const visit = '2026-11-28T16:53:00Z';
-    const member = { name: '테스트 회원', phone: null, signedUpViaCherry: true, arm: null, createdAt: visit, joinedAt: visit, lastSeenAt: visit };
-    const stats = {
-        total: 3, year: 2026, averageAge: 25, gender: { female: 2, male: 0, unknown: 1 },
-        age: { teens_mid: 0, teens_late: 0, twenties_early: 1, twenties_mid: 1, twenties_late: 0, thirties: 0, forties_plus: 0, unknown: 1 },
-    };
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
-        ok: true,
-        json: async () => url.includes('view=member-stats') ? stats : ({
-            count: 2, hasNext: false,
-            rows: [
-                { ...member, userId: 'first', gender: 'female', birthyear: '1997', email: 'first@example.test', subscription: { status: 'active', target_username: 'example', price_krw: 9900 } },
-                { ...member, userId: 'second', signedUpViaCherry: false, analyzerPaid: true, reserved: true, gender: null, birthyear: null, email: 'second@example.test', subscription: null },
-                { ...member, userId: 'third', signedUpViaCherry: false, analyzerPaid: false, gender: null, birthyear: null, email: 'third@example.test', subscription: null },
-            ],
-        }),
-    })));
-    const container = document.createElement('div');
-    const root = createRoot(container);
-    try {
-        await act(async () => root.render(<CherryMembersView />));
-        // Above the list, folded: key figures of every Cherry user; the largest age group ties go to the younger one.
-        expect(container.querySelector('.ac-pdist-total')?.textContent).toBe('유저 3명');
-        expect([...container.querySelectorAll('.ac-member-sum li')].map(item => item.textContent))
-            .toEqual(['여성66.7%', '남성0.0%', '성별 미상33.3%', '최다 연령20대 초반33.3%', '평균 나이25.0세']);
-        const toggle = container.querySelector<HTMLButtonElement>('.ac-pdist-toggle')!;
-        const charts = container.querySelector<HTMLElement>('.ac-pdist-body')!;
-        expect([toggle.textContent, toggle.getAttribute('aria-expanded'), charts.hidden]).toEqual(['차트 보기', 'false', true]);
-        act(() => toggle.click());
-        expect([toggle.textContent, toggle.getAttribute('aria-expanded'), charts.hidden]).toEqual(['차트 접기', 'true', false]);
-        const [gender, age] = charts.querySelectorAll('.ac-member-dist');
-        expect([...(gender?.querySelectorAll('dl > div') ?? [])].map(row => row.textContent)).toEqual(['여성66.7%2명', '남성0.0%0명', '미상성별 정보 없음33.3%1명']);
-        expect([...(age?.querySelectorAll('dt') ?? [])].map(label => label.textContent)).toEqual([
-            '10대 중반16세 이하', '10대 후반17–19세', '20대 초반20–23세', '20대 중반24–26세', '20대 후반27–29세', '30대30–39세', '40대 이상40세 이상', '미상출생연도 없음',
-        ]);
-        expect(age?.querySelectorAll('.ac-member-dist-bar > span')).toHaveLength(3);
-        expect(container.textContent).toContain('체리 유저 3명 기준');
-        expect(container.querySelector('thead th')?.textContent).toBe('유저');
-        const [first, second] = container.querySelectorAll<HTMLButtonElement>('tbody button');
-        expect([...container.querySelectorAll('tbody tr')].map(row => row.children[2]?.textContent))
-            .toEqual(['체리로 가입', '판독기 유료회원', '판독기 무료회원']);
-        // Only the member whose phone is on the pre-reservation list carries the badge.
-        expect([...container.querySelectorAll('tbody tr')].map(row => row.children[0]?.textContent?.includes('사전예약자')))
-            .toEqual([false, true, false]);
-        act(() => first.click());
-        expect(first.getAttribute('aria-expanded')).toBe('true');
-        expect(container.querySelector('#cherry-member-first')?.textContent).toContain('9,900원');
-        expect(container.querySelector('#cherry-member-first')?.textContent).toContain('계정 가입 시각');
-
-        expect(container.querySelector('#cherry-member-first')?.textContent).toContain('성별여성출생연도1997');
-
-        act(() => second.click());
-        expect(container.querySelector('#cherry-member-first')).toBeNull();
-        expect(container.querySelector('#cherry-member-second')?.textContent).toContain('구독 상태없음');
-        expect(container.querySelector('#cherry-member-second')?.textContent).toContain('성별-출생연도-');
-
-        act(() => second.click());
-        expect(second.getAttribute('aria-expanded')).toBe('false');
-        expect(container.querySelector('#cherry-member-second')).toBeNull();
-    } finally {
-        act(() => root.unmount());
-        vi.unstubAllGlobals();
-    }
-});
-
-it('searches Cherry members by name on the server and brings the whole list back when the box is emptied', async () => {
-    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    const visit = '2026-12-17T05:00:00Z';
-    const stats = {
-        total: 1, year: 2026, averageAge: null, gender: { female: 0, male: 0, unknown: 1 },
-        age: { teens_mid: 0, teens_late: 0, twenties_early: 0, twenties_mid: 0, twenties_late: 0, thirties: 0, forties_plus: 0, unknown: 1 },
-    };
-    const fetchMock = vi.fn(async (url: string) => ({
-        ok: true,
-        json: async () => url.includes('view=member-stats') ? stats : ({
-            count: 1, hasNext: false,
-            rows: [{
-                userId: 'one', email: 'one@example.test', name: '김민지', nickname: 'minji', phone: null, signedUpViaCherry: true,
-                arm: null, createdAt: visit, joinedAt: visit, lastSeenAt: visit, subscription: null,
-            }],
-        }),
-    }));
-    vi.stubGlobal('fetch', fetchMock);
-    // The distribution card above the list loads once and never searches.
-    const queries = () => fetchMock.mock.calls.map(([url]) => String(url)).filter(url => !url.includes('view=member-stats'))
-        .map(url => new URL(url, 'http://console.test').searchParams.get('q'));
-    // Attached, because a detached form does not submit.
-    const container = document.body.appendChild(document.createElement('div'));
-    const root = createRoot(container);
-    const type = (input: HTMLInputElement, value: string) => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    try {
-        await act(async () => root.render(<CherryMembersView />));
-        const input = container.querySelector<HTMLInputElement>('#cherry-record-search');
-        expect(input?.placeholder).toBe('이름, 이메일 또는 휴대폰 번호');
-        // The nickname shows next to the name when it differs, so a match on either is visible in the row.
-        expect(container.querySelector('tbody tr td')?.textContent).toContain('김민지 (minji)');
-
-        await act(async () => type(input!, ' 민지 '));
-        expect(queries()).toEqual(['']);
-        await act(async () => container.querySelector<HTMLButtonElement>('form[role="search"] button[type="submit"]')?.click());
-        expect(queries()).toEqual(['', '민지']);
-        expect(container.querySelector('[role="status"]')?.textContent).toBe('검색 결과 1명');
-
-        await act(async () => type(input!, ''));
-        expect(queries()).toEqual(['', '민지', '']);
-        expect(container.querySelector('[role="status"]')?.textContent).toBe('전체 1명');
-    } finally {
-        act(() => root.unmount());
-        container.remove();
-        vi.unstubAllGlobals();
-    }
-});
 
 it('filters 구독 기록 by status and plan on the server and shows the member\'s name and Kakao nickname', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);

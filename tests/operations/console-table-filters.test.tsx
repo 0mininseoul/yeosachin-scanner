@@ -9,7 +9,46 @@ import { adminOrdersSchema, overviewSchema, type AdminOrderRow } from '@/app/adm
 import { OverviewTrends } from '@/app/admin/console/overview-metrics';
 import { OrdersView, orderSearchRequestId, useFilteredOrders, type OrderFilters } from '@/app/admin/console/orders-view';
 import { PreflightView } from '@/app/admin/console/preflight-view';
-import { UsersView } from '@/app/admin/console/users-view';
+import { CommonUsersView } from '@/app/admin/console/common-users-view';
+import { personLabel, subscriptionStatus, visibleEmail, visiblePhone } from '@/app/admin/console/common-users-data';
+import { CherryServiceConsole } from '@/app/admin/console/cherry-service-console';
+import type { CommonUserRow } from '@/lib/contracts/admin-common-users';
+
+function yeosachinPart(overrides: Partial<NonNullable<CommonUserRow['yeosachin']>> = {}): NonNullable<CommonUserRow['yeosachin']> {
+    return {
+        joined_at: '2026-12-01T00:00:00Z', signup_source: null, last_seen_at: '2026-12-02T00:00:00Z', lead_input_count: 0,
+        paid_order_count: 0, refunded_order_count: 0, partially_refunded_order_count: 0, cancelled_order_count: 0,
+        refund_pending_order_count: 0, paid_amount_krw: 0, last_paid_at: null, ...overrides,
+    };
+}
+
+function cherryPart(overrides: Partial<NonNullable<CommonUserRow['cherry']>> = {}): NonNullable<CommonUserRow['cherry']> {
+    return {
+        joined_at: '2026-12-03T00:00:00Z', last_seen_at: '2026-12-04T00:00:00Z', signed_up_via_cherry: false, variant: null,
+        source: null, page_variant: null, lookup_count: 0, reserved: false, subscription_count: overrides.subscription ? 1 : 0,
+        subscription: null, ...overrides,
+    };
+}
+
+/** A row of GET /api/admin/common-users: a 판독기 member unless the overrides say otherwise. */
+function commonRow(overrides: Partial<CommonUserRow> & { id: string }): CommonUserRow {
+    return {
+        name: null, nickname: null, provider: 'kakao', email: null, phone_number: null, phone_number_normalized: null,
+        gender: null, birthyear: null, retained_demographics: false, profile_image: null, created_at: '2026-12-01T00:00:00Z',
+        lifecycle: 'active', account_class: null, traffic_class: null, withdrawal_state: null, withdrawn_at: null, withdrawn_contacts: null, memo_count: 0,
+        yeosachin: yeosachinPart(), cherry: null, ...overrides,
+    };
+}
+
+/** Fetch stub for the 유저 screen: totals and memos answer empty unless the handler takes them. */
+function commonUsersFetch(handler: (url: URL, init?: RequestInit) => Promise<Response>) {
+    return vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+        const url = new URL(String(input), 'https://example.test');
+        if (url.pathname === '/api/admin/common-users/stats') return Response.json({}, { status: 503 });
+        const response = await handler(url, init);
+        return response;
+    });
+}
 
 function Orders() {
     const [filters, setFilters] = useState<OrderFilters>({ status: '', from: '', to: '', sort: 'paidAt' });
@@ -313,45 +352,176 @@ it("opens the stored referrer origin from a Preflight row labelled '외부 참�
 it('applies the withdrawn-account filter to pages and ID search and clears it from the toolbar', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const activeId = '30000000-0000-4000-8000-000000000031';
-    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
+    const fetch = commonUsersFetch(async (url, init) => {
         if (init?.method === 'POST') return Response.json({ rows: [], nextCursor: null });
-        const { searchParams } = new URL(String(input), 'https://example.test');
-        if (searchParams.has('withdrawnOnly')) {
-            return Response.json(searchParams.has('cursor')
-                ? { rows: [{ id: '30000000-0000-4000-8000-000000000032', withdrawal_state: 'completed' }], nextCursor: null }
-                : { rows: [{ id: '30000000-0000-4000-8000-000000000033', withdrawal_state: 'in_progress' }], nextCursor: 'withdrawn-next' });
+        if (url.searchParams.has('withdrawnOnly')) {
+            return Response.json(url.searchParams.has('cursor')
+                ? { rows: [commonRow({ id: '30000000-0000-4000-8000-000000000032', withdrawal_state: 'completed' })], nextCursor: null }
+                : { rows: [commonRow({ id: '30000000-0000-4000-8000-000000000033', withdrawal_state: 'in_progress' })], nextCursor: 'withdrawn-next' });
         }
-        return Response.json({ rows: [{ id: activeId, name: '가입 회원' }], nextCursor: 'all-next' });
+        return Response.json({ rows: [commonRow({ id: activeId, name: '가입 회원' })], nextCursor: 'all-next' });
     });
     vi.stubGlobal('fetch', fetch);
+    const listCalls = () => fetch.mock.calls.filter(([input]) => String(input).startsWith('/api/admin/common-users') && !String(input).includes('/stats'));
     const container = document.createElement('div');
     const root = createRoot(container);
     try {
-        await act(async () => root.render(<UsersView tab="table" refreshVersion={0} onRefresh={() => {}} />));
+        await act(async () => root.render(<CommonUsersView tab="table" onTabChange={() => {}} refreshVersion={0} onRefresh={() => {}} />));
+        expect(listCalls()[0]?.[0]).toBe('/api/admin/common-users?scope=all&pageSize=25');
         expect(container.textContent).toContain('가입 회원');
         const filterButton = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
         await act(async () => filterButton.click());
         const status = container.querySelector<HTMLSelectElement>('.ac-tools-filters select')!;
         await act(async () => { status.value = 'withdrawn'; status.dispatchEvent(new Event('change', { bubbles: true })); });
-        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users?pageSize=25&withdrawnOnly=true', expect.anything());
+        expect(listCalls().at(-1)?.[0]).toBe('/api/admin/common-users?scope=all&pageSize=25&withdrawnOnly=true');
         expect(container.textContent).not.toContain('가입 회원');
 
         const more = [...container.querySelectorAll('button')].find(button => button.textContent === '더 불러오기')!;
         await act(async () => more.click());
-        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users?pageSize=25&withdrawnOnly=true&cursor=withdrawn-next', expect.anything());
+        expect(listCalls().at(-1)?.[0]).toBe('/api/admin/common-users?scope=all&pageSize=25&withdrawnOnly=true&cursor=withdrawn-next');
         expect(container.textContent).toContain('2명 불러옴');
 
         await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="유저 검색"]')!.click());
         await act(async () => changeInput(container.querySelector<HTMLInputElement>('input[type="search"]')!, activeId));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 310)); });
-        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users', expect.objectContaining({
-            method: 'POST', body: JSON.stringify({ userId: activeId, withdrawnOnly: true }),
-        }));
+        expect(listCalls().at(-1)).toEqual(['/api/admin/common-users', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ userId: activeId, scope: 'all', withdrawnOnly: true }),
+        })]);
         await act(async () => filterButton.click());
         await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="탈퇴 계정만 필터 해제"]')!.click());
-        expect(fetch).toHaveBeenLastCalledWith('/api/admin/users', expect.objectContaining({
-            method: 'POST', body: JSON.stringify({ userId: activeId }),
-        }));
+        expect(listCalls().at(-1)).toEqual(['/api/admin/common-users', expect.objectContaining({
+            method: 'POST', body: JSON.stringify({ userId: activeId, scope: 'all' }),
+        })]);
+    } finally {
+        await act(async () => root.unmount());
+    }
+});
+
+it('lists a person once in 전체 with a row per service, and opens the detail from the hover 열기 button', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const bothId = '30000000-0000-4000-8000-000000000041';
+    const cherryOnlyId = '30000000-0000-4000-8000-000000000042';
+    const subscriptionId = '30000000-0000-4000-8000-000000000043';
+    const memoId = '30000000-0000-4000-8000-000000000044';
+    const subscription = {
+        id: subscriptionId, status: 'active', status_reason: null, target_username: 'boyfriend.example', price_krw: 9900,
+        payment_provider: 'toss', cancel_at_period_end: true, current_period_end: '2026-12-25T05:00:00Z', ended_at: null,
+        first_paid_at: '2026-11-25T05:00:00Z', payment_count: 1, refunded_krw: 0, refund_open_krw: 9900,
+    };
+    const both = commonRow({
+        id: bothId, name: '두 서비스', nickname: '둘다', email: 'both@example.test', phone_number_normalized: '+821012345678',
+        gender: 'female', birthyear: '1999',
+        yeosachin: yeosachinPart({ paid_order_count: 2, refunded_order_count: 1, paid_amount_krw: 18800, lead_input_count: 4, signup_source: '인스타그램 광고' }),
+        cherry: cherryPart({ lookup_count: 2, reserved: true, variant: 'bf', subscription }),
+    });
+    const cherryOnly = commonRow({ id: cherryOnlyId, name: '체리만', yeosachin: null, cherry: cherryPart({ signed_up_via_cherry: true }) });
+    let memos: unknown[] = [];
+    const fetch = commonUsersFetch(async (url, init) => {
+        if (url.pathname === '/api/admin/common-users/memos') {
+            if (init?.method === 'POST') {
+                expect(JSON.parse(String(init.body))).toEqual({ userId: bothId, body: '해지 사유 확인함' });
+                memos = [{ id: memoId, body: '해지 사유 확인함', createdAt: '2026-12-19T03:00:00Z', author: '운영자 A', mine: true }];
+            }
+            return Response.json({ memos });
+        }
+        if (url.pathname === '/api/admin/common-users/cherry') return Response.json({ subscriptions: [{
+            ...subscription, created_at: '2026-11-25T04:59:00Z',
+            payments: [{ cycle: 1, provider: 'toss', status: 'paid', amount_krw: 9900, refunded_krw: 0, paid_at: '2026-11-25T05:00:00Z', granted: true }],
+            refunds: [{ amount_krw: 9900, reason: 'operator', status: 'pending', requested_at: '2026-12-19T02:00:00Z', done_at: null }],
+        }] });
+        const scope = url.searchParams.get('scope');
+        return Response.json({ rows: scope === 'yeosachin' ? [both] : [both, cherryOnly], nextCursor: null });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CommonUsersView tab="table" onTabChange={() => {}} refreshVersion={0} onRefresh={() => {}} />));
+        const headers = [...container.querySelectorAll('thead th')].map(cell => cell.textContent);
+        expect(headers).toEqual(['유저', '서비스', '구독 · 결제 정보', 'ID 입력 횟수', '연락처', '성별 · 출생연도', '유입 경로', '가입일시', '최근 방문일자']);
+        const groups = container.querySelectorAll('tbody.ac-cu-group');
+        expect(groups).toHaveLength(2);
+        const [bothRows, cherryRows] = [...groups].map(group => [...group.querySelectorAll('tr')]);
+        expect(bothRows).toHaveLength(2);
+        expect(bothRows[0]!.querySelector('td')!.rowSpan).toBe(2);
+        expect(bothRows.map(row => row.querySelector('.ac-cu-tag')?.textContent)).toEqual(['판독기', '체리']);
+        expect(bothRows[0]!.textContent).toContain('결제 2건');
+        expect(bothRows[0]!.textContent).toContain('환불 1건');
+        expect(bothRows[0]!.textContent).toContain('010-1234-5678');
+        expect(bothRows[1]!.textContent).toContain('해지 예정');
+        expect(bothRows[1]!.textContent).toContain('환불 대기 9,900원');
+        expect(bothRows[1]!.textContent).toContain('사전예약자');
+        expect(cherryRows).toHaveLength(1);
+        expect(cherryRows[0]!.textContent).toContain('구독 없음');
+        // The name is plain text; the row's 열기 button (shown on hover) opens the detail.
+        expect([...bothRows[0]!.querySelectorAll('button')].map(button => button.textContent)).toEqual(['열기']);
+
+        const opener = container.querySelector<HTMLButtonElement>('button[aria-label="두 서비스 상세 열기"]')!;
+        expect(opener.classList.contains('ac-cu-open')).toBe(true);
+        opener.focus();
+        await act(async () => opener.click());
+        const drawer = container.querySelector('dialog[open]')!;
+        expect(drawer.querySelector('h2')?.textContent).toBe('두 서비스');
+        expect([...drawer.querySelectorAll('h3')].map(title => title.textContent)).toEqual([
+            '계정 정보', '관리자 메모', '체리구독', '판독기결제 주문 내역', '판독기결과 피드백',
+        ]);
+        expect(drawer.textContent).toContain('해지 예약됨');
+        expect(drawer.textContent).toContain('환불 대기');
+        expect(drawer.querySelector('a[href="/cherry/reports/' + subscriptionId + '"]')).not.toBeNull();
+        expect(drawer.textContent).toContain('아직 메모가 없습니다.');
+
+        const memo = drawer.querySelector('textarea')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(memo, '해지 사유 확인함');
+            memo.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => drawer.querySelector<HTMLFormElement>('.ac-cu-memo-form')!.requestSubmit());
+        expect(drawer.textContent).toContain('해지 사유 확인함');
+        expect(drawer.textContent).toContain('운영자 A');
+        expect(container.querySelector('.ac-cu-memo-dot')?.textContent).toBe('메모 1');
+
+        await act(async () => drawer.querySelector<HTMLButtonElement>('button[aria-label="유저 상세 닫기"]')!.click());
+        expect(container.querySelector('dialog')).toBeNull();
+        expect(document.activeElement).toBe(opener);
+
+        const yeosachinView = [...container.querySelectorAll<HTMLButtonElement>('.ac-seg button')].find(button => button.textContent === '위장여사친판독기')!;
+        await act(async () => yeosachinView.click());
+        expect(fetch.mock.calls.some(([input]) => input === '/api/admin/common-users?scope=yeosachin&pageSize=25')).toBe(true);
+        expect([...container.querySelectorAll('thead th')].map(cell => cell.textContent)).not.toContain('서비스');
+        expect(container.querySelectorAll('tbody.ac-cu-group tr')).toHaveLength(1);
+        expect(container.textContent).not.toContain('체리만');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+it('keeps 유저 and Apify 계정 in the common menu above 서비스 전환 in both consoles', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', commonUsersFetch(async () => Response.json({ rows: [], nextCursor: null })));
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<CherryServiceConsole view="users" initialTab="stats" />));
+        const common = container.querySelector('.ac-side-bottom nav[aria-label="공통 메뉴"]')!;
+        expect(common.nextElementSibling?.getAttribute('aria-label')).toBe('운영 콘솔 서비스 전환');
+        expect([...common.querySelectorAll('a')].map(link => [link.textContent, link.getAttribute('href'), link.getAttribute('aria-current')])).toEqual([
+            ['Apify 계정', '/admin0min?workspace=namchin&view=accounts', null],
+            ['유저', '/admin0min?workspace=namchin&view=users', 'page'],
+        ]);
+        expect(container.querySelector('nav[aria-label="콘솔 메뉴"]')?.textContent).not.toContain('유저');
+        expect(container.querySelector('h1')?.textContent).toBe('유저');
+        expect([...container.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual(['통계', 'DB']);
+
+        await act(async () => root.render(<AdminConsole key="analyzer" initialRequestId="" />));
+        const analyzerCommon = container.querySelector('.ac-side-bottom nav[aria-label="공통 메뉴"]')!;
+        expect(container.querySelector('nav[aria-label="콘솔 메뉴"]')?.textContent).not.toMatch(/유저|Apify 계정/);
+        const accounts = [...analyzerCommon.querySelectorAll('button')].find(button => button.textContent?.startsWith('Apify 계정'))!;
+        await act(async () => accounts.click());
+        expect(container.querySelector('h1')?.textContent).toBe('Apify 계정');
+        expect(accounts.getAttribute('aria-current')).toBe('page');
+        expect(new URL(window.location.href).searchParams.get('view')).toBe('accounts');
     } finally {
         await act(async () => root.unmount());
     }
@@ -639,8 +809,8 @@ it('finds an older paid order by exact request ID and links to its expanded cust
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async input => {
         const url = new URL(String(input), 'https://example.test');
         fetchedUrls.push(url);
-        if (url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId) {
-            return Response.json({ rows: [{ id: '30000000-0000-4000-8000-000000000006', name: order.userName }], nextCursor: null });
+        if (url.pathname === '/api/admin/common-users' && url.searchParams.get('orderId') === order.orderId) {
+            return Response.json({ rows: [commonRow({ id: '30000000-0000-4000-8000-000000000006', name: order.userName })], nextCursor: null });
         }
         return Response.json({ rows: url.searchParams.get('requestId') === requestId ? [order] : [], nextCursor: null });
     }));
@@ -668,7 +838,7 @@ it('finds an older paid order by exact request ID and links to its expanded cust
         expect(customer?.getAttribute('href')).toBe(`/admin0min?view=users&tab=table&customerOrderId=${order.orderId}`);
 
         await act(async () => root.render(<AdminConsole initialRequestId="" initialView="users" initialCustomerOrderId={order.orderId} />));
-        expect(fetchedUrls.some(url => url.pathname === '/api/admin/users' && url.searchParams.get('orderId') === order.orderId)).toBe(true);
+        expect(fetchedUrls.some(url => url.pathname === '/api/admin/common-users' && url.searchParams.get('orderId') === order.orderId)).toBe(true);
         expect(container.textContent).toContain('고객 상세');
         expect(container.textContent).toContain(order.userName);
         expect(container.querySelector('dialog[open] h2')?.textContent).toBe(order.userName);
@@ -834,17 +1004,18 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
                 created_at: '2026-12-03T08:30:00Z', body: '이 고객이 남긴 피드백',
             }], nextCursor: null });
         }
-        if (url.pathname === '/api/admin/users') {
+        if (url.pathname === '/api/admin/common-users/memos') return Response.json({ memos: [] });
+        if (url.pathname === '/api/admin/common-users') {
             if (failAccountRefresh) {
                 failAccountRefresh = false;
                 return Response.json({}, { status: 503 });
             }
             if (url.searchParams.has('cursor')) return Response.json({ rows: [
-                { id: userId, name: '고객', paid_order_count: 3, refunded_order_count: 1, partially_refunded_order_count: 1, cancelled_order_count: 1 },
+                commonRow({ id: userId, name: '고객', yeosachin: yeosachinPart({ paid_order_count: 3, refunded_order_count: 1, partially_refunded_order_count: 1, cancelled_order_count: 1 }) }),
             ], nextCursor: null });
             return Response.json({ rows: [
-                { id: '30000000-0000-4000-8000-000000000015', name: '환불 고객', paid_order_count: 1, refunded_order_count: 1, cancelled_order_count: 0 },
-                { id: '30000000-0000-4000-8000-000000000016', name: '취소 고객', paid_order_count: 1, refunded_order_count: 0, cancelled_order_count: 1 },
+                commonRow({ id: '30000000-0000-4000-8000-000000000015', name: '환불 고객', yeosachin: yeosachinPart({ paid_order_count: 1, refunded_order_count: 1 }) }),
+                commonRow({ id: '30000000-0000-4000-8000-000000000016', name: '취소 고객', yeosachin: yeosachinPart({ paid_order_count: 1, cancelled_order_count: 1 }) }),
             ], nextCursor: 'next-user-page' });
         }
         if (url.pathname === '/api/admin/orders' && url.searchParams.get('orderId') === cancelledOrder.orderId) {
@@ -861,10 +1032,11 @@ it('shows reversed orders in the expanded user and opens an audit by order ID wi
         const button = (label: string) => [...container.querySelectorAll('button')].find(el => el.textContent === label)!;
         expect(fetch.mock.calls.some(([input]) => input === '/api/admin/user-order-history')).toBe(false);
         await act(async () => button('더 불러오기').click());
-        expect(container.textContent).toContain('3건(환불 1건 · 부분 환불 1건 · 취소 1건)');
-        expect(container.textContent).toContain('1건(환불)');
-        expect(container.textContent).toContain('1건(취소)');
-        const customer = button('고객');
+        const groupText = (name: string) => [...container.querySelectorAll('tbody.ac-cu-group')].find(group => group.querySelector('.ac-cu-name b')?.textContent === name)?.textContent;
+        expect(groupText('고객')).toMatch(/결제 3건.*환불 1건부분 환불 1건취소 1건/);
+        expect(groupText('환불 고객')).toContain('환불 1건');
+        expect(groupText('취소 고객')).toContain('취소 1건');
+        const customer = container.querySelector<HTMLButtonElement>('button[aria-label="고객 상세 열기"]')!;
         customer.focus();
         await act(async () => customer.click());
         const drawer = container.querySelector('dialog[open]')!;
@@ -916,14 +1088,15 @@ it.each([
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true));
     vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>().mockImplementation(async (input, init) => {
         const url = new URL(String(input), 'https://example.test');
-        if (url.pathname === '/api/admin/users' && init?.method === 'POST') {
+        if (url.pathname === '/api/admin/common-users/memos') return Response.json({ memos: [] });
+        if (url.pathname === '/api/admin/common-users' && init?.method === 'POST') {
             expect(url.search).toBe('');
-            expect(JSON.parse(String(init.body))).toEqual({ userId });
-            return Response.json({ rows: [{
-                id: userId, lifecycle: 'retired', withdrawal_state: withdrawalState, withdrawn_at: withdrawnAt,
-                email: 'retired+fixture@deleted.invalid', paid_order_count: 1, refunded_order_count: 1,
+            expect(JSON.parse(String(init.body))).toEqual({ userId, scope: 'all' });
+            return Response.json({ rows: [commonRow({
+                id: userId, lifecycle: 'retired', withdrawal_state: withdrawalState as CommonUserRow['withdrawal_state'], withdrawn_at: withdrawnAt,
+                email: 'retired+fixture@deleted.invalid', yeosachin: yeosachinPart({ paid_order_count: 1, refunded_order_count: 1, paid_amount_krw: 14900 }),
                 ...(removed ? {} : { gender: 'female', birthyear: '1997', retained_demographics: true }),
-            }], nextCursor: null });
+            })], nextCursor: null });
         }
         if (url.pathname === '/api/admin/users/retained-demographics') {
             expect(init?.method).toBe('DELETE');
@@ -949,8 +1122,8 @@ it.each([
         const search = container.querySelector<HTMLInputElement>('input[type="search"]')!;
         await act(async () => changeInput(search, userId));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 310)); });
-        const opener = [...container.querySelectorAll('button')].find(button => button.textContent === label)!;
-        expect(container.textContent).toContain('1건(환불)');
+        const opener = container.querySelector<HTMLButtonElement>(`button[aria-label="${label} 상세 열기"]`)!;
+        expect(container.textContent).toContain('환불 1건');
         await act(async () => opener.click());
         const drawer = container.querySelector('dialog[open]')!;
         expect(drawer.textContent).toContain('탈퇴 시각');
@@ -970,4 +1143,20 @@ it.each([
     } finally {
         await act(async () => root.unmount());
     }
+});
+
+it('shows a Cherry member who left by the contacts kept for open Groble or refund work, and nothing once they are dropped', () => {
+    const left = commonRow({
+        id: '30000000-0000-4000-8000-000000000031', lifecycle: 'retired', withdrawal_state: 'completed', withdrawn_at: '2026-12-19T10:00:00Z',
+        name: null, email: 'retired+fixture@deleted.invalid', phone_number: null, phone_number_normalized: null, cherry: cherryPart(),
+    });
+    const kept = { ...left, withdrawn_contacts: { name: '김체리', email: 'me@example.com', phone_number_normalized: '+821011112222' } };
+    expect([personLabel(kept), visibleEmail(kept), visiblePhone(kept)]).toEqual(['김체리', 'me@example.com', '010-1111-2222']);
+    expect([personLabel(left), visibleEmail(left), visiblePhone(left)]).toEqual(['탈퇴한 유저', null, null]);
+});
+
+it('reads a free pass as 이용 중 until its end, not as a cancellation, while a paid plan set to stop is 해지 예정', () => {
+    const base = { status: 'active', cancel_at_period_end: true, current_period_end: '2026-12-26T00:00:00Z', ended_at: null };
+    expect(subscriptionStatus({ ...base, payment_provider: 'grant' }).label).toBe('이용 중');
+    expect(subscriptionStatus({ ...base, payment_provider: 'groble' }).label).toBe('해지 예정');
 });

@@ -9,7 +9,7 @@ import {
     ADMIN_USER_ORDER_PAGE_SIZE, adminPaidOrderStatusSchema, adminUserOrderHistoryRowSchema, type AdminUserOrderHistory,
 } from '@/lib/contracts/admin-user-order-history';
 
-type RpcClient = {
+export type RpcClient = {
     rpc(name: string, params: Record<string, unknown>): PromiseLike<{
         data: unknown;
         error: { message?: string; code?: string } | null;
