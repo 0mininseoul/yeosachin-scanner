@@ -67,7 +67,7 @@ export const AFTER_DEADLINE_COPY: readonly (readonly [from: string, to: string])
     [`${SOURCE_DEADLINE},<br>신규 등록이 닫혀요<br><em>`, '<em>'],
     [`체리는 <b>${SOURCE_DEADLINE}에 신규 등록을 마감</b>하고, 그 뒤로는 당분간 새로 등록할 수 없어요. `, ''],
     [`<summary>얼리버드 할인은 언제까지인가요?</summary><p>${SOURCE_DEADLINE}까지 결제하면`,
-        '<summary>얼리버드 할인을 받을 수 있나요?</summary><p>지금 결제하면'],
+        '<summary>할인 혜택이 있나요?</summary><p>지금 결제하면'],
     [`<span class="dock-when">${SOURCE_DEADLINE}</span> <span class="dock-deal">신규 등록이 곧 마감돼요</span>`,
         '<span class="dock-when">남친이 맞팔하면</span> <span class="dock-deal">바로 카톡으로</span>'],
 ];

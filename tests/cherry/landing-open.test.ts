@@ -127,7 +127,7 @@ describe('rolling registration deadline (every day at 14:00 KST)', () => {
         expect(html).toContain('<h2 id="missed-title"><em>지금 등록해야 알 수 있어요</em></h2>');
         expect(html).toContain(`<p>등록하지 않으면 ${target}이 누구랑 맞팔하든 모르고 지나가요.</p>`);
         expect(html).toContain(`<span class="dock-when">${target}이 맞팔하면</span> <span class="dock-deal">바로 카톡으로</span>`);
-        expect(html).toContain('<p>지금 결제하면 1개월 구독은 월 7,900원');
+        expect(html).toContain('<summary>할인 혜택이 있나요?</summary><p>지금 결제하면 1개월 구독은 월 7,900원');
         // Every way in stays: registration itself is open.
         expect(html).toContain('id="check"');
         expect(html.match(/data-check-cta/g)).toHaveLength(2);
