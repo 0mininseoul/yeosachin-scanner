@@ -436,6 +436,12 @@ describe('cherry member withdrawal', () => {
         await explain('가'.repeat(500));
         // saveCherryWithdrawalReason counts on this code to let the first answer stand.
         await expect(explain('다른 이유')).rejects.toMatchObject({ code: '23505' });
+        // Kept for a year, then dropped by the daily clean-up.
+        await rpc('cherry_retention_batch(10)');
+        expect(await count('public.cherry_withdrawal_reasons')).toBe(1);
+        await db.exec(`reset role; update public.cherry_withdrawal_reasons set created_at = now() - interval '366 days'; set role service_role`);
+        await rpc('cherry_retention_batch(10)');
+        expect(await count('public.cherry_withdrawal_reasons')).toBe(0);
         await expect(db.query('delete from public.cherry_withdrawn_contacts')).rejects.toThrow('permission denied');
         await expect(rpc('cherry_withdraw_account($1)', [OTHER])).resolves.toBeDefined();
         await db.exec('reset role');

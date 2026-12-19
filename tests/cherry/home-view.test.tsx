@@ -231,6 +231,10 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
         expect(dialog().textContent).not.toContain('선택');
         expect(dialog().querySelector('textarea')).toBeNull();
 
+        // The second tap of a double tap on 탈퇴하기 lands on this button and must not withdraw anyone.
+        await sheet.press('제출하고 탈퇴하기');
+        expect(fetchMock).not.toHaveBeenCalled();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 600);
         await sheet.press('제출하고 탈퇴하기');
         expect(dialog().querySelector('[role="alert"]')?.textContent).toBe('운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.');
         const fill = async (field: HTMLSelectElement | HTMLTextAreaElement, value: string) => act(async () => {
@@ -245,6 +249,7 @@ describe('회원 탈퇴 in the footer of 내 서비스', () => {
             ['/api/account/delete', { confirmation: '탈퇴' }],
             ['/api/account/delete', { confirmation: '탈퇴', reason: '알림이 늦어요' }],
         ]);
+        clock.mockRestore();
         sheet.close();
     });
 });

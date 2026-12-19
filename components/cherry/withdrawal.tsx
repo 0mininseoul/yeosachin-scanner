@@ -1,6 +1,6 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { CHERRY_WITHDRAWAL_REASON_MAX_LENGTH, CHERRY_WITHDRAWAL_REASONS } from '@/lib/contracts/cherry-withdrawal';
 import { CherrySheet } from './sheet';
 import styles from './withdrawal.module.css';
@@ -8,6 +8,8 @@ import styles from './withdrawal.module.css';
 const CONTACT = 'contact@ascentum.co.kr';
 /** The option that opens the text box. */
 const WRITE = '직접 입력';
+/** 제출하고 탈퇴하기 opens right where 탈퇴하기 was, so the second tap of a double tap is not an answer. */
+const SETTLE_MS = 600;
 const ERRORS: Record<string, string> = {
     ACCOUNT_DELETION_AUTH_REQUIRED: '로그인이 풀렸어요. 다시 로그인한 뒤 탈퇴해 주세요.',
     ACCOUNT_DELETION_NOT_ALLOWED: '운영자 계정이나 테스트 계정은 탈퇴할 수 없어요.',
@@ -31,6 +33,12 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
     const [picked, setPicked] = useState('');
     const [written, setWritten] = useState('');
     const [error, setError] = useState<string | null>(null);
+    const askedAt = useRef(0);
+
+    function askWhy() {
+        askedAt.current = Date.now();
+        setStep('reason');
+    }
 
     function close() {
         if (busy) return;
@@ -42,7 +50,7 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
     }
 
     async function withdraw() {
-        if (busy) return;
+        if (busy || Date.now() - askedAt.current < SETTLE_MS) return;
         const reason = picked === WRITE ? written.trim() : picked;
         setBusy(true);
         setError(null);
@@ -97,7 +105,7 @@ export function CherryWithdrawal({ plan }: { plan: CherryWithdrawalPlan }) {
                         : '이름과 연락처는 남은 처리를 마친 뒤에 지워요.'}</li>}
                 </ul>
                 <div className={styles.actions}>
-                    <button type="button" className="ch-button" onClick={() => setStep('reason')}>탈퇴하기</button>
+                    <button type="button" className="ch-button" onClick={askWhy}>탈퇴하기</button>
                     <button type="button" className="ch-text-button" onClick={close}>취소</button>
                 </div>
             </>}

@@ -16,7 +16,7 @@ const bodySchema = z.object({
     reason: z.string().trim().min(1).max(CHERRY_WITHDRAWAL_REASON_MAX_LENGTH).optional(),
 }).strict();
 
-/** The account is gone by now, so a reason that cannot be stored never turns the answer into a failure. */
+/** The member has left by now, so a reason that cannot be stored never changes the answer. */
 async function keepReason(userId: string, reason: string | undefined): Promise<void> {
     if (!reason) return;
     try {
@@ -54,10 +54,13 @@ export async function POST(request: Request) {
         // Nothing failed: an operator or test account is not one that leaves this way.
         if (code === 'ACCOUNT_DELETION_NOT_ALLOWED') return NextResponse.json({ code }, { status: 403 });
         console.error('[account-deletion] request failed', { code });
+        // Both stop after the member's record was erased: the script finishes them, and it never hears the reason.
+        if (code === 'ACCOUNT_DELETION_AUTH_DELETE_FAILED' || code === 'ACCOUNT_DELETION_COMPLETION_FAILED') {
+            await keepReason(user.id, body.data.reason);
+        }
         // The account is already gone and only clean-up is left (scripts/retry-account-deletions.ts finishes it).
         // Asked to try again, the member would have to sign up anew to do so.
         if (code === 'ACCOUNT_DELETION_COMPLETION_FAILED') {
-            await keepReason(user.id, body.data.reason);
             await signOutHere(supabase);
             return NextResponse.json({ deleted: true });
         }

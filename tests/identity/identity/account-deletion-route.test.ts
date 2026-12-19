@@ -71,11 +71,11 @@ describe('account deletion route', () => {
         expect(mocks.signOut).toHaveBeenCalledOnce();
     });
 
-    it('keeps the reason only once the account is gone, and never fails the withdrawal over it', async () => {
+    it('keeps the reason only once the member has left, and never fails the withdrawal over it', async () => {
         const leave = (reason?: string) => POST(request({ confirmation: '탈퇴', reason }));
         expect((await leave('   ')).status).toBe(400);
         expect((await leave('가'.repeat(501))).status).toBe(400);
-        mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
+        mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_DATABASE_PURGE_FAILED'));
         expect((await leave('가격이 부담돼요')).status).toBe(503);
         expect((await leave()).status).toBe(200);
         expect(mocks.saveReason).not.toHaveBeenCalled();
@@ -85,7 +85,9 @@ describe('account deletion route', () => {
         expect(mocks.saveReason).toHaveBeenCalledWith('6d809496-1cb8-4e4f-a081-8efc14a7a64c', '가격이 부담돼요');
         mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_COMPLETION_FAILED'));
         expect((await leave('가격이 부담돼요')).status).toBe(200);
-        expect(mocks.saveReason).toHaveBeenCalledTimes(2);
+        mocks.deleteAccount.mockRejectedValueOnce(new AccountDeletionError('ACCOUNT_DELETION_AUTH_DELETE_FAILED'));
+        expect((await leave('가격이 부담돼요')).status).toBe(503);
+        expect(mocks.saveReason).toHaveBeenCalledTimes(3);
     });
 
     it('tells an operator account apart from a failure, and leaves it signed in', async () => {
