@@ -10,7 +10,7 @@ const migrations = [
     '20261201100000_cherry_open_billing.sql', '20261201300000_cherry_target_reports.sql', '20261208180000_cherry_regular_price_offers.sql',
     '20261208190000_cherry_zero_amount_subscription_payment.sql',
     '20261208213000_cherry_tester_zero_amount_payment.sql', '20261209090000_cherry_profile_avatars.sql',
-    '20261219100000_cherry_member_withdrawal.sql', '20261219130000_cherry_withdrawal_reasons.sql',
+    '20261219100000_cherry_member_withdrawal.sql', '20261219125000_cherry_withdrawal_reasons.sql',
 ].map(name => readFileSync(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'));
 const USER = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
