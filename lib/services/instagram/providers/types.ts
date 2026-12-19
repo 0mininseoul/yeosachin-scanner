@@ -28,7 +28,6 @@ export const APIFY_CREDENTIAL_SLOTS = [
     'twelfth',
     'thirteenth',
     'fourteenth',
-    'fifteenth',
 ] as const;
 export type ApifyCredentialSlot = typeof APIFY_CREDENTIAL_SLOTS[number];
 
@@ -49,7 +48,6 @@ export const APIFY_CREDENTIAL_TOKEN_ENV: Readonly<Record<ApifyCredentialSlot, st
         twelfth: 'APIFY_TWELFTH_API_TOKEN',
         thirteenth: 'APIFY_THIRTEENTH_API_TOKEN',
         fourteenth: 'APIFY_FOURTEENTH_API_TOKEN',
-        fifteenth: 'APIFY_FIFTEENTH_API_TOKEN',
     });
 
 export type ApifyFreeCredentialSlot = Exclude<ApifyCredentialSlot, 'secondary'>;

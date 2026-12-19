@@ -246,7 +246,6 @@ export function createServerBetaApifyCreditClientFactory(
         twelfth: 'APIFY_TWELFTH_API_TOKEN',
         thirteenth: 'APIFY_THIRTEENTH_API_TOKEN',
         fourteenth: 'APIFY_FOURTEENTH_API_TOKEN',
-        fifteenth: 'APIFY_FIFTEENTH_API_TOKEN',
     });
     const clients = new Map<BetaApifyFreeCredentialSlot, ApifyUserCreditClient>();
     return slot => {

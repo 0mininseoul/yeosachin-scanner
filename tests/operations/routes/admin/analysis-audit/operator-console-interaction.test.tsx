@@ -255,7 +255,7 @@ describe('production operator console interactions', () => {
         await settle();
 
         expect(container.textContent).toContain('secondary');
-        expect(container.textContent).toContain('무료 계정 14개');
+        expect(container.textContent).toContain('무료 계정 13개');
         expect(container.textContent).toContain('미상');
         expect(container.textContent).toContain('@target.account');
 

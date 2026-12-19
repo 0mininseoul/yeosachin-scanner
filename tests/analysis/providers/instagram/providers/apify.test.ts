@@ -748,7 +748,6 @@ describe('apifyProvider', () => {
             'twelfth',
             'thirteenth',
             'fourteenth',
-            'fifteenth',
         ]);
         const env = {
             APIFY_PRIMARY_API_TOKEN: 'primary-token',

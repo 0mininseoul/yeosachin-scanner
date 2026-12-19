@@ -303,7 +303,7 @@ describe('operator Apify account API', () => {
         });
         expect(mocks.load).toHaveBeenCalledWith(expect.any(Number));
         const body = await response.json();
-        expect(body.inventory).toHaveLength(15);
+        expect(body.inventory).toHaveLength(14);
         expect(body.inventory[7].manuallyExcluded).toBe(true);
         expect(response.headers.get('cache-control')).toBe('private, no-store');
     });
@@ -357,7 +357,7 @@ describe('operator Apify account API', () => {
         expect(mocks.createServerFactory).toHaveBeenCalledTimes(1);
         expect(factory).toHaveBeenCalledWith('secondary');
         expect(mocks.refreshPaidSecondary).toHaveBeenCalledWith({ client: secondaryClient });
-        expect(body.inventory).toHaveLength(15);
+        expect(body.inventory).toHaveLength(14);
         expect(body.secondary.credentialSlot).toBe('secondary');
         expect(response.headers.get('cache-control')).toBe('private, no-store');
     });

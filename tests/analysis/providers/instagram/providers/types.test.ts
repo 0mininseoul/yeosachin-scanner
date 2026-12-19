@@ -19,7 +19,7 @@ describe('ScraperProvider', () => {
 });
 
 describe('isApifyCredentialSlot', () => {
-    it('accepts the canonical fifteen-slot catalog, including the concierge slots', () => {
+    it('accepts the canonical fourteen-slot catalog, including the concierge slots', () => {
         expect(APIFY_CREDENTIAL_SLOTS).toEqual([
             'primary',
             'secondary',
@@ -35,7 +35,6 @@ describe('isApifyCredentialSlot', () => {
             'twelfth',
             'thirteenth',
             'fourteenth',
-            'fifteenth',
         ]);
         for (const slot of APIFY_CREDENTIAL_SLOTS) {
             expect(isApifyCredentialSlot(slot)).toBe(true);

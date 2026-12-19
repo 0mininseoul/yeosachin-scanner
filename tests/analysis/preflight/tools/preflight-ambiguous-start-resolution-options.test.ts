@@ -80,7 +80,7 @@ describe('ambiguous preflight start resolution CLI options', () => {
         for (const credentialSlot of [
             'primary', 'secondary', 'tertiary', 'quaternary', 'quinary',
             'senary', 'septenary', 'octonary', 'nonary', 'tenth',
-            'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth',
+            'eleventh', 'twelfth', 'thirteenth', 'fourteenth',
         ] as const) {
             expect(parseAmbiguousStartOptions(resolveArguments.map((argument) =>
                 argument === '--credential-slot=quinary'
