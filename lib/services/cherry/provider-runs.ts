@@ -226,12 +226,17 @@ export async function readCherryShortRun(
     return readDataset(client, run.defaultDatasetId, Number(data.requested_items), deadlineAtMs, deps);
 }
 
-/** The accounts whose runs of one operation returned data, so a second look can be read by another one. */
-export async function cherryRunSlots(ownerKey: string, operation: string): Promise<ApifyCredentialSlot[]> {
+/**
+ * The account of a check's last profile read of a subscription's target that returned data by `before`: a check marks
+ * the target unavailable right after such a read, so read at the mark's time it is the read that marked it, whichever
+ * check or series it was.
+ */
+export async function cherryProfileReadSlots(subscriptionId: string, before: string): Promise<ApifyCredentialSlot[]> {
     const { data, error } = await supabaseAdmin.from('cherry_provider_runs').select('credential_slot')
-        .eq('owner_key', ownerKey).eq('operation', operation).eq('status', 'succeeded');
+        .eq('subscription_id', subscriptionId).like('owner_key', 'check:%').like('operation', 'profile_s%')
+        .eq('status', 'succeeded').lte('finished_at', before).order('finished_at', { ascending: false }).limit(1);
     assertNoDatabaseError('provider_run_slots', error);
-    return [...new Set((data ?? []).map(row => String(row.credential_slot) as ApifyCredentialSlot))];
+    return (data ?? []).map(row => String(row.credential_slot) as ApifyCredentialSlot);
 }
 
 /** Whether any of these operations has a read set aside as too short: the check is a short list's retry. */

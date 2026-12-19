@@ -19,7 +19,7 @@ import {
     type CherryProfile, type CherryProfileResult,
 } from './instagram';
 import {
-    cherryRunSlots, hasCherryShortRun, readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult,
+    cherryProfileReadSlots, hasCherryShortRun, readCherryShortRun, rejectCherryRun, runCherryActor, type CherryRunRequest, type CherryRunResult,
 } from './provider-runs';
 import { CherryDatabaseError, cherryRpc } from './rpc';
 import {
@@ -107,8 +107,8 @@ export interface CherryCheckDeps {
     shortRun(ownerKey: string, operation: string, deadlineAtMs: number): Promise<unknown[] | null>;
     /** Whether any of these operations has a read set aside as too short (see hasCherryShortRun). */
     hasShortRun(ownerKey: string, operations: readonly string[]): Promise<boolean>;
-    /** The accounts whose runs of an operation returned data (see cherryRunSlots). */
-    runSlots(ownerKey: string, operation: string): Promise<ApifyCredentialSlot[]>;
+    /** The account of the last profile read of the target that returned data by a time (see cherryProfileReadSlots). */
+    profileReadSlots(subscriptionId: string, before: string): Promise<ApifyCredentialSlot[]>;
     rpc<T>(name: string, params: Record<string, unknown>): Promise<T>;
     loadSubscription(id: string): Promise<CherrySubscription | null>;
     loadRelations(id: string): Promise<Map<string, CherryRelation>>;
@@ -131,7 +131,7 @@ const defaultDeps: CherryCheckDeps = {
     reject: (id, code) => rejectCherryRun(id, code),
     shortRun: (ownerKey, op, deadlineAtMs) => readCherryShortRun(ownerKey, op, deadlineAtMs),
     hasShortRun: (ownerKey, operations) => hasCherryShortRun(ownerKey, operations),
-    runSlots: (ownerKey, op) => cherryRunSlots(ownerKey, op),
+    profileReadSlots: (subscriptionId, before) => cherryProfileReadSlots(subscriptionId, before),
     rpc: (name, params) => cherryRpc(name, params),
     loadSubscription: loadCherrySubscription,
     loadRelations: loadCherryRelations,
@@ -497,15 +497,21 @@ async function runCheck(check: CherryCheck, deadlineAtMs: number, deps: CherryCh
     // fresh one. The ledger, not the last error, says whether a list came back short.
     const listRetry = check.kind === 'daily'
         && await deps.hasShortRun(`check:${check.id}`, CHERRY_DIRECTIONS.map(direction => operation(direction, check)));
-    // A target that looked private, gone or too large an hour ago is looked at again before the subscription ends with a
-    // refund, and by another Apify account in a fresh run, so one account's answer never ends a subscription alone
+    // A target that looked private, gone or too large is looked at again before the subscription ends with a refund, and
+    // by another Apify account than the read that marked it, so one account's answer never ends a subscription alone
     // (owner, 2026-12-19: three ended as private on one free account's two reads, all public when looked at signed in).
-    const confirming = Boolean(subscription.unavailable_code);
-    const avoidSlots = confirming ? await deps.runSlots(`check:${check.id}`, operation('profile', check)) : [];
+    // The marking read is found by the subscription, so a new check or series the next day still avoids it. Only reads
+    // from before the mark are kept from being read again; this look's own run is reused like any other on a later try.
+    // A short list's retry comes after a look that read the target, so its own reuse rule goes first.
+    const since = Date.parse(subscription.unavailable_since ?? '');
+    const confirming = !listRetry && Boolean(subscription.unavailable_code) && Number.isFinite(since);
+    const avoidSlots = confirming ? await deps.profileReadSlots(subscription.id, new Date(since).toISOString()) : [];
+    const sinceMark = Math.floor((deps.now() - since) / 1000) - 60;
     const { profiles, ledgerId } = await collectCherryProfilesWithFallback({
         ownerKey: `check:${check.id}`, operation: operation('profile', check),
         subscriptionId: subscription.id, usernames: [subscription.target_username], deadlineAtMs,
-        ...(confirming ? { avoidSlots, reuseSeconds: 0 } : listRetry ? { reuseSeconds: LIST_RETRY_PROFILE_REUSE_SECONDS } : {}),
+        ...(listRetry ? { reuseSeconds: LIST_RETRY_PROFILE_REUSE_SECONDS }
+            : confirming ? { avoidSlots, reuseSeconds: Math.max(0, Math.min(PROFILE_REUSE_SECONDS, sinceMark)) } : {}),
     }, deps);
     const observed = profiles.get(subscription.target_username.toLowerCase());
     if (!observed || observed.status === 'unavailable') {
