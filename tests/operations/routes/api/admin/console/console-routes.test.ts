@@ -530,7 +530,7 @@ describe('operator console routes', () => {
         expect(response.status).toBe(200);
         const body = overviewSchema.parse(await response.json());
         expect(body.visitorSource).toBe('unavailable');
-        expect(body.conversion).toEqual({ payers: 2, visitors: null, ratePercent: null });
+        expect(body.conversion).toEqual({ payers: 2, visitors: null, planViewers: null, base: 'visitors', ratePercent: null });
         expect(body.analysisWait).toEqual({ orderCount: 3, longestWaitSeconds: 3600, averageWaitSeconds: 2400 });
         expect(body.customerQueue).toEqual({ waiting: true, queuePosition: 2, peopleAhead: 4 });
         expect(body.today).toMatchObject({ start: '2026-11-19', signups: 4, preflightRequests: 5, plusPayers: 1, standardOnlyPayers: 1, standardPayers: 2 });

@@ -59,6 +59,13 @@ export function OverviewKpis({ overview, cherry = false }: MetricsProps) {
                 ? (overview.signups ? `오늘 +${formatCount(overview.signups.today)} · 최근 7일 +${formatCount(overview.signups.last7Days)}` : '가입 유저 데이터 조회 불가')
                 : '불러오는 중'}</div>
         </Card>
+        {cherry && <Card className="ac-kpi ac-kpi--main">
+            <div className="ac-kpi-l">유료 구독자<span className="ac-kpi-tag">현재 진행 중</span></div>
+            <div className="ac-kpi-v">{overview ? (overview.subscribers ? formatCount(overview.subscribers.total) : '미상') : '…'}{!overview || overview.subscribers ? <small>명</small> : null}</div>
+            <div className="ac-meta">{overview
+                ? (overview.subscribers ? `해지 예정 ${formatCount(overview.subscribers.canceling)}명 포함` : '구독 데이터 조회 불가')
+                : '불러오는 중'}</div>
+        </Card>}
         <Card className="ac-kpi ac-kpi--main">
             <div className="ac-kpi-l">{overview?.conversion.base === 'plan_viewers' || (!overview && cherry) ? '결제전환율' : '방문자 대비 결제전환율'}<span className="ac-kpi-tag">{since ? `${since.label} 이후` : '집계 기간'}</span></div>
             <div className="ac-kpi-v">{overview ? (overview.conversion.ratePercent === null ? '미상' : overview.conversion.ratePercent.toFixed(2)) : '…'}{overview?.conversion.ratePercent != null ? <small>%</small> : null}</div>
@@ -144,7 +151,7 @@ export function OverviewTrends({ overview, overviewError, cherry = false }: Metr
             ],
             format: people,
             pointTotal: cherry ? undefined : { label: '전체 결제자', values: buckets.map(b => b.payers) },
-            note: cherry ? '실결제 잔액이 있는 구독자 · 무료 이용권과 전액 환불 제외 · 기간 내 중복 제거'
+            note: cherry ? '실결제일 기준 · 결제 후 환불 포함 · 무료 이용권 제외 · 기간 내 중복 제거'
                 : '실결제일 기준 · 결제 후 환불·취소 포함 · 전체 결제자는 일·주 안에서 중복 제거',
         },
         preflight: {

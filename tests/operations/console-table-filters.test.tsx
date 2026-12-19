@@ -499,7 +499,7 @@ it('keeps the default trend order, reorders cards, and remembers each product la
         expect(chartTitles()).toEqual(saved);
 
         await act(async () => root.render(<OverviewTrends key="cherry" overview={overview} overviewError={null} cherry />));
-        expect(chartTitles()).toEqual(['순방문자', '결제자', '매출', '지출된 원가']);
+        expect(chartTitles()).toEqual(['순방문자', '가입 유저', '결제자', '매출', '지출된 원가']);
         await act(async () => root.render(<OverviewTrends key="reloaded" overview={overview} overviewError={null} />));
         expect(chartTitles()).toEqual(saved);
     } finally {
