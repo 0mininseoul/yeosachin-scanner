@@ -1237,15 +1237,6 @@ function isUsagelessForbidden(attempt: AnalysisV2AiAttemptRecord): boolean {
         && attempt.finishReason === GEMINI_HTTP_FORBIDDEN_FINISH_REASON;
 }
 
-/**
- * A first attempt whose operation a resumed order may call once more: a usage-less 403, or a call
- * answered after the order's failure had cancelled its job, so its result was never saved. The
- * database decides whether this operation qualifies.
- */
-function mayReopenAfterResume(attempt: AnalysisV2AiAttemptRecord): boolean {
-    return isUsagelessForbidden(attempt) || attempt.status === 'success';
-}
-
 /** A terminal 400/422 content rejection that reported no usage; see the finish reason's note. */
 function isUsagelessContentRejection(attempt: AnalysisV2AiAttemptRecord): boolean {
     return attempt.status === 'rejected' && attempt.terminalizedAt !== null
@@ -1421,10 +1412,15 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 ))) {
                     throw new AnalysisV2AiResultReplayBlockedError();
                 }
-                // The database admits attempt 2 after these first attempts only for a resumed order.
-                const resumedRetry = attempts.length === 2 && mayReopenAfterResume(attempts[0]);
-                if (!resumedRetry
-                    && attempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
+                // The database admits attempt 2 after a usage-less 403 only for a resumed order.
+                const resumedForbiddenRetry = attempts.length === 2 && isUsagelessForbidden(attempts[0]);
+                // Likewise after a first call answered once the order had stopped, so its result was
+                // never saved. The attempts after it follow the ordinary rate-limit rules.
+                const countedAttempts = attempts.length > 1 && attempts[0].status === 'success'
+                    ? attempts.slice(1)
+                    : attempts;
+                if (!resumedForbiddenRetry
+                    && countedAttempts.slice(0, -1).some(attempt => attempt.status !== 'rate_limited')) {
                     throw new AnalysisV2AiResultReplayBlockedError();
                 }
                 const last = attempts.at(-1);
@@ -1474,14 +1470,19 @@ export function createAnalysisV2AiAuditAdapter<T>(
                         `${AI_GENERATION_RESPONSE_REJECTED_ERROR_PREFIX} durable response rejection.`
                     );
                 }
-                if (attempts.length === 1 && last && mayReopenAfterResume(last)
+                if (attempts.length === 1 && last && (isUsagelessForbidden(last) || last.status === 'success')
                     && !options.schedulerRecoveryOnly
                     && await resultStore!.canRetryResumedForbiddenAi?.(lookup) === true) {
                     expectedAttempt = 2;
-                    return { result: null, source: null, startingAttempt: expectedAttempt, singleProviderCall: true };
+                    return {
+                        result: null, source: null, startingAttempt: expectedAttempt,
+                        ...(last.status === 'success' && !options.singleProviderCall
+                            ? {}
+                            : { singleProviderCall: true as const }),
+                    };
                 }
                 // The resumed order had its one extra call; a rate limit on it ends the operation.
-                if (resumedRetry && last?.status === 'rate_limited') {
+                if (resumedForbiddenRetry && last?.status === 'rate_limited') {
                     terminal = true;
                     throw new AnalysisV2AiResultRateLimitExhaustedError();
                 }
@@ -1500,7 +1501,7 @@ export function createAnalysisV2AiAuditAdapter<T>(
                 }
                 if (
                     (attempts.length === 4
-                        && attempts.every(attempt => attempt.status === 'rate_limited'))
+                        && countedAttempts.every(attempt => attempt.status === 'rate_limited'))
                     || (options.singleProviderCall && last?.status === 'rate_limited')
                 ) {
                     terminal = true;

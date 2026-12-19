@@ -1143,17 +1143,26 @@ describe('analysis V2 Gemini audit adapter', () => {
         });
         if (authorized) {
             await expect(adapterFor([answered]).prepare()).resolves.toEqual({
-                result: null, source: null, startingAttempt: 2, singleProviderCall: true,
+                result: null, source: null, startingAttempt: 2,
             });
         } else {
             await expect(adapterFor([answered]).prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
         }
         expect(authorize).toHaveBeenCalledOnce();
 
+        // Later attempts follow the ordinary rules: a rate limit may be retried, up to attempt four.
+        const later = (attempt: number, status: 'success' | 'rate_limited') => ({
+            ...answered, attempt, retryCount: attempt - 1, status,
+            reservationToken: `123e4567-e89b-42d3-a456-42661417400${attempt}`,
+        });
+        const limited = [answered, later(2, 'rate_limited'), later(3, 'rate_limited')];
+        await expect(adapterFor(limited).prepare()).resolves.toMatchObject({ result: null, startingAttempt: 4 });
+        await expect(adapterFor([...limited, later(4, 'rate_limited')]).prepare())
+            .rejects.toMatchObject({ name: 'AnalysisV2AiResultRateLimitExhaustedError' });
+
         // A second unsaved answer is never repeated again.
-        await expect(adapterFor([answered, {
-            ...answered, attempt: 2, retryCount: 1, reservationToken: '123e4567-e89b-42d3-a456-426614174002',
-        }]).prepare()).rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
+        await expect(adapterFor([answered, later(2, 'success')]).prepare())
+            .rejects.toThrow('ANALYSIS_V2_AI_RESULT_REPLAY_BLOCKED');
         expect(authorize).toHaveBeenCalledOnce();
         expect(reserve).not.toHaveBeenCalled();
     });

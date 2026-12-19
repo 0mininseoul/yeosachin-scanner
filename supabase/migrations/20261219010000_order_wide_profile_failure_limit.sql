@@ -17,9 +17,10 @@
 --    accepts a cancelled job that was waiting for AI capacity: cancelling keeps the code of the wait
 --    instead of REQUEST_TERMINATED.
 -- 4. An AI call still running when the order stops is answered and billed, but its result is not
---    saved because its job was cancelled. This resume lets each such call run once more, through the
---    path that already reopens usage-less 403 calls: the attempt is 'success', its operation has no
---    saved result, and it started before the resume.
+--    saved because its job was cancelled. When that was the operation's first and only attempt, this
+--    resume lets it run once more through the path that already reopens usage-less 403 calls: the
+--    attempt is 'success', nothing was saved, and it started before the resume. An answer that came
+--    after a rate-limited attempt is not repeated; that account stays undetermined.
 -- Every patched routine is patched in place from its production body; each patch must match once.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
@@ -129,6 +130,7 @@ $old$,
        -- order-wide limit: the rerun reads that checkpoint back and starts no new Apify run.
        OR (failure.error_code = profile_incomplete_error AND (
            failed_job.job_key !~ '^track:profiles:batch:[0-9]{1,3}$'
+           OR NOT public.analysis_v2_profile_order_failures_within_limit(request_row.id)
            OR public.analysis_v2_profile_fetch_bounded_direct_fresh_apify_ready(
                request_row.id, failed_job.job_key, (SELECT t.item_count FROM public.analysis_v2_dag_batch_topology t
                    WHERE (t.request_id, t.topology_kind, t.batch) = (request_row.id, 'profile', failed_job.batch))
